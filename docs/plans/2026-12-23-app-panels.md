@@ -314,9 +314,11 @@ a delivered webhook, at most one write a minute.
 - Gone for good? The age is always shown, and an admin removes it. We don't delete by ourselves.
 
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules
-(60 seconds, never stored, `client-core/src/interactions.rs`). If the reader has gone to Chat it shows above the composer.
-The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes with a new frame,
-`interaction.waiting`. An older app says "didn't answer", and should still show the answer when it comes: a test for it.
+(60 seconds, never stored, `client-core/src/interactions.rs`). The newest shows, and the one before once it's closed. So
+do answers to a command or a widget, whose place is out of sight. If the reader has gone to Chat they show above the
+composer. The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes with a new
+frame, `interaction.waiting`. An older app says "didn't answer", and should still show the answer when it comes: a test
+for it.
 
 ## 6. Keyboard and screen readers
 

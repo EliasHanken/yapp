@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::UserDto;
+use yapp_protocol::panels::{PanelRow, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::cache::ChannelSummary;
@@ -20,6 +21,9 @@ pub const MOST_SHOWN: usize = 12;
 /// What stands for a channel the reader can't see: private, gone, or in another
 /// workspace, all alike, so it doesn't tell which.
 pub const NO_CHANNEL: &str = "A channel you can't see";
+
+/// What stands for a person the reader can't see.
+pub const SOMEONE_ELSE: &str = "Someone else";
 
 /// Who is reading, and what they may be shown.
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +72,20 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Person `id`, if this reader may know them.
+    pub fn person(&self, id: UserId) -> Option<&'a UserDto> {
+        self.people?.iter().find(|p| p.id == id)
+    }
+
+    /// What a row is about: its title, or else its person.
+    pub fn row_name(&self, row: &'a PanelRow) -> &'a str {
+        match (&row.title, row.person) {
+            (Some(title), _) => title,
+            (None, Some(id)) => self.person(id).map_or(SOMEONE_ELSE, name),
+            (None, None) => "",
+        }
+    }
+
     /// Those of `ids` this reader's list of people, once here, doesn't have: they may
     /// have joined since it was fetched.
     pub fn unknown(&self, ids: &[UserId]) -> Vec<UserId> {
@@ -104,6 +122,25 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// How long ago `at` was, or once that's long, when: "2 minutes ago".
+    pub fn ago(&self, at: OffsetDateTime) -> String {
+        let days = (self.civil(self.now).zip(self.civil(at)))
+            .map_or(0, |(now, then)| days_between(now.date(), then.date()));
+        match distance((at - self.now).whole_seconds().min(0), days) {
+            Some(off) if off == "now" => "just now".to_owned(),
+            Some(off) => off,
+            None => self.moment(at),
+        }
+    }
+
+    /// `at` as short as it can be said: "20:41", "Yesterday 20:41", "Fri 2 Oct 20:41".
+    pub fn since(&self, at: OffsetDateTime) -> String {
+        let said = self.moment(at);
+        // Without how far off it is, which a sentence with "since" says already.
+        let said = said.split(',').next().unwrap_or_default();
+        said.strip_prefix("Today ").unwrap_or(said).to_owned()
+    }
+
     fn civil(&self, at: OffsetDateTime) -> Option<jiff::civil::DateTime> {
         let stamp = Timestamp::from_second(at.unix_timestamp()).ok()?;
         Some(stamp.to_zoned(self.zone.clone()).datetime())
@@ -124,6 +161,46 @@ impl<'a> Reader<'a> {
             }
         }
         said
+    }
+
+    /// All of `nodes` as plain text to paste elsewhere: a line for each thing.
+    pub fn written(&self, nodes: &[WidgetNode]) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for node in nodes {
+            match node {
+                WidgetNode::Text { text } => lines.push(text.clone()),
+                WidgetNode::List { items } => {
+                    let items = items.iter().filter_map(|item| self.say(item));
+                    lines.extend(items.map(|item| format!("- {item}")));
+                }
+                WidgetNode::KeyValue { rows } => {
+                    lines.extend(rows.iter().map(|r| format!("{}: {}", r.key, r.value)));
+                }
+                WidgetNode::Rows { rows } => lines.extend(rows.iter().map(|r| self.say_row(r))),
+                other => lines.extend(self.say(other)),
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// All a row says, from left to right: "1, Ada, in 3 games, 14, something's wrong".
+    pub fn say_row(&self, row: &PanelRow) -> String {
+        let at = row.at.map(|at| self.moment(at));
+        let bar = row.bar.map(|full| format!("{full} %"));
+        let parts = [
+            row.lead.as_deref(),
+            Some(self.row_name(row)),
+            row.note.as_deref(),
+            row.value.as_deref(),
+            row.value_note.as_deref(),
+            at.as_deref(),
+            row.tone.and_then(tone_word),
+            bar.as_deref(),
+        ];
+        let parts: Vec<&str> = (parts.into_iter().flatten())
+            .filter(|part| !part.is_empty())
+            .collect();
+        parts.join(", ")
     }
 
     fn say(&self, node: &WidgetNode) -> Option<String> {
@@ -155,13 +232,29 @@ impl<'a> Reader<'a> {
                 Some(c) if c.medium == ChannelMedium::Voice => format!("Voice channel {}", c.name),
                 Some(c) => format!("Channel {}", c.name),
             },
-            // A button says itself, a card holds no rows, and the rest says nothing.
-            WidgetNode::Button { .. }
-            | WidgetNode::Rows { .. }
-            | WidgetNode::Divider
-            | WidgetNode::Unknown(_) => return None,
+            WidgetNode::Rows { rows } => {
+                let rows: Vec<String> = rows.iter().map(|r| self.say_row(r)).collect();
+                rows.join(". ")
+            }
+            // A button says itself, and the rest says nothing.
+            WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
+                return None;
+            }
         })
     }
+}
+
+/// How something on a row is doing, in a word; none for a tone this app doesn't know.
+pub fn tone_word(tone: RowTone) -> Option<&'static str> {
+    Some(match tone {
+        RowTone::Good => "good",
+        RowTone::Busy => "busy",
+        RowTone::Warning => "something's wrong",
+        RowTone::Bad => "bad",
+        RowTone::Off => "off",
+        RowTone::Unsure => "not known",
+        RowTone::Unknown => return None,
+    })
 }
 
 /// What `person` goes by: their username until they set a name.
@@ -287,6 +380,82 @@ mod tests {
             ids: vec![here[0].id, gone.id],
         };
         assert_eq!(r.spoken(&[node]), "In: Ada, 1 person not in this channel.");
+    }
+
+    #[test]
+    fn a_row_says_all_it_shows_and_names_only_who_the_reader_has() {
+        let here = [person("Ada")];
+        let r = reader(Some(&here), &UTC);
+        let full = PanelRow {
+            lead: Some("1".into()),
+            person: Some(here[0].id),
+            note: Some("3 games".into()),
+            value: Some("14".into()),
+            value_note: Some("since".into()),
+            at: Some(datetime!(2026-12-22 17:00 UTC)),
+            tone: Some(RowTone::Warning),
+            bar: Some(40),
+            ..PanelRow::new("ada")
+        };
+        let hidden = PanelRow {
+            person: Some(UserId::new()),
+            tone: Some(RowTone::Unknown),
+            ..PanelRow::new("x")
+        };
+        let named = PanelRow {
+            title: Some("The mill".into()),
+            person: Some(here[0].id),
+            ..PanelRow::new("mill")
+        };
+        let rows = vec![full, hidden, named];
+        assert_eq!(
+            r.spoken(&[WidgetNode::Rows { rows: rows.clone() }]),
+            "1, Ada, 3 games, 14, since, Today 17:00, 1 hour ago, something's wrong, 40 %. \
+             Someone else. The mill."
+        );
+        let heading = WidgetNode::Heading {
+            text: "Scores".into(),
+        };
+        let list = WidgetNode::List {
+            items: vec![
+                WidgetNode::Text { text: "one".into() },
+                WidgetNode::Text { text: "two".into() },
+            ],
+        };
+        let all = [
+            heading,
+            list,
+            WidgetNode::Divider,
+            WidgetNode::Rows { rows },
+        ];
+        assert_eq!(
+            r.written(&all),
+            "Scores\n- one\n- two\n\
+             1, Ada, 3 games, 14, since, Today 17:00, 1 hour ago, something's wrong, 40 %\n\
+             Someone else\nThe mill"
+        );
+    }
+
+    #[test]
+    fn how_long_ago_something_was() {
+        let r = reader(None, &UTC);
+        for (at, says) in [
+            (NOW, "just now"),
+            // The server's clock may be ahead of this one.
+            (datetime!(2026-12-22 18:03 UTC), "just now"),
+            (datetime!(2026-12-22 17:58 UTC), "2 minutes ago"),
+            (datetime!(2026-12-20 18:00 UTC), "2 days ago"),
+            (datetime!(2026-10-02 18:00 UTC), "Fri 2 Oct 18:00"),
+        ] {
+            assert_eq!(r.ago(at), says);
+        }
+        for (at, says) in [
+            (datetime!(2026-12-22 17:41 UTC), "17:41"),
+            (datetime!(2026-12-21 20:41 UTC), "Yesterday 20:41"),
+            (datetime!(2026-10-02 18:00 UTC), "Fri 2 Oct 18:00"),
+        ] {
+            assert_eq!(r.since(at), says);
+        }
     }
 
     #[test]
