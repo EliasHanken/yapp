@@ -60,6 +60,7 @@ pub mod passkeys;
 pub mod paths;
 mod peace;
 mod pictures;
+pub mod play_box;
 pub mod polls;
 mod presence;
 #[cfg(feature = "testing")]

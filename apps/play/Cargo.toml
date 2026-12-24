@@ -1,0 +1,30 @@
+[package]
+name = "yapp-play"
+version = "0.0.1"
+description = "The Play box: runs a game behind two walls, and tells the app what to draw."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+yapp-box-game = { path = "../../crates/box-game" }
+# Runs the games (ADR-0019). Only what that needs: no files, no network, no clock. The LTS
+# version, pinned: it's one of the two walls, so a new one is looked at first.
+wasmtime = { version = "=48.0.12", default-features = false, features = ["runtime", "cranelift", "component-model", "parallel-compilation", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+yapp-client-core = { path = "../../crates/client-core" }
+yapp-play-pack = { path = "../../crates/play-pack" }
+# Games that no compiler would make.
+wasm-encoder = "0.254"
+wit-component = "0.254"
+wit-parser = "0.254"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

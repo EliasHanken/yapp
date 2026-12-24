@@ -1,0 +1,19 @@
+[package]
+name = "yapp-play-pack"
+version = "0.0.1"
+description = "Builds a Play box game written in Rust into one file."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+yapp-box-game = { path = "../box-game" }
+anyhow = "1"
+tempfile = "3"
+# Turns what Rust makes for wasm32 into a component. The version Wasmtime has.
+wit-component = "0.254"
+
+[lints]
+workspace = true

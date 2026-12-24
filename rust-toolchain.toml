@@ -1,4 +1,6 @@
 [toolchain]
 channel = "1.100.0"
 components = ["rustfmt", "clippy"]
+# What a Play box game is built for (games/, docs/plans/2026-12-24-play-box.md).
+targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

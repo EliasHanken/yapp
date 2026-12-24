@@ -1,0 +1,167 @@
+/// What YAPP and a game say to each other (docs/plans/2026-12-24-play-box.md).
+/// Until 1.0 a new version may break it: we build every game ourselves until then.
+///
+/// A game has two halves. `rules` runs once and decides everything. `screen` runs in the box
+/// of each person who plays, and only draws. Both are plain functions: what happened goes in,
+/// what to do comes out. `log` is the one thing they may call.
+package yapp:play@0.1.0;
+
+interface types {
+  /// A place at the table, 0 to 15.
+  type seat = u8;
+  /// Milliseconds the game has been running. The only clock it has.
+  type millis = u64;
+
+  record player {
+    seat: seat,
+    /// As YAPP shows it, on one line. No account, no picture.
+    name: string,
+  }
+
+  /// Every game is 640 wide and 360 high, and the app scales it.
+  record area { x: f32, y: f32, w: f32, h: f32 }
+}
+
+/// The half that decides.
+world rules {
+  use types.{seat, millis, player};
+
+  /// For whoever wrote the game. 200 characters, 10 a second; more is dropped.
+  import log: func(line: string);
+
+  record said {
+    seat: seat,
+    /// Counts a seat's messages from 1. The screen is told the last one you heard.
+    number: u32,
+    what: list<u8>,
+  }
+
+  variant event {
+    /// Took a seat, or came back to it. Tell them everything they may know.
+    sat(player),
+    said(said),
+  }
+
+  variant to { everyone, one(seat) }
+
+  record message {
+    to: to,
+    what: list<u8>,
+  }
+
+  record standing {
+    seat: seat,
+    /// 1 is best; two can share a place.
+    place: u8,
+    points: s32,
+  }
+
+  variant order {
+    /// Arrives, and in order. 16 KiB at most.
+    tell(message),
+    /// How things stand now: a newer one takes the place of one still waiting. 4 KiB at most.
+    show(message),
+    /// The round is over.
+    finish(list<standing>),
+  }
+
+  /// Once, before anything else. All chance comes from the seed.
+  export start: func(seed: u64);
+  /// At each tick. A game without ticks: when something happened.
+  export step: func(now: millis, what: list<event>) -> list<order>;
+}
+
+/// The half that draws.
+world screen {
+  use types.{seat, millis, player, area};
+
+  import log: func(line: string);
+
+  // What happened.
+
+  record table {
+    you: seat,
+    players: list<player>,
+    /// The person's theme is a dark one.
+    dark: bool,
+    /// The person asked for less motion.
+    calm: bool,
+  }
+
+  record control {
+    /// Its number in the game's note, from 0. Never the key itself.
+    number: u8,
+    down: bool,
+  }
+
+  record shown {
+    /// The last of your messages the rules had heard when they sent this.
+    heard: u32,
+    what: list<u8>,
+  }
+
+  variant event {
+    /// First of all, and whenever something in it changed.
+    table(table),
+    control(control),
+    told(list<u8>),
+    shown(shown),
+  }
+
+  // What to draw.
+
+  /// The person's own theme, light or dark.
+  enum theme { ink, quiet, paper, raised, edge, accent, on-accent }
+
+  variant colour {
+    theme(theme),
+    /// Red, green, blue and how solid, eight bits each, red first.
+    rgba(u32),
+  }
+
+  record block {
+    at: area,
+    radius: f32,
+    fill: colour,
+  }
+
+  enum align { start, middle, end }
+
+  /// One line in the app's font, cut with "…" where it doesn't fit.
+  record text {
+    at: area,
+    /// From 4 to 200, and drawn in the nearest of the app's 18 sizes. Each different character
+    /// counts once for each size, and a game that draws too many is ended: there is room for
+    /// 5,000 at size 20, and 50 at 200.
+    size: f32,
+    bold: bool,
+    align: align,
+    colour: colour,
+    /// 200 characters at most.
+    words: string,
+  }
+
+  variant item { block(block), text(text) }
+
+  record change {
+    /// 0 to 7; a higher one lies on top.
+    layer: u8,
+    /// Put the items on top of what's there, instead of in its place.
+    add: bool,
+    items: list<item>,
+  }
+
+  record picture {
+    /// Only the layers that changed: the app keeps the others as they were. 64 at most.
+    changes: list<change>,
+    /// For the rules. 1 KiB at most each.
+    say: list<list<u8>>,
+    /// For screen readers, when something happened that can't be known without looking.
+    aloud: option<string>,
+  }
+
+  /// Once, before anything else.
+  export start: func(seed: u64);
+  /// When the app is about to draw.
+  export frame: func(now: millis, what: list<event>) -> picture;
+}
