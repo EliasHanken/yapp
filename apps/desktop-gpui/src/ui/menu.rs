@@ -25,6 +25,7 @@ mod fit;
 mod hands;
 mod lit;
 mod model;
+mod owner;
 mod row;
 mod slider;
 mod state;
@@ -33,9 +34,9 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, RenderOnce, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions,
-    anchored, deferred, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 
 pub use context::{ContextMenu, Edge, ShowMenu};
@@ -49,6 +50,7 @@ use aim::MARGIN;
 use beside::{Beside, highest};
 use hands::Hands;
 use lit::Rows;
+use owner::{Action, Reach, reach};
 use row::Look;
 
 actions!(
@@ -167,6 +169,26 @@ impl<A> MenuItem<A> {
         self.enabled = enabled;
         self
     }
+
+    /// The same, with its action as the menu keeps it.
+    fn plain(self) -> MenuItem<Action>
+    where
+        A: PartialEq + 'static,
+    {
+        MenuItem {
+            action: Action::of(self.action),
+            label: self.label,
+            detail: self.detail,
+            glyph: self.glyph,
+            lead: self.lead,
+            keys: self.keys,
+            hint: self.hint,
+            checked: self.checked,
+            danger: self.danger,
+            enabled: self.enabled,
+            submenu: self.submenu.map(|menu| Box::new(menu.plain())),
+        }
+    }
 }
 
 enum Entry<A> {
@@ -184,6 +206,25 @@ pub struct Menu<A> {
     name: SharedString,
     entries: Vec<Entry<A>>,
     width: f32,
+}
+
+impl<A: PartialEq + 'static> Menu<A> {
+    /// The same, with its actions as the menu keeps them.
+    fn plain(self) -> Menu<Action> {
+        let entries = self.entries.into_iter().map(|entry| match entry {
+            Entry::Back => Entry::Back,
+            Entry::Item(item) => Entry::Item(item.plain()),
+            Entry::Slider(slider) => Entry::Slider(slider.plain()),
+            Entry::Separator => Entry::Separator,
+            Entry::Note(text, color) => Entry::Note(text, color),
+        });
+        Menu {
+            entries: entries.collect(),
+            id: self.id,
+            name: self.name,
+            width: self.width,
+        }
+    }
 }
 
 impl<A: Clone + PartialEq + 'static> Menu<A> {
@@ -236,7 +277,15 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         t: &Theme,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        let (mut menus, levels) = self.fitted(t, cx).open_ones(state);
+        let reach = reach(slot, on, cx);
+        self.plain().fitted(t, cx).drawn(state, reach, t)
+    }
+}
+
+/// The same for every owner and all actions, so it's in the app once.
+impl Menu<Action> {
+    fn drawn(self, state: &MenuState, reach: Reach, t: &Theme) -> Stateful<Div> {
+        let (mut menus, levels) = self.open_ones(state);
         let in_place = |i: usize| state.levels.get(i).is_some_and(|l| l.in_place.get());
         let last = menus.len() - 1;
         let drawn = (0..=last).filter(|&i| i == last || !in_place(i + 1));
@@ -246,8 +295,7 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         let waits = waits && state.levels[last].lit_among(&levels[last]).is_none();
         let keyed = if waits { last - 1 } else { last };
         let hands = Rc::new(Hands {
-            slot: Box::new(slot),
-            on: Box::new(on),
+            reach,
             levels,
             drawn: drawn.clone(),
             keyed,
@@ -256,13 +304,13 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
         // From the last to the first, each beside its row in the one before.
         let mut beside = None;
         for (nth, &i) in drawn.iter().enumerate().rev() {
-            let menu = menus.remove(i).draw(i, beside.take(), state, &hands, t, cx);
+            let menu = menus.remove(i).draw(i, beside.take(), state, &hands, t);
             // The menu the keys are in has focus: a screen reader follows what's lit only
             // inside that, and a submenu isn't inside the menu it's beside.
             let menu = menu.when(i == keyed, |menu| menu.track_focus(state.focus()));
             menus.truncate(i);
             let Some(before) = nth.checked_sub(1).map(|n| drawn[n]) else {
-                return with_keys(menu, &hands, cx);
+                return with_keys(menu, &hands);
             };
             // It's where the submenu of the menu before is, if not that one itself.
             let place = &state.levels[before + 1];
@@ -280,7 +328,7 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
 
     /// This menu and the submenus open from it, each after the one it was opened from, and
     /// their rows. One whose item has gone isn't open any more, nor what it led to.
-    fn open_ones(self, state: &MenuState) -> (Vec<Self>, Vec<Rows<A>>) {
+    fn open_ones(self, state: &MenuState) -> (Vec<Self>, Vec<Rows>) {
         let mut rows = vec![Rows::of(&self, None)];
         let mut menus = vec![self];
         for level in &state.levels[1..] {
@@ -311,14 +359,13 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
 
     /// Menu `depth` of the open ones: its panel and rows, `beside` the one whose submenu
     /// that is.
-    fn draw<V: 'static>(
+    fn draw(
         self,
         depth: usize,
         mut beside: Option<Beside>,
         state: &MenuState,
-        hands: &Rc<Hands<V, A>>,
+        hands: &Rc<Hands>,
         t: &Theme,
-        cx: &mut Context<V>,
     ) -> Stateful<Div> {
         let c = t.colors;
         let (level, rows) = (&state.levels[depth], &hands.levels[depth]);
@@ -354,12 +401,13 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
                 }
                 Entry::Slider(slider) => {
                     let set = hands.clone();
-                    let set: slider::Set<V, A> = Rc::new(move |this, action, window, cx| {
-                        (set.on)(this, MenuEvent::Chose(action), window, cx)
+                    let set: slider::Set = Rc::new(move |action, window, cx| {
+                        let chose = || MenuEvent::Chose(action.clone());
+                        set.act(|_, owner, w| owner.tell(chose(), w), window, cx)
                     });
                     let area = room.id(SharedString::from(format!("{id}-row")));
-                    let slider = slider::row(slider, id, look.lit, set, t, cx);
-                    return under_pointer(area, (depth, i), hands, cx)
+                    let slider = slider::row(slider, id, look.lit, set, t);
+                    return under_pointer(area, (depth, i), hands)
                         .child(slider)
                         .into_any_element();
                 }
@@ -376,8 +424,8 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
             };
             let beside = beside.take_if(|_| open == Some(i));
             let beside = beside.map(|b| deferred(b).with_priority(depth + 2));
-            under_pointer(area, (depth, i), hands, cx)
-                .when(can, |area| pressable(area, (depth, i), hands, cx))
+            under_pointer(area, (depth, i), hands)
+                .when(can, |area| pressable(area, (depth, i), hands))
                 .child(row.children(beside))
                 .into_any_element()
         });
@@ -391,11 +439,9 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
             // A press on the menu stays in it: a click on an item would otherwise also reach
             // what's under it.
             .occlude()
-            .on_any_mouse_down(
-                cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-                    pressed.pressed_inside(this, press, window, cx)
-                }),
-            )
+            .on_any_mouse_down(move |press, window, cx| {
+                pressed.act(|h, owner, w| h.pressed_inside(owner, press, w), window, cx)
+            })
             .w(px(self.width))
             .min_h(level.at_least)
             .py(Theme::space(1))
@@ -412,70 +458,68 @@ impl<A: Clone + PartialEq + 'static> Menu<A> {
 }
 
 /// Row `i` of menu `depth`, `area`, hears the pointer come and go.
-fn under_pointer<V: 'static, A: Clone + PartialEq + 'static>(
+fn under_pointer(
     area: Stateful<Div>,
     (depth, i): (usize, usize),
-    hands: &Rc<Hands<V, A>>,
-    cx: &mut Context<V>,
+    hands: &Rc<Hands>,
 ) -> Stateful<Div> {
     let (moves, leaves) = (hands.clone(), hands.clone());
-    area.on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
-        moves.moved(this, (depth, i), e, window, cx)
-    }))
-    .on_hover(cx.listener(move |this, over: &bool, _, _| {
+    area.on_mouse_move(move |e, window, cx| {
+        moves.act(|h, owner, w| h.moved(owner, (depth, i), e, w), window, cx)
+    })
+    .on_hover(move |over, window, cx| {
         if !over {
-            leaves.left(this, depth, i)
+            leaves.act(|h, owner, _| h.left(owner, depth, i), window, cx)
         }
-    }))
+    })
 }
 
 /// ...and presses.
-fn pressable<V: 'static, A: Clone + PartialEq + 'static>(
-    area: Stateful<Div>,
-    (depth, i): (usize, usize),
-    hands: &Rc<Hands<V, A>>,
-    cx: &mut Context<V>,
-) -> Stateful<Div> {
+fn pressable(area: Stateful<Div>, (depth, i): (usize, usize), hands: &Rc<Hands>) -> Stateful<Div> {
     let (pressed, clicked) = (hands.clone(), hands.clone());
-    area.on_mouse_down(
-        MouseButton::Left,
-        cx.listener(move |this, press: &MouseDownEvent, _, _| {
-            pressed.pressed(this, depth, i, press.position)
-        }),
-    )
-    .on_click(cx.listener(move |this, click, window, cx| {
-        clicked.clicked(this, (depth, i), click, window, cx)
-    }))
+    area.on_mouse_down(MouseButton::Left, move |press, window, cx| {
+        let at = press.position;
+        pressed.act(|h, owner, _| h.pressed(owner, depth, i, at), window, cx)
+    })
+    .on_click(move |click, window, cx| {
+        clicked.act(
+            |h, owner, w| h.clicked(owner, (depth, i), click, w),
+            window,
+            cx,
+        )
+    })
 }
 
 /// `menu`, the first of the open ones, has the keys for all of them.
-fn with_keys<V: 'static, A: Clone + PartialEq + 'static>(
-    menu: Stateful<Div>,
-    hands: &Rc<Hands<V, A>>,
-    cx: &mut Context<V>,
-) -> Stateful<Div> {
+fn with_keys(menu: Stateful<Div>, hands: &Rc<Hands>) -> Stateful<Div> {
     macro_rules! on {
-        (|$hands:ident, $this:ident, $window:ident, $cx:ident| $does:expr) => {{
-            let $hands = hands.clone();
-            cx.listener(move |$this, _, $window, $cx| $does)
+        (|$hands:ident, $owner:ident, $w:ident| $does:expr) => {{
+            let hands = hands.clone();
+            move |_, window, cx| {
+                hands.act(
+                    |$hands, $owner, $w| {
+                        $does;
+                    },
+                    window,
+                    cx,
+                )
+            }
         }};
     }
     let outside = hands.clone();
     menu.key_context(KEY_CONTEXT)
-        .on_action::<Down>(on!(|h, this, _w, cx| h.step(this, 1, cx)))
-        .on_action::<Up>(on!(|h, this, _w, cx| h.step(this, -1, cx)))
-        .on_action::<First>(on!(|h, this, w, cx| h.end(this, false, w, cx)))
-        .on_action::<Last>(on!(|h, this, w, cx| h.end(this, true, w, cx)))
-        .on_action::<Less>(on!(|h, this, w, cx| h.less(this, w, cx)))
-        .on_action::<More>(on!(|h, this, w, cx| h.more(this, w, cx)))
-        .on_action::<Choose>(on!(|h, this, w, cx| h.choose(this, w, cx)))
-        .on_action::<Dismiss>(on!(|h, this, w, cx| h.leave(this, w, cx)))
-        .on_action::<GoBack>(on!(|h, this, w, cx| h.leave(this, w, cx)))
-        .on_mouse_down_out(
-            cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-                outside.pressed_outside(this, press, window, cx)
-            }),
-        )
+        .on_action::<Down>(on!(|h, owner, _w| h.step(owner, 1)))
+        .on_action::<Up>(on!(|h, owner, _w| h.step(owner, -1)))
+        .on_action::<First>(on!(|h, owner, w| h.end(owner, false, w)))
+        .on_action::<Last>(on!(|h, owner, w| h.end(owner, true, w)))
+        .on_action::<Less>(on!(|h, owner, w| h.less(owner, w)))
+        .on_action::<More>(on!(|h, owner, w| h.more(owner, w)))
+        .on_action::<Choose>(on!(|h, owner, w| h.choose(owner, w)))
+        .on_action::<Dismiss>(on!(|h, owner, w| h.leave(owner, w)))
+        .on_action::<GoBack>(on!(|h, owner, w| h.leave(owner, w)))
+        .on_mouse_down_out(move |press, window, cx| {
+            outside.act(|h, owner, w| h.pressed_outside(owner, press, w), window, cx)
+        })
 }
 
 /// `menu` floating over the window, kept inside it: from its owner's corner (`anchor`)

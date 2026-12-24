@@ -2,25 +2,24 @@
 //! and go while a menu is open (a scheduled message is sent, a channel gets something to
 //! mark as read), and what's lit must never become another one by that.
 
-use std::any::Any;
 use std::cell::Cell;
-use std::rc::Rc;
 
 use gpui::{Pixels, px};
 
 use super::model::MenuModel;
+use super::owner::Action;
 use super::slider::Mover;
 use super::{Entry, Menu};
 
 /// The entries of one draw, as far as the keys and the pointer need them.
-pub(super) struct Rows<A> {
+pub(super) struct Rows {
     /// What each does; none for the way back, a line or words.
-    pub(super) actions: Vec<Option<A>>,
+    pub(super) actions: Vec<Option<Action>>,
     pub(super) choosable: Vec<bool>,
     /// The submenu it opens, if any.
     pub(super) opens: Vec<Option<Submenu>>,
     /// How it's moved, for a slider.
-    pub(super) sliders: Vec<Option<Mover<A>>>,
+    pub(super) sliders: Vec<Option<Mover>>,
     /// It starts with the way back.
     pub(super) inside: bool,
     /// The row this menu was opened from, in the one before.
@@ -35,7 +34,7 @@ pub(super) struct Submenu {
 }
 
 impl Submenu {
-    fn of<A: Clone + 'static>(menu: &Menu<A>) -> Self {
+    fn of(menu: &Menu<Action>) -> Self {
         let rows = Rows::of(menu, None);
         let first = rows.choosable.iter().position(|&c| c);
         Submenu {
@@ -45,9 +44,9 @@ impl Submenu {
     }
 }
 
-impl<A: Clone + 'static> Rows<A> {
+impl Rows {
     /// Those of `menu`, opened from row `opener` of the one before.
-    pub(super) fn of(menu: &Menu<A>, opener: Option<usize>) -> Self {
+    pub(super) fn of(menu: &Menu<Action>, opener: Option<usize>) -> Self {
         let entries = &menu.entries;
         let actions = entries.iter().map(|e| match e {
             Entry::Item(item) => Some(item.action.clone()),
@@ -82,24 +81,23 @@ impl<A: Clone + 'static> Rows<A> {
 #[derive(Clone)]
 pub(super) struct Lit {
     /// Its action, if it has one.
-    action: Option<Rc<dyn Any>>,
+    action: Option<Action>,
     /// Where it was drawn last.
     at: Cell<usize>,
 }
 
 impl Lit {
-    pub(super) fn new<A: Clone + 'static>(at: usize, rows: &Rows<A>) -> Self {
-        let action = rows.actions[at].clone();
+    pub(super) fn new(at: usize, rows: &Rows) -> Self {
         Lit {
-            action: action.map(|a| Rc::new(a) as Rc<dyn Any>),
+            action: rows.actions[at].clone(),
             at: Cell::new(at),
         }
     }
 
     /// Where it is among `rows`, unless it's gone.
-    pub(super) fn itself<A: PartialEq + 'static>(&self, rows: &Rows<A>) -> Option<usize> {
-        let action = self.action.as_ref().and_then(|a| a.downcast_ref::<A>());
-        let is = |i: usize| rows.actions[i].as_ref() == action;
+    pub(super) fn itself(&self, rows: &Rows) -> Option<usize> {
+        let action = &self.action;
+        let is = |i: usize| rows.actions[i] == *action;
         let (at, n) = (self.at.get(), rows.actions.len());
         let found = match (at < n && is(at), action) {
             (true, _) => Some(at),
@@ -111,7 +109,7 @@ impl Lit {
     }
 
     /// Where it is among `rows`: itself, or once it's gone the nearest that can be chosen.
-    pub(super) fn among<A: PartialEq + 'static>(&self, rows: &Rows<A>) -> Option<usize> {
+    pub(super) fn among(&self, rows: &Rows) -> Option<usize> {
         let (at, n) = (self.at.get(), rows.actions.len());
         let nearest = || {
             let mut near = (at..n).chain((0..at.min(n)).rev());
@@ -124,11 +122,7 @@ impl Lit {
 }
 
 /// `change` the highlight, which is on `lit` now, among `rows`.
-pub(super) fn change<A: Clone + PartialEq + 'static>(
-    lit: &mut Option<Lit>,
-    rows: &Rows<A>,
-    change: impl FnOnce(&mut MenuModel),
-) {
+pub(super) fn change(lit: &mut Option<Lit>, rows: &Rows, change: impl FnOnce(&mut MenuModel)) {
     let mut model = MenuModel::on(lit.as_ref().and_then(|lit| lit.among(rows)));
     change(&mut model);
     *lit = model.highlighted().map(|at| Lit::new(at, rows));

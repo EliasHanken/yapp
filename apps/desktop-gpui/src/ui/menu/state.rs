@@ -81,25 +81,17 @@ impl Level {
     }
 
     /// Which of `rows` is lit.
-    pub(super) fn lit_among<A: PartialEq + 'static>(&self, rows: &Rows<A>) -> Option<usize> {
+    pub(super) fn lit_among(&self, rows: &Rows) -> Option<usize> {
         self.lit.as_ref()?.among(rows)
     }
 
     /// `change` what's lit among `rows`.
-    pub(super) fn light<A: Clone + PartialEq + 'static>(
-        &mut self,
-        rows: &Rows<A>,
-        change: impl FnOnce(&mut MenuModel),
-    ) {
+    pub(super) fn light(&mut self, rows: &Rows, change: impl FnOnce(&mut MenuModel)) {
         lit::change(&mut self.lit, rows, change);
     }
 
     /// The keys move: what's lit after it is one you can see.
-    pub(super) fn move_to<A: Clone + PartialEq + 'static>(
-        &mut self,
-        rows: &Rows<A>,
-        to: impl FnOnce(&mut MenuModel),
-    ) {
+    pub(super) fn move_to(&mut self, rows: &Rows, to: impl FnOnce(&mut MenuModel)) {
         self.light(rows, to);
         self.show_lit.set(true);
     }
