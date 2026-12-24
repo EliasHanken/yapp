@@ -1,6 +1,6 @@
 //! The banner in the shell's channel list: where it is, and what it takes.
 
-use gpui::{Modifiers, Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext, point, size};
+use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, point, size};
 use yapp_client_core::LooksShown;
 use yapp_domain::Role;
 
@@ -68,11 +68,11 @@ fn it_is_under_the_name_over_every_row_and_scrolls_away(cx: &mut TestAppContext)
     assert!(lower >= banner.size.height - Theme::space(3), "{lower:?}");
     assert!(row.top() >= banner.bottom(), "nothing lies on it");
 
-    o.cx.simulate_event(ScrollWheelEvent {
+    o.cx.simulate_event(ScrollEvent {
         position: list.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
         modifiers: Modifiers::default(),
-        ..ScrollWheelEvent::default()
+        ..ScrollEvent::default()
     });
     let scrolled = covers(&mut o, "workspace-banner").expect("still drawn");
     assert!(scrolled.top() < list.top(), "it goes with the rows");
