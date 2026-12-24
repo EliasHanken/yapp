@@ -77,6 +77,25 @@ impl Headless {
             }
         })
     }
+
+    /// Something like speech, for trying the app without a microphone: a voice's overtones
+    /// in syllables, and a breath after every few.
+    #[cfg(any(test, debug_assertions, feature = "testing"))]
+    pub fn speech() -> Say {
+        Arc::new(|n, frame| {
+            let start = n * SAMPLES_PER_FRAME as u64;
+            for (i, sample) in frame.iter_mut().enumerate() {
+                let t = (start + i as u64) as f64 / f64::from(SAMPLE_RATE);
+                let voice: f64 = (1..=5)
+                    .map(|n| (TAU * 140.0 * f64::from(n) * t).sin() / f64::from(n))
+                    .sum();
+                let syllable = (TAU * 2.2 * t).sin().max(0.0);
+                let breath = if t % 3.0 < 2.3 { 1.0 } else { 0.0 };
+                // In range: the overtones add up to less than 2.3.
+                *sample = (voice * syllable * breath * 6_500.0) as i16;
+            }
+        })
+    }
 }
 
 /// Sends `say`'s frames into `source` at real time, through `processor` as a microphone's

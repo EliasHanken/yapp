@@ -147,6 +147,7 @@ mod rail;
 #[cfg(test)]
 mod reach_tests;
 mod reactions;
+mod real_devices;
 mod recovery_sheet;
 mod reminders;
 mod remote;

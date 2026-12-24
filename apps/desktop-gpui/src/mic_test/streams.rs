@@ -12,18 +12,72 @@ use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{FromSample, I24, SampleFormat, SizedSample, U24};
 use yapp_client_core::call::VoiceSetup;
 
+#[cfg(any(test, debug_assertions))]
+use super::pretend::{self, Pretend};
+use crate::real_devices;
+
 /// Frames converted at a time; a bigger block from the system goes in several.
 const BLOCK_FRAMES: usize = 1024;
 
-/// An open stream, and whether it has failed for good (unplugged, taken away).
-pub struct Stream {
-    _stream: cpal::Stream,
-    broken: Arc<AtomicBool>,
+/// The microphone and speakers to open, by name; `None` is the system default.
+#[derive(Debug, Clone)]
+pub struct Devices {
+    pub input: Option<String>,
+    pub output: Option<String>,
+    /// Nothing real is opened: generated sound stands in.
+    #[cfg(any(test, debug_assertions))]
+    pub pretend: Option<Pretend>,
+}
+
+impl Devices {
+    /// These, or what stands in for all devices in this run.
+    pub fn named(input: Option<String>, output: Option<String>) -> Devices {
+        Devices {
+            input,
+            output,
+            #[cfg(any(test, debug_assertions))]
+            pretend: Pretend::wanted(),
+        }
+    }
+
+    /// The microphone, not yet open.
+    pub fn microphone(&self) -> Result<Picked, String> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(pretend) = self.pretend {
+            return Ok(Picked::made_up(pretend, String::new()));
+        }
+        input(self.input.as_deref())
+    }
+
+    /// The speakers, not yet open.
+    pub fn speakers(&self) -> Result<Picked, String> {
+        #[cfg(any(test, debug_assertions))]
+        if let Some(pretend) = self.pretend {
+            // By name, as you'd hear nothing of yourself through speakers.
+            return Ok(Picked::made_up(pretend, "Made-up headphones".to_owned()));
+        }
+        output(self.output.as_deref())
+    }
+}
+
+/// An open stream: closed when it's dropped.
+pub enum Stream {
+    Real {
+        _stream: cpal::Stream,
+        broken: Arc<AtomicBool>,
+    },
+    #[cfg(any(test, debug_assertions))]
+    MadeUp(pretend::Running),
 }
 
 impl Stream {
+    /// Whether it has failed for good (unplugged, taken away).
     pub fn is_broken(&self) -> bool {
-        self.broken.load(Ordering::Relaxed)
+        match self {
+            Stream::Real { broken, .. } => broken.load(Ordering::Relaxed),
+            #[cfg(any(test, debug_assertions))]
+            Stream::MadeUp(running) => running.is_broken(),
+        }
     }
 }
 
@@ -48,16 +102,24 @@ macro_rules! for_format {
 
 /// A microphone or speakers picked, not yet open: what rate they'll run at is known.
 pub struct Picked {
-    device: cpal::Device,
-    config: cpal::StreamConfig,
-    format: SampleFormat,
-    /// The device's name.
+    device: Device,
+    /// The device's name; empty for a made-up microphone, so nothing is kept for it.
     pub name: String,
     /// Its frames a second.
     pub rate: u32,
     /// Whether it's the device asked for (`false`: that one wasn't found by name, and
     /// this is the system default).
     pub as_asked: bool,
+}
+
+enum Device {
+    Real {
+        device: cpal::Device,
+        config: cpal::StreamConfig,
+        format: SampleFormat,
+    },
+    #[cfg(any(test, debug_assertions))]
+    MadeUp(Pretend),
 }
 
 /// What to say when the system doesn't let the app use the microphone on `os`
@@ -94,12 +156,13 @@ fn is_refusal(kind: cpal::ErrorKind, said: &str) -> bool {
 /// work at, and one rate for both, so nothing has to be converted.
 const PREFERRED_RATE: u32 = 48_000;
 
+/// A view test that opens Settings › Voice gets as far as opening the microphone.
+const NOT_IN_THIS_RUN: &str = "this run opens no audio devices";
+
 /// The microphone named `name` (the default when it's `None` or not found).
-pub fn input(name: Option<&str>) -> Result<Picked, String> {
-    // A view test that opens Settings › Voice gets this far (the meter starts): tests
-    // never open a real microphone or speakers on the machine running them.
-    if cfg!(test) {
-        return Err("tests don't open audio devices".to_owned());
+fn input(name: Option<&str>) -> Result<Picked, String> {
+    if !real_devices::allowed() {
+        return Err(NOT_IN_THIS_RUN.to_owned());
     }
     let host = cpal::default_host();
     let named = name.and_then(|name| {
@@ -120,11 +183,9 @@ pub fn input(name: Option<&str>) -> Result<Picked, String> {
 }
 
 /// The speakers named `name` (the default when it's `None` or not found).
-pub fn output(name: Option<&str>) -> Result<Picked, String> {
-    // A view test that opens Settings › Voice gets this far (the meter starts): tests
-    // never open a real microphone or speakers on the machine running them.
-    if cfg!(test) {
-        return Err("tests don't open audio devices".to_owned());
+fn output(name: Option<&str>) -> Result<Picked, String> {
+    if !real_devices::allowed() {
+        return Err(NOT_IN_THIS_RUN.to_owned());
     }
     let host = cpal::default_host();
     let named = name.and_then(|name| {
@@ -170,16 +231,28 @@ fn picked(device: cpal::Device, config: cpal::SupportedStreamConfig, as_asked: b
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
     Picked {
-        device,
         rate: config.sample_rate,
-        config,
-        format,
+        device: Device::Real {
+            device,
+            config,
+            format,
+        },
         name,
         as_asked,
     }
 }
 
 impl Picked {
+    #[cfg(any(test, debug_assertions))]
+    fn made_up(pretend: Pretend, name: String) -> Picked {
+        Picked {
+            device: Device::MadeUp(pretend),
+            name,
+            rate: pretend::RATE,
+            as_asked: true,
+        }
+    }
+
     /// `setup`, made for the microphone asked for, at this one.
     pub fn setup_there(&self, setup: VoiceSetup) -> VoiceSetup {
         match self.as_asked {
@@ -194,16 +267,23 @@ impl Picked {
     where
         F: FnMut(&[f32], usize) + Send + 'static,
     {
-        let broken = Arc::new(AtomicBool::new(false));
-        let stream = for_format!(
-            self.format,
-            build_input(&self.device, &self.config, &broken, heard)
-        )?;
-        stream.play().map_err(|e| no_input(&e))?;
-        Ok(Stream {
-            _stream: stream,
-            broken,
-        })
+        match &self.device {
+            Device::Real {
+                device,
+                config,
+                format,
+            } => {
+                let broken = Arc::new(AtomicBool::new(false));
+                let stream = for_format!(*format, build_input(device, config, &broken, heard))?;
+                stream.play().map_err(|e| no_input(&e))?;
+                Ok(Stream::Real {
+                    _stream: stream,
+                    broken,
+                })
+            }
+            #[cfg(any(test, debug_assertions))]
+            Device::MadeUp(pretend) => pretend.open_microphone(heard).map(Stream::MadeUp),
+        }
     }
 
     /// Opens it as speakers, playing what `fill` gives for each block: interleaved
@@ -212,16 +292,23 @@ impl Picked {
     where
         F: FnMut(&mut [f32], usize) + Send + 'static,
     {
-        let broken = Arc::new(AtomicBool::new(false));
-        let stream = for_format!(
-            self.format,
-            build_output(&self.device, &self.config, &broken, fill)
-        )?;
-        stream.play().map_err(|e| e.to_string())?;
-        Ok(Stream {
-            _stream: stream,
-            broken,
-        })
+        match &self.device {
+            Device::Real {
+                device,
+                config,
+                format,
+            } => {
+                let broken = Arc::new(AtomicBool::new(false));
+                let stream = for_format!(*format, build_output(device, config, &broken, fill))?;
+                stream.play().map_err(|e| e.to_string())?;
+                Ok(Stream::Real {
+                    _stream: stream,
+                    broken,
+                })
+            }
+            #[cfg(any(test, debug_assertions))]
+            Device::MadeUp(pretend) => pretend.open_speakers(fill).map(Stream::MadeUp),
+        }
     }
 }
 

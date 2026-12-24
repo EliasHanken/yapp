@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use yapp_media_livekit::clips::{Recorded, Recorder, recorder};
 
-use super::devices::{Devices, Open};
+use super::devices::Devices;
 use super::patience::Patience;
+use crate::mic_test::streams::Stream;
 
 /// How often what was heard is encoded: far less than the second its queue holds.
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 50 });
@@ -221,7 +222,7 @@ fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
 
 /// Close `microphone`, which is `in_use` until then; false if that takes too long.
 /// Elsewhere, as it may never be done.
-fn close(microphone: Open, in_use: Arc<()>) -> bool {
+fn close(microphone: Stream, in_use: Arc<()>) -> bool {
     let (closed, is_closed) = mpsc::channel();
     // Without a thread for it, it's closed right here.
     let closing = std::thread::Builder::new()
@@ -242,7 +243,7 @@ fn close(microphone: Open, in_use: Arc<()>) -> bool {
 /// purpose is given up soon, and any other never: a slow machine may stop for that long.
 fn stuck_after(#[cfg_attr(not(test), expect(unused))] devices: &Devices) -> Duration {
     #[cfg(test)]
-    return match devices.pretend {
+    return match devices.picked.pretend {
         Some(super::pretend::Pretend::Stuck) => Duration::from_secs(2),
         _ => Duration::MAX,
     };
@@ -275,16 +276,16 @@ fn run(
         #[cfg_attr(not(test), expect(unused_mut))]
         let (mut recorder, mut feed) = recorder(setup, rate)?;
         #[cfg(test)]
-        if devices.pretend == Some(super::pretend::Pretend::NearlyFull) {
+        if devices.picked.pretend == Some(super::pretend::Pretend::NearlyFull) {
             let nearly = yapp_protocol::voice_messages::LONGEST - Duration::from_secs(1);
             recorder.pretend_recorded(nearly)?;
         }
         #[cfg(test)]
-        if devices.pretend == Some(super::pretend::Pretend::SlowToEncode) {
+        if devices.picked.pretend == Some(super::pretend::Pretend::SlowToEncode) {
             recorder.pretend_slow(Duration::from_millis(30));
         }
         #[cfg(test)]
-        if devices.pretend == Some(super::pretend::Pretend::LineFails) {
+        if devices.picked.pretend == Some(super::pretend::Pretend::LineFails) {
             recorder.pretend_line_fails();
         }
         made = Some(recorder);
@@ -332,7 +333,7 @@ fn run(
 /// Record until something ends it, also no sound for `stuck_after`, and say what. `None`
 /// once nobody wants it any more.
 fn go_on(
-    microphone: &Open,
+    microphone: &Stream,
     recorder: &mut Recorder,
     stuck_after: Duration,
     shared: &Shared,
@@ -379,13 +380,16 @@ mod tests {
 
     use super::super::pretend::{MAY_OPEN, Pretend};
     use super::*;
+    use crate::mic_test::streams;
 
     fn pretending(pretend: Pretend) -> Devices {
         Devices {
-            input: None,
-            output: None,
+            picked: streams::Devices {
+                input: None,
+                output: None,
+                pretend: Some(pretend),
+            },
             setup: NoiseSuppression::Off.into(),
-            pretend: Some(pretend),
         }
     }
 
@@ -493,7 +497,7 @@ mod tests {
         let running = opened.expect("a pretend microphone");
         let is_open = running.is_open();
         assert!(is_open());
-        assert!(close(Open::Pretend(running), Arc::default()));
+        assert!(close(Stream::MadeUp(running), Arc::default()));
         assert!(!is_open());
     }
 
@@ -659,10 +663,8 @@ mod tests {
 
     #[test]
     fn no_real_microphone_opens_in_a_test() {
-        let real = Devices {
-            pretend: None,
-            ..pretending(Pretend::Speech)
-        };
+        let mut real = pretending(Pretend::Speech);
+        real.picked.pretend = None;
         let outcome = outcome(&record(real));
         assert!(matches!(outcome.end, End::Failed(_)));
     }

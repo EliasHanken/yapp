@@ -334,6 +334,31 @@ mod tests {
         assert_eq!(talk(-6, 12), 1, "moved, and still too high");
     }
 
+    /// So it can be seen in the app without a microphone, whatever cleans up the sound.
+    #[test]
+    fn the_made_up_speech_is_kept_silent_by_a_line_too_high_and_then_said() {
+        use super::super::{IN_A_CALL, clock};
+        use NoiseSuppression::{Off, Standard, Strong};
+        for preset in [Off, Standard, Strong] {
+            let (mut processor, control) =
+                CaptureNoise::with_clock(Some(IN_A_CALL), clock::untimed());
+            let (events, mut rx) = CallEvents::channel();
+            let noise = CallNoise::new(control, Box::new(|_| {}), preset, events);
+            noise.silent_below(Some(0));
+            let speech = crate::Headless::speech();
+            let said = (0..1_500).any(|n| {
+                let mut frame = [0; FRAME];
+                speech(n, &mut frame);
+                let mut frame = frame.map(f32::from);
+                processor.process_frame(&mut frame);
+                noise.check();
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .any(|event| event == CallEvent::LineKeepsYouSilent)
+            });
+            assert!(said, "{preset:?}: not within 15 s");
+        }
+    }
+
     #[test]
     fn a_line_that_fails_tells_the_call_nobody_hears_you() {
         use super::super::line::Line;

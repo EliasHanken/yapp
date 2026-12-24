@@ -19,6 +19,8 @@
 //! the monitor's two sides meet in a lock-free queue.
 
 pub mod level;
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod pretend;
 pub mod session;
 pub(crate) mod streams;
 pub mod through;
@@ -29,7 +31,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use session::{Action, Event, Session};
-use streams::{Picked, Stream};
+use streams::{Devices, Picked, Stream};
 use through::Through;
 use yapp_client_core::call::{NoiseSuppression, VoiceLevel, VoiceSetup};
 use yapp_media_livekit::Monitor;
@@ -99,6 +101,17 @@ impl MicTest {
     /// Opens the microphone `input` (by name; `None` is the system default), its level
     /// shown as `setup` has it, to play you back on the speakers `output`.
     pub fn start(input: Option<String>, output: Option<String>, setup: VoiceSetup) -> MicTest {
+        #[cfg_attr(not(test), expect(unused_mut, reason = "tests change it"))]
+        let mut devices = Devices::named(input, output);
+        // Whatever test opens the page gets no microphone rather than a made-up one at work.
+        #[cfg(test)]
+        {
+            devices.pretend = None;
+        }
+        MicTest::start_with(devices, setup)
+    }
+
+    fn start_with(devices: Devices, setup: VoiceSetup) -> MicTest {
         let shared = Arc::new(Shared::default());
         *lock(&shared.silent_below) = setup.silent_below;
         shared.as_asked.store(true, Ordering::Relaxed);
@@ -108,7 +121,7 @@ impl MicTest {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("yapp-mic-test".into())
-                .spawn(move || run(&shared, input, output, setup, &rx))
+                .spawn(move || run(&shared, &devices, setup, &rx))
         };
         if let Err(e) = thread {
             set_status(
@@ -178,14 +191,8 @@ struct Open {
 
 /// The test's thread: open the microphone, then follow commands until the test is
 /// dropped. Everything it opened closes as it returns.
-fn run(
-    shared: &Arc<Shared>,
-    input: Option<String>,
-    output: Option<String>,
-    mut setup: VoiceSetup,
-    commands: &Receiver<Event>,
-) {
-    let mic = match streams::input(input.as_deref()) {
+fn run(shared: &Arc<Shared>, devices: &Devices, mut setup: VoiceSetup, commands: &Receiver<Event>) {
+    let mic = match devices.microphone() {
         Ok(mic) => mic,
         Err(e) => return failed(shared, &e),
     };
@@ -217,7 +224,7 @@ fn run(
                 Some(Action::Open(preset)) => {
                     // The microphone opens anew with the monitor in its callback.
                     drop(open);
-                    open = match monitored(&mic, output.as_deref(), setup, shared) {
+                    open = match monitored(&mic, devices, setup, shared) {
                         Ok(monitored) => monitored,
                         Err(why) => {
                             session = Session::Listening { preset };
@@ -309,15 +316,15 @@ fn listen(mic: &Picked, setup: VoiceSetup, shared: &Arc<Shared>) -> Result<Open,
     })
 }
 
-/// The microphone open with the monitor in its callback, playing on `output` as `setup`
+/// The microphone open with the monitor in its callback, playing on the speakers as `setup`
 /// has it. Refused (and why) if the speakers can't be had.
 fn monitored(
     mic: &Picked,
-    output: Option<&str>,
+    devices: &Devices,
     setup: VoiceSetup,
     shared: &Arc<Shared>,
 ) -> Result<Open, String> {
-    let speakers = streams::output(output)?;
+    let speakers = devices.speakers()?;
     let through = Through::of(&speakers.name);
     let (mut monitor, mut feed, mut playback) =
         yapp_media_livekit::monitor(setup, mic.rate, speakers.rate)?;
@@ -363,7 +370,64 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+    use pretend::Pretend;
+
+    /// What a test at a made-up microphone comes to say, once `done` likes it.
+    fn status_of(test: &MicTest, done: impl Fn(&Status) -> bool) -> Status {
+        let start = Instant::now();
+        loop {
+            let status = test.status();
+            if done(&status) || start.elapsed() > Duration::from_secs(20) {
+                return status;
+            }
+            std::thread::sleep(TICK);
+        }
+    }
+
+    fn at(pretend: Pretend) -> MicTest {
+        pretend.in_this_test();
+        MicTest::start_with(Devices::named(None, None), NoiseSuppression::Off.into())
+    }
+
+    #[test]
+    fn a_made_up_microphone_shows_a_level_and_plays_you_back_into_nothing() {
+        let test = at(Pretend::Speech);
+        assert_eq!(
+            status_of(&test, |s| *s != Status::Starting),
+            Status::Listening
+        );
+        let start = Instant::now();
+        while !test.heard_anything() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no sound");
+            std::thread::sleep(TICK);
+        }
+        test.send(Event::Start(NoiseSuppression::Off));
+        let heard = status_of(&test, |s| matches!(s, Status::Monitoring { .. }));
+        assert!(matches!(heard, Status::Monitoring { .. }), "{heard:?}");
+    }
+
+    #[test]
+    fn a_microphone_that_goes_away_is_said() {
+        let test = at(Pretend::Unplug);
+        let status = status_of(&test, |s| matches!(s, Status::Failed(_)));
+        assert_eq!(status, Status::Failed("the microphone stopped".into()));
+        let status = status_of(&at(Pretend::None), |s| *s != Status::Starting);
+        assert_eq!(status, Status::Failed("there's no microphone".into()));
+    }
+
+    /// Without one standing in, a run that may touch no device gets none.
+    #[test]
+    fn the_real_ones_are_refused_where_they_may_not_be_touched() {
+        let real = Devices {
+            pretend: None,
+            ..Devices::named(None, None)
+        };
+        assert!(real.microphone().is_err());
+        assert!(real.speakers().is_err());
+    }
 
     #[test]
     fn the_level_is_what_others_hear_with_the_microphones_own_behind_it() {

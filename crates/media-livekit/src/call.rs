@@ -129,6 +129,7 @@ impl LiveKitCall {
     ) -> Result<(Self, DevicesAtStart), CallError> {
         let LiveKitEngine {
             audio,
+            headless_volume,
             screens,
             cameras,
             voices,
@@ -168,7 +169,8 @@ impl LiveKitCall {
                 );
                 // No audio processing here: what is said goes through our processor
                 // alone, before it is sent.
-                let (processor, control) = CaptureNoise::with_clock(None, headless.pace.clock());
+                let (processor, control) =
+                    CaptureNoise::with_clock(headless_volume, headless.pace.clock());
                 (
                     RtcAudioSource::Native(source.clone()),
                     None,

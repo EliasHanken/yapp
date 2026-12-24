@@ -117,6 +117,9 @@ use crate::even::EvenVoices;
 #[derive(Clone)]
 pub struct LiveKitEngine {
     audio: Audio,
+    /// How far a call without devices turns the voice up ([`noise::IN_A_CALL`]). `None`: it
+    /// sends what it says as it is.
+    headless_volume: Option<f32>,
     /// What shares capture.
     screens: Arc<dyn ScreenSource>,
     /// What the camera opens, if this engine has one.
@@ -145,6 +148,7 @@ impl LiveKitEngine {
     pub fn devices() -> Self {
         LiveKitEngine {
             audio: Audio::Devices,
+            headless_volume: None,
             screens: capture::platform(),
             cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
@@ -159,6 +163,7 @@ impl LiveKitEngine {
     pub fn headless(audio: Headless) -> Self {
         LiveKitEngine {
             audio: Audio::Headless(audio),
+            headless_volume: None,
             screens: Arc::new(TestPattern::default()),
             cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
@@ -172,6 +177,14 @@ impl LiveKitEngine {
     /// without hardware).
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
         self.cameras = Some(Cameras::new(cameras));
+        self
+    }
+
+    /// Without devices, what is said goes out as a microphone's would: turned up, or held
+    /// back by the line you set, which the call then says. For trying the app.
+    #[cfg(any(debug_assertions, feature = "testing"))]
+    pub fn saying_as_a_microphone(mut self) -> Self {
+        self.headless_volume = Some(noise::IN_A_CALL);
         self
     }
 
