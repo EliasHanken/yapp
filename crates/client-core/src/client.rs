@@ -828,6 +828,7 @@ impl ClientHandle {
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
         let folder = instance_dir(&config.data_dir, &config.server_origin);
+        let beside_another = open_here::is_open(&folder, saved.user.id);
         let open_here = open_here::beside_others(&folder, saved.user.id);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache_was_here = cache_file.exists() && !kept_here::is_marked(&folder, saved.user.id);
@@ -850,6 +851,9 @@ impl ClientHandle {
             false,
         );
         shared.hold_open(open_here);
+        if beside_another {
+            shared.voice.beside_another();
+        }
         (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
@@ -875,6 +879,10 @@ impl ClientHandle {
         );
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
+            tasks.push(tokio::spawn(crate::call::ready::when_calm(
+                shared.clone(),
+                call_engine.clone(),
+            )));
             tasks.push(tokio::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
@@ -2373,6 +2381,7 @@ impl ClientHandle {
     /// Your call ends when this is called, not once the server has answered: with it go
     /// your microphone, camera and share, and a preview of your camera.
     pub fn logout(self) -> impl Future<Output = Result<LeftHere>> + Send {
+        crate::call::ready::leaving(&self.shared);
         self.shared.calls_end.cancel();
         self.sign_out()
     }
@@ -2439,7 +2448,10 @@ impl ClientHandle {
         }
     }
 
+    /// Ends every task and waits for it, so each of them has to end once `cancel` is
+    /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|p| p.into_inner()));

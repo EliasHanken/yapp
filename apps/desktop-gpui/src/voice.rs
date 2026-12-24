@@ -576,6 +576,10 @@ impl Shell {
         let microphone = self.client.microphone_state();
         let mut line =
             microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
+        // In no good colour yet, and in words once it lasts.
+        if here && call == CallState::Connecting && !self.says_connecting() {
+            line.detail = None;
+        }
         // Someone else keeps you quiet: that says more than what it does to the call.
         let held = (here && call == CallState::Connected)
             .then(|| self.client.microphone_held_back())
