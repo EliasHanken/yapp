@@ -352,6 +352,17 @@ pub fn delete_emoji(name: &str, workspace: &str) -> Ask {
     }
 }
 
+/// Deleting the sound `name` from `workspace`'s soundboard.
+pub fn delete_sound(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Delete {name} from {workspace}?"),
+        detail: "It stops at once if it's playing, and nobody can play it any more. This can't \
+                 be undone."
+            .into(),
+        action: "Delete",
+    }
+}
+
 /// Deleting the sticker `name`: the workspace's (`shared`) or your own.
 pub fn delete_sticker(name: &str, shared: bool) -> Ask {
     let detail = match shared {
@@ -437,6 +448,11 @@ mod tests {
                 .contains("macos")
         );
         assert!(delete_emoji("party", "Gamers").title.contains(":party:"));
+        assert!(
+            delete_sound("Horn", "Gamers")
+                .title
+                .contains("Horn from Gamers")
+        );
         assert!(delete_sticker("cat", false).title.contains("cat"));
         assert!(delete_message("hello there").title.contains("hello there"));
     }

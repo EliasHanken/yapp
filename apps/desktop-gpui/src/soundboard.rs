@@ -11,10 +11,12 @@ use gpui::{
     InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
     Subscription, Task, Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
-use yapp_domain::{SoundName, UserId};
+use yapp_client_core::call::SoundToPlay;
+use yapp_domain::{Power, SoundName, UserId};
 
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
+use crate::running::RunPage;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::menu::floating;
@@ -24,7 +26,6 @@ mod panel;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use alone::play as play_alone;
 pub(crate) use panel::KEY_CONTEXT;
 use panel::{PanelEvent, SoundPanel};
 
@@ -65,6 +66,32 @@ impl Shell {
     /// Whether the panel is open, for Escape.
     pub(crate) fn sounds_open(&self) -> bool {
         self.soundboard.panel.is_some()
+    }
+
+    /// Play `sound` on your speakers, unless nothing may be heard in this run.
+    pub(crate) fn play_to_you(&self, sound: SoundToPlay) {
+        if self.sounds.is_audible() {
+            alone::play(&self.client, sound);
+        }
+    }
+
+    /// Whether you may add sounds to the workspace of your call.
+    fn may_add_sounds(&self) -> bool {
+        let here = self.client.call_sounds().map(|call| call.workspace);
+        let here = (self.workspaces.iter()).find(|w| Some(w.id) == here);
+        here.is_some_and(|w| w.standing.may(Power::ManageEmoji))
+    }
+
+    /// From the panel to where the sounds of your call are kept, on adding one.
+    fn add_a_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.client.call_sounds().map(|call| call.workspace);
+        let here = self.workspaces.iter().position(|w| Some(w.id) == here);
+        self.close_sounds(window, cx);
+        if let Some(ix) = here
+            && let Some(run) = self.open_run(ix, RunPage::Sounds, window, cx)
+        {
+            run.update(cx, |run, cx| run.add_a_sound(cx));
+        }
     }
 
     /// Whether the call's bar is on screen, with sounds in its More.
@@ -110,9 +137,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let view = cx.new(|cx| SoundPanel::new(rt, client, theme, window, cx));
+        let adds = self.may_add_sounds();
+        let view = cx.new(|cx| SoundPanel::new(rt, client, theme, adds, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             PanelEvent::Dismiss => this.close_sounds(window, cx),
+            PanelEvent::Add => this.add_a_sound(window, cx),
         });
         window.focus(&view.focus_handle(cx), cx);
         self.soundboard.panel = Some(OpenPanel {
@@ -159,11 +188,15 @@ impl Shell {
     }
 
     /// Before drawing: the panel closes with the bar it hangs from, and under whatever
-    /// covers the window, which it would be drawn over.
+    /// covers the window, which it would be drawn over. Where you stand may have changed.
     pub(crate) fn settle_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let there = self.sounds_in_reach() && !self.window_covered();
         if self.sounds_open() && !there {
             self.close_sounds(window, cx);
+        }
+        if let Some(open) = &self.soundboard.panel {
+            let adds = self.may_add_sounds();
+            open.view.update(cx, |panel, cx| panel.set_adds(adds, cx));
         }
     }
 

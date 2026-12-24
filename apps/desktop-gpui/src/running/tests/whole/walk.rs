@@ -58,6 +58,21 @@ fn a_role_and_a_new_one_can_be_walked(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_sounds_and_adding_one_can_be_walked(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Sounds);
+    let sounds = p.view.read_with(p.cx, |p, _| p.setup.sounds.clone());
+    let sounds = sounds.expect("the owner's");
+    for adding in [false, true] {
+        sounds.update(p.cx, |page, cx| sounds::tests::fill_in(page, adding, cx));
+        p.cx.run_until_parked();
+        let inside = p.view.read_with(p.cx, |p, cx| p.inner_page(cx));
+        assert_eq!(inside.is_some(), adding);
+        from_the_top(&mut p);
+        assert_eq!(wrongs(p.cx), Vec::<String>::new(), "{inside:?}");
+    }
+}
+
 /// Enough people for the page to have a search.
 fn many() -> Vec<MemberDto> {
     (0..9).map(|_| member(Role::Member)).collect()

@@ -111,13 +111,13 @@ fn each_switch_opens_its_pages_and_no_others() {
     for switch in Switch::ALL {
         let theirs: &[RunPage] = match switch {
             Switch::InvitePeople => &[People, Invites],
-            Switch::AddEmoji => &[People, Emoji],
+            Switch::AddEmoji => &[People, Emoji, Sounds],
             Switch::HandleReports => &[Reports, Held, People],
             Switch::ReadAuditLog => &[People, Log],
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
             Switch::ManageApps => &[People, Apps, Webhooks],
-            Switch::ManageWorkspace => &[Held, People, Channels, AiTools, GitHub, Welcome],
+            Switch::ManageWorkspace => &[Held, People, Channels, AiTools, GitHub, Welcome, Sounds],
             Switch::ManageRoles => &[People, Roles],
             // On People, from someone's menu or in Keep the peace, or not here at all.
             _ => &[People],

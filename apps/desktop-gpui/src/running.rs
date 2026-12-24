@@ -17,6 +17,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
+use yapp_client_core::call::SoundToPlay;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
@@ -66,6 +67,7 @@ mod roles_of;
 mod room_settings;
 mod saved_on_press;
 mod setup;
+mod sounds;
 pub(crate) mod standing;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -121,6 +123,8 @@ pub enum RunEvent {
     LetBackIn(UserDto, (ChannelId, String)),
     /// Ask how long they're kept out of it from now on. The term is what holds now.
     KeepOutFor(UserDto, (ChannelId, String), Term),
+    /// Play this to you alone (Sounds).
+    Hear(SoundToPlay),
 }
 
 impl EventEmitter<RunEvent> for RunPanel {}
@@ -328,6 +332,7 @@ impl RunPanel {
     pub fn connected(&mut self, cx: &mut Context<Self>) {
         self.offer_what_you_may(cx);
         self.load(cx);
+        self.sounds_changed(cx);
         cx.notify();
     }
 
@@ -513,6 +518,7 @@ impl RunPanel {
         let names = people::role_names(self.looks.values().flatten(), &ordered);
         self.finding.set_roles(names, cx);
         self.tell_makers(cx);
+        self.tell_sounds(cx);
         self.refresh_roles_of(cx);
     }
 
@@ -1255,7 +1261,8 @@ impl RunPanel {
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
-            | RunPage::GitHub => vec![self.setup_page(page)],
+            | RunPage::GitHub
+            | RunPage::Sounds => vec![self.setup_page(page)],
         };
         sections.into_iter().flatten().collect()
     }
@@ -1350,13 +1357,18 @@ impl Paged for RunPanel {
     }
 
     fn inner_page(&self, cx: &App) -> Option<SharedString> {
-        let roles = self.setup.roles.as_ref();
-        let roles = roles.filter(|_| self.frame.tab == RunPage::Roles);
-        roles?.read(cx).inner_page()
+        match self.frame.tab {
+            RunPage::Roles => self.setup.roles.as_ref()?.read(cx).inner_page(),
+            RunPage::Sounds => self.setup.sounds.as_ref()?.read(cx).inner_page(cx),
+            _ => None,
+        }
     }
 
     fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(roles) = &self.setup.roles {
+        if self.frame.tab == RunPage::Sounds {
+            let sounds = self.setup.sounds.iter();
+            sounds.for_each(|page| page.update(cx, |page, cx| page.go_back(cx)));
+        } else if let Some(roles) = &self.setup.roles {
             roles.update(cx, |page, cx| page.go_back(cx));
         }
     }

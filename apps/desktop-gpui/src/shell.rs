@@ -1128,16 +1128,21 @@ impl Shell {
                 self.redraw_modal(cx);
             }
             Some(ClientEvent::PlaySound(sound)) => {
-                if self.sounds.is_audible() {
-                    crate::soundboard::play_alone(&self.client, sound);
-                }
+                self.play_to_you(sound);
                 return;
             }
             Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
-            // The core reads your call's anew and says so; nothing shows another
-            // workspace's yet (soundboard slice 4).
-            Some(ClientEvent::SoundsChanged { .. }) => return,
+            // The core reads your call's anew and says so.
+            Some(ClientEvent::SoundsChanged { workspace_id }) => {
+                if let Some(run) = self
+                    .run_panel()
+                    .filter(|p| p.read(cx).workspace() == workspace_id)
+                {
+                    run.update(cx, |run, cx| run.sounds_changed(cx));
+                }
+                return;
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.
@@ -2154,6 +2159,7 @@ impl Shell {
                     RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                     RunEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
                     RunEvent::AppsChanged => this.apps_changed(cx),
+                    RunEvent::Hear(sound) => this.play_to_you(sound.clone()),
                     RunEvent::Dismiss => this.leave_modal(window, cx),
                     // The rest have a place of their own, which it gives way to.
                     other => {
@@ -2202,6 +2208,7 @@ impl Shell {
             RunEvent::Confirm(_)
             | RunEvent::TryOut(_)
             | RunEvent::AppsChanged
+            | RunEvent::Hear(_)
             | RunEvent::Dismiss => {}
         }
     }

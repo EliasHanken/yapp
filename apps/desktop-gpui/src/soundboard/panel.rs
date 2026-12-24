@@ -5,10 +5,10 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::composer::ListKey;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, KnownSounds, SoundboardPrefs};
@@ -26,6 +26,7 @@ use crate::settings::sounds::{VOLUMES, volume_step};
 use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
+use crate::ui::button::ghost_button;
 use crate::ui::check_box::check_row;
 use crate::ui::load_failed::retry_button;
 use crate::ui::problem::problem;
@@ -43,12 +44,16 @@ const ROWS_SHOWN: f32 = 8.0;
 
 pub(super) enum PanelEvent {
     Dismiss,
+    /// Add a sound to the ones here.
+    Add,
 }
 
 pub(super) struct SoundPanel {
     rt: tokio::runtime::Handle,
     client: ClientHandle,
     theme: Theme,
+    /// Whether you may add sounds here.
+    adds: bool,
     scope: FocusHandle,
     find: Entity<TextInput>,
     /// The sound Enter plays, among those shown.
@@ -106,6 +111,7 @@ impl SoundPanel {
         rt: tokio::runtime::Handle,
         client: ClientHandle,
         theme: Theme,
+        adds: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -129,6 +135,7 @@ impl SoundPanel {
             rt,
             client,
             theme,
+            adds,
             scope: cx.focus_handle(),
             find,
             lit: 0,
@@ -147,6 +154,13 @@ impl SoundPanel {
         let colors = input_colors(&theme);
         self.find.update(cx, |find, cx| find.set_colors(colors, cx));
         cx.notify();
+    }
+
+    pub(super) fn set_adds(&mut self, adds: bool, cx: &mut Context<Self>) {
+        if self.adds != adds {
+            self.adds = adds;
+            cx.notify();
+        }
     }
 
     pub(super) fn has_keys(&self, window: &Window, cx: &App) -> bool {
@@ -348,6 +362,15 @@ impl SoundPanel {
             .into_any_element()
     }
 
+    /// The way to another sound, for whoever may add one.
+    fn render_add(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.adds.then(|| {
+            ghost_button("sounds-add", "Add a sound…", &self.theme)
+                .debug_selector(|| "sounds-add".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Add)))
+        })
+    }
+
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(held) = self.client.microphone_held_back() {
             return self.quiet_line(why_not(held.by));
@@ -450,6 +473,7 @@ impl Render for SoundPanel {
                     .children(status.map(|status| div().text_color(c.muted).child(status))),
             )
             .child(self.render_body(cx))
+            .children((self.render_add(cx)).map(|add| div().flex().child(add)))
             .children(
                 self.problem
                     .clone()

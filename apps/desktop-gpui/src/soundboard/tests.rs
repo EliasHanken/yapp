@@ -417,3 +417,27 @@ fn it_fits_the_smallest_window(cx: &mut TestAppContext) {
         "{panel:?}"
     );
 }
+
+#[gpui::test]
+fn whoever_may_add_sounds_gets_there_from_the_panel(cx: &mut TestAppContext) {
+    use crate::running::RunPage;
+    let mut c = in_a_call(cx);
+    c.keys("cmd-shift-p");
+    assert!(!c.drawn("sounds-add".into()), "a member may not");
+    // Made an admin while it's open.
+    c.o.shell(|s, _, cx| {
+        s.workspaces[0].standing = yapp_domain::Standing::built_in(Role::Admin);
+        cx.notify();
+    });
+    c.o.tab_to("Add a sound…");
+    c.o.press("enter");
+    c.o.cx.run_until_parked();
+    assert!(!c.is_open(), "it made way");
+    let run = c.o.shell(|s, _, _| s.run_panel()).expect("open");
+    let inside = run.read_with(c.o.cx, |run, cx| {
+        use crate::paged::Paged as _;
+        (run.frame().tab, run.inner_page(cx))
+    });
+    assert_eq!(inside, (RunPage::Sounds, Some("Add a sound".into())));
+    assert_eq!(focused(&mut c.o), "Choose a file…");
+}
