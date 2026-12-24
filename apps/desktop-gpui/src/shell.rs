@@ -356,6 +356,8 @@ pub struct Shell {
     pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
+    /// Which of the drafts' files are pictures that can be shown.
+    pub(crate) draft_pictures: crate::draft_pictures::DraftPictures,
     /// The channel composer's drafts in the channels you're not in (#165).
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
@@ -464,6 +466,8 @@ pub struct Shell {
     pub(crate) enlarged_share: Option<UserId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
+    /// What of yours in the call ended while the app was out of your sight.
+    pub(crate) ended_unseen: crate::ended_unseen::EndedUnseen,
     /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
     pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
@@ -568,7 +572,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
-                this.share_sound_put_away(*cx.global(), cx);
+                this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
                 this.sight_changed(true, cx);
@@ -741,6 +745,7 @@ impl Shell {
             actions: None,
             actions_closed_at: None,
             pasted: HashMap::new(),
+            draft_pictures: Default::default(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
@@ -785,6 +790,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
+            ended_unseen: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
             terminals: Default::default(),
@@ -1156,7 +1162,7 @@ impl Shell {
                 self.widgets_changed(channel_id, cx)
             }
             Some(ClientEvent::ShareChanged) => {
-                self.your_share.changed(self.client.screen_share());
+                self.your_share_changed();
                 self.restart_may_wait(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
@@ -1177,7 +1183,7 @@ impl Shell {
             // Your camera's button, tile and voice bar mark are read while rendering; one
             // that stopped by itself says why.
             Some(ClientEvent::CameraChanged) => {
-                self.your_camera.changed(self.client.camera());
+                self.your_camera_changed();
                 // "Restart to update" waits for the call to end.
                 self.redraw_modal(cx);
             }
@@ -1229,8 +1235,8 @@ impl Shell {
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
                     }
-                    self.your_share.changed(self.client.screen_share());
-                    self.your_camera.changed(self.client.camera());
+                    self.your_share_changed();
+                    self.your_camera_changed();
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
                     self.terminal_dialog_follows_call(cx);
@@ -3387,6 +3393,7 @@ impl Render for Shell {
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let catch_up = self.render_catch_up(cx);
+                let ended_unseen = self.render_ended_unseen(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 let your_terminal = self.render_your_terminal(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -3486,6 +3493,7 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .children(your_terminal)
+                            .children(ended_unseen)
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)
