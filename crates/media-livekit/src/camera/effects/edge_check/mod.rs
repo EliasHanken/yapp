@@ -3,6 +3,7 @@
 //! release; it opens no camera (docs/benchmarks/camera.md):
 //! `YAPP_EDGE_PICTURES=/some/folder cargo test --release -p yapp-media-livekit --lib measure_camera_edges -- --ignored --nocapture`
 
+mod cost;
 mod measure;
 mod scene;
 

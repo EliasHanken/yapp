@@ -6,11 +6,12 @@
 //! late frame in [`LATE_SHARE`] steps down: masks less often, then a smaller picture.
 //! A frame is slow when working on it took longer than [`BUDGET`]; a window with as many
 //! slow frames goes straight to the smaller picture, as fewer masks don't make a frame
-//! cheaper. Slow at that size too changes nothing more: the picture is as good as it gets.
+//! cheaper. That may have been a game starting, so it goes back to where it was after a
+//! pause, once frames at the smaller size are quick enough to say the full one would do.
 //! Past the last step the effect gives up: every frame fully blurred, the app told why,
-//! and another try after a cool-down of 30 s, doubling each time up to five minutes. A
-//! segmenter that fails or panics gives up at once, the same way. None of this ever
-//! turns the effect off: only the person does.
+//! and another try after a cool-down. A segmenter that fails or panics gives up at once,
+//! the same way. Both pauses are 30 s at first, doubling each time up to five minutes.
+//! None of this ever turns the effect off: only the person does.
 
 use std::time::{Duration, Instant};
 
@@ -22,9 +23,15 @@ pub(crate) const FRESH: Duration = Duration::from_millis(250);
 pub(crate) const WINDOW: Duration = Duration::from_secs(3);
 /// A window with more late frames than one in this many steps down.
 const LATE_SHARE: u32 = 10;
-/// The longest a frame may take on the camera's thread, by the plan's target for Windows.
-pub(crate) const BUDGET: Duration = Duration::from_millis(8);
-/// The first cool-down after giving up, and the longest.
+/// The longest a frame may take on the camera's thread: where the plan's cost targets say
+/// it fails. Its target of 8 ms on Windows is for the median, and a frame a little over
+/// that costs less than a picture with a quarter of the pixels.
+pub(crate) const BUDGET: Duration = Duration::from_millis(12);
+/// How many times as long a frame takes at full size as at the smaller one: 3.2 to 3.4
+/// measured (`edge_check/cost.rs`), less than it has pixels.
+const FULL_TAKES: u32 = 3;
+/// The first pause before a smaller picture is full size again, or the effect is tried
+/// again after giving up; and the longest.
 pub(crate) const COOL_DOWN: Duration = Duration::from_secs(30);
 pub(crate) const COOL_DOWN_MAX: Duration = Duration::from_secs(300);
 
@@ -61,6 +68,8 @@ pub(crate) struct Ladder {
     gave_up: Option<CameraEffectFallback>,
     retry_at: Option<Instant>,
     cool_down: Duration,
+    /// The step it was at before frames got too slow, and when it may go back there.
+    back: Option<(usize, Instant)>,
     /// The window being counted: when it began, frames in it, late ones, slow ones.
     window: Option<Instant>,
     seen: u32,
@@ -75,6 +84,7 @@ impl Default for Ladder {
             gave_up: None,
             retry_at: None,
             cool_down: COOL_DOWN,
+            back: None,
             window: None,
             seen: 0,
             late: 0,
@@ -84,6 +94,15 @@ impl Default for Ladder {
 }
 
 impl Ladder {
+    /// One at `step` already.
+    #[cfg(test)]
+    pub(crate) fn at(step: usize) -> Ladder {
+        Ladder {
+            step,
+            ..Ladder::default()
+        }
+    }
+
     /// How the effect runs now; `None` while it has given up (every frame fully blurred,
     /// no masks made).
     pub(crate) fn step(&self) -> Option<Step> {
@@ -110,9 +129,16 @@ impl Ladder {
             let (late, slow) = (too_many(self.late), too_many(self.slow));
             self.window = Some(now);
             (self.seen, self.late, self.slow) = (0, 0, 0);
-            self.step += usize::from(late);
-            if let (true, Some(smaller)) = (slow, self.smaller_picture()) {
-                self.step = smaller;
+            match (slow, self.smaller_picture(), self.back) {
+                (true, Some(smaller), _) => {
+                    self.back = Some((self.step, self.pause(now)));
+                    self.step = smaller;
+                }
+                (false, _, Some((before, due))) if !late && now >= due => {
+                    self.back = None;
+                    self.step = before;
+                }
+                _ => self.step += usize::from(late),
             }
             if self.step == STEPS.len() {
                 self.give_up(now, CameraEffectFallback::TooSlow);
@@ -123,9 +149,14 @@ impl Ladder {
         self.late += u32::from(late);
     }
 
-    /// Working on the frame last noted took `time`.
+    /// Working on the frame last noted took `time`. At the smaller size it's slow if one
+    /// at full size would have been.
     pub(crate) fn spent(&mut self, time: Duration) {
-        self.slow += u32::from(time > BUDGET);
+        let at_full_size = match self.smaller_picture() {
+            Some(_) => time,
+            None => time * FULL_TAKES,
+        };
+        self.slow += u32::from(at_full_size > BUDGET);
     }
 
     /// The first step from here with a smaller picture.
@@ -160,9 +191,15 @@ impl Ladder {
             "camera effect: every frame fully blurred until it's tried again"
         );
         self.gave_up = Some(why);
-        self.retry_at = Some(now + self.cool_down);
-        self.cool_down = (self.cool_down * 2).min(COOL_DOWN_MAX);
+        self.retry_at = Some(self.pause(now));
         self.window = None;
+    }
+
+    /// When a pause from `now` is over; the next one is twice as long.
+    fn pause(&mut self, now: Instant) -> Instant {
+        let over = now + self.cool_down;
+        self.cool_down = (self.cool_down * 2).min(COOL_DOWN_MAX);
+        over
     }
 }
 
@@ -228,7 +265,8 @@ mod tests {
         }
     }
 
-    /// Frames at 30 a second for `long`, every `slow_every`th over the budget (0: none).
+    /// Frames at 30 a second for `long`, every `slow_every`th over the budget (0: none), at
+    /// the smaller size as much quicker as they are there.
     fn slow_frames(ladder: &mut Ladder, at: &mut Instant, long: Duration, slow_every: u32) {
         let end = *at + long;
         let mut n = 0;
@@ -236,7 +274,9 @@ mod tests {
             n += 1;
             ladder.note(*at, false);
             let slow = slow_every > 0 && n % slow_every == 0;
-            ladder.spent(if slow { BUDGET * 3 / 2 } else { BUDGET / 2 });
+            let full = if slow { BUDGET * 3 / 2 } else { BUDGET / 2 };
+            let small = ladder.step() == Some(STEPS[2]);
+            ladder.spent(if small { full / FULL_TAKES } else { full });
             *at += FRAME;
         }
     }
@@ -249,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_too_slow_for_a_window_make_the_picture_smaller_for_good() {
+    fn frames_too_slow_for_a_window_make_the_picture_smaller() {
         let (mut ladder, mut at) = (Ladder::default(), Instant::now());
         slow_frames(&mut ladder, &mut at, WINDOW - FRAME, 1);
         assert_eq!(ladder.step(), Some(STEPS[0]), "not before a whole window");
@@ -257,11 +297,38 @@ mod tests {
         // Fewer masks wouldn't make a frame any cheaper: straight to fewer pixels.
         assert_eq!(ladder.step(), Some(STEPS[2]));
         assert_eq!(ladder.fallback(), Some(CameraEffectFallback::Reduced));
-        // Fast enough now, or still not: it stays, neither back up nor given up.
-        for slow_every in [0, 1] {
-            slow_frames(&mut ladder, &mut at, 3 * WINDOW, slow_every);
+        // Never quick enough for the full size: it stays, neither tried nor given up.
+        slow_frames(&mut ladder, &mut at, 2 * COOL_DOWN_MAX, 1);
+        assert_eq!(ladder.step(), Some(STEPS[2]));
+    }
+
+    /// A game starting, say: the sharp picture is back soon after.
+    #[test]
+    fn after_a_slow_stretch_the_full_picture_comes_back_later_each_time() {
+        let (mut ladder, mut at) = (Ladder::default(), Instant::now());
+        for pause in [30, 60, 120, 240, 300, 300].map(Duration::from_secs) {
+            while ladder.step() == Some(STEPS[0]) {
+                slow_frames(&mut ladder, &mut at, FRAME, 1);
+            }
             assert_eq!(ladder.step(), Some(STEPS[2]));
+            slow_frames(&mut ladder, &mut at, pause - 2 * FRAME, 0);
+            assert_eq!(ladder.step(), Some(STEPS[2]), "not before {pause:?}");
+            slow_frames(&mut ladder, &mut at, WINDOW + 4 * FRAME, 0);
+            assert_eq!(ladder.step(), Some(STEPS[0]), "after {pause:?}");
+            assert_eq!(ladder.fallback(), None);
         }
+    }
+
+    /// Back where it was, not at the start: late masks had made them rarer before.
+    #[test]
+    fn the_full_picture_comes_back_with_as_many_masks_as_before() {
+        let (mut ladder, mut at) = (Ladder::default(), Instant::now());
+        frames(&mut ladder, &mut at, WINDOW + 2 * FRAME, 1);
+        assert_eq!(ladder.step(), Some(STEPS[1]));
+        slow_frames(&mut ladder, &mut at, 2 * WINDOW, 1);
+        assert_eq!(ladder.step(), Some(STEPS[2]));
+        slow_frames(&mut ladder, &mut at, COOL_DOWN + 2 * WINDOW, 0);
+        assert_eq!(ladder.step(), Some(STEPS[1]));
     }
 
     #[test]

@@ -373,11 +373,12 @@ fn a_mask_is_never_used_on_a_frame_captured_at_another_size() {
     assert!(effects.mask.is_none());
 }
 
-/// 12 ms a frame, where the plan allows 8: a smaller picture, and still the effect.
+/// Too long over each frame: a smaller picture, and still the effect. Quick again: the
+/// full one, after a pause.
 #[test]
-fn compositing_too_slowly_makes_the_picture_smaller_and_goes_on() {
+fn compositing_too_slowly_makes_the_picture_smaller_until_its_quick_again() {
     let (mut effects, _, told) = effects(strong(), Fake::Slow(Duration::ZERO));
-    effects.took = |_| Duration::from_millis(12);
+    effects.took = |_| ladder::BUDGET * 3 / 2;
     let start = Instant::now();
     let mut now = start;
     while now < start + 4 * ladder::WINDOW {
@@ -391,6 +392,15 @@ fn compositing_too_slowly_makes_the_picture_smaller_and_goes_on() {
         "made smaller once, and never gave up"
     );
     assert_eq!(effects.ladder.step(), Some(STEPS[2]));
+
+    effects.took = |_| Duration::ZERO;
+    while now < start + ladder::COOL_DOWN + 3 * ladder::WINDOW {
+        sent(&mut effects, 0, now);
+        wait_for_a_mask_asked_for(&effects);
+        now += Duration::from_millis(200);
+    }
+    assert_eq!(told.lock().unwrap().last(), Some(&None));
+    assert_eq!(effects.ladder.step(), Some(STEPS[0]));
 }
 
 #[test]
@@ -465,8 +475,8 @@ mod through_the_stage {
     }
 
     /// The test camera through a stage with `effects`, drawn at full size as sent: the
-    /// frames that came out within `long`.
-    async fn sent_by_the_test_camera(effects: Effects, long: Duration) -> Vec<ShareFrame> {
+    /// first `wanted` frames that came out, however long this computer takes over them.
+    async fn sent_by_the_test_camera(effects: Effects, wanted: usize) -> Vec<ShareFrame> {
         let preview = Preview::default();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let keep = seen.clone();
@@ -487,7 +497,11 @@ mod through_the_stage {
         let capture = camera
             .start(None, stage.input(30, |_| {}), CameraHold::new())
             .unwrap();
-        tokio::time::sleep(long).await;
+        let until = Instant::now() + Duration::from_secs(30);
+        while seen.lock().unwrap().len() < wanted {
+            assert!(Instant::now() < until, "no {wanted} frames came");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         drop(capture);
         std::mem::take(&mut *seen.lock().unwrap())
     }
@@ -495,11 +509,9 @@ mod through_the_stage {
     // A video source needs a runtime to be made in.
     #[tokio::test]
     async fn the_test_camera_goes_out_fully_blurred_through_the_stage_until_a_mask_comes() {
-        let long = Duration::from_millis(400);
-        let raw = sent_by_the_test_camera(Effects::none(), long).await;
+        let raw = sent_by_the_test_camera(Effects::none(), 3).await;
         let silent = Effects::new(Looks::default(), make(Fake::Silent), Arc::new(|_| {}));
-        let blurred = sent_by_the_test_camera(silent, long).await;
-        assert!(!raw.is_empty() && !blurred.is_empty());
+        let blurred = sent_by_the_test_camera(silent, 3).await;
         let sharpest = blurred.iter().map(sharpest_edge).max().unwrap();
         let softest_raw = raw.iter().map(sharpest_edge).min().unwrap();
         assert!(

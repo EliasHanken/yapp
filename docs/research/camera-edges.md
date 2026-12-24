@@ -128,10 +128,21 @@ a picture 2.1, and a mask 25 ms (one in a hundred 64). The whole effect at 30 fr
 10 masks a second took 23% of a core; the plan allows 35%.
 
 **A slower PC, guessed:** two to three times as long as in that table, so 6 to 11 ms a
-frame, where the plan wants at most 8 on Windows and calls 12 a failure. That needs
-measuring on one. The ladder now watches this too: when more than one frame in ten over
-three seconds takes longer than 8 ms, the picture goes to 640×360, about four times cheaper,
-and stays there. An unoptimised build is slower still, so expect that step in one.
+frame, where the plan wants a median of at most 8 on Windows and calls 12 a failure. That
+needs measuring on one: `measure_camera_cost` prints it for the two blurs and a picture, at
+both sizes, with someone moving and the masks being made beside it.
+
+The ladder now watches this too. When more than one frame in ten over three seconds takes
+longer than 12 ms, the picture goes to 640×360, where a frame takes a third as long. It
+comes back after a pause of 30 s, doubling to five minutes, once those smaller frames are
+quick enough to say the full size would do; a computer that's always too slow stays there.
+The limit isn't the plan's 8 ms: that's for the median, and with it this Mac, busy, would
+have sent the smaller picture (22 to 30% of blurred frames over 8 ms, under 1% over 12, in
+an optimised build with a debug build's checks).
+
+**An unoptimised build** takes 365 ms over a 720p frame with strong blur and 170 ms over a
+fully blurred one, so it always sends the smaller picture, at a few frames a second. Judge
+the effect in a release build.
 
 ## Vision on macOS, looked into and not built
 
