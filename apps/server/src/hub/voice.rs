@@ -212,6 +212,18 @@ impl Seats {
         seated.map(|(u, _)| *u).collect()
     }
 
+    /// Whether `user` may speak in `channel`, where their device `session` holds their
+    /// seat; `None` if it doesn't.
+    pub(super) fn may_speak(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+    ) -> Option<bool> {
+        let seat = self.by_user.get(&user)?;
+        (seat.session == session && seat.channel == channel).then(|| seat.may(|r| r.speak))
+    }
+
     /// How many in `channel` have their camera on.
     fn cameras_in(&self, channel: ChannelId) -> usize {
         let on = |s: &&Seat| s.channel == channel && s.camera;

@@ -51,6 +51,9 @@ pub struct Template {
     pub everyone: Switches,
     /// How lively it starts (`tone.v1`); the workspace can change it.
     pub tone: Tone,
+    /// Sounds can be played in its voice rooms (`soundboard.v1`); the workspace can change
+    /// it.
+    pub soundboard: bool,
 }
 
 const fn text(name: &'static str, topic: &'static str) -> TemplateChannel {
@@ -96,6 +99,7 @@ const BLANK: Template = Template {
     rules: "",
     everyone: Switches::NONE,
     tone: Tone::Mixed,
+    soundboard: false,
 };
 
 const FRIENDS: Template = Template {
@@ -111,6 +115,7 @@ const FRIENDS: Template = Template {
     rules: "",
     everyone: Switches::of(&[Switch::MovePeople, Switch::ChangeLook]),
     tone: Tone::Play,
+    soundboard: true,
 };
 
 const GAMING: Template = Template {
@@ -134,6 +139,7 @@ const GAMING: Template = Template {
             Moderators have the last word.",
     everyone: Switches::of(&[Switch::MovePeople]),
     tone: Tone::Play,
+    soundboard: true,
 };
 
 const STUDY: Template = Template {
@@ -153,6 +159,7 @@ const STUDY: Template = Template {
             Moderators have the last word.",
     everyone: Switches::NONE,
     tone: Tone::Mixed,
+    soundboard: false,
 };
 
 const OPEN_SOURCE: Template = Template {
@@ -179,6 +186,7 @@ const OPEN_SOURCE: Template = Template {
             Moderators have the last word.",
     everyone: Switches::NONE,
     tone: Tone::Mixed,
+    soundboard: false,
 };
 
 impl WorkspaceTemplate {
@@ -236,6 +244,18 @@ mod tests {
             assert!(suggested <= MAX_SUGGESTED_CHANNELS);
             assert_eq!(Rules::parse(t.rules).unwrap().as_str(), t.rules);
         }
+    }
+
+    #[test]
+    fn only_the_playful_templates_start_with_a_soundboard() {
+        let with: Vec<_> = WorkspaceTemplate::ALL
+            .into_iter()
+            .filter(|kind| kind.template().soundboard)
+            .collect();
+        assert_eq!(
+            with,
+            [WorkspaceTemplate::Friends, WorkspaceTemplate::Gaming]
+        );
     }
 
     #[test]

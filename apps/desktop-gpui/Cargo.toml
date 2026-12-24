@@ -65,6 +65,8 @@ yapp-client-core = { path = "../../crates/client-core", features = ["testing"] }
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 # A recording that is nearly full at once.
 yapp-media-livekit = { path = "../../crates/media-livekit", features = ["testing"] }
+# Recordings made by hand.
+yapp-ogg-opus = { path = "../../crates/ogg-opus" }
 # A workspace with people and messages to draw.
 yapp-fixtures = { path = "../../crates/fixtures" }
 # GPUI's headless test platform, for tests that drive real elements.

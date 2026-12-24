@@ -10,7 +10,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::{Ask, Confirmation, asks};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::shell::MODAL_TOP;
@@ -162,29 +162,37 @@ pub(crate) trait Paged: Focusable + Render {
     }
     /// It is to be lost.
     fn forget_uncopied(&mut self, _cx: &mut Context<Self>) {}
+    /// What would be lost by leaving what's on screen, as a question, and what staying is
+    /// called.
+    fn loses(&self, cx: &App) -> Option<(Ask, &'static str)> {
+        self.has_uncopied(cx).then(uncopied)
+    }
+    /// That is being asked: what goes on there waits for the answer.
+    fn asked_to_leave(&mut self, _cx: &mut Context<Self>) {}
     /// Have the shell ask this.
     fn ask(confirmation: Confirmation, cx: &mut Context<Self>);
 
-    /// Go away from what's on screen, as `go` does: at once, or once you've said so if a
-    /// secret there would be lost by it.
+    /// Go away from what's on screen, as `go` does: at once, or once you've said so if
+    /// something there would be lost by it.
     fn leave(
         &mut self,
         cx: &mut Context<Self>,
         go: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        if !self.has_uncopied(cx) {
+        let Some((ask, stay)) = self.loses(cx) else {
             return go(self, cx);
-        }
-        let ask = Confirmation::new(asks::leave_uncopied(), cx, move |this: &mut Self, _, cx| {
+        };
+        self.asked_to_leave(cx);
+        let ask = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
             this.forget_uncopied(cx);
             go(this, cx);
         });
-        Self::ask(ask.or_stay("Stay"), cx);
+        Self::ask(ask.or_stay(stay), cx);
     }
 
     /// Whether closing was put off to ask about that; it closes on yes.
     fn asks_before_closing(&mut self, cx: &mut Context<Self>) -> bool {
-        let asks = self.has_uncopied(cx);
+        let asks = self.loses(cx).is_some();
         if asks {
             self.leave(cx, |_, cx| Self::dismiss(cx));
         }
@@ -236,6 +244,11 @@ pub(crate) trait Paged: Focusable + Render {
 /// A line of a page that stays on top of it, [`PINNED`] high, while the part it stands for is
 /// scrolled away (`None` while that's in sight).
 pub(crate) struct Pinned(pub Option<AnyElement>);
+
+/// A secret that hasn't been copied is lost by leaving.
+pub(crate) fn uncopied() -> (Ask, &'static str) {
+    (asks::leave_uncopied(), "Stay")
+}
 
 /// What such a window shows now.
 pub(crate) struct Shown {

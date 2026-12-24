@@ -46,7 +46,7 @@ pub(crate) mod privacy;
 mod recovery;
 mod safety;
 mod sharing;
-mod sounds;
+pub(crate) mod sounds;
 mod two_factor;
 mod video;
 mod voice;
@@ -1787,6 +1787,7 @@ mod tests {
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
+        client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
         has.pretend_camera(client, cx);
         cx.update(|_, cx| match has.capture {
@@ -2082,6 +2083,28 @@ mod tests {
             let play = tree.labelled(&format!("Play the {kind} sound"));
             assert_eq!(play.role, "Button", "{kind}");
         }
+    }
+
+    #[gpui::test]
+    fn the_sounds_people_play_can_be_quieter_or_off_on_their_own(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Sounds);
+        client.pretend_server_has_soundboard(true);
+        // It's the last card: scroll to it, as the search does.
+        let card = find::Found::on(SettingsTab::Sounds, find::SOUNDBOARD);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.show_found(card, cx)));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let apps_own = client.sound_prefs();
+        click_at(cx, "soundboard-volume-50");
+        assert_eq!(client.soundboard_prefs().volume, 50);
+        click_at(cx, "soundboard-on");
+        assert!(!client.soundboard_prefs().on);
+        assert_eq!(
+            client.sound_prefs(),
+            apps_own,
+            "the app's own stay as they are"
+        );
     }
 
     #[gpui::test]

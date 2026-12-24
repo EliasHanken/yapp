@@ -80,7 +80,7 @@ fn in_words(volume: PersonVolume, blocked: bool) -> Option<String> {
 
 impl Shell {
     /// How someone in voice is read out: [`describe`], how loud they are for you if
-    /// that isn't the usual, and whether they're speaking.
+    /// that isn't the usual, whether they're speaking, and the sound they just played.
     pub(crate) fn describe_in_voice(
         &self,
         name: &str,
@@ -88,11 +88,13 @@ impl Shell {
         speaking: bool,
     ) -> String {
         let volume = self.volume_in_words(state.user_id);
+        let played = (self.just_played(state.user_id)).map(|name| format!("played {name}"));
         let mut said = describe(name, state);
         for more in volume
             .as_deref()
             .into_iter()
             .chain(speaking.then_some("speaking"))
+            .chain(played.as_deref())
         {
             said.push_str(", ");
             said.push_str(more);

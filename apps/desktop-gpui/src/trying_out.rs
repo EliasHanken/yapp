@@ -212,6 +212,7 @@ mod tests {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 look: Default::default(),
             }],

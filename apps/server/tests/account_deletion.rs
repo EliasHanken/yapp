@@ -549,6 +549,7 @@ const KEPT: &[(&str, &str)] = &[
     ("workspace_bans", "user_id"),
     ("workspace_bans", "banned_by"),
     ("custom_emoji", "created_by"),
+    ("sounds", "created_by"),
     ("stickers", "created_by"),
     ("look_pictures", "sent_by"),
     ("workspace_looks", "changed_by"),

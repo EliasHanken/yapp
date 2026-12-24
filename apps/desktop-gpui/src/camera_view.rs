@@ -430,7 +430,8 @@ impl Shell {
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, mark_ink)))
                     .children(self.volume_sign("camera", user, 12.0))
-                    .child(div().min_w_0().truncate().child(person.display_name)),
+                    .child(div().min_w_0().truncate().child(person.display_name))
+                    .children(self.played_sign("camera", user)),
             );
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()

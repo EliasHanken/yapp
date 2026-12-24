@@ -19,6 +19,7 @@ mod calls;
 mod direct;
 mod friends;
 mod rooms;
+mod sounds;
 mod terminals;
 mod turns;
 mod typing;
@@ -45,6 +46,7 @@ pub type EncodedFrame = Utf8Bytes;
 
 pub use blocks::Blocks;
 pub use calls::CallEnded;
+pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
 pub use voice::{
     CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges, SeatMove,
@@ -140,6 +142,8 @@ struct Conn {
     events: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
+    /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
+    soundboard: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
 }
@@ -169,6 +173,8 @@ pub enum Audience {
     Friends,
     /// Only connections that negotiated `inbox.v1`: `inbox.changed`.
     Inbox,
+    /// Only connections that negotiated `soundboard.v1`: `sounds.changed`.
+    Soundboard,
     /// Only connections that negotiated `passkeys.v1`: `passkeys.changed`.
     Passkeys,
     /// Only connections that negotiated `events.v1`: `event.changed` and `events.changed`.
@@ -196,6 +202,7 @@ impl Audience {
             Audience::DmRequests => conn.dm_requests,
             Audience::Friends => conn.friends,
             Audience::Inbox => conn.inbox,
+            Audience::Soundboard => conn.soundboard,
             Audience::Passkeys => conn.passkeys,
             Audience::Events => conn.events,
         }
@@ -240,6 +247,7 @@ pub struct Registration {
     pub wants_direct_calls: bool,
     pub wants_inbox: bool,
     pub wants_voice_host: bool,
+    pub wants_soundboard: bool,
     pub wants_terminals: bool,
     pub wants_passkeys: bool,
     pub wants_events: bool,
@@ -325,6 +333,8 @@ struct Inner {
     calls: calls::Calls,
     /// Since when each temporary room has been empty.
     rooms: rooms::Rooms,
+    /// What was played in each voice room in the last minute.
+    sounds_played: sounds::Played,
 }
 
 impl Inner {
@@ -521,6 +531,7 @@ impl Hub {
             wants_direct_calls,
             wants_inbox,
             wants_voice_host,
+            wants_soundboard,
             wants_terminals,
             wants_passkeys,
             wants_events,
@@ -546,6 +557,7 @@ impl Hub {
             direct_calls: wants_direct_calls,
             inbox: wants_inbox,
             voice_host: wants_voice_host,
+            soundboard: wants_soundboard,
             terminals: wants_terminals,
             passkeys: wants_passkeys,
             events: wants_events,

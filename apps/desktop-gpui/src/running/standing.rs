@@ -115,6 +115,7 @@ pub(crate) mod tests {
                 kept_out: Vec::new(),
                 sections: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 look: Default::default(),
             }],
