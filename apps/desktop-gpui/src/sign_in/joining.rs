@@ -138,9 +138,7 @@ impl SignIn {
         let stale = match &self.joining {
             Joining::Link => false,
             Joining::Asking => {
-                // Its answer is dropped with the task.
-                self._task = None;
-                self.busy = false;
+                self.stop_asking();
                 true
             }
             Joining::Place(place) => place.invite != invite || place.server != server,
@@ -151,6 +149,20 @@ impl SignIn {
         cx.notify();
     }
 
+    /// Stop asking what the invite is for: the answer is dropped with the task.
+    pub(super) fn stop_asking(&mut self) {
+        if self.joining.is_asking() {
+            self.joining = Joining::Link;
+            self._task = None;
+            self.busy = false;
+        }
+    }
+
+    /// The link and the server, as typed: what a place is an answer about.
+    fn asked_about(&self, cx: &gpui::App) -> (String, String) {
+        (self.text(&self.invite, cx), self.text(&self.server, cx))
+    }
+
     /// The place is known (`name` is its workspace's): ask for a name and a password.
     pub(super) fn arrive(
         &mut self,
@@ -158,10 +170,11 @@ impl SignIn {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (invite, server) = self.asked_about(cx);
         self.joining = Joining::Place(Place {
             name,
-            invite: self.text(&self.invite, cx),
-            server: self.text(&self.server, cx),
+            invite,
+            server,
         });
         self.server_open = false;
         self.username_open = false;
@@ -204,6 +217,7 @@ impl SignIn {
         let job = self
             .rt
             .spawn(async move { ClientHandle::preview_invite(config, &link.code).await });
+        let asked = self.asked_about(cx);
         self.joining = Joining::Asking;
         self.busy = true;
         self.error = None;
@@ -219,6 +233,9 @@ impl SignIn {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.joining = Joining::Link;
+                if asked != this.asked_about(cx) {
+                    return cx.notify();
+                }
                 match answer {
                     Answer::Place(name) => this.arrive(name, window, cx),
                     Answer::Not(why) => this.fail(why, cx),
@@ -235,8 +252,12 @@ impl SignIn {
     }
 
     /// "Change" beside the server: back to the link, with the address to edit. The place
-    /// was that server's answer, so it goes.
+    /// was that server's answer, so it goes, as does what's on its way there and the
+    /// password chosen for it, which isn't in view while another server is typed.
     fn change_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.give_up();
+        self.stop_asking();
+        self.forget_secrets(window, cx);
         self.joining = Joining::Link;
         self.server_open = true;
         self.error = None;
@@ -362,10 +383,12 @@ impl SignIn {
     }
 }
 
-/// A quiet line that says `words`, read out as they change.
+/// A quiet line that says `words`, read out as they change. All of them, on more lines if
+/// need be: an address says at its end whose it is.
 pub(super) fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(|| id.to_owned())
         .role(Role::Status)
         .aria_label(words.clone())
         .flex()
@@ -373,7 +396,7 @@ pub(super) fn said(id: &'static str, words: String, t: &Theme) -> gpui::Stateful
         .gap(Theme::space(2))
         .text_size(px(t.size.small))
         .text_color(t.colors.muted)
-        .child(div().min_w_0().truncate().child(words))
+        .child(div().min_w_0().child(words))
 }
 
 /// "Change" at the end of such a line, called `name`. Tab gets there after the fields

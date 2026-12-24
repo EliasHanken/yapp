@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 use support::{Env, PW};
-use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
+use yapp_client_core::{ClientConfig, ClientError, ClientHandle, TokenStore};
 
 fn files_under(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
@@ -62,6 +62,35 @@ async fn a_credential_store_session_is_saved_restored_and_removed_without_a_file
             .is_none(),
         "logout removed the stored session"
     );
+}
+
+/// A sign-in nobody waited for leaves nothing, and takes nothing of the one after it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_undone_sign_in_takes_only_its_own(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let config = || env.config(env.origin(), "tb");
+    let sign_in = || async {
+        ClientHandle::login(config(), "alice", PW, None)
+            .await
+            .unwrap()
+    };
+    let restored = || async { ClientHandle::restore(config()).await.unwrap() };
+
+    sign_in().await.undo_sign_in().await.unwrap();
+    assert!(restored().await.is_none());
+    assert!(!ClientHandle::keeps_messages(&config()).unwrap());
+
+    let first = sign_in().await;
+    let second = sign_in().await;
+    first.undo_sign_in().await.unwrap();
+    assert_eq!(second.sessions().await.unwrap().len(), 1, "it still works");
+    let refused = ClientHandle::delete_kept(&config());
+    assert!(matches!(refused, Err(ClientError::OpenThere)), "it's open");
+    second.shutdown().await;
+    let again = restored().await.expect("its session is kept");
+    again.shutdown().await;
+    ClientHandle::delete_kept(&config()).unwrap();
+    assert!(restored().await.is_none());
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -52,8 +52,8 @@ impl SignIn {
     }
 }
 
-/// A client that nobody has taken yet. Given up just as it came back, it's closed: it
-/// would go on syncing out of sight.
+/// A client that nobody has taken yet. Given up just as it came back, its sign-in is taken
+/// back: it would go on syncing out of sight, and the next start would open it.
 pub(super) struct Unclaimed {
     done: Option<Done>,
     rt: Handle,
@@ -76,7 +76,12 @@ impl Unclaimed {
 impl Drop for Unclaimed {
     fn drop(&mut self) {
         if let Some(done) = self.done.take() {
-            self.rt.spawn(done.client().clone().shutdown());
+            let client = done.client().clone();
+            self.rt.spawn(async move {
+                if let Err(e) = client.undo_sign_in().await {
+                    log::warn!("couldn't take back a sign-in nobody waited for: {e}");
+                }
+            });
         }
     }
 }

@@ -15,7 +15,7 @@ use yapp_client_core::passkeys::PasskeySignIn;
 use yapp_client_core::server_address::{self, NotAnAddress};
 use yapp_client_core::{ClientError, ClientHandle};
 
-use super::{Done, Mode, SignIn, address};
+use super::{Done, Mode, SignIn, Unclaimed, address};
 use crate::errors;
 use crate::in_browser::{IN_BROWSER, InBrowser};
 use crate::theme::Theme;
@@ -32,7 +32,7 @@ const TYPED_AFTER: Duration = Duration::from_millis(600);
 /// Puts the address passkeys work at, which the line above it names, in the form.
 const USE_ADDRESS: &str = "Use that address";
 
-type Finishing = JoinHandle<Result<ClientHandle, ClientError>>;
+type Finishing = JoinHandle<Result<Unclaimed, ClientError>>;
 
 impl SignIn {
     /// Ask the server this step is about whether passkeys can sign in there. Asked when the form
@@ -183,25 +183,13 @@ impl SignIn {
         self.sent(server.clone(), start.abort_handle());
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let started = joined(start.await);
-            let finishing = this.update_in(cx, |this, window, cx| {
-                this.answered();
-                match started? {
-                    Ok(signing_in) => Some(this.wait_for_passkey(signing_in, window, cx)),
-                    Err(e) => {
-                        this.passkey_not_started(e, server.clone(), window, cx);
-                        None
-                    }
-                }
-            });
-            let Ok(Some(finishing)) = finishing else {
-                return;
-            };
-            let Some(finished) = joined(finishing.await) else {
-                return;
-            };
-            let finished = finished.map_err(|e| errors::user_message(&e, &address(&server)));
             let _ = this.update_in(cx, |this, window, cx| {
-                this.passkey_answered(finished, window, cx)
+                this.answered();
+                match started {
+                    Some(Ok(signing_in)) => this.open_passkey_page(signing_in, server, window, cx),
+                    Some(Err(e)) => this.passkey_not_started(e, server, window, cx),
+                    None => {}
+                }
             });
         }));
         cx.notify();
@@ -257,35 +245,60 @@ impl SignIn {
         })
     }
 
-    fn wait_for_passkey(
+    fn open_passkey_page(
         &mut self,
         signing_in: PasskeySignIn,
+        server: Url,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Finishing {
+    ) {
         let address = signing_in.address().to_owned();
-        let finishing = self
-            .rt
-            .spawn(ClientHandle::finish_passkey_sign_in(signing_in));
+        let finishing = self.rt.spawn(async move {
+            let client = ClientHandle::finish_passkey_sign_in(signing_in).await?;
+            Ok(Unclaimed::new(Done::SignedIn(client)))
+        });
         self.set_mode(Mode::Passkey, window, cx);
         self.in_browser = Some(InBrowser::open(address, finishing.abort_handle(), cx));
-        finishing
+        self.wait_for_passkey(finishing, server, window, cx);
+    }
+
+    /// Until the browser is done, or the person goes on without it: then `finishing` is
+    /// given up like any other attempt.
+    fn wait_for_passkey(
+        &mut self,
+        finishing: Finishing,
+        server: Url,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sent(server.clone(), finishing.abort_handle());
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            let Some(finished) = joined(finishing.await) else {
+                return;
+            };
+            let finished = (finished.map(Unclaimed::take))
+                .map_err(|e| errors::user_message(&e, &address(&server)));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.passkey_answered(finished, window, cx)
+            });
+        }));
     }
 
     /// Back from the browser: signed in, or why not, beside the password form.
     pub(super) fn passkey_answered(
         &mut self,
-        finished: Result<ClientHandle, String>,
+        finished: Result<Done, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.answered();
         self.in_browser = None;
         match finished {
-            Ok(client) => {
+            Ok(done) => {
                 // They're looking at the browser: come back to the front.
                 window.activate_window();
                 cx.activate(true);
-                self.finished(Ok(Done::SignedIn(client)), window, cx);
+                self.finished(Ok(done), window, cx);
             }
             Err(why) => {
                 self.set_mode(Mode::SignIn, window, cx);

@@ -61,6 +61,9 @@ pub enum ClientError {
     Io(#[from] std::io::Error),
     #[error("the client has shut down")]
     Closed,
+    /// What a server left here can't be deleted while a client is open on it.
+    #[error("YAPP is open there; close it first")]
+    OpenThere,
     #[error("unknown channel")]
     UnknownChannel,
     #[error("local cache has incompatible schema version {version}")]

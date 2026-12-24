@@ -1,12 +1,17 @@
 //! The passkey button and the wait for the browser, as the keyboard and assistive
 //! technology get them. No server answers: what one would say is given to the form.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::task::AbortHandle;
 use url::Url;
 
+use super::super::SignedIn;
 use super::*;
 use crate::a11y_tree;
+use crate::form::testing::offline_client;
 use crate::servers::Servers;
 
 const SERVER: &str = "https://chat.example.org";
@@ -229,4 +234,43 @@ fn passkeys_at_another_address_are_offered_there(cx: &mut TestAppContext) {
     // Any other failure offers nothing.
     p.on(|f, window, cx| f.passkey_not_started(ClientError::NotFound, server(), window, cx));
     assert!(!offered(&mut p));
+}
+
+/// Cancel, just as the browser is done: nobody is signed in, and the client is closed.
+#[gpui::test]
+fn cancelling_as_the_passkey_finishes_signs_nobody_in(cx: &mut TestAppContext) {
+    let mut p = page(cx);
+    let (_rt, client, _dir) = offline_client();
+    let signed_in = Rc::new(Cell::new(false));
+    let (form, heard) = (p.form.clone(), signed_in.clone());
+    p.cx.update(|_, cx| {
+        cx.subscribe(&form, move |_, _: &SignedIn, _| heard.set(true))
+            .detach()
+    });
+    let its = client.clone();
+    let finishing: Finishing = (p.rt).spawn(async move { Ok(Unclaimed::new(Done::SignedIn(its))) });
+    until(&p.rt, || finishing.is_finished());
+    p.on(|f, window, cx| {
+        f.set_mode(Mode::Passkey, window, cx);
+        f.wait_for_passkey(finishing, server(), window, cx);
+        // What Cancel does.
+        f.set_mode(Mode::SignIn, window, cx);
+    });
+    assert!(!signed_in.get());
+    assert!(p.on(|f, _, _| f.mode == Mode::SignIn && !f.busy));
+    until(&p.rt, || {
+        let asked = p.rt.block_on(client.mark_recovery_codes_asked());
+        asked.is_err()
+    });
+}
+
+/// Wait until `done`, for a job outside the form.
+fn until(rt: &tokio::runtime::Runtime, mut done: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    panic!("it never was");
 }

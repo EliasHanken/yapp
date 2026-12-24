@@ -48,6 +48,7 @@ use crate::ui::problem::problem;
 use crate::ui::way_back::GoBack;
 use attempt::{Attempt, Unclaimed};
 use joining::Joining;
+use server_field::Forgetting;
 
 pub(crate) const KEY_CONTEXT: &str = "SignIn";
 
@@ -122,6 +123,8 @@ pub struct SignIn {
     known: Vec<KnownServer>,
     /// The list of those, at the server's field.
     server_menu: ContextMenu<()>,
+    /// The question before one of them is forgotten with what it left here.
+    forgetting: Option<Forgetting>,
     mode: Mode,
     server: Entity<TextInput>,
     invite: Entity<TextInput>,
@@ -260,6 +263,7 @@ impl SignIn {
             usual,
             known,
             server_menu: ContextMenu::new(cx),
+            forgetting: None,
             mode: Mode::SignIn,
             server,
             invite,
@@ -392,10 +396,9 @@ impl SignIn {
         self.mode = mode;
         // Leaving the wait for the browser stops it.
         self.in_browser = None;
-        if std::mem::take(&mut self.joining).is_asking() {
-            self._task = None;
-            self.busy = false;
-        }
+        self.stop_asking();
+        self.joining = Joining::Link;
+        self.forgetting = None;
         self.server_open = false;
         self.show_password(false, cx);
         // A typed code or new password isn't kept for another form.
@@ -797,7 +800,7 @@ impl Render for SignIn {
             true => busy_label.into(),
             false => action,
         };
-        screen.child(
+        let screen = screen.child(
             div()
                 .id("sign-in")
                 .debug_selector(|| "sign-in".to_owned())
@@ -894,7 +897,8 @@ impl Render for SignIn {
                             .child(forgot),
                     )
                 }),
-        )
+        );
+        screen.children(self.render_forgetting())
     }
 }
 
