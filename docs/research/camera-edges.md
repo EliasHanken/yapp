@@ -149,18 +149,28 @@ instead of by a table; movement worked out by row, not by pixel. To the eye the 
 the same: at most 0.15% of their values differ, by one level of 255. On this Mac blurred
 frames take 10 to 23% less and a picture 4 to 15%.
 
-**On Linux the first look in a process is slow, and why isn't known.** Whichever look comes
-first at 720p takes 1.6 to 1.9 times as long as when it follows another in the same process:
-strong blur 9.5 ms first and 5.7 later. Nearly every part of the frame is slower, and it lasts
-for all of the look's frames. Windows and 640×360 show none of it. Two guesses are ruled out:
+**On that Linux machine the first look in a process was slow, and why isn't known.** Whichever
+look came first at 720p took 1.6 to 1.9 times as long as when it followed another in the same
+process: strong blur 9.5 ms first and 5.7 later. Nearly every part of the frame was slower, and
+it lasted for all of the look's frames. Windows and 640×360 showed none of it. The same day's
+next run got a Linux machine with an Intel Xeon 6975P-C, and there a look alone took no longer
+than one that followed another:
+
+| Linux, Intel Xeon 6975P-C | light blur | strong blur | a picture |
+|---|---|---|---|
+| before | 8.8 (9.6) | 8.0 (8.6) | 5.5 (6.5) |
+| after | 5.9 (6.6) | 6.2 (7.5) | 4.4 (5.5) |
+
+So it goes with the machine, not with every Linux. Two guesses are ruled out:
 
 - The blur's two buffers starting at the same place in their memory pages: the blur's passes
   alone take the same 1.8 ms however far apart the two lie, and whatever the radius.
 - Buffers made anew for each frame: the compositor makes all of its own once per frame size.
-  On this Mac it had no page fault at all in 200 frames, before or after, once warm. (On Linux
-  that count is still to be taken.)
+  Once warm it had no page fault at all, on this Mac and on the Intel Linux machine.
 
-The slow case is the one to plan for: in the app the effect is likely to come first.
+A third, that the first look's memory lies badly, wasn't tested: nothing was slow in the run
+meant to show it, and the system gave out no huge pages. The slow case is the one to plan for:
+in the app the effect is likely to come first.
 
 The ladder now watches this too. When more than one frame in ten over three seconds takes
 longer than 16 ms, half the time until the next one, the picture goes to 640×360, where a
