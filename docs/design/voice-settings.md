@@ -1,6 +1,6 @@
 # Voice settings
 
-Settings → This device → Voice, in five sections, top to bottom:
+Settings → This device → Voice, in six sections, top to bottom:
 
 | Section | What's there |
 |---|---|
@@ -8,6 +8,7 @@ Settings → This device → Voice, in five sections, top to bottom:
 | Output | Speakers dropdown; "Make everyone equally loud" (on by default): "Turns quiet people up and loud people down, only for you. Shared screens and YAPP's own sounds stay as they are." |
 | Noise suppression | Off / Standard / Strong, one line on the chosen level and the delay it adds ("Adds about 30 ms of delay", from `NoiseSuppression::added_delay`, checked against the measured chains), and in a call whether it runs ("Strong: on in this call") or what runs instead, and why ("Strong couldn't keep up on this computer, using Standard. It tries again in a while.") |
 | Mode | Open mic / Push to talk, a line on each, and the key |
+| Calls | "Leave when I'm alone" (on by default) |
 | Advanced (folded) | Input sensitivity: Automatic or Manual |
 
 ## Components
@@ -81,6 +82,13 @@ Settings → This device → Voice, in five sections, top to bottom:
   that's up. How it works and its numbers: `crates/media-livekit/src/even/`. It never
   touches shared screens' sound or the app's own sounds, and stores nothing about
   anyone.
+- **Leave when I'm alone:** wired to client-core (`leaves_when_alone`,
+  `set_leaves_when_alone`): kept on this device, on by default. You leave a call two
+  minutes after the others have left, or after ten if nobody came. For the last 30
+  seconds your bar says so and offers Stay, in the place of everything else it says of
+  the call; Stay holds until someone has come and gone. While your connection is down the
+  time stands still. Afterwards a line in the bar's place says that you left and why,
+  until OK or the next call. The clock is `crates/client-core/src/alone.rs`.
 - **Input sensitivity:** kept per device in client-core (`InputSensitivity`), shown on
   the meter, and set by dragging its line or with the arrow keys. A line is saved once it
   stays put; picking Automatic saves at once and drops a line still waiting; closing the

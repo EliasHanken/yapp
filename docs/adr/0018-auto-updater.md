@@ -50,7 +50,9 @@ tested without a network. `client-core` fetches, stores and calls it:
    - only from the update host;
    - capped at the signed `size`;
    - checked against the signed `sha256`;
-   - a partial download is thrown away.
+   - a partial download is thrown away;
+   - it goes to `updates/downloads` in the app's data folder, made right before (an
+     AppImage's goes beside itself), and one never swapped in is deleted after an hour.
 5. **Swap:**
    - macOS: `codesign --verify --strict` on the new bundle, requiring our team ID and
      bundle id (a release built without a team ID doesn't update itself), then atomic
