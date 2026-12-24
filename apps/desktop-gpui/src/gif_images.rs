@@ -22,13 +22,13 @@ pub enum GifImage {
 
 pub struct GifImages {
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     held: HashMap<String, GifImage>,
     kept: Kept,
 }
 
 impl GifImages {
-    pub fn new(client: ClientHandle, rt: tokio::runtime::Handle) -> Self {
+    pub fn new(client: ClientHandle, rt: crate::job::Jobs) -> Self {
         GifImages {
             client,
             rt,

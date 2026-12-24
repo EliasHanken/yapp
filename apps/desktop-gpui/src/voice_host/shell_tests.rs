@@ -91,7 +91,7 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
     let [lounge, studio, office] = [channels[0].id, channels[1].id, channels[2].id];
     client.pretend_hosting(workspace, me, false);
     client.pretend_my_seat(seat(kim, lounge));
-    let (handle, for_shell) = (rt.handle().clone(), client.clone());
+    let (handle, for_shell) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, for_shell, false, None, Rc::default(), window, cx)
     });

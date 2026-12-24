@@ -97,7 +97,7 @@ struct Adding {
 
 pub struct DeveloperPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// The apps you made.
@@ -145,7 +145,7 @@ pub struct DeveloperPage {
 impl DeveloperPage {
     /// The page. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -491,7 +491,7 @@ impl DeveloperPage {
     fn after_change(
         &mut self,
         app: AppId,
-        job: tokio::task::JoinHandle<Result<AppDto, ClientError>>,
+        job: crate::job::Answer<Result<AppDto, ClientError>>,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;

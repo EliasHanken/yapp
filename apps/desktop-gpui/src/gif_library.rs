@@ -9,12 +9,12 @@ use yapp_protocol::http::GifDto;
 
 pub struct GifLibrary {
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     favorites: Vec<GifDto>,
 }
 
 impl GifLibrary {
-    pub fn new(client: ClientHandle, rt: tokio::runtime::Handle) -> Self {
+    pub fn new(client: ClientHandle, rt: crate::job::Jobs) -> Self {
         GifLibrary {
             favorites: client.favorite_gifs(),
             client,

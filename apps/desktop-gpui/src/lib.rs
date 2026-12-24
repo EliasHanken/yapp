@@ -295,7 +295,7 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let primary = single_instance(&rt, &source);
 
     // `yapp://` invites, from the command line now and from the system or a later start

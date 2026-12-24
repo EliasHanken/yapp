@@ -307,7 +307,7 @@ impl ProfileImages {
         id: impl Into<PictureId>,
         size: f32,
         client: &ClientHandle,
-        rt: &tokio::runtime::Handle,
+        rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut ProfileImages,
     ) -> Option<Arc<RenderImage>> {

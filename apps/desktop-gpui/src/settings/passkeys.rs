@@ -50,7 +50,7 @@ enum Step {
 
 pub(super) struct PasskeysSection {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     list: Remote<Vec<PasskeyDto>>,
@@ -106,7 +106,7 @@ const REMOVED: &str = "Removed: it can't sign in any more. Devices it signed in 
 impl PasskeysSection {
     /// The section, reading the list where the server has them.
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         page: ScrollHandle,
         theme: Theme,

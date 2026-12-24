@@ -51,7 +51,7 @@ impl Hearing {
     pub(super) fn start<V: Hears>(
         &mut self,
         sound: Option<SoundId>,
-        (rt, client): (&tokio::runtime::Handle, &ClientHandle),
+        (rt, client): (&crate::job::Jobs, &ClientHandle),
         get: impl Future<Output = Result<Arc<[u8]>, String>> + Send + 'static,
         cx: &mut Context<V>,
     ) {

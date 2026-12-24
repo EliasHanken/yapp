@@ -72,7 +72,7 @@ pub(crate) enum OpenedBy {
 pub(crate) struct WelcomeSheet {
     opened_by: OpenedBy,
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     workspace_name: String,
@@ -101,7 +101,7 @@ impl Focusable for WelcomeSheet {
 
 impl WelcomeSheet {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         (workspace, workspace_name): (WorkspaceId, String),

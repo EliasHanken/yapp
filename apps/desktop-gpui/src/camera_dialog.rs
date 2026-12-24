@@ -54,7 +54,7 @@ impl Focusable for CameraDialog {
 impl CameraDialog {
     /// Opens your camera, for you alone: only from a press.
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,

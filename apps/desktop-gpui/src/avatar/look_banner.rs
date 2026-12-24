@@ -61,7 +61,7 @@ impl LookBanners {
         id: Option<LookPictureId>,
         size: (f32, f32),
         scale: f32,
-        (client, rt): (&ClientHandle, &tokio::runtime::Handle),
+        (client, rt): (&ClientHandle, &crate::job::Jobs),
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut LookBanners,
     ) -> Option<LookBanner> {
@@ -132,7 +132,7 @@ impl LookBanners {
 fn get<V: 'static>(
     key: Key,
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     cx: &mut Context<V>,
     slot: fn(&mut V) -> &mut LookBanners,
 ) -> Task<()> {
@@ -222,7 +222,7 @@ mod tests {
 
     impl Shown<'_> {
         fn show(&mut self, id: LookPictureId) -> LookBanner {
-            let (client, rt) = (self.client.clone(), self.rt.handle().clone());
+            let (client, rt) = (self.client.clone(), crate::job::Jobs::on(self.rt.handle()));
             let now = self.view.update(self.cx, |view, cx| {
                 let by = (&client, &rt);
                 (view.0).show(Some(id), (30.0, 10.0), 1.0, by, cx, |view| &mut view.0)

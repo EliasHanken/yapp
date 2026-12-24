@@ -46,7 +46,7 @@ impl Hears for SoundForm {
 
 pub(super) struct SoundForm {
     pub(super) theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     pub(super) what: What,
     pub(super) name: Entity<TextInput>,
@@ -160,7 +160,7 @@ pub(super) fn draw(file: &[u8]) -> Result<Drawn, NoSound> {
 
 impl SoundForm {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         what: What,

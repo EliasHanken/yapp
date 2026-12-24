@@ -117,7 +117,7 @@ impl<'a> Opened<'a> {
     ) -> (Self, ListWorkspacesResponse) {
         cx.update(crate::keys::bind_keys);
         let list = list(client.user_id());
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });

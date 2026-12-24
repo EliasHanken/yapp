@@ -127,7 +127,7 @@ const BANNER_GROUP: &str = "profile-banner";
 
 pub struct ProfileEditor {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     profile: Remote<ProfileDto>,
     name: Entity<TextInput>,
@@ -264,7 +264,7 @@ async fn save_all(
 
 impl ProfileEditor {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         window: &mut Window,
@@ -1047,7 +1047,7 @@ mod tests {
                 UserId::new(),
             ))
             .unwrap();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(move |window, cx| {
             ProfileEditor::new(handle, client, Theme::load(dark), window, cx)
         });

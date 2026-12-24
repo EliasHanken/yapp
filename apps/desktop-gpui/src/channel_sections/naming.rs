@@ -46,7 +46,7 @@ impl EventEmitter<NamingEvent> for NamingDialog {}
 
 pub(super) struct NamingDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     naming: Naming,
     name: Entity<TextInput>,
@@ -59,7 +59,7 @@ pub(super) struct NamingDialog {
 
 impl NamingDialog {
     fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         naming: Naming,

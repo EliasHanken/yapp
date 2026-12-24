@@ -76,7 +76,7 @@ fn shown(cx: &mut TestAppContext, standing: Standing, look: LookDto) -> Shown<'_
     let (rt, client, dir) = offline_client();
     let ws = WorkspaceId::new();
     client.pretend_look(ws, look.clone());
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (page, cx) = cx.add_window_view(move |window, cx| {
         let named = (ws, "Night Owls".to_owned());
         let mut page = LookPage::new(handle, client, Theme::load(true), named, standing, cx);
