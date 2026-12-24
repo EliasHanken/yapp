@@ -264,7 +264,7 @@ impl Hub {
             false => Err(JoinRefused::NothingToReclaim),
         };
         self.take_seat(user, session, channel, arrival, allow, |inner, out| {
-            inner.seats.taken_back(user, turn);
+            inner.seats.taken_back(user);
             out.came_in(inner, user, session, channel);
         })
         .map(|_| ())

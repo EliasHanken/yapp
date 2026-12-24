@@ -241,7 +241,7 @@ pub(super) struct Seats {
     pings_waiting: HashSet<ChannelId>,
     next_turn: AtomicU64,
     /// The turn ([`Hub::seat_turn`]) in which each person's seat was last settled since this
-    /// server started: they sat down, took it back, left, or were taken out.
+    /// server started: they left, were taken out, or asked for the seat they then got.
     settled: HashMap<UserId, u64>,
 }
 
@@ -284,11 +284,9 @@ impl Seats {
         self.by_user.get(&user).map(|s| (s.channel, s.session))
     }
 
-    /// `user` took their seat back after a restart, asking for it in `turn`: once what they
-    /// may send is read, the media server and their app are told, whatever that is
-    /// ([`Hub::hold_to`]).
-    pub(super) fn taken_back(&mut self, user: UserId, turn: u64) {
-        self.settled.insert(user, turn);
+    /// `user` took their seat back after a restart: once what they may send is read, the
+    /// media server and their app are told, whatever that is ([`Hub::hold_to`]).
+    pub(super) fn taken_back(&mut self, user: UserId) {
         if let Some(seat) = self.by_user.get_mut(&user) {
             seat.taken_back = true;
         }
@@ -561,7 +559,6 @@ impl Hub {
                 dropped: None,
             };
             inner.seats.by_user.insert(user, seat);
-            inner.seats.settle(user);
             inner.watch_nothing(user, &mut out);
             inner.hold_company(&mut out);
             if let Some(old) = previous.filter(|old| *old != channel) {
@@ -574,6 +571,9 @@ impl Hub {
                 out.rights(&inner, user);
             }
             let after = then(&mut inner, &mut out);
+            // As of when they asked, whatever they left for it: a join asked for since may
+            // still come.
+            inner.seats.settled.insert(user, arrival.turn);
             (inner.seats.states_in(channel), after)
         };
         self.finish_voice(out);
