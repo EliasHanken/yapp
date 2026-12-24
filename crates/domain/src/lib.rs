@@ -12,6 +12,7 @@ mod dm_safety;
 mod file_name;
 mod forum;
 mod friends;
+mod game;
 mod ids;
 mod known;
 mod look;
@@ -56,12 +57,15 @@ pub use friends::{
     FRIEND_REQUEST_COOL_DOWN_DAYS, FRIEND_REQUEST_DAYS, FRIEND_REQUEST_NOTIFY_DAYS,
     FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
 };
+pub use game::{
+    GameDigest, GameDigestError, GameLabel, GameLabelError, MAX_GAME_LABEL_CHARS, MAX_GAMES,
+};
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
-    DeliveryId, FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId,
-    InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId,
-    ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId, StickerId, TerminalId,
-    UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
+    DeliveryId, FriendRequestId, GameId, HeldMessageId, IdParseError, InstallationId,
+    InteractionId, InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId,
+    RecoveryBatchId, ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId,
+    StickerId, TerminalId, UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
 pub use look::{

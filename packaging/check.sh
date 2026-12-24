@@ -227,6 +227,15 @@ if [ "$(uname)" = Darwin ]; then
     codesign --verify --strict "$helper"
     [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
         || { echo "yapp-term is signed with entitlements it doesn't need" >&2; exit 1; }
+    # The game window's trial build has its walls behind switches: it never goes out.
+    mkdir "$tmp/trial"
+    cp /usr/bin/true "$tmp/trial/yapp-gpui"
+    { cat /usr/bin/true; echo "yapp-game: a trial, never for a release"; } > "$tmp/trial/yapp-term"
+    if YAPP_RELEASE_BINARY="$tmp/trial/yapp-gpui" YAPP_RELEASE_OUT="$tmp/trial-out" \
+        scripts/release-macos.sh --dry-run > "$tmp/trial.log" 2>&1; then
+        echo "a trial build got into the app" >&2; exit 1
+    fi
+    grep -q "is a trial build" "$tmp/trial.log" || { cat "$tmp/trial.log"; exit 1; }
     # Over the budget: a sparse file is as big as it says, without using the disk.
     # shellcheck source=size-budget.env
     . packaging/size-budget.env

@@ -127,6 +127,10 @@ id_type!(
     SoundId
 );
 id_type!(
+    /// A game the server offers, the same in every version of it.
+    GameId
+);
+id_type!(
     /// An app registered on an instance (ADR-0016). Not its manifest's id.
     AppId
 );

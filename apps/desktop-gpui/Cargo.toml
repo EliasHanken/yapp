@@ -96,7 +96,7 @@ objc2 = "0.6"
 # NSWorkspace for the above; the rest so quick capture's windows show while the app is
 # hidden (src/quick_capture/mac.rs), the one setting GPUI lacks.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSObject", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSObject", "NSProcessInfo", "NSString", "NSURL"] }
 # How long since the last keyboard or mouse input anywhere, for going idle on its own.
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 # The window behind GPUI's handle, for the same. Already in the tree through GPUI.

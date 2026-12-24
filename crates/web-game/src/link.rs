@@ -1,0 +1,273 @@
+//! The app and the game's window. The app starts the window's program without a word and with
+//! next to nothing in its environment, as other programs can read both. They talk over its
+//! input and output, a line at a time: first [`Start`], and for a game the bytes of its
+//! package right after that line. The window ends when its input does, so it never outlives
+//! the app.
+//!
+//! The window is told nothing about the person, and the page in it can say nothing here.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+/// Where a game keeps its things: a store of its own for each server, account and game, by a
+/// name that tells none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct StoreId(pub [u8; 16]);
+
+impl fmt::Display for StoreId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+impl From<StoreId> for String {
+    fn from(id: StoreId) -> String {
+        id.to_string()
+    }
+}
+
+impl TryFrom<String> for StoreId {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<StoreId, &'static str> {
+        name.parse().map_err(|()| "not a store's name")
+    }
+}
+
+impl FromStr for StoreId {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<StoreId, ()> {
+        let mut id = [0; 16];
+        if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(());
+        }
+        for (i, byte) in id.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| ())?;
+        }
+        Ok(StoreId(id))
+    }
+}
+
+/// What the window's program is started for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    Play(Play),
+    /// Delete what the game with this store kept.
+    Forget {
+        store: StoreId,
+        stores: PathBuf,
+    },
+}
+
+/// A game to play.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Play {
+    /// Of the package that follows, in bytes, and its digest.
+    pub size: u64,
+    pub digest: String,
+    /// The game's name, for the window's title.
+    pub name: String,
+    pub store: StoreId,
+    /// The folder with the stores of all games, where the system keeps none itself.
+    pub stores: PathBuf,
+}
+
+/// The oldest macOS a game opens on: the oldest where the window attacked itself and its walls
+/// held (apps/game-window/trial). Some switches of the web view are missing on macOS 14, and
+/// GitHub has no such Mac left to try it on. Lower this once somebody has.
+pub const OLDEST_MACOS: isize = 15;
+
+/// The longest line the window reads.
+pub const LONGEST_START: u64 = 64 * 1024;
+/// The longest line the app reads: every [`Tell`] is far shorter.
+pub const LONGEST_TELL: usize = 64;
+
+impl Start {
+    /// The line that says it. An error if a folder's name isn't text.
+    pub fn to_line(&self) -> serde_json::Result<String> {
+        serde_json::to_string(self).map(|line| line + "\n")
+    }
+
+    pub fn from_line(line: &str) -> Option<Start> {
+        serde_json::from_str(line).ok()
+    }
+}
+
+/// What the app asks of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// Come to the front.
+    Show,
+    /// Close.
+    Leave,
+}
+
+/// Why a game's window closed, or never opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// Somebody closed it, or the app asked.
+    Closed,
+    /// The page didn't answer for too long.
+    Stuck,
+    /// The page took too much memory.
+    TooBig,
+    /// The game kept too much on this computer.
+    TooFull,
+    /// The page crashed.
+    Crashed,
+    /// This version of the system is too old for games.
+    OldSystem,
+    /// The system's web view isn't installed.
+    NoWebView,
+    /// The package isn't the one that was approved.
+    WrongPackage,
+    /// A wall around the page couldn't be put up, or something else went wrong. The window's
+    /// own log says what.
+    Failed,
+}
+
+/// What the window tells the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tell {
+    /// The game is there to be seen.
+    Opened,
+    Ended(End),
+    /// What a game kept is deleted.
+    Forgotten,
+}
+
+macro_rules! words {
+    ($type:ty { $($value:path => $word:literal),* $(,)? }) => {
+        impl fmt::Display for $type {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self { $($value => $word),* })
+            }
+        }
+
+        impl FromStr for $type {
+            type Err = ();
+
+            fn from_str(s: &str) -> Result<Self, ()> {
+                match s { $($word => Ok($value),)* _ => Err(()) }
+            }
+        }
+
+        impl $type {
+            /// Every one there is.
+            pub const ALL: &[$type] = &[$($value),*];
+        }
+    };
+}
+
+words!(Ask { Ask::Show => "show", Ask::Leave => "leave" });
+words!(End {
+    End::Closed => "closed",
+    End::Stuck => "stuck",
+    End::TooBig => "too-big",
+    End::TooFull => "too-full",
+    End::Crashed => "crashed",
+    End::OldSystem => "old-system",
+    End::NoWebView => "no-web-view",
+    End::WrongPackage => "wrong-package",
+    End::Failed => "failed",
+});
+
+impl fmt::Display for Tell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Tell::Opened => f.write_str("opened"),
+            Tell::Ended(end) => write!(f, "ended {end}"),
+            Tell::Forgotten => f.write_str("forgotten"),
+        }
+    }
+}
+
+impl FromStr for Tell {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Tell, ()> {
+        match s.split_once(' ') {
+            None if s == "opened" => Ok(Tell::Opened),
+            None if s == "forgotten" => Ok(Tell::Forgotten),
+            Some(("ended", end)) => end.parse().map(Tell::Ended),
+            _ => Err(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn play(name: &str) -> Start {
+        Start::Play(Play {
+            size: 5,
+            digest: "ab".repeat(32),
+            name: name.into(),
+            store: StoreId([7; 16]),
+            stores: "/tmp/a folder".into(),
+        })
+    }
+
+    fn forget() -> Start {
+        Start::Forget {
+            store: StoreId([0xfe; 16]),
+            stores: "/tmp/stores".into(),
+        }
+    }
+
+    #[test]
+    fn a_start_is_one_line_and_comes_out_as_it_went_in() {
+        for start in [play("Ada's -game: \"2\"\nleave"), forget()] {
+            let line = start.to_line().unwrap();
+            assert_eq!(line.find('\n'), Some(line.len() - 1), "{line}");
+            assert_eq!(Start::from_line(&line), Some(start));
+        }
+    }
+
+    #[test]
+    fn half_a_start_is_none() {
+        let line = play("2048").to_line().unwrap();
+        for odd in ["", "{}", "play", &line[..line.len() - 3]] {
+            assert_eq!(Start::from_line(odd), None, "{odd}");
+        }
+        let other = line.replace("0707", "07.7");
+        assert_eq!(Start::from_line(&other), None);
+    }
+
+    #[test]
+    fn a_stores_name_is_exactly_32_hex_digits() {
+        let id = StoreId([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255]);
+        assert_eq!(id.to_string(), "000102030405060708090a0b0c0d0eff");
+        assert_eq!(id.to_string().parse(), Ok(id));
+        for odd in [
+            "",
+            "00",
+            "+00102030405060708090a0b0c0d0eff",
+            "é".repeat(16).as_str(),
+        ] {
+            assert_eq!(odd.parse::<StoreId>(), Err(()), "{odd}");
+        }
+    }
+
+    #[test]
+    fn every_word_is_understood_and_nothing_else() {
+        for ask in Ask::ALL {
+            assert_eq!(ask.to_string().parse(), Ok(*ask));
+        }
+        let ends = End::ALL.iter().map(|end| Tell::Ended(*end));
+        for tell in ends.chain([Tell::Opened, Tell::Forgotten]) {
+            assert!(tell.to_string().len() < LONGEST_TELL);
+            assert_eq!(tell.to_string().parse(), Ok(tell));
+        }
+        for odd in ["", "ended", "ended ", "ended well", "opened now", "Opened"] {
+            assert_eq!(odd.parse::<Tell>(), Err(()), "{odd}");
+        }
+    }
+}
