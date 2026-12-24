@@ -78,7 +78,7 @@ impl Action {
 
 pub struct FriendsPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// As the shell last passed them on from client-core.
@@ -103,7 +103,7 @@ pub struct FriendsPage {
 
 impl FriendsPage {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         lists: FriendsResponse,
@@ -749,7 +749,7 @@ mod tests {
     /// feature: client-core refuses every action itself, without the network).
     fn open(cx: &mut TestAppContext, shown: FriendsResponse) -> Opened<'_> {
         let (rt, client, dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(move |_, cx| {
             FriendsPage::new(handle, client, Theme::load(false), shown, cx)
         });

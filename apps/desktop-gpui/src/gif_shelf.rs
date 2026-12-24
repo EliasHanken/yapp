@@ -86,7 +86,7 @@ pub(crate) fn columns(sizes: &[(u32, u32)], width: f32) -> [Vec<(usize, f32)>; 2
 
 pub struct GifShelf {
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     theme: Theme,
     images: Entity<GifImages>,
     library: Entity<GifLibrary>,
@@ -121,7 +121,7 @@ impl Focusable for GifShelf {
 impl GifShelf {
     pub fn new(
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         theme: Theme,
         images: Entity<GifImages>,
         library: Entity<GifLibrary>,

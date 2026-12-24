@@ -235,7 +235,7 @@ pub(super) async fn run(sh: Arc<Shared>) {
             _ = sh.calls_end.cancelled() => break,
             Some(user) = begun.recv() => {
                 let turn = turns.entry(user).or_default().clone();
-                tokio::spawn(keep_asking(sh.clone(), user, turn));
+                crate::spawning::spawn(keep_asking(sh.clone(), user, turn));
             }
             woke = wake.recv() => match woke {
                 Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))

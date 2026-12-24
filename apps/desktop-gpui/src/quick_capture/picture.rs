@@ -1,12 +1,10 @@
 //! From a still to the file that's sent: cut out, encoded as a PNG with nothing in it but
 //! the pixels, and named by when it was taken.
 
-use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder as _, RgbImage};
+use image::RgbImage;
 use yapp_client_core::Picture;
 
 use super::region::Crop;
@@ -42,45 +40,16 @@ pub(crate) fn capture(
     part: Crop,
     at: &jiff::civil::DateTime,
 ) -> Result<Capture, PictureError> {
-    let picture = cut(bgra, width, part).ok_or(PictureError::Outside)?;
-    let mut bytes = Vec::new();
-    // Quick rather than small: a whole 5K display should be ready before you've picked
-    // where it goes.
-    PngEncoder::new_with_quality(
-        Cursor::new(&mut bytes),
-        CompressionType::Fast,
-        FilterType::Adaptive,
-    )
-    .write_image(
-        picture.as_raw(),
-        picture.width(),
-        picture.height(),
-        ExtendedColorType::Rgb8,
-    )?;
+    let (corner, size) = ((part.x, part.y), (part.width, part.height));
+    let picture = yapp_rendition::cut_out(bgra, width, corner, size);
+    let picture = picture.ok_or(PictureError::Outside)?;
+    let bytes = yapp_rendition::quick_png(&picture)?;
     Ok(Capture {
         file: Arc::new(Picture::new(name(at), bytes)),
         width: part.width,
         height: part.height,
         preview: preview(&picture),
     })
-}
-
-/// The pixels of `part`, without the alpha a screen doesn't have; `None` if any of it
-/// lies outside.
-fn cut(bgra: &[u8], width: u32, part: Crop) -> Option<RgbImage> {
-    if part.x.checked_add(part.width)? > width {
-        return None;
-    }
-    let line = width as usize * 4;
-    let (left, wide) = (part.x as usize * 4, part.width as usize * 4);
-    let mut rgb = Vec::with_capacity(part.width as usize * part.height as usize * 3);
-    for y in part.y..part.y.checked_add(part.height)? {
-        let from = y as usize * line + left;
-        for pixel in bgra.get(from..from + wide)?.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-        }
-    }
-    RgbImage::from_raw(part.width, part.height, rgb)
 }
 
 /// `picture` small enough for the card, sharp at two pixels a point, as GPUI draws it.
@@ -91,11 +60,7 @@ fn preview(picture: &RgbImage) -> Arc<RenderImage> {
         PREVIEW.0 * 2.0,
         PREVIEW.1 * 2.0,
     );
-    let small = image::imageops::thumbnail(picture, w as u32, h as u32);
-    let mut bgra = image::DynamicImage::ImageRgb8(small).into_rgba8();
-    for pixel in bgra.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
+    let bgra = yapp_rendition::small_bgra(picture, (w as u32, h as u32));
     Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))
 }
 

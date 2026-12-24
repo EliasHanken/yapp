@@ -74,7 +74,7 @@ struct Here {
 
 pub(crate) struct AccessPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     target: AccessTarget,
     here: Remote<Rc<Here>>,
@@ -100,7 +100,7 @@ pub(crate) struct AccessPage {
 impl AccessPage {
     /// The page for `target`. Nothing is fetched until [`Self::reload`].
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         target: AccessTarget,

@@ -8,6 +8,7 @@ use tokio::task::AbortHandle;
 use url::Url;
 
 use super::{Done, SignIn};
+use crate::job::Jobs;
 
 /// Dropped, it's stopped.
 pub(super) struct Attempt {
@@ -56,7 +57,7 @@ impl SignIn {
 /// back: it would go on syncing out of sight, and the next start would open it.
 pub(super) struct Unclaimed {
     done: Option<Done>,
-    rt: Handle,
+    rt: Jobs,
 }
 
 impl Unclaimed {
@@ -64,7 +65,7 @@ impl Unclaimed {
     pub(super) fn new(done: Done) -> Unclaimed {
         Unclaimed {
             done: Some(done),
-            rt: Handle::current(),
+            rt: Jobs::on(&Handle::current()),
         }
     }
 

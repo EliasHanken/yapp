@@ -106,7 +106,7 @@ impl CallNoise {
     /// Follows what the processor does, every [`EVERY`], until aborted.
     pub(crate) fn watch(&self) -> JoinHandle<()> {
         let noise = self.clone();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             let mut ticks = tokio::time::interval(EVERY);
             ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {

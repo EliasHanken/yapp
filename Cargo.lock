@@ -3846,6 +3846,7 @@ dependencies = [
  "gpui_platform_macos",
  "gpui_platform_web",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
 ]
 
 [[package]]
@@ -4074,6 +4075,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -4092,6 +4094,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",
@@ -13160,6 +13163,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-desktop"
+version = "0.0.0"
+dependencies = [
+ "yapp-gpui",
+]
+
+[[package]]
 name = "yapp-domain"
 version = "0.0.1"
 dependencies = [
@@ -13267,6 +13277,7 @@ dependencies = [
  "yapp-picture-notes",
  "yapp-picture-size",
  "yapp-protocol",
+ "yapp-rendition",
  "yapp-single-instance",
  "yapp-terminal",
  "zbus 5.19.0",
@@ -13470,6 +13481,18 @@ dependencies = [
  "time",
  "uuid",
  "yapp-domain",
+]
+
+[[package]]
+name = "yapp-rendition"
+version = "0.0.1"
+dependencies = [
+ "image",
+ "log",
+ "thiserror 2.0.21",
+ "yapp-picture-notes",
+ "yapp-picture-size",
+ "yapp-rendition",
 ]
 
 [[package]]

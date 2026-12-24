@@ -72,7 +72,7 @@ pub(crate) struct Place {
 
 pub(crate) struct EventForm {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     subject: Subject,
     /// Where it can be. Never empty; you pick only among several.
@@ -118,7 +118,7 @@ fn voice_of(event: &EventDto) -> Option<ChannelId> {
 impl EventForm {
     /// With the one at `at` picked among `places`.
     pub(crate) fn new(
-        (rt, client, theme): (tokio::runtime::Handle, ClientHandle, Theme),
+        (rt, client, theme): (crate::job::Jobs, ClientHandle, Theme),
         subject: Subject,
         places: Vec<Place>,
         at: usize,
@@ -600,7 +600,7 @@ mod tests {
     ) {
         cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let voice = vec![(ChannelId::new(), "Lounge".to_owned())];
         let (view, cx) = cx.add_window_view(|window, cx| {
             let place = Place {

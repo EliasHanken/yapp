@@ -86,6 +86,7 @@ mod session;
 mod shown;
 mod sound_prefs;
 mod soundboard;
+pub mod spawning;
 mod stay_prefs;
 mod stickers;
 mod threads;

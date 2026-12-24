@@ -137,7 +137,7 @@ pub(crate) fn open(
         cache.apply_messages(messages).await.expect("messages kept");
     });
     let cache = client.cache_for_tests();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
     });

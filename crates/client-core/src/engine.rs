@@ -772,7 +772,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // Every device starts out active on the server: say so if this one isn't.
             if sh.presence.idle() {
                 let sh = sh.clone();
-                tokio::spawn(async move {
+                crate::spawning::spawn(async move {
                     let req = SetActivityRequest { idle: true };
                     if let Err(e) = sh.api.set_activity(&req).await {
                         tracing::debug!(error = %e, "re-sending idle after connecting failed");
@@ -799,7 +799,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::channel_events::connected(sh, ready.features.iter().any(|f| f == EVENTS));
             // Scheduled messages changed meanwhile weren't heard: fetch them.
             let scheduled_sh = sh.clone();
-            tokio::spawn(async move {
+            crate::spawning::spawn(async move {
                 if let Err(e) = scheduled_sh.refresh_scheduled().await {
                     tracing::debug!(error = %e, "fetching scheduled messages after connecting failed");
                 }

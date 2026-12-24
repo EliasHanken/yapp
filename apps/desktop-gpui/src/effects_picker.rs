@@ -78,7 +78,7 @@ fn art(picture: &BackgroundPicture) -> Option<Arc<RenderImage>> {
 
 pub(crate) struct EffectsPicker {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     /// Your picture, small, if you have one.
     yours: Option<Arc<RenderImage>>,
@@ -91,7 +91,7 @@ pub(crate) struct EffectsPicker {
 
 impl EffectsPicker {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -346,7 +346,7 @@ mod tests {
 
     fn picker(cx: &mut TestAppContext) -> Open<'_> {
         let (rt, client, dir) = offline_client();
-        let (handle, shown) = (rt.handle().clone(), client.clone());
+        let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (picker, cx) = cx
             .add_window_view(move |_, cx| EffectsPicker::new(handle, shown, Theme::load(true), cx));
         Open {

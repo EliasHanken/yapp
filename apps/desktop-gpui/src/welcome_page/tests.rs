@@ -68,7 +68,7 @@ fn sheet_by(cx: &mut TestAppContext, page: WelcomeDto, opened_by: OpenedBy) -> S
     });
     let ws = WorkspaceId::new();
     client.pretend_welcome_waits(ws);
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (sheet, cx) = cx.add_window_view(|_, cx| {
         WelcomeSheet::new(
             handle,

@@ -118,7 +118,7 @@ pub enum ChannelEditorEvent {
 
 pub struct ChannelEditor {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     channel: ChannelId,
     current_name: String,
@@ -143,7 +143,7 @@ impl EventEmitter<ChannelEditorEvent> for ChannelEditor {}
 
 impl ChannelEditor {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         target: ChannelTarget,
@@ -483,7 +483,7 @@ mod tests {
             access: None,
             focus_topic: false,
         };
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(|window, cx| {
             ChannelEditor::new(handle, client, Theme::load(true), target, window, cx)
         });

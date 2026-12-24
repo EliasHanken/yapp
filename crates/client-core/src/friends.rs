@@ -191,7 +191,7 @@ pub(crate) fn changed(sh: &Arc<Shared>) {
         refetch.running = true;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         loop {
             if let Err(e) = sh.refresh_friends().await {
                 tracing::debug!(error = %e, "fetching friends after a change failed");

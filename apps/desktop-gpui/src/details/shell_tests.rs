@@ -217,7 +217,11 @@ fn people_are_asked_for_again_with_the_old_ones_shown(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("c.sqlite3");
     let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin.parse().unwrap());
-    let (client, handle, channel) = (client.unwrap(), rt.handle().clone(), ChannelId::new());
+    let (client, handle, channel) = (
+        client.unwrap(),
+        crate::job::Jobs::on(rt.handle()),
+        ChannelId::new(),
+    );
     let cx = cx.add_empty_window();
     let list = cx.new(|_| List(ChannelMembers::default()));
     let names = |cx: &mut VisualTestContext| -> Vec<String> {

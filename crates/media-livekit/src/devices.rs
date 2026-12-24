@@ -177,7 +177,7 @@ pub(crate) fn watch(
     mut last: AudioDeviceLists,
     events: CallEvents,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    yapp_client_core::spawning::spawn(async move {
         let mut tick = tokio::time::interval(POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;

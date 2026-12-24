@@ -137,7 +137,8 @@ jobs:
         run: packaging/check.sh
       - name: Deployment files, offline checks (deployment/hetzner)
         run: deployment/hetzner/check.sh
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # With the app's drawing benchmark, which nothing else here compiles.
+      - run: cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings
 
   # The tests, in parts beside each other (scripts/affected-tests.sh says what's in each).
   linux-tests:
@@ -224,6 +225,11 @@ jobs:
         if: env.TESTS != ''
         shell: bash
         run: cargo test --workspace $TESTS --no-run
+      # A run without them would pass as well.
+      - name: The app's tests are among them
+        if: contains(matrix.parts, 'media')
+        shell: bash
+        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
       # Half of a database test's time went to the migrations
       # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated
@@ -372,6 +378,11 @@ jobs:
         if: env.TESTS != ''
         shell: bash
         run: cargo test --workspace $TESTS --no-run
+      # A run without them would pass as well.
+      - name: The app's tests are among them
+        if: contains(matrix.parts, 'media')
+        shell: bash
+        run: scripts/enough-tests.sh yapp_gpui 2000 --workspace $TESTS
       # Half of a database test's time went to the migrations
       # (apps/server/tests/new_databases.rs).
       - name: New databases start out migrated

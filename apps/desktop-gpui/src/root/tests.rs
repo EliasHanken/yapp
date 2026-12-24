@@ -31,7 +31,10 @@ fn started<'a>(cx: &'a mut TestAppContext, hosts: &[&str]) -> App_<'a> {
         kept.expect("workspaces kept");
     });
     client.pretend_welcome_waits(ws);
-    let (handle, servers) = (rt.handle().clone(), Servers::new(None, dir.path().into()));
+    let (handle, servers) = (
+        crate::job::Jobs::on(rt.handle()),
+        Servers::new(None, dir.path().into()),
+    );
     let waiting: Vec<AppInvite> = hosts.iter().map(|host| invite(host)).collect();
     let (root, cx) = cx.add_window_view(|window, cx| {
         let (_, links) = tokio::sync::mpsc::unbounded_channel();
