@@ -43,7 +43,8 @@ impl Want {
 
 /// So many frames of 10 ms without sound are a pause.
 const PAUSE: u32 = 10;
-/// A change waits for a pause no longer than this: three seconds.
+/// A change waits for a pause no longer than this: three seconds. Then it comes on the first
+/// frame that has sound if the other way has.
 const NO_PAUSE: u32 = 300;
 /// A way that brought nothing for this many of the other's frames isn't there now.
 const ABSENT: u32 = 5;
@@ -126,10 +127,12 @@ impl Switch {
         } else if way == want.way() && !took_over {
             self.waited += 1;
             let pause = this.quiet >= PAUSE && other.quiet >= PAUSE;
+            // Never from a word into silence: this way may have lost it, or not have it yet.
+            let has_what_the_other_has = loud || other.quiet > 0;
             if want == Want::RelayAtOnce
                 || pause
                 || other.absent >= ABSENT
-                || self.waited >= NO_PAUSE
+                || (self.waited >= NO_PAUSE && has_what_the_other_has)
             {
                 self.hears = way;
                 self.waited = 0;
@@ -212,6 +215,24 @@ mod tests {
         assert_eq!(switch.hears(), Way::Relay);
         both(&mut switch, 1, Want::Direct, false, TALKING);
         assert_eq!(switch.hears(), Way::Direct, "they never pause");
+    }
+
+    #[test]
+    fn a_change_in_mid_sentence_isnt_into_silence() {
+        for (want, back) in [(Want::Direct, false), (Want::Relay, true)] {
+            let mut switch = Switch::default();
+            if back {
+                both(&mut switch, 1, Want::Direct, false, |_| (false, false));
+                both(&mut switch, 400, Want::Direct, false, TALKING);
+            }
+            both(&mut switch, NO_PAUSE - 1, want, false, TALKING);
+            // The way changed to has nothing just now, and the other one goes on.
+            let heard = both(&mut switch, 10, want, false, |_| (!back, back));
+            assert_ne!(switch.hears(), want.way(), "{want:?}");
+            assert!(heard.iter().all(|n| *n == 1));
+            both(&mut switch, 1, want, false, TALKING);
+            assert_eq!(switch.hears(), want.way(), "it has something again");
+        }
     }
 
     #[test]

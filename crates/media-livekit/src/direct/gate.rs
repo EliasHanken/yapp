@@ -21,8 +21,10 @@ use crate::headless::Hear;
 /// well over comfort noise and what noise suppression leaves of a room.
 const LOUD: u16 = 500;
 
+/// Gets of each frame its loudest sample as it came to the gate, whether its way is the one
+/// to be heard, and its loudest sample as it left the gate.
 #[cfg(test)]
-pub(super) type Tap = Arc<dyn Fn(Way, &[i16], usize) + Send + Sync>;
+pub(super) type Tap = Arc<dyn Fn(Way, u16, bool, u16) + Send + Sync>;
 
 /// One person's voice on its two ways: shared by the gates on them and whoever turns it.
 #[derive(Default)]
@@ -38,7 +40,7 @@ pub(super) struct Route {
     hushed: AtomicBool,
     /// The relay took over by itself, and nobody was told yet.
     took_over: AtomicBool,
-    /// What is played, by way, with its number of channels.
+    /// Is told of each frame, by way.
     #[cfg(test)]
     pub(super) tap: Mutex<Option<Tap>>,
 }
@@ -132,8 +134,8 @@ impl Gate {
 
 impl PlayoutProcessor for Gate {
     fn process(&mut self, sample_rate_hz: i32, num_channels: usize, samples: &mut [i16]) {
-        let loud = samples.iter().any(|s| s.unsigned_abs() > LOUD);
-        self.route.frame(self.way, loud);
+        let came = peak(samples);
+        self.route.frame(self.way, came > LOUD);
         let is = self.route.plays(self.way);
         let was = std::mem::replace(&mut self.was, is);
         if was || is {
@@ -152,9 +154,13 @@ impl PlayoutProcessor for Gate {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
         {
-            tap(self.way, samples, num_channels);
+            tap(self.way, came, is, peak(samples));
         }
     }
+}
+
+fn peak(samples: &[i16]) -> u16 {
+    samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
 }
 
 /// Turns the frame's volume over its length by `gain`, which goes from its start (0) to

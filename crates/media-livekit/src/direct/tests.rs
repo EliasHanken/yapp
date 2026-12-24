@@ -39,10 +39,19 @@ const FOR_THEM: Duration = Duration::from_millis(500);
 /// and the other out, in the same round or, if it was asked first, in the next.
 const OVERLAP: usize = 2;
 
-/// A frame as the mixer got it.
+/// A way that brings nothing while the other does is left by itself after 15 rounds
+/// (`switch::UNMATCHED`), counted from when it has died away.
+const APART: usize = 20;
+
+/// A frame, before its gate and after it.
 #[derive(Debug, Clone, Copy)]
 struct Played {
     way: Way,
+    /// It came with her voice in it, loud enough to be loud in the middle of a fade, too.
+    came: bool,
+    /// Its way is the one to be heard.
+    on: bool,
+    /// The mixer got her voice in it.
     loud: bool,
 }
 
@@ -140,7 +149,7 @@ impl Call {
     async fn new() -> Call {
         let turn = turn().await;
         let microphone =
-            || NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+            || NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 0);
         let (hers, his) = (microphone(), microphone());
         let ((ada, ada_news), (bob, bob_news)) = (side(&hers), side(&his));
         let ada_track =
@@ -155,7 +164,9 @@ impl Call {
                 },
             )
         };
-        let talking = headless::speak(hers, says, Pace::Queued, Gated::passing());
+        // As a microphone does: on a busy machine she's late, and still says all of it. From a
+        // queue that has run dry, silence would be sent in between.
+        let talking = headless::speak(hers, says, Pace::Live, Gated::passing());
         let (track, relay) = relayed(&ada_track).await;
         ada.joined("bob");
         bob.joined("ada");
@@ -163,9 +174,15 @@ impl Call {
         let played = Arc::new(Mutex::new(Vec::new()));
         bob.tap("ada", {
             let played = played.clone();
-            Arc::new(move |way: Way, samples: &[i16], _: usize| {
-                let loud = samples.iter().any(|s| s.unsigned_abs() > LOUD);
-                played.lock().unwrap().push(Played { way, loud });
+            Arc::new(move |way, came, on, left| {
+                let (came, loud) = (came > 2 * LOUD, left > LOUD);
+                let frame = Played {
+                    way,
+                    came,
+                    on,
+                    loud,
+                };
+                played.lock().unwrap().push(frame);
             })
         });
         let call = Call {
@@ -271,35 +288,22 @@ impl Call {
         assert!(waited.is_ok(), "{}", self.shown());
     }
 
-    /// The last second of what bob's speakers got, a word for each round: `R` and `D` for
-    /// what came by the relay and directly, small where it was silent.
+    /// The last second of what bob's speakers got ([`shown`]).
     fn shown(&self) -> String {
         let rounds = rounds(&self.played.lock().unwrap());
-        let last = rounds.len().saturating_sub(100);
-        let shown = |round: &Vec<Played>| -> String {
-            let letter = |p: &Played| match (p.way, p.loud) {
-                (Way::Relay, true) => 'R',
-                (Way::Relay, false) => 'r',
-                (Way::Direct, true) => 'D',
-                (Way::Direct, false) => 'd',
-            };
-            round.iter().map(letter).collect()
-        };
         let works = self.bob.lock().current.as_ref().map(|live| live.works);
-        let rounds: Vec<String> = rounds[last..].iter().map(shown).collect();
-        format!("works: {works:?}, {}", rounds.join(" "))
+        let last = rounds.len().saturating_sub(100);
+        format!("works: {works:?}, {}", shown(&rounds[last..]))
     }
 
-    /// The longest silence, and how often both ways were heard at once, in rounds of the
-    /// mixer (10 ms each), since this was last asked.
-    fn silent_and_double(&self) -> (usize, usize) {
-        let played = std::mem::take(&mut *self.played.lock().unwrap());
-        let rounds = rounds(&played);
-        let loud = |round: &[Played]| round.iter().filter(|p| p.loud).count();
-        let silent = rounds.chunk_by(|a, b| (loud(a) == 0) == (loud(b) == 0));
-        let silent = silent.filter(|run| loud(&run[0]) == 0).map(<[_]>::len);
-        let double = rounds.iter().filter(|round| loud(round) > 1).count();
-        (silent.max().unwrap_or(0), double)
+    /// What bob's speakers got since this was last asked. The round that may still be going
+    /// on is for the next time: half of it would look like a silence.
+    fn since(&self) -> Since {
+        let mut played = self.played.lock().unwrap();
+        let mut rounds = rounds(&played);
+        let going_on = rounds.pop().unwrap_or_default();
+        *played = going_on;
+        Since(rounds)
     }
 
     fn end(self) {
@@ -320,6 +324,106 @@ fn rounds(played: &[Played]) -> Vec<Vec<Played>> {
         }
     }
     rounds
+}
+
+/// A word for each round: `R` and `D` for her voice, heard by the relay and directly. Small
+/// where it came and wasn't let through, with a `!` if it should have been. `-` and `=` where
+/// that way brought nothing. How often in a row stands behind it.
+fn shown(rounds: &[Vec<Played>]) -> String {
+    let word = |p: &Played| match (p.way, p.loud, p.came) {
+        (Way::Relay, true, _) => "R",
+        (Way::Relay, _, true) if p.on => "r!",
+        (Way::Relay, _, true) => "r",
+        (Way::Relay, ..) => "-",
+        (Way::Direct, true, _) => "D",
+        (Way::Direct, _, true) if p.on => "d!",
+        (Way::Direct, _, true) => "d",
+        (Way::Direct, ..) => "=",
+    };
+    let words = rounds.iter().map(|r| r.iter().map(word).collect());
+    let words: Vec<String> = words.collect();
+    let times = |same: &[String]| format!("{}*{}", same[0], same.len());
+    let shown: Vec<_> = words.chunk_by(|a, b| a == b).map(times).collect();
+    shown.join(" ")
+}
+
+/// Whole rounds of the mixer, 10 ms each.
+struct Since(Vec<Vec<Played>>);
+
+impl Since {
+    /// The most rounds in one silence in which her voice was there to be heard. In the others
+    /// neither way brought it: her computer or the network stood still, which no change of
+    /// ways can help. One way brings the start and the end of such a hole before the other.
+    /// So there, and only there, her voice on the way that isn't on is no loss for as long as
+    /// that way may be waited for. What came by the way that is on always is.
+    fn lost(&self) -> usize {
+        let silent = |round: &[Played]| round.iter().all(|p| !p.loud);
+        let runs = self.0.chunk_by(|a, b| silent(a) == silent(b));
+        let lost = runs.filter(|run| silent(&run[0])).map(|run| {
+            let rounds = |is: fn(&[Played]) -> bool| run.iter().filter(|r| is(r)).count();
+            let hole = rounds(|round| round.iter().all(|p| !p.came)) > 0;
+            let held_back = rounds(|round| round.iter().any(|p| p.came && p.on));
+            let there = rounds(|round| round.iter().any(|p| p.came));
+            if hole && there - held_back <= APART {
+                held_back
+            } else {
+                there
+            }
+        });
+        lost.max().unwrap_or(0)
+    }
+
+    /// The rounds in which she was heard both ways.
+    fn double(&self) -> usize {
+        let both = |round: &&Vec<Played>| round.iter().filter(|p| p.loud).count() > 1;
+        self.0.iter().filter(both).count()
+    }
+
+    fn assert_lost_at_most(&self, rounds: usize) {
+        let (lost, double) = (self.lost(), self.double());
+        assert!(lost <= rounds, "{lost} rounds lost: {}", shown(&self.0));
+        assert!(double <= OVERLAP, "{double} of both: {}", shown(&self.0));
+    }
+}
+
+/// What the tests below take for a loss, and what not.
+#[test]
+fn a_silence_is_only_a_loss_if_there_was_something_to_hear() {
+    // As [`shown`] writes it, with the relay on.
+    let round = |word: &str| -> Vec<Played> {
+        let frame = |way, came, on, loud| Played {
+            way,
+            came,
+            on,
+            loud,
+        };
+        let frames = word.chars().map(|c| match c {
+            'R' => frame(Way::Relay, true, true, true),
+            'r' => frame(Way::Relay, true, true, false),
+            '-' => frame(Way::Relay, false, true, false),
+            'd' => frame(Way::Direct, true, false, false),
+            _ => frame(Way::Direct, false, false, false),
+        });
+        frames.collect()
+    };
+    let waited_for = |rounds: usize| format!("Rd -= {}Rd", "-d ".repeat(rounds));
+    for (played, lost) in [
+        (waited_for(APART).as_str(), 0),
+        (waited_for(APART + 1).as_str(), APART + 1),
+        ("Rd Rd Rd", 0),
+        ("Rd rd Rd", 1),
+        ("Rd -d Rd", 1),
+        ("Rd r= Rd", 1),
+        ("Rd rd Rd rd rd Rd", 2),
+        // A hole in what she says, on one way just before the other.
+        ("Rd R= -= -= -d Rd", 0),
+        ("Rd -d -= -= R= Rd", 0),
+        // Something is lost beside it.
+        ("Rd rd -= -= Rd", 1),
+    ] {
+        let since = Since(played.split(' ').map(round).collect());
+        assert_eq!(since.lost(), lost, "{played}");
+    }
 }
 
 async fn news(from: &mut mpsc::UnboundedReceiver<CallEvent>) -> DirectNews {
@@ -355,13 +459,11 @@ async fn a_track_of_its_own_goes_on_while_the_rooms_is_muted_and_the_other_way_r
 #[tokio::test(flavor = "multi_thread")]
 async fn going_direct_and_back_is_never_silent_and_overlaps_for_20_ms_at_most() {
     let call = Call::connected().await;
-    call.silent_and_double();
+    call.since();
     for (directly, way) in [(true, Way::Direct), (false, Way::Relay)] {
         call.bob.listen(TRY, directly);
         call.plays(way).await;
-        let (silent, double) = call.silent_and_double();
-        assert_eq!(silent, 0, "{way:?}");
-        assert!(double <= OVERLAP, "{way:?}: {double} rounds of both");
+        call.since().assert_lost_at_most(0);
     }
     call.end();
 }
@@ -371,16 +473,18 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     let mut call = Call::connected().await;
     call.bob.listen(TRY, true);
     call.plays(Way::Direct).await;
-    call.silent_and_double();
+    call.since();
     let cut = Instant::now();
     call.wire.cut(true);
     assert_eq!(news(&mut call.bob_news).await, DirectNews::Quiet);
     let noticed = cut.elapsed();
     call.plays(Way::Relay).await;
-    let (silent, double) = call.silent_and_double();
-    eprintln!("cut: noticed after {noticed:?}, silent for {silent} frames, double for {double}");
-    assert!(silent <= 10, "silent for {silent} frames of 10 ms");
-    assert!(double <= OVERLAP);
+    let since = call.since();
+    eprintln!(
+        "cut: noticed after {noticed:?}, {} rounds lost",
+        since.lost()
+    );
+    since.assert_lost_at_most(10);
 
     call.wire.cut(false);
     assert_eq!(news(&mut call.bob_news).await, DirectNews::Works);
@@ -394,13 +498,11 @@ async fn one_side_ending_it_leaves_the_other_no_gap() {
     let mut call = Call::connected().await;
     call.bob.listen(TRY, true);
     call.plays(Way::Direct).await;
-    call.silent_and_double();
+    call.since();
     call.ada.close();
     over(&mut call.bob_news).await;
     call.plays(Way::Relay).await;
-    let (silent, double) = call.silent_and_double();
-    assert_eq!(silent, 0);
-    assert!(double <= OVERLAP);
+    call.since().assert_lost_at_most(0);
     // It's over: there's nothing to listen to.
     call.bob.listen(TRY, true);
     call.plays(Way::Relay).await;

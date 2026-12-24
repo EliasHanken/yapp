@@ -600,7 +600,8 @@ and when to look again:
    either can be heard from one frame to the next. *Weak spot:* the two are a few
    milliseconds apart, so a change skips or repeats that much, and for up to 20 ms both
    are heard, one fading in and one out (the other choice was a short silence). It waits for
-   a pause of 100 ms, for 3 s at most. *Revisit* if someone hears it.
+   a pause of 100 ms, for 3 s at most. Then it comes with the first sound on
+   the new way, never from a word into silence. *Revisit* if someone hears it.
 2. **A beat every 20 ms over a data channel** tells whether the path is alive (80 ms
    without one: it isn't), as a pause in a voice sends next to nothing and ICE takes
    seconds. *Weak spot:* its cost is an estimate, some tens of kbit/s each way, never measured; and a busy
