@@ -157,15 +157,38 @@ impl Shell {
     }
 
     /// The camera button was pressed.
-    fn press_camera(&mut self, action: CameraAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn press_camera(
+        &mut self,
+        action: CameraAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
-            CameraAction::TurnOn if previews_first(&self.client.camera_settings()) => {
+            CameraAction::TurnOn if self.camera_previews_first() => {
                 self.open_camera_dialog(window, cx)
             }
             CameraAction::TurnOn => self.camera_asked(self.client.start_camera(), cx),
             CameraAction::TurnOff => self.stop_camera(cx),
             CameraAction::Wait => {}
         }
+    }
+
+    /// Do `wanted`, if that's still what the button would do: a list may be a moment old,
+    /// and "turn off" must never turn it on.
+    pub(crate) fn turn_camera(
+        &mut self,
+        wanted: CameraAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.camera_action(camera_shown()) == Some(wanted) {
+            self.press_camera(wanted, window, cx);
+        }
+    }
+
+    /// Whether turning it on opens the preview first.
+    pub(crate) fn camera_previews_first(&self) -> bool {
+        previews_first(&self.client.camera_settings())
     }
 
     /// Whether this app offers a camera of yours, in a call or not.
@@ -237,7 +260,7 @@ impl Shell {
     }
 
     /// Turn your camera off, or call off one that is starting.
-    fn stop_camera(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn stop_camera(&mut self, cx: &mut Context<Self>) {
         // Detached: it's done once the camera is closed, and says so with CameraChanged.
         drop(self.rt.spawn(self.client.stop_camera()));
         cx.notify();
@@ -282,7 +305,7 @@ impl Shell {
         let action = self.camera_action(camera_shown())?;
         let button = call_button::camera(&self.client.camera(), self.call_is_connected()).build(
             id,
-            None,
+            Some(crate::keys::CAMERA.shown()),
             &self.theme,
         );
         Some(button.on_click(

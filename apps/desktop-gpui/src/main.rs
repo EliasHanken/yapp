@@ -27,6 +27,7 @@ mod call_bar;
 mod call_button;
 mod call_controls;
 mod call_details;
+mod call_menu;
 mod call_refusals;
 mod calls;
 mod camera;
@@ -173,6 +174,7 @@ mod servers;
 mod settings;
 mod share;
 mod share_picker;
+mod share_sound;
 mod share_video;
 mod shell;
 #[cfg(test)]

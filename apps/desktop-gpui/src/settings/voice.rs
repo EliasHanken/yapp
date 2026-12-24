@@ -109,7 +109,7 @@ const DROPDOWN_SUBS: usize = 2;
 
 /// Why picking a device didn't work: one that went away between listing and the click
 /// is named as a device, not as something you lost access to.
-fn device_error(e: &yapp_client_core::ClientError) -> String {
+pub(crate) fn device_error(e: &yapp_client_core::ClientError) -> String {
     match e {
         yapp_client_core::ClientError::NotFound => {
             "That device isn't connected now. Pick another.".into()

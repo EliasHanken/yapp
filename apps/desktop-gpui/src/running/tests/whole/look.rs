@@ -8,7 +8,7 @@ use yapp_protocol::look::{IconDto, LookDto};
 use super::*;
 use crate::form::testing::run_jobs;
 use crate::reach_tests::press;
-use crate::ui::in_view::place_with_keys;
+use crate::ui::in_view::place_of_focused;
 
 const CLOSE: &str = "Close (Esc)";
 
@@ -228,7 +228,8 @@ fn how_it_will_look_stays_in_sight_as_you_scroll(cx: &mut TestAppContext) {
     }
 }
 
-/// With the save bar there, each stop of Tab is seen whole, between that and the preview.
+/// With the save bar there, each stop of Tab is seen whole, between that and the preview, also
+/// when the keys come back to it.
 #[gpui::test]
 fn what_the_keys_come_to_is_in_sight(cx: &mut TestAppContext) {
     for height in [832.0, 400.0] {
@@ -237,31 +238,29 @@ fn what_the_keys_come_to_is_in_sight(cx: &mut TestAppContext) {
         assert!(bar(p.cx).is_some());
         p.cx.simulate_resize(size(px(1200.0), px(height)));
         p.cx.run_until_parked();
-        let page = p.view.read_with(p.cx, |p, cx| p.focus_handle(cx));
-        p.cx.update(|window, cx| window.focus(&page, cx));
-        let mut names = Vec::new();
-        for _ in 0..40 {
+        let (mut seen_whole, mut elsewhere) = (Vec::new(), Vec::new());
+        for _ in 0..120 {
             p.cx.simulate_keystrokes("tab");
             p.cx.run_until_parked();
             let tree = a11y_tree::tree(p.cx);
             let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
             let name = on.and_then(|n| n.label.clone()).unwrap_or_default();
-            if name == "Undo" {
-                break;
-            }
             let area = seen(&scroll, p.cx);
-            let at = p.cx.update(|_, cx| place_with_keys(cx));
-            let Some(at) = at.filter(|_| name != CLOSE) else {
+            let at = p.cx.update(|window, cx| place_of_focused(window, cx));
+            let Some(at) = at.filter(|at| at.left() >= area.left()) else {
+                elsewhere.push(name);
                 continue;
             };
             assert!(
                 at.top() >= area.top() && at.bottom() <= area.bottom(),
                 "{name} at {height}: {at:?} in {area:?}"
             );
-            names.push(name);
+            seen_whole.push(name);
         }
-        for name in ["Letters", "Rose", "Name"] {
-            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        for name in ["Letters", "Shuffle", "Rose", "Name", "Use the made-up one"] {
+            let times = seen_whole.iter().filter(|n| *n == name).count();
+            assert!(times >= 2, "{name}: {seen_whole:?}");
+            assert!(!elsewhere.iter().any(|n| n == name), "{name}");
         }
     }
 }
