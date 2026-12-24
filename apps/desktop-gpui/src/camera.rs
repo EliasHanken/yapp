@@ -15,7 +15,7 @@ use yapp_client_core::call::{
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
-use crate::lifecycle::PutAway;
+use crate::ended_unseen::{EndedUnseen, Shown};
 use crate::watching::SHARE_TILE_WIDTH;
 
 /// Whether this app offers a camera of yours: the button, the preview, the effects and
@@ -67,17 +67,6 @@ pub(crate) mod testing {
 #[cfg(any(test, not(debug_assertions)))]
 fn shipped_on(os: &str) -> bool {
     matches!(os, "macos" | "windows")
-}
-
-/// What to say when your camera turned off because the app went `away`: nothing would
-/// have shown that it's on.
-fn put_away_note(away: PutAway) -> &'static str {
-    match away {
-        PutAway::WindowClosed => "Your camera turned off when you closed the window.",
-        PutAway::ScreenLocked => "Your camera turned off when the screen locked.",
-        PutAway::Asleep => "Your camera turned off when the computer or its screen went to sleep.",
-        PutAway::SwitchedUser => "Your camera turned off when you switched users or disconnected.",
-    }
 }
 
 /// A camera tile's width on the stage, as a share's; it keeps a 16:9 shape.
@@ -216,8 +205,6 @@ pub(crate) struct YourCameraNote {
     seen: YourCamera,
     /// Why it stopped or couldn't start, until you close it or turn it on again.
     pub note: Option<String>,
-    /// Turned off as the app went so from your sight, which is said once it's off.
-    put_away: Option<PutAway>,
     /// Why your effect isn't running as chosen, as last seen.
     effect: Option<CameraEffectFallback>,
     /// The same, until you close it.
@@ -225,34 +212,23 @@ pub(crate) struct YourCameraNote {
 }
 
 impl YourCameraNote {
-    /// Your camera is `now`: say why if it stopped by itself or couldn't start.
-    pub(crate) fn changed(&mut self, now: YourCamera) {
+    /// Your camera is `now`: say why if it stopped by itself or couldn't start, unless
+    /// that's for `unseen` to say.
+    pub(crate) fn changed(&mut self, now: YourCamera, unseen: &mut EndedUnseen) {
         // Off, or why, is said only once it's closed; and by what it was before this.
         if now == self.seen || now == YourCamera::Stopping {
             return;
         }
-        let put_away = match now {
-            YourCamera::Stopped(_) => self.put_away.take().map(|a| put_away_note(a).to_owned()),
-            // It never got to be on its way.
-            YourCamera::Off => {
-                self.put_away = None;
-                None
+        match now {
+            YourCamera::Stopped(_) if unseen.ended(Shown::Camera) => self.note = None,
+            YourCamera::Starting | YourCamera::On => {
+                self.note = None;
+                unseen.on_again(Shown::Camera);
             }
-            _ => None,
-        };
-        match put_away.or_else(|| camera_note(&self.seen, &now)) {
-            Some(note) => self.note = Some(note),
-            None if matches!(now, YourCamera::Starting | YourCamera::On) => self.note = None,
-            None => {}
+            // It never got to be on its way.
+            YourCamera::Off => unseen.never_was(Shown::Camera),
+            _ => self.note = camera_note(&self.seen, &now).or(self.note.take()),
         }
-        self.seen = now;
-    }
-
-    /// Your camera, which is `now` on or on its way, is being turned off because the app
-    /// went `away`.
-    pub(crate) fn put_away(&mut self, away: PutAway, now: YourCamera) {
-        self.put_away = Some(away);
-        // The news of it may not have been here yet.
         self.seen = now;
     }
 
@@ -320,6 +296,7 @@ mod tests {
     use yapp_domain::ChannelId;
 
     use super::*;
+    use crate::lifecycle::PutAway;
 
     const ON: YourCamera = YourCamera::On;
 
@@ -429,30 +406,36 @@ mod tests {
 
     #[test]
     fn a_note_stays_until_the_camera_turns_on_again() {
+        let mut unseen = EndedUnseen::default();
         let mut yours = YourCameraNote::default();
-        yours.changed(YourCamera::Starting);
-        yours.changed(YourCamera::Stopped(CameraStop::Full));
+        yours.changed(YourCamera::Starting, &mut unseen);
+        yours.changed(YourCamera::Stopped(CameraStop::Full), &mut unseen);
         assert!(yours.note.is_some());
-        yours.changed(YourCamera::Stopped(CameraStop::Full));
+        yours.changed(YourCamera::Stopped(CameraStop::Full), &mut unseen);
         assert!(yours.note.is_some(), "the same news again keeps it");
-        yours.changed(YourCamera::Starting);
+        yours.changed(YourCamera::Starting, &mut unseen);
         assert_eq!(yours.note, None, "trying again clears it");
     }
 
     #[test]
     fn a_camera_is_said_to_be_off_only_once_its_closed() {
+        let mut unseen = EndedUnseen::default();
         let mut yours = YourCameraNote::default();
-        yours.changed(ON);
-        yours.put_away(PutAway::ScreenLocked, ON);
-        yours.changed(YourCamera::Stopping);
-        assert_eq!(yours.note, None, "its light may still be on");
-        yours.changed(YourCamera::Stopped(CameraStop::You));
-        assert!(yours.note.as_deref().unwrap().contains("screen locked"));
+        yours.changed(ON, &mut unseen);
+        unseen.ending(Shown::Camera, PutAway::ScreenLocked);
+        yours.changed(YourCamera::Stopping, &mut unseen);
+        assert_eq!(unseen.note(), None, "its light may still be on");
+        yours.changed(YourCamera::Stopped(CameraStop::You), &mut unseen);
+        assert!(unseen.note().unwrap().contains("screen locked"));
+        assert_eq!(yours.note, None, "said once");
 
         let mut yours = YourCameraNote::default();
-        yours.changed(YourCamera::Starting);
-        yours.changed(YourCamera::Stopping);
-        yours.changed(YourCamera::Stopped(CameraStop::Failed("in use".into())));
+        yours.changed(YourCamera::Starting, &mut unseen);
+        yours.changed(YourCamera::Stopping, &mut unseen);
+        yours.changed(
+            YourCamera::Stopped(CameraStop::Failed("in use".into())),
+            &mut unseen,
+        );
         let note = yours.note.expect("why");
         assert!(note.starts_with("Couldn't turn your camera on"), "{note}");
     }

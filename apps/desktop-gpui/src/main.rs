@@ -77,6 +77,7 @@ mod edit_gif;
 mod editing;
 mod effects_picker;
 mod emoji_picker;
+mod ended_unseen;
 mod errors;
 mod escape;
 mod file_dialog;
