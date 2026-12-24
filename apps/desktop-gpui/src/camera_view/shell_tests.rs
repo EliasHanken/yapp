@@ -725,9 +725,7 @@ fn a_camera_taken_back_by_a_lock_is_said_to_be_off_for_that(cx: &mut TestAppCont
     });
     assert!(!call.heard.catch_up());
     call.settle();
-    let note = call
-        .shell
-        .read_with(call.cx, |s, _| s.your_camera.note.clone());
+    let note = call.shell.read_with(call.cx, |s, _| s.ended_unseen.note());
     assert!(note.is_some_and(|n| n.contains("lock")));
 }
 

@@ -33,7 +33,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
-use super::SoundOf;
+use super::{Calls, SoundOf};
 use crate::engine::Shared;
 
 /// How long an engine waits for the person in the system's picker before giving up.
@@ -346,6 +346,32 @@ impl FrameSlots {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<UserId, Slot>> {
         self.slots.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// One time you asked to share. Between your press and the driver getting round to it, you
+/// may have taken that back: then nothing is captured, not even for a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShareAsk {
+    pub(crate) target: ShareTarget,
+    /// What was taken back by then.
+    taken_back: u64,
+}
+
+impl Calls {
+    pub(super) fn share_ask(&self, target: ShareTarget) -> ShareAsk {
+        let taken_back = self.lock().shares_taken_back;
+        ShareAsk { target, taken_back }
+    }
+
+    /// Take back whatever was asked until now. The driver, told next, stops what came of it.
+    pub(super) fn take_back_share(&self) {
+        self.lock().shares_taken_back += 1;
+    }
+
+    /// Whether you still want what `ask` asked for.
+    pub(super) fn wants_share(&self, ask: &ShareAsk) -> bool {
+        self.lock().shares_taken_back == ask.taken_back
     }
 }
 
