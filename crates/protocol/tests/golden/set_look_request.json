@@ -1,0 +1,12 @@
+{
+  "look": {
+    "banner": {
+      "kind": "drawn"
+    },
+    "icon": {
+      "emoji": "🎲",
+      "kind": "emoji"
+    }
+  },
+  "version": 4
+}

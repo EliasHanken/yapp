@@ -476,6 +476,23 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::SectionRenamed => format!("{actor} renamed the section {}", entry.detail),
         AuditAction::SectionDeleted => format!("{actor} deleted the section {}", entry.detail),
         AuditAction::ChannelMoved => format!("{actor} moved {}", entry.detail),
+        // The detail is "the icon and the colour", or "the look back to the one before".
+        AuditAction::LookChanged => format!("{actor} changed {}", entry.detail),
+        AuditAction::LookRemoved => {
+            "The server's admins took the icon and banner away. Nobody can choose new ones until \
+             they allow it"
+                .to_owned()
+        }
+        AuditAction::LookAllowed => {
+            "The server's admins allow a new icon, banner and name again".to_owned()
+        }
+        AuditAction::WorkspaceRenamed => {
+            format!("{actor} renamed the workspace {}", entry.detail)
+        }
+        AuditAction::NameRemoved => format!(
+            "The server's admins named the workspace {}. Nobody can change that until they allow it",
+            entry.detail
+        ),
         // The detail is "#<channel>: seen by …", and what's limited there.
         AuditAction::ChannelAccessChanged => {
             format!("{actor} changed who can use {}", entry.detail)
@@ -648,6 +665,23 @@ mod tests {
             (
                 entry(ChannelMoved, None, "#design to Work"),
                 "Alice moved #design to Work",
+            ),
+            (
+                entry(LookChanged, None, "the icon and the colour"),
+                "Alice changed the icon and the colour",
+            ),
+            (
+                entry(LookChanged, None, "the look back to the one before"),
+                "Alice changed the look back to the one before",
+            ),
+            (
+                entry(WorkspaceRenamed, None, "Owls to Night Owls"),
+                "Alice renamed the workspace Owls to Night Owls",
+            ),
+            (
+                entry(NameRemoved, None, "Workspace"),
+                "The server's admins named the workspace Workspace. Nobody can change that until \
+                 they allow it",
             ),
             (
                 entry(ChannelAccessChanged, None, "#design: seen by everyone"),

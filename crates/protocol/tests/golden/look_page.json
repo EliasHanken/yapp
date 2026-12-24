@@ -1,0 +1,33 @@
+{
+  "changed_at": "2026-12-23T20:00:00Z",
+  "changed_by": {
+    "display_name": "Alice",
+    "id": "01900000-0000-7000-8000-000000000001",
+    "username": "alice"
+  },
+  "last": {
+    "look": {
+      "banner": {
+        "kind": "drawn"
+      },
+      "icon": {
+        "emoji": "🎲",
+        "kind": "emoji"
+      }
+    },
+    "until": "2026-12-30T20:00:00Z"
+  },
+  "look": {
+    "banner": {
+      "kind": "picture",
+      "picture": "01900000-0000-7000-8000-000000000008"
+    },
+    "colour": "teal",
+    "icon": {
+      "kind": "picture",
+      "picture": "01900000-0000-7000-8000-000000000007"
+    },
+    "shape": "moon"
+  },
+  "version": 4
+}

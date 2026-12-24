@@ -1,0 +1,51 @@
+{
+  "look": {
+    "changed_since": true,
+    "last": {
+      "banner": {
+        "kind": "picture",
+        "picture": "01900000-0000-7000-8000-000000000008"
+      },
+      "colour": "teal",
+      "icon": {
+        "kind": "picture",
+        "picture": "01900000-0000-7000-8000-000000000007"
+      },
+      "shape": "moon"
+    },
+    "locked": true,
+    "name": "Night Owls",
+    "name_locked": true,
+    "workspace_id": "01900000-0000-7000-8000-000000000002"
+  },
+  "reports": [
+    {
+      "at": "2026-12-23T21:00:00Z",
+      "id": "01900000-0000-7000-8000-000000000009",
+      "reason": "hate",
+      "reporter": {
+        "display_name": "Alice",
+        "id": "01900000-0000-7000-8000-000000000001",
+        "username": "alice"
+      },
+      "seen": [
+        {
+          "look": {
+            "banner": {
+              "kind": "picture",
+              "picture": "01900000-0000-7000-8000-000000000008"
+            },
+            "colour": "teal",
+            "icon": {
+              "kind": "picture",
+              "picture": "01900000-0000-7000-8000-000000000007"
+            },
+            "shape": "moon"
+          },
+          "name": "Owls"
+        }
+      ]
+    }
+  ],
+  "status": "open"
+}

@@ -1614,6 +1614,24 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// Send `picture` to `path`, which answers with what became of it.
+    pub(crate) async fn send_picture<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        picture: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let resp = self
+            .http
+            .change(Method::POST, join(&self.base, path))?
+            .body(picture)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
     pub(crate) async fn custom_emoji(
         &self,
         workspace: WorkspaceId,
@@ -1713,7 +1731,7 @@ impl Api {
     }
 
     /// A file's bytes, such as an image.
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+    pub(crate) async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))

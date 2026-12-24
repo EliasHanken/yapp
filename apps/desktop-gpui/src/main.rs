@@ -174,6 +174,7 @@ mod servers;
 mod settings;
 mod share;
 mod share_picker;
+mod share_sound;
 mod share_video;
 mod shell;
 #[cfg(test)]

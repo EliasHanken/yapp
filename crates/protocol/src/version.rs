@@ -264,6 +264,12 @@ pub const SECTIONS: &str = "sections.v1";
 /// app without it is told nothing: it's refused what it may not do.
 pub const CHANNEL_ACCESS: &str = "channel.access.v1";
 
+/// How a workspace looks ([`crate::look`]): `look` in `WorkspaceDto`, the routes under
+/// `/v1/workspaces/{id}/look`, `/v1/look-pictures/{id}`, `PUT /v1/workspaces/{id}/name`,
+/// and reports of a look ([`crate::reports::ReportedLook`]). A server without it has none
+/// of these, and an app makes every icon up; an app without it ignores the field.
+pub const LOOK: &str = "look.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -313,6 +319,7 @@ pub const FEATURES: &[&str] = &[
     EVENTS,
     SECTIONS,
     CHANNEL_ACCESS,
+    LOOK,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

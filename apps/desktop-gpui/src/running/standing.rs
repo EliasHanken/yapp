@@ -110,6 +110,7 @@ pub(crate) mod tests {
                 sections: Vec::new(),
                 tone: Default::default(),
                 standing: None,
+                look: Default::default(),
             }],
             direct: Vec::new(),
         }
