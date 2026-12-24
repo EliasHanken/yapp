@@ -10,13 +10,20 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACL, GetAce, GetTokenInformation, LABEL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSID, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use windows_sys::core::PWSTR;
 
 use super::{wide, worked};
+
+/// How the number of an integrity level begins; the level itself comes after it.
+const INTEGRITY: &str = "S-1-16-";
+/// The level of a program that a person starts: `ME` in Windows' own words.
+const MEDIUM: u32 = 0x2000;
 
 /// Memory that Windows made for us.
 struct Made(*mut c_void);
@@ -28,12 +35,17 @@ impl Drop for Made {
     }
 }
 
-/// What Windows is told about a pipe that only this user may open.
-pub struct OnlyThisUser(Made);
+/// What Windows is told about a pipe: who may open it.
+pub struct Access(Made);
 
-impl OnlyThisUser {
-    pub fn new() -> io::Result<OnlyThisUser> {
-        let text = wide(&words(&this_user()?));
+impl Access {
+    pub fn only_this_user() -> io::Result<Access> {
+        Access::said_in(&words(&this_user()?))
+    }
+
+    /// As `words` say it, in Windows' own language for that.
+    fn said_in(words: &str) -> io::Result<Access> {
+        let text = wide(words);
         let mut descriptor = std::ptr::null_mut();
         // SAFETY: the text ends in a zero, and the place for the answer lives longer than the
         // call.
@@ -45,7 +57,7 @@ impl OnlyThisUser {
                 std::ptr::null_mut(),
             )
         })?;
-        Ok(OnlyThisUser(Made(descriptor)))
+        Ok(Access(Made(descriptor)))
     }
 
     /// For Windows to read, as long as this lives.
@@ -115,45 +127,83 @@ unsafe fn taken(text: PWSTR) -> String {
     String::from_utf16_lossy(units)
 }
 
+/// What Windows says about a pipe or another open thing.
+struct About {
+    owner: PSID,
+    label: *mut ACL,
+    /// Both point into it. Held for that; only the tests read it.
+    #[cfg_attr(not(test), expect(dead_code))]
+    descriptor: Made,
+}
+
+impl About {
+    fn of(thing: BorrowedHandle<'_>, what: OBJECT_SECURITY_INFORMATION) -> io::Result<About> {
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut label = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: the handle is open, and the places for the answers live longer than the
+        // call; the others aren't asked for.
+        let failed = unsafe {
+            GetSecurityInfo(
+                thing.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                what,
+                &mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut label,
+                &mut descriptor,
+            )
+        };
+        if failed != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(failed as i32));
+        }
+        Ok(About {
+            owner,
+            label,
+            descriptor: Made(descriptor),
+        })
+    }
+}
+
 /// Whether this user owns `pipe`. Nobody but an administrator can make one that says so of
 /// somebody else.
 pub fn is_this_users(pipe: BorrowedHandle<'_>) -> io::Result<bool> {
-    let mut owner: PSID = std::ptr::null_mut();
-    let mut descriptor = std::ptr::null_mut();
-    // SAFETY: the pipe is open, and the places for the answers live longer than the call; the
-    // others aren't asked for.
-    let failed = unsafe {
-        GetSecurityInfo(
-            pipe.as_raw_handle(),
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if failed != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(failed as i32));
-    }
-    let _descriptor = Made(descriptor);
-    if owner.is_null() {
+    let about = About::of(pipe, OWNER_SECURITY_INFORMATION)?;
+    if about.owner.is_null() {
         return Ok(false);
     }
-    // SAFETY: it points into the descriptor, which is freed after this.
-    Ok(unsafe { number(owner) }? == this_user()?)
+    // SAFETY: it points into the descriptor, which `about` holds.
+    Ok(unsafe { number(about.owner) }? == this_user()?)
+}
+
+/// Whether `pipe` has a label, as the app's always has, of at least the integrity that
+/// programs usually have.
+pub fn is_trusted(pipe: BorrowedHandle<'_>) -> io::Result<bool> {
+    let about = About::of(pipe, LABEL_SECURITY_INFORMATION)?;
+    // SAFETY: if there is a list, it is in the descriptor, which `about` holds.
+    if about.label.is_null() || unsafe { (*about.label).AceCount } == 0 {
+        return Ok(false);
+    }
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: the list has a first entry, and the place for the answer outlives the call.
+    worked(unsafe { GetAce(about.label, 0, &mut entry) })?;
+    let entry = entry.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+    // SAFETY: only labels were asked for, so that is what the entry is.
+    let level = unsafe { number((&raw mut (*entry).SidStart).cast()) }?;
+    let level = level
+        .strip_prefix(INTEGRITY)
+        .and_then(|level| level.parse().ok());
+    Ok(level.is_some_and(|level: u32| level >= MEDIUM))
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     #![allow(clippy::unwrap_used)]
     use std::os::windows::io::AsHandle as _;
 
     use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
-    use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
 
     use super::*;
 
@@ -177,31 +227,14 @@ mod tests {
 
     /// The same of a pipe that was made.
     fn said_of(pipe: BorrowedHandle<'_>, what: u32) -> String {
-        let mut descriptor = std::ptr::null_mut();
-        let mut none = [std::ptr::null_mut(); 2];
-        let [owner, group] = &mut none;
-        // SAFETY: as in `is_this_users`.
-        let failed = unsafe {
-            GetSecurityInfo(
-                pipe.as_raw_handle(),
-                SE_KERNEL_OBJECT,
-                what,
-                owner,
-                group,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut descriptor,
-            )
-        };
-        assert_eq!(failed, ERROR_SUCCESS);
-        let made = Made(descriptor);
-        said(made.0, what)
+        let about = About::of(pipe, what).unwrap();
+        said(about.descriptor.0, what)
     }
 
     #[test]
     fn only_this_user_is_on_the_pipes_list() {
         let pipe = super::super::instance(&super::super::name::new(), 0).unwrap();
-        let asked = OnlyThisUser::new().unwrap();
+        let asked = Access::only_this_user().unwrap();
         for what in [
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             LABEL_SECURITY_INFORMATION,
@@ -214,6 +247,24 @@ mod tests {
             assert_eq!(is.matches('(').count(), 1, "{is}");
         }
         assert!(is_this_users(pipe.as_handle()).unwrap());
+        assert!(is_trusted(pipe.as_handle()).unwrap());
+    }
+
+    /// Ours, but for its label.
+    pub fn labelled(name: &str, label: &str) -> OwnedHandle {
+        let ours = words(&this_user().unwrap());
+        let (rest, _) = ours.split_once("S:").unwrap();
+        let access = Access::said_in(&format!("{rest}{label}")).unwrap();
+        super::super::instance_for(name, 0, &access).unwrap()
+    }
+
+    #[test]
+    fn a_pipe_with_a_low_label_or_none_isnt_trusted() {
+        for label in ["S:(ML;;NW;;;LW)", ""] {
+            let pipe = labelled(&super::super::name::new(), label);
+            assert!(is_this_users(pipe.as_handle()).unwrap());
+            assert!(!is_trusted(pipe.as_handle()).unwrap(), "{label:?}");
+        }
     }
 
     #[test]

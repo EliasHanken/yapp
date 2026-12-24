@@ -158,6 +158,12 @@ impl Listener {
     }
 }
 
+/// Nobody finds this process in `data` any more. For an app that ends while a [`Listener`]
+/// still waits: that one is never dropped then.
+pub fn leave(data: &Path) {
+    let _ = std::fs::remove_file(data.join(FOLDER).join(std::process::id().to_string()));
+}
+
 /// The app's end of one shared terminal. Its end, by whatever cause, shows as the end of
 /// [`Terminal::next`].
 #[derive(Debug)]
@@ -329,14 +335,19 @@ pub struct App {
 impl App {
     /// Asks the app whose data folder is `data` to take this terminal, and returns its
     /// answer. Of several copies of it that run, the one that welcomes the terminal, as only
-    /// one in a call does; else any other's reason not to. Not found if none runs.
+    /// one in a call does; else any other's reason not to. If none answers, permission is
+    /// denied where one isn't to be trusted or won't let us in, and not found if none runs.
     pub fn ask(data: &Path) -> io::Result<(App, Tell)> {
         let mut refused: Option<(App, Tell)> = None;
+        let mut denied = None;
         let mut silent = io::ErrorKind::NotFound.into();
         for door in system::doors(&data.join(FOLDER))? {
             let app = match App::say_hello(&door) {
                 Ok(app) => app,
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    denied = Some(e);
+                    continue;
+                }
                 // It runs, but others are before us and it takes nobody.
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                     silent = e;
@@ -359,7 +370,7 @@ impl App {
                 }
             }
         }
-        refused.ok_or(silent)
+        refused.ok_or_else(|| denied.unwrap_or(silent))
     }
 
     /// Finds the app whose data folder is `data` and says hello, where one copy of it runs.

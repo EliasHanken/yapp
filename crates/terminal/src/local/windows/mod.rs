@@ -3,7 +3,7 @@
 //! integrity, such as a part of a browser. The app makes it under a random name with the flag
 //! that fails if someone has that name already, and writes the name into a folder inside its
 //! data folder. `yapp-term` believes only a name of that shape, so it can't be led to another
-//! computer, and asks who owns the pipe before it says anything.
+//! computer, and asks who owns the pipe and how far Windows trusts it before it says anything.
 //!
 //! Reads and writes are "overlapped": one handle can do both at a time only so, and only so
 //! can they be given up. Each waits for its own end before it returns, so nothing of it is
@@ -41,6 +41,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::core::BOOL;
 
+use self::access::Access;
 use super::{ANSWER, denied, entries, lock};
 
 /// What a pipe holds each way until it's read: about one packet, as what waits there is out
@@ -350,9 +351,12 @@ impl Drop for Listener {
     }
 }
 
-/// An instance of the pipe `name`, for one other end.
+/// An instance of the pipe `name`, for one other end, which has to be this user's.
 fn instance(name: &str, first: u32) -> io::Result<OwnedHandle> {
-    let access = access::OnlyThisUser::new()?;
+    instance_for(name, first, &Access::only_this_user()?)
+}
+
+fn instance_for(name: &str, first: u32, access: &Access) -> io::Result<OwnedHandle> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: access.descriptor(),
@@ -437,6 +441,9 @@ pub fn connect(door: &Path) -> io::Result<Stream> {
     if !access::is_this_users(pipe.as_handle())? {
         return Err(denied("another user is at the other end"));
     }
+    if !access::is_trusted(pipe.as_handle())? {
+        return Err(denied("a program with few rights is at the other end"));
+    }
     Stream::new(pipe)
 }
 
@@ -463,7 +470,8 @@ fn open(name: &str) -> io::Result<OwnedHandle> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::super::{App, FOLDER, Listener};
+    use super::super::{App, FOLDER, Listener, Tell};
+    use super::access::tests::labelled;
     use super::*;
 
     /// Where this process says that it listens.
@@ -493,6 +501,34 @@ mod tests {
         // And makes room for the app's own.
         let _listener = Listener::bind(data.path()).unwrap();
         App::connect(data.path()).unwrap();
+    }
+
+    #[test]
+    fn a_pipe_that_isnt_trusted_is_refused_and_doesnt_hide_the_apps() {
+        let data = tempfile::tempdir().unwrap();
+        let listener = Listener::bind(data.path()).unwrap();
+        // Several, as they come in no order.
+        let low: Vec<_> = (1..=8)
+            .map(|process: u32| {
+                let name = name::new();
+                let door = data.path().join(FOLDER).join(process.to_string());
+                std::fs::write(&door, &name).unwrap();
+                (labelled(&name, "S:(ML;;NW;;;LW)"), door)
+            })
+            .collect();
+        let app = std::thread::spawn(move || {
+            let terminal = listener.accept().unwrap();
+            terminal.tell(Tell::Welcome).unwrap();
+        });
+        assert_eq!(App::ask(data.path()).unwrap().1, Tell::Welcome);
+        app.join().unwrap();
+        // The first one asked was let in, and lets in nobody else.
+        let fresh = name::new();
+        let _low = labelled(&fresh, "S:(ML;;NW;;;LW)");
+        let (_, door) = &low[0];
+        std::fs::write(door, &fresh).unwrap();
+        let e = connect(door).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

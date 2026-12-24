@@ -230,7 +230,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::super::{App, FOLDER, Listener};
+    use super::super::{App, FOLDER, Listener, Tell, Why};
     use super::*;
 
     fn mode(path: &Path) -> u32 {
@@ -274,6 +274,34 @@ mod tests {
         same_user(&one, own_uid()).unwrap();
         let e = same_user(&one, own_uid() + 1).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_door_that_lets_nobody_in_doesnt_hide_the_apps() {
+        let data = tempfile::tempdir().unwrap();
+        let listener = Listener::bind(data.path()).unwrap();
+        // Several, as they come in no order.
+        let shut: Vec<_> = (1..=8)
+            .map(|process| {
+                let path = data.path().join(FOLDER).join(process.to_string());
+                let shut = UnixListener::bind(&path).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+                shut
+            })
+            .collect();
+        let no = Tell::Refused { why: Why::NoCall };
+        let app = std::thread::spawn(move || {
+            for answer in [Tell::Welcome, no] {
+                listener.accept().unwrap().tell(answer).unwrap();
+            }
+        });
+        for answer in [Tell::Welcome, no] {
+            assert_eq!(App::ask(data.path()).unwrap().1, answer);
+        }
+        app.join().unwrap();
+        let e = App::ask(data.path()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        drop(shut);
     }
 
     #[test]
