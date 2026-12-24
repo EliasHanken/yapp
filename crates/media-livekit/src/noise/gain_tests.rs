@@ -9,14 +9,15 @@ use yapp_client_core::call::NoiseSuppression::{self, Off, Standard, Strong};
 
 use super::clock::TestClock;
 use super::gain::Gain;
-use super::tests::{db, fixture, offloaded_dfn3, power};
+use super::resample::Resampler;
+use super::tests::{PanicsAt, db, fixture, offloaded_dfn3, power};
 use super::{CaptureNoise, FRAME, IN_A_CALL, NoiseControl, RECORDED, Running, chain};
 
 /// One saying of the sentence, in samples: the fixture's loud second.
 const SAID: usize = FRAME * 90;
 /// How loud a voice at an ordinary microphone is, and at a very quiet one, in dBFS.
 const ORDINARY: f64 = -26.0;
-const QUIET: f64 = -40.0;
+pub(crate) const QUIET: f64 = -40.0;
 /// People talking a few steps away, at an ordinary microphone.
 const OTHERS: f64 = -46.0;
 
@@ -87,12 +88,12 @@ fn every_chain() -> [(&'static str, Mic); 4] {
 }
 
 /// In dBFS.
-fn loudness(audio: &[f32]) -> f64 {
+pub(crate) fn loudness(audio: &[f32]) -> f64 {
     db(power(audio, std::slice::from_ref(&(0..audio.len()))) / f64::from(32_768.0_f32).powi(2))
 }
 
 /// The sentence at `level` dBFS.
-fn sentence(level: f64) -> Vec<f32> {
+pub(crate) fn sentence(level: f64) -> Vec<f32> {
     let clean = fixture("keyboard-clean.wav");
     let said = &clean[FRAME * 150..FRAME * 150 + SAID];
     let gain = 10_f64.powf((level - loudness(said)) / 20.0) as f32;
@@ -139,14 +140,41 @@ fn a_quiet_microphone_is_lifted() {
     }
 }
 
+/// "Test my mic", the meter and voice messages run at the microphone's own rate.
+#[test]
+fn a_quiet_microphone_is_lifted_at_its_own_rate() {
+    let said = sentence(QUIET);
+    for rate in [16_000, 44_100, 88_200, 96_000] {
+        let frame = (rate / 100) as usize;
+        let mut resampler = Resampler::new(48_000, rate).unwrap();
+        let mut voice = vec![0.0; SAID / FRAME * frame];
+        for (said, heard) in said.chunks(FRAME).zip(voice.chunks_mut(frame)) {
+            resampler.process(said, heard);
+        }
+        let (mut processor, _control) =
+            CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
+        processor.initialize(rate as i32, 1);
+        let mut out = voice.clone();
+        for _ in 0..10 {
+            out.copy_from_slice(&voice);
+            out.chunks_mut(frame)
+                .for_each(|f| processor.process_frame(f));
+        }
+        let lifted = loudness(&out) - loudness(&voice);
+        eprintln!("{rate} Hz: {lifted:.1} dB");
+        assert!(lifted >= 9.0, "{rate} Hz: {lifted:.1} dB");
+    }
+}
+
 /// Nobody's levelling comes after a recording's.
 #[test]
 fn a_quiet_microphone_is_lifted_further_in_a_recording() {
     let (voice, mut gain) = (sentence(QUIET), Gain::new(RECORDED));
+    gain.configure(48_000);
     let mut out = voice.clone();
     for _ in 0..10 {
         out.copy_from_slice(&voice);
-        out.chunks_mut(FRAME).for_each(|f| gain.process(f, 48_000));
+        out.chunks_mut(FRAME).for_each(|f| gain.process(f));
     }
     let lifted = loudness(&out) - QUIET;
     assert!(lifted >= 14.0, "{lifted:.1} dB");
@@ -168,5 +196,35 @@ fn changing_the_preset_doesnt_change_how_loud_you_are() {
             "to {preset:?}: {before:.1} dB, then {after:.1} dB"
         );
         before = after;
+    }
+}
+
+#[test]
+fn a_panic_in_the_suppressor_leaves_a_quiet_voice_lifted() {
+    let (voice, times) = (sentence(QUIET), 10);
+    let mut mic = Mic::new(Strong, false);
+    let panics = PanicsAt(times * SAID / FRAME);
+    mic.processor = mic.processor.with_light(Box::new(panics));
+    let before = *mic.say(&voice, times).last().unwrap();
+    assert_eq!(mic.control.running(), Running::Rnnoise);
+    let after = mic.say(&voice, 2);
+    assert_eq!(mic.control.running(), Running::GaveUp);
+    assert!(
+        after.iter().all(|a| (a - before).abs() <= 2.0),
+        "{before:.1} dB, then {after:.1?}"
+    );
+}
+
+#[test]
+fn a_panic_in_the_gain_stops_only_the_gain() {
+    let mut mic = Mic::new(Strong, false);
+    let changes_nothing = Box::new(PanicsAt(usize::MAX));
+    let processor = mic.processor.with_light(changes_nothing);
+    mic.processor = processor.with_gain(Gain::that_panics());
+    for (n, said) in sentence(ORDINARY).chunks(FRAME).take(10).enumerate() {
+        let mut frame = said.to_vec();
+        mic.processor.process_frame(&mut frame);
+        assert_eq!(frame, said, "frame {n} passes as it was before the gain");
+        assert_eq!(mic.control.running(), Running::Rnnoise, "frame {n}");
     }
 }

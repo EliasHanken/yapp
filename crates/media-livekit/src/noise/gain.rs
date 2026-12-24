@@ -22,39 +22,59 @@ const AT_FIRST: f32 = 0.0;
 
 pub(crate) struct Gain {
     apm: AudioProcessingModule,
+    rate: u32,
     /// One frame as 16-bit PCM, which the module takes.
     pcm: Vec<i16>,
 }
 
 impl Gain {
-    /// Gives at most `most` dB.
+    /// Gives at most `most` dB, once it's [configured](Self::configure).
     pub(crate) fn new(most: f32) -> Self {
         Gain {
             apm: AudioProcessingModule::gain_control(AT_FIRST, most),
-            pcm: Vec::with_capacity(super::FRAME),
+            rate: 0,
+            pcm: Vec::new(),
         }
     }
 
-    /// Levels one 10 ms mono frame at `rate`, scaled as 16-bit PCM, in place. A frame the
-    /// module refuses passes as it is.
-    pub(crate) fn process(&mut self, samples: &mut [f32], rate: u32) {
-        if samples.len() > self.pcm.capacity() {
+    /// The audio is at `rate` from now on. Allocates: not per frame.
+    pub(crate) fn configure(&mut self, rate: u32) {
+        self.rate = rate;
+        self.pcm = vec![0; (rate / 100) as usize];
+        if !self.pcm.is_empty() {
+            // The module sets itself up on its first frame at a rate: here, on silence,
+            // not on the audio thread.
+            let _ = self.apm.process_stream(&mut self.pcm, rate as i32, 1);
+        }
+    }
+
+    /// Levels one 10 ms mono frame, scaled as 16-bit PCM, in place. A frame that isn't
+    /// 10 ms, or that the module refuses, passes as it is. So does one it panics on.
+    pub(crate) fn process(&mut self, samples: &mut [f32]) {
+        if samples.len() != self.pcm.len() || samples.is_empty() {
             return;
         }
-        self.pcm.clear();
-        self.pcm.extend(
-            samples
-                .iter()
-                .map(|s| s.round().clamp(-32_768.0, 32_767.0) as i16),
-        );
+        for (p, s) in self.pcm.iter_mut().zip(samples.iter()) {
+            *p = s.round().clamp(-32_768.0, 32_767.0) as i16;
+        }
         if self
             .apm
-            .process_stream(&mut self.pcm, rate as i32, 1)
+            .process_stream(&mut self.pcm, self.rate as i32, 1)
             .is_ok()
         {
             for (s, p) in samples.iter_mut().zip(&self.pcm) {
                 *s = f32::from(*p);
             }
         }
+    }
+
+    /// One that panics on every 48 kHz frame: the module refuses to take 10 ms at
+    /// 48 kHz for 44.1 kHz.
+    #[cfg(test)]
+    pub(crate) fn that_panics() -> Self {
+        let mut gain = Gain::new(IN_A_CALL);
+        gain.configure(48_000);
+        gain.rate = 44_100;
+        gain
     }
 }

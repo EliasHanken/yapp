@@ -594,8 +594,8 @@ fn other_channels_get_the_first_ones_result() {
     assert_eq!(left, right);
 }
 
-/// Panics on its `n`th frame.
-struct PanicsAt(usize);
+/// Changes nothing, and panics on its `n`th frame.
+pub(super) struct PanicsAt(pub(super) usize);
 
 impl Suppressor for PanicsAt {
     fn process(&mut self, input: &[f32], output: &mut [f32]) {
@@ -610,8 +610,8 @@ impl Suppressor for PanicsAt {
 }
 
 #[test]
-fn a_panic_in_the_processor_gives_up_so_libwebrtcs_suppressor_takes_over() {
-    let (processor, control, _clock) = processor(Some(IN_A_CALL));
+fn a_panic_in_a_suppressor_gives_up_so_libwebrtcs_takes_over() {
+    let (processor, control, _clock) = processor(None);
     let mut processor = processor.with_light(Box::new(PanicsAt(3)));
     control.want(true);
     let noisy = fixture("keyboard-noisy.wav");

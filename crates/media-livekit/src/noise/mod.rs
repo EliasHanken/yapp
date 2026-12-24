@@ -40,7 +40,7 @@
 //! - spins for at most 4 ms a frame, waiting for DFN3's result (about half a
 //!   millisecond as a rule: an estimated 5% of a core during a call);
 //! - allocates when the capture format changes (the resamplers, buffers, and in C++ the
-//!   gain's audio processing module, on its first frame and at a new rate).
+//!   gain's audio processing module).
 //!
 //! Off the audio thread, a preset change or a fallback sets libwebrtc's part of the
 //! chain with a short synchronous call into libwebrtc, under [`CallNoise`]'s lock, on
@@ -49,9 +49,10 @@
 //! Running again after a pause (another preset, a fallback, a gap in capture) starts
 //! each suppressor afresh, so nothing from before the pause goes out.
 //!
-//! A panic in the processor (a bug) is caught in it: that frame goes out as captured,
-//! and from then on it reports that it gave up, so the call hands suppression back to
-//! libwebrtc (Standard) instead of sending the raw microphone as Strong.
+//! A panic in the processor (a bug) is caught in it. In a suppressor: that frame goes on
+//! as captured, and from then on it reports that it gave up, so the call hands
+//! suppression back to libwebrtc (Standard) instead of sending the raw microphone as
+//! Strong. The gain goes on, unless it's the gain that panicked: then only it stops.
 //!
 //! Headless calls (bots, tests) have no audio processing module: their audio goes
 //! through [`CaptureNoise`] directly, so Strong runs the same model there; Off and
@@ -68,7 +69,7 @@ pub(crate) mod dfn3;
 mod frames;
 mod gain;
 #[cfg(test)]
-mod gain_tests;
+pub(crate) mod gain_tests;
 pub(crate) mod monitor;
 mod offload;
 mod processor;

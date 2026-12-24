@@ -104,8 +104,9 @@ mod tests {
 
     use super::*;
     use crate::noise::clock::TestClock;
+    use crate::noise::gain_tests::{QUIET, loudness, sentence};
     use crate::noise::tests::offloaded_dfn3;
-    use crate::noise::{FRAME, RATE};
+    use crate::noise::{FRAME, IN_A_CALL, RATE};
 
     /// A sample louder than this is someone speaking.
     const LOUD: f32 = 2_000.0;
@@ -191,6 +192,35 @@ mod tests {
         let [first, second] = both(&mut gated, 1);
         assert_eq!(first, second);
         assert_eq!(both(&mut gated, 2), [[0.0; FRAME]; 2]);
+    }
+
+    /// The gain hears silence while it's shut: that mustn't change what it gives.
+    #[test]
+    fn a_quiet_voice_is_as_loud_after_a_mute_as_before() {
+        let gate = Gate::default();
+        let (noise, _control) = CaptureNoise::with_clock(Some(IN_A_CALL), TestClock::still());
+        let mut gated = Gated::new(noise, gate.clone());
+        let mut say = || {
+            let mut said = sentence(QUIET);
+            said.chunks_mut(FRAME).for_each(|f| gated.process_frame(f));
+            said
+        };
+        gate.set_open(true);
+        let before = (0..10).map(|_| loudness(&say())).last().expect("said");
+        assert!(before >= QUIET + 9.0, "lifted: {before:.1} dBFS");
+        gate.set_open(false);
+        // The first piece still settles to silence.
+        say();
+        for _ in 0..5 {
+            assert!(say().iter().all(|s| *s == 0.0), "nothing while it's shut");
+        }
+        gate.set_open(true);
+        let after = loudness(&say());
+        eprintln!("{before:.1} dBFS before a mute, {after:.1} after");
+        assert!(
+            (after - before).abs() <= 2.0,
+            "{before:.1}, then {after:.1}"
+        );
     }
 
     /// Strong, as a call runs it, on a clock of its own.

@@ -232,6 +232,8 @@ pub(crate) struct CaptureNoise {
     dfn3: Option<Offloaded>,
     /// Gain control, last in every preset's chain (device calls; see the module above).
     gain: Option<Gain>,
+    /// The gain panicked: off for good, whatever the suppressors do.
+    gain_broken: bool,
     dfn3_budget: Budget,
     rnnoise_budget: Budget,
     /// Too slow this time round; reset when Strong is asked for again, or tried again
@@ -246,7 +248,7 @@ pub(crate) struct CaptureNoise {
     cool_down: Duration,
     /// Since when DFN3 has run without falling back ([`CLEAN_RUN`]).
     clean_since: Option<Instant>,
-    /// It panicked: for good, as its state can't be trusted.
+    /// A suppressor panicked: none runs again, as their state can't be trusted.
     broken: bool,
     used: Used,
     last_frame: Option<Instant>,
@@ -294,6 +296,7 @@ impl CaptureNoise {
             light: Box::new(Rnnoise::new()),
             dfn3: None,
             gain: gain.map(Gain::new),
+            gain_broken: false,
             dfn3_budget: Budget::default(),
             rnnoise_budget: Budget::default(),
             dfn3_too_slow: false,
@@ -333,9 +336,17 @@ impl CaptureNoise {
         self
     }
 
+    /// With `gain` in its gain's place.
+    #[cfg(test)]
+    pub(crate) fn with_gain(mut self, gain: Gain) -> CaptureNoise {
+        self.gain = Some(gain);
+        self
+    }
+
     /// The capture is at `rate` from now on. Allocates: not per frame.
     fn configure(&mut self, rate: u32) {
         self.rate = rate;
+        self.run_gain(|gain| gain.configure(rate));
         self.resamplers = None;
         self.unsupported = false;
         if rate != RATE {
@@ -354,27 +365,28 @@ impl CaptureNoise {
     /// Processes one 10 ms mono frame at the capture's rate, scaled as 16-bit PCM, in
     /// place. Real-time safe.
     ///
-    /// A panic in here (a bug) is caught: the frame goes out as captured, and from then
-    /// on the processor reports [`Running::GaveUp`], so the call hands noise
-    /// suppression back to libwebrtc (Standard) rather than send the microphone
-    /// unprocessed while it says Strong. The gain stops with it.
+    /// A panic in here (a bug) is caught, and stops only the part it was in. In a
+    /// suppressor: the frame goes on as captured, and from then on the processor reports
+    /// [`Running::GaveUp`], so the call hands noise suppression back to libwebrtc
+    /// (Standard) rather than send the microphone unsuppressed while it says Strong. The
+    /// gain goes on, so a quiet voice stays as loud. In the gain: audio goes out without
+    /// it from then on, and suppression goes on.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
         let keep = self.captured.len() == samples.len();
         if keep {
             self.captured.copy_from_slice(samples);
         }
-        let ran = panic::catch_unwind(AssertUnwindSafe(|| {
-            let running = self.suppress(samples);
-            self.level(samples);
-            running
-        }));
-        let running = ran.unwrap_or_else(|_| {
+        let suppressed = panic::catch_unwind(AssertUnwindSafe(|| self.suppress(samples)));
+        let running = suppressed.unwrap_or_else(|_| {
             self.broken();
             if keep {
                 samples.copy_from_slice(&self.captured);
             }
             Running::GaveUp
         });
+        // The same gain on every preset's result: it keeps what it learned of a voice
+        // when the preset changes or falls back, so nothing jumps.
+        self.run_gain(|gain| gain.process(samples));
         let why = self.why(running);
         self.shared
             .running
@@ -417,14 +429,16 @@ impl CaptureNoise {
         self.broken = true;
     }
 
-    /// The same gain on every preset's result: it keeps what it learned of a voice when
-    /// the preset changes or falls back, so nothing jumps.
-    fn level(&mut self, samples: &mut [f32]) {
-        if self.broken {
+    /// Runs `with` on the gain, if there is one and it hasn't panicked.
+    fn run_gain(&mut self, with: impl FnOnce(&mut Gain)) {
+        if self.gain_broken {
             return;
         }
-        if let Some(gain) = &mut self.gain {
-            gain.process(samples, self.rate);
+        if let Some(gain) = &mut self.gain
+            && panic::catch_unwind(AssertUnwindSafe(|| with(gain))).is_err()
+        {
+            tracing::error!("the gain panicked; the microphone goes out without it");
+            self.gain_broken = true;
         }
     }
 
