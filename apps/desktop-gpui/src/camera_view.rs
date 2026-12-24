@@ -15,6 +15,7 @@ use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_button;
+use crate::call_delay::{self, name_and_delay};
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
     previews_first, start_error,
@@ -67,7 +68,7 @@ impl Shell {
 
     /// Whether the stage of your call is on screen: in view, not folded away, and
     /// nothing enlarged over it.
-    fn call_stage_in_view(&self) -> bool {
+    pub(crate) fn call_stage_in_view(&self) -> bool {
         self.call_in_view()
             && self.stage_folded != self.channel
             && self.enlarged_camera.is_none()
@@ -340,12 +341,14 @@ impl Shell {
     /// `person`'s tile while their camera is drawn: the video in place of their face,
     /// filling the tile; the speaking ring around it; their name and mute mark over a
     /// corner. Pressing it enlarges it; a right-click opens their menu.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_camera_tile(
         &mut self,
         person: UserDto,
         state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
+        delay: Option<call_delay::Drawn>,
         size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -422,7 +425,7 @@ impl Shell {
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, mark_ink)))
                     .children(self.volume_sign("camera", user, 12.0))
-                    .child(div().min_w_0().truncate().child(person.display_name)),
+                    .child(name_and_delay(&person, delay.filter(|_| size.roomy()), &t)),
             );
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()

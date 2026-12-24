@@ -14,7 +14,7 @@ use std::time::Duration;
 use yapp_protocol::http::MediaEngine;
 
 use super::devices::{self, AudioDevice, AudioDevices, DeviceChoice};
-use super::{CallState, CallStats, NoiseFrames, Reception};
+use super::{CallPath, CallState, CallStats, NoiseFrames, PersonDelay, Reception, VoiceDelays};
 use crate::client::ClientHandle;
 use crate::voice;
 
@@ -23,6 +23,8 @@ struct Facts {
     engine: Option<MediaEngine>,
     state: CallState,
     stats: Option<CallStats>,
+    /// Each person's delay, matched to those heard by user id (never written out).
+    delays: Option<VoiceDelays>,
     devices: AudioDevices,
     muted: bool,
     deafened: bool,
@@ -40,6 +42,7 @@ impl ClientHandle {
             engine: sh.calls.engine().map(|e| e.kind()),
             state: self.call_state(),
             stats: sh.calls.stats(),
+            delays: self.voice_delays(),
             devices: devices::audio_devices(sh),
             muted: !voice::mic_open_now(sh),
             deafened: choice.self_deaf,
@@ -74,6 +77,7 @@ fn render(facts: &Facts) -> String {
                 .map_or_else(|| NOT_MEASURED.to_owned(), |q| format!("{q:?}"));
             line("Quality", &quality);
             line("Round trip", &duration(stats.round_trip));
+            line("Path", path(stats.path));
             line("Jitter", &duration(stats.received.jitter));
             line("Packet loss", &loss(stats.received.loss));
             line("Sending", &bitrate(stats.sent_bitrate));
@@ -84,11 +88,13 @@ fn render(facts: &Facts) -> String {
                 line("Noise suppression frames", &noise_frames(frames));
             }
             line("People heard", &stats.people.len().to_string());
+            let delays = facts.delays.as_ref().map_or(&[][..], |d| &d.people[..]);
             for (n, person) in stats.people.iter().enumerate() {
-                line(
-                    &format!("  Person {}", n + 1),
-                    &reception(&person.reception),
-                );
+                let mut said = reception(&person.reception);
+                if let Some(d) = delays.iter().find(|d| d.user == person.user) {
+                    said.push_str(&delay(d));
+                }
+                line(&format!("  Person {}", n + 1), &said);
             }
         }
         None => line("Stats", "none: no call is up"),
@@ -109,6 +115,27 @@ fn duration(value: Option<Duration>) -> String {
         Some(d) if d < Duration::from_millis(1) => "<1 ms".to_owned(),
         Some(d) => format!("{:.0} ms", d.as_secs_f64() * 1000.0),
     }
+}
+
+fn path(value: Option<CallPath>) -> &'static str {
+    match value {
+        None => NOT_MEASURED,
+        Some(CallPath::Relay) => "relay",
+        Some(CallPath::Direct {
+            same_network: false,
+        }) => "direct",
+        Some(CallPath::Direct { same_network: true }) => "direct · same network",
+    }
+}
+
+/// What goes into someone's delay, after how they're heard.
+fn delay(d: &PersonDelay) -> String {
+    format!(
+        ", their round trip {}, buffer {}, delay {}",
+        duration(d.their_round_trip),
+        duration(d.jitter_buffer),
+        duration(d.delay)
+    )
 }
 
 fn loss(value: Option<f32>) -> String {
@@ -204,6 +231,7 @@ mod tests {
             engine: Some(MediaEngine::LiveKit),
             state: CallState::Connected,
             stats,
+            delays: None,
             devices: AudioDevices::default(),
             muted: false,
             deafened: true,
@@ -249,6 +277,53 @@ mod tests {
                  15 filled in"
             ),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn the_path_and_each_persons_delay_are_reported_without_naming_them() {
+        let (mira, tom) = (yapp_domain::UserId::new(), yapp_domain::UserId::new());
+        let ms = |v| Some(Duration::from_millis(v));
+        let heard = |user| crate::call::PersonStats {
+            user,
+            reception: Reception::default(),
+        };
+        let report = render(&Facts {
+            delays: Some(VoiceDelays {
+                round_trip: ms(20),
+                path: Some(CallPath::Relay),
+                people: vec![PersonDelay {
+                    user: mira,
+                    delay: ms(70),
+                    their_round_trip: ms(60),
+                    jitter_buffer: ms(30),
+                }],
+            }),
+            ..facts(Some(CallStats {
+                path: Some(CallPath::Relay),
+                people: vec![heard(mira), heard(tom)],
+                ..CallStats::default()
+            }))
+        });
+        assert!(report.contains("Path: relay"), "{report}");
+        assert!(
+            report.contains(
+                "  Person 1: jitter not measured, packet loss not measured, not measured, \
+                 their round trip 60 ms, buffer 30 ms, delay 70 ms\n"
+            ),
+            "{report}"
+        );
+        assert!(
+            report.contains(
+                "  Person 2: jitter not measured, packet loss not measured, not measured\n"
+            ),
+            "no figures for them: nothing added, {report}"
+        );
+        assert!(!report.contains(&mira.to_string()), "{report}");
+        assert_eq!(path(None), "not measured");
+        assert_eq!(
+            path(Some(CallPath::Direct { same_network: true })),
+            "direct · same network"
         );
     }
 

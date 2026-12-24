@@ -5,7 +5,8 @@
 //! under them (`call_controls.rs`); before you join, who's in it and Join. It folds down
 //! to a strip of faces. In your call, others' screen shares come first as tiles of their
 //! own (`watching.rs`), and a person with their camera on has it in their tile in place
-//! of their face (`camera_view.rs`). The voice bar by your card stays as the small marker for when
+//! of their face (`camera_view.rs`). Where there's room, a tile says how long that person's
+//! voice takes to reach you (`call_delay.rs`). The voice bar by your card stays as the small marker for when
 //! you're looking elsewhere.
 
 use gpui::{
@@ -20,6 +21,7 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
+use crate::call_delay::{Drawn, render_figure};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -108,6 +110,8 @@ struct Tile {
     ghost: bool,
     /// It's you, and you aren't heard: the line says so in red, with this mark.
     cut_off: Option<Icon>,
+    /// How long their voice takes, or your round trip (`call_delay.rs`), if it's measured.
+    delay: Option<Drawn>,
 }
 
 /// The status line under a name in the call: deafened, else muted, else sharing,
@@ -433,6 +437,13 @@ impl Shell {
         let face = tile_face(on.people.len() + on.ghosts.len());
         let fitting = TileSize::fitting(room, &on.holds, face);
         let size = fitting.unwrap_or(TileSize::smallest(face));
+        // In your call, where the server passes round trips. The line is there before a
+        // figure is, so that none moves the tiles as it comes.
+        let figures = self.call_figures.stage.clone();
+        let size = match figures.is_some() {
+            true => size.with_delay_line(room, &on.holds),
+            false => size,
+        };
         let shares = on.shares.iter();
         let mut tiles: Vec<AnyElement> = shares
             .map(|tile| self.render_share_tile(*tile, size, cx))
@@ -444,9 +455,13 @@ impl Shell {
             let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
-            let label = self.describe_in_voice(&person.display_name, state, level.is_some());
+            let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
+            let delay = figures.as_ref().and_then(|f| f.of(state.user_id));
+            if let Some(delay) = delay {
+                label.push_str(&format!(", {}", delay.figure.words()));
+            }
             if cameras.contains(&state.user_id) {
-                tiles.push(self.render_camera_tile(person, state, level, label, size, cx));
+                tiles.push(self.render_camera_tile(person, state, level, label, delay, size, cx));
                 continue;
             }
             let tile = Tile {
@@ -459,6 +474,7 @@ impl Shell {
                 cut_off: (state.user_id == self.client.user_id())
                     .then(|| self.mark_in_call(state))
                     .flatten(),
+                delay,
             };
             let who = tile.person.id;
             let tile = self.render_stage_tile(tile, size, cx);
@@ -477,6 +493,7 @@ impl Shell {
                 label,
                 ghost: true,
                 cut_off: None,
+                delay: None,
             };
             tiles.push(self.render_stage_tile(tile, size, cx));
         }
@@ -535,6 +552,14 @@ impl Shell {
             .flatten();
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let who = tile.person.id;
+        let delay_line = size.has_delay_line().then(|| {
+            div()
+                .max_w_full()
+                .min_w_0()
+                .h(px(tile_size::CAPTION_LINE))
+                .line_height(px(tile_size::CAPTION_LINE))
+                .children((tile.delay).map(|drawn| render_figure(who, drawn, &t)))
+        });
         let element = div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
@@ -594,7 +619,8 @@ impl Shell {
                     })
                     .children(tile.cut_off.map(|mark| icon(mark, 12.0, c.danger)))
                     .children((tile.caption).map(|says| div().min_w_0().truncate().child(says))),
-            );
+            )
+            .children(delay_line);
         self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
     }

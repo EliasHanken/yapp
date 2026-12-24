@@ -1,9 +1,12 @@
 //! The call details panel over the voice bar's connection bars (#169): how the call is
-//! doing as key and value (quality, round trip, packet loss, jitter, codec, noise
-//! suppression, devices), and Copy report for the full report a bug needs.
+//! doing as key and value (quality, round trip, path, packet loss, jitter, codec, noise
+//! suppression, devices), each person's delay (`call_delay.rs`), and Copy report for
+//! the full report a bug needs.
 //!
 //! The rows are read from the call report (`ClientHandle::call_report`), so what the
-//! panel shows and what gets copied can't disagree; [`rows`] picks and words them.
+//! panel shows and what gets copied can't disagree; [`rows`] picks and words them. The
+//! delays are the exception: the report numbers people and the panel names them, so
+//! they're read from the client, with the same figures.
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -18,9 +21,10 @@ use crate::ui::button::ghost_button;
 use crate::ui::property_row::{property_list, property_row};
 
 /// The report's lines the panel shows, in order, and what each is called there.
-const SHOWN: [(&str, &str); 7] = [
+const SHOWN: [(&str, &str); 8] = [
     ("Quality", "Quality"),
     ("Round trip", "Round trip"),
+    ("Path", "Path"),
     ("Packet loss", "Packet loss"),
     ("Jitter", "Jitter"),
     ("Codec", "Codec"),
@@ -151,6 +155,7 @@ impl Shell {
                     ),
             )
             .child(list)
+            .children(self.render_call_delays())
             .into_any_element()
     }
 }
@@ -166,6 +171,7 @@ Media engine: LiveKit
 Call: Connected
 Quality: Good
 Round trip: 42 ms
+Path: relay
 Jitter: 3 ms
 Packet loss: 0.0%
 Sending: 32 kbps
@@ -188,6 +194,7 @@ Deafened: no
             [
                 "Quality",
                 "Round trip",
+                "Path",
                 "Packet loss",
                 "Jitter",
                 "Codec",
@@ -197,9 +204,10 @@ Deafened: no
             ]
         );
         assert_eq!(rows[0].1, "Good");
-        assert_eq!(rows[4].1, "Opus");
-        assert_eq!(rows[5].1, "Strong");
-        assert_eq!(rows[6].1, "System default (MacBook Pro Microphone)");
+        assert_eq!(rows[2].1, "Relay");
+        assert_eq!(rows[5].1, "Opus");
+        assert_eq!(rows[6].1, "Strong");
+        assert_eq!(rows[7].1, "System default (MacBook Pro Microphone)");
     }
 
     #[test]

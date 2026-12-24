@@ -137,12 +137,7 @@ pub(crate) fn received_pings(sh: &Shared, channel: ChannelId, pings: Vec<VoicePi
 pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
     let stats = sh.calls.stats();
     if let Some(stats) = &stats {
-        let mut held = sh.calls.delays.lock();
-        for person in &stats.people {
-            if let Some(buffer) = person.reception.jitter_buffer {
-                held.buffers.insert(person.user, buffer);
-            }
-        }
+        keep_buffers(sh, stats);
     }
     let connected = sh.calls.lock().state == CallState::Connected;
     let round_trip = stats.and_then(|s| s.round_trip).filter(|_| connected);
@@ -153,6 +148,16 @@ pub(super) fn sampled(sh: &Arc<Shared>, reporter: &mut Reporter) {
         reporter.send(sh.clone(), rtt_ms);
     }
     refresh(sh);
+}
+
+/// Keep each person's jitter buffer from `stats`; someone silent keeps their last.
+fn keep_buffers(sh: &Shared, stats: &super::CallStats) {
+    let mut held = sh.calls.delays.lock();
+    for person in &stats.people {
+        if let Some(buffer) = person.reception.jitter_buffer {
+            held.buffers.insert(person.user, buffer);
+        }
+    }
 }
 
 /// The call ended: nothing is held, and there are no delays.
@@ -348,6 +353,34 @@ impl ClientHandle {
         self.shared
             .server_voice_ping
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Hooks for testing what an app shows of the delays, without a call or a server.
+#[cfg(feature = "testing")]
+impl ClientHandle {
+    /// Pretend the call you're in ([`Self::pretend_in_call`]) was sampled: what a real call
+    /// does every second, with the same announcements (the stats, then the delays, each only
+    /// if they changed).
+    pub fn pretend_call_sample(&self, stats: super::CallStats) {
+        let sh = &self.shared;
+        keep_buffers(sh, &stats);
+        if sh.calls.set_stats(Some(stats)) {
+            let _ = sh.events.send(ClientEvent::CallStatsChanged);
+        }
+        refresh(sh);
+    }
+
+    /// Pretend the server sent the round trips in `channel` (`voice.pings`).
+    pub fn pretend_voice_pings(&self, channel: ChannelId, pings: Vec<VoicePingDto>) {
+        received_pings(&self.shared, channel, pings);
+    }
+
+    /// Pretend the server does, or doesn't, pass round trips (`voice.ping.v1`).
+    pub fn pretend_server_has_voice_pings(&self, has: bool) {
+        self.shared
+            .server_voice_ping
+            .store(has, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

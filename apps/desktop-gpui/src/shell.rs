@@ -247,6 +247,9 @@ pub struct Shell {
     pub(crate) call_details: crate::popover::PopoverToggle,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
+    /// What's drawn from the call's numbers, made once per draw: a new sample redraws
+    /// only if it changes this.
+    pub(crate) call_figures: crate::call_delay::CallFigures,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -663,6 +666,7 @@ impl Shell {
             toasts: Default::default(),
             call_details: Default::default(),
             call_report_copied: false,
+            call_figures: Default::default(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -1106,14 +1110,23 @@ impl Shell {
                 self.restart_may_wait(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
-            // numbers closes them, so they don't come back by themselves next call.
+            // numbers closes them, so they don't come back by themselves next call. A
+            // sample comes every second: drawn again only if what's drawn from it changed
+            // (the bars, the stage's figures), or for the open details' raw numbers.
             Some(ClientEvent::CallStatsChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
+                if !self.call_details.is_open() && !self.call_figures_changed() {
+                    return;
+                }
             }
-            // Nothing shows each person's delay yet (fast voice slice 2b).
-            Some(ClientEvent::VoiceDelaysChanged) => {}
+            // Each person's delay, on the stage's tiles and in Call details.
+            Some(ClientEvent::VoiceDelaysChanged) => {
+                if !self.call_figures_changed() {
+                    return;
+                }
+            }
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
@@ -3239,6 +3252,7 @@ impl Render for Shell {
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
+        self.make_call_figures();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())

@@ -33,6 +33,8 @@ pub(crate) struct TileSize {
     terminal: (f32, f32),
     /// A face's size at full scale ([`super::tile_face`]).
     face: f32,
+    /// There's a line for how long their voice takes, under what they're doing.
+    delay_line: bool,
 }
 
 const SCALES: [f32; 10] = [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.35, 0.3, 0.25];
@@ -52,9 +54,28 @@ impl TileSize {
                 scale,
                 terminal,
                 face,
+                delay_line: false,
             })
         });
         sizes.find(|size| size.fits(room, tiles))
+    }
+
+    /// With a line for the delay under every face, where there's room to spare: it makes
+    /// nothing smaller, and small tiles and a crowd go without.
+    pub(crate) fn with_delay_line(self, room: Size<Pixels>, tiles: &[Holds]) -> TileSize {
+        let with = TileSize {
+            delay_line: true,
+            ..self
+        };
+        let large = self.scale >= 0.9 && self.face >= 56.0;
+        match large && with.fits(room, tiles) {
+            true => with,
+            false => self,
+        }
+    }
+
+    pub(crate) fn has_delay_line(self) -> bool {
+        self.delay_line
     }
 
     pub(crate) fn largest(face: f32) -> TileSize {
@@ -62,6 +83,7 @@ impl TileSize {
             scale: 1.0,
             terminal: wide_tile(1.0),
             face,
+            delay_line: false,
         }
     }
 
@@ -70,6 +92,7 @@ impl TileSize {
             scale: 0.25,
             terminal: SMALLEST_TERMINAL,
             face,
+            delay_line: false,
         }
     }
 
@@ -122,7 +145,11 @@ impl TileSize {
 
     /// A face's tile, width and height.
     pub(crate) fn around_face(self) -> (f32, f32) {
-        let words = NAME_LINE + CAPTION_LINE + 2.0 * self.between_lines();
+        let delay = match self.delay_line {
+            true => CAPTION_LINE + self.between_lines(),
+            false => 0.0,
+        };
+        let words = NAME_LINE + CAPTION_LINE + 2.0 * self.between_lines() + delay;
         let width = (self.face() + 96.0 * self.scale).max(NARROWEST);
         let height = self.face() + words + 2.0 * self.above_face() + EDGES;
         (width, height)
@@ -195,6 +222,25 @@ mod tests {
             Some(88.0)
         );
         assert!(fitting(one.0, two_rows - 1.0, &tiles).map(TileSize::face) < Some(88.0));
+    }
+
+    #[test]
+    fn a_line_for_the_delay_makes_nothing_smaller() {
+        let tiles = [Holds::Face; 2];
+        let with_line = |high: f32, face: f32| {
+            let room = size(px(500.0), px(high));
+            let before = TileSize::fitting(room, &tiles, face).expect("room");
+            let after = before.with_delay_line(room, &tiles);
+            assert_eq!(after.face(), before.face());
+            assert_eq!(after.around_face().0, before.around_face().0);
+            assert!(after.around_face().1 <= high);
+            after.has_delay_line()
+        };
+        let whole = TileSize::largest(88.0).around_face().1;
+        assert!(with_line(300.0, 88.0));
+        assert!(!with_line(whole, 88.0), "just room for the tile itself");
+        assert!(!with_line(100.0, 88.0), "small ones");
+        assert!(!with_line(300.0, 44.0), "a crowd's");
     }
 
     #[test]
