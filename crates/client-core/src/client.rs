@@ -2280,6 +2280,7 @@ impl ClientHandle {
     /// Your call ends when this is called, not once the server has answered: with it go
     /// your microphone, camera and share, and a preview of your camera.
     pub fn logout(self) -> impl Future<Output = Result<()>> + Send {
+        crate::call::ready::leaving(&self.shared);
         self.shared.calls_end.cancel();
         self.sign_out()
     }
@@ -2370,7 +2371,10 @@ impl ClientHandle {
         self.shared.hold_open(None);
     }
 
+    /// Ends every task and waits for it, so each of them has to end once `cancel` is
+    /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|p| p.into_inner()));

@@ -39,7 +39,8 @@
   as the rest of the app does (ADR-0006), and it can be opened on the click, while the seat
   is being asked for. The SDK's own reads the system's certificates anew for each
   connection (docs/benchmarks/voice.md, T115). It stays in use where a proxy is named in
-  the environment. An SDK update must be checked against the list at the top of that file.
+  the environment. The web request by which the SDK asks why a call was refused is ours too
+  (`set_http_client`). An SDK update must be checked against the list at the top of that file.
 - Transport encryption (DTLS-SRTP) is not E2EE, and we will not describe it as such.
 - No recording by default.
 - **str0m** (MIT OR Apache-2.0, sans-IO) is a research track for a custom Rust SFU,

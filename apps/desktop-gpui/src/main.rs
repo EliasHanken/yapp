@@ -237,6 +237,8 @@ mod workspace_menu;
 
 use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
 
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
@@ -245,12 +247,16 @@ use crate::root::Root;
 
 fn main() {
     // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
-    // visibility changes. Nothing logged carries a token.
+    // visibility changes. Nothing logged carries a token (`may_log`).
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            yapp_client_core::may_log,
+        ))
         .init();
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();

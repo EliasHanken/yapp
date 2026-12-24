@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa};
 use rcgen::{Issuer, KeyPair};
@@ -16,8 +16,7 @@ use super::*;
 const T: Duration = Duration::from_secs(10);
 
 fn trusting(roots: &[Vec<u8>]) -> Arc<Signalling> {
-    let tls = yapp_client_core::tls_client_config(roots).unwrap();
-    Arc::new(Signalling::new(tls))
+    Arc::new(Signalling::new(roots).unwrap())
 }
 
 fn ours() -> Arc<Signalling> {
@@ -71,11 +70,7 @@ async fn repeat(line: impl AsyncRead + AsyncWrite + Unpin) {
 const PASS: &str = "a-pass-nobody-may-read";
 
 async fn says_and_hears(ours: &Signalling, url: &str) -> Result<(), TransportError> {
-    let headers = vec![Header {
-        name: "Authorization".into(),
-        value: format!("Bearer {PASS}"),
-    }];
-    let opened = ours.connect(url.into(), headers, T.as_millis() as u64);
+    let opened = ours.connect(url.into(), with_pass(), T.as_millis() as u64);
     let connection = opened.await?.connection;
     connection.send(b"hello".to_vec()).await?;
     assert_eq!(connection.recv().await?.as_deref(), Some(&b"hello"[..]));
@@ -189,13 +184,124 @@ async fn a_refused_pass_is_said_as_one_and_goes_in_its_header_alone() {
     assert_eq!(with_it, [format!("authorization: Bearer {PASS}")]);
 }
 
-#[test]
-fn a_pass_is_never_written_out() {
-    let pass = [Header {
+/// A web server that answers every request with `answer`; the requests it got.
+async fn web(answer: &'static [u8]) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/rtc/validate", listener.local_addr().unwrap());
+    let got = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn({
+        let got = got.clone();
+        async move {
+            while let Ok((mut line, _)) = listener.accept().await {
+                let mut asked = vec![0; 4096];
+                let n = line.read(&mut asked).await.unwrap();
+                let asked = String::from_utf8(asked[..n].to_vec()).unwrap();
+                got.lock().unwrap().push(asked);
+                // It may stop reading before the end.
+                let _ = line.write_all(answer).await;
+            }
+        }
+    });
+    (url, got)
+}
+
+fn with_pass() -> Vec<Header> {
+    vec![Header {
         name: "Authorization".into(),
         value: format!("Bearer {PASS}"),
-    }];
-    let request = request("wss://media.example.org/rtc", &pass).unwrap();
+    }]
+}
+
+async fn asks(ours: &Signalling, url: &str) -> Result<HttpResponse, TransportError> {
+    let get = HttpMethod::Get;
+    ours.request(get, url.to_owned(), with_pass(), None).await
+}
+
+#[tokio::test]
+async fn why_a_call_was_refused_is_asked_there_and_nowhere_else() {
+    let (elsewhere, asked_elsewhere) = web(b"").await;
+    let no = b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 7\r\nx-why: a\r\n\r\nrevoked";
+    let (url, asked) = web(no).await;
+    let answer = asks(&ours(), &url).await.unwrap();
+    assert_eq!((answer.status, &answer.body[..]), (401, &b"revoked"[..]));
+    assert!(
+        answer
+            .headers
+            .iter()
+            .any(|h| h.name == "x-why" && h.value == "a")
+    );
+    let asked = asked.lock().unwrap().join("");
+    let with_it: Vec<_> = asked.lines().filter(|line| line.contains(PASS)).collect();
+    assert_eq!(with_it, [format!("authorization: Bearer {PASS}")]);
+
+    // A redirect isn't followed, with the pass or without.
+    let moved = format!("HTTP/1.1 302 Found\r\nlocation: {elsewhere}\r\ncontent-length: 0\r\n\r\n");
+    let (url, _) = web(moved.leak().as_bytes()).await;
+    assert_eq!(asks(&ours(), &url).await.unwrap().status, 302);
+    assert!(asked_elsewhere.lock().unwrap().is_empty());
+
+    // An answer without end isn't read to it.
+    let long = format!("HTTP/1.1 500 No\r\n\r\n{}", "a".repeat(WEB_MOST + 1));
+    let (url, _) = web(long.leak().as_bytes()).await;
+    let too_long = asks(&ours(), &url).await;
+    assert!(matches!(
+        too_long,
+        Err(TransportError::ResponseTooLarge { .. })
+    ));
+}
+
+#[tokio::test]
+async fn why_is_asked_only_of_whom_the_certificate_names() {
+    let (url, root) = over_tls("localhost", 90).await;
+    let url = url.replace("wss:", "https:");
+    // It speaks WebSocket alone, so no answer comes over a connection that was let through.
+    let why = |answer: Result<HttpResponse, TransportError>| match answer {
+        Err(TransportError::Connection(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let known = why(asks(&trusting(&[root]), &url).await);
+    assert!(!known.contains("certificate"), "{known}");
+    let unknown = why(asks(&ours(), &url).await);
+    assert!(unknown.contains("certificate"), "{unknown}");
+}
+
+/// Set while [`SLOW`] may finish being made.
+static MAY_FINISH: AtomicBool = AtomicBool::new(false);
+static SLOW: Once = Once::new(|| {
+    while !MAY_FINISH.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(ours())
+});
+
+/// On this test's one thread, waiting for it to be made would be for good.
+#[tokio::test]
+async fn the_first_call_isnt_held_up_by_making_ours() {
+    let made = async || {
+        while SLOW.made.get().is_none() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        // Whoever made it says what to expect right after.
+        sleep(Duration::from_millis(100)).await;
+    };
+    let (url, came) = echo(First::Works).await;
+    let to = || Some(Origin::read(&url).unwrap());
+    SLOW.expect(to());
+    SLOW.expect(None);
+    MAY_FINISH.store(true, Ordering::SeqCst);
+    made().await;
+    assert_eq!(came.load(Ordering::SeqCst), 0, "no call came after all");
+    SLOW.expect(to());
+    let until = Instant::now() + T;
+    while came.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < until, "opened ahead");
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[test]
+fn a_pass_is_never_written_out() {
+    let request = request("wss://media.example.org/rtc", &with_pass()).unwrap();
     assert!(!format!("{request:?}").contains(PASS), "{request:?}");
 }
 

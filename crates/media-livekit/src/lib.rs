@@ -292,7 +292,7 @@ impl CallEngine for LiveKitEngine {
     fn get_ready(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {
             let made = tokio::task::spawn_blocking(|| {
-                signalling::ours();
+                signalling::make_ready();
                 // Let go of again: the first factory in a process takes libwebrtc a tenth of
                 // a second, those after it a millisecond. Making one touches no audio device:
                 // the platform's audio module is made for a `PlatformAudio` alone

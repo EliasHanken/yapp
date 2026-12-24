@@ -1,0 +1,245 @@
+//! A client that's closed or signed out of waits for every task it started, so each of them
+//! ends at once, whatever the connection or a call is doing: otherwise signing out never
+//! returns, and what it should delete stays on this computer. A new task that `ClientHandle`
+//! starts is held to this here without being named; one with waits of its own needs its
+//! moment added to [`Moment`].
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/mod.rs"]
+mod support;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use sqlx::PgPool;
+use support::proxy::FaultProxy;
+use support::{Env, PW, eventually};
+use url::Url;
+use yapp_client_core::call::{
+    AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
+    DeviceSelection, MediaPass, PersonVolumes,
+};
+use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
+use yapp_domain::{ChannelKind, ChannelMedium};
+use yapp_protocol::http::MediaEngine;
+use yapp_server::media::{Credential, MediaBackend, Occupant, Pass, Present};
+
+const T: Duration = Duration::from_secs(10);
+
+/// An engine without devices that starts what it's asked and never finishes.
+#[derive(Debug, Default)]
+struct Slow {
+    getting_ready: AtomicU32,
+    connecting: AtomicU32,
+}
+
+impl CallEngine for Slow {
+    fn kind(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn audio_devices(&self) -> BoxFuture<'_, Result<AudioDeviceLists, CallError>> {
+        Box::pin(async { Ok(AudioDeviceLists::default()) })
+    }
+
+    fn get_ready(&self) -> BoxFuture<'static, ()> {
+        self.getting_ready.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+
+    fn connect(
+        &self,
+        _: MediaPass,
+        _: CallControls,
+        _: PersonVolumes,
+        _: DeviceSelection,
+        _: CallEvents,
+    ) -> BoxFuture<'_, Result<Connected, CallError>> {
+        self.connecting.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A media server that lets anyone in, and has nobody.
+#[derive(Debug)]
+struct Open;
+
+impl MediaBackend for Open {
+    fn engine(&self) -> MediaEngine {
+        MediaEngine::LiveKit
+    }
+
+    fn admit(&self, _: &Pass) -> Credential {
+        Credential {
+            url: "wss://media.example.test".into(),
+            token: "pass".into(),
+        }
+    }
+
+    fn occupants(&self) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<Present>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn restrict<'a>(
+        &'a self,
+        _: &'a Occupant,
+        _: &'a yapp_server::media::MaySend,
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<Option<yapp_server::media::Connection>>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn evict<'a>(
+        &'a self,
+        _: &'a Occupant,
+    ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// When a client is closed.
+#[derive(Debug, Clone, Copy)]
+enum Moment {
+    /// Its session was ended elsewhere: the first request is refused, and it never gets
+    /// online.
+    SessionEnded,
+    /// The server was never there.
+    NeverThere,
+    /// The server takes connections and says nothing.
+    Silent,
+    /// A second after it came online.
+    JustOnline,
+    /// The engine is getting ready, some seconds later.
+    GettingReady,
+    /// The connection was there, and is lost.
+    Lost,
+    /// A call is connecting.
+    Calling,
+}
+
+const MOMENTS: [Moment; 7] = [
+    Moment::SessionEnded,
+    Moment::NeverThere,
+    Moment::Silent,
+    Moment::JustOnline,
+    Moment::GettingReady,
+    Moment::Lost,
+    Moment::Calling,
+];
+
+/// Alice's saved session opened again, as the app does when it starts, at `moment`.
+async fn alice_at(moment: Moment, env: &Env, name: &str) -> (ClientHandle, FaultProxy) {
+    let proxy = FaultProxy::start(env.addr).await;
+    let engine = Arc::new(Slow::default());
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        // Signing out tells the server first: that much it may wait for.
+        request_timeout: Duration::from_secs(2),
+        ..env.config(origin, name)
+    };
+    let signed_in = ClientHandle::login(
+        ClientConfig {
+            request_timeout: Duration::from_secs(30),
+            ..config.clone()
+        },
+        "alice",
+        PW,
+        None,
+    );
+    signed_in.await.unwrap().shutdown().await;
+    match moment {
+        Moment::SessionEnded => {
+            let ended = "UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL";
+            sqlx::query(ended).execute(&env.pool).await.unwrap();
+        }
+        Moment::NeverThere => proxy.set_accepting(false),
+        Moment::Silent => proxy.set_blackhole_downstream(true),
+        _ => {}
+    }
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    let becomes = async |state: fn(&ConnectionState) -> bool| {
+        let there = eventually(T, || async { state(&alice.connection()) }).await;
+        assert!(there, "{moment:?}: {:?}", alice.connection());
+    };
+    match moment {
+        Moment::SessionEnded => becomes(|s| *s == ConnectionState::AuthExpired).await,
+        Moment::NeverThere | Moment::Silent => {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_ne!(alice.connection(), ConnectionState::Online);
+        }
+        _ => becomes(|s| *s == ConnectionState::Online).await,
+    }
+    let begun = async |count: &AtomicU32| {
+        let begun = eventually(T, || async { count.load(Ordering::SeqCst) > 0 }).await;
+        assert!(begun, "{moment:?}");
+    };
+    match moment {
+        Moment::JustOnline => tokio::time::sleep(Duration::from_secs(1)).await,
+        Moment::GettingReady => begun(&engine.getting_ready).await,
+        Moment::Lost => {
+            proxy.set_accepting(false);
+            proxy.cut_all().await;
+            becomes(|s| *s != ConnectionState::Online).await;
+        }
+        Moment::Calling => {
+            let room =
+                (alice.create_channel(env.s.ws_a, name, ChannelKind::Public, ChannelMedium::Voice))
+                    .await
+                    .unwrap();
+            alice.join_voice(room).await.unwrap();
+            begun(&engine.connecting).await;
+        }
+        _ => {}
+    }
+    (alice, proxy)
+}
+
+async fn env(pool: PgPool) -> Env {
+    let config = yapp_server::app::Config {
+        media: Some(Arc::new(Open)),
+        ..support::server_config()
+    };
+    Env::with_config(pool, config).await
+}
+
+/// What's kept of an account in `dir`: not the locks, which are empty.
+fn kept(dir: &Path) -> Vec<String> {
+    let mut kept = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            kept.extend(self::kept(&path));
+        } else if std::fs::metadata(&path).unwrap().len() > 0 {
+            kept.push(path.display().to_string());
+        }
+    }
+    kept
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn signing_out_ends_and_leaves_nothing_whatever_goes_on(pool: PgPool) {
+    let env = env(pool).await;
+    for moment in MOMENTS {
+        let name = format!("out-{moment:?}");
+        let (alice, _proxy) = alice_at(moment, &env, &name).await;
+        let dir = env.dir.path().join(&name);
+        assert!(!kept(&dir).is_empty(), "{moment:?}: nothing to delete");
+        let out = tokio::time::timeout(T, alice.logout()).await;
+        out.unwrap_or_else(|_| panic!("{moment:?}: still signing out"))
+            .unwrap();
+        assert_eq!(kept(&dir), Vec::<String>::new(), "{moment:?}");
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn closing_ends_whatever_goes_on(pool: PgPool) {
+    let env = env(pool).await;
+    for moment in MOMENTS {
+        let (alice, _proxy) = alice_at(moment, &env, &format!("close-{moment:?}")).await;
+        let closed = tokio::time::timeout(T, alice.shutdown()).await;
+        closed.unwrap_or_else(|_| panic!("{moment:?}: still closing"));
+    }
+}

@@ -249,10 +249,8 @@ impl ClientHandle {
         // try again.
         self.shared.calls.want_retry();
         ready::seat_asked(&self.shared, channel);
-        let joined = self.shared.api.join_voice(channel, &req).await;
-        let pass = joined.as_ref().ok().and_then(|j| j.media.as_ref());
-        ready::seat_answered(&self.shared, pass);
-        let joined = joined?;
+        let joined = self.shared.api.join_voice(channel, &req).await?;
+        ready::seat_given(&self.shared, joined.media.as_ref());
         let states = joined.states;
         learn_unknown(&self.shared, states.iter().map(|s| s.user_id));
         self.shared.voice.joined_room(
@@ -287,6 +285,7 @@ impl ClientHandle {
         let me = self.shared.user.id;
         // Not even in this same call, should you be back in it soon.
         self.shared.calls.take_back_camera();
+        ready::leaving(&self.shared);
         self.shared.voice.leave_here(me);
         self.voice_changed();
         let _turn = self.shared.voice.turn().lock().await;
@@ -491,6 +490,7 @@ impl Drop for Joining<'_> {
     fn drop(&mut self) {
         // Answered: `joined_room` has already cleared it, and announced the seat.
         if self.sh.voice.join_ended(self.channel, &self.ticket) {
+            ready::no_call(self.sh);
             // Still in a room someone moved you to: you were on your way out of it.
             cut_short(self.sh);
             tell_kept(self.sh);

@@ -6,7 +6,9 @@
 //!   a client of web requests a call doesn't use (docs/benchmarks/voice.md, "Joining, from
 //!   the click"). Ours keeps one TLS configuration.
 //! - **It checks certificates as everything else YAPP sends does** (ADR-0006), with
-//!   client-core's own configuration: the system's rules, names and roots.
+//!   client-core's own configuration: the system's rules, names and roots. So does the web
+//!   request with the pass by which the SDK asks why a connection was refused
+//!   (`livekit_net::set_http_client`).
 //! - **It can be opened ahead** ([`expect_call`]): on the click, beside asking YAPP's server
 //!   for the seat. Such a connection carries nothing until the call's own request.
 //!
@@ -22,7 +24,10 @@ use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
-use livekit_net::{Header, TransportError, WsClient, WsConnectResult, WsConnection};
+use livekit_net::{
+    Header, HttpClient, HttpMethod, HttpResponse, TransportError, WsClient, WsConnectResult,
+    WsConnection,
+};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
@@ -31,10 +36,11 @@ use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, Request};
+use tokio_tungstenite::tungstenite::http::{HeaderMap, HeaderName, HeaderValue, Request};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async};
 use url::{Host, Url};
+use yapp_client_core::ClientError;
 
 /// What the SDK's own opener looks for to go through a proxy.
 const PROXIES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
@@ -46,37 +52,110 @@ const KEPT: Duration = Duration::from_secs(5);
 /// takes whichever comes first.
 const HEAD_START: Duration = Duration::from_millis(200);
 
+/// How long a web request of the SDK's may take, and how long its answer may be: a status and
+/// a line of why.
+const WEB_LIMIT: Duration = Duration::from_secs(10);
+const WEB_MOST: usize = 256 * 1024;
+
 type Line = MaybeTlsStream<TcpStream>;
 type Socket = WebSocketStream<Line>;
 
 /// Opens signalling connections. One for the whole process, as the SDK has it.
-pub(crate) struct Signalling {
+struct Signalling {
     tls: Arc<ClientConfig>,
+    web: reqwest::Client,
     ahead: Mutex<Option<Ahead>>,
 }
 
-/// Ours, handed to the SDK the first time it's asked for; `None` where the SDK's own stays.
-pub(crate) fn ours() -> Option<&'static Arc<Signalling>> {
-    static OURS: OnceLock<Option<Arc<Signalling>>> = OnceLock::new();
-    let ours = OURS.get_or_init(|| {
-        let proxy = |name| std::env::var_os(name).is_some_and(|proxy| !proxy.is_empty());
-        if PROXIES.into_iter().any(proxy) {
-            return None;
+/// The process's own, made once. Making it may ask the system for its certificate
+/// authorities, so it's done on a thread that may wait.
+static OURS: Once = Once::new(ours);
+
+/// Has ours made and handed to the SDK, if it isn't yet. May take a while.
+pub(crate) fn make_ready() {
+    OURS.get();
+}
+
+/// Past [`make_ready`].
+pub(crate) async fn ready() {
+    if OURS.made.get().is_none() {
+        let _ = tokio::task::spawn_blocking(make_ready).await;
+    }
+}
+
+/// A call to the media server at `url` has just been asked for: opens the connection it will
+/// want, and sends nothing over it. `None`: no call comes, so one opened ahead is closed.
+/// Returns at once.
+pub(crate) fn expect_call(url: Option<&str>) {
+    OURS.expect(url.and_then(|url| Origin::read(url).ok()));
+}
+
+/// Ours, handed to the SDK; `None` where the SDK's own stays.
+fn ours() -> Option<Arc<Signalling>> {
+    let proxy = |name| std::env::var_os(name).is_some_and(|proxy| !proxy.is_empty());
+    if PROXIES.into_iter().any(proxy) {
+        return None;
+    }
+    match Signalling::new(&more_roots()) {
+        Ok(ours) => {
+            let ours = Arc::new(ours);
+            livekit_net::set_ws_client(ours.clone());
+            livekit_net::set_http_client(ours.clone());
+            Some(ours)
         }
-        match yapp_client_core::tls_client_config(&more_roots()) {
-            Ok(tls) => {
-                let ours = Arc::new(Signalling::new(tls));
-                livekit_net::set_ws_client(ours.clone());
-                Some(ours)
-            }
-            Err(e) => {
-                // The SDK's checks certificates too, by the system's roots.
-                tracing::warn!(error = %e, "no TLS of our own for calls; the SDK's stays");
-                None
-            }
+        Err(e) => {
+            // The SDK's checks certificates too, by the system's roots.
+            tracing::warn!(error = %e, "no TLS of our own for calls; the SDK's stays");
+            None
         }
-    });
-    ours.as_ref()
+    }
+}
+
+/// Signalling that is made when it's first wanted, by `make`.
+struct Once {
+    make: fn() -> Option<Arc<Signalling>>,
+    made: OnceLock<Option<Arc<Signalling>>>,
+    /// How many times it was said what to expect.
+    said: Mutex<u64>,
+}
+
+impl Once {
+    const fn new(make: fn() -> Option<Arc<Signalling>>) -> Once {
+        Once {
+            make,
+            made: OnceLock::new(),
+            said: Mutex::new(0),
+        }
+    }
+
+    fn get(&self) -> Option<&Arc<Signalling>> {
+        self.made.get_or_init(self.make).as_ref()
+    }
+
+    /// [`Signalling::expect`], once it's made: on another thread if it isn't yet, and then
+    /// only if nothing else was said meanwhile.
+    fn expect(&'static self, to: Option<Origin>) {
+        let mut said = self.said();
+        *said += 1;
+        if let Some(made) = self.made.get() {
+            if let Some(ours) = made {
+                ours.expect(to);
+            }
+        } else if to.is_some() {
+            let this = *said;
+            tokio::task::spawn_blocking(move || {
+                let ours = self.get();
+                let said = self.said();
+                if let Some(ours) = ours.filter(|_| *said == this) {
+                    ours.expect(to);
+                }
+            });
+        }
+    }
+
+    fn said(&self) -> MutexGuard<'_, u64> {
+        self.said.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 /// Certificate authorities (DER) trusted besides the system's.
@@ -95,14 +174,6 @@ fn more_roots() -> Vec<Vec<u8>> {
     return MORE_ROOTS.lock().unwrap_or_else(|p| p.into_inner()).clone();
     #[cfg(not(feature = "testing"))]
     Vec::new()
-}
-
-/// A call to the media server at `url` has just been asked for: opens the connection it will
-/// want, and sends nothing over it. `None`: no call comes, so one opened ahead is closed.
-pub(crate) fn expect_call(url: Option<&str>) {
-    if let Some(ours) = ours() {
-        ours.expect(url.and_then(|url| Origin::read(url).ok()));
-    }
 }
 
 /// A connection opened before its call asked for it. Dropping it closes it.
@@ -165,20 +236,36 @@ fn failed(why: impl std::fmt::Display) -> TransportError {
 }
 
 impl Signalling {
-    fn new(tls: Arc<ClientConfig>) -> Signalling {
-        Signalling {
+    /// Trusting `roots` (DER) besides the system's.
+    fn new(roots: &[Vec<u8>]) -> Result<Signalling, ClientError> {
+        let tls = yapp_client_core::tls_client_config(roots)?;
+        // As client-core's own: a pass goes through no proxy and follows no redirect.
+        let web = reqwest::Client::builder()
+            .tls_backend_preconfigured(ClientConfig::clone(&tls))
+            .timeout(WEB_LIMIT)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| ClientError::Tls(e.to_string()))?;
+        Ok(Signalling {
             tls,
+            web,
             ahead: Mutex::new(None),
-        }
+        })
     }
 
     fn expect(self: &Arc<Self>, to: Option<Origin>) {
         let since = Instant::now();
-        *self.lock() = to.map(|to| Ahead {
+        let ahead = to.map(|to| Ahead {
             to: to.clone(),
             since,
             line: tokio::spawn(to.open(self.tls.clone())),
         });
+        let none = ahead.is_none();
+        *self.lock() = ahead;
+        if none {
+            return;
+        }
         let ours = self.clone();
         tokio::spawn(async move {
             sleep(KEPT).await;
@@ -243,13 +330,19 @@ impl Signalling {
 /// `url` as the request that opens a WebSocket. `headers` carry the pass.
 fn request(url: &str, headers: &[Header]) -> Result<Request<()>, TransportError> {
     let mut request = url.into_client_request().map_err(failed)?;
-    for header in headers {
+    request.headers_mut().extend(sensitive(headers)?);
+    Ok(request)
+}
+
+/// `headers`, none of which writes its value out.
+fn sensitive(headers: &[Header]) -> Result<HeaderMap, TransportError> {
+    let read = |header: &Header| {
         let name: HeaderName = header.name.parse().map_err(failed)?;
         let mut value = HeaderValue::from_str(&header.value).map_err(failed)?;
         value.set_sensitive(true);
-        request.headers_mut().insert(name, value);
-    }
-    Ok(request)
+        Ok((name, value))
+    };
+    headers.iter().map(read).collect()
 }
 
 /// Why a WebSocket didn't open. The SDK goes by the status: a pass that's refused isn't
@@ -279,6 +372,53 @@ impl WsClient for Signalling {
                 writer: tokio::sync::Mutex::new(writer),
                 reader: tokio::sync::Mutex::new(reader),
             }),
+        })
+    }
+}
+
+/// After a refusal the SDK asks `/rtc/validate` why, with the pass.
+#[async_trait::async_trait]
+impl HttpClient for Signalling {
+    async fn request(
+        &self,
+        method: HttpMethod,
+        url: String,
+        headers: Vec<Header>,
+        body: Option<Vec<u8>>,
+    ) -> Result<HttpResponse, TransportError> {
+        let method = match method {
+            HttpMethod::Get => reqwest::Method::GET,
+            HttpMethod::Post => reqwest::Method::POST,
+        };
+        let mut request = self.web.request(method, url).headers(sensitive(&headers)?);
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        // Down to what was wrong, but not where: an address may have a query.
+        let failed = |e: reqwest::Error| {
+            let e = e.without_url();
+            let whys = std::iter::successors(Some(&e as &dyn std::error::Error), |e| e.source());
+            failed(whys.map(ToString::to_string).collect::<Vec<_>>().join(": "))
+        };
+        let mut answer = request.send().await.map_err(failed)?;
+        let status = answer.status().as_u16();
+        let said = |(name, value): (&HeaderName, &HeaderValue)| {
+            let value = value.to_str().ok()?.to_owned();
+            let name = name.to_string();
+            Some(Header { name, value })
+        };
+        let headers = answer.headers().iter().filter_map(said).collect();
+        let mut body = Vec::new();
+        while let Some(more) = answer.chunk().await.map_err(failed)? {
+            body.extend_from_slice(&more);
+            if body.len() > WEB_MOST {
+                return Err(TransportError::ResponseTooLarge { headers });
+            }
+        }
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
         })
     }
 }

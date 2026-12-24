@@ -21,8 +21,16 @@ const MEDIA_SERVER_KEY: &str = "voice.media_server";
 /// How long after you came online it's calm: the lists are in and drawn.
 const CALM: Duration = Duration::from_secs(5);
 
-/// Has `engine` make itself ready, once, when it's calm.
+/// Has `engine` make itself ready, once, when it's calm. Signing out and closing wait for
+/// none of it: a client may never come online, and holds its own state open meanwhile.
 pub(crate) async fn when_calm(sh: Arc<Shared>, engine: Arc<dyn CallEngine>) {
+    tokio::select! {
+        () = get_ready(&sh, &*engine) => {}
+        () = sh.cancel.cancelled() => {}
+    }
+}
+
+async fn get_ready(sh: &Shared, engine: &dyn CallEngine) {
     let mut state = sh.state.subscribe();
     let online = state.wait_for(|state| *state == ConnectionState::Online);
     if online.await.is_err() {
@@ -45,9 +53,27 @@ pub(crate) fn seat_asked(sh: &Shared, channel: ChannelId) {
     }
 }
 
-/// The seat was answered with `pass`, or refused (`None`, as without a media service): the
-/// hint is right, or put right.
-pub(crate) fn seat_answered(sh: &Shared, pass: Option<&MediaGrantDto>) {
+/// No call comes of the seat that was asked for: it was refused, or you didn't wait for it.
+/// The hint stays, as nothing was said of where the next one will be.
+pub(crate) fn no_call(sh: &Shared) {
+    if let Some(engine) = sh.calls.engine()
+        && last_server(sh).is_some()
+    {
+        engine.expect_call(None);
+    }
+}
+
+/// You're leaving, or this client ends: a call that was still coming doesn't.
+pub(crate) fn leaving(sh: &Shared) {
+    let wanted = sh.voice.here().or(sh.voice.joining()).is_some();
+    if wanted && sh.calls.state() != CallState::Connected {
+        no_call(sh);
+    }
+}
+
+/// The seat is yours, with `pass`: the hint is right, or put right. Without one this engine
+/// can use (as without a media service) there's nowhere to expect the next call either.
+pub(crate) fn seat_given(sh: &Shared, pass: Option<&MediaGrantDto>) {
     let Some(engine) = sh.calls.engine() else {
         return;
     };
@@ -55,15 +81,17 @@ pub(crate) fn seat_answered(sh: &Shared, pass: Option<&MediaGrantDto>) {
         .filter(|pass| pass.engine == engine.kind())
         .and_then(|pass| server_of(&pass.url));
     let hint = last_server(sh);
-    if server.is_some() && server == hint {
+    if server == hint {
         return;
     }
     if hint.is_some() {
         engine.expect_call(None);
     }
-    if let Some(server) = server
-        && let Err(e) = sh.cache.queue_pref(MEDIA_SERVER_KEY, &server)
-    {
+    let kept = match server {
+        Some(server) => sh.cache.queue_pref(MEDIA_SERVER_KEY, &server),
+        None => sh.cache.queue_no_pref(MEDIA_SERVER_KEY),
+    };
+    if let Err(e) = kept {
         tracing::warn!(error = %e, "remembering the media server failed");
     }
 }

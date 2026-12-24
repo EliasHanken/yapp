@@ -206,7 +206,7 @@ impl LiveKitCall {
             options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
         }
         silent_until_ours();
-        signalling::ours();
+        signalling::ready().await;
         let prepared = started.elapsed();
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
