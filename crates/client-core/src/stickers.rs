@@ -11,8 +11,8 @@ use yapp_protocol::http::StickerDto;
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result, UploadKind};
+use crate::hidden_notes::read_picture;
 use crate::paths::attachments_dir;
-use crate::picture_notes::read_picture;
 
 /// Whose stickers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

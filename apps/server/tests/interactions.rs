@@ -344,6 +344,34 @@ async fn a_command_reaches_its_bot_whose_answer_posts_in_the_channel(pool: PgPoo
     );
 }
 
+/// What people paste into a command that takes no options arrives as it was, line by line:
+/// a puzzle's result, say.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_command_without_options_gets_every_line_pasted_after_it(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let mut bot = gateway(&c, &poll.token).await;
+
+    let pasted = "Look!\r\n\r\nSomegame 1\u{202f}234 3/6*\n\n⬛🟨⬛⬛🟩\n🟩🟩🟩🟩🟩\n";
+    let r = c
+        .use_command(&bob, c.s.a_general, &poll, "poll", pasted)
+        .await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let got = next_interaction(&mut bot).await;
+    assert_eq!(
+        got.action,
+        InteractionAction::Command {
+            name: "poll".into(),
+            text: "Look!\n\nSomegame 1\u{202f}234 3/6*\n\n⬛🟨⬛⬛🟩\n🟩🟩🟩🟩🟩".into(),
+            options: vec![],
+        }
+    );
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_ephemeral_answer_reaches_only_the_person_and_isnt_stored(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;

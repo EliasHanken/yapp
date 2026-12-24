@@ -185,6 +185,7 @@ impl PendingFile {
             path: self.path.clone(),
             bytes: std::fs::metadata(&self.path).map_or(0, |m| m.len()),
             image: looks_like_image(&name),
+            approved: None,
             name,
         }
     }
