@@ -15,7 +15,10 @@ use yapp_protocol::http::ReclaimVoiceRequest;
 #[cfg(feature = "testing")]
 use yapp_protocol::http::VoiceStateDto;
 
-use super::{JoinTicket, Joining, Voices, expire_echoes_later, learn_unknown, tell, voice_changed};
+use super::{
+    JoinTicket, Joining, Voices, expire_echoes_later, give_up_seat, learn_unknown, tell,
+    voice_changed,
+};
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
@@ -122,17 +125,6 @@ impl Voices {
         }
         state.call_lost(channel);
         Some(channel)
-    }
-
-    /// The server gave a seat in `channel` back to this device after it was done there: to
-    /// be given up now.
-    fn left_meanwhile(&self, channel: ChannelId) -> bool {
-        let mut state = self.lock();
-        let left = state.here.is_none() && state.left == Some(channel);
-        if left {
-            state.unwanted = None;
-        }
-        left
     }
 
     #[cfg(feature = "testing")]
@@ -243,12 +235,10 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
                 drop(joining);
                 expire_echoes_later(&sh);
                 voice_changed(&sh);
-                let told = match sh.voice.left_meanwhile(channel) {
-                    true => sh.api.leave_voice().await.map_err(Into::into),
-                    // Changed while asking.
-                    false => tell(&sh).await,
-                };
-                if let Err(e) = told {
+                // Left while asking, with the gateway's word on the seat here already.
+                give_up_seat(&sh);
+                // Changed while asking.
+                if let Err(e) = tell(&sh).await {
                     tracing::warn!(error = %e, "telling the server a change made while taking a seat back failed");
                 }
                 return;

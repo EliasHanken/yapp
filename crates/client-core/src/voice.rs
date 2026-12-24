@@ -547,6 +547,8 @@ impl Drop for Joining<'_> {
             // Still in a room someone moved you to: you were on your way out of it.
             cut_short(self.sh);
             tell_kept(self.sh);
+            // One whose word came while this join was on its way.
+            give_up_seat(self.sh);
             let _ = self.sh.events.send(ClientEvent::VoiceChanged);
         }
     }

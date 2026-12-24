@@ -352,6 +352,27 @@ async fn a_failed_join_still_lets_you_mute_your_other_device(pool: PgPool) {
     assert_eq!(l.calls(), 0);
 }
 
+/// The late seat's word comes while she's on her way to the studio, which fails too: nobody
+/// goes on seeing her in the lounge.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_late_seat_is_given_back_when_the_next_join_fails_too(pool: PgPool) {
+    let l = late(pool).await;
+    l.couldnt_join().await;
+    let mut held = l.env.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE channels IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let on_her_way = async {
+        tokio::time::sleep(GIVES_UP / 4).await;
+        l.release();
+    };
+    let (joined, ()) = tokio::join!(l.alice.join_voice(l.studio), on_her_way);
+    assert!(joined.is_err());
+    held.commit().await.unwrap();
+    l.given_back().await;
+}
+
 /// Joining the room you're in again, to try the microphone again: you were in, and stay in.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_failed_join_of_your_own_room_keeps_you_there(pool: PgPool) {

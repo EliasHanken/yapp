@@ -137,7 +137,7 @@ fn a_seat_given_back_too_late_opens_nothing() {
     let seats = vec![seat(night.me, night.room)];
     (night.voices).joined_room(night.me, night.room, seats, None, ticket);
     assert_eq!(night.voices.here(), None);
-    assert!(night.voices.left_meanwhile(night.room), "so it's given up");
+    assert!(night.voices.seat_unwanted(), "so it's given up");
 }
 
 /// Two requests may still be answered after you left, each with a seat of its own: neither
