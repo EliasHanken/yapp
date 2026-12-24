@@ -376,6 +376,58 @@ async fn stopping_before_everyone_is_back_takes_nobody_out(pool: PgPool) {
     assert_eq!(back, StatusCode::OK);
 }
 
+/// The media server is slow, bob's app stops waiting for his seat, and he leaves: the seat
+/// that was asked for first isn't given to him after that.
+#[sqlx::test(migrations = "./migrations")]
+async fn leaving_stands_when_the_seat_asked_back_comes_after_it(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[]).await;
+    let _ws = night.c.gateway_with(&night.bob, APP).await;
+    night.media.look.hold_next();
+    let asks = night.reclaim(&night.bob, room, json!({}));
+    let meanwhile = async {
+        night.media.look.reached().await;
+        night.hangs_up(&night.bob).await;
+        night.media.look.let_go();
+    };
+    let (back, ()) = tokio::join!(asks, meanwhile);
+    assert_eq!(back.status(), StatusCode::NOT_FOUND);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+}
+
+/// It asked again meanwhile, and that one was answered first: the older one neither unmutes
+/// him nor brings back a seat that ended since.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_for_a_seat_twice_leaves_it_to_the_later_one(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let mut night = night;
+    for leaves in [false, true] {
+        night = night.restarts(LONG, &[]).await;
+        let bob = night.c.s.bob;
+        let _ws = night.c.gateway_with(&night.bob, APP).await;
+        night.media.look.hold_next();
+        let older = night.reclaim(&night.bob, room, json!({}));
+        let meanwhile = async {
+            night.media.look.reached().await;
+            let muted = json!({ "self_mute": true });
+            let back = night.reclaim(&night.bob, room, muted).await;
+            assert_eq!(back.status(), StatusCode::OK);
+            if leaves {
+                night.hangs_up(&night.bob).await;
+            }
+            night.media.look.let_go();
+        };
+        let (older, ()) = tokio::join!(older, meanwhile);
+        assert_eq!(older.status(), StatusCode::NOT_FOUND, "leaves: {leaves}");
+        let seat = night.c.seat(room, bob);
+        assert_eq!(seat.map(|s| s.self_mute), (!leaves).then_some(true));
+    }
+}
+
 /// Still without his seat, bob may send data, and is told not to. Before that arrives he's
 /// back and timed out: what was found out about him before doesn't undo it.
 #[sqlx::test(migrations = "./migrations")]
@@ -1045,7 +1097,7 @@ async fn a_call_a_crash_left_kept_is_recorded_as_it_was(pool: PgPool) {
                 SELECT id, :bob, now() - interval '9 minutes', now() - interval '4 minutes' \
                 FROM channels WHERE kind = 'direct'";
     let started = OffsetDateTime::now_utc();
-    let night = night.restarts(Duration::from_secs(1), &[left]).await;
+    let night = night.restarts(SHORT, &[left]).await;
     assert!(night.c.srv.state().hub.call_going(dm), "taken up");
     let [record] = comes_to_records(&night, 1).await[..] else {
         panic!("one record");
