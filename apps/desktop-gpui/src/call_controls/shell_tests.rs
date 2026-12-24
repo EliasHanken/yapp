@@ -11,13 +11,16 @@ use yapp_domain::{ChannelMedium, ChannelUse, Role};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::voice_host::HeldBackBy;
 
+use super::{Gaps, gaps};
 use crate::a11y_tree::{A11yTree, tree};
+use crate::call_bar::Room;
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::icons::Icon;
 use crate::palette::Here;
 use crate::shell::ModalKind;
 use crate::shell_fixture::{Opened, not_for_you, open, workspace};
+use crate::ui::focus::RING_AROUND;
 
 /// You alone in the open lounge's call, your camera being `camera`.
 fn in_call(cx: &mut TestAppContext, camera: YourCamera) -> Opened<'_> {
@@ -136,7 +139,8 @@ fn microphone_says(o: &mut Opened<'_>) -> String {
 }
 
 /// What takes your microphone away in a call, and what gives it back.
-const GONE: [(CallState, MicrophoneState); 5] = [
+const GONE: [(CallState, MicrophoneState); 6] = [
+    (CallState::Reconnecting, MicrophoneState::InTheCall),
     (CallState::Connected, MicrophoneState::GettingBack),
     (CallState::Connected, MicrophoneState::Lost),
     (CallState::Connected, MicrophoneState::NotAllowed),
@@ -398,6 +402,22 @@ fn a_terminal_that_starts_moves_nothing_and_stopping_it_lands_in_the_bar(cx: &mu
     terminal_is(&mut o, YourTerminal::Off);
     let on = focused(&mut o);
     assert!(["More", "Mute"].contains(&on.as_str()), "on {on:?}");
+}
+
+#[test]
+fn the_ring_round_a_button_never_lies_over_the_next_one() {
+    for room in [Room::Words, Room::Icons, Room::Narrow] {
+        let Gaps { parts, close, .. } = gaps(room);
+        assert!(parts >= RING_AROUND && close >= RING_AROUND, "{room:?}");
+    }
+}
+
+/// While you join, nothing was lost yet: what you choose goes with the join.
+#[gpui::test]
+fn unmuting_while_you_join_still_counts(cx: &mut TestAppContext) {
+    let joining = (CallState::Connecting, MicrophoneState::InTheCall);
+    let (_, asked) = pressed_while_gone(cx, joining, (true, false));
+    assert_eq!(asked, Some(VoiceChoice::default()));
 }
 
 #[cfg(unix)]

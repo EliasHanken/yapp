@@ -292,12 +292,13 @@ pub(crate) fn microphone_line(
 }
 
 /// Why nobody hears you though you're in the call, whatever your mute, as a sentence for the
-/// microphone's button. `None` while your microphone is there, and while the call is on its
-/// way, which the button leaves to the voice bar.
+/// microphone's button. `None` while your microphone is there, and while you're still joining:
+/// what you choose then shows on the button, and goes with the join.
 pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Option<&'static str> {
     match (call, microphone) {
         (CallState::NoDevices, _) => Some("Your microphone is unavailable."),
         (CallState::Unavailable, _) => Some("This server has no voice service."),
+        (CallState::Reconnecting, _) => Some("The call is reconnecting."),
         (CallState::Connected, MicrophoneState::GettingBack) => {
             Some("Your microphone is coming back.")
         }
@@ -308,7 +309,7 @@ pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Opt
             Some("You can't speak here right now.")
         }
         (CallState::Connected, MicrophoneState::InTheCall)
-        | (CallState::Idle | CallState::Connecting | CallState::Reconnecting, _) => None,
+        | (CallState::Idle | CallState::Connecting, _) => None,
     }
 }
 

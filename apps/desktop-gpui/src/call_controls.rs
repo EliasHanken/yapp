@@ -336,11 +336,11 @@ impl Shell {
         }
         let keys = &mut self.call_bar.keys;
         keys.shows(layout.buttons(), Button::More, window, cx);
-        let (gap, close) = match room {
-            Room::Words => (12.0, 6.0),
-            Room::Icons => (8.0, 6.0),
-            Room::Narrow => (4.0, 2.0),
-        };
+        let Gaps {
+            parts,
+            close,
+            frame,
+        } = gaps(room);
         let running =
             (layout.running.iter()).map(|b| self.render_bar_button(*b, room, &layout, cx));
         let running: Vec<AnyElement> = running.collect();
@@ -360,7 +360,7 @@ impl Shell {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(gap))
+            .gap(px(parts))
             .child(side().justify_end().gap(px(close)).children(running))
             .child(
                 div()
@@ -369,7 +369,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(close))
-                    .p(px(close.min(4.0)))
+                    .p(px(frame))
                     .rounded(px(t.radius.md))
                     .border_1()
                     .border_color(c.line)
@@ -378,7 +378,7 @@ impl Shell {
             )
             .child(
                 side()
-                    .gap(px(gap))
+                    .gap(px(parts))
                     .child(
                         leave_button(room, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
@@ -488,6 +488,28 @@ fn more_menu(waiting: &[Waiting], connected: bool) -> Menu<Waiting> {
     (waiting.iter()).fold(Menu::new("call-more", "More"), |menu, what| {
         menu.item(item(what))
     })
+}
+
+/// The room in the bar, in pixels: between its parts, between the buttons in one, and from
+/// the frame to those.
+struct Gaps {
+    parts: f32,
+    close: f32,
+    frame: f32,
+}
+
+/// Never less than the keyboard's ring takes, which would lie over the next button.
+fn gaps(room: Room) -> Gaps {
+    let (parts, close, frame) = match room {
+        Room::Words => (12.0, 6.0, 4.0),
+        Room::Icons => (8.0, 6.0, 4.0),
+        Room::Narrow => (4.0, 4.0, 2.0),
+    };
+    Gaps {
+        parts,
+        close,
+        frame,
+    }
 }
 
 /// Leave, as high as the bar beside it. The only strong red in it.

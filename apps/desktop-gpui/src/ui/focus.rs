@@ -32,6 +32,9 @@ pub fn keeps_focus(el: Stateful<Div>) -> Stateful<Div> {
     })
 }
 
+/// How far out [`ring_around`] goes.
+pub(crate) const RING_AROUND: f32 = 4.0;
+
 /// The keyboard's ring for a filled control, on whose edge it couldn't be seen: 2 px wide,
 /// around it with a gap of 2 px. Shadows without blur, one over the other and under the
 /// control itself, so nothing moves when it comes.
@@ -43,7 +46,7 @@ pub(crate) fn ring_around(c: &ThemeColors) -> Vec<BoxShadow> {
         spread_radius: px(spread),
         inset: false,
     };
-    vec![around(c.focus_ring, 4.0), around(c.panel, 2.0)]
+    vec![around(c.focus_ring, RING_AROUND), around(c.panel, 2.0)]
 }
 
 #[cfg(test)]
