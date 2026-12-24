@@ -200,7 +200,8 @@ are its second part.
 - **Another file** that can't be used changes nothing: the one there is stays, as it was cut, and
   the reason is said under the button, which is off while a file is being read.
 - **What is sent** is always a file the app makes of that part: nothing of the original's name or
-  tags is in it. The name offered is the file's, to change before it's added.
+  tags is in it. The name offered is the file's, to change before it's added. With another file it
+  becomes that one's, unless you typed one.
 - **Leaving one half made** asks once, whichever way: Back, Cancel, Escape, a click outside.
   While it's being sent that gives it up. With the emoji picker open, Escape closes only that.
 - The emoji is picked in the picker reactions use, with standard ones only: one of the
