@@ -173,6 +173,26 @@ routes):
 - An Enter held too long on it in ⌘K plays nothing: it counts once, as everywhere in the app
   (`keys/held.rs`). On Linux with X11 that's tested, not tried on a real one.
 
+**Slice 4, its first part as built** (`apps/desktop-gpui/src/running/sounds.rs`,
+`crates/media-livekit/src/soundboard/original.rs`). Recording one, Report and our starter sounds
+are its second part.
+- **Run › Sounds**, beside Emoji, for whoever may add emoji or manages the workspace: the switch,
+  and the sounds with who added each. Hearing one there is for you alone, on your speakers, as
+  loud as everyone else hears it; a call you're in doesn't hear you meanwhile. Changing one is
+  its name and emoji. Deleting asks first, as with emoji: there's no undo, as the server keeps
+  no copy.
+- **Adding is a page inside Sounds** ("‹ Sounds › Add a sound"), not a window of its own.
+  "Add a sound…" in the call's panel leads there.
+- **Files:** WAV (8 to 32 bits, up to 8 channels, 8 to 192 kHz) and Ogg Opus of one or two
+  channels, up to 64 MB and 5 minutes. MP3 is told apart and turned down in words; it needs a
+  library (question 1), and so would Ogg Vorbis, which is what many `.ogg` files are.
+- **The part** is where it starts and how long it is, in tenths of a second: two sliders, the
+  first over the file's drawing. In a file of minutes the pointer is coarse; the keys aren't.
+- **What is sent** is always a file the app makes of that part: nothing of the original's name or
+  tags is in it. The name offered is the file's, to change before it's added.
+- The emoji is picked in the picker reactions use, with standard ones only: one of the
+  workspace's own could be deleted under the sound.
+
 **To walk on screen,** in both themes and in the narrowest window (560 points):
 1. In a voice room with sounds on: ⌘⇧P, type part of a name, Enter. The name shows beside you
    for 3 seconds, and the count at the top runs down from 10.
@@ -188,6 +208,14 @@ routes):
    its row in More.
 7. Mute someone as a moderator: their panel says why, with the volume still there.
 8. A right-click on someone, then the arrow keys and Enter, in the voice list.
+9. Run › Sounds as the owner: turn it on, Add a sound…, choose a WAV, and with the keys only move
+   both sliders, hear it, name it, pick an emoji, tick the line, add. It's in the list, and in the
+   call's panel.
+10. The same from "Add a sound…" in the call's panel, with someone else in the call: they hear
+    neither the sound you try nor you while it plays.
+11. An MP3, a photo renamed `.wav`, a file of ten minutes: each says why not.
+12. Hear one in the list, and in a call: as loud both times. Change its name, then delete it while
+    someone has the panel open.
 
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses
 at once give one sound; someone muted for everyone is refused; a blocked pair gets no frame.
