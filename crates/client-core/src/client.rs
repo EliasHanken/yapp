@@ -706,8 +706,9 @@ impl ClientHandle {
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
         let folder = instance_dir(&config.data_dir, &config.server_origin);
-        let open_here = crate::open_here::beside_others(&folder)?;
+        let open_here = crate::open_here::beside_others(&folder);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
+        let cache_was_here = cache_file.exists();
         let cache = Cache::open(&cache_file)?;
         let api = Api::new(
             http,
@@ -726,7 +727,8 @@ impl ClientHandle {
             Some(KnownServers::in_dir(&config.data_dir)),
             false,
         );
-        shared.hold_open(Some(open_here));
+        shared.hold_open(open_here);
+        (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
         let mut tasks = vec![
@@ -779,6 +781,7 @@ impl ClientHandle {
         let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
             open_here: Default::default(),
+            cache_was_here: Default::default(),
             api,
             cache,
             user,
@@ -2207,33 +2210,61 @@ impl ClientHandle {
     /// your microphone, camera and share, and a preview of your camera.
     pub fn logout(self) -> impl Future<Output = Result<()>> + Send {
         self.shared.calls_end.cancel();
-        self.sign_out(false)
+        self.sign_out()
     }
 
-    /// Undo signing in, for when nobody waited for it: its session ends, and what it saved
-    /// here goes, unless another sign-in to this server has saved its own since.
-    pub async fn undo_sign_in(self) -> Result<()> {
-        self.sign_out(true).await
-    }
-
-    async fn sign_out(self, only_its_own: bool) -> Result<()> {
+    async fn sign_out(self) -> Result<()> {
         if self.shared.offline {
             self.shutdown().await;
             return Ok(());
         }
-        if let Err(e) = self.shared.api.logout().await {
-            tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
-        }
-        self.stop().await;
-        let deleted = match only_its_own && !self.saved_session_is_its_own() {
-            true => {
-                self.shared.cache.close().await;
-                Ok(())
-            }
-            false => self.delete_saved().await,
-        };
+        self.end_session().await;
+        let deleted = self.delete_saved().await;
         self.shared.hold_open(None);
         deleted
+    }
+
+    /// Undo signing in, for when nobody waited for it: its session ends, and what it saved
+    /// here goes. Not what was here before it: an account's messages, drafts and what
+    /// wasn't sent yet. And nothing while another client is open on this server, or once
+    /// another sign-in has saved its own session.
+    pub async fn undo_sign_in(self) -> Result<()> {
+        if self.shared.offline {
+            self.shutdown().await;
+            return Ok(());
+        }
+        self.end_session().await;
+        let sh = &self.shared;
+        sh.cache.close().await;
+        sh.kept_files.end().await;
+        sh.hold_open(None);
+        // From here on nobody opens this server, so what's true stays true.
+        let folder = sh.cache_path.parent().unwrap_or(&sh.cache_path);
+        let _alone = match crate::open_here::alone(folder) {
+            Ok(alone) => alone,
+            Err(e) => {
+                tracing::warn!(error = %e, "a sign-in was undone, but what it saved stays");
+                return Ok(());
+            }
+        };
+        if !self.saved_session_is_its_own() {
+            return Ok(());
+        }
+        if let Some(storage) = &sh.storage {
+            storage.delete()?;
+        }
+        if !sh.cache_was_here.load(std::sync::atomic::Ordering::Acquire) {
+            remove_cache_files(&sh.cache_path)?;
+        }
+        Ok(())
+    }
+
+    /// End the session at the server, if it answers, and stop syncing.
+    async fn end_session(&self) {
+        if let Err(e) = self.shared.api.logout().await {
+            tracing::warn!(error = %e, "server logout failed; going on here anyway");
+        }
+        self.stop().await;
     }
 
     fn saved_session_is_its_own(&self) -> bool {

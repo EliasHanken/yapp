@@ -21,9 +21,10 @@ impl ClientHandle {
     ///
     /// [`ClientError::OpenThere`]: crate::ClientError::OpenThere
     pub fn delete_kept(config: &ClientConfig) -> Result<()> {
-        let _alone = match kept(config)?.is_empty() {
-            true => None,
-            false => Some(open_here::alone(&folder(config))?),
+        let folder = folder(config);
+        let _alone = match folder.try_exists()? {
+            true => Some(open_here::alone(&folder)?),
+            false => None,
         };
         session_storage(config).delete()?;
         for path in kept(config)? {
@@ -90,6 +91,11 @@ mod tests {
         ClientHandle::delete_kept(&a).expect("nothing kept is fine");
         for config in [&a, &b] {
             let folder = instance_dir(dir.path(), &config.server_origin);
+            // A client that has saved nothing yet counts too.
+            let client = open_here::beside_others(&folder).unwrap();
+            let refused = ClientHandle::delete_kept(config);
+            assert!(matches!(refused, Err(crate::ClientError::OpenThere)));
+            drop(client);
             let cache = cache_path(dir.path(), &config.server_origin, UserId::new());
             assert!(!ClientHandle::keeps_messages(config).unwrap());
             std::fs::create_dir_all(attachments_dir(&cache)).unwrap();
@@ -121,7 +127,7 @@ mod tests {
         }
         ClientHandle::delete_kept(&a).unwrap();
         assert_eq!(left(&a), ["client.lock", "instance.lock"]);
-        assert_eq!(left(&b).len(), 5, "another server's are its own");
+        assert_eq!(left(&b).len(), 6, "another server's are its own");
         assert!(!ClientHandle::keeps_messages(&a).unwrap());
     }
 }
