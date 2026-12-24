@@ -1,0 +1,251 @@
+//! The Look page in the window around it: what isn't saved outlives each way out, and what's
+//! being changed is seen beside how it will look.
+
+use gpui::{Bounds, Focusable as _, Modifiers, Pixels, ScrollHandle, point};
+use yapp_domain::{ProfileColour, WorkspaceId};
+use yapp_protocol::look::{IconDto, LookDto};
+
+use super::*;
+use crate::form::testing::run_jobs;
+use crate::ui::in_view::place_with_keys;
+
+const ROSE: &str = "look-colour-rose";
+const CLOSE: &str = "Close (Esc)";
+
+/// Two workspaces of yours, with the first's Look page open.
+fn two(cx: &mut TestAppContext) -> Opened<'_> {
+    let ours = ["Gamers", "Readers"].map(|name| workspace(name, Role::Owner, &["general"]));
+    let mut o = open(cx, ours.to_vec(), Vec::new());
+    o.shell(|s, _, cx| {
+        for w in &s.workspaces {
+            s.client.pretend_all_to_run(w.id, w.standing);
+        }
+        s.select_channel(s.workspaces[0].channels[0].id, cx);
+    });
+    open_look(&mut o, 0, LookDto::default());
+    o
+}
+
+/// Open workspace `ws`'s Look page; the server says it looks like `look`.
+fn open_look(o: &mut Opened<'_>, ws: usize, look: LookDto) {
+    let run = o.shell(|s, window, cx| s.open_run(ws, RunPage::Look, window, cx));
+    let page = run
+        .expect("open")
+        .read_with(o.cx, |p, _| p.setup.look.clone());
+    page.expect("yours")
+        .update(o.cx, |page, cx| page.pretend_looks(look, cx));
+    o.cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, what: &'static str) {
+    let at = cx.debug_bounds(what).expect("drawn").center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// What the save bar says, if it's there.
+fn bar(cx: &mut VisualTestContext) -> Option<String> {
+    cx.run_until_parked();
+    let tree = a11y_tree::tree(cx);
+    let bars = tree.with_role("Status").into_iter();
+    let mut said = bars.filter_map(|n| n.label.clone());
+    said.find(|says| says.starts_with("You changed"))
+}
+
+const COLOUR_CHANGED: Option<&str> = Some("You changed the colour.");
+
+/// Change the colour and go away in `way`: it's there when you come back.
+fn outlives(cx: &mut TestAppContext, way: impl FnOnce(&mut Opened<'_>)) {
+    let mut o = two(cx);
+    assert_eq!(bar(o.cx), None);
+    click(o.cx, ROSE);
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+    way(&mut o);
+    assert!(!o.shell(|s, _, _| s.run_panel().is_some()), "it closed");
+    open_look(&mut o, 0, LookDto::default());
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+}
+
+#[gpui::test]
+fn an_unsaved_look_outlives_the_close_button(cx: &mut TestAppContext) {
+    outlives(cx, |o| {
+        o.tab_to(CLOSE);
+        o.press("enter");
+    });
+}
+
+#[gpui::test]
+fn an_unsaved_look_outlives_escape(cx: &mut TestAppContext) {
+    outlives(cx, |o| o.cx.simulate_keystrokes("escape"));
+}
+
+#[gpui::test]
+fn an_unsaved_look_outlives_a_click_outside(cx: &mut TestAppContext) {
+    outlives(cx, |o| {
+        o.cx.simulate_click(point(px(4.0), px(4.0)), Modifiers::none());
+        o.cx.run_until_parked();
+    });
+}
+
+#[gpui::test]
+fn an_unsaved_look_outlives_the_switcher(cx: &mut TestAppContext) {
+    outlives(cx, |o| {
+        o.cx.simulate_keystrokes("cmd-k");
+        o.cx.run_until_parked();
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+    });
+}
+
+#[gpui::test]
+fn an_unsaved_look_is_its_own_workspaces(cx: &mut TestAppContext) {
+    outlives(cx, |o| {
+        // Straight over the open one, as a notice may lead there.
+        open_look(o, 1, LookDto::default());
+        assert_eq!(bar(o.cx), None, "nothing changed in that one");
+        o.shell(|s, window, cx| s.close_modal(window, cx));
+    });
+}
+
+#[gpui::test]
+fn an_unsaved_look_is_there_when_its_page_opens_over_itself(cx: &mut TestAppContext) {
+    let mut o = two(cx);
+    click(o.cx, ROSE);
+    open_look(&mut o, 0, LookDto::default());
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+}
+
+#[gpui::test]
+fn an_unsaved_look_and_name_wait_behind_another_page(cx: &mut TestAppContext) {
+    let mut o = two(cx);
+    click(o.cx, ROSE);
+    o.tab_to("Name");
+    o.cx.simulate_input(" Club");
+    let both = Some("You changed the colour and the name.".to_owned());
+    assert_eq!(bar(o.cx), both);
+    o.tab_to("People");
+    o.press("enter");
+    assert_eq!(bar(o.cx), None);
+    o.tab_to("Look");
+    o.press("enter");
+    assert_eq!(bar(o.cx), both);
+
+    o.cx.simulate_keystrokes("escape");
+    open_look(&mut o, 0, LookDto::default());
+    assert_eq!(bar(o.cx), both);
+    click(o.cx, "look-undo");
+    assert_eq!(bar(o.cx), None);
+    o.cx.simulate_keystrokes("escape");
+    open_look(&mut o, 0, LookDto::default());
+    assert_eq!(bar(o.cx), None, "undone for good");
+}
+
+/// Someone else gave it an emoji meanwhile: that comes along, and your colour stays yours.
+#[gpui::test]
+fn an_unsaved_look_goes_on_from_what_others_changed_meanwhile(cx: &mut TestAppContext) {
+    let mut o = two(cx);
+    click(o.cx, ROSE);
+    o.cx.simulate_keystrokes("escape");
+    o.cx.run_until_parked();
+    let theirs = LookDto {
+        colour: Some(ProfileColour::Teal),
+        icon: IconDto::Emoji {
+            emoji: "🦉".into()
+        },
+        ..LookDto::default()
+    };
+    open_look(&mut o, 0, theirs);
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+    let tree = a11y_tree::tree(o.cx);
+    assert!(tree.has("Image", "How Gamers will look: the emoji owl on rose"));
+}
+
+/// Saved and closed at once: what the save didn't get done is still unsaved.
+#[gpui::test]
+fn a_save_that_fails_after_closing_loses_nothing(cx: &mut TestAppContext) {
+    let mut o = two(cx);
+    click(o.cx, ROSE);
+    o.cx.simulate_keystrokes("cmd-s escape");
+    o.cx.run_until_parked();
+    run_jobs(&o.rt, o.cx);
+    open_look(&mut o, 0, LookDto::default());
+    assert_eq!(bar(o.cx).as_deref(), COLOUR_CHANGED);
+}
+
+// ---- in sight ------------------------------------------------------------------------------
+
+/// What's seen of the page under what's pinned on top of it.
+fn seen(scroll: &ScrollHandle, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    let mut area = scroll.bounds();
+    if let Some(pinned) = cx.debug_bounds("pinned") {
+        area.size.height -= pinned.bottom() - area.top();
+        area.origin.y = pinned.bottom();
+    }
+    area
+}
+
+fn the_look_page(cx: &mut TestAppContext, height: f32) -> (Page<'_>, ScrollHandle) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Look);
+    p.pretend_look();
+    p.cx.simulate_resize(size(px(1200.0), px(height)));
+    p.cx.run_until_parked();
+    let scroll = p.view.read_with(p.cx, |p, _| p.frame.scroll.clone());
+    (p, scroll)
+}
+
+#[gpui::test]
+fn how_it_will_look_stays_in_sight_as_you_scroll(cx: &mut TestAppContext) {
+    for height in [832.0, 400.0] {
+        let (p, scroll) = the_look_page(cx, height);
+        assert!(
+            p.cx.debug_bounds("pinned").is_none(),
+            "the drawing is there"
+        );
+        for (to, pinned) in [(-400.0, true), (0.0, false)] {
+            scroll.set_offset(point(px(0.0), px(to)));
+            p.cx.update(|window, _| window.refresh());
+            p.cx.run_until_parked();
+            let drawn = p.cx.debug_bounds("pinned");
+            assert_eq!(drawn.is_some(), pinned, "{height} at {to}");
+            if let Some(drawn) = drawn {
+                assert_eq!(drawn.top(), scroll.bounds().top());
+            }
+        }
+    }
+}
+
+/// With the save bar there, each stop of Tab is seen whole, between that and the preview.
+#[gpui::test]
+fn what_the_keys_come_to_is_in_sight(cx: &mut TestAppContext) {
+    for height in [832.0, 400.0] {
+        let (p, scroll) = the_look_page(cx, height);
+        click(p.cx, "look-shuffle");
+        assert!(bar(p.cx).is_some());
+        let page = p.view.read_with(p.cx, |p, cx| p.focus_handle(cx));
+        p.cx.update(|window, cx| window.focus(&page, cx));
+        let mut names = Vec::new();
+        for _ in 0..40 {
+            p.cx.simulate_keystrokes("tab");
+            p.cx.run_until_parked();
+            let tree = a11y_tree::tree(p.cx);
+            let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+            let name = on.and_then(|n| n.label.clone()).unwrap_or_default();
+            if name == "Undo" {
+                break;
+            }
+            let area = seen(&scroll, p.cx);
+            let at = p.cx.update(|_, cx| place_with_keys(cx));
+            let Some(at) = at.filter(|_| name != CLOSE) else {
+                continue;
+            };
+            assert!(
+                at.top() >= area.top() && at.bottom() <= area.bottom(),
+                "{name} at {height}: {at:?} in {area:?}"
+            );
+            names.push(name);
+        }
+        for name in ["Letters", "Rose", "Name"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+    }
+}

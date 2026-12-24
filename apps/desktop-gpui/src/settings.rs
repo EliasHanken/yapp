@@ -1342,6 +1342,7 @@ impl Render for SettingsPanel {
             name: "Settings".into(),
             heading: None,
             page: content,
+            pinned: None,
             footer: footer.map(IntoElement::into_any_element),
             foot: Some(self.render_foot(cx)),
         };

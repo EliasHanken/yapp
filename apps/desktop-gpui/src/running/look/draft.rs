@@ -48,8 +48,8 @@ pub(super) struct Draft {
     pub picture: Option<Picture>,
     pub colour: Option<ProfileColour>,
     pub shape: Option<IconShape>,
-    /// The rest of the look, as it is.
-    rest: LookDto,
+    /// The look it's a change of, as the server last said.
+    from: LookDto,
 }
 
 impl Draft {
@@ -58,7 +58,7 @@ impl Draft {
         let mut draft = Draft {
             colour: look.colour,
             shape: look.shape,
-            rest: look.clone(),
+            from: look.clone(),
             ..Draft::default()
         };
         match &look.icon {
@@ -100,18 +100,36 @@ impl Draft {
             colour: self.colour,
             shape: self.shape,
             icon: icon.unwrap_or_default(),
-            ..self.rest.clone()
+            ..self.from.clone()
         }
     }
 
-    /// What's different from `saved`, in words.
-    pub(super) fn changes(&self, saved: &LookDto) -> Vec<&'static str> {
-        let (look, saved) = (self.look(None), known(saved));
-        let icon =
-            self.to_send().is_some() || (&look.icon, look.shape) != (&saved.icon, saved.shape);
+    /// The look it's a change of is `look` now. What isn't changed here follows it.
+    pub(super) fn follow(&mut self, look: &LookDto) {
+        let now = Draft::of(look);
+        let kept_icon = self.to_send().is_some() || self.look(None).icon != self.from.icon;
+        if !kept_icon && now.from.icon != self.from.icon {
+            self.shows = now.shows;
+            self.letters = now.letters;
+            self.emoji = now.emoji;
+            self.picture = now.picture;
+        }
+        if self.shape == self.from.shape {
+            self.shape = now.shape;
+        }
+        if self.colour == self.from.colour {
+            self.colour = now.colour;
+        }
+        self.from = now.from;
+    }
+
+    /// What's changed, in words.
+    pub(super) fn changes(&self) -> Vec<&'static str> {
+        let (look, from) = (self.look(None), &self.from);
+        let icon = self.to_send().is_some() || (&look.icon, look.shape) != (&from.icon, from.shape);
         [
             (icon, "the icon"),
-            (look.colour != saved.colour, "the colour"),
+            (look.colour != from.colour, "the colour"),
         ]
         .into_iter()
         .filter_map(|(changed, what)| changed.then_some(what))
@@ -169,7 +187,7 @@ impl Draft {
     /// Back to what nobody chose.
     pub(super) fn make_up(&mut self) {
         *self = Draft {
-            rest: std::mem::take(&mut self.rest),
+            from: std::mem::take(&mut self.from),
             ..Draft::default()
         };
     }
@@ -206,7 +224,7 @@ pub(super) mod tests {
         }
     }
 
-    fn with_letters(letters: &str) -> LookDto {
+    pub(crate) fn with_letters(letters: &str) -> LookDto {
         LookDto {
             icon: IconDto::Letters {
                 letters: letters.into(),
@@ -236,7 +254,7 @@ pub(super) mod tests {
             };
             let draft = Draft::of(&look);
             assert_eq!(draft.look(None), look);
-            assert!(draft.changes(&look).is_empty(), "{look:?}");
+            assert!(draft.changes().is_empty(), "{look:?}");
         }
     }
 
@@ -249,7 +267,7 @@ pub(super) mod tests {
             banner: BannerDto::Unknown,
         };
         let draft = Draft::of(&newer);
-        assert!(draft.changes(&newer).is_empty());
+        assert!(draft.changes().is_empty());
         assert!(draft.look(None).is_known());
     }
 
@@ -267,9 +285,9 @@ pub(super) mod tests {
         let saved = LookDto::default();
         let mut draft = Draft::of(&saved);
         draft.shows = Shows::Picture;
-        assert!(draft.changes(&saved).is_empty(), "none is picked yet");
+        assert!(draft.changes().is_empty(), "none is picked yet");
         draft.picked(a_cut());
-        assert_eq!(draft.changes(&saved), ["the icon", "the colour"]);
+        assert_eq!(draft.changes(), ["the icon", "the colour"]);
         assert_eq!(draft.look(None).colour, Some(ProfileColour::Coral));
         let sent = LookPictureId::new();
         assert_eq!(
@@ -282,6 +300,36 @@ pub(super) mod tests {
         assert!(draft.to_send().is_none());
         draft.shows = Shows::Picture;
         assert!(draft.to_send().is_some());
+    }
+
+    #[test]
+    fn what_isnt_changed_follows_and_what_is_stays() {
+        let teal = LookDto {
+            colour: Some(ProfileColour::Teal),
+            ..with_letters("GG")
+        };
+        let theirs = LookDto {
+            shape: Some(IconShape::Moon),
+            banner: BannerDto::Drawn,
+            ..with_letters("OK")
+        };
+        let mut draft = Draft::of(&teal);
+        draft.colour = Some(ProfileColour::Rose);
+        draft.follow(&theirs);
+        let mine = LookDto {
+            colour: Some(ProfileColour::Rose),
+            ..theirs.clone()
+        };
+        assert_eq!(draft.look(None), mine);
+        assert_eq!(draft.changes(), ["the colour"]);
+        draft.follow(&mine);
+        assert!(draft.changes().is_empty(), "they chose the same");
+
+        let mut picked = Draft::of(&teal);
+        picked.picked(a_cut());
+        picked.follow(&theirs);
+        assert_eq!(picked.changes(), ["the icon", "the colour"]);
+        assert_eq!(picked.look(None).banner, BannerDto::Drawn);
     }
 
     #[test]

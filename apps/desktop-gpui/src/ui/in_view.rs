@@ -90,7 +90,7 @@ pub(crate) fn follow(
     let scroll = scroll.clone();
     move |_, window, cx| {
         if let Some(part) = window.take_autoscroll() {
-            bring_into_view(part, &scroll, window, cx);
+            bring_into_view(part, scroll.bounds(), &scroll, window, cx);
         }
     }
 }
@@ -106,7 +106,7 @@ pub(crate) fn follow_within(
             return;
         };
         if is_one_of(&scroll, part) {
-            bring_into_view(part, &scroll, window, cx);
+            bring_into_view(part, scroll.bounds(), &scroll, window, cx);
         } else {
             window.request_autoscroll(part);
         }
@@ -147,14 +147,17 @@ struct Drawn {
 impl KeptInView {
     /// [`follow`], for a page that can get lower or grow above what has the keys: as long
     /// as that was in sight it stays so. Scrolled away from, it's left there until the keys
-    /// move or you write on.
+    /// move or you write on. What's under the top `over` of it isn't in sight.
     pub(crate) fn follow(
         &self,
         scroll: &ScrollHandle,
+        over: Pixels,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let (KeptInView(last), scroll) = (self.clone(), scroll.clone());
         move |_, window, cx| {
-            let area = scroll.bounds();
+            let mut area = scroll.bounds();
+            area.origin.y += over;
+            area.size.height -= over;
             // One beside the page, such as the field over the list, isn't the page's.
             let on_page =
                 |at: &Bounds<Pixels>| at.left() >= area.left() && at.left() < area.right();
@@ -176,7 +179,7 @@ impl KeptInView {
                 last.offset == before && last.in_sight.as_ref() == Some(keys) && !seen(*at)
             });
             if let Some(at) = asked.or(kept.map(|(_, at)| *at)) {
-                bring_into_view(at, &scroll, window, cx);
+                bring_into_view(at, area, &scroll, window, cx);
             }
             last.offset = scroll.offset();
             let moved = last.offset - before;
@@ -200,8 +203,15 @@ fn is_one_of(scroll: &ScrollHandle, part: Bounds<Pixels>) -> bool {
         })
 }
 
-fn bring_into_view(part: Bounds<Pixels>, scroll: &ScrollHandle, window: &Window, cx: &mut App) {
-    let (area, margin, mut offset) = (scroll.bounds(), px(MARGIN), scroll.offset());
+/// Scroll `part` into `area`, which is what's seen of what scrolls.
+fn bring_into_view(
+    part: Bounds<Pixels>,
+    area: Bounds<Pixels>,
+    scroll: &ScrollHandle,
+    window: &Window,
+    cx: &mut App,
+) {
+    let (margin, mut offset) = (px(MARGIN), scroll.offset());
     let (over, under) = (
         area.top() + margin - part.top(),
         part.bottom() + margin - area.bottom(),

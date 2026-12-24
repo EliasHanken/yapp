@@ -14,6 +14,7 @@ use super::pages::RunPage;
 use super::roles::{RolesEvent, RolesPage};
 use super::webhooks::{WebhooksEvent, WebhooksPage};
 use super::{RunEvent, RunPanel};
+use crate::paged::Pinned;
 use crate::settings::ai_tools::workspace::{WorkspaceAiToolsEvent, WorkspaceAiToolsPage};
 use crate::theme::Theme;
 
@@ -184,6 +185,13 @@ impl RunPanel {
             RunPage::GitHub => setup.github.clone().map(|p| p.into_any_element()),
             _ => None,
         }
+    }
+
+    /// The line of the page on screen that stays on top of it, if it has one.
+    pub(super) fn pinned(&self, cx: &mut Context<Self>) -> Option<Pinned> {
+        let look = (self.setup.look.as_ref()).filter(|_| self.frame.tab == RunPage::Look)?;
+        let scrolled = -self.frame.scroll.offset().y;
+        Some(look.update(cx, |page, cx| page.pinned(scrolled, cx)))
     }
 
     /// The save bar of the page on screen, if it has one.

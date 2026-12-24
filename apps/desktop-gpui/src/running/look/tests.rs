@@ -6,7 +6,7 @@ use time::macros::datetime;
 use yapp_domain::{Role, Switch, Switches};
 use yapp_protocol::look::{IconDto, LastLookDto};
 
-use super::draft::tests::a_cut;
+use super::draft::tests::{a_cut, with_letters};
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
 use crate::form::testing::{offline_client, run_jobs_until};
@@ -15,13 +15,18 @@ use crate::reach_tests::press;
 impl LookPage {
     /// For the tests of what's around the page: it looks like nobody chose anything.
     pub(in crate::running) fn pretend_loaded(&mut self, cx: &mut Context<Self>) {
+        self.pretend_looks(LookDto::default(), cx);
+    }
+
+    /// The server says it looks like `look`.
+    pub(in crate::running) fn pretend_looks(&mut self, look: LookDto, cx: &mut Context<Self>) {
         self._tasks.clear();
-        self.told(page_of(LookDto::default()), cx);
+        self.told(page_of(look), cx);
     }
 }
 
 /// `look`, the second one since the workspace was made.
-fn page_of(look: LookDto) -> LookPageDto {
+pub(super) fn page_of(look: LookDto) -> LookPageDto {
     LookPageDto {
         look,
         version: 2,
@@ -253,7 +258,9 @@ fn a_look_that_was_taken_away_cant_be_changed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_last_look_is_offered_while_nothing_would_be_lost(cx: &mut TestAppContext) {
     let mut s = owners(cx, with_emoji());
-    assert!(s.tree().has("Button", "Put back the last look"));
+    let tree = s.tree();
+    assert!(tree.has("Button", "Put back the last look"));
+    assert!(tree.has("Note", "The name stays as it is."));
     s.click("look-colour-rose");
     assert!(!s.tree().has("Button", "Put back the last look"));
     s.edit(|p, cx| p.make_up(cx));
@@ -268,11 +275,12 @@ fn what_others_change_doesnt_undo_what_you_are_doing(cx: &mut TestAppContext) {
     s.edit(|p, cx| p.told(page_of(with_emoji()), cx));
     assert!(s.drawing().contains("the emoji owl"));
     s.click("look-colour-rose");
-    s.edit(|p, cx| p.told(page_of(LookDto::default()), cx));
+    s.edit(|p, cx| p.told(page_of(with_letters("OK")), cx));
     assert_eq!(
         s.drawing(),
-        "How Night Owls will look: the emoji owl on rose"
+        "How Night Owls will look: the letters OK on rose"
     );
+    assert_eq!(s.bar().as_deref(), Some("the colour"));
 
     s.edit(|p, cx| p.follow("Day Owls", Standing::built_in(Role::Owner), cx));
     assert!(s.drawing().starts_with("How Day Owls will look"));
