@@ -78,7 +78,8 @@ impl<'a, W: OurWindows> LeftOut<'a, W> {
         (shares.left_out).retain(|id| open.iter().any(|window| window.id == *id));
         let mut none_captured = true;
         for window in open {
-            if !self.windows.is_left_out(window.id) && self.windows.leave_out(window.id) {
+            // One that is already is ours to put back too, whatever left it out.
+            if self.windows.is_left_out(window.id) || self.windows.leave_out(window.id) {
                 shares.left_out.insert(window.id);
             }
             if window.visible && !self.windows.is_left_out(window.id) {
@@ -234,6 +235,17 @@ mod tests {
         desk.set(1, false);
         assert!(share.look_again());
         assert_eq!(desk.left_out(), [1]);
+    }
+
+    #[test]
+    fn a_window_already_left_out_is_put_back_too() {
+        let (desk, shares) = (Desk::default(), Mutex::new(Shares::none()));
+        desk.open(1, true);
+        desk.set(1, true);
+        let share = LeftOut::new(&shares, &desk);
+        assert!(share.look_again());
+        drop(share);
+        assert!(desk.left_out().is_empty());
     }
 
     #[test]
