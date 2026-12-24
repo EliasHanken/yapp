@@ -58,25 +58,25 @@ pub fn source_from_env() -> Result<Source, String> {
 /// Calls through this machine's devices and screens. A dev build reads two variables with
 /// `var`, so the app can be walked without either: `YAPP_TEST_CAMERA` for the test camera
 /// (`dev_camera.rs`), and `YAPP_TEST_SCREEN` for drawn screens to share (`dev_screen.rs`).
-/// Those have a sound: with `YAPP_SOUNDS=off` it's measured, never played. With
-/// `YAPP_SHARE_SOUND` the sound of this machine's own can go along too.
+/// Those have a sound. With `YAPP_SHARE_SOUND` that of this machine's own can go along too.
+/// With `YAPP_SOUNDS=off` no share is played, whoever sends it: its sound is only measured.
 fn call_engine(var: impl Fn(&str) -> Option<String>) -> Result<LiveKitEngine, String> {
     #[cfg(debug_assertions)]
     {
-        let camera = test_camera_engine(&var)?;
-        let wanted = var(crate::dev_screen::VAR);
-        let Some(mode) = crate::dev_screen::mode(wanted.as_deref())? else {
-            return Ok(camera.unwrap_or_else(|| real_engine(&var)));
-        };
-        let engine = match camera {
+        let quiet = var("YAPP_SOUNDS").as_deref() == Some("off");
+        let screen = crate::dev_screen::mode(var(crate::dev_screen::VAR).as_deref())?;
+        let engine = match test_camera_engine(&var)? {
             Some(engine) => engine,
-            None if var("YAPP_SOUNDS").as_deref() == Some("off") => silent_engine(),
+            None if quiet && screen.is_some() => silent_engine(),
             None => real_engine(&var),
         };
-        let engine = engine.with_screens(mode.screens());
-        Ok(match engine.has_devices() {
-            true => engine,
-            false => engine.with_share_ear(crate::dev_screen::meter()),
+        let engine = match screen {
+            Some(mode) => engine.with_screens(mode.screens()),
+            None => engine,
+        };
+        Ok(match quiet || !engine.has_devices() {
+            true => engine.with_share_ear(crate::dev_screen::meter()),
+            false => engine,
         })
     }
     #[cfg(not(debug_assertions))]
@@ -88,9 +88,8 @@ fn call_engine(var: impl Fn(&str) -> Option<String>) -> Result<LiveKitEngine, St
 }
 
 /// `YAPP_SHARE_SOUND=1`: what you share can have its sound along (macOS), once you turn that
-/// on in the bar. For dev builds alone until a release that only listens to the shares you
-/// open is out, for those before it play any sound in a call
-/// (`docs/plans/2026-12-22-share-sound.md`).
+/// on in the bar. For dev builds alone until a release that can listen to a share is out
+/// (`docs/plans/2026-12-22-share-sound.md`): a release doesn't even have this in it.
 #[cfg(debug_assertions)]
 const SHARE_SOUND: &str = "YAPP_SHARE_SOUND";
 
@@ -212,7 +211,7 @@ mod tests {
         let screen = made(&["YAPP_TEST_SCREEN"]);
         let both = made(&["YAPP_TEST_SCREEN", "YAPP_TEST_CAMERA"]);
         let no_sounds = made(&["YAPP_SOUNDS"]);
-        assert_eq!(no_sounds, real, "calls sound as ever");
+        assert!(!real.contains("share_ear: true"), "played: {real}");
         let quiet = made(&["YAPP_TEST_SCREEN", "YAPP_SOUNDS"]);
         let with_sound = made(&["YAPP_SHARE_SOUND"]);
         assert!(!real.contains("sound: true"), "{real}");
@@ -223,10 +222,13 @@ mod tests {
             assert!(both.contains("headless"), "{both}");
             assert!(quiet.contains("TestScreens"), "{quiet}");
             assert!(quiet.contains("headless"), "nothing is played: {quiet}");
+            assert!(no_sounds.contains("devices"), "voices are: {no_sounds}");
+            assert!(no_sounds.contains("share_ear: true"), "{no_sounds}");
             let has_sound = with_sound.contains("sound: true");
             assert_eq!(has_sound, cfg!(target_os = "macos"), "{with_sound}");
         } else {
-            assert_eq!([&screen, &both, &quiet, &with_sound], [&real; 4]);
+            let all = [&screen, &both, &no_sounds, &quiet, &with_sound];
+            assert_eq!(all, [&real; 5]);
         }
     }
 

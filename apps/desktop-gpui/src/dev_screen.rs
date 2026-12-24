@@ -3,8 +3,9 @@
 //! ([`TestScreens`]) instead of this machine's own, so both can be walked without showing
 //! anybody what is really there or asking for a permission. Release builds don't read it.
 //!
-//! What's drawn has a quiet tone for its sound. With `YAPP_SOUNDS=off` too, calls open no
-//! microphone or speakers, so it's never played aloud; what would have been is written to
+//! What's drawn has a quiet tone for its sound, sent once whoever shares turns it on. With
+//! `YAPP_SOUNDS=off` too, calls open no microphone or speakers. A copy that only listens
+//! needs just that one to never play it aloud: what would have been played is written to
 //! stderr instead ([`meter`]).
 //!
 //! - `YAPP_TEST_SCREEN=1`: it works.
