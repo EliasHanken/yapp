@@ -727,6 +727,9 @@ struct State {
     /// The server restarted, and this device asks for its seat in this room (`here`) back:
     /// until it answers, its words on seats don't have yours ([`reclaim`]).
     reclaiming: Option<ChannelId>,
+    /// The room whose seat this device asked back since that restart, answered or not, until
+    /// it joins one again. A request it gave up on may still be answered, and more than one.
+    asked_back: Option<ChannelId>,
     /// Until when others may be coming back into the call after that.
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.
@@ -1040,6 +1043,11 @@ impl Voices {
         let snapshot = std::mem::take(&mut state.snapshot_due);
         if snapshot && std::mem::take(&mut state.joined_before_snapshot) {
             return;
+        }
+        // Out, with no join on its way, nobody here wants the seat an old request still gets.
+        let late = state.here.is_none() && state.joining.is_none();
+        if late && here.is_some() && here == state.asked_back {
+            state.left = here;
         }
         state.unwanted = here.filter(|_| here == state.left);
         if state.unwanted.is_some() {
@@ -1607,6 +1615,7 @@ impl State {
             self.mine.floor = VoiceChoice::default();
         }
         self.joining = Some(channel);
+        self.asked_back = None;
         self.joining_muted = muted;
         self.asked = Some(channel);
         self.joining_on = self.connections;

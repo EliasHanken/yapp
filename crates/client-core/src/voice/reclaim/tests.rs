@@ -134,6 +134,36 @@ fn a_seat_given_back_too_late_opens_nothing() {
     assert!(night.voices.left_meanwhile(night.room), "so it's given up");
 }
 
+/// Two requests may still be answered after you left, each with a seat of its own: neither
+/// opens anything. Joining again is a press.
+#[test]
+fn a_seat_that_comes_again_after_you_left_opens_nothing() {
+    for back_first in [false, true] {
+        let night = Night::before();
+        night.back_to("two");
+        night.snapshot(false, false);
+        let ticket = night.ask().unwrap();
+        if back_first {
+            let seats = vec![seat(night.me, night.room)];
+            (night.voices).joined_room(night.me, night.room, seats, None, ticket);
+            night.voices.set_here(Some(night.room));
+        }
+        night.voices.leave_here(night.me);
+        if back_first {
+            night.voices.set_here(None);
+        }
+        for time in 1..=2 {
+            night.voices.set_here(Some(night.room));
+            assert_eq!(night.voices.here(), None, "time {time}, {back_first}");
+            assert!(night.voices.take_unwanted(), "so it's given up");
+            night.voices.set_here(None);
+        }
+        night.voices.begin_join(night.room);
+        night.voices.set_here(Some(night.room));
+        assert_eq!(night.voices.here(), Some(night.room), "a press");
+    }
+}
+
 /// The call stopped before the seats came: there's nothing to ask for any more, and they
 /// tell whether you went on with another device.
 #[test]
