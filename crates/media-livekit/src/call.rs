@@ -881,11 +881,18 @@ fn end_of(reason: DisconnectReason) -> CallEnd {
 /// cameras only when watched (see `crate::share::watch`); dynacast, so a camera layer
 /// nobody receives isn't encoded; and the jitter buffer's fast accelerate while its
 /// tuning is switched on ([`crate::neteq`]; off by default).
+///
+/// All its sections go over one transport from the first offer on, as they do in the end
+/// (`max_bundle`). Otherwise a slow computer finds its addresses once for each of the eight
+/// until the server answers, and lists them all in its next offer. LiveKit (1.14) refuses
+/// one that is too long (264 addresses), without a word to the app: whoever comes later is
+/// never heard there.
 fn room_options() -> RoomOptions {
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;
     options.dynacast = true;
     options.rtc_config.audio_jitter_buffer_fast_accelerate = crate::neteq::tuning();
+    options.rtc_config.max_bundle = true;
     options
 }
 
@@ -1046,6 +1053,41 @@ mod tests {
     #[test]
     fn a_layer_nobody_receives_isnt_encoded() {
         assert!(room_options().dynacast);
+    }
+
+    /// With no answer yet, as on a computer that is slow to take it.
+    #[tokio::test]
+    async fn an_offer_lists_each_address_once() {
+        use livekit::webrtc::MediaType;
+        use livekit::webrtc::peer_connection::OfferOptions;
+        use livekit::webrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
+
+        let runtime = LkRuntime::instance();
+        let factory = runtime.pc_factory();
+        let peer = factory
+            .create_peer_connection(room_options().rtc_config)
+            .unwrap();
+        for media in [MediaType::Audio, MediaType::Video].repeat(3) {
+            let hears = RtpTransceiverInit {
+                direction: RtpTransceiverDirection::RecvOnly,
+                stream_ids: Vec::new(),
+                send_encodings: Vec::new(),
+            };
+            peer.add_transceiver_for_media(media, hears).unwrap();
+        }
+        let (tell, mut found) = mpsc::unbounded_channel();
+        peer.on_ice_candidate(Some(Box::new(move |c| drop(tell.send(c.sdp_mid())))));
+        let offer = peer.create_offer(OfferOptions::default()).await.unwrap();
+        peer.set_local_description(offer).await.unwrap();
+        // They come within milliseconds, for each section that looks for them.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let mut sections = Vec::new();
+        while let Ok(section) = found.try_recv() {
+            sections.push(section);
+        }
+        sections.dedup();
+        assert_eq!(sections.len(), 1, "{sections:?}");
+        peer.close();
     }
 
     const TUNING_TEST: &str = "call::tests::the_jitter_buffer_tuning_is_off_unless_switched_on";
