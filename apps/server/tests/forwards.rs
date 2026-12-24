@@ -259,6 +259,8 @@ async fn a_forward_copies_text_gifs_and_stickers(pool: PgPool) {
         panic!("one sticker: {:?}", copy.attachments)
     };
     assert!(copied.sticker);
+    assert_eq!(copied.content_type, "image/png");
+    assert_eq!(copied.image.map(|i| (i.width, i.height)), Some((1, 1)));
     assert_ne!(copied.id, file.id, "a copy of its own, in the new place");
     let r = c.get(&bob, &format!("/v1/attachments/{}", copied.id)).await;
     assert_eq!(r.status(), StatusCode::OK, "readers there can see it");

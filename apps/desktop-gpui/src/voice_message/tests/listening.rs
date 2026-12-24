@@ -335,9 +335,13 @@ fn one_that_isnt_here_loads_first_and_says_when_it_cant(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_damaged_one_says_so_and_can_be_saved(cx: &mut TestAppContext) {
-    let mut o = open(cx);
-    let whole = sound(8.0).file;
-    keep(&mut o, 0, whole[..whole.len() / 2].to_vec());
+    let (kim, sound) = (person("Kim"), sound(8.0));
+    let mut o = open_with(cx, true, |channel| {
+        [1, 2].map(|n| said(channel, n, &kim, &sound)).into()
+    });
+    // From the start: a file that's here is never replaced.
+    keep(&mut o, 0, sound.file[..sound.file.len() / 2].to_vec());
+    keep(&mut o, 1, sound.file);
     press(&mut o, 0);
     o.wait_until("the end", |o| standing(o, 0) == Standing::Damaged);
     let label = "Voice message from Kim, 8 seconds, can't be played";

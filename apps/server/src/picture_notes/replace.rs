@@ -79,7 +79,7 @@ async fn store_and_point(
     };
     let body = stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(clean))]);
     let received = objects
-        .receive(&new.to_string(), body, limits, |_, size| {
+        .receive(&new.to_string(), body, limits, |_, size| async move {
             Ok::<_, NotReplaced>(size)
         })
         .await?;

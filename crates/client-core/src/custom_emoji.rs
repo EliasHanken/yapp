@@ -145,12 +145,9 @@ impl ClientHandle {
     /// image never changes under its id).
     pub async fn custom_emoji_file(&self, emoji: &CustomEmojiDto) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("emoji-{}", emoji.id));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let bytes = self.shared.api.custom_emoji_image(emoji.id).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.custom_emoji_image(emoji.id).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 }
 

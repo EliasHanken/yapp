@@ -13,7 +13,8 @@ use yapp_client_core::{
     ClientError, ClientHandle, ConnectionState, LookPlace, LooksShown, OwnLook,
 };
 use yapp_domain::{ICON_SIDE, ProfileColour};
-use yapp_picture_notes::samples::png_chunk;
+use yapp_picture_notes::Kind;
+use yapp_picture_notes::samples::{cut_off, png_chunk};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 
 const T: Duration = Duration::from_secs(5);
@@ -61,7 +62,7 @@ async fn a_new_look_reaches_everyone_and_can_be_put_back(pool: PgPool) {
     assert_eq!(alice.look(ws), look, "known at once");
     assert!(eventually(T, || async { bob.look(ws) == look }).await);
     let file = bob.look_picture_file(picture).await.unwrap();
-    assert_eq!(tokio::fs::read(file).await.unwrap(), icon());
+    assert_eq!(tokio::fs::read(&file).await.unwrap(), icon());
 
     let old = alice.set_look(ws, LookDto::default(), 0).await;
     assert!(
@@ -155,4 +156,42 @@ async fn what_you_choose_for_yourself_goes_first_and_reaches_nobody(pool: PgPool
     assert_eq!(bob.look(ws).banner, BannerDto::Drawn);
     bob.set_looks_shown(LooksShown::default()).unwrap();
     assert_eq!(sees(), BannerDto::Drawn);
+}
+
+/// Whatever a server sends: one that's damaged isn't shown, just downloaded or kept before.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_damaged_picture_isnt_shown(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let send = async || {
+        let sent = alice.send_look_picture(env.s.ws_a, LookPlace::Icon, icon());
+        sent.await.unwrap()
+    };
+    let (good, bad) = (send().await, send().await);
+    let kept = alice.look_picture_file(good).await.unwrap();
+    std::fs::write(
+        kept.with_file_name(format!("look-{bad}")),
+        cut_off(Kind::Gif),
+    )
+    .unwrap();
+    let shown = alice.look_picture_file(bad).await;
+    assert!(matches!(shown, Err(ClientError::NotShown)), "kept before");
+
+    std::fs::write(env.state.objects.path(&bad.to_string()), cut_off(Kind::Gif)).unwrap();
+    sqlx::query("UPDATE look_pictures SET size = $2 WHERE id = $1")
+        .bind(bad.as_uuid())
+        .bind(cut_off(Kind::Gif).len() as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let look = LookDto {
+        icon: IconDto::Picture { picture: bad },
+        ..LookDto::default()
+    };
+    let version = alice.look_page(env.s.ws_a).await.unwrap().version;
+    alice.set_look(env.s.ws_a, look, version).await.unwrap();
+    let shown = bob.look_picture_file(bad).await;
+    assert!(matches!(shown, Err(ClientError::NotShown)), "downloaded");
 }

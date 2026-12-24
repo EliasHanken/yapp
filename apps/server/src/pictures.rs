@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::HeaderMap;
 use tokio_util::io::ReaderStream;
+use yapp_domain::UserId;
 use yapp_protocol::http::ImageInfo;
 
 use crate::app::AppState;
@@ -16,10 +17,11 @@ use crate::storage::{PutLimits, Received};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
-/// Take in `body` to keep as `key`: an image of at most `max_bytes`, which loses its hidden
-/// notes. Anything else is refused, saying what `needed` one.
+/// Take in `body` from `user` to keep as `key`: an image of at most `max_bytes`, which
+/// loses its hidden notes. Anything else is refused, saying what `needed` one.
 pub(crate) async fn take_in(
     state: &AppState,
+    user: UserId,
     key: &str,
     body: Body,
     max_bytes: u64,
@@ -30,7 +32,7 @@ pub(crate) async fn take_in(
         idle: UPLOAD_IDLE,
     };
     let body = body.into_data_stream();
-    let screen = move |path: &std::path::Path, size| screen_image(path, size, needed);
+    let screen = move |path, size| screen_image(path, size, user, needed);
     state.objects.receive(key, body, limits, screen).await
 }
 

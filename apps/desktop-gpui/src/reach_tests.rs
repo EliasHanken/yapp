@@ -285,6 +285,74 @@ fn a_picture_that_didnt_load_can_be_asked_for_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    let mut o = with_a_picture(cx, LocalFile::Loading);
+    let (client, cat) = o.shell(|s, _, _| {
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("the message");
+        (s.client.clone(), row.attachments[0].clone())
+    });
+    let damaged = yapp_picture_notes::samples::cut_off(yapp_picture_notes::Kind::Gif);
+    // Drawing the message asked for it already, in vain: once that's over, it's here.
+    o.run_jobs();
+    (o.rt.block_on(client.pretend_downloaded(&cat, damaged))).expect("kept");
+    o.shell(|s, _, cx| {
+        s.local_files.clear();
+        s.local_file(&cat, cx);
+    });
+    let found = |s: &mut Shell| matches!(s.local_files.get(&cat.id), Some(LocalFile::Damaged));
+    assert!(o.until(found));
+    let tree = a11y_tree::tree(o.cx);
+    let label = "cat.png. This picture is damaged.";
+    assert_eq!(tree.buttons_in(label), ["Save…"]);
+    let retries = |tree: &A11yTree| {
+        let buttons = tree.with_role("Button").into_iter();
+        let mut names = buttons.filter_map(|b| b.label.clone());
+        names.any(|name| name.to_lowercase().contains("try again"))
+    };
+    assert!(!retries(&tree));
+    // The message's keys open it large: the same there.
+    on_the_newest(&mut o);
+    o.cx.simulate_keystrokes("enter");
+    let tree = a11y_tree::tree(o.cx);
+    assert!(tree.has("Status", "This picture is damaged."));
+    assert!(tree.has("Button", "Download…"));
+    assert!(!retries(&tree));
+}
+
+#[gpui::test]
+fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("cat.png");
+    let whole = yapp_picture_notes::samples::plain(yapp_picture_notes::Kind::Png);
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let mut o = with_a_picture(cx, LocalFile::Loading);
+    // Drawing the message asked for it already, in vain: once that's over, it's here.
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        for kept in s.local_files.values_mut() {
+            *kept = LocalFile::Ready(file.clone());
+        }
+        cx.notify();
+    });
+    let says_so = |o: &mut Opened| {
+        o.run_jobs();
+        let tree = a11y_tree::tree(o.cx);
+        let said = tree.with_role("Status").into_iter();
+        said.filter(|s| s.label.as_deref() == Some("This picture is damaged."))
+            .count()
+    };
+    assert!((0..20).any(|_| says_so(&mut o) == 1));
+    o.tab_to("Open cat.png");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.image_viewer.is_some()));
+    // There and in the message under it.
+    assert!((0..20).any(|_| says_so(&mut o) == 2));
+    assert!(a11y_tree::tree(o.cx).has("Button", "Download…"));
+}
+
+#[gpui::test]
 fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
     use crate::attachments::LocalFile;
     let mut o = with_a_picture(cx, LocalFile::Ready("/nowhere/cat.png".into()));

@@ -78,6 +78,7 @@ mod sections;
 pub mod server_address;
 mod server_version;
 mod session;
+mod shown;
 mod sound_prefs;
 mod soundboard;
 mod stickers;

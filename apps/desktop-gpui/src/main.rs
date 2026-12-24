@@ -71,6 +71,7 @@ mod dev_screen;
 mod dev_update;
 mod dm_requests;
 mod draft_gif;
+mod draft_pictures;
 mod drafts;
 mod dropdown;
 mod edit_gif;

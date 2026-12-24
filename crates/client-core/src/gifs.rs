@@ -20,6 +20,7 @@ use yapp_protocol::http::{
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
+use crate::shown;
 
 /// The largest GIF file loaded.
 pub const MAX_GIF_BYTES: usize = 8 * 1024 * 1024;
@@ -207,7 +208,7 @@ impl ClientHandle {
         {
             bytes.push(&chunk)?;
         }
-        Ok(bytes.into_inner())
+        shown::library_gif(bytes.into_inner()).await
     }
 }
 
