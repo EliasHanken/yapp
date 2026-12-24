@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod alone;
+mod fresh_start;
 mod hosted;
 mod person_volume;
 mod sounds;
