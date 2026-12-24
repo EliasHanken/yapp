@@ -252,6 +252,7 @@ impl PasskeysSection {
                 match events.recv().await {
                     Ok(
                         ClientEvent::PasskeysChanged
+                        | ClientEvent::Renewed
                         | ClientEvent::Connection(ConnectionState::Online),
                     )
                     | Err(RecvError::Lagged(_)) => {}
