@@ -56,13 +56,6 @@ impl Voices {
         state.seat_said_on = state.connections;
         let before = state.chosen_before.take();
         let Some(room) = here else {
-            // What was said of the room being left was about your other device's seat.
-            let seat = state.seats.get(&me).copied();
-            if let Some(seat) = seat.filter(|s| state.leaving == Some(s.channel_id)) {
-                state.leaving = None;
-                let joining = state.joining;
-                state.mine.heard(Some(seat), joining);
-            }
             return Seat::AsSaid;
         };
         if state.here.is_some() || state.asked == here {

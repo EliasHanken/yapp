@@ -362,3 +362,22 @@ async fn a_failed_join_of_your_own_room_keeps_you_there(pool: PgPool) {
     l.release();
     l.stays_in(l.lounge).await;
 }
+
+/// alice goes on with the call on her phone: the laptop still mutes her there.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_taken_over_by_your_phone_can_be_muted_from_the_laptop(pool: PgPool) {
+    let l = late(pool).await;
+    let phone = device(&l.env, "alice", "phone", &Arc::default()).await;
+    l.alice.join_voice(l.lounge).await.unwrap();
+    l.stays_in(l.lounge).await;
+    phone.join_voice(l.lounge).await.unwrap();
+    assert!(state_becomes(&phone, CallState::Connected).await);
+    let over_there = || async { l.alice.voice_here().is_none() };
+    assert!(eventually(T, over_there).await);
+    a_while().await;
+    assert_eq!(l.alice.my_voice_channel(), Some(l.lounge));
+    l.alice.set_self_mute(true).await.unwrap();
+    let muted = || async { seen_by(&l.bob, &l.alice, l.lounge) == Some((true, false)) };
+    assert!(eventually(T, muted).await, "her phone is still heard");
+    assert!(!phone.mic_open());
+}

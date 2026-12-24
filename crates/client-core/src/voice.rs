@@ -1029,6 +1029,15 @@ impl Voices {
         if state.here.is_some() && here.is_none() && state.joining.is_none() {
             state.mine.reset();
         }
+        // The seat you have all the same is your other device's: it's heard, and can be
+        // muted from here.
+        if here.is_none() && state.mine.server.is_none() {
+            let joining = state.joining;
+            let seat = state.mine.me.and_then(|me| state.seats.get(&me).copied());
+            if seat.is_some() {
+                state.mine.heard(seat, joining);
+            }
+        }
         state.here = here;
         state.mute_if_held_back();
         let room = here.map(|c| c.to_string());
@@ -1281,13 +1290,16 @@ impl Voices {
         // Left meanwhile, or moved on: the ticket is stale and this changes nothing.
         let fresh = state.here_changes == ticket.here_changes;
         if fresh {
+            // Back in the room being left: the word on the new seat may have come already,
+            // taken for one on the old.
+            let word_may_be_in = state.left == Some(channel);
             state.left = None;
             state.leaving = None;
             if state.here != Some(channel) {
                 state.talking = false;
                 state.pass_spent = false;
                 state.seat_goes(Some(channel));
-                state.seat_due_on = Some(ticket.connection);
+                state.seat_due_on = (!word_may_be_in).then_some(ticket.connection);
             }
             state.here = Some(channel);
             state.mute_if_held_back();

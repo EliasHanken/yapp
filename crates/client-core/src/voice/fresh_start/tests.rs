@@ -330,3 +330,51 @@ fn a_seat_the_other_copy_joined_is_left_to_it() {
     assert_eq!(voices.here(), None);
     assert!(!voices.still_to_give_back(room));
 }
+
+/// You go on with a call on your phone: the seat is still yours, and muting it from here
+/// reaches the server.
+#[test]
+fn a_seat_your_other_device_took_over_can_be_muted_from_here() {
+    let muted = |c| VoiceChoice {
+        self_mute: true,
+        ..c
+    };
+    for asleep in [false, true] {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let voices = Voices::default();
+        up(&voices, me);
+        let ticket = voices.begin_join(room);
+        let mine = seat(me, room, false, false);
+        voices.joined_room(me, room, vec![mine], None, ticket);
+        said(&voices, me, Some(room));
+        if asleep {
+            voices.forget();
+            online(&voices, me, mine, false);
+        } else {
+            voices.joined(me, mine);
+            said(&voices, me, None);
+        }
+        assert_eq!(voices.here(), None);
+        assert!(voices.choose(me, muted), "told the server: asleep {asleep}");
+    }
+}
+
+/// Joining again while the late seat there is being given back: the new seat's word comes
+/// before the answer. A move after that is followed.
+#[test]
+fn a_move_after_joining_again_is_followed() {
+    let (me, room, other) = (UserId::new(), ChannelId::new(), ChannelId::new());
+    let voices = Voices::default();
+    up(&voices, me);
+    couldnt_join(&voices, room);
+    said(&voices, me, Some(room));
+    let ticket = voices.begin_join(room);
+    let mine = seat(me, room, false, false);
+    voices.joined(me, mine);
+    said(&voices, me, Some(room));
+    voices.joined_room(me, room, vec![mine], None, ticket);
+    assert_eq!(voices.here(), Some(room));
+    voices.moved(UserId::new(), room, other);
+    said(&voices, me, Some(other));
+    assert_eq!(voices.here(), Some(other));
+}
