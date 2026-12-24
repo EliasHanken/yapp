@@ -13,6 +13,8 @@ use crate::shell::Shell;
 pub struct Here {
     /// You're in voice.
     pub in_voice: bool,
+    /// Your call has sounds to play, and you may.
+    pub sounds: bool,
     /// Your call is up, this device can share, and your role may there.
     pub may_share: bool,
     pub sharing: bool,
@@ -59,6 +61,7 @@ impl Shell {
         let own = |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM].contains(*builtin);
         Here {
             in_voice: client.my_voice_channel().is_some(),
+            sounds: client.call_sounds().is_some() && client.microphone_held_back().is_none(),
             may_share: matches!(
                 share,
                 Some(ShareAction::SystemPicker | ShareAction::OurPicker)

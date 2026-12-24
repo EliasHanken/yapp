@@ -40,6 +40,7 @@ impl SettingsPanel {
         } = check;
         div()
             .id(id)
+            .debug_selector(|| id.to_owned())
             .role(Role::CheckBox)
             .aria_label(SharedString::from(format!("{label}: {detail}")))
             .aria_toggled(if checked {

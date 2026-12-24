@@ -617,7 +617,13 @@ impl Shell {
                         c.muted
                     })
                     .children(tile.cut_off.map(|mark| icon(mark, 12.0, c.danger)))
-                    .children((tile.caption).map(|says| div().min_w_0().truncate().child(says))),
+                    // What they just played stands in for the caption, for a moment.
+                    .map(|d| match self.played_sign("tile", who) {
+                        Some(played) => d.child(played),
+                        None => d.children(
+                            (tile.caption).map(|says| div().min_w_0().truncate().child(says)),
+                        ),
+                    }),
             );
         self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
@@ -673,7 +679,8 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
-                    .children(sign);
+                    .children(sign)
+                    .children(self.played_sign("strip", state.user_id));
                 self.face_with_menu(element, &person, cx).into_any_element()
             })
             .collect();

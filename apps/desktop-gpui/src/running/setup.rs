@@ -1,5 +1,5 @@
 //! The pages of a workspace that are views of their own: its roles, look, apps, webhooks, AI
-//! tools and GitHub cards. Each is there while it's yours to manage.
+//! tools, GitHub cards and sounds. Each is there while it's yours to manage.
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
 
@@ -12,8 +12,10 @@ use super::github::GitHubPage;
 use super::look::LookPage;
 use super::pages::RunPage;
 use super::roles::{RolesEvent, RolesPage};
+use super::sounds::{SoundsEvent, SoundsPage};
 use super::webhooks::{WebhooksEvent, WebhooksPage};
 use super::{RunEvent, RunPanel};
+use crate::blocking::shown_name;
 use crate::paged::Pinned;
 use crate::settings::ai_tools::workspace::{WorkspaceAiToolsEvent, WorkspaceAiToolsPage};
 use crate::theme::Theme;
@@ -28,6 +30,7 @@ pub(super) struct Setup {
     /// ([`WorkspaceAiToolsPage::offered`]).
     pub(super) ai_tools: Option<Entity<WorkspaceAiToolsPage>>,
     pub(super) github: Option<Entity<GitHubPage>>,
+    pub(super) sounds: Option<Entity<SoundsPage>>,
 }
 
 /// Have `page` if you `may`: one that's there already stays, with what isn't saved.
@@ -107,8 +110,23 @@ impl RunPanel {
             page.update(cx, |p, cx| p.reload(cx));
         }
         keep(&mut self.setup.github, is_yours(RunPage::GitHub), || {
-            cx.new(|_| GitHubPage::new(rt, client.clone(), theme, ws))
+            cx.new(|_| GitHubPage::new(rt.clone(), client.clone(), theme, ws.clone()))
         });
+        keep(&mut self.setup.sounds, is_yours(RunPage::Sounds), || {
+            let page = cx.new(|cx| SoundsPage::new(rt, client.clone(), theme, ws, me, cx));
+            // The header follows the page open inside it.
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&page, |this, _, event, cx| match event {
+                SoundsEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
+                SoundsEvent::Opened => this.frame.inner.opened(),
+                SoundsEvent::Back => crate::paged::Paged::go_back(this, cx),
+            })
+            .detach();
+            page
+        });
+        if let Some(page) = &self.setup.sounds {
+            page.update(cx, |page, cx| page.set_standing(me, cx));
+        }
     }
 
     /// Tell Webhooks who here may still make one, so those that outlived that are marked.
@@ -124,6 +142,31 @@ impl RunPanel {
         let may = |m: &MemberDto| role_rules::may(m, &self.roles, Power::ManageWebhooks);
         let makers = people.iter().map(|m| (m.user.id, may(m))).collect();
         page.update(cx, |page, cx| page.set_makers(makers, cx));
+    }
+
+    /// Tell Sounds who is here: who added each, and whose are yours to change.
+    pub(super) fn tell_sounds(&self, cx: &mut Context<Self>) {
+        if let (Some(page), Some(people)) = (&self.setup.sounds, self.members.loaded()) {
+            let about = |m: &MemberDto| (shown_name(&m.user).to_owned(), m.stands_at());
+            let people = people.iter().map(|m| (m.user.id, about(m))).collect();
+            page.update(cx, |page, cx| page.set_people(people, cx));
+        }
+    }
+
+    /// The sounds here changed.
+    pub(crate) fn sounds_changed(&self, cx: &mut Context<Self>) {
+        if let (RunPage::Sounds, Some(page)) = (self.frame.tab, &self.setup.sounds) {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
+    }
+
+    /// The Sounds page, on adding one. Nothing changes for someone who may not.
+    pub(crate) fn add_a_sound(&mut self, cx: &mut Context<Self>) {
+        let Some(sounds) = self.setup.sounds.clone() else {
+            return;
+        };
+        crate::paged::Paged::select_tab(self, RunPage::Sounds, cx);
+        sounds.update(cx, |page, cx| page.add(cx));
     }
 
     /// Whether `page` is in the list now, as you stand here.
@@ -149,7 +192,13 @@ impl RunPanel {
         if left == RunPage::Webhooks && page != left {
             (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.forget_shown(cx)));
         }
+        if left == RunPage::Sounds && page != left {
+            (setup.sounds.iter()).for_each(|p| p.update(cx, |p, cx| p.left(cx)));
+        }
         match page {
+            RunPage::Sounds => {
+                (setup.sounds.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx)))
+            }
             RunPage::Roles => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Look => (setup.look.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
             RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.reload(cx))),
@@ -183,6 +232,7 @@ impl RunPanel {
             RunPage::Webhooks => setup.webhooks.clone().map(|p| p.into_any_element()),
             RunPage::AiTools => setup.ai_tools.clone().map(|p| p.into_any_element()),
             RunPage::GitHub => setup.github.clone().map(|p| p.into_any_element()),
+            RunPage::Sounds => setup.sounds.clone().map(|p| p.into_any_element()),
             _ => None,
         }
     }
@@ -234,5 +284,6 @@ impl RunPanel {
         (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.ai_tools.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
         (setup.github.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
+        (setup.sounds.iter()).for_each(|p| p.update(cx, |p, cx| p.set_theme(theme, cx)));
     }
 }

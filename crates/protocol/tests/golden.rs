@@ -188,6 +188,7 @@ fn golden_workspaces() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -537,6 +538,7 @@ fn negotiation() {
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
+    assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
 }
 
 #[test]
@@ -841,6 +843,7 @@ fn workspace_management_types() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -867,6 +870,7 @@ fn workspace_management_types() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),
@@ -3040,6 +3044,7 @@ fn keep_the_peace_types() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),
@@ -3281,6 +3286,7 @@ fn golden_welcome() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),
@@ -3941,6 +3947,73 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
+}
+
+#[test]
+fn golden_soundboard() {
+    use yapp_domain::{SoundId, SoundName};
+    use yapp_protocol::soundboard::{
+        EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
+    };
+    let workspace_id = WorkspaceId::from_uuid(uid(2));
+    let sound_id = SoundId::from_uuid(uid(9));
+    let horn = SoundDto {
+        id: sound_id,
+        workspace_id,
+        name: SoundName::parse("Airhorn").unwrap(),
+        emoji: Some(ReactionEmoji::parse("📯").unwrap()),
+        duration_ms: 1_480,
+        created_by: Some(UserId::from_uuid(uid(1))),
+    };
+    let bare = SoundDto {
+        id: SoundId::from_uuid(uid(10)),
+        name: SoundName::parse("Bo's laugh").unwrap(),
+        emoji: None,
+        created_by: None,
+        ..horn.clone()
+    };
+    check(
+        "sound_list",
+        &SoundListResponse {
+            sounds: vec![horn, bare],
+        },
+    );
+    check(
+        "edit_sound_request",
+        &EditSoundRequest {
+            name: SoundName::parse("Horn").unwrap(),
+            emoji: Some(ReactionEmoji::parse("📯").unwrap()),
+        },
+    );
+    check(
+        "set_soundboard_request",
+        &SetSoundboardRequest { enabled: true },
+    );
+    check("play_sound_request", &PlaySoundRequest { sound_id });
+    check(
+        "frame_voice_sound",
+        &ServerFrame::VoiceSound {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            by: UserId::from_uuid(uid(1)),
+            sound_id,
+        },
+    );
+    check(
+        "frame_sounds_changed",
+        &ServerFrame::SoundsChanged { workspace_id },
+    );
+    check("rate_limit_sounds", &RateLimitKind::Sounds);
+    check(
+        "audit_actions_sounds",
+        &[
+            AuditAction::SoundAdded,
+            AuditAction::SoundRenamed,
+            AuditAction::SoundRemoved,
+            AuditAction::SoundboardChanged,
+        ],
+    );
+    assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":"a","x":1}"#).is_err());
+    assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":" "}"#).is_err());
 }
 
 #[test]

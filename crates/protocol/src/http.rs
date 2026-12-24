@@ -562,6 +562,9 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// Sounds can be played in the workspace's voice rooms (`soundboard.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub soundboard: bool,
     /// Where you stand here and all you may do, custom roles included. Only to apps with
     /// `roles.v1`; without it, go by `role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1482,6 +1485,13 @@ pub enum AuditAction {
     ChannelBanAdded,
     /// Let `target` back into a channel.
     ChannelBanLifted,
+    /// A sound was added to the workspace's soundboard, renamed ("Horn to Airhorn"), or
+    /// removed; `detail` is its name (`soundboard.v1`). Who plays them is never recorded.
+    SoundAdded,
+    SoundRenamed,
+    SoundRemoved,
+    /// The soundboard was turned `on` or `off`, as the detail says.
+    SoundboardChanged,
     /// A custom role was made, changed or deleted, or a built-in one changed
     /// (`roles.v1`); `detail` is its name, and what changed.
     RoleCreated,
@@ -1631,6 +1641,9 @@ pub enum RateLimitKind {
     Rooms,
     /// Waving at a friend who hasn't answered your last wave yet (`waves.v1`).
     Waves,
+    /// Playing sounds in a call (`soundboard.v1`): your own, and everyone's in the room
+    /// together, one at a time.
+    Sounds,
     /// Changing roles, and giving and taking them (`roles.v1`), all together.
     Roles,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.

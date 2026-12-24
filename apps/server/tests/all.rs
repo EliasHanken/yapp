@@ -86,6 +86,7 @@ mod scheduled;
 mod search;
 mod sections;
 mod slow_mode;
+mod soundboard;
 mod stickers;
 mod stopping;
 mod terminal;

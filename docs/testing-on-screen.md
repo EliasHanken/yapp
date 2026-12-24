@@ -70,6 +70,10 @@ anyone writing UI:
   instead, or type yourself:
   `target/debug/yapp-cli --server http://127.0.0.1:7292 --data-dir target/sandbox/bob send
   "Dev Collective/general" "hello"` (bob's folder exists once `sandbox.sh app bob` ran).
+- **The system's file dialogs** aren't part of the app, so the tools don't reach them. Start
+  the app with `YAPP_TEST_PICK=/path/a:/path/b` and it picks those files instead (all of them
+  for a message, else the next one each time); with `YAPP_TEST_SAVE=/folder` it saves there.
+  Debug builds only; see [running.md](running.md).
 - **Keys go to the app only while it has focus**; in the background some keys are lost.
 - **Two sandbox windows share the app's identity**, so tools may find only one. Test one
   account at a time, or capture a window by its process id (the pid files in

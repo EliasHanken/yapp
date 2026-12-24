@@ -10,8 +10,8 @@ use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
     FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS,
-    ROLES, ROOMS, SECTIONS, TERMINAL, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING, VOICE_RECLAIM,
-    WELCOME, WELCOME_TO_DO, header_names,
+    ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING,
+    VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub struct ClientFeatures {
     /// `channel.bans.v1`: it keeps people out of channels, and says where someone keeps
     /// you out.
     pub channel_bans: bool,
+    /// `soundboard.v1`: it lists and plays a workspace's sounds.
+    pub soundboard: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
     pub terminals: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
@@ -104,6 +106,7 @@ impl ClientFeatures {
             voice_host: named(VOICE_HOST),
             rooms: named(ROOMS),
             channel_bans: named(CHANNEL_BANS),
+            soundboard: named(SOUNDBOARD),
             terminals: named(TERMINAL),
             passkeys: named(PASSKEYS),
             roles: named(ROLES),

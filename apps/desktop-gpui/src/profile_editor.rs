@@ -19,9 +19,9 @@ use std::path::PathBuf;
 use changes::{Changed, ImageChange, Shown, StatusChange};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, Global,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render,
-    Role, StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window,
-    div, img, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Render, Role,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
 use yapp_domain::{ProfileColour, ProfileImageId, UserId};
@@ -30,6 +30,7 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::avatar::{self, BannerFile, Paint, ProfileImages, Ring, corner};
 use crate::errors;
+use crate::file_dialog;
 use crate::icons::{Icon, icon};
 use crate::profile_card::{self, BANNER_ROOM, PICTURE, Under};
 use crate::remote::Remote;
@@ -544,17 +545,9 @@ impl ProfileEditor {
         if self.busy {
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = picked.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| this.picked(which, path, cx));
