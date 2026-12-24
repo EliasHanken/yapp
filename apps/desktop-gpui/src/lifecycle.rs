@@ -1,7 +1,8 @@
 //! The window's life. On macOS an app keeps running without windows, so closing YAPP's
 //! window hides the app instead of destroying the window: the connection, unread state
 //! and notifications carry on, and clicking the Dock icon brings the window back as it
-//! was. Elsewhere there's no Dock to come back from, so closing the window quits.
+//! was. Windows has an icon by the clock for that (`staying.rs`). Where there's nothing to
+//! come back from, closing the window quits.
 //!
 //! The window opens centered on the main display, or on the one `YAPP_DISPLAY` names
 //! (for development: a spare screen to test on); the displays are logged at start.
@@ -14,6 +15,9 @@ use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window
 pub(crate) enum PutAway {
     /// Closing the window hid the app.
     WindowClosed,
+    /// Closing the window left YAPP as the icon by the clock, which says what's on: your
+    /// camera and what you share go on.
+    ByTheClock,
     /// The screen locked (`screen_lock.rs` hears of this and what's below).
     ScreenLocked,
     /// The computer is going to sleep, or its screens did. With no password asked for
@@ -40,10 +44,12 @@ pub fn manage(window: &Window, cx: &mut App) {
     }
 }
 
-/// Closing `window` quits, which may ask first.
+/// Closing `window` quits, which may ask first, unless YAPP stays by the clock.
 pub(crate) fn quit_on_close(window: &Window, cx: &App) {
-    window.on_window_should_close(cx, |_, cx| {
-        crate::quitting::quit(cx);
+    window.on_window_should_close(cx, |window, cx| {
+        if !crate::staying::put_away(window, cx) {
+            crate::quitting::quit(cx);
+        }
         false
     });
 }
@@ -61,8 +67,15 @@ pub(crate) fn hide_on_close(window: &Window, cx: &App, hide: impl Fn(&mut App) +
 /// one. Registered with the application at start.
 pub fn bring_back(cx: &mut App) {
     if let Some(&MainWindow(main)) = cx.try_global::<MainWindow>() {
-        let _ = main.update(cx, |_, window, _| window.activate_window());
+        let _ = main.update(cx, |_, window, cx| crate::staying::come_forward(window, cx));
     }
+    cx.activate(true);
+}
+
+/// Bring the main `window` to the front, wherever it is: behind others, minimized or put
+/// away.
+pub(crate) fn come_forward(window: &mut Window, cx: &mut App) {
+    crate::staying::come_forward(window, cx);
     cx.activate(true);
 }
 

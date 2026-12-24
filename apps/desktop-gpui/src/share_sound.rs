@@ -91,7 +91,7 @@ fn goes_along(of: &SoundOf) -> String {
 /// leaves what you share in front of you.
 fn put_away_note(away: PutAway) -> Option<&'static str> {
     match away {
-        PutAway::WindowClosed => None,
+        PutAway::WindowClosed | PutAway::ByTheClock => None,
         PutAway::ScreenLocked => Some("The sound turned off when the screen locked."),
         PutAway::Asleep => {
             Some("The sound turned off when the computer or its screen went to sleep.")

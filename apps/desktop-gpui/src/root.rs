@@ -133,8 +133,7 @@ impl Root {
                 while let Some(arrival) = links.recv().await {
                     let delivered = this.update_in(cx, |this, window, cx| match arrival {
                         Arrival::Show => {
-                            window.activate_window();
-                            cx.activate(true);
+                            crate::lifecycle::come_forward(window, cx);
                         }
                         Arrival::Invite(invite) => this.invite_arrived(invite, window, cx),
                     });
@@ -249,6 +248,9 @@ impl Root {
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
         });
+        if !fixture {
+            crate::staying::follow(&shell, cx);
+        }
         // A fixture is in no call.
         crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
         // A fixture has nowhere to send a picture.
@@ -261,8 +263,7 @@ impl Root {
                 if let Screen::Chat { view, .. } = &this.screen {
                     view.update(cx, |v, cx| v.select_channel(channel, cx));
                 }
-                window.activate_window();
-                cx.activate(true);
+                crate::lifecycle::come_forward(window, cx);
             })
         });
         self.screen = Screen::Chat {

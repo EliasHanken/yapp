@@ -70,14 +70,15 @@ fn shipped_on(os: &str) -> bool {
 }
 
 /// What to say when your camera turned off because the app went `away`: nothing would
-/// have shown that it's on.
-fn put_away_note(away: PutAway) -> &'static str {
-    match away {
+/// have shown that it's on. None where something does, so it stays on.
+pub(crate) fn put_away_note(away: PutAway) -> Option<&'static str> {
+    Some(match away {
+        PutAway::ByTheClock => return None,
         PutAway::WindowClosed => "Your camera turned off when you closed the window.",
         PutAway::ScreenLocked => "Your camera turned off when the screen locked.",
         PutAway::Asleep => "Your camera turned off when the computer or its screen went to sleep.",
         PutAway::SwitchedUser => "Your camera turned off when you switched users or disconnected.",
-    }
+    })
 }
 
 /// A camera tile's width on the stage, as a share's; it keeps a 16:9 shape.
@@ -216,8 +217,8 @@ pub(crate) struct YourCameraNote {
     seen: YourCamera,
     /// Why it stopped or couldn't start, until you close it or turn it on again.
     pub note: Option<String>,
-    /// Turned off as the app went so from your sight, which is said once it's off.
-    put_away: Option<PutAway>,
+    /// Turned off as the app went from your sight, which is said so once it's off.
+    put_away: Option<&'static str>,
     /// Why your effect isn't running as chosen, as last seen.
     effect: Option<CameraEffectFallback>,
     /// The same, until you close it.
@@ -232,7 +233,7 @@ impl YourCameraNote {
             return;
         }
         let put_away = match now {
-            YourCamera::Stopped(_) => self.put_away.take().map(|a| put_away_note(a).to_owned()),
+            YourCamera::Stopped(_) => self.put_away.take().map(str::to_owned),
             // It never got to be on its way.
             YourCamera::Off => {
                 self.put_away = None;
@@ -248,10 +249,10 @@ impl YourCameraNote {
         self.seen = now;
     }
 
-    /// Your camera, which is `now` on or on its way, is being turned off because the app
-    /// went `away`.
-    pub(crate) fn put_away(&mut self, away: PutAway, now: YourCamera) {
-        self.put_away = Some(away);
+    /// Your camera, which is `now` on or on its way, is being turned off for `why`: the app
+    /// was put away.
+    pub(crate) fn put_away(&mut self, why: &'static str, now: YourCamera) {
+        self.put_away = Some(why);
         // The news of it may not have been here yet.
         self.seen = now;
     }
@@ -443,7 +444,8 @@ mod tests {
     fn a_camera_is_said_to_be_off_only_once_its_closed() {
         let mut yours = YourCameraNote::default();
         yours.changed(ON);
-        yours.put_away(PutAway::ScreenLocked, ON);
+        let why = put_away_note(PutAway::ScreenLocked).expect("a lock ends it");
+        yours.put_away(why, ON);
         yours.changed(YourCamera::Stopping);
         assert_eq!(yours.note, None, "its light may still be on");
         yours.changed(YourCamera::Stopped(CameraStop::You));

@@ -24,6 +24,8 @@ const NOT_SETTINGS: [&str; 3] = ["Crash now (dev)", "On this device", "Video"];
 #[gpui::test]
 fn every_setting_can_be_found(cx: &mut TestAppContext) {
     let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
+    // Whether to stay by the clock is only offered where YAPP can.
+    cx.update(|_, cx| crate::staying::tests::pretend(cx));
     let mut wrong = Vec::new();
     for tab in ALL_TABS {
         cx.update(|_, cx| {

@@ -100,9 +100,13 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-# Hearing that the screen locked or the computer sleeps (src/screen_lock/windows.rs);
-# already in the tree through GPUI, at the same version.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+# Hearing that the screen locked or the computer sleeps (src/screen_lock/windows.rs), and
+# the icon by the clock (src/staying/windows.rs); already in the tree through GPUI, at the
+# same version.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The window behind GPUI's handle, to hide it while YAPP stays by the clock. Already in the
+# tree through GPUI.
+raw-window-handle = "0.6"
 
 [features]
 # Compile Metal shaders at startup instead of at build time. On by default because the

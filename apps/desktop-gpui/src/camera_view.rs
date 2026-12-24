@@ -17,7 +17,7 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use crate::call_button;
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
-    previews_first, start_error,
+    previews_first, put_away_note, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::icons::{Icon, icon};
@@ -275,9 +275,12 @@ impl Shell {
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
         }
+        let Some(why) = put_away_note(away) else {
+            return;
+        };
         let now = self.client.camera();
         if matches!(now, YourCamera::On | YourCamera::Starting) {
-            self.your_camera.put_away(away, now);
+            self.your_camera.put_away(why, now);
         }
         // Whatever shows: this also takes back what is on its way.
         self.stop_camera(cx);
