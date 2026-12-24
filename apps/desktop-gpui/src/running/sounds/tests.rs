@@ -383,7 +383,11 @@ fn a_wrong_file_leaves_the_one_there_is_and_its_part(cx: &mut TestAppContext) {
     assert_eq!(part, Some((200, 5_000)));
     let path = p.dir.path().join("song.mp3");
     std::fs::write(&path, b"ID3 and so on").unwrap();
-    p.on_form(|f, cx| f.take_file(path, cx));
+    p.on_form(|f, cx| {
+        f.take_file(path, cx);
+        f.choose_file(cx);
+    });
+    assert!(!p.cx.did_prompt_for_paths(), "one at a time");
     assert_eq!(p.part(), part, "while the other is read");
     p.click("sound-save");
     let waits = p.problem().unwrap();
@@ -396,6 +400,8 @@ fn a_wrong_file_leaves_the_one_there_is_and_its_part(cx: &mut TestAppContext) {
     let why = bounds(&mut p, "sound-refused");
     let gap = f32::from(why.top() - button.bottom());
     assert!((0.0..=20.0).contains(&gap), "{gap}");
+    p.click("sound-choose");
+    assert!(p.cx.did_prompt_for_paths(), "now it can be another");
 
     let path = p.wav("bell.wav", 2_000);
     p.on_form(|f, cx| f.take_file(path, cx));
