@@ -3,11 +3,11 @@
 The founder's vision (2026-12-24): a channel for admins with a view of a game server and bots that look after it. When it
 goes down, a bot checks. If the bot can't find out, someone's AI on that machine looks, comes back with a fix, and an admin
 says yes, technical or not. The same parts should serve a home or anything else. We build the architecture, people build
-what goes in it with their own AI, and the rules are strict. **Status: a proposal, nothing built.** Second version, after
-two reviews (section 11).
+what goes in it with their own AI, and the rules are strict. **Status: approved by the founder (2026-12-24), nothing built.**
+Second version, after two reviews (section 11).
 
-It builds on [the panels plan](2026-12-23-app-panels.md) (approved 2026-12-23), which keeps its rules for general parts. Our
-code was read on main at 4a7b378c and f36d6429. **Not checked** marks what nobody has tried, and sizes are guesses.
+**How steps 1 to 3 are built is in [the build spec](2026-12-23-app-panels.md)**, and where the two differ on those steps, the
+spec is right. This one says why, the order, and steps 4 to 8. Our code was read on main at 4a7b378c and f36d6429. **Not checked** marks what nobody has tried, and sizes are guesses.
 
 **In short.** Panels need one big new part, the **ask**: chosen people say yes to one exact thing, and it happens once. If a
 machine does it, **the machine writes the card**, from a short list that YAPP, the bot and an AI can't make longer. If only
@@ -187,37 +187,18 @@ comes a one-time command that a second person reads whole, on section 5's signat
 
 ## 7. Making one with your own AI
 
-This is the normal way in. Ada can't code and has an AI.
+This is the normal way in: Ada can't code and has an AI. YAPP gives a text to copy for it, a small helper that has the token
+and does the hard parts, a way to try the panel before others see it, and errors that say what to change. All of it is in
+[the build spec, section 7](2026-12-23-app-panels.md#7-make-your-own-with-your-own-ai-step-2). What comes on top later:
 
-1. **Panels › Make your own › Copy for your AI.** One page: the shape of a page and of a list, the limits, two whole examples,
-   the system and languages of Ada's machine, and what an AI must never do. No secrets, no names from the workspace.
-2. **The AI writes a small folder:** a program, a list, and the app's words. The program only does this, in any language:
+- **Turning on a machine's list** (step 4), as in section 4. The hardest part to understand, and the shortest.
+- **Share as one file** (step 6) leaves out tokens, addresses and machine names. A copy gets a new app id, and its list is only
+  a proposal that the next owner turns on. An update shows the difference first, and the version before is kept.
 
-   ```json
-   {"fresh_for": 180,
-    "rows": [{"id": "state", "title": "Server", "value": "Running", "tone": "good"},
-             {"id": "memory", "title": "Memory", "value": "3.6 of 4 GB", "progress": 0.9}],
-    "actions": ["restart"]}
-   ```
-
-   It prints a page. A press comes in as one line of JSON. The helper has the token, connection, timers, retries and ids.
-3. **YAPP checks it** (`yapp-cli app check`, or the same in the app). It lists every mistake with its field, as the
-   manifest reader does today (`crates/app-manifest`), in plain words, with **Copy for your AI**.
-4. **A preview without a server,** in the app: well, empty, quiet, long names, narrow, and a pretend yes.
-5. **Turn on the list,** as in section 4. The hardest part to understand, and the shortest.
-6. **It keeps running:** starts with the machine, shows the difference before an update, keeps the version before, one off
-   switch. **Share as one file** leaves out tokens, addresses and machine names. A copy gets a new app id, and its list is
-   only a proposal that the next owner turns on.
-
-**The page for AIs, the schema and the checker are made from the same Rust types**, or they drift apart. **What we never
-leave to an AI:** tokens, checking receipts, running once, turning on the list, saying yes, judging danger.
+**What we never leave to an AI:** tokens, checking receipts, running once, turning on the list, saying yes, judging danger.
 
 **An AI at work** comes in through `yapp-cli app mcp`, with only `look`, `ask` and `say`. Whoever runs it pays for it and
 keeps its key. What it writes carries "from an AI Bo runs", because the bridge says so. A bot that hides it can.
-
-**What the panel's parts still need:** action fields with lowest, highest and unit (command options have the kinds already),
-a real time in a row, drawn in the reader's own zone, private answers with blocks, a button in a row that doesn't count
-against the 15, and bots that make YAPP events.
 
 ## 8. The same parts, again and again
 
@@ -257,16 +238,16 @@ Each step is useful alone. Charts, forms and bots making events come from the pa
 
 | Step | What | Size | Go on if |
 |---|---|---|---|
-| **0** | **Server watch from today's parts:** a widget, "it's down" edited in place, "I'm on it". A `yapp-cli` download (releases have none today). Can start before panels | S, 2 PRs | A friend runs it for two weeks, and would miss it |
-| **1** | Panels 1a to 1c with **Scores**, as planned | as planned | People open the tab |
-| **2** | **Make your own:** panels slice 3 before 2, print a page and the helper on all three systems, the page for AIs, the checker, the quiet line. Then the preview | L, 5 PRs | Two people made one without us. If not, **stop here**: panels are worth it alone |
-| **3** | **A bot's promise.** ADR and threat rows, read by someone who didn't write them. The ask, its card, the rules page, 24 hours, What happened, Stop everything | L, 4 PRs | Yes and No are both used. If each yes comes within a second, rethink |
-| **4** | **The machine's list, on Linux:** named machines, runner, three verbs, turning on, key file, restored backup | L, 5 PRs, security review | Nothing ran twice, also with the plug pulled in tests |
+| **0** | **Our own lab**, with a pretend Linux machine and a game server to break, and **Server watch from today's parts**: a widget, "it's down" edited in place, "I'm on it". A `yapp-cli` download (releases have none today). Can start before panels | S, 2 or 3 PRs | It works in the lab. Then a friend runs it for two weeks, and would miss it |
+| **1** | Panels, with **Scores** ([spec](2026-12-23-app-panels.md#12-slices-one-pull-request-each), 1a to 1f) | L, 6 PRs | People open the tab |
+| **2** | **Make your own** (spec, 2a to 2i): try it in private, the helper on all three systems, the text for AIs, the checker, presses that wait, the quiet line | L, 9 PRs | Two people made one without us. If not, **stop here**: panels are worth it alone |
+| **3** | **A bot's promise** (spec, 3a to 3f). ADR and threat rows, read by someone who didn't write them. The ask, its card, the rules page, 24 hours, What happened, Stop everything | L, 6 PRs | Yes and No are both used. If each yes comes within a second, rethink |
+| **4** | **The machine's list, on Linux:** named machines, runner, three verbs, turning on, key file, restored backup. Its tests run against the lab's machine | L, 5 PRs, security review | Nothing ran twice, also with the plug pulled on a virtual machine (a container can't show that) |
 | **5** | **Your AI comes in:** `yapp-cli app mcp` | S to M | **The whole story works here** |
 | **6** | **macOS and Windows** for the runner, share as one file, private answers with blocks | L | Tried on real machines |
 | **7** | **Console** | M, 2 or 3 PRs | People open it when something is wrong |
 | **8** | **What can't be undone, and any program:** the approver's device signs. Own ADR, outside look | L | |
-| **9** | Perhaps: files from people to a bot, a press kept until the bot is back (never for an ask), one-time commands | M each | People ask |
+| **9** | Perhaps: files from people to a bot, one-time commands | M each | People ask |
 
 **Where the idea is weak**
 
@@ -295,15 +276,14 @@ person". The story's fix is now more memory, which can be undone, not deleting b
 - *Holding back a bot's promises until step 8 as well,* since a sent reply can't be undone either: no, see section 5.
 - *Dropping a folder into the app is the only way in:* the app and `yapp-cli app check` are the same check, since many AIs can
   run a command and fix their own mistakes.
-- *Files to a bot and kept presses now:* step 9. The five examples work without them.
+- *Files to a bot now:* step 9. Presses that wait moved to step 2, since a team's panel on a laptop needs them.
 - *A flow builder, marketplace, hosting, key store, payments, public forms, tables, drawing:* left out, as advised.
 
 ## 12. For the founder
 
-1. **Whose server do we try step 0 on?** *My pick: a friend's, where people play every week.*
-2. **The machine's list on Linux first, Windows and macOS at step 6?** *Yes.* Pages and promises work everywhere before that.
-3. **Which example do people copy first?** *The sports team.* It needs no machine and shows this isn't only for servers.
-4. **May we pay someone outside to look before step 8?** *Yes, and the founder sees the price first.*
+**Answered:** we try it in our own lab first, on a Linux machine in Docker, and on a friend's server after that (2026-12-24).
+**Still open:** Linux first for the machine's list, the first example to copy, and a paid look from outside before step 8. They
+stand with a pick in [the spec, section 14](2026-12-23-app-panels.md#14-choices).
 
 **Settled from the first version, as recommended:** a small try first, an AI's idea off the list is advice only, one admin is
 enough and two is a choice, admins watch consoles first, and we make the runner. **Decided here:** the word is **ask**. No new
