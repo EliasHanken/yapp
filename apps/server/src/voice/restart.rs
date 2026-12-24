@@ -152,6 +152,7 @@ pub async fn reclaim(
     // far as they may share.
     let now = OffsetDateTime::now_utc();
     let arrival = Arrival {
+        turn: asked,
         self_mute: req.self_mute || !may.speak,
         self_deaf: req.self_deaf,
         sharing: (req.sharing.filter(|_| may.share_screen)).map(|share| ShareDto {
@@ -160,7 +161,7 @@ pub async fn reclaim(
         }),
     };
     (state.hub)
-        .reclaim_seat(user, session, channel, asked, arrival, call)
+        .reclaim_seat(user, session, channel, arrival, call)
         .map_err(refused)?;
     state.hub.hold_to(user, channel, turn, may);
     // As when joining: something may have changed since, before there was a seat to hold

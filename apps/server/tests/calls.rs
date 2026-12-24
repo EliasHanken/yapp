@@ -21,12 +21,13 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, UserId};
 use yapp_protocol::gateway::{RingDto, RingEnd, ServerFrame};
 use yapp_protocol::http::{
-    CallRecordDto, HistoryResponse, JoinVoiceResponse, MessageDto, OpenDirectResponse,
-    RateLimitKind, SearchResponse,
+    CallRecordDto, CreateChannelResponse, HistoryResponse, JoinVoiceResponse, MessageDto,
+    OpenDirectResponse, RateLimitKind, SearchResponse,
 };
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
 use yapp_server::calls::JoinPause;
+use yapp_server::hub::Arrival;
 use yapp_server::testing::{add_member, insert_user};
 
 const CALLS: &[&str] = &["resume.v1", "voice.v1", "calls.v1"];
@@ -547,6 +548,39 @@ async fn a_block_landing_while_a_call_starts_leaves_no_ring(pool: PgPool) {
     }
 }
 
+/// Her app gave up on the call, and she left or went elsewhere: the call doesn't start after
+/// all, nobody is rung, and she stays where she is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_that_comes_through_after_she_moved_on_doesnt_start(pool: PgPool) {
+    let (config, pause) = pausing();
+    let c = Ctx::with_config(pool, config).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let dm = c.conversation(&alice, &[c.s.bob]).await;
+    let path = format!("/v1/workspaces/{}/channels", c.s.ws_a);
+    let lounge = json!({ "name": "lounge", "kind": "public", "medium": "voice" });
+    let made = c.post_json(&alice, &path, &lounge).await;
+    let lounge = made
+        .json::<CreateChannelResponse>()
+        .await
+        .unwrap()
+        .channel
+        .id;
+    let (_alice_ws, _) = c.device(&alice).await;
+    let (mut bob_ws, _) = c.device(&bob).await;
+    for elsewhere in [None, Some(lounge)] {
+        let joining = paused_join(&c, &alice, dm);
+        pause.reached().await;
+        match elsewhere {
+            None => c.leave(&alice).await,
+            Some(room) => assert_eq!(c.join(&alice, room).await.status(), StatusCode::OK),
+        }
+        pause.release();
+        assert_eq!(joining.await.unwrap(), StatusCode::BAD_REQUEST);
+        assert_eq!(c.srv.state().hub.voice_channel_of(c.s.alice), elsewhere);
+    }
+    assert!(next_call_frame(&mut bob_ws, QUIET).await.is_none());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_block_landing_while_a_one_to_one_call_starts_refuses_it(pool: PgPool) {
     let (config, pause) = pausing();
@@ -1003,7 +1037,7 @@ async fn a_decline_before_the_ring_sounds_tells_nobody(pool: PgPool) {
             c.s.alice,
             yapp_domain::SessionId::from_uuid(session),
             group,
-            (false, false),
+            Arrival::new(hub.seat_turn(), false, false),
             &[c.s.bob, c.s.carol],
             || Ok(std::time::Instant::now()),
         )

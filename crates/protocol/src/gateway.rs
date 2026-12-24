@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{
-    ChannelId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status, UserId, WorkspaceId,
+    ChannelId, InstallationId, InteractionId, MessageId, Presence, ReactionEmoji, Seq, Status,
+    UserId, WorkspaceId,
 };
 
 use crate::channel_events::EventChange;
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
+use crate::panels::PanelWent;
 use crate::polls::PollChange;
 use crate::profile::StatusTextDto;
 
@@ -399,7 +401,13 @@ pub enum ServerFrame {
     /// A bot answered your interaction (M3 slice 5): stop waiting for it. Sent only to
     /// your own connections.
     #[serde(rename = "interaction.answered")]
-    InteractionAnswered { interaction_id: InteractionId },
+    InteractionAnswered {
+        interaction_id: InteractionId,
+        /// The bot's message to open, for someone still on the panel they pressed on
+        /// (`panels.v1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take_there: Option<MessageId>,
+    },
     /// A bot's answer to your interaction that only you see (M3 slice 5). Sent only to
     /// your own connections, never stored: keep it in memory for as long as you show it.
     #[serde(rename = "message.ephemeral")]
@@ -408,6 +416,23 @@ pub enum ServerFrame {
     /// `GET /v1/channels/{id}/widgets` again if you show them.
     #[serde(rename = "widgets.changed")]
     WidgetsChanged { channel_id: ChannelId },
+    /// Which panels a channel has changed (`panels.v1`): fetch its list again. `went` says
+    /// why one isn't there any more, for someone looking at it.
+    #[serde(rename = "panels.changed")]
+    PanelsChanged {
+        channel_id: ChannelId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        went: Vec<PanelWent>,
+    },
+    /// A panel has a new page (`panels.v1`): fetch it. Sent only to devices that fetched it
+    /// lately.
+    #[serde(rename = "panel.changed")]
+    PanelChanged {
+        channel_id: ChannelId,
+        installation_id: InstallationId,
+        panel_id: String,
+        rev: u64,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -565,6 +590,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "interaction.answered",
     "message.ephemeral",
     "widgets.changed",
+    "panels.changed",
+    "panel.changed",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

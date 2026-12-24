@@ -998,7 +998,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
-        ServerFrame::InteractionAnswered { interaction_id } => {
+        ServerFrame::InteractionAnswered { interaction_id, .. } => {
             if let Some(channel) = sh.interactions.answered(interaction_id) {
                 crate::interactions::changed(&sh.events, channel);
             }
@@ -1006,6 +1006,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::WidgetsChanged { channel_id } => {
             let _ = sh.events.send(ClientEvent::WidgetsChanged { channel_id });
         }
+        // The app doesn't name `panels.v1` yet (slice 1c), so no server sends these.
+        ServerFrame::PanelsChanged { .. } | ServerFrame::PanelChanged { .. } => {}
         ServerFrame::EphemeralMessage(answer) => {
             let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
             crate::interactions::changed(&sh.events, channel);

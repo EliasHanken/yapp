@@ -354,6 +354,7 @@ impl IntoResponse for AppError {
                 message,
                 limit,
                 user_id,
+                problems: Vec::new(),
             },
         };
         let mut resp = (self.status(), Json(body)).into_response();

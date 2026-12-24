@@ -16,8 +16,8 @@ use yapp_protocol::http::ReclaimVoiceRequest;
 use yapp_protocol::http::VoiceStateDto;
 
 use super::{
-    JoinTicket, Joining, Voices, direct_with_seat, expire_echoes_later, learn_unknown, tell,
-    voice_changed,
+    JoinTicket, Joining, Voices, direct_with_seat, expire_echoes_later, give_up_seat,
+    learn_unknown, tell, voice_changed,
 };
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
@@ -71,7 +71,7 @@ impl Voices {
         let restarted = run.is_some() && run != state.run;
         state.run = run;
         if restarted {
-            state.asked_back = None;
+            state.seat_may_come = None;
         }
         let Some(here) = state.here else {
             state.reclaiming = None;
@@ -101,9 +101,7 @@ impl Voices {
         if state.snapshot_due {
             return Ask::SeatsFirst;
         }
-        let ticket = state.begin_join(channel, false);
-        state.asked_back = Some(channel);
-        Ask::Now(ticket)
+        Ask::Now(state.begin_join(channel, false))
     }
 
     /// Your seat, on any device, once the seats have come on `connection`; `None` until
@@ -127,17 +125,6 @@ impl Voices {
         }
         state.call_lost(channel);
         Some(channel)
-    }
-
-    /// The server gave a seat in `channel` back to this device after it was done there: to
-    /// be given up now.
-    fn left_meanwhile(&self, channel: ChannelId) -> bool {
-        let mut state = self.lock();
-        let left = state.here.is_none() && state.left == Some(channel);
-        if left {
-            state.unwanted = None;
-        }
-        left
     }
 
     #[cfg(feature = "testing")]
@@ -251,12 +238,10 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
                 voice_changed(&sh);
                 // What the server offered before it restarted is over.
                 direct_with_seat(&sh, channel, back.direct, offers);
-                let told = match sh.voice.left_meanwhile(channel) {
-                    true => sh.api.leave_voice().await.map_err(Into::into),
-                    // Changed while asking.
-                    false => tell(&sh).await,
-                };
-                if let Err(e) = told {
+                // Left while asking, with the gateway's word on the seat here already.
+                give_up_seat(&sh);
+                // Changed while asking.
+                if let Err(e) = tell(&sh).await {
                     tracing::warn!(error = %e, "telling the server a change made while taking a seat back failed");
                 }
                 return;

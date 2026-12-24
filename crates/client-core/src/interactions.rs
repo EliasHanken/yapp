@@ -360,6 +360,7 @@ impl ClientHandle {
             installation_id: widget.installation_id,
             widget_id: widget.widget_id.clone(),
             custom_id: custom_id.to_owned(),
+            row: None,
         };
         let what = Use {
             target: InteractionTarget::WidgetButton {

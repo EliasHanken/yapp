@@ -96,7 +96,7 @@ pub enum ButtonStyle {
 }
 
 impl ButtonStyle {
-    fn is_secondary(&self) -> bool {
+    pub(crate) fn is_secondary(&self) -> bool {
         *self == ButtonStyle::Secondary
     }
 }
@@ -278,11 +278,15 @@ pub enum InteractRequest {
         custom_id: String,
         value: String,
     },
-    /// Press button `custom_id` in an app's widget in this channel (M3 slice 6).
+    /// Press button `custom_id` in an app's widget in this channel (M3 slice 6), or on its
+    /// panel there ([`crate::panels`]), whose id is then `widget_id`.
     WidgetButton {
         installation_id: InstallationId,
         widget_id: String,
         custom_id: String,
+        /// The row it's on, if it's a row's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
 }
 
@@ -333,10 +337,13 @@ pub enum InteractionAction {
         custom_id: String,
         value: String,
     },
-    /// Pressed button `custom_id` in widget `widget_id` in the channel (M3 slice 6).
+    /// Pressed button `custom_id` in widget or panel `widget_id` in the channel (M3 slice 6).
     WidgetButton {
         widget_id: String,
         custom_id: String,
+        /// The row it's on, if it's a row's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
     /// Something a newer server lets people do: answered by no handler. Never sent.
     #[serde(other)]
@@ -356,6 +363,10 @@ pub struct BotAnswerRequest {
     pub components: Vec<ComponentDto>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// Take the person who pressed to this message, if they're still on the panel they
+    /// pressed on (`panels.v1`). Only with a message in the channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_there: bool,
 }
 
 impl BotAnswerRequest {

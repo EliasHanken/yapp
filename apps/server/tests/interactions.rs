@@ -186,7 +186,7 @@ async fn next_interaction(ws: &mut Ws) -> InteractionData {
 
 async fn answered(ws: &mut Ws) -> InteractionId {
     next_matching(ws, "interaction.answered", |f| match f {
-        ServerFrame::InteractionAnswered { interaction_id } => Some(interaction_id),
+        ServerFrame::InteractionAnswered { interaction_id, .. } => Some(interaction_id),
         _ => None,
     })
     .await

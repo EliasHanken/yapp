@@ -155,10 +155,11 @@ impl<'a> Reader<'a> {
                 Some(c) if c.medium == ChannelMedium::Voice => format!("Voice channel {}", c.name),
                 Some(c) => format!("Channel {}", c.name),
             },
-            // A button says itself; the rest says nothing.
-            WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
-                return None;
-            }
+            // A button says itself, a card holds no rows, and the rest says nothing.
+            WidgetNode::Button { .. }
+            | WidgetNode::Rows { .. }
+            | WidgetNode::Divider
+            | WidgetNode::Unknown(_) => return None,
         })
     }
 }

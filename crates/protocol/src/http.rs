@@ -10,6 +10,7 @@ use yapp_domain::{
 };
 
 use crate::look::LookDto;
+use crate::panels::PageProblem;
 use crate::profile::StatusTextDto;
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -1261,6 +1262,9 @@ pub struct ErrorDetail {
     /// With `aside_unreachable`: whom to leave out, if they're in the call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<UserId>,
+    /// With `invalid_page`: all that's wrong with it, 20 at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<PageProblem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1374,6 +1378,9 @@ pub enum ErrorCode {
     /// Someone can't be talked to aside (`voice.aside.v1`); the message and `user_id` name
     /// them if they're in the call. One answer for every reason, a block too. `409`.
     AsideUnreachable,
+    /// A bot's page for its panel can't be shown (`panels.v1`): `problems` says where, what
+    /// and what to change. `400`.
+    InvalidPage,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
     Unknown,

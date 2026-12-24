@@ -1,8 +1,9 @@
 # App panels, and making your own: the build spec
 
-**Status: approved by the founder** (panels 2026-12-23; the whole and its order 2026-12-24: "this is the plan"). Nothing
-is built. Building starts right after 0.0.7. Three choices are still open (section 14) and written here with a pick. A
-second reader's points, as a builder and as someone misusing it, are worked in (2026-12-24).
+**Status: approved by the founder** (panels 2026-12-23; the whole and its order 2026-12-24: "this is the plan"). Slice 1a
+is being built, the rest starts right after 0.0.7. Three choices are still open (section 14) and written here with a pick.
+A second reader's points, as a builder and as someone misusing it, are worked in, and what the test lab's bot couldn't do
+well (2026-12-24).
 
 **Two documents, one truth.** This one says **how** steps 1 to 3 are built. [Panels, asks and
 consoles](2026-12-24-panels-and-consoles.md) says **why**, the order of all steps, and steps 4 to 8. Where they differ on
@@ -77,26 +78,37 @@ pub struct PanelRow {
     pub note: Option<String>,                // up to 120, under the title
     pub value: Option<String>,               // up to 24, on the right: "14", "−4°", "1 h 12 min"
     pub value_note: Option<String>,          // up to 40, under the value
-    pub at: Option<OffsetDateTime>,          // instead of value: a moment, in the reader's own zone
-    pub tone: Option<Tone>,                  // good, busy, warning, bad, off: a shape and a colour on the value
+    pub at: Option<OffsetDateTime>,          // a moment, in the reader's own zone: below
+    pub tone: Option<RowTone>,               // good, busy, warning, bad, off, unsure: a shape and a colour on the value
     pub bar: Option<u8>,                     // 0 to 100. The bot decides what full means
-    pub button: Option<RowButton>,           // custom_id, label, style. A press names its row, so all may say "in"
+    pub button: Option<RowButton>,           // custom_id, label, style, on: below
 }
 ```
 
+- **`at`** is the value when there's none ("18:00"). With a value it stands under it, after `value_note`: "Down", and
+  below it "since 20:41". A server, a lift that leaves, a task that's due.
+- **`tone`:** `warning` is "runs, but something's wrong". `unsure` is "we don't know": a machine nobody can reach, a guest
+  who hasn't answered, a parcel without news. Without a value the shape stands alone, and a screen reader says the word.
+- **`on`** lists the people the button is on for. For them it's drawn as pressed in, with a tick, and read as "pressed".
+  The bot decides what the next press does. "I'm in", "I'm on it", a vote, a seat. The ids are as open as those in
+  `people`.
+- **A press names its row,** so every row's button may be called "in".
+
 **The 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
 money, star. Ten are new files in `assets/icons`, from the set we have. Both lists will grow, and one value an app doesn't
-know would fail the whole page (`kinds.rs` reads a known block strictly). So `RowIcon` and `Tone` end in `#[serde(other)]
-Unknown`, as `ButtonStyle` does: drawn as no icon and no tone, and refused from bots.
+know would fail the whole page (`kinds.rs` reads a known block strictly). So `RowIcon` and `RowTone` end in
+`#[serde(other)] Unknown`, as `ButtonStyle` does: drawn as no icon and no tone, and refused from bots.
 
-The app lines up the columns, marks the reader's own row ("You"), and moves a row that changed place, unless motion is
+The app lines up the columns, marks the reader's own row, and moves a row that changed place, unless motion is
 reduced. It never sorts or counts. A person the reader can't see is "Someone else", with no picture, by the rule `people`
-follows today (`cards::Reader`).
+follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
+"You" in `lead` or `title`, so the word alone says nothing.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
-`MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 100 people.
-Outside rows each `custom_id` is used once. Cards and widgets keep theirs, and **rows are refused in them**: an older app
-would leave a hole there.
+`MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
+those on rows and in `on` too. Outside rows each `custom_id` is used once. Cards and widgets keep theirs, and **rows are
+refused in them**: an older app would leave a hole there. What buttons learn later goes on a row's button only, so widgets
+and cards stay as they are.
 
 **Link:** `label` and an `https` address, at most 10. The real host is always written beside the label, and the app asks
 before the first visit, as `links.rs` does for misleading links. The app fetches nothing from it.
@@ -117,13 +129,13 @@ one of our own tab names (Chat, Panels, Details) or hold a word that app names c
 checked for it today).
 
 **The wire, all of it built in 1a** (`crates/protocol/src/panels.rs`, a golden file for each), so server and app are built
-against the same thing. `quiet_since`, `added_by`, `why`, `went` and `take_there` may be left out.
+against the same thing. `quiet_since`, `added_by`, `why`, `went`, `take_there` and `mended` may be left out.
 
 ```
 GET /v1/bot/panels                                  where people added it
     {"panels": [{"channel_id", "panel_id", "state": "shown", "rev": 41}]}
 PUT /v1/bot/channels/{id}/panels/{panel_id}         fresh_for: 60 to 604,800 seconds, may be left out
-    {"content": [...], "fresh_for": 180}  ->  {"rev": 42, "changed": true}
+    {"content": [...], "fresh_for": 180}  ->  {"rev": 42, "changed": true, "mended": [...]}
 DELETE the same                                     back to "nothing here yet"; the tab stays  ->  {"rev": 43}
 
 GET /v1/channels/{id}/panels                        state: shown, trying. why (it isn't running): stopped, bot_left
@@ -164,19 +176,29 @@ in `ErrorDetail`, at most 20:
 {"at": "content[2].rows[0].colour", "what": "There is no field `colour` here.", "fix": "Did you mean `tone`?"}
 ```
 
+**Words are mended, not refused.** One invisible character in a player's name must not turn off a page about the whole
+game. In a page's texts we take out what nobody can see, make a line break in a one-line text a space, and cut what's too
+long with "…". An optional text with nothing left is left out. A heading, a key, a value or a row's only name with nothing
+in it becomes "–". The answer lists each in `mended`, in the same shape as `problems`. A missing field, an empty paragraph
+or button, names the bot gives (`id`, `custom_id`), kinds, numbers and the page's limits are still refused.
+
 **One place knows the blocks:** a new crate, `crates/app-content`, for the server, `yapp-cli` and the tests. In two
 layers:
 
-- **The core** is today's checker on typed blocks, moved whole with `label`, `custom` and `calendar::in_utc`, for widgets,
-  cards and panels, each with its limits. It collects every problem in reading order. Widgets and cards report the first,
-  in today's words, and still ignore unknown fields.
-- **A front for panels only** reads the raw JSON before it: unknown blocks and fields, wrong types, "did you mean". Blocks
-  that read well go on to the core.
+- **The core** is today's checker on typed blocks, moved whole with `label` and `custom`, for widgets, cards and panels,
+  each with its limits. It collects every problem in reading order. Widgets and cards report the first, in today's words,
+  and still ignore unknown fields.
+- **A front for panels only** reads the raw JSON before it: unknown blocks and fields, wrong types, "did you mean", and
+  the mending. Blocks that read well go on to the core.
+
+The crate is AGPL, so what's Apache or MIT can't use it: not `yapp-bot`, not our examples. Its own tests check the
+examples' pages.
 
 One table holds each block, its fields, limits, one line on what it's for, and an example. The front, the JSON Schema and
 the page for AIs (section 7) come from it, and a test fails when a `WidgetNode` kind is missing.
 
-**Older and newer.** The feature is `panels.v1`, in `ready` and `BotSelfDto.features`, listed from 1b-1.
+**Older and newer.** The feature is `panels.v1`, in `ready` and `BotSelfDto.features`, listed from 1b-1 (1a only gives it
+its name).
 
 | | |
 |---|---|
@@ -184,7 +206,8 @@ the page for AIs (section 7) come from it, and a test fails when a `WidgetNode` 
 | New app, old server | No tabs, no Add a panel |
 | New bot, old server | The manifest is refused with the field's name. The SDK asks `features` before it sets a page |
 | New field on a known block | An old app drops it silently. So a field that would mislead by its absence is a new block |
-| New word in a list (icon, tone, state, why) | Every such list has `Unknown` |
+| A known field | **Never changes its type, and never becomes needed or stops being it.** A change is a new field or block. Should we break that, an app shows "needs a newer YAPP" for that block or row, not for the page. What bots send stays strict |
+| New word in a list (icon, tone, state, why) | Every such list has `Unknown`. A panel in an unknown state isn't shown |
 
 ## 4. The server
 
@@ -328,8 +351,9 @@ every = "1m"                      # 10 s to 1 day. Or stays = true: started once
 ```
 
 - `why` is `time`, `press` or `added`. Each part of the answer may be left out. `say` is for the one who pressed, `post`
-  is a message in the channel; with both, `say` wins the answer and `post` is an ordinary message. `page` is exactly what
-  the bot API takes: there's one format, not two.
+  is a message in the channel; with both, `say` wins the answer and `post` is an ordinary message. A panel never pings, so
+  what people must hear about is a new `post`, each time: a second outage is news again. The page goes first, so chat
+  never says more than the panel. `page` is exactly what the bot API takes: there's one format, not two.
 - **The helper does the rest:** token, connection, retries, `later` when a press takes more than 2 seconds, and sending
   only changed pages. It runs **one at a time** for each folder, so a program may keep its notes in a plain file. 30
   seconds for `time`, 2 minutes for a press, 64 KB of answer. A program that fails three times waits longer and longer.
@@ -343,8 +367,9 @@ runs commands. It never presses a button, since that may do something. It warns 
 checked* on any of the three.
 
 **The program must run somewhere.** We don't host people's code. On a laptop it sleeps with the laptop, and the page goes
-quiet. So the page says when, and **a press can wait**: a button with `keep = true` says "Saved. Team sheet gets it when
-it's back", for up to a day. One for each person, row and button, the newest wins, 200 for each app. Never for an ask.
+quiet. So the page says when, and **a press can wait**: a row's button with `keep = true` says "Saved. Team sheet gets it
+when it's back", for up to a day. One for each person, row and button, the newest wins, 200 for each app. Never for an
+ask.
 
 - It goes out when the bot connects. A webhook bot gets it at the times we retry events (`retry_after`), until one works.
 - **Then the whole press is checked again,** as if new: the person may read the channel and act there, and the button is
@@ -501,6 +526,10 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **3d** | App: Who may do what | Admins set rules | M | As owner, admin, helper |
 | **3e** | App: the card, Activity, by keyboard | **A bot can ask for a yes** | L | A seeded support inbox with the exact text |
 | **3f** | What happened, Stop everything, `ask` in the SDK and the contract | Step 3 is whole | M | Stop everything while asks are open |
+
+**1d:** the mark on the reader's own row is the app's own shape, not only a word (section 2). **1f:** `yapp-bot` and Game
+night can't use `crates/app-content` (section 3). `Panel` and `Row` only build JSON, what's wrong comes from the server's
+answer, and a test in `crates/app-content` checks the pages they make.
 
 1c can start against the golden files once 1a is in, and runs against a server from 1b-1: without frames it asks every 60
 seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.
