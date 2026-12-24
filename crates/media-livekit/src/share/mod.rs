@@ -23,6 +23,7 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
 
+use crate::awake::DisplayAwake;
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
 };
@@ -68,6 +69,8 @@ struct Published {
     /// App Nap held off for as long as the share runs.
     #[cfg(target_os = "macos")]
     _awake: crate::capture::mac::KeepAwake,
+    /// Or the screen would go off while you only talk or watch, and that ends the share.
+    _display: DisplayAwake,
 }
 
 impl Sharer {
@@ -269,6 +272,7 @@ async fn publish(
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
+        _display: DisplayAwake::new("You're sharing your screen in a call"),
     };
     Ok((published, started))
 }

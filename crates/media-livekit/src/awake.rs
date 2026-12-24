@@ -1,8 +1,10 @@
-//! Keeping the screen on while your camera is on in a call. You may only be talking, with
-//! no hand on the keyboard: the screen would go off, the system lock, and the lock turns
-//! the camera off (as it should when you walk away and lock it yourself).
+//! Keeping the screen on while your camera is on in a call, or you share a screen in it. You
+//! may only be talking, or watching a film together, with no hand on the keyboard: the
+//! screen would go off, the system lock, and that ends both (as it should when you walk away
+//! and lock it yourself).
 //!
-//! Only for a camera others see: a preview you forgot may still end with the screen.
+//! Only for what others see: a preview you forgot may still end with the screen. Not on
+//! Linux yet.
 
 /// The screen stays on while this lives.
 pub(crate) struct DisplayAwake {
