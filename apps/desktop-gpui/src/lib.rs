@@ -145,6 +145,7 @@ mod offline_banner;
 mod one_at_a_time;
 mod paged;
 mod palette;
+mod panels;
 mod passkey_added;
 mod peace;
 mod people;

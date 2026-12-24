@@ -188,7 +188,7 @@ impl Shell {
     /// and its composer is shown (not covered by the Friends or Requests page).
     fn can_mention(&self) -> bool {
         !self.fixture
-            && !self.page_open()
+            && !self.chat_put_away()
             && self.channel.is_some()
             && self
                 .one_to_one()

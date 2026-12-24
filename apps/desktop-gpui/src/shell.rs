@@ -442,6 +442,8 @@ pub struct Shell {
     pub(crate) answer_card_fade: Option<Task<()>>,
     /// Apps' widgets in each channel opened, for the Details panel (see `app_widgets.rs`).
     pub(crate) channel_widgets: HashMap<ChannelId, Vec<yapp_protocol::widgets::WidgetDto>>,
+    /// The panels bots keep in the open channel, and the one that's open.
+    pub(crate) panels: crate::panels::Panels,
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
@@ -748,6 +750,7 @@ impl Shell {
             command_fetches: Default::default(),
             suggestion_recents: Default::default(),
             channel_widgets: HashMap::new(),
+            panels: crate::panels::Panels::new(cx),
             open_select: None,
             answer_cards_held: false,
             answer_card_fade: None,
@@ -1216,10 +1219,26 @@ impl Shell {
             // How apps are answering, and their answers only you see, are read while
             // rendering.
             // An answer card may have come: it fades by itself.
-            Some(ClientEvent::InteractionsChanged { .. }) => self.fade_answer_cards(cx),
+            Some(ClientEvent::InteractionsChanged { channel_id }) => {
+                self.fade_answer_cards(cx);
+                self.press_goes_on(channel_id, cx);
+            }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
                 self.widgets_changed(channel_id, cx)
             }
+            Some(ClientEvent::TakeThere {
+                channel_id,
+                panel,
+                message,
+            }) => return self.take_there(channel_id, &panel, message, cx),
+            Some(ClientEvent::PanelsChanged { channel_id, went }) => {
+                self.panels_changed(channel_id, &went, cx)
+            }
+            Some(ClientEvent::PanelChanged {
+                channel_id,
+                panel,
+                rev,
+            }) => return self.panel_changed(channel_id, &panel, rev, cx),
             Some(ClientEvent::ShareChanged) => {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
@@ -1296,6 +1315,7 @@ impl Shell {
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
                     self.channel_widgets.clear();
+                    self.panels_after_reconnect(cx);
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
                     }
@@ -1408,6 +1428,10 @@ impl Shell {
     pub(crate) fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
         self.deck_follows(channel);
+        // A channel opens on its chat.
+        if self.channel == Some(channel) {
+            self.leave_panel(cx);
+        }
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1421,6 +1445,7 @@ impl Shell {
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);
         self.load_channel_widgets(channel, cx);
+        self.load_panels(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -1505,6 +1530,7 @@ impl Shell {
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
         // An edit belongs to the channel being left.
         self.editing = None;
+        self.panels.leave();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.let_boxes_rest();
@@ -1647,6 +1673,7 @@ impl Shell {
             Layer::Sounds => self.sounds_open(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
+            Layer::AppPanel => self.open_panel().is_some(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.quick_reactions.is_open(),
             Layer::Confirm => self.confirming.is_some(),
@@ -2343,8 +2370,10 @@ impl Shell {
         let pages = crate::settings::find::known_pages(&client);
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
         let here = self.here(&in_composer, cx);
+        let panels = self.panel_entries();
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, here, theme, window, cx)
+                .with_panels(panels)
                 .with_settings(pages)
                 .with_running(standing)
                 .with_places(been, cx)
@@ -2365,6 +2394,7 @@ impl Shell {
                         None => {}
                     }
                 }
+                SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
@@ -3315,6 +3345,9 @@ impl Shell {
 
     pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.begin_drawing_voice_messages(ComposeTarget::Channel);
+        if let Some(panel) = self.render_panel(cx) {
+            return panel;
+        }
         let t = self.theme;
         if let Some(e) = &self.list_error {
             return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
@@ -3377,6 +3410,8 @@ impl Render for Shell {
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
         self.make_call_figures();
+        self.look_at_panel(cx);
+        self.go_if_its_here(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -3390,9 +3425,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
-            )
+            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| {
+                if this.open_panel().is_some() {
+                    this.go_to_chat(window, cx);
+                }
+                this.pick_files(this.writing_in(), cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )
@@ -3429,6 +3467,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PrevUnread, window, cx| {
                 this.go_and_write(window, cx, |this, cx| this.step_unread(false, cx))
             }))
+            .on_action(cx.listener(|this, _: &crate::panels::NextTab, window, cx| {
+                this.step_tab(1, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::panels::PreviousTab, window, cx| {
+                    this.step_tab(-1, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenGifs, window, cx| this.toggle_gifs(window, cx)))
             .on_action(
                 cx.listener(|this, _: &LastPlace, window, cx| this.go_to_last_place(window, cx)),
@@ -3510,6 +3556,7 @@ impl Render for Shell {
                         .collect();
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
+                let panel_tabs = self.render_panel_tabs(window, cx);
                 let catch_up = self.render_catch_up(cx);
                 let ended_unseen = self.render_ended_unseen(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
@@ -3580,6 +3627,8 @@ impl Render for Shell {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
+                    // What you write goes to the chat, so its box waits there.
+                    None if self.open_panel().is_some() => (Some(vec![body]), None),
                     None => (Some(vec![body, composer]), None),
                 };
                 let around = (!alone).then(|| {
@@ -3599,6 +3648,7 @@ impl Render for Shell {
                                 cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                this.leave_panel(cx);
                                 this.add_files(
                                     ComposeTarget::Channel,
                                     paths.paths().iter().cloned(),
@@ -3648,6 +3698,7 @@ impl Render for Shell {
                                         .children(under_picture)
                                 } else {
                                     d.child(header)
+                                        .children(panel_tabs)
                                         .children(banner)
                                         .children(catch_up)
                                         .children(stage)

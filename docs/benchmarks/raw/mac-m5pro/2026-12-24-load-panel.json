@@ -1,0 +1,56 @@
+{
+  "behind": 0,
+  "changes": 20,
+  "changes_refused": 1,
+  "dropped": 0,
+  "duration_s": 64.015248583,
+  "fetch": {
+    "max_ms": 84.561,
+    "n": 4200,
+    "p50_ms": 3.752,
+    "p95_ms": 8.932,
+    "p99_ms": 67.481
+  },
+  "fetched_mb": 97.779,
+  "fetched_mb_per_s": 1.5274329501856587,
+  "fetches": 4200,
+  "host": {
+    "arch": "aarch64",
+    "cpus": 15,
+    "os": "macos"
+  },
+  "page_bytes": 23152,
+  "put_ack": {
+    "max_ms": 12.826,
+    "n": 20,
+    "p50_ms": 9.208,
+    "p95_ms": 12.121,
+    "p99_ms": 12.826
+  },
+  "readers": 200,
+  "scenario": "panel",
+  "schema": 1,
+  "sent_to_shown": {
+    "max_ms": 766.713,
+    "n": 4000,
+    "p50_ms": 402.048,
+    "p95_ms": 708.607,
+    "p99_ms": 742.045
+  },
+  "sent_to_told": {
+    "max_ms": 61.331,
+    "n": 4000,
+    "p50_ms": 38.396,
+    "p95_ms": 61.033,
+    "p99_ms": 61.187
+  },
+  "server": "http://127.0.0.1:7191",
+  "server_resources": {
+    "cpu_pct_max": 13.28330122994131,
+    "cpu_pct_mean": 4.004690551012757,
+    "rss_mb_last": 71.078125,
+    "rss_mb_max": 89.234375,
+    "samples": 64
+  },
+  "told_frames": 4000
+}

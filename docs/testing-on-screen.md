@@ -17,6 +17,9 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
+scripts/sandbox.sh panels        # made-up panels and their bot, in two channels of their own
+scripts/sandbox.sh panel-goes    # take one out while the app shows it
+scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
 scripts/sandbox.sh reset         # stop, and delete its database and data
 ```

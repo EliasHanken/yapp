@@ -275,7 +275,7 @@ impl Shell {
             && (self.is_open(Layer::EnlargedShare, cx) || self.thread_covers_the_chat());
         window.is_visible()
             && !self.window_covered()
-            && !self.page_open()
+            && !self.chat_put_away()
             && !replaced
             && self.timeline_of(target).is_some()
             && self.may_write_here()

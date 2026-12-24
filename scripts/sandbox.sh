@@ -11,6 +11,14 @@
 #   scripts/sandbox.sh look <steps> <folder> [user]
 #                                    do what a file of steps says in the app without a
 #                                    window, and leave its pictures in the folder
+#   scripts/sandbox.sh panels        add made-up panels to look at: #panels and
+#                                    #panels-without-a-page, and the bot that answers
+#                                    Game night's buttons (the server must be up)
+#   scripts/sandbox.sh panel-goes [title]
+#                                    take a panel out of #panels while you look at it
+#                                    (default Thursday)
+#   scripts/sandbox.sh offline       stop the server under the open app
+#   scripts/sandbox.sh online        and start it again
 #   scripts/sandbox.sh down          stop the sandbox's app(s) and server
 #   scripts/sandbox.sh reset         down, then delete its database and data
 #
@@ -40,6 +48,11 @@ serve() {
   echo "sandbox: server on $server, database $db (log $dir/server.log)"
 }
 
+start_panels_bot() {
+  stop "$dir/panels-bot.pid" yapp-lab
+  start panels-bot target/debug/yapp-lab --server "$server" panels-bot
+}
+
 case "${1:-}" in
   up)
     is_someone "${2:-alice}"
@@ -60,12 +73,28 @@ case "${1:-}" in
     is_someone "${4:-alice}"
     look "${2:-}" "${3:-}" "${4:-alice}"
     ;;
+  panels)
+    cargo build -q -p yapp-lab
+    target/debug/yapp-lab --server "$server" panels
+    start_panels_bot
+    ;;
+  panel-goes)
+    target/debug/yapp-lab --server "$server" remove-panel "${2:-Thursday}"
+    ;;
+  offline) stop "$dir/server.pid" yapp-server ;;
+  online)
+    # shellcheck disable=SC2119
+    start_server
+    echo "sandbox: server on $server again"
+    ;;
   down)
     stop_apps
+    stop "$dir/panels-bot.pid" yapp-lab
     stop "$dir/server.pid" yapp-server
     ;;
   reset)
     stop_apps
+    stop "$dir/panels-bot.pid" yapp-lab
     stop "$dir/server.pid" yapp-server
     drop_database
     rm -rf "$dir"

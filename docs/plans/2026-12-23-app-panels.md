@@ -276,10 +276,14 @@ For a page that changes every few seconds that's wasteful, and wakes people's la
 
 The list of tabs is told to everyone in the channel with `panels.changed`: when one is added, removed or shown, when an
 app is stopped, paused, killed, started, upgraded or removed, and when **its bot gains or loses the channel** (below).
-Widgets have none of the last two today. A trial tells it without `went`.
+Widgets have none of the last two today. Of a trial only the one trying it hears, with `went` too: another manager may
+have taken it out. Each app that hears asks for the list, so a crowd hears a hundred people at a time, half a second apart,
+and what changes meanwhile is one more round. An app that already is as someone wants it tells nobody, and one person stops
+and starts apps as often as they make other small changes, 60 a minute.
 
 **Not every change of a bot's channels goes through `AppState::access_changed` and `access_grew`,** checked in 1b-1. So
-1b-2 can't only listen there:
+since 1b-2 the server listens in the hub, where the first four meet, and the others call by themselves
+(`apps/panels/telling.rs`):
 
 | A bot | Told by |
 |---|---|
@@ -287,13 +291,13 @@ Widgets have none of the last two today. A trial tells it without `went`.
 | is taken out by name, uninstalled, or its role was lowered | `access_changed` |
 | loses it by the channel's access or a role | `hub.channels_lost` (`channel_access/reach.rs`) |
 | is kept out itself | `hub.channel_lost` (`channel_bans/mod.rs`) |
-| is kept out, or let back in, because its token's holder or its developer is (`bot_keepers`) | **Nobody.** The ban tells only the person |
-| gets a new token from someone else (`rotate_token`), which may change what it's kept out of | **Nobody** |
-| gets back in as a banned holder's account is deleted (`account/deletion.rs`) | **Nobody** |
+| is kept out, or let back in, because its token's holder or its developer is (`bot_keepers`) | `lost` and `regained` in `channel_bans/mod.rs` |
+| gets a new token from someone else (`rotate_token`), which may change what it's kept out of | `rotate_token` in `apps/http.rs`, and the member lists too |
+| gets back in as a banned holder's account is deleted (`account/deletion.rs`) | `account/deletion.rs` |
 
-The first four meet in the hub, where 1b-2 can listen once. The last three need a call of their own. Until then they
-heal at the next ask, as each one checks everything. Stopping isn't about channels: disable and enable tell only the
-member list, and kill, pause and a new version tell nobody.
+Stopping isn't about channels: disable, enable, kill, pause, a new version and uninstalling each tell by themselves.
+What the server's operator does with `yapp-server` on the command line runs beside the server and tells nobody. That
+heals at the next ask, as each one checks everything.
 
 **Limits.** Pages don't use the 30 writes a minute and 5,000 a day. **Every `PUT` and `DELETE` counts first, before we
 read it:** 60 a minute for each installation, also unchanged and refused ones. Then, for changed pages: 20 a minute, one
@@ -306,13 +310,15 @@ a delivered webhook, at most one write a minute.
 - With `fresh_for`: quiet when `sent_at` is older than that and 10 seconds. The page itself is what counts, not the bot.
 - Without: quiet when the bot hasn't been heard from for an hour. A webhook bot has no reason to call, so for it only when
   the latest delivery also failed (`last_delivery_error`).
-- One function on the server decides, and sends `quiet_since`. Apps don't compare clocks.
+- One function on the server decides (`apps/panels/quiet.rs`), and sends `quiet_since`. A stopped panel has none. Apps don't compare clocks.
 - Gone for good? The age is always shown, and an admin removes it. We don't delete by ourselves.
 
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules
-(60 seconds, never stored, `client-core/src/interactions.rs`). If the reader has gone to Chat it shows above the composer.
-The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes with a new frame,
-`interaction.waiting`. An older app says "didn't answer", and should still show the answer when it comes: a test for it.
+(60 seconds, never stored, `client-core/src/interactions.rs`). The newest shows, and the one before once it's closed. So
+do answers to a command or a widget, whose place is out of sight. If the reader has gone to Chat they show above the
+composer. The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes with a new
+frame, `interaction.waiting`. An older app says "didn't answer", and should still show the answer when it comes: a test
+for it.
 
 ## 6. Keyboard and screen readers
 
@@ -466,7 +472,7 @@ ADR-0016 gets one amendment in 1b-1, and one before step 3.
 | It shows up where nobody wanted it | A person who may manage the channel adds it and shows it, also after a trial. 5 at most. Every manager sees trials by name, and can remove any, stopped or not | A manager who adds everything |
 | Someone without access reads or presses | One rule (`authz.rs`), checked for page, list, press, and again for a kept press. Frames only to connections subscribed to the channel. A trial's page is `404` to everyone else | A bot in two channels can carry words, as any member can |
 | It tells the bot who looks | It isn't told, nor how many. The app fetches nothing from outside | A press names who pressed |
-| It floods us | Every `PUT` counts before it's read, bytes a day, 3 seconds, only lookers | 200 people on a 24 KB page: measured in 1b-2 |
+| It floods us | Every `PUT` counts before it's read, bytes a day, 3 seconds, only lookers | 200 people on a 24 KB page: 4 % of a core and 1.5 MB a second ([measured](../benchmarks/panels.md)) |
 | A leaked link code | 10 minutes, once, few tries from one address, and using it ends the old token | Whoever gets it in time is the bot until the next link |
 | An admin links a bot to read channels they can't | The code runs `rotate_token`'s checks for its maker when it's used, not only when it's made (`ensure_reads_as`) | If the bot is let into more later, its holder reads along, as with every bot today |
 | A copied example or folder runs bad code | We don't open or run folders from the app. The guide says: only what your own AI or a friend made | A program does what its user may do. That's true of any program |
@@ -521,7 +527,7 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 |---|---|---|---|---|
 | **1a** | The wire of section 3 with golden files, `rows`, and `crates/app-content`: the checks move, the front for panels, the table | Nothing to see | L | The lab's bots, with their widgets and cards, work as before |
 | **1b-1** | Server: ADR and threat rows, slot, `HOST_API` 1.1, table, routes with trials, press, events, limits, audit | Nothing to see: no app declares a panel | L | A bot sets a page by API, and someone tries what they may not |
-| **1b-2** | Server: lookers, both frames, `heard_at` and quiet, tabs told when an app stops or its bot leaves | Nothing to see | M | 200 pretend readers, 24 KB, a change every 3 seconds, ten minutes: numbers go in `docs/benchmarks` |
+| **1b-2** | Server: lookers, both frames, `heard_at` and quiet, tabs told when an app stops or its bot leaves | Nothing to see | M | 200 pretend readers, 24 KB, a change every 3 seconds, for a minute: [the numbers](../benchmarks/panels.md) |
 | **1c** | App: tabs, the page with today's blocks, states, presses, private answers, `take_there`, unread, ⌘K and the tab keys | Nothing to see until one is added | L | Seeded panels, one in each state of section 1. Stop a bot, kill an app, stop the server |
 | **1d** | App: rows drawn, moving, spoken, by keyboard; buttons on a line; narrow | The same | M | A seeded page with 50 rows that change place, and long names |
 | **1e** | App: Add a panel (Details, ⌘K, menu, +), remove, words for the scope at install (`app_scopes.rs`) | An admin can add panels | M | As owner, as member, and with a bot that can't see a private channel |

@@ -196,6 +196,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
     let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let wants_events = features.iter().any(|f| f == version::EVENTS);
+    let wants_panels = features.iter().any(|f| f == version::PANELS);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -244,6 +245,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_asides,
         wants_passkeys,
         wants_events,
+        wants_panels,
     });
     let result = async {
         // Everything sent before the live pump.
