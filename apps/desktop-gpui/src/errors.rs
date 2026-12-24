@@ -88,6 +88,7 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::Rooms) => "Too many rooms made or renamed for now",
         Some(RateLimitKind::Waves) => "You waved at them already",
         Some(RateLimitKind::Roles) => "Too many changes to roles for now",
+        Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }
@@ -126,6 +127,13 @@ mod tests {
                     limit: None,
                 },
                 "Too many attempts. Try again in 0:30.",
+            ),
+            (
+                ClientError::RateLimited {
+                    retry_after_s: 5,
+                    limit: Some(RateLimitKind::ServerBusy),
+                },
+                "The server is busy. Try again in 0:05.",
             ),
             (
                 ClientError::RateLimited {
