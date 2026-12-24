@@ -1,0 +1,19 @@
+name = "Pong"
+maker = "YAPP"
+version = "1"
+licence = "Apache-2.0 or MIT"
+by_keyboard = true
+play = "0.1"
+ticks = 30
+
+[[controls]]
+name = "Up"
+keys = ["up", "w"]
+
+[[controls]]
+name = "Down"
+keys = ["down", "s"]
+
+[[controls]]
+name = "Start"
+keys = ["space"]

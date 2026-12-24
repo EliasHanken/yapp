@@ -19,6 +19,7 @@ gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
 # Reads a manifest an admin picks or pastes on the Apps settings page, to review it.
 yapp-app-manifest = { path = "../../crates/app-manifest" }
+yapp-box-game = { path = "../../crates/box-game" }
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-crash = { path = "../../crates/crash", features = ["native"] }
 yapp-domain = { path = "../../crates/domain" }

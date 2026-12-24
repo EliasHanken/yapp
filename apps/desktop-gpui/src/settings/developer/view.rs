@@ -13,7 +13,7 @@ use gpui::{
 use yapp_protocol::apps::{AppDto, AppLogEntryDto, DeveloperInstallationDto};
 
 use super::words::{self, AppState, AppSummary};
-use super::{DeveloperPage, Said};
+use super::{DeveloperEvent, DeveloperPage, Said};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::remote::Remote;
@@ -44,6 +44,7 @@ impl Render for DeveloperPage {
                 .gap(Theme::space(4))
                 .children(self.render_notice(Said::Top))
                 .child(self.render_list(cx))
+                .children(crate::play::offered(cx).then(|| self.render_try_a_game(cx)))
                 .into_any_element(),
         };
         div()
@@ -62,6 +63,27 @@ impl DeveloperPage {
     fn render_notice(&self, at: Said) -> Option<Stateful<Div>> {
         let said = self.notice.clone().filter(|(place, _)| *place == at);
         said.map(|(_, n)| outcome(n, &self.theme))
+    }
+
+    /// Playing a game you make, from its file. Only in a development build so far.
+    fn render_try_a_game(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(section_label("Games", &t))
+            .child(helper_text(
+                "Play one you're making, from its file. It runs without internet and can't \
+                 reach your files.",
+                &t,
+            ))
+            .child(
+                secondary_button("developer-try-game", crate::play::LABEL, &t)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DeveloperEvent::TryAGame))),
+            )
+            .into_any_element()
     }
 
     // ---- the list -------------------------------------------------------------------

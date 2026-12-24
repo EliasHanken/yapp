@@ -25,6 +25,7 @@ yapp-updater = { path = "../updater" }
 yapp-video-file = { path = "../video-file" }
 # Games: a package's digest, and what the app and the game window say to each other.
 yapp-web-game = { path = "../web-game" }
+yapp-box-game = { path = "../box-game" }
 # Update downloads and the update serials: unique temporary files beside their
 # targets, removed if dropped (beta slice 3).
 tempfile = "3"

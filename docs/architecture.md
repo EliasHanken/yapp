@@ -63,13 +63,14 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
 | `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
-| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, single-instance, terminal |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, single-instance, terminal |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |
+| `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
-| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game |
+| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game, box-game |
 | `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit | client-core, protocol, ogg-opus |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
@@ -91,6 +92,9 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/update-tool` | AGPL-3.0-only | Signs a release's updates | updater |
 | `crates/game-package` | Apache-2.0 OR MIT | A game as one file that is never unpacked, for every kind of game | none |
 | `crates/web-game` | Apache-2.0 OR MIT | What a web game is made of, and what the app and the game's window say to each other | game-package |
+| `crates/box-game` | Apache-2.0 OR MIT | What a Play box game is made of, what it may draw, and what the app and the box say to each other | game-package, domain |
+| `crates/play-pack` | Apache-2.0 OR MIT | Builds a Play box game written in Rust into one file | box-game |
+| `games/pong` | Apache-2.0 OR MIT | The first game for the Play box | none |
 | `benchmarks/` | AGPL-3.0-only | Measures the server (`load`) and the app (`harness`) | several |
 
 `third_party/` holds copies of other people's crates with our changes; its README says why.
