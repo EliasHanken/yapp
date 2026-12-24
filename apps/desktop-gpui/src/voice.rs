@@ -746,24 +746,17 @@ impl Shell {
     }
 
     fn render_not_told(&self, line: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(Theme::space(2))
-            .pt(px(2.0))
-            .text_size(px(t.size.caption))
-            .child(div().text_color(c.warning).child(line))
-            .child(
-                form::link("voice-retell", "Try again", c.accent_text, &t).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let client = this.client.clone();
-                        this.voice_job(async move { client.retell_voice_choice().await }, cx);
-                    },
-                )),
-            )
-            .into_any_element()
+        let again = form::link(
+            "voice-retell",
+            "Try again",
+            self.theme.colors.accent_text,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let client = this.client.clone();
+            this.voice_job(async move { client.retell_voice_choice().await }, cx);
+        }));
+        self.render_warning("voice-not-told", line, [again])
     }
 
     /// Whether to say that the line you set for your microphone keeps you silent.
@@ -776,29 +769,45 @@ impl Shell {
 
     /// That it does, with the way to the setting, and to put it away for this call.
     fn render_line_hint(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let link = |id, label| form::link(id, label, c.accent_text, &t);
+        let link = |id, label| form::link(id, label, self.theme.colors.accent_text, &self.theme);
+        let change =
+            link("voice-line-change", "Change").on_click(cx.listener(|this, _, window, cx| {
+                let line = Found::on(SettingsTab::Voice, SENSITIVITY);
+                this.open_setting(line, window, cx);
+            }));
+        let put_away =
+            link("voice-line-put-away", "Not now").on_click(cx.listener(|this, _, _, cx| {
+                this.client.put_away_line_hint();
+                cx.notify();
+            }));
+        self.render_warning("voice-line-hint", LINE_HINT, [change, put_away])
+    }
+
+    /// A line in the voice bar that something is wrong, over what can be done about it:
+    /// beside the links it would run to the bar's very edge.
+    fn render_warning<const N: usize>(
+        &self,
+        name: &'static str,
+        line: &'static str,
+        links: [Stateful<Div>; N],
+    ) -> AnyElement {
         div()
-            .debug_selector(|| "voice-line-hint".to_owned())
-            .flex()
-            .flex_wrap()
-            .gap(Theme::space(2))
+            .debug_selector(|| name.to_owned())
             .pt(px(2.0))
-            .text_size(px(t.size.caption))
-            .child(div().text_color(c.warning).child(LINE_HINT))
-            .child(link("voice-line-change", "Change").on_click(cx.listener(
-                |this, _, window, cx| {
-                    let line = Found::on(SettingsTab::Voice, SENSITIVITY);
-                    this.open_setting(line, window, cx);
-                },
-            )))
-            .child(link("voice-line-put-away", "Not now").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.client.put_away_line_hint();
-                    cx.notify();
-                },
-            )))
+            .child(
+                div()
+                    .debug_selector(|| format!("{name}-words"))
+                    .text_color(self.theme.colors.warning)
+                    .child(line),
+            )
+            .child(
+                div()
+                    .debug_selector(|| format!("{name}-links"))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(Theme::space(3))
+                    .children(links),
+            )
             .into_any_element()
     }
 

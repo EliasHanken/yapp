@@ -231,9 +231,7 @@ impl Render for MicCheck {
             .children(shown.note.clone().map(|n| warning(n.into())))
             .when(shown.manual, |d| {
                 d.child(caption(
-                    "The line is your input sensitivity: below it, others would hear silence \
-                     (calls don't apply it yet)."
-                        .into(),
+                    "The line is your input sensitivity: below it, others hear silence.".into(),
                 ))
             })
     }
