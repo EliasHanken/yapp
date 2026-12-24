@@ -23,12 +23,14 @@ pub(crate) const FRESH: Duration = Duration::from_millis(250);
 pub(crate) const WINDOW: Duration = Duration::from_secs(3);
 /// A window with more late frames than one in this many steps down.
 const LATE_SHARE: u32 = 10;
-/// The longest a frame may take on the camera's thread: where the plan's cost targets say
-/// it fails. Its target of 8 ms on Windows is for the median, and a frame a little over
-/// that costs less than a picture with a quarter of the pixels.
-pub(crate) const BUDGET: Duration = Duration::from_millis(12);
-/// How many times as long a frame takes at full size as at the smaller one: 3.2 to 3.4
-/// measured (`edge_check/cost.rs`), less than it has pixels.
+/// The longest a frame may take on the camera's thread: half the time there is until the
+/// next one. The plan's target of 8 ms is for the median on a computer of today; an older
+/// one is better off with a busier core than with a quarter of the pixels.
+pub(crate) const BUDGET: Duration = Duration::from_millis(16);
+/// How many times as long a frame takes at full size as at the smaller one: 2.6 to 3.4
+/// measured (`edge_check/cost.rs`), less than it has pixels. Up to 6.5 for the first look on
+/// Linux (`docs/research/camera-edges.md`): then the full size is tried, and left again if
+/// it's too slow after all.
 const FULL_TAKES: u32 = 3;
 /// The first pause before a smaller picture is full size again, or the effect is tried
 /// again after giving up; and the longest.

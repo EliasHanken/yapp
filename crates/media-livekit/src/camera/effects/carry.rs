@@ -79,6 +79,10 @@ pub(super) struct Carrier {
     /// `moved` as it is being worked out; `None` where it isn't known (yet).
     found: Vec<Option<Vector>>,
     agreed: Vec<Option<Vector>>,
+    /// How far each block along a row of pixels moved, `moved` and `step` together.
+    along: Vec<[f32; 4]>,
+    /// For each pixel along a row: the two blocks it lies between, and how far.
+    between: Vec<(usize, usize, f32)>,
     /// The smoothed mask, in place for this frame, and the one before.
     smooth: Vec<f32>,
     smooth_before: Vec<f32>,
@@ -113,6 +117,8 @@ impl Carrier {
             step: vec![(0, 0); across * down],
             found: vec![None; across * down],
             agreed: vec![None; across * down],
+            along: vec![[0.0; 4]; across],
+            between: (0..w).map(|x| between_blocks(x, across)).collect(),
             smooth: vec![0.0; w * h],
             smooth_before: vec![0.0; w * h],
             blocks: vec![Block::Edge; across * down],
@@ -308,54 +314,50 @@ impl Carrier {
     /// from the last frame.
     fn mix(&mut self) {
         std::mem::swap(&mut self.smooth, &mut self.smooth_before);
-        for by in 0..self.down {
+        for y in 0..self.h {
+            self.moves_along(y);
             for bx in 0..self.across {
                 let still = self
-                    .around(bx, by)
+                    .around(bx, y / BLOCK)
                     .all(|i| self.moved[i] == (0, 0) && self.step[i] == (0, 0));
-                for y in by * BLOCK..((by + 1) * BLOCK).min(self.h) {
-                    for x in bx * BLOCK..((bx + 1) * BLOCK).min(self.w) {
-                        let i = y * self.w + x;
-                        let (new, old) = if still {
-                            (self.mask[i], self.smooth_before[i])
-                        } else {
-                            let [mx, my, step_x, step_y] = self.moved_at(x, y);
-                            (
-                                self.sample(&self.mask, x, y, mx, my),
-                                self.sample(&self.smooth_before, x, y, step_x, step_y),
-                            )
-                        };
-                        self.smooth[i] = if self.first {
-                            new
-                        } else {
-                            let differ = (new - old).abs() / 255.0;
-                            between(old, new, NEW_LEAST + (NEW_MOST - NEW_LEAST) * differ)
-                        };
-                    }
+                for x in bx * BLOCK..((bx + 1) * BLOCK).min(self.w) {
+                    let i = y * self.w + x;
+                    let (new, old) = if still {
+                        (self.mask[i], self.smooth_before[i])
+                    } else {
+                        let (left, right, part) = self.between[x];
+                        let (left, right) = (self.along[left], self.along[right]);
+                        let [mx, my, step_x, step_y] =
+                            std::array::from_fn(|k| between(left[k], right[k], part));
+                        (
+                            self.sample(&self.mask, x, y, mx, my),
+                            self.sample(&self.smooth_before, x, y, step_x, step_y),
+                        )
+                    };
+                    self.smooth[i] = if self.first {
+                        new
+                    } else {
+                        let differ = (new - old).abs() / 255.0;
+                        between(old, new, NEW_LEAST + (NEW_MOST - NEW_LEAST) * differ)
+                    };
                 }
             }
         }
     }
 
-    /// How far the picture at `x`, `y` moved since the mask's frame, and since the last one:
-    /// between the four blocks nearest.
-    fn moved_at(&self, x: usize, y: usize) -> [f32; 4] {
-        let place = |at: usize, blocks: usize| {
-            let at = ((at as f32 + 0.5) / BLOCK as f32 - 0.5).clamp(0.0, (blocks - 1) as f32);
-            let first = at as usize;
-            (first, (first + 1).min(blocks - 1), at - first as f32)
-        };
-        let (x0, x1, along) = place(x, self.across);
-        let (y0, y1, down) = place(y, self.down);
-        let of = |bx: usize, by: usize| {
-            let i = by * self.across + bx;
-            let (a, b) = (self.moved[i], self.step[i]);
-            [a.0, a.1, b.0, b.1].map(|v| v as f32)
-        };
-        let (a, b, c, d) = (of(x0, y0), of(x1, y0), of(x0, y1), of(x1, y1));
-        std::array::from_fn(|k| {
-            between(between(a[k], b[k], along), between(c[k], d[k], along), down)
-        })
+    /// How far each block moved since the mask's frame, and since the last one, at the
+    /// height of row `y`: between the two rows of blocks nearest.
+    fn moves_along(&mut self, y: usize) {
+        let (above, below, part) = between_blocks(y, self.down);
+        for (bx, along) in self.along.iter_mut().enumerate() {
+            let of = |by: usize| {
+                let i = by * self.across + bx;
+                let (a, b) = (self.moved[i], self.step[i]);
+                [a.0, a.1, b.0, b.1].map(|v| v as f32)
+            };
+            let (a, b) = (of(above), of(below));
+            *along = std::array::from_fn(|k| between(a[k], b[k], part));
+        }
     }
 
     /// `of` at `x`, `y` moved by `dx`, `dy`, between its pixels.
@@ -404,6 +406,14 @@ impl Carrier {
             (bx.saturating_sub(1)..(bx + 2).min(across)).map(move |x| y * across + x)
         })
     }
+}
+
+/// Of `blocks` in a line, the two whose middles the pixel `at` lies between, and how far
+/// from the first to the second.
+fn between_blocks(at: usize, blocks: usize) -> (usize, usize, f32) {
+    let at = ((at as f32 + 0.5) / BLOCK as f32 - 0.5).clamp(0.0, (blocks - 1) as f32);
+    let first = at as usize;
+    (first, (first + 1).min(blocks - 1), at - first as f32)
 }
 
 fn between(a: f32, b: f32, t: f32) -> f32 {

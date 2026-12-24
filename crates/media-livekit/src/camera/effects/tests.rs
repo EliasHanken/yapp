@@ -13,6 +13,7 @@ use livekit::webrtc::prelude::I420Buffer;
 use yapp_client_core::call::CameraHold;
 
 use super::masks::Segmenter;
+use super::model::{MASK_H, MASK_W};
 use super::*;
 
 const W: usize = 320;

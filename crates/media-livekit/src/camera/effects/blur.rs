@@ -2,18 +2,22 @@
 //! weighed by how much of it is room. Without the weights the person's own colours
 //! spread into the room round them, as a halo.
 
-use super::scale::{Small, around, step};
+use super::scale::{Small, around, rounded, step};
 
 /// A pixel's light, two colours and weight, each times the weight.
 type Weighed = [u16; 4];
+type Sum = [i32; 4];
 
 pub(super) struct BlurredRoom {
     pub(super) w: usize,
     h: usize,
     pixels: Vec<Weighed>,
+    /// A pass's half-way result.
     scratch: Vec<Weighed>,
-    /// A running sum for each column.
-    columns: Vec<[u32; 4]>,
+    /// A row with its ends repeated, as far as a box reaches past them.
+    padded: Vec<Weighed>,
+    /// The sums of a row's boxes.
+    sums: Vec<Sum>,
     /// The result, as planes of the small size.
     pub(super) planes: [Vec<u8>; 3],
 }
@@ -25,7 +29,8 @@ impl BlurredRoom {
             h,
             pixels: vec![[0; 4]; w * h],
             scratch: vec![[0; 4]; w * h],
-            columns: vec![[0; 4]; w],
+            padded: Vec::new(),
+            sums: vec![[0; 4]; w],
             planes: std::array::from_fn(|_| vec![0; w * h]),
         }
     }
@@ -34,66 +39,74 @@ impl BlurredRoom {
     /// that is all person still weighs 1 of 256: far inside them, where there's no room
     /// within reach, that's what the blur is made of.
     pub(super) fn blur(&mut self, small: &Small, radius: usize, person: impl Fn(usize) -> u8) {
-        for (i, px) in self.pixels.iter_mut().enumerate() {
+        let (pixels, scratch) = (&mut self.pixels, &mut self.scratch);
+        for (i, px) in pixels.iter_mut().enumerate() {
             let weight = 256 - u16::from(person(i));
             let [y, u, v] = [small.y[i], small.u[i], small.v[i]].map(|c| u16::from(c) * weight);
             *px = [y, u, v, weight << 7];
         }
         for _ in 0..3 {
-            box_rows(&self.pixels, &mut self.scratch, self.w, radius);
-            box_cols(
-                &self.scratch,
-                &mut self.pixels,
-                &mut self.columns,
-                self.h,
-                radius,
-            );
+            box_rows(pixels, scratch, &mut self.padded, &mut self.sums, radius);
+            box_cols(scratch, pixels, &mut self.sums, self.h, radius);
         }
         let [ys, us, vs] = &mut self.planes;
-        for (((px, y), u), v) in self.pixels.iter().zip(ys).zip(us).zip(vs) {
+        for (((px, y), u), v) in pixels.iter().zip(ys).zip(us).zip(vs) {
             let by = 128.0 / f32::from(px[3]);
-            let of = |c: u16| (f32::from(c) * by + 0.5) as u8;
-            (*y, *u, *v) = (of(px[0]), of(px[1]), of(px[2]));
+            [*y, *u, *v, _] = px.map(|c| rounded(f32::from(c) * by) as u8);
         }
     }
 }
 
 /// `sum` over a window of `1 / share` pixels, as their mean.
-fn mean(sum: [u32; 4], share: f32) -> Weighed {
-    sum.map(|s| (s as f32 * share + 0.5) as u16)
+fn mean(sum: Sum, share: f32) -> Weighed {
+    sum.map(|s| rounded(s as f32 * share) as u16)
 }
 
-fn add(sum: &mut [u32; 4], more: Weighed, less: Weighed) {
-    for ((s, more), less) in sum.iter_mut().zip(more).zip(less) {
-        *s = *s + u32::from(more) - u32::from(less);
-    }
+fn add(sum: Sum, more: Weighed, less: Weighed) -> Sum {
+    std::array::from_fn(|k| sum[k] + i32::from(more[k]) - i32::from(less[k]))
 }
 
-/// A horizontal box of radius `r` (edges clamped), running sums.
-fn box_rows(src: &[Weighed], dst: &mut [Weighed], w: usize, r: usize) {
-    let share = 1.0 / (2 * r + 1) as f32;
+/// A horizontal box of radius `r` (edges clamped), running sums. In three plain loops, of
+/// which only the short one in the middle goes pixel by pixel.
+fn box_rows(
+    src: &[Weighed],
+    dst: &mut [Weighed],
+    padded: &mut Vec<Weighed>,
+    sums: &mut [Sum],
+    r: usize,
+) {
+    let (w, reach) = (sums.len(), 2 * r + 1);
+    let share = 1.0 / reach as f32;
     for (row, out) in src.chunks_exact(w).zip(dst.chunks_exact_mut(w)) {
-        let mut sum = [0; 4];
-        for x in around(0, r, w) {
-            add(&mut sum, row[x], [0; 4]);
+        padded.clear();
+        padded.extend(std::iter::repeat_n(row[0], r));
+        padded.extend_from_slice(row);
+        padded.extend(std::iter::repeat_n(row[w - 1], r + 1));
+        // What each box has more than the one before it, for the next.
+        for ((change, &more), &less) in sums.iter_mut().zip(&padded[reach..]).zip(&*padded) {
+            *change = add([0; 4], more, less);
         }
-        for (x, o) in out.iter_mut().enumerate() {
+        let first = padded[..reach].iter();
+        let mut sum = first.fold([0; 4], |sum, &px| add(sum, px, [0; 4]));
+        for change in sums.iter_mut() {
+            let next = std::array::from_fn(|k| sum[k] + change[k]);
+            *change = std::mem::replace(&mut sum, next);
+        }
+        for (o, &sum) in out.iter_mut().zip(&*sums) {
             *o = mean(sum, share);
-            let (more, less) = step(x, r, w);
-            add(&mut sum, row[more], row[less]);
         }
     }
 }
 
 /// A vertical box of radius `r`, a row of running sums at a time (cache friendly).
-fn box_cols(src: &[Weighed], dst: &mut [Weighed], sums: &mut [[u32; 4]], h: usize, r: usize) {
+fn box_cols(src: &[Weighed], dst: &mut [Weighed], sums: &mut [Sum], h: usize, r: usize) {
     let share = 1.0 / (2 * r + 1) as f32;
     let w = sums.len();
     let row = |y: usize| &src[y * w..][..w];
     sums.fill([0; 4]);
     for y in around(0, r, h) {
         for (sum, &px) in sums.iter_mut().zip(row(y)) {
-            add(sum, px, [0; 4]);
+            *sum = add(*sum, px, [0; 4]);
         }
     }
     for (y, out) in dst.chunks_exact_mut(w).enumerate() {
@@ -102,7 +115,7 @@ fn box_cols(src: &[Weighed], dst: &mut [Weighed], sums: &mut [[u32; 4]], h: usiz
             out.iter_mut().zip(&mut *sums).zip(row(more)).zip(row(less))
         {
             *o = mean(*sum, share);
-            add(sum, more, less);
+            *sum = add(*sum, more, less);
         }
     }
 }

@@ -85,16 +85,14 @@ impl Taps {
     }
 }
 
-/// A plane-sized scale-up from a small plane: per-row and per-column taps.
+/// A plane-sized scale-up from a small plane, four times as wide (light) or twice (colour).
 pub(super) struct Upscale {
-    cols: Taps,
     rows: Taps,
 }
 
 impl Upscale {
-    pub(super) fn new(src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Self {
+    pub(super) fn new(src_h: usize, dst_h: usize) -> Self {
         Self {
-            cols: Taps::new(src_w, dst_w),
             rows: Taps::new(src_h, dst_h),
         }
     }
@@ -113,20 +111,30 @@ impl Upscale {
         let n = out.len();
         let wy = u32::from(self.rows.weight[y]);
         let [a, b] = cache.around(self.rows.index[y] as usize, |i, row| {
-            self.horizontal(&src[i * src_w..][..src_w], &mut row[..n]);
+            let src = &src[i * src_w..][..src_w];
+            match n / src_w {
+                SHRINK => widen::<SHRINK>(src, &mut row[..n]),
+                _ => widen::<2>(src, &mut row[..n]),
+            }
         });
         for ((o, &a), &b) in out.iter_mut().zip(&a[..n]).zip(&b[..n]) {
             *o = ((u32::from(a) * (256 - wy) + u32::from(b) * wy + (1 << 15)) >> 16) as u8;
         }
     }
+}
 
-    /// One source row scaled to the output width, 8.8 fixed point (at most 255 × 256).
-    fn horizontal(&self, src: &[u8], out: &mut [u16]) {
-        for ((o, &x), &wx) in out.iter_mut().zip(&self.cols.index).zip(&self.cols.weight) {
-            let x = x as usize;
-            let wx = u32::from(wx);
-            *o = (u32::from(src[x]) * (256 - wx) + u32::from(src[x + 1]) * wx) as u16;
-        }
+/// A row `N` times as wide, in 8.8 fixed point (at most 255 × 256), pixel centres aligned as
+/// [`Taps`] does: from the middle of each pixel to the middle of the next, the same steps.
+fn widen<const N: usize>(src: &[u8], out: &mut [u16]) {
+    assert_eq!(out.len(), src.len() * N);
+    let (first, last) = (src[0], src[src.len() - 1]);
+    let between = N / 2..out.len() - N / 2;
+    out[..between.start].fill(u16::from(first) << 8);
+    out[between.end..].fill(u16::from(last) << 8);
+    let steps: [u16; N] = std::array::from_fn(|k| ((2 * k + 1) * 128 / N) as u16);
+    let pairs = src.iter().zip(&src[1..]);
+    for (out, (&a, &b)) in out[between].as_chunks_mut::<N>().0.iter_mut().zip(pairs) {
+        *out = steps.map(|b_part| u16::from(a) * (256 - b_part) + u16::from(b) * b_part);
     }
 }
 
@@ -168,6 +176,14 @@ impl<T: Clone + Default> RowCache<T> {
     }
 }
 
+/// `value` (0 to 65535) to the nearest whole number, in the lowest bits. A float of 2²³
+/// and more has no fraction, so adding that rounds. A cast would do, but processors
+/// without one that saturates (x86) take it one value at a time instead of four.
+#[inline]
+pub(super) fn rounded(value: f32) -> u32 {
+    (value + 8_388_608.0).to_bits()
+}
+
 /// The rows (or columns) `r` around `at`, those past the sides repeating the last.
 pub(super) fn around(at: usize, r: usize, len: usize) -> impl Iterator<Item = usize> {
     let span: Range<isize> = at as isize - r as isize..(at + r) as isize + 1;
@@ -177,4 +193,34 @@ pub(super) fn around(at: usize, r: usize, len: usize) -> impl Iterator<Item = us
 /// What a running window of radius `r` gains and loses as it moves on from `at`.
 pub(super) fn step(at: usize, r: usize, len: usize) -> (usize, usize) {
     ((at + r + 1).min(len - 1), at.saturating_sub(r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_is_the_nearest_whole_number() {
+        for (value, whole) in [(0.0, 0), (0.4, 0), (0.6, 1), (254.6, 255), (65280.4, 65280)] {
+            assert_eq!(rounded(value) as u16, whole, "{value}");
+        }
+    }
+
+    /// The same as looking each pixel up in [`Taps`].
+    #[test]
+    fn a_row_is_widened_to_where_its_pixels_middles_are() {
+        fn check<const N: usize>() {
+            let src: Vec<u8> = (0..40u32).map(|i| (i * 97 % 256) as u8).collect();
+            let taps = Taps::new(src.len(), src.len() * N);
+            let looked_up = taps.index.iter().zip(&taps.weight).map(|(&i, &w)| {
+                let [a, b] = [src[i as usize], src[i as usize + 1]].map(u32::from);
+                (a * (256 - u32::from(w)) + b * u32::from(w)) as u16
+            });
+            let mut out = vec![0; src.len() * N];
+            widen::<N>(&src, &mut out);
+            assert_eq!(out, looked_up.collect::<Vec<_>>(), "{N} times");
+        }
+        check::<2>();
+        check::<4>();
+    }
 }

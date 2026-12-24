@@ -44,6 +44,8 @@ pub(crate) struct Mask {
 struct Slots {
     /// The newest picture handed over and not yet taken, and its frame.
     input: Option<(Vec<f32>, Of)>,
+    /// The last input it's done with, to be filled again.
+    spare: Vec<f32>,
     /// The thread is making a mask.
     busy: bool,
     /// The newest mask, not yet taken.
@@ -91,8 +93,12 @@ impl MaskThread {
         !slots.busy && slots.input.is_none() && slots.broken.is_none()
     }
 
-    /// Hand over a picture, made from the frame `of`; it replaces one not yet taken.
-    pub(crate) fn offer(&self, input: Vec<f32>, of: Of) {
+    /// Hand over a picture of the frame `of`, which `fill` puts into the model's input; it
+    /// replaces one not yet taken.
+    pub(crate) fn offer(&self, of: Of, fill: impl FnOnce(&mut [f32])) {
+        let mut input = std::mem::take(&mut self.shared.lock().spare);
+        input.resize(MASK_W * MASK_H * 3, 0.0);
+        fill(&mut input);
         self.shared.lock().input = Some((input, of));
         self.shared.wake.notify_one();
     }
@@ -150,6 +156,7 @@ fn run(shared: &Shared, make: &MakeSegmenter) {
         }
         let mut slots = shared.lock();
         slots.busy = false;
+        slots.spare = input;
         slots.mask = Some(Mask {
             pixels: mask.clone(),
             of,

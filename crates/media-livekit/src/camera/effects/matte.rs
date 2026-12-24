@@ -9,9 +9,11 @@
 //!
 //! Away from the edge ([`Block`]) nothing is fitted: room is room, whatever is in it.
 
+use std::ops::Range;
+
 use super::carry::{BLOCK, Block, PERSON, ROOM};
 use super::frame::I420;
-use super::scale::{RowCache, SHRINK, Small, Taps, around, step};
+use super::scale::{RowCache, SHRINK, Small, Taps, around, rounded, step};
 
 /// The window's radius, in small pixels: masks are this far off at times.
 const RADIUS: usize = 8;
@@ -35,8 +37,11 @@ pub(super) struct Matte {
     h: usize,
     across: usize,
     blocks: Vec<Block>,
+    /// The blocks with an edge in or beside them: only there are fits averaged and used.
+    near: Vec<bool>,
     fits: Vec<Fit>,
-    raw: Vec<Fit>,
+    /// The fits before they're averaged down the columns.
+    fits_along: Vec<Fit>,
     columns: Vec<Sums>,
     /// How much of each small pixel is person, no less than its neighbours'.
     small: Vec<u8>,
@@ -54,8 +59,9 @@ impl Matte {
             h,
             across,
             blocks: Vec::new(),
+            near: Vec::new(),
             fits: vec![[0.0; 4]; w * h],
-            raw: vec![[0.0; 4]; w * h],
+            fits_along: vec![[0.0; 4]; w * h],
             columns: vec![[0; 16]; w],
             small: vec![0; w * h],
             small_raw: vec![0; w * h],
@@ -71,15 +77,19 @@ impl Matte {
         self.blocks.extend_from_slice(blocks);
         self.stretched.reset();
         let (w, h) = (self.w, self.h);
-        self.columns.fill([0; 16]);
+        self.find_near(h.div_ceil(BLOCK));
+        let along = self.with_edges();
+        let row = |y: usize| row(small, mask, y * w + along.start..y * w + along.end);
+        let columns = &mut self.columns[along.clone()];
+        columns.fill([0; 16]);
         for y in around(0, RADIUS, h) {
-            for (column, more) in self.columns.iter_mut().zip(row(small, mask, y)) {
+            for (column, more) in columns.iter_mut().zip(row(y)) {
                 add(column, &more);
             }
         }
         for y in 0..h {
             let blocks = &self.blocks[y / BLOCK * self.across..][..self.across];
-            let out = &mut self.raw[y * w..][..w];
+            let out = &mut self.fits[y * w..][..w];
             for (n, (out, block)) in out.chunks_mut(BLOCK).zip(blocks).enumerate() {
                 match block {
                     Block::Room => out.fill([0.0; 4]),
@@ -88,8 +98,8 @@ impl Matte {
                 }
             }
             let (more, less) = step(y, RADIUS, h);
-            let change = row(small, mask, more).zip(row(small, mask, less));
-            for (column, (more, less)) in self.columns.iter_mut().zip(change) {
+            let columns = &mut self.columns[along.clone()];
+            for (column, (more, less)) in columns.iter_mut().zip(row(more).zip(row(less))) {
                 add(column, &more);
                 take(column, &less);
             }
@@ -97,27 +107,73 @@ impl Matte {
         self.average();
     }
 
-    /// Averages the fits over their neighbours.
+    /// Finds the blocks with an edge in or beside them, in `down` rows of them.
+    fn find_near(&mut self, down: usize) {
+        let (across, blocks) = (self.across, &self.blocks);
+        self.near.clear();
+        self.near.extend((0..blocks.len()).map(|i| {
+            let (x, y) = (i % across, i / across);
+            (y.saturating_sub(1)..(y + 2).min(down)).any(|y| {
+                blocks[y * across..][x.saturating_sub(1)..(x + 2).min(across)]
+                    .contains(&Block::Edge)
+            })
+        }));
+    }
+
+    /// The pixels along a row that windows round any edge reach.
+    fn with_edges(&self) -> Range<usize> {
+        const {
+            assert!(
+                RADIUS <= BLOCK,
+                "a window reaches no farther than the next block"
+            )
+        };
+        let along = || {
+            (0..self.near.len())
+                .filter(|&i| self.near[i])
+                .map(|i| i % self.across)
+        };
+        match (along().min(), along().max()) {
+            (Some(first), Some(last)) => first * BLOCK..((last + 1) * BLOCK).min(self.w),
+            _ => 0..0,
+        }
+    }
+
+    /// Averages the fits over their neighbours. Away from any edge they are all alike.
     fn average(&mut self) {
         let (w, h) = (self.w, self.h);
         const SHARE: f32 = 1.0 / (2 * AVERAGED + 1) as f32;
         let mean = |near: [Fit; 2 * AVERAGED + 1]| -> Fit {
             std::array::from_fn(|k| near.iter().map(|fit| fit[k]).sum::<f32>() * SHARE)
         };
-        for (row, out) in self.raw.chunks_exact(w).zip(self.fits.chunks_exact_mut(w)) {
-            for (x, o) in out.iter_mut().enumerate() {
-                let at = |k: usize| row[(x + k).saturating_sub(AVERAGED).min(w - 1)];
-                *o = mean(std::array::from_fn(at));
+        let (near, across) = (&self.near, self.across);
+        let blocks_near = |y: usize| {
+            let near = near[y / BLOCK * across..][..across].iter();
+            near.enumerate()
+                .filter(|(_, near)| **near)
+                .map(|(n, _)| n * BLOCK..((n + 1) * BLOCK).min(w))
+        };
+        let (fits, along) = (&mut self.fits, &mut self.fits_along);
+        along.copy_from_slice(fits);
+        for y in 0..h {
+            let (row, out) = (&fits[y * w..][..w], &mut along[y * w..][..w]);
+            for block in blocks_near(y) {
+                for x in block {
+                    let at = |k: usize| row[(x + k).saturating_sub(AVERAGED).min(w - 1)];
+                    out[x] = mean(std::array::from_fn(at));
+                }
             }
         }
-        std::mem::swap(&mut self.fits, &mut self.raw);
-        for (y, out) in self.fits.chunks_exact_mut(w).enumerate() {
+        for (y, out) in fits.chunks_exact_mut(w).enumerate() {
             let rows: [&[Fit]; 2 * AVERAGED + 1] = std::array::from_fn(|k| {
                 let y = (y + k).saturating_sub(AVERAGED).min(h - 1);
-                &self.raw[y * w..][..w]
+                &along[y * w..][..w]
             });
-            for (x, o) in out.iter_mut().enumerate() {
-                *o = mean(rows.map(|row| row[x]));
+            for block in blocks_near(y) {
+                let rows = rows.map(|row| &row[block.clone()]);
+                for (x, o) in out[block].iter_mut().enumerate() {
+                    *o = mean(rows.map(|row| row[x]));
+                }
             }
         }
     }
@@ -126,10 +182,21 @@ impl Matte {
     /// blurred room must leave out.
     pub(super) fn at_small_size(&mut self, small: &Small) -> &[u8] {
         let (w, h) = (self.w, self.h);
-        for (i, o) in self.small_raw.iter_mut().enumerate() {
-            let [y, u, v] = [small.y[i], small.u[i], small.v[i]].map(f32::from);
-            let fit = self.fits[i];
-            *o = edge(fit[0] * y + fit[1] * u + fit[2] * v + fit[3]);
+        let fits = &self.fits;
+        for (row, out) in self.small_raw.chunks_exact_mut(w).enumerate() {
+            for (n, out) in out.chunks_mut(BLOCK).enumerate() {
+                let block = row / BLOCK * self.across + n;
+                if !self.near[block] {
+                    let person = self.blocks[block] == Block::Person;
+                    out.fill(if person { 255 } else { 0 });
+                    continue;
+                }
+                for (i, o) in (row * w + n * BLOCK..).zip(out) {
+                    let [y, u, v] = [small.y[i], small.u[i], small.v[i]].map(f32::from);
+                    let fit = fits[i];
+                    *o = edge(fit[0] * y + fit[1] * u + fit[2] * v + fit[3]);
+                }
+            }
         }
         // The most of three by three, along and then down.
         for (row, out) in self
@@ -194,10 +261,12 @@ impl Matte {
                         let (a, b) = (top[x], low[x]);
                         let fit: Fit = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * down);
                         let rest = fit[1] * f32::from(us[x]) + fit[2] * f32::from(vs[x]) + fit[3];
-                        let of = |y: u8| edge(fit[0] * f32::from(y) + rest);
-                        (first[x], second[x]) = (above[x].map(of), below[x].map(of));
-                        let two = |pair: [u8; 2]| u16::from(pair[0]) + u16::from(pair[1]);
-                        colour[x] = ((two(first[x]) + two(second[x]) + 2) / 4) as u8;
+                        let ([a, b], [c, d]) = (above[x], below[x]);
+                        let four = [a, b, c, d].map(|y| edge(fit[0] * f32::from(y) + rest));
+                        let [a, b, c, d] = four;
+                        (first[x], second[x]) = ([a, b], [c, d]);
+                        let sum: u16 = four.iter().map(|&p| u16::from(p)).sum();
+                        colour[x] = ((sum + 2) / 4) as u8;
                     }
                     continue;
                 }
@@ -209,9 +278,8 @@ impl Matte {
     }
 }
 
-/// Row `y`'s part of the sums, pixel by pixel.
-fn row(small: &Small, mask: &[f32], y: usize) -> impl Iterator<Item = Sums> {
-    let at = y * small.w..(y + 1) * small.w;
+/// The part of the sums that the pixels `at` have.
+fn row(small: &Small, mask: &[f32], at: Range<usize>) -> impl Iterator<Item = Sums> {
     let colours = small.u[at.clone()].iter().zip(&small.v[at.clone()]);
     let light = small.y[at.clone()].iter();
     mask[at]
@@ -249,7 +317,7 @@ fn stretch(fits: &[Fit], cols: &Taps, out: &mut [Fit]) {
 #[inline]
 fn edge(person: f32) -> u8 {
     let t = ((person - ROOM) * (1.0 / (PERSON - ROOM))).clamp(0.0, 1.0);
-    (t * t * (3.0 - 2.0 * t) * 255.0 + 0.5) as u8
+    rounded(t * t * (3.0 - 2.0 * t) * 255.0) as u8
 }
 
 #[inline]
@@ -308,4 +376,39 @@ fn solve(sums: &Sums) -> Fit {
         .map(|row| (row[0] * with[0] + row[1] * with[1] + row[2] * with[2]) * by);
     let rest = m - fit[0] * (y + 128.0) - fit[1] * (u + 128.0) - fit[2] * (v + 128.0);
     [fit[0], fit[1], fit[2], rest]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 848 pixels wide is 212 small ones: 26 blocks and a half.
+    #[test]
+    fn a_width_that_ends_within_a_block_keeps_room_and_person_apart() {
+        let (w, h, across) = (212, 24, 27);
+        let mut small = Small::new(w * SHRINK, h * SHRINK);
+        small.y.fill(120);
+        small.u.fill(128);
+        small.v.fill(128);
+        let person = |x: usize| x / BLOCK >= 13;
+        let mask: Vec<f32> = (0..w * h)
+            .map(|i| if person(i % w) { 255.0 } else { 0.0 })
+            .collect();
+        let of_block = |n: usize| match n % across {
+            12 | 13 => Block::Edge,
+            n if n > 13 => Block::Person,
+            _ => Block::Room,
+        };
+        let blocks: Vec<Block> = (0..across * h / BLOCK).map(of_block).collect();
+        let mut matte = Matte::new(w, h, across);
+        matte.fit(&small, &mask, &blocks);
+        for (i, &got) in matte.at_small_size(&small).iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            match x / BLOCK {
+                ..11 => assert_eq!(got, 0, "room at {x}, {y}"),
+                15.. => assert_eq!(got, 255, "the person at {x}, {y}"),
+                _ => {}
+            }
+        }
+    }
 }

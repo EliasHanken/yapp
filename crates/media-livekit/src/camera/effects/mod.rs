@@ -42,7 +42,7 @@ use compositor::{Background, Compositor, LIGHT, STRONG, model_input};
 pub(crate) use frame::I420;
 use ladder::{FRESH, Ladder, STEPS};
 use masks::{MakeSegmenter, Mask, MaskThread, Of};
-use model::{MASK_H, MASK_W, Selfie};
+use model::Selfie;
 
 /// The look for a camera's frames, shared by the call (which sets it) and each camera's
 /// stage (which follows it from its next frame). Strong blur until set. Cheap to clone.
@@ -192,10 +192,10 @@ impl Effects {
                 self.mask = Some(mask);
             }
             if idle && self.next_input.is_none_or(|due| now >= due) {
-                let mut input = vec![0.0; MASK_W * MASK_H * 3];
-                model_input(&self.frame, &mut input);
                 let framing = self.framing;
-                masks.offer(input, Of { at: now, framing });
+                masks.offer(Of { at: now, framing }, |input| {
+                    model_input(&self.frame, input);
+                });
                 self.next_input = Some(now + step.every);
                 asked = true;
             }

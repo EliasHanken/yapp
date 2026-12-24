@@ -73,10 +73,7 @@ impl Compositor {
             matte: Matte::new(sw, sh, carrier.across),
             carrier,
             room: BlurredRoom::new(sw, sh),
-            up: [
-                Upscale::new(sw, sh, w, h),
-                Upscale::new(sw, sh, w / 2, h / 2),
-            ],
+            up: [Upscale::new(sh, h), Upscale::new(sh, h / 2)],
             small,
             room_rows: [w, w / 2, w / 2].map(RowCache::new),
             room_row: vec![0; w],

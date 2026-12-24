@@ -1,6 +1,10 @@
 //! What the effect costs: how long each frame of someone moving keeps the camera's thread,
 //! with the real model making masks beside it. By hand, in release; it opens no camera:
 //! `cargo test --release -p yapp-media-livekit --lib measure_camera_cost -- --ignored --nocapture`
+//!
+//! `YAPP_COST_LOOK=strong` measures that look alone, as the first in its process, which is
+//! how someone gets it: on Linux whatever comes first can be far slower than what follows
+//! (`docs/research/camera-edges.md`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,6 +57,7 @@ fn measure_camera_cost() {
         at(&masks, 0.95)
     );
 
+    let only = std::env::var("YAPP_COST_LOOK").unwrap_or_default();
     println!(
         "{:<22}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>10}",
         "ms a frame", "median", "95th", "most", ">8 ms", ">12 ms", ">16 ms", "no mask"
@@ -64,6 +69,9 @@ fn measure_camera_cost() {
         ("strong blur", CameraLook::Blur(BlurStrength::Strong)),
         ("a picture", CameraLook::Image(Arc::new(picture))),
     ] {
+        if !name.contains(&only) {
+            continue;
+        }
         for step in [0, STEPS.len() - 1] {
             let (times, without) = cost(&frames, look.clone(), step);
             let over = |ms: f64| {

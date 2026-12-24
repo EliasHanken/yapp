@@ -127,18 +127,48 @@ frames that have no person in them (`bench_camera_effects`): strong blur 4.1 ms,
 a picture 2.1, and a mask 25 ms (one in a hundred 64). The whole effect at 30 frames and
 10 masks a second took 23% of a core; the plan allows 35%.
 
-**A slower PC, guessed:** two to three times as long as in that table, so 6 to 11 ms a
-frame, where the plan wants a median of at most 8 on Windows and calls 12 a failure. That
-needs measuring on one: `measure_camera_cost` prints it for the two blurs and a picture, at
-both sizes, with someone moving and the masks being made beside it.
+**Ordinary PCs.** GitHub's machines stand in for them (four threads each, 2026-12-24,
+`measure_camera_cost`: someone leaning over, masks made beside it). Both had an AMD EPYC 9V74.
+Median and 95th percentile of a 720p frame in ms, each look alone in a process of its own, as
+the edges were first built and after the next paragraph's changes:
+
+| | light blur | strong blur | a picture |
+|---|---|---|---|
+| Windows, before | 8.3 (8.7) | 8.3 (8.8) | 5.2 (5.7) |
+| Windows, after | 5.8 (6.2) | 5.9 (6.3) | 4.2 (4.6) |
+| Linux, before | 15.8 (16.5) | 15.8 (16.5) | 9.1 (9.8) |
+| Linux, after | 9.4 (10.1) | 9.5 (10.2) | 6.3 (6.9) |
+
+At 640×360 it's 1.3 to 2.7 ms on both, before and after, and a mask takes 23 to 26 ms. An
+earlier run on Windows with an Intel Xeon 6973P took 8.5 to 9.1 ms for a blurred frame and 6
+for a picture, before.
+
+**What made it cheaper**, for every look: rounding without a cast, which x86 processors did
+one value at a time; fits averaged only near an edge; the room scaled up in fixed steps
+instead of by a table; movement worked out by row, not by pixel. To the eye the pictures are
+the same: at most 0.15% of their values differ, by one level of 255. On this Mac blurred
+frames take 10 to 23% less and a picture 4 to 15%.
+
+**On Linux the first look in a process is slow, and why isn't known.** Whichever look comes
+first at 720p takes 1.6 to 1.9 times as long as when it follows another in the same process:
+strong blur 9.5 ms first and 5.7 later. Nearly every part of the frame is slower, and it lasts
+for all of the look's frames. Windows and 640×360 show none of it. Two guesses are ruled out:
+
+- The blur's two buffers starting at the same place in their memory pages: the blur's passes
+  alone take the same 1.8 ms however far apart the two lie, and whatever the radius.
+- Buffers made anew for each frame: the compositor makes all of its own once per frame size.
+  On this Mac it had no page fault at all in 200 frames, before or after, once warm. (On Linux
+  that count is still to be taken.)
+
+The slow case is the one to plan for: in the app the effect is likely to come first.
 
 The ladder now watches this too. When more than one frame in ten over three seconds takes
-longer than 12 ms, the picture goes to 640×360, where a frame takes a third as long. It
-comes back after a pause of 30 s, doubling to five minutes, once those smaller frames are
-quick enough to say the full size would do; a computer that's always too slow stays there.
-The limit isn't the plan's 8 ms: that's for the median, and with it this Mac, busy, would
-have sent the smaller picture (22 to 30% of blurred frames over 8 ms, under 1% over 12, in
-an optimised build with a debug build's checks).
+longer than 16 ms, half the time until the next one, the picture goes to 640×360, where a
+frame takes a third as long. It comes back after a pause of 30 s, doubling to five minutes,
+once those smaller frames are quick enough to say the full size would do; a computer that's
+always too slow stays there. The limit isn't the plan's 8 ms: that's for the median, and it
+would have sent the smaller picture for blur on every machine above, as first built. As it is
+now, 0.3% of frames at most take longer than 16 ms there.
 
 **An unoptimised build** takes 365 ms over a 720p frame with strong blur and 170 ms over a
 fully blurred one, so it always sends the smaller picture, at a few frames a second. Judge
