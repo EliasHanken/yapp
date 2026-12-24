@@ -133,6 +133,14 @@ pub(crate) fn place_with_keys(cx: &App) -> Option<Bounds<Pixels>> {
     cx.try_global::<Place>().map(|place| place.at)
 }
 
+/// The same, if it's what has the keys now that said where it is.
+#[cfg(test)]
+pub(crate) fn place_of_focused(window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    let place = cx.try_global::<Place>();
+    let place = place.filter(|place| place.keys.is_focused(window));
+    place.map(|place| place.at)
+}
+
 /// What a page keeps of its last draw.
 #[derive(Clone, Default)]
 pub(crate) struct KeptInView(Rc<RefCell<Drawn>>);
