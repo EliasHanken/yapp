@@ -68,7 +68,7 @@ impl Voices {
         let restarted = run.is_some() && run != state.run;
         state.run = run;
         if restarted {
-            state.asked_back = None;
+            state.seat_may_come = None;
         }
         let Some(here) = state.here else {
             state.reclaiming = None;
@@ -98,9 +98,7 @@ impl Voices {
         if state.snapshot_due {
             return Ask::SeatsFirst;
         }
-        let ticket = state.begin_join(channel, false);
-        state.asked_back = Some(channel);
-        Ask::Now(ticket)
+        Ask::Now(state.begin_join(channel, false))
     }
 
     /// Your seat, on any device, once the seats have come on `connection`; `None` until

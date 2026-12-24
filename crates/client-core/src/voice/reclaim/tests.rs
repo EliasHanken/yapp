@@ -55,6 +55,11 @@ impl Night {
         self.named(run)
     }
 
+    /// The gateway says where your seat is, if it's on this device.
+    fn said(&self, here: Option<ChannelId>) {
+        self.voices.said(self.me, here);
+    }
+
     /// The seats a new connection brings: whether you have one, and whether it's here.
     fn snapshot(&self, seated: bool, here: bool) {
         let mine = seated.then(|| seat(self.me, self.room));
@@ -127,7 +132,7 @@ fn a_seat_given_back_too_late_opens_nothing() {
     night.snapshot(false, false);
     let ticket = night.ask().unwrap();
     assert_eq!(night.voices.not_reclaimed(), Some(night.room));
-    night.voices.set_here(Some(night.room));
+    night.said(Some(night.room));
     assert_eq!(night.voices.here(), None);
     let seats = vec![seat(night.me, night.room)];
     (night.voices).joined_room(night.me, night.room, seats, None, ticket);
@@ -143,24 +148,26 @@ fn a_seat_that_comes_again_after_you_left_opens_nothing() {
         let night = Night::before();
         night.back_to("two");
         night.snapshot(false, false);
+        let given_up = night.ask().unwrap();
+        assert!(night.voices.join_ended(night.room, &given_up));
         let ticket = night.ask().unwrap();
         if back_first {
             let seats = vec![seat(night.me, night.room)];
             (night.voices).joined_room(night.me, night.room, seats, None, ticket);
-            night.voices.set_here(Some(night.room));
+            night.said(Some(night.room));
         }
         night.voices.leave_here(night.me);
         if back_first {
-            night.voices.set_here(None);
+            night.said(None);
         }
         for time in 1..=2 {
-            night.voices.set_here(Some(night.room));
+            night.said(Some(night.room));
             assert_eq!(night.voices.here(), None, "time {time}, {back_first}");
-            assert!(night.voices.take_unwanted(), "so it's given up");
-            night.voices.set_here(None);
+            assert!(night.voices.seat_unwanted(), "so it's given up");
+            night.said(None);
         }
         night.voices.begin_join(night.room);
-        night.voices.set_here(Some(night.room));
+        night.said(Some(night.room));
         assert_eq!(night.voices.here(), Some(night.room), "a press");
     }
 }

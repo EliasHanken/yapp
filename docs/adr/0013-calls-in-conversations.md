@@ -242,3 +242,30 @@ Until now the new server knew of no seats and took everyone out at once.
 Considered: keeping the seats in the database. It would bring back people who left
 meanwhile, and the app has to say anyway how it's muted now; the media server knows who is
 really there.
+
+## A join that comes through late (2026-12-24)
+
+An app waits 10 s for the answer to a join and then says it couldn't join. The server may
+have given the seat all the same: the answer was lost with the network, or is late.
+
+- **Nothing opens by itself after "couldn't join".** Out of a call, only a seat in the room
+  its person asked for, with that join on its way or answered, puts the app in one. This
+  also covers a seat from before a crash, one moved elsewhere before the app heard of it,
+  and a request that comes through after its person has been in another room.
+- **It's given back,** again and again until the server has it, so that nobody goes on
+  seeing them in the room: for 5 minutes after a join without an answer. A seat with no such
+  reason is left alone; it may be the other copy's of the app on that computer. Leaving ends
+  a person's seat on whichever device has it, so the app gives back only what this
+  connection says is still its own, and waits a quarter of a second first: what the server
+  said while the network was stuck comes all at once.
+- **The other device's seat is always heard,** and can be muted from here, also in a room
+  this one couldn't join.
+- **Pressing counts.** Joining again, there or elsewhere, ends that; the older join gives no
+  seat any more (it took its turn earlier, as when a seat is asked back), and starts no call.
+- **In time without the answer.** If the seat's word came before the app gave up, it's in,
+  and doesn't say otherwise; the call fetches its own pass.
+- **From another call** its person can't stay where they were, since the server has moved
+  them: they're in the room they asked for, muted.
+- *Weak spot:* leaving isn't bound to a device, so a seat taken on another device in the
+  very moment this one gives its own back ends too. *Look again* if leaving gets to name the
+  device.
