@@ -118,23 +118,6 @@ impl Call {
     async fn bob_is_silenced(&self) -> bool {
         eventually(|| self.bob_may_send() == Some(Vec::new())).await
     }
-
-    /// [`Self::bob_is_silenced`], with an app that comes back whenever it's taken out,
-    /// as ours does.
-    async fn bob_ends_up_silenced(&self) -> bool {
-        for _ in 0..200 {
-            match self.bob_may_send() {
-                Some(may) if may.is_empty() => return true,
-                Some(_) => {}
-                None => {
-                    let pass = self.c.media_pass(&self.bob).await;
-                    self.media.enter(&pass.json().await.unwrap());
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        false
-    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -372,19 +355,35 @@ async fn losing_the_role_that_spared_them_a_lockdown_quiets_them_at_once(pool: P
     assert!(call.bob_is_silenced().await, "{:?}", call.bob_may_send());
 }
 
+/// What someone joining may send is read once they have their seat: a time-out after that
+/// finds them there, and one before it is in what's read.
 #[sqlx::test(migrations = "./migrations")]
 async fn timed_out_while_joining_leaves_no_way_to_speak(pool: PgPool) {
-    let call = Call::start(pool, OFTEN).await;
+    let call = Call::start(pool, NEVER).await;
     let (c, bob) = (&call.c, call.bob_id());
-    for round in 0..15 {
-        c.srv.state().hub.leave_voice(bob);
-        let (joined, ()) = tokio::join!(c.sit(&call.bob, call.room), call.time_bob_out());
-        // His app connects with the pass it got, whichever came first.
-        call.media.enter(&joined.media.unwrap());
-        assert!(call.bob_ends_up_silenced().await, "round {round}");
-        assert!(c.seat(call.room, bob).unwrap().self_mute, "round {round}");
-        call.lift().await;
-    }
+    c.srv.state().hub.leave_voice(bob);
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE member_timeouts IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let timing_out = async {
+        c.someone_waits().await;
+        assert!(c.seat(call.room, bob).is_some(), "seated, then read");
+        sqlx::query(
+            "INSERT INTO member_timeouts (workspace_id, user_id, until) \
+             VALUES ($1, $2, now() + interval '1 hour')",
+        )
+        .bind(c.s.ws_a.as_uuid())
+        .bind(bob.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        held.commit().await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(c.sit(&call.bob, call.room), timing_out);
+    assert!(joined.media.unwrap().sources.is_empty());
+    assert!(call.bob_is_muted());
 }
 
 #[sqlx::test(migrations = "./migrations")]

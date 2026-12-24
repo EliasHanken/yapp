@@ -6,7 +6,6 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use reqwest::StatusCode;
 use sqlx::PgPool;
@@ -175,20 +174,6 @@ impl Before {
         clean_stored(&self.c.pool, &self.objects(), look_only, || false).await
     }
 
-    /// Until a clean copy is stored and waits for its owner's row.
-    async fn waits(&self) {
-        let waiting = "SELECT count(*) FROM pg_stat_activity \
-                       WHERE datname = current_database() AND wait_event_type = 'Lock'";
-        while sqlx::query_scalar::<_, i64>(waiting)
-            .fetch_one(&self.c.pool)
-            .await
-            .unwrap()
-            == 0
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-
     async fn alices(&self) -> (ProfileImageId, ProfileImageId) {
         let path = format!("/v1/users/{}/profile", self.c.s.alice);
         let r = self.c.get(&self.alice, &path).await;
@@ -291,7 +276,8 @@ async fn a_picture_removed_meanwhile_stays_removed(pool: PgPool) {
         .await
         .unwrap();
     let removed = async {
-        b.waits().await;
+        // A clean copy is stored and waits for its owner's row.
+        b.c.someone_waits().await;
         owner.commit().await.unwrap();
     };
     let (tally, ()) = tokio::join!(b.clean(false), removed);
@@ -352,7 +338,8 @@ async fn an_old_file_that_cannot_be_deleted_is_named_and_goes_next_time(pool: Pg
         .unwrap();
     let path = b.path(picture);
     let in_the_way = async {
-        b.waits().await;
+        // A clean copy is stored and waits for its owner's row.
+        b.c.someone_waits().await;
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         owner.commit().await.unwrap();

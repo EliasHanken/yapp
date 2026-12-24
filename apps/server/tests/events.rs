@@ -436,9 +436,7 @@ async fn an_event_arriving_while_its_app_is_uninstalled_is_sent_once(pool: PgPoo
     .await
     .unwrap();
     hook.until("the second event", |g| g.len() >= 2).await;
-    let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock')";
-    until_true(&c.pool, waits).await;
+    c.someone_waits().await;
     sqlx::query("DELETE FROM app_events WHERE installation_id = $1")
         .bind(installation)
         .execute(&mut *uninstalling)
@@ -1200,11 +1198,5 @@ async fn a_post_apps_hear_of_and_a_change_to_the_workspace_both_go_through(pool:
 async fn someone_posts(pool: &PgPool) {
     let lingers = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
                    WHERE datname = current_database() AND wait_event = 'PgSleep')";
-    for _ in 0..200 {
-        if sqlx::query_scalar(lingers).fetch_one(pool).await.unwrap() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("nobody posts");
+    until_true(pool, lingers).await;
 }
