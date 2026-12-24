@@ -15,7 +15,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, PgTransaction};
 use support::{Ctx, PW, Ws, error_code};
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{
@@ -1210,35 +1210,12 @@ async fn deleting_an_account_ends_its_friendships_and_requests(pool: PgPool) {
 // ---- audit: answers that mustn't leak, and changes that race ----------------------------
 
 impl Ctx {
-    /// A transaction holding `users`' rows, as a change in flight would.
-    async fn hold(&self, users: &[UserId]) -> sqlx::Transaction<'static, sqlx::Postgres> {
-        let mut tx = self.pool.begin().await.unwrap();
+    /// `users`' accounts, held as a change in flight holds them: what's written about them
+    /// waits too.
+    async fn hold_people(&self, users: &[UserId]) -> PgTransaction<'static> {
         let ids: Vec<uuid::Uuid> = users.iter().map(|u| u.as_uuid()).collect();
-        sqlx::query("SELECT 1 FROM users WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-            .bind(&ids)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        tx
-    }
-
-    /// Whether some query waits on a row lock within three seconds.
-    async fn someone_waits(&self) -> bool {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while tokio::time::Instant::now() < deadline {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        false
+        let people = "SELECT 1 FROM users WHERE id = ANY($1) ORDER BY id FOR UPDATE";
+        self.hold(people, &ids).await
     }
 
     async fn friendships(&self) -> i64 {
@@ -1310,9 +1287,9 @@ async fn a_deletion_or_a_closed_setting_while_it_waits_stops_the_request(pool: P
     let requests = "SELECT count(*) FROM friend_requests WHERE from_id = $1";
 
     // Carol's account is emptied while alice's request waits for her row.
-    let hold = c.hold(&[c.s.carol]).await;
+    let hold = c.hold_people(&[c.s.carol]).await;
     let (r, ()) = tokio::join!(c.ask(&alice, "carol"), async {
-        assert!(c.someone_waits().await, "the request waits for carol's row");
+        c.someone_waits().await;
         let mut hold = hold;
         sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
             .bind(c.s.carol.as_uuid())
@@ -1326,9 +1303,9 @@ async fn a_deletion_or_a_closed_setting_while_it_waits_stops_the_request(pool: P
     assert_eq!(c.count(requests, c.s.alice).await, 0);
 
     // Bob closes his setting meanwhile.
-    let hold = c.hold(&[c.s.bob]).await;
+    let hold = c.hold_people(&[c.s.bob]).await;
     let (r, ()) = tokio::join!(c.ask(&alice, "bob"), async {
-        assert!(c.someone_waits().await, "the request waits for bob's row");
+        c.someone_waits().await;
         let mut hold = hold;
         sqlx::query("UPDATE users SET friend_requests_from = 'nobody' WHERE id = $1")
             .bind(c.s.bob.as_uuid())
@@ -1456,48 +1433,38 @@ async fn cancel_and_decline_wait_for_the_pair(pool: PgPool) {
         c.login("carol").await,
     );
     c.asked(&alice, "bob").await;
-    let hold = c.hold(&[c.s.alice, c.s.bob]).await;
-    let (status, waited) = tokio::join!(c.cancel(&alice, c.s.alice, c.s.bob), async {
-        let waited = c.someone_waits().await;
-        hold.commit().await.unwrap();
-        waited
-    });
-    assert!(
-        waited,
-        "a cancel waits for a change between the two in flight"
-    );
+    let hold = c.hold_people(&[c.s.alice, c.s.bob]).await;
+    // A cancel waits for a change between the two in flight, or this gives up.
+    let cancel = c.cancel(&alice, c.s.alice, c.s.bob);
+    let (status, ()) = c.overtaken(hold, cancel, async {}).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     c.asked(&carol, "bob").await;
-    let hold = c.hold(&[c.s.carol, c.s.bob]).await;
-    let (status, waited) = tokio::join!(c.answer(&bob, c.s.carol, "decline"), async {
-        let waited = c.someone_waits().await;
-        hold.commit().await.unwrap();
-        waited
-    });
-    assert!(waited, "a decline waits too");
+    let hold = c.hold_people(&[c.s.carol, c.s.bob]).await;
+    // A decline waits too.
+    let decline = c.answer(&bob, c.s.carol, "decline");
+    let (status, ()) = c.overtaken(hold, decline, async {}).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn accept_racing_a_cancel_is_one_or_the_other(pool: PgPool) {
-    let c = Ctx::with_config(pool, roomy()).await;
+    let c = Ctx::new(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    for _ in 0..10 {
-        c.start_over().await;
-        c.asked(&bob, "alice").await;
-        let (accepted, cancelled) = tokio::join!(
-            c.accept_status(&alice, c.s.bob),
-            c.cancel(&bob, c.s.bob, c.s.alice)
-        );
-        let accepted = accepted == StatusCode::NO_CONTENT;
-        let cancelled = cancelled == StatusCode::NO_CONTENT;
-        assert!(
-            accepted != cancelled,
-            "accepted {accepted}, cancelled {cancelled}"
-        );
-        assert_eq!(c.friendships().await, i64::from(accepted));
-    }
+    let accept = || c.accept_status(&alice, c.s.bob);
+    let cancel = || c.cancel(&bob, c.s.bob, c.s.alice);
+    // Whichever comes second finds the request gone.
+    let first_only = (StatusCode::NO_CONTENT, StatusCode::NOT_FOUND);
+    c.asked(&bob, "alice").await;
+    let held = c.hold_people(&[c.s.alice, c.s.bob]).await;
+    let answers = c.one_behind_the_other(held, cancel(), accept()).await;
+    assert_eq!((answers, c.friendships().await), (first_only, 0));
+
+    c.start_over().await;
+    c.asked(&bob, "alice").await;
+    let held = c.hold_people(&[c.s.alice, c.s.bob]).await;
+    let answers = c.one_behind_the_other(held, accept(), cancel()).await;
+    assert_eq!((answers, c.friendships().await), (first_only, 1));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1556,7 +1523,7 @@ async fn answering_a_request_that_isnt_there_holds_no_ones_row(pool: PgPool) {
     let carol = c.login("carol").await;
     // Bob's row is busy; carol answers requests that don't exist, from bob and from
     // herself. Neither may wait on (and so hold up) anyone.
-    let hold = c.hold(&[c.s.bob, c.s.carol]).await;
+    let hold = c.hold_people(&[c.s.bob, c.s.carol]).await;
     for from in [c.s.bob, c.s.carol] {
         for how in ["accept", "decline"] {
             let answer = tokio::time::timeout(Duration::from_secs(2), c.answer(&carol, from, how));

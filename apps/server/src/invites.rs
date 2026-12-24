@@ -398,6 +398,8 @@ pub struct Registered {
     pub token: String,
     pub session: SessionRow,
     pub user: UserDto,
+    /// The workspace the invite put them in, if it named one.
+    pub workspace: Option<WorkspaceId>,
     /// Where to open first, if the invite names a channel that's still there and public.
     pub landing: Option<ChannelId>,
     /// The account's recovery codes, waiting to be confirmed; none unless asked for.
@@ -513,6 +515,7 @@ pub async fn register(
         token,
         session,
         user,
+        workspace: workspace.map(WorkspaceId::from_uuid),
         landing: landing.map(ChannelId::from_uuid),
         recovery_codes,
     })
@@ -542,6 +545,8 @@ async fn add_member(
 /// A workspace joined with an invite.
 pub struct Joined {
     pub workspace: WorkspaceId,
+    /// They weren't in it before.
+    pub newly: bool,
     /// Where to open first, if the invite names a channel that's still there and public.
     pub landing: Option<ChannelId>,
 }
@@ -607,6 +612,7 @@ pub async fn join(
     tx.commit().await?;
     Ok(Joined {
         workspace: WorkspaceId::from_uuid(workspace),
+        newly: joined,
         landing,
     })
 }
