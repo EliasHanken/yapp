@@ -15,14 +15,15 @@ use support::{Ctx, PW, error_code};
 use time::{Duration, OffsetDateTime};
 use yapp_domain::{
     BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, IconShape, LookPictureId, MAX_ICON_BYTES,
-    ProfileColour, UserId, WorkspaceId, WorkspaceName,
+    ProfileColour, UserId, WorkspaceId, WorkspaceName, made_up_look,
 };
 use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::{PLACE, plain, png_chunk};
 use yapp_protocol::ai_tokens::AiTokenCreatedResponse;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AuditAction, AuditLogResponse, CreateWorkspaceResponse, ListWorkspacesResponse, WorkspaceDto,
+    AuditAction, AuditLogResponse, CreateInviteResponse, CreateWorkspaceResponse,
+    InvitePreviewResponse, ListWorkspacesResponse, WorkspaceDto,
 };
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto};
 use yapp_protocol::reports::{ReportGroupDto, ReportsResponse, SeenLookDto};
@@ -254,6 +255,64 @@ impl Ctx {
 }
 
 /// Everyone sees the look; those who may change it do, and everyone's app hears of it.
+/// What an invite says of the workspace's icon, and the picture on it, to someone without an
+/// account.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_invite_shows_the_icon_and_only_that(pool: PgPool) {
+    let (c, _dir) = with_files(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let invites = format!("/v1/workspaces/{ws}/invites");
+    let body = json!({ "creates_accounts": false, "max_uses": 5 });
+    let link = c.post_json(&alice, &invites, &body).await;
+    let link: CreateInviteResponse = link.json().await.unwrap();
+    let ask = async |what: &str| {
+        let body = json!({ "code": link.code });
+        let sent = c.http.post(c.url(what)).json(&body).send();
+        sent.await.unwrap()
+    };
+    let look = async || {
+        let said: InvitePreviewResponse = ask("/v1/invites/preview").await.json().await.unwrap();
+        said.look.expect("an icon")
+    };
+    let (colour, shape) = made_up_look(ws);
+    let made = LookDto {
+        colour: Some(colour),
+        shape: Some(shape),
+        ..LookDto::default()
+    };
+    assert_eq!(look().await, made, "as everyone in it sees it");
+    let none = ask("/v1/invites/picture").await;
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+
+    let icon = c.sent(&alice, "icon", icon()).await;
+    let banner = c.sent(&alice, "banner", banner()).await;
+    let chosen = LookDto {
+        banner: BannerDto::Picture { picture: banner },
+        ..with_icon(icon)
+    };
+    c.looks(&alice, &chosen, 0).await;
+    let seen = look().await;
+    assert_eq!(seen.icon, IconDto::Picture { picture: icon });
+    assert_eq!(seen.banner, BannerDto::None);
+    let sent = ask("/v1/invites/picture").await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    assert!(sent.bytes().await.unwrap().starts_with(PNG));
+
+    // Taken back, it shows nothing at all.
+    let gone = (c.http)
+        .delete(c.url(&format!("{invites}/{}", link.invite.id)))
+        .bearer_auth(&alice);
+    assert!(gone.send().await.unwrap().status().is_success());
+    for what in ["/v1/invites/preview", "/v1/invites/picture"] {
+        assert_eq!(
+            error_code(ask(what).await).await,
+            "invalid_invite",
+            "{what}"
+        );
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_new_look_is_everyones_at_once(pool: PgPool) {
     let c = Ctx::new(pool).await;

@@ -31,7 +31,7 @@ use crate::moderation::{self, BanLock, maybe_user};
 use crate::standing;
 
 pub use self::pictures::sweep;
-pub(crate) use self::pictures::{delete_files, spawn_sweeper};
+pub(crate) use self::pictures::{delete_files, send_to_invited, spawn_sweeper};
 
 /// A look as it's stored, read with [`look_columns`]: all of it `None` where there is no row.
 #[derive(Debug, Clone, Default, FromRow)]
@@ -89,6 +89,19 @@ impl Stored {
             shape: self.look_shape.as_deref().and_then(IconShape::parse),
             icon,
             banner,
+        }
+    }
+
+    /// The icon of `workspace`, for someone who isn't in it: whole without its id, which
+    /// they aren't told.
+    pub(crate) fn icon_only(self, workspace: WorkspaceId) -> LookDto {
+        let look = self.look();
+        let (colour, shape) = yapp_domain::made_up_look(workspace);
+        LookDto {
+            colour: look.colour.or(Some(colour)),
+            shape: look.shape.or(Some(shape)),
+            icon: look.icon,
+            banner: BannerDto::None,
         }
     }
 }

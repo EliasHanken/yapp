@@ -195,7 +195,7 @@ where
 }
 
 /// `picture`'s centre square, `side` pixels across.
-fn square(picture: &RgbaImage, side: u32) -> RgbaImage {
+pub(super) fn square(picture: &RgbaImage, side: u32) -> RgbaImage {
     let (width, height) = picture.dimensions();
     let edge = width.min(height).max(1);
     centre(picture, (edge, edge), (side, side))

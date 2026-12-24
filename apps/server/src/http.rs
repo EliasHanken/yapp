@@ -37,6 +37,7 @@ use yapp_protocol::http::{
     SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
     StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
+use yapp_protocol::look::IconDto;
 use yapp_protocol::ping::VoicePingRequest;
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
@@ -474,26 +475,50 @@ pub async fn revoke_workspace_invite(
 
 /// What an invite is for, with or without a session, so the app can ask before joining.
 /// The invite page's rule and per-address limit; never uses the invite.
+async fn previewed(
+    state: &AppState,
+    client: &Client,
+    body: Result<Json<InvitePreviewRequest>, JsonRejection>,
+) -> Result<invites::Preview, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    state
+        .login_ip_limiter
+        .check(&crate::invite_page::limit_key(client))
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    invites::preview(&state.pool, &req.code, state.config.workspace_sign_up)
+        .await?
+        .ok_or(AppError::InvalidInvite)
+}
+
+/// `POST /v1/invites/preview`.
 pub async fn preview_invite(
     State(state): State<AppState>,
     client: Client,
     body: Result<Json<InvitePreviewRequest>, JsonRejection>,
 ) -> Result<Json<InvitePreviewResponse>, AppError> {
-    let Json(req) = body.map_err(json_error)?;
-    state
-        .login_ip_limiter
-        .check(&crate::invite_page::limit_key(&client))
-        .map_err(|r| AppError::RateLimited {
-            retry_after_s: r.0,
-            limit: None,
-        })?;
-    let preview = invites::preview(&state.pool, &req.code, state.config.workspace_sign_up)
-        .await?
-        .ok_or(AppError::InvalidInvite)?;
+    let preview = previewed(&state, &client, body).await?;
     Ok(Json(InvitePreviewResponse {
         workspace_name: preview.workspace_name,
         creates_accounts: preview.creates_accounts,
+        look: preview.look,
     }))
+}
+
+/// `POST /v1/invites/picture`: the picture on the icon of the workspace it joins, if it has
+/// one.
+pub async fn invite_picture(
+    State(state): State<AppState>,
+    client: Client,
+    body: Result<Json<InvitePreviewRequest>, JsonRejection>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let icon = (previewed(&state, &client, body).await?.look).map(|look| look.icon);
+    let Some(IconDto::Picture { picture }) = icon else {
+        return Err(AppError::NotFound);
+    };
+    crate::looks::send_to_invited(&state, picture).await
 }
 
 /// Join an invite's workspace with the signed-in account.
@@ -693,6 +718,7 @@ pub async fn list_workspaces(
         sign_up: state.config.workspace_sign_up && features.onboarding,
         moderation: features.moderation,
         welcome: features.welcome,
+        welcome_waits: features.welcome_to_do,
         voice_host: features.voice_host,
         channel_bans: features.channel_bans,
         channel_access: features.channel_access,

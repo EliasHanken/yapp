@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 
-use crate::text::has_hidden_characters;
+use crate::text::{LineError, has_hidden_characters, single_line};
 
 /// Longest description, in Unicode scalar values.
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
@@ -17,6 +17,8 @@ pub const MAX_RULES_CHARS: usize = 4000;
 pub const MAX_RULES_LINES: usize = 50;
 /// Most channels a welcome page suggests.
 pub const MAX_SUGGESTED_CHANNELS: usize = 5;
+/// Longest line about what to do in one of them, in Unicode scalar values.
+pub const MAX_TO_DO_CHARS: usize = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WelcomeTextError {
@@ -26,6 +28,31 @@ pub enum WelcomeTextError {
     TooManyLines { what: &'static str, max: usize },
     #[error("{what} can't contain hidden characters (on line {line})")]
     Hidden { what: &'static str, line: usize },
+}
+
+/// What to do first in a suggested channel, like "Tell us your favourite game": one line of
+/// at most [`MAX_TO_DO_CHARS`] characters, or empty.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(transparent)]
+pub struct ToDo(String);
+
+impl ToDo {
+    pub fn parse(input: &str) -> Result<ToDo, WelcomeTextError> {
+        let what = "what to do in a channel";
+        match single_line(input, MAX_TO_DO_CHARS) {
+            Ok(line) => Ok(ToDo(line)),
+            Err(LineError::Empty) => Ok(ToDo::default()),
+            Err(LineError::Control) => Err(WelcomeTextError::Hidden { what, line: 1 }),
+            Err(LineError::TooLong) => Err(WelcomeTextError::TooLong {
+                what,
+                max: MAX_TO_DO_CHARS,
+            }),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// What a workspace is, in a few lines: may be empty, at most
@@ -159,6 +186,21 @@ mod tests {
             Rules::parse("Be kind.\nNo spam."),
             Rules::parse("Be kind.\nNo  spam.")
         );
+    }
+
+    #[test]
+    fn what_to_do_is_one_short_line_or_nothing() {
+        let line = |input: &str| ToDo::parse(input).map(|line| line.as_str().to_owned());
+        assert_eq!(line(" Say hello "), Ok("Say hello".into()));
+        assert_eq!(line("  "), Ok(String::new()));
+        assert!(line(&"a".repeat(MAX_TO_DO_CHARS)).is_ok());
+        assert!(matches!(
+            line(&"a".repeat(MAX_TO_DO_CHARS + 1)),
+            Err(WelcomeTextError::TooLong { .. })
+        ));
+        for hidden in ["one\ntwo", "a\u{200F}b"] {
+            assert!(matches!(line(hidden), Err(WelcomeTextError::Hidden { .. })));
+        }
     }
 
     #[test]

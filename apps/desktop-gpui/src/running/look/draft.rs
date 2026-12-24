@@ -3,13 +3,15 @@
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use yapp_domain::{IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId};
+use yapp_domain::{
+    IconShape, Known as _, LookPictureId, ProfileColour, UserId, WorkspaceId, made_up_look,
+};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto};
 
 use crate::avatar::Cut;
 use crate::blocking::shown_name;
 use crate::role_look::listed;
-use crate::workspace_icon::{Mark, WorkspaceIcon, made_up, picture_of};
+use crate::workspace_icon::{Mark, WorkspaceIcon, picture_of};
 
 /// What the icon shows. What was chosen for the others is kept while another is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -238,10 +240,11 @@ impl Draft {
     /// Another colour and shape, whatever they are now.
     pub(super) fn shuffle(&mut self, id: WorkspaceId) {
         let now = (
-            self.colour.unwrap_or(made_up(id).0),
-            self.shape.unwrap_or(made_up(id).1),
+            self.colour.unwrap_or(made_up_look(id).0),
+            self.shape.unwrap_or(made_up_look(id).1),
         );
-        let other = std::iter::repeat_with(|| made_up(WorkspaceId::new())).find(|new| *new != now);
+        let other =
+            std::iter::repeat_with(|| made_up_look(WorkspaceId::new())).find(|new| *new != now);
         if let Some((colour, shape)) = other {
             (self.colour, self.shape) = (Some(colour), Some(shape));
         }

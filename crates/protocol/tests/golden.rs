@@ -179,6 +179,7 @@ fn golden_workspaces() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -494,7 +495,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::LOOK),
+        Some(&yapp_protocol::version::WELCOME_TO_DO),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -813,6 +814,7 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -838,6 +840,7 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,
@@ -1007,6 +1010,22 @@ fn workspace_invite_types() {
         &InvitePreviewResponse {
             workspace_name: Some("Dev Collective".into()),
             creates_accounts: true,
+            look: None,
+        },
+    );
+    check(
+        "invite_preview_response_with_an_icon",
+        &InvitePreviewResponse {
+            workspace_name: Some("Dev Collective".into()),
+            creates_accounts: true,
+            look: Some(yapp_protocol::look::LookDto {
+                colour: Some(yapp_domain::ProfileColour::Teal),
+                shape: Some(yapp_domain::IconShape::Moon),
+                icon: yapp_protocol::look::IconDto::Emoji {
+                    emoji: "🦉".into()
+                },
+                ..Default::default()
+            }),
         },
     );
 }
@@ -2977,6 +2996,7 @@ fn keep_the_peace_types() {
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,
@@ -3170,6 +3190,8 @@ fn golden_welcome() {
                 channel_id: general,
                 name: "general".into(),
                 topic: "Talk about the project".into(),
+                to_do: String::new(),
+                done: false,
             }],
         },
     );
@@ -3179,6 +3201,25 @@ fn golden_welcome() {
             description: "A place to build things together.".into(),
             rules: "Be kind.\nNo spam.".into(),
             suggested: vec![general],
+            to_do: None,
+        },
+    );
+    check(
+        "set_welcome_request_with_things_to_do",
+        &SetWelcomeRequest {
+            suggested: vec![general],
+            to_do: Some([(general, "Say hello".into())].into()),
+            ..SetWelcomeRequest::default()
+        },
+    );
+    check(
+        "suggested_channel_with_something_to_do",
+        &SuggestedChannelDto {
+            channel_id: general,
+            name: "general".into(),
+            topic: String::new(),
+            to_do: "Say hello".into(),
+            done: true,
         },
     );
     check(
@@ -3196,6 +3237,7 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            welcome_waits: true,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,

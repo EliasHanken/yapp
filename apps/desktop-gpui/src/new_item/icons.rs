@@ -5,17 +5,17 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use yapp_client_core::emoji;
-use yapp_domain::{ProfileColour, WorkspaceId};
+use yapp_domain::{ProfileColour, WorkspaceId, made_up_look, spread};
 use yapp_protocol::look::{IconDto, LookDto};
 
 use super::NewItemDialog;
-use crate::avatar::{colour_name, spread};
+use crate::avatar::colour_name;
 use crate::role_look::COLOURS;
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::choice::choice;
-use crate::workspace_icon::{Mark, WorkspaceIcon, corner, made_up};
+use crate::workspace_icon::{Mark, WorkspaceIcon, corner};
 
 /// How many made-up ones there are to choose from, and emoji at most.
 const MADE_UP: usize = 3;
@@ -45,7 +45,7 @@ impl Icons {
     /// them when the name no longer brings it to mind.
     fn offered(&self, name: &str) -> Vec<LookDto> {
         let made_up = self.seeds.map(|seed| {
-            let (colour, shape) = made_up(seed);
+            let (colour, shape) = made_up_look(seed);
             LookDto {
                 colour: Some(colour),
                 shape: Some(shape),
@@ -106,8 +106,11 @@ impl Icons {
 fn seeds() -> [WorkspaceId; MADE_UP] {
     let mut seeds = [WorkspaceId::new(); MADE_UP];
     for at in 1..MADE_UP {
-        let taken: Vec<ProfileColour> = seeds[..at].iter().map(|seed| made_up(*seed).0).collect();
-        while taken.contains(&made_up(seeds[at]).0) {
+        let taken: Vec<ProfileColour> = seeds[..at]
+            .iter()
+            .map(|seed| made_up_look(*seed).0)
+            .collect();
+        while taken.contains(&made_up_look(seeds[at]).0) {
             seeds[at] = WorkspaceId::new();
         }
     }

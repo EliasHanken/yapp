@@ -33,12 +33,17 @@ use crate::workspace_icon::{Mark, WorkspaceIcon};
 /// In a window lower than this, the drawing gives way to the icon alone.
 const LOW: f32 = 560.0;
 
-/// The icon in the drawing's rail, and each shape to pick.
+/// The icon in the drawing's rail, on an invite, on the welcome page; and each shape to pick.
 const IN_RAIL: f32 = 36.0;
+const ON_INVITE: f32 = 40.0;
+const ON_WELCOME: f32 = 24.0;
 const SHAPE: f32 = 32.0;
 
 /// How wide the drawing's channel list is.
 const IN_LIST: f32 = 168.0;
+
+/// How wide the places beside it are.
+const ELSEWHERE: f32 = 184.0;
 
 impl Render for LookPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -124,7 +129,7 @@ impl LookPage {
     fn icon(&mut self, name: &str, cx: &mut Context<Self>) -> WorkspaceIcon {
         let kept = self.shown().kept_picture().and_then(|id| {
             let (client, rt) = (self.client.clone(), self.rt.clone());
-            (self.images).picture(id, IN_RAIL, &client, &rt, cx, |page| &mut page.images)
+            (self.images).picture(id, ON_INVITE, &client, &rt, cx, |page| &mut page.images)
         });
         self.shown().icon(self.workspace, name, kept)
     }
@@ -132,7 +137,7 @@ impl LookPage {
     // ---- how it will look ----------------------------------------------------------------
 
     /// The app's window with the workspace open: the icon in the rail, the name over the
-    /// channels, and the rest only hinted at.
+    /// channels, and the rest only hinted at. Beside it an invite and the welcome page.
     fn render_drawing(&self, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
@@ -195,7 +200,9 @@ impl LookPage {
             .justify_end()
             .gap(Theme::space(3))
             .children([176.0, 128.0].map(message));
-        self.drawn("look-drawing", icon, name)
+        let window = div()
+            .flex_1()
+            .min_w(px(IN_LIST + 100.0))
             .h(px(136.0))
             .flex()
             .rounded(px(t.radius.md))
@@ -204,7 +211,53 @@ impl LookPage {
             .overflow_hidden()
             .child(rail)
             .child(list)
-            .child(messages)
+            .child(messages);
+        let card = |title: &'static str, size: f32| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(1))
+                .child(
+                    div()
+                        .text_size(px(t.size.caption))
+                        .text_color(c.muted)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(2))
+                        .p(Theme::space(2))
+                        .rounded(px(t.radius.md))
+                        .border_1()
+                        .border_color(c.line)
+                        .bg(c.panel)
+                        .child(icon.render(size))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.to_owned()),
+                        ),
+                )
+        };
+        let elsewhere = div()
+            .flex_none()
+            .w(px(ELSEWHERE))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(Theme::space(2))
+            .child(card("In an invite", ON_INVITE))
+            .child(card("On the welcome page", ON_WELCOME));
+        self.drawn("look-drawing", icon, name)
+            .flex()
+            .flex_wrap()
+            .gap(Theme::space(4))
+            .child(window)
+            .child(elsewhere)
     }
 
     /// The drawing in one line, for the window around the page to keep on top once that has
