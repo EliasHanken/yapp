@@ -36,9 +36,11 @@ const CHANGES_EVERY: Duration = Duration::from_secs(3);
 /// What the app waits before it fetches, at most.
 const SPREAD_MS: u64 = 700;
 const ASKS_AGAIN: Duration = Duration::from_secs(60);
-/// Rows on the page, and how long a row's note is so that it comes to about 24 KB.
-const ROWS: usize = 145;
-const NOTE: usize = 46;
+/// The page: so many blocks of so many rows, and how long a row's note is, so that it comes
+/// to just under the 24 KB a page may be.
+const BLOCKS: usize = 3;
+const ROWS: usize = 48;
+const NOTE: usize = 40;
 
 const MANIFEST: &str = r#"
 manifest = 1
@@ -136,16 +138,19 @@ async fn set_up(owner: &Caller) -> Result<Panel> {
     })
 }
 
-/// A page of about 24 KB, another one each `turn`.
+/// A page of nearly 24 KB, another one each `turn`.
 fn page(turn: usize) -> Value {
-    let rows: Vec<Value> = (0..ROWS)
-        .map(|n| {
-            json!({ "id": format!("r{n:03}"), "lead": format!("{}", n + 1),
-                "title": format!("Player number {n:03}"), "note": "ø".repeat(NOTE),
-                "value": format!("{:05}", (n * 37 + turn * 11) % 100_000) })
-        })
-        .collect();
-    json!({ "content": [{ "type": "heading", "text": "Board" }, { "type": "rows", "rows": rows }] })
+    let row = |n: usize| {
+        json!({ "id": format!("r{n:03}"), "lead": (n + 1).to_string(),
+            "title": format!("Player number {n:03}"), "note": "ø".repeat(NOTE),
+            "value": format!("{:05}", (n * 37 + turn * 11) % 100_000) })
+    };
+    let block = |b: usize| {
+        let rows: Vec<Value> = (b * ROWS..(b + 1) * ROWS).map(row).collect();
+        json!({ "type": "rows", "rows": rows })
+    };
+    let blocks: Vec<Value> = (0..BLOCKS).map(block).collect();
+    json!({ "content": blocks })
 }
 
 /// What one reader saw.

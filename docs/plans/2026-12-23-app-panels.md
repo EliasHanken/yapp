@@ -468,7 +468,7 @@ ADR-0016 gets one amendment in 1b-1, and one before step 3.
 | It shows up where nobody wanted it | A person who may manage the channel adds it and shows it, also after a trial. 5 at most. Every manager sees trials by name, and can remove any, stopped or not | A manager who adds everything |
 | Someone without access reads or presses | One rule (`authz.rs`), checked for page, list, press, and again for a kept press. Frames only to connections subscribed to the channel. A trial's page is `404` to everyone else | A bot in two channels can carry words, as any member can |
 | It tells the bot who looks | It isn't told, nor how many. The app fetches nothing from outside | A press names who pressed |
-| It floods us | Every `PUT` counts before it's read, bytes a day, 3 seconds, only lookers | 200 people on a 24 KB page: measured in 1b-2 |
+| It floods us | Every `PUT` counts before it's read, bytes a day, 3 seconds, only lookers | 200 people on a 24 KB page: 4 % of a core and 1.5 MB a second ([measured](../benchmarks/panels.md)) |
 | A leaked link code | 10 minutes, once, few tries from one address, and using it ends the old token | Whoever gets it in time is the bot until the next link |
 | An admin links a bot to read channels they can't | The code runs `rotate_token`'s checks for its maker when it's used, not only when it's made (`ensure_reads_as`) | If the bot is let into more later, its holder reads along, as with every bot today |
 | A copied example or folder runs bad code | We don't open or run folders from the app. The guide says: only what your own AI or a friend made | A program does what its user may do. That's true of any program |
@@ -523,7 +523,7 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 |---|---|---|---|---|
 | **1a** | The wire of section 3 with golden files, `rows`, and `crates/app-content`: the checks move, the front for panels, the table | Nothing to see | L | The lab's bots, with their widgets and cards, work as before |
 | **1b-1** | Server: ADR and threat rows, slot, `HOST_API` 1.1, table, routes with trials, press, events, limits, audit | Nothing to see: no app declares a panel | L | A bot sets a page by API, and someone tries what they may not |
-| **1b-2** | Server: lookers, both frames, `heard_at` and quiet, tabs told when an app stops or its bot leaves | Nothing to see | M | 200 pretend readers, 24 KB, a change every 3 seconds, ten minutes: numbers go in `docs/benchmarks` |
+| **1b-2** | Server: lookers, both frames, `heard_at` and quiet, tabs told when an app stops or its bot leaves | Nothing to see | M | 200 pretend readers, 24 KB, a change every 3 seconds, for a minute: [the numbers](../benchmarks/panels.md) |
 | **1c** | App: tabs, the page with today's blocks, states, presses, private answers, `take_there`, unread, ⌘K and the tab keys | Nothing to see until one is added | L | Seeded panels, one in each state of section 1. Stop a bot, kill an app, stop the server |
 | **1d** | App: rows drawn, moving, spoken, by keyboard; buttons on a line; narrow | The same | M | A seeded page with 50 rows that change place, and long names |
 | **1e** | App: Add a panel (Details, ⌘K, menu, +), remove, words for the scope at install (`app_scopes.rs`) | An admin can add panels | M | As owner, as member, and with a bot that can't see a private channel |
