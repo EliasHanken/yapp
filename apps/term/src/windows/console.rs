@@ -129,9 +129,9 @@ pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
-/// The shell takes Ctrl+C, also if this was started by something that turned it off: that is
-/// handed down from one program to the next.
-pub fn let_the_shell_be_interrupted() -> io::Result<()> {
+/// This and the shell take Ctrl+C, also if this was started by something that turned it off:
+/// that is handed down from one program to the next.
+pub fn turn_ctrl_c_on() -> io::Result<()> {
     // SAFETY: no handler is given: that stands for this setting.
     worked(unsafe { SetConsoleCtrlHandler(None, 0) })
 }

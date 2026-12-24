@@ -52,6 +52,7 @@ fn no_running_copy_is_told_apart_from_one_that_doesnt_answer() {
     assert_eq!(kind(), io::ErrorKind::NotFound, "never opened");
     let _silent = Listener::bind(data.path()).unwrap();
     assert_eq!(kind(), io::ErrorKind::TimedOut);
+    assert_eq!(kind(), io::ErrorKind::TimedOut, "behind the first");
 }
 
 #[test]
@@ -291,9 +292,13 @@ fn whoever_says_nothing_or_drips_holds_up_the_next_only_briefly() {
         }
     });
     std::thread::sleep(Duration::from_millis(50));
-    let _honest = App::connect(data.path()).unwrap();
     let began = Instant::now();
-    listener.accept().unwrap();
+    // The app takes one after the other all the time. On Windows nobody else gets in before
+    // it has taken the first.
+    let next = std::thread::spawn(move || listener.accept().unwrap());
+    let honest = App::connect(data.path()).unwrap();
+    next.join().unwrap().tell(Tell::Welcome).unwrap();
+    assert_eq!(honest.answer().unwrap(), Tell::Welcome);
     assert!(began.elapsed() < ANSWER * 2, "{:?}", began.elapsed());
     dripping.join().unwrap();
 }

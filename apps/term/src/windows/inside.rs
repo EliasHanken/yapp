@@ -80,6 +80,7 @@ pub fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> 
     let outer = parents::outer()?;
     // Ctrl+Break isn't a key even later.
     let _signals = Signals::catch()?;
+    console::turn_ctrl_c_on()?;
 
     super::print(
         b"YAPP asks whether to share this terminal. Your shell starts once you say yes there.\r\n\
@@ -92,7 +93,6 @@ pub fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> 
     let shared = share(&queue, app, size, &sign)?;
     wait_for_yes(&news, &sign, &queue, &outer)?;
 
-    console::let_the_shell_be_interrupted()?;
     // Before the shell starts: its console first asks the person's where the cursor is, and
     // the answer comes as keys do.
     console::take_keys_raw()?;

@@ -416,13 +416,17 @@ pub fn doors(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(entries(folder)?.into_iter().map(|(_, path)| path).collect())
 }
 
+/// Fails with [`io::ErrorKind::TimedOut`] if the app is there but takes nobody.
 pub fn connect(door: &Path) -> io::Result<Stream> {
     let name = named_in(door)?;
     let by = Instant::now() + ANSWER;
     let pipe = loop {
         match open(&name) {
             // The app makes the next instance once it has taken one.
-            Err(e) if is(&e, ERROR_PIPE_BUSY) && Instant::now() < by => {
+            Err(e) if is(&e, ERROR_PIPE_BUSY) => {
+                if Instant::now() >= by {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
                 if wait_for(&name).is_err() {
                     std::thread::sleep(Duration::from_millis(1));
                 }

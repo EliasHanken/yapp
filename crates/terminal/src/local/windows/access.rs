@@ -207,7 +207,10 @@ mod tests {
             LABEL_SECURITY_INFORMATION,
         ] {
             let is = said_of(pipe.as_handle(), what);
-            assert_eq!(is, said(asked.descriptor(), what));
+            // Windows notes on the label's list that it could take over entries from a
+            // folder (`AI`). None was: that one would say `ID` itself, and be one more.
+            let entries = is.replacen("S:AI(", "S:(", 1);
+            assert_eq!(entries, said(asked.descriptor(), what));
             assert_eq!(is.matches('(').count(), 1, "{is}");
         }
         assert!(is_this_users(pipe.as_handle()).unwrap());

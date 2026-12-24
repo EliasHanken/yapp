@@ -337,6 +337,11 @@ impl App {
             let app = match App::say_hello(&door) {
                 Ok(app) => app,
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+                // It runs, but others are before us and it takes nobody.
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    silent = e;
+                    continue;
+                }
                 // Left behind by one that is gone.
                 Err(_) => continue,
             };

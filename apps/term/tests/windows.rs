@@ -114,7 +114,9 @@ fn without_a_yes_nothing_starts() {
     let window = Window::open(&home, &checked(CMD));
     let app = App::welcome(&listener);
     window.wait_for("YAPP asks");
+    // A no, as the app says it.
     app.tell(Tell::Stop);
+    app.terminal.hang_up();
     window.wait_for("RAW False 1");
     assert!(window.shows("wasn't shared"), "{:#?}", window.rows());
     drop((window, app));
@@ -130,14 +132,13 @@ fn without_a_yes_nothing_starts() {
 #[test]
 fn without_a_command_it_starts_the_shell_it_was_started_from() {
     let home = Home::new();
-    let (_listener, window, app) = shared(&home, &told(""));
+    let (listener, window, app) = shared(&home, &told(""));
     window.types(b"echo %prompt%-c^md\r");
     app.wait_for("$G-cmd");
     window.types(b"exit\r");
     window.wait_for("CODE 0");
     drop((window, app));
 
-    let listener = Listener::bind(&home.data()).unwrap();
     let window = Window::open(&home, &checked(""));
     let app = App::welcome(&listener);
     app.tell(Tell::Share);
@@ -175,8 +176,9 @@ fn ctrl_c_stops_what_runs_and_not_the_shell() {
     window.types(b"echo af^ter\r");
     window.wait_for("after");
     app.wait_for("after");
-    window.types(b"exit\r");
-    window.wait_for("CODE 0");
+    // With a code of its own: `exit` alone leaves with the one of what was stopped.
+    window.types(b"exit 5\r");
+    window.wait_for("CODE 5");
 }
 
 #[test]
