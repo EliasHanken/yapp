@@ -39,6 +39,12 @@ pub(super) struct Arrival {
     waiting: bool,
 }
 
+impl Arrival {
+    pub(super) fn goes_to(&self, room: ChannelId) -> bool {
+        self.moved.to == room
+    }
+}
+
 impl Voices {
     /// `by` is moving your seat from `from` to `to`; the seat's own word follows.
     pub(crate) fn moved(&self, by: UserId, from: ChannelId, to: ChannelId) {
@@ -125,7 +131,7 @@ impl Voices {
 impl State {
     /// Your seat on this device goes from `here` to `to`. A move is over with the room it
     /// brought you to; a room nobody spoke of, neither you nor whoever moved you, you
-    /// enter muted.
+    /// enter muted, as you do one you were told you couldn't join.
     pub(super) fn seat_goes(&mut self, to: Option<ChannelId>) {
         let moved_there = self.arrival.is_some_and(|a| Some(a.moved.to) == to);
         if !moved_there {
@@ -134,7 +140,8 @@ impl State {
         if self.held_back.is_some_and(|(room, _)| Some(room) != to) {
             self.held_back = None;
         }
-        if self.asked != to && !moved_there && self.here.is_some() && to.is_some() {
+        let given_up = to.is_some_and(|room| self.unanswered.contains(&room));
+        if (self.asked != to || given_up) && !moved_there && self.here.is_some() && to.is_some() {
             self.mine.wanted.self_mute = true;
             self.mine.unsent = true;
         }

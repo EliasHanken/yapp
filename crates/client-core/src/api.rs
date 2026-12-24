@@ -104,6 +104,13 @@ pub(crate) enum ApiError {
     },
 }
 
+impl ApiError {
+    /// The server said no. Anything else leaves open what became of the request.
+    pub(crate) fn is_refusal(&self) -> bool {
+        matches!(self, ApiError::Status { status, .. } if (400..500).contains(status))
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
