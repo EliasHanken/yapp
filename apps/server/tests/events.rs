@@ -414,9 +414,10 @@ async fn an_event_arriving_while_its_app_is_uninstalled_is_sent_once(pool: PgPoo
         )
         .await;
     let installation = installed.installation.id.as_uuid();
-    hook.until("installed", |g| !g.is_empty()).await;
-    let idle = "SELECT NOT EXISTS (SELECT 1 FROM app_events)";
-    until_true(&c.pool, idle).await;
+    // Until its delivery is noted on the installation too, which comes after it left the
+    // queue: held up by the lock below, it would keep the second event waiting behind it.
+    let noted = "SELECT bool_and(last_delivery_at IS NOT NULL) FROM app_installations";
+    until_true(&c.pool, noted).await;
 
     let mut uninstalling = c.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM app_installations WHERE id = $1 FOR UPDATE")
@@ -445,7 +446,7 @@ async fn an_event_arriving_while_its_app_is_uninstalled_is_sent_once(pool: PgPoo
         .unwrap();
     uninstalling.rollback().await.unwrap();
 
-    until_true(&c.pool, idle).await;
+    c.drained("the second event is noted").await;
     assert_eq!(hook.received().len(), 2, "sent once each");
 }
 

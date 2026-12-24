@@ -27,6 +27,7 @@ mod call_bar;
 mod call_button;
 mod call_controls;
 mod call_details;
+mod call_menu;
 mod call_refusals;
 mod calls;
 mod camera;

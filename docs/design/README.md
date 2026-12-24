@@ -104,7 +104,9 @@ dimmed and with the reason in its tooltip. So nothing slides under a press when 
 comes up.
 
 By keyboard it's one Tab stop (`ui/toolbar.rs`): ← → Home End move in it. Leave and fold are
-stops of their own, so no arrow lands on Leave by mistake.
+stops of their own, so no arrow lands on Leave by mistake. ↓, ⇧F10 or a right-click opens the
+choices of the microphone, headphones or camera (`call_menu.rs`), which are in More too. They
+are the choices Settings has, made with the same calls.
 
 ### Accessibility adjustments from the mockup
 
