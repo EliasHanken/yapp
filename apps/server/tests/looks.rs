@@ -18,7 +18,7 @@ use yapp_domain::{
     ProfileColour, UserId, WorkspaceId, WorkspaceName, made_up_look,
 };
 use yapp_picture_notes::Kind;
-use yapp_picture_notes::samples::{PLACE, plain, png_chunk};
+use yapp_picture_notes::samples::{PLACE, cut_off, plain, png_chunk};
 use yapp_protocol::ai_tokens::AiTokenCreatedResponse;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -560,6 +560,21 @@ async fn a_picture_is_small_still_and_clean(pool: PgPool) {
     let kept = c.get(&alice, &format!("/v1/look-pictures/{id}")).await;
     assert_eq!(kept.headers()["content-type"], "image/png");
     assert_eq!(kept.bytes().await.unwrap(), icon(), "all but the note");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_damaged_picture_isnt_taken(pool: PgPool) {
+    let (c, dir) = with_files(pool).await;
+    let alice = c.login("alice").await;
+    for (what, bytes) in [Kind::Gif, Kind::WebP].map(|kind| (kind, cut_off(kind))) {
+        for place in ["icon", "banner"] {
+            let r = c.send_picture(&alice, place, bytes.clone()).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{what:?} {place}");
+            let said = r.text().await.unwrap();
+            assert!(said.contains("this one is damaged"), "{what:?}: {said}");
+        }
+    }
+    assert!(!dir.path().join("objects").exists(), "nothing is kept");
 }
 
 /// A picture is for the workspace it was sent for, in the place it was sent for, and only

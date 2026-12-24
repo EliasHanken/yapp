@@ -252,16 +252,13 @@ impl ClientHandle {
     }
 
     /// A local copy of a look's picture, downloaded the first time and kept (a picture
-    /// never changes under its id).
+    /// never changes under its id). [`ClientError::NotShown`] if it's damaged.
     pub async fn look_picture_file(&self, id: LookPictureId) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("look-{id}"));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
         let url = format!("/v1/look-pictures/{id}");
-        let bytes = self.shared.api.get_bytes(&url).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.get_bytes(&url).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 
     /// Give `workspace` a new name (those who manage the workspace).

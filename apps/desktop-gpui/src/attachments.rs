@@ -220,11 +220,18 @@ pub fn looks_like_image(name: &str) -> bool {
             .any(|e| ext.eq_ignore_ascii_case(e))
 }
 
+/// What stands for a picture that can't be shown, seen and said. Asking for it again
+/// brings the same one, so it's only offered as a file.
+pub(crate) const DAMAGED: &str = "This picture is damaged.";
+
 /// A file's local copy, as far as the UI knows.
 pub enum LocalFile {
     Loading,
     Ready(PathBuf),
+    /// It didn't arrive.
     Failed,
+    /// It's here, but it can't be shown.
+    Damaged,
 }
 
 impl Shell {
@@ -324,6 +331,7 @@ impl Shell {
         for file in files {
             let attachment = file.attachment();
             let over = too_large(&attachment.name, attachment.bytes, limit);
+            let looks_like_image = attachment.image && over.is_none();
             let showing = self.composer_showing(timeline);
             let attached = match showing.and_then(|t| self.composer_mut(t)) {
                 Some(composer) => composer.model_mut().attach(attachment, max),
@@ -331,6 +339,9 @@ impl Shell {
             };
             match attached {
                 Attached::Added => {
+                    if looks_like_image {
+                        self.look_at_draft_picture(file.path.clone(), cx);
+                    }
                     // Said at once, and the chip stays marked until it's removed.
                     if let (Some(why), Some(target)) = (over, showing) {
                         self.show_problem_in(target, why);
@@ -397,8 +408,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// The local copy of `file` if it's here; otherwise start fetching it (the list
-    /// redraws when it arrives).
+    /// The local copy of `file`, a picture, if it's here; otherwise start fetching it (the
+    /// list redraws when it arrives).
     pub(crate) fn local_file(
         &mut self,
         file: &AttachmentDto,
@@ -414,11 +425,12 @@ impl Shell {
         let wanted = file.clone();
         let job = self
             .rt
-            .spawn(async move { client.attachment_file(&wanted).await });
+            .spawn(async move { client.picture_file(&wanted).await });
         let id = file.id;
         cx.spawn(async move |this, cx| {
             let state = match job.await {
                 Ok(Ok(path)) => LocalFile::Ready(path),
+                Ok(Err(ClientError::NotShown)) => LocalFile::Damaged,
                 Ok(Err(e)) => {
                     log::warn!("fetching a file: {e}");
                     LocalFile::Failed
@@ -593,7 +605,7 @@ impl Shell {
                 let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
                 self.render_image(file, w, h, true, cx)
             }
-            None => self.render_file(file, t, cx),
+            None => self.render_file(file, None, t, cx),
         }
     }
 
@@ -668,6 +680,7 @@ impl Shell {
                     cx.notify();
                 }))
                 .into_any_element(),
+            (None, Some(LocalFile::Damaged)) => self.render_file(file, Some(DAMAGED), &t, cx),
             (None, _) => frame.into_any_element(),
         }
     }
@@ -684,10 +697,22 @@ impl Shell {
         }
     }
 
-    fn render_file(&self, file: &AttachmentDto, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// A file as its name, size and "Save…", with what's `wrong` in place of the size.
+    fn render_file(
+        &self,
+        file: &AttachmentDto,
+        wrong: Option<&'static str>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = t.colors;
         let save = file.clone();
         div()
+            .id(SharedString::from(format!("file-{}", file.id)))
+            .when_some(wrong, |d, wrong| {
+                d.role(Role::Group)
+                    .aria_label(format!("{}. {wrong}", file.name))
+            })
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -725,7 +750,7 @@ impl Shell {
                         div()
                             .text_size(px(t.size.caption))
                             .text_color(c.muted)
-                            .child(format_size(file.size)),
+                            .child(wrong.map_or_else(|| format_size(file.size), Into::into)),
                     ),
             )
             .child(
@@ -766,8 +791,8 @@ impl Shell {
             .pb(px(10.0))
             .children(files.iter().enumerate().map(|(i, file)| {
                 let over = too_large(&file.name, file.bytes, limit);
-                let picture = if file.image {
-                    img(file.path.clone())
+                let picture = if let Some(path) = self.draft_pictures.of(file) {
+                    img(path)
                         .size(px(34.0))
                         .rounded(px(t.radius.sm))
                         .object_fit(ObjectFit::Cover)
