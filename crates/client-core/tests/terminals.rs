@@ -55,6 +55,8 @@ struct Room {
 
 impl Room {
     fn pass(&self, from: UserId, to: Vec<String>, packet: Vec<u8>) {
+        // Held to the end: what's in `sent` is with everyone before the next [`Self::report`].
+        let calls = self.calls.lock().unwrap();
         self.sent
             .lock()
             .unwrap()
@@ -65,7 +67,7 @@ impl Room {
             return;
         }
         let packet = Arc::new(packet);
-        for (user, events) in self.calls.lock().unwrap().iter() {
+        for (user, events) in calls.iter() {
             // LiveKit takes no addressees for everyone.
             if to.is_empty() || to.contains(&user.to_string()) {
                 events.send(CallEvent::Packet {
@@ -349,12 +351,19 @@ impl World {
         helper
     }
 
-    /// Bob watches it, and sees `text`.
+    /// Bob watches it, and sees `text`. Nothing more is on its way to him: he may have had
+    /// the terminal's first screen before the one he asked for.
     async fn watched(&self, helper: &mut Helper, text: &str) {
         self.bob_can_watch().await;
         self.bob.watch_terminal(self.env.s.alice);
         helper.hears(Tell::Fresh).await;
         helper.shows(text, Told::Fresh);
+        let (bob, asked_for) = (self.env.s.bob.to_string(), screen(helper.n, text));
+        let came = || async {
+            let sent = self.room.sent();
+            (sent.iter()).any(|(_, to, packet)| to.contains(&bob) && asked_for.contains(packet))
+        };
+        assert!(eventually(T, came).await, "the screen he asked for");
         assert!(self.bob_sees(text).await);
     }
 
@@ -394,6 +403,12 @@ impl World {
         })
     }
 
+    /// It's on his screen, live or not.
+    async fn bob_has(&self, text: &str) {
+        let has = || async { self.on_bobs_screen().as_deref() == Some(text) };
+        assert!(eventually(T, has).await, "{text:?} is on his screen");
+    }
+
     async fn bob_sees(&self, text: &str) -> bool {
         eventually(T, || async {
             self.on_bobs_screen().as_deref() == Some(text)
@@ -409,16 +424,24 @@ impl World {
 
     /// Bob's connection to the media server drops and comes back, or is replaced: `lost`.
     async fn bobs_call_drops(&self, lost: bool) {
-        let ended = CallEvent::Ended(yapp_client_core::call::CallEnd::Lost);
-        let event = if lost { ended } else { CallEvent::Reconnecting };
-        self.room.report(self.env.s.bob, event);
-        let old = || async {
-            self.bob.terminal_watch(self.env.s.alice) == Some(TerminalWatch::CatchingUp)
-        };
-        assert!(eventually(T, old).await, "his screen isn't said to be live");
-        if !lost {
+        if lost {
+            let ended = CallEvent::Ended(yapp_client_core::call::CallEnd::Lost);
+            self.bobs_call_is_gone(ended).await;
+        } else {
+            self.bobs_call_is_gone(CallEvent::Reconnecting).await;
             self.room.report(self.env.s.bob, CallEvent::Reconnected);
         }
+    }
+
+    /// Bob's call says so of its connection.
+    async fn bobs_call_is_gone(&self, event: CallEvent) {
+        self.room.report(self.env.s.bob, event);
+        let old = || async { self.bobs_screen_is_old() };
+        assert!(eventually(T, old).await, "his screen isn't said to be live");
+    }
+
+    fn bobs_screen_is_old(&self) -> bool {
+        self.bob.terminal_watch(self.env.s.alice) == Some(TerminalWatch::CatchingUp)
     }
 
     async fn bob_has_nothing(&self) {
@@ -561,8 +584,7 @@ async fn a_lost_packet_is_made_up_for_with_a_fresh_screen(pool: PgPool) {
     let lost = || async { !w.room.lose.load(Ordering::SeqCst) };
     assert!(eventually(T, lost).await);
     helper.changes("three");
-    let behind =
-        || async { w.bob.terminal_watch(w.env.s.alice) == Some(TerminalWatch::CatchingUp) };
+    let behind = || async { w.bobs_screen_is_old() };
     assert!(eventually(T, behind).await);
     assert_eq!(w.on_bobs_screen().as_deref(), Some("one"), "until then");
     helper.hears(Tell::Fresh).await;
@@ -840,17 +862,35 @@ async fn a_viewer_whose_call_dropped_gets_a_fresh_screen(pool: PgPool) {
     for (lost, text) in [(false, "1"), (true, "2")] {
         w.bobs_call_drops(lost).await;
         helper.hears(Tell::Fresh).await;
-        assert_eq!(
-            w.bob.terminal_watch(w.env.s.alice),
-            Some(TerminalWatch::CatchingUp),
-            "until it's there"
-        );
+        assert!(w.bobs_screen_is_old(), "until it's there");
         // He is back in the call.
         let there = || async { w.bob.call_state() == CallState::Connected };
         assert!(eventually(T, there).await);
         helper.shows(text, Told::Fresh);
         assert!(w.bob_sees(text).await);
     }
+    w.env.stop_server().await;
+}
+
+/// Some packets still come after his call said that its connection is gone. They are shown,
+/// but what follows them may not come.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_screen_is_live_while_the_calls_connection_is_gone(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let mut helper = w.sharing("one").await;
+    w.watched(&mut helper, "one").await;
+    w.bobs_call_is_gone(CallEvent::Reconnecting).await;
+    helper.shows("two", Told::Update);
+    w.bob_has("two").await;
+    assert!(w.bobs_screen_is_old(), "a whole screen came");
+    helper.changes("three");
+    w.bob_has("three").await;
+    assert!(w.bobs_screen_is_old(), "a change came");
+
+    w.room.report(w.env.s.bob, CallEvent::Reconnected);
+    helper.hears(Tell::Fresh).await;
+    helper.shows("four", Told::Fresh);
+    assert!(w.bob_sees("four").await);
     w.env.stop_server().await;
 }
 
