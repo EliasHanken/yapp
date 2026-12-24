@@ -1,7 +1,7 @@
 //! Going idle on its own: after a while with no keyboard or mouse input, this device
 //! tells the server it's idle, and others see you as idle (if you chose Online and every
-//! device of yours is idle). On macOS input anywhere counts; elsewhere, for now, only
-//! input in this app does.
+//! device of yours is idle). On macOS and Windows input anywhere counts, so someone playing a
+//! game isn't idle; on Linux, for now, only input in this app does.
 
 use std::time::{Duration, Instant};
 
@@ -87,10 +87,50 @@ pub fn system_idle() -> Option<Duration> {
     (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Time since the last keyboard or mouse input anywhere in this Windows session. Game
+/// controllers don't count as input here, so someone playing with only a controller still
+/// goes idle.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Two Win32 calls; each block says why it is sound.
+pub fn system_idle() -> Option<Duration> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` is ours to write for the length of the call, and says its own size.
+    if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+        return None;
+    }
+    // SAFETY: takes nothing and only reads the clock.
+    let now = unsafe { GetTickCount() };
+    Some(since_tick(last.dwTime, now))
+}
+
+/// Not known: Linux has no one way to ask. X11 and each desktop on Wayland have their own,
+/// so only input in this app counts.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn system_idle() -> Option<Duration> {
     None
 }
+
+/// Time from one Windows tick count to a later one. They are milliseconds since the computer
+/// started, in 32 bits, so they start over at 0 every 49.7 days; no longer time can be told.
+/// The last input can be stamped a little after `now` (a program that sends input picks the
+/// time itself): up to [`TICKS_AHEAD`] that is input just now, not 49 days ago.
+#[cfg(any(windows, test))]
+fn since_tick(last_input: u32, now: u32) -> Duration {
+    if last_input.wrapping_sub(now) <= TICKS_AHEAD {
+        return Duration::ZERO;
+    }
+    Duration::from_millis(now.wrapping_sub(last_input).into())
+}
+
+/// How far ahead of the clock an input's tick may be, in milliseconds.
+#[cfg(any(windows, test))]
+const TICKS_AHEAD: u32 = 60_000;
 
 #[cfg(test)]
 mod tests {
@@ -125,6 +165,39 @@ mod tests {
             w.check(later, Some(20 * MIN)),
             Some(false),
             "input in the app counts even if the OS lags"
+        );
+    }
+    #[test]
+    fn windows_ticks_count_on_past_their_wrap() {
+        let ms = Duration::from_millis;
+        assert_eq!(since_tick(1_000, 601_000), 10 * MIN, "long before the wrap");
+        assert_eq!(since_tick(u32::MAX - 500, u32::MAX), ms(500), "just before");
+        assert_eq!(since_tick(u32::MAX, 0), ms(1), "at the wrap");
+        assert_eq!(since_tick(u32::MAX - 999, 599_000), 10 * MIN, "after it");
+    }
+
+    #[test]
+    fn a_windows_tick_from_just_ahead_is_input_now() {
+        assert_eq!(since_tick(5_016, 5_000), Duration::ZERO);
+        assert_eq!(
+            since_tick(10, u32::MAX - 5),
+            Duration::ZERO,
+            "over the wrap"
+        );
+        assert_eq!(since_tick(7, 7), Duration::ZERO);
+    }
+
+    #[test]
+    fn weeks_away_on_windows_are_still_away() {
+        let days = |n: u32| n * 24 * 60 * 60 * 1000;
+        assert_eq!(
+            since_tick(days(10), days(40)),
+            Duration::from_millis(days(30).into())
+        );
+        assert_eq!(
+            since_tick(days(40), days(20)),
+            Duration::from_millis((u32::MAX - days(20) + 1).into()),
+            "over the wrap"
         );
     }
 }
