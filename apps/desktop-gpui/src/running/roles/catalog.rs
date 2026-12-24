@@ -215,7 +215,9 @@ mod tests {
     #[test]
     fn a_permission_is_found_by_its_name_its_sentence_or_its_category() {
         let find = |typed| matching(typed, &Category::ALL);
-        assert_eq!(find(" BAN "), [Switch::RemovePeople, Switch::LiftBans]);
+        // A banner is what the first of them changes.
+        let bans = [Switch::ChangeLook, Switch::RemovePeople, Switch::LiftBans];
+        assert_eq!(find(" BAN "), bans);
         assert_eq!(find("who did"), [Switch::ReadAuditLog]);
         let community = [
             Switch::InvitePeople,
