@@ -171,6 +171,11 @@ Until now the new server knew of no seats and took everyone out at once.
   data, which is for terminals. That only ever takes away. Once they have their seat, their app is always told their rights
   and the media server holds them to exactly those, so a time-out or a mute that ended
   around the restart is over.
+- **An answer that comes late.** An app that got no answer in time asks again, or its person
+  leaves; the first request still runs to its end here. So each takes a turn as it comes in,
+  and gives no seat if theirs was settled since: they sat down, had it back by a later one,
+  left, or were taken out. The app doesn't rely on that: out of the call, a seat in the room
+  it asked for opens nothing and is given up, however often one comes.
 - **Not there yet.** The media server may have restarted too (both run on one machine), and
   a call finds its way back to it by itself. Someone who may take a seat but isn't in the
   room is answered `503`, and their app asks again, for as long as its call goes on and the

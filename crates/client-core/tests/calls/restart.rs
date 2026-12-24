@@ -18,10 +18,21 @@ struct Night {
 }
 
 async fn night(pool: PgPool) -> Night {
+    night_waiting(pool, Duration::from_secs(10)).await
+}
+
+/// bob's app waits `patience` for an answer.
+async fn night_waiting(pool: PgPool, patience: Duration) -> Night {
     let (env, media) = env_with_media(pool).await;
     let engine = Arc::new(FakeEngine::default());
     let alice = device(&env, "alice", "alice", &Arc::default()).await;
-    let bob = device(&env, "bob", "bob", &engine).await;
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        request_timeout: patience,
+        ..env.config(env.origin(), "bob")
+    };
+    let bob = ClientHandle::login(config, "bob", PW, None).await.unwrap();
+    support::back_online(&[&bob]).await;
     let lounge = voice_channel(&env, &alice).await;
     for c in [&alice, &bob] {
         c.join_voice(lounge).await.unwrap();
@@ -40,8 +51,8 @@ async fn night(pool: PgPool) -> Night {
 impl Night {
     async fn stops(&mut self) {
         self.env.stop_server().await;
-        let away = || async { self.bob.connection() != ConnectionState::Online };
-        assert!(eventually(T, away).await);
+        // Both: what she still shows from before isn't taken for what comes after.
+        support::gone_offline(&[&self.alice, &self.bob]).await;
     }
 
     /// The server starts again, with seats to take back for `moment`.
@@ -52,6 +63,39 @@ impl Night {
             ..support::server_config()
         };
         self.env.start_server_with(config).await;
+    }
+
+    /// The server restarts, and bob's app asks for his seat, which isn't answered while the
+    /// media server is `slow`. alice only looks on: nobody else asks.
+    async fn comes_back_to_a_slow_answer(&mut self) {
+        self.alice.leave_voice().await.unwrap();
+        self.stops().await;
+        self.media.slow.store(true, Ordering::SeqCst);
+        self.starts(Duration::from_secs(60)).await;
+        support::back_online(&[&self.alice]).await;
+        // For him, and for the server, which looks by itself too, one look at a time.
+        let asked = || async { self.media.waiting.load(Ordering::SeqCst) >= 2 };
+        assert!(eventually(BACK_ONLINE, asked).await);
+        let bob = self.bob.user().id;
+        assert_eq!(self.env.hub.voice_channel_of(bob), None, "not given yet");
+    }
+
+    /// Whether the media server still has bob in the room. The server takes him out only as a
+    /// seat of his ends, as he may be there: out, he had one.
+    fn never_seated(&self) -> bool {
+        let who = Occupant::of(self.bob.user().id, self.lounge);
+        self.media.present.lock().unwrap().contains(&who)
+    }
+
+    /// bob is out for the server, for alice and here, and stays so.
+    async fn bob_stays_out(&self) {
+        let bob = self.bob.user().id;
+        for _ in 0..20 {
+            assert_eq!(self.env.hub.voice_channel_of(bob), None);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(seen_by(&self.alice, &self.bob, self.lounge).is_none());
+        assert_eq!((self.bob.voice_here(), self.engine.placed()), (None, 1));
     }
 
     /// bob has his seat again, for the server too.
@@ -297,48 +341,40 @@ async fn someone_who_left_meanwhile_isnt_brought_back(pool: PgPool) {
     n.over().await;
 }
 
-/// He gives up waiting for his seat and leaves, and it's given to him after that: he isn't
+/// He leaves while his seat is still asked for, and it's given to him after that: he isn't
 /// left sitting there for the others, with nobody in the call.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_seat_that_comes_after_he_left_is_given_up(pool: PgPool) {
-    let (env, media) = env_with_media(pool).await;
-    let engine = Arc::new(FakeEngine::default());
-    let alice = device(&env, "alice", "alice", &Arc::default()).await;
-    let config = ClientConfig {
-        call_engine: Some(engine.clone()),
-        request_timeout: Duration::from_secs(3),
-        ..env.config(env.origin(), "bob")
+    let mut n = night(pool).await;
+    n.comes_back_to_a_slow_answer().await;
+    let leaving = async {
+        // The leave waits in turn behind the seat.
+        let answered = async {
+            let out = || async { n.bob.voice_here().is_none() };
+            assert!(eventually(T, out).await);
+            n.media.slow.store(false, Ordering::SeqCst);
+        };
+        tokio::join!(n.bob.leave_voice(), answered).0
     };
-    let bob = ClientHandle::login(config, "bob", PW, None).await.unwrap();
-    let up = || async { bob.connection() == ConnectionState::Online };
-    assert!(eventually(T, up).await);
-    let lounge = voice_channel(&env, &alice).await;
-    bob.join_voice(lounge).await.unwrap();
-    assert!(state_becomes(&bob, CallState::Connected).await);
-    let mut n = Night {
-        env,
-        media,
-        engine,
-        alice,
-        bob,
-        lounge,
-    };
-    n.stops().await;
-    n.media.slow.store(true, Ordering::SeqCst);
-    n.starts(Duration::from_secs(60)).await;
-    // For him, for alice, and for the server, which looks by itself too.
-    let asked = || async { n.media.waiting.load(Ordering::SeqCst) >= 3 };
-    assert!(eventually(BACK_ONLINE, asked).await);
+    leaving.await.unwrap();
+    let given = || async { !n.never_seated() };
+    assert!(eventually(T, given).await, "{}", n.bob.voice_debug());
+    n.bob_stays_out().await;
+    n.over().await;
+}
+
+/// He gave up waiting before he left: the answer to that no longer seats him.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_seat_he_gave_up_waiting_for_isnt_given_to_him(pool: PgPool) {
+    let mut n = night_waiting(pool, Duration::from_secs(3)).await;
+    n.comes_back_to_a_slow_answer().await;
+    // Behind the seat asked for, until that runs out of time.
     n.bob.leave_voice().await.unwrap();
-    let (bob, hub) = (n.bob.user().id, n.env.hub.clone());
-    assert_eq!(hub.voice_channel_of(bob), None, "not given yet");
     n.media.slow.store(false, Ordering::SeqCst);
-    // Taken out of the room only as a seat of his ends.
-    let who = Occupant::of(bob, lounge);
-    let gone = || async { !n.media.present.lock().unwrap().contains(&who) };
-    assert!(eventually(T, gone).await, "{}", n.bob.voice_debug());
-    assert_eq!(hub.voice_channel_of(bob), None);
-    assert_eq!((n.bob.voice_here(), n.engine.placed()), (None, 1));
+    let answered = || async { n.media.waiting.load(Ordering::SeqCst) == 0 };
+    assert!(eventually(T, answered).await);
+    n.bob_stays_out().await;
+    assert!(n.never_seated());
     n.over().await;
 }
 
