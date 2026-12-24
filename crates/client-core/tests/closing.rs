@@ -21,7 +21,7 @@ use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Connected,
     DeviceSelection, MediaPass, PersonVolumes,
 };
-use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
+use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState, LeftHere};
 use yapp_domain::{ChannelKind, ChannelMedium};
 use yapp_protocol::http::MediaEngine;
 use yapp_server::media::{Credential, MediaBackend, Occupant, Pass, Present};
@@ -228,8 +228,8 @@ async fn signing_out_ends_and_leaves_nothing_whatever_goes_on(pool: PgPool) {
         let dir = env.dir.path().join(&name);
         assert!(!kept(&dir).is_empty(), "{moment:?}: nothing to delete");
         let out = tokio::time::timeout(T, alice.logout()).await;
-        out.unwrap_or_else(|_| panic!("{moment:?}: still signing out"))
-            .unwrap();
+        let left = out.unwrap_or_else(|_| panic!("{moment:?}: still signing out"));
+        assert_eq!(left.unwrap(), LeftHere::Nothing, "{moment:?}");
         assert_eq!(kept(&dir), Vec::<String>::new(), "{moment:?}");
     }
 }
@@ -242,4 +242,31 @@ async fn closing_ends_whatever_goes_on(pool: PgPool) {
         let closed = tokio::time::timeout(T, alice.shutdown()).await;
         closed.unwrap_or_else(|_| panic!("{moment:?}: still closing"));
     }
+}
+
+/// A session that ran out is signed out of without a client being opened, so there's no
+/// task to wait for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_session_that_ran_out_starts_nothing_to_wait_for(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(Slow::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "ran-out")
+    };
+    let alice = ClientHandle::login(config.clone(), "alice", PW, None).await;
+    alice.unwrap().shutdown().await;
+    let folder = yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin);
+    let session = folder.join("session.token");
+    let saved = std::fs::read_to_string(&session).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    saved["expires_at"] = "2020-01-01T00:00:00Z".into();
+    std::fs::write(&session, saved.to_string()).unwrap();
+
+    let dir = config.data_dir.clone();
+    let out = tokio::time::timeout(T, ClientHandle::logout_ended(config)).await;
+    let left = out.expect("still signing out").unwrap();
+    assert_eq!(left, Some(LeftHere::Nothing));
+    assert_eq!(kept(&dir), Vec::<String>::new());
+    assert_eq!(engine.getting_ready.load(Ordering::SeqCst), 0);
 }

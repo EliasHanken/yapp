@@ -109,7 +109,8 @@ mod imp {
         // exception filter. It does only what writing a minidump needs: open one file
         // and let `minidump-writer` fill it. It never panics (errors are dropped) and
         // touches no state the crashing code could hold a lock on: the person's choice
-        // and a panic already reported are atomics.
+        // and a panic already reported are atomics. The app's last step comes after the
+        // dump and promises the same (`last_step::set`).
         #[allow(unsafe_code)]
         let event = unsafe {
             make_crash_event(move |context: &CrashContext| {
@@ -118,6 +119,7 @@ mod imp {
                 {
                     write(context, &mut file);
                 }
+                crate::last_step::take();
                 // Not handled: the system's own crash handling (Crash Reporter, WER)
                 // still runs, and the process ends as it would have.
                 CrashEventResult::Handled(false)

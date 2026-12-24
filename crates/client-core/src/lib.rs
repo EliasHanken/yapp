@@ -82,6 +82,7 @@ mod session;
 mod shown;
 mod sound_prefs;
 mod soundboard;
+mod stay_prefs;
 mod stickers;
 mod threads;
 mod tls;
@@ -104,7 +105,7 @@ pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
-    NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
+    LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
@@ -125,6 +126,7 @@ pub use sections::{ChannelListPrefs, QUIET_AFTER_DAYS};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
 pub use soundboard::{CallSounds, KnownSounds, SoundList, SoundboardPrefs};
+pub use stay_prefs::StayPrefs;
 pub use stickers::Stickers;
 pub use tls::client_config as tls_client_config;
 pub use trying_out::REFUSAL as TRYING_OUT;

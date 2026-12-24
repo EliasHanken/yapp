@@ -64,6 +64,10 @@ pub enum ClientError {
     /// What a server left here can't be deleted while a client is open on it.
     #[error("YAPP is open there; close it first")]
     OpenThere,
+    /// Signing out couldn't delete everything kept here, and why: the next start tries
+    /// again.
+    #[error("not everything on this computer could be deleted, the next start tries again: {0}")]
+    NotAllDeleted(String),
     #[error("unknown channel")]
     UnknownChannel,
     #[error("local cache has incompatible schema version {version}")]
