@@ -633,10 +633,14 @@ impl Shell {
                 here.then(|| self.render_call_rules_note(channel, cx))
                     .flatten(),
             );
-        let controls = (self.render_mic_and_ears("voice-bar", cx).into_iter())
-            .chain(self.render_voice_bar_camera(cx))
-            .chain(self.render_share("voice-bar-share", cx))
-            .map(|button| button.w_auto().flex_1());
+        let controls = [
+            self.render_microphone("voice-bar", cx),
+            self.render_headphones("voice-bar", cx),
+        ]
+        .into_iter()
+        .chain(self.render_voice_bar_camera(cx))
+        .chain(self.render_share("voice-bar-share", cx))
+        .map(|button| button.w_auto().flex_1());
         let controls: Vec<_> = controls.collect();
         Some(
             div()
@@ -651,10 +655,10 @@ impl Shell {
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())
                         .flex()
-                        .gap(px(3.0))
-                        .px(px(3.0))
-                        .pt(px(2.0))
-                        .pb(px(4.0))
+                        // Room for the keyboard's ring, 4 px around a button.
+                        .gap(px(5.0))
+                        .px(px(5.0))
+                        .py(px(4.0))
                         .children(controls),
                 ),
         )

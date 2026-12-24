@@ -276,7 +276,7 @@ impl Shell {
     /// Share your screen, or stop: the call's own button, here too.
     fn render_card_share(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let action = share_action(&self.client)?;
-        let button = call_button::screen(&self.client.screen_share())
+        let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
             .build("live-call-share", None, &self.theme)
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

@@ -260,6 +260,7 @@ impl Shell {
             self.person_menu.dismiss();
         }
         self.person_menu.settle(window, cx);
+        self.settle_call_bar(window, cx);
         self.settle_workspace_menu(window, cx);
         self.settle_section_menu(window, cx);
         self.settle_list_keys(window, cx);
