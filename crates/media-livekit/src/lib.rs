@@ -8,9 +8,9 @@
 //!
 //! Audio comes from one of two places:
 //! - [`LiveKitEngine::devices`]: the microphone and speakers, through libwebrtc's own
-//!   device module (`PlatformAudio`). Echo cancellation and automatic gain run on what
-//!   it captures, and noise suppression as the call's preset says. This is what the
-//!   desktop app uses.
+//!   device module (`PlatformAudio`). Echo cancellation runs on what it captures, then
+//!   noise suppression as the call's preset says and automatic gain (`noise`). This is
+//!   what the desktop app uses.
 //! - [`LiveKitEngine::headless`]: no devices, for bots and tests. What it says and hears
 //!   are functions ([`Headless`]); nothing here touches a microphone, so no OS permission
 //!   prompt appears.

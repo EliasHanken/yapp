@@ -1,15 +1,17 @@
 //! Noise suppression in calls (M2a slice 10; research: docs/research/noise-suppression.md).
 //!
 //! Each preset is a chain ([`chain`]):
-//! - **Off**: nothing removes noise. Echo cancellation and gain control stay on.
+//! - **Off**: nothing removes noise. Echo cancellation stays on.
 //! - **Standard**: libwebrtc's own suppressor, in the device module's audio processing,
 //!   as before this slice.
 //! - **Strong**: DeepFilterNet3 ([`dfn3`]) on what the microphone captured, after echo
-//!   cancellation, then gain control. It runs in our [`CaptureNoise`], which sits in
-//!   libwebrtc's capture post-processing hook (third_party/README.md). That hook comes
-//!   after libwebrtc's own gain control, so for Strong that is turned off and
-//!   [`gain::Gain`] runs after the model instead: gain before the model would lift the
-//!   noise it then has to fight.
+//!   cancellation. It runs in our [`CaptureNoise`], which sits in libwebrtc's capture
+//!   post-processing hook (third_party/README.md).
+//!
+//! Then, for all three, the same [`gain::Gain`], also in [`CaptureNoise`]. The device
+//! module's own gain control stays off: it would run before the model and lift the noise
+//! that then has to be fought, it moves the system's microphone volume, and with one gain
+//! throughout, changing the preset doesn't change how loud you are.
 //!
 //! Strong falls back to RNNoise ([`rnnoise`], a Standard-class suppressor) where DFN3
 //! can't run well: capture below 48 kHz (a Bluetooth headset in call mode), or frames that
@@ -38,7 +40,7 @@
 //! - spins for at most 4 ms a frame, waiting for DFN3's result (about half a
 //!   millisecond as a rule: an estimated 5% of a core during a call);
 //! - allocates when the capture format changes (the resamplers, buffers, and in C++ the
-//!   gain's audio processing module, on its first frame and at a new rate).
+//!   gain's audio processing module).
 //!
 //! Off the audio thread, a preset change or a fallback sets libwebrtc's part of the
 //! chain with a short synchronous call into libwebrtc, under [`CallNoise`]'s lock, on
@@ -47,9 +49,10 @@
 //! Running again after a pause (another preset, a fallback, a gap in capture) starts
 //! each suppressor afresh, so nothing from before the pause goes out.
 //!
-//! A panic in the processor (a bug) is caught in it: that frame goes out as captured,
-//! and from then on it reports that it gave up, so the call hands suppression and gain
-//! back to libwebrtc (Standard) instead of sending the raw microphone as Strong.
+//! A panic in the processor (a bug) is caught in it. In a suppressor: that frame goes on
+//! as captured, and from then on it reports that it gave up, so the call hands
+//! suppression back to libwebrtc (Standard) instead of sending the raw microphone as
+//! Strong. The gain goes on, unless it's the gain that panicked: then only it stops.
 //!
 //! Headless calls (bots, tests) have no audio processing module: their audio goes
 //! through [`CaptureNoise`] directly, so Strong runs the same model there; Off and
@@ -65,6 +68,8 @@ mod delay_tests;
 pub(crate) mod dfn3;
 mod frames;
 mod gain;
+#[cfg(test)]
+pub(crate) mod gain_tests;
 pub(crate) mod monitor;
 mod offload;
 mod processor;
@@ -74,6 +79,7 @@ mod rnnoise;
 pub(crate) mod tests;
 
 pub(crate) use call::{CallNoise, SetChain};
+pub(crate) use gain::{IN_A_CALL, RECORDED};
 pub(crate) use processor::{CaptureNoise, NoiseControl, Running};
 use yapp_client_core::call::NoiseSuppression;
 
@@ -101,9 +107,7 @@ pub(crate) trait Suppressor {
 pub(crate) struct Chain {
     /// libwebrtc's suppressor, in the device module's audio processing.
     pub webrtc_noise_suppression: bool,
-    /// libwebrtc's gain control there, which runs before our processor.
-    pub webrtc_gain_control: bool,
-    /// Our suppressor, then our gain control, after echo cancellation.
+    /// Our suppressor, after echo cancellation.
     pub ml: bool,
 }
 
@@ -111,17 +115,14 @@ pub(crate) fn chain(preset: NoiseSuppression) -> Chain {
     match preset {
         NoiseSuppression::Off => Chain {
             webrtc_noise_suppression: false,
-            webrtc_gain_control: true,
             ml: false,
         },
         NoiseSuppression::Standard => Chain {
             webrtc_noise_suppression: true,
-            webrtc_gain_control: true,
             ml: false,
         },
         NoiseSuppression::Strong => Chain {
             webrtc_noise_suppression: false,
-            webrtc_gain_control: false,
             ml: true,
         },
     }
@@ -159,21 +160,15 @@ mod chain_tests {
             !off.webrtc_noise_suppression && !off.ml,
             "off removes nothing"
         );
-        assert!(off.webrtc_gain_control, "but still levels the voice");
 
         let standard = chain(NoiseSuppression::Standard);
         assert!(standard.webrtc_noise_suppression && !standard.ml);
-        assert!(standard.webrtc_gain_control);
 
         let strong = chain(NoiseSuppression::Strong);
         assert!(strong.ml, "the model runs");
         assert!(
             !strong.webrtc_noise_suppression,
             "on the raw capture, not after libwebrtc's suppressor"
-        );
-        assert!(
-            !strong.webrtc_gain_control,
-            "gain comes after the model, not before it"
         );
     }
 

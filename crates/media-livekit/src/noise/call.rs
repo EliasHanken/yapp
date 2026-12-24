@@ -1,13 +1,12 @@
 //! A call's noise suppression: the preset chosen, carried out while the call runs.
 //!
-//! Choosing a preset sets libwebrtc's part of the chain (its suppressor and gain
-//! control, on the microphone track) and ours (the processor), without republishing
-//! anything. A watch every [`EVERY`] follows what the processor does: when it gave up,
-//! libwebrtc's suppressor takes over, and the call hears what runs, and why it's a
-//! fallback, whenever that changes. The log says so too, at info (no names, no
-//! devices), as it does each time the processor tries Strong again after a cool-down.
-//! Such a try is told only once it has held for [`HOLD`], so one that fails at once
-//! doesn't flash "Strong" in the app.
+//! Choosing a preset sets libwebrtc's part of the chain (its suppressor, on the
+//! microphone track) and ours (the processor), without republishing anything. A watch
+//! every [`EVERY`] follows what the processor does: when it gave up, libwebrtc's
+//! suppressor takes over, and the call hears what runs, and why it's a fallback, whenever
+//! that changes. The log says so too, at info (no names, no devices), as it does each
+//! time the processor tries Strong again after a cool-down. Such a try is told only once
+//! it has held for [`HOLD`], so one that fails at once doesn't flash "Strong" in the app.
 //! The watch also sums up DFN3's late frames in the log while they happen.
 
 use std::sync::{Arc, Mutex};
@@ -196,7 +195,7 @@ mod tests {
     }
 
     fn start(preset: NoiseSuppression) -> Fixture {
-        let (processor, control) = CaptureNoise::new(false);
+        let (processor, control) = CaptureNoise::new(None);
         let chains = Arc::new(Mutex::new(Vec::new()));
         let (events, rx) = CallEvents::channel();
         let set: SetChain = Box::new({
@@ -257,7 +256,7 @@ mod tests {
 
         // DFN3 stuck, on a clock whose every look moves it on, so each wait ends.
         let clock = TestClock::stepping(Duration::from_micros(50));
-        let (mut processor, control) = CaptureNoise::with_clock(false, clock.clone());
+        let (mut processor, control) = CaptureNoise::with_clock(None, clock.clone());
         let (model, release) = stuck();
         control.offer_dfn3(Offloaded::start(clock.clone(), move || Ok(Box::new(model))));
         let (events, mut rx) = CallEvents::channel();

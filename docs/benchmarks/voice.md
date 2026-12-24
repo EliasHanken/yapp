@@ -38,9 +38,9 @@ compares onsets out with onsets in. There are two kinds of chain, matching the t
 calls run:
 - **Device calls**: libwebrtc's audio processing as each preset sets it, with our
   processor in its capture hook. Echo cancellation is always on. Standard adds libwebrtc's
-  suppressor. Off and Standard keep libwebrtc's gain control. Strong runs DFN3 and then
-  our own gain control. The test uses a standalone audio processing module, so the device
-  module's own module may be configured slightly differently.
+  suppressor. Strong runs DFN3. Our own gain control comes last in all three. The test
+  uses a standalone audio processing module, so the device module's own module may be
+  configured slightly differently.
 - **Headless calls** (bots, and the rig): our processor alone.
 
 DFN3's results are always waited for, so this measures the chain's delay, not whether a

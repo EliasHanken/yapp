@@ -29,7 +29,7 @@ async fn sound_from(room: &Room, source: TrackSource) -> RoomResult<JoinHandle<(
     };
     let me = room.local_participant();
     me.publish_track(LocalTrack::Audio(track), options).await?;
-    let (unchanged, _) = CaptureNoise::new(false);
+    let (unchanged, _) = CaptureNoise::new(None);
     let tone = Headless::tone(440.0);
     let gate = Gate::default();
     gate.set_open(true);

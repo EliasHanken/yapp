@@ -32,12 +32,22 @@ struct AudioProcessingConfig {
   bool gain_controller_enabled;
   bool high_pass_filter_enabled;
   bool noise_suppression_enabled;
+  // YAPP patch: where the gain control starts, and the most it gives; libwebrtc's
+  // own values unless set (`create_gain_control`).
+  float initial_gain_db =
+      webrtc::AudioProcessing::Config::GainController2::AdaptiveDigital()
+          .initial_gain_db;
+  float max_gain_db =
+      webrtc::AudioProcessing::Config::GainController2::AdaptiveDigital()
+          .max_gain_db;
 
   webrtc::AudioProcessing::Config ToWebrtcConfig() const {
     webrtc::AudioProcessing::Config config;
     config.echo_canceller.enabled = echo_canceller_enabled;
     config.gain_controller2.enabled = gain_controller_enabled;
     config.gain_controller2.adaptive_digital.enabled = gain_controller_enabled;
+    config.gain_controller2.adaptive_digital.initial_gain_db = initial_gain_db;
+    config.gain_controller2.adaptive_digital.max_gain_db = max_gain_db;
     config.high_pass_filter.enabled = high_pass_filter_enabled;
     config.noise_suppression.enabled = noise_suppression_enabled;
     return config;
@@ -80,5 +90,11 @@ std::unique_ptr<AudioProcessingModule> create_apm(
     bool gain_controller_enabled,
     bool high_pass_filter_enabled,
     bool noise_suppression_enabled);
+
+// YAPP patch: gain control alone, starting at `initial_gain_db` and giving at most
+// `max_gain_db`.
+std::unique_ptr<AudioProcessingModule> create_gain_control(
+    float initial_gain_db,
+    float max_gain_db);
 
 }  // namespace livekit_ffi
