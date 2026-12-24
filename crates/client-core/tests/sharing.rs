@@ -889,6 +889,37 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     env.stop_server().await;
 }
 
+/// Muted for everyone, the call is held back all through a restart of the server, and let go
+/// once that says the mute is over.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_for_everyone_holds_through_a_restart(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = env.client("alice").await;
+    let bob = device(&env, env.origin(), "bob", "bob", &engine).await;
+    let (ws, b) = (env.s.ws_a, env.s.bob);
+    let lounge = voice_channel(&env, &alice).await;
+    join(&bob, lounge).await;
+    alice.mute_in_voice(ws, b, 15).await.unwrap();
+    let held = || engine.with(0, |c| c.held_back.clone());
+    assert!(eventually(T, || async { held() == [true] }).await);
+
+    env.stop_server().await;
+    let away = || async { bob.connection() != ConnectionState::Online };
+    assert!(eventually(T, away).await);
+    env.start_server_with(config(&media)).await;
+    let back = || async { bob.voice_known() && alice.connection() == ConnectionState::Online };
+    assert!(eventually(BACK, back).await, "{}", bob.voice_debug());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(held(), [true], "all along");
+    assert!(bob.microphone_held_back().is_some());
+    assert_eq!(engine.placed(), 1, "in the same call");
+    alice.unmute_in_voice(ws, b).await.unwrap();
+    assert!(eventually(T, || async { held() == [true, false] }).await);
+    env.stop_server().await;
+}
+
 /// The sharer isn't back after a restart: their share may go on, so it stays open, but
 /// it isn't on screen, and unheard until it's known to be the one you opened.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
