@@ -9,8 +9,10 @@
 //! disconnected or moved away before it was taken out of the room, so there's nothing for
 //! them to take back. Until someone has, they're held to the same rights ([`hold`]).
 
+use std::collections::HashSet;
 use std::time::Duration;
 
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use tokio::sync::{RwLock, RwLockReadGuard};
 use tokio::time::Instant;
@@ -26,7 +28,7 @@ use crate::authz;
 use crate::calls;
 use crate::error::AppError;
 use crate::hub::Arrival;
-use crate::media::{MaySend, MediaBackend, Occupant, Present, sources, take_out, within};
+use crate::media::{MaySend, MediaBackend, Occupant, Present, sources, take_out, tell, within};
 
 /// How long people have. An app in a call tries again at least every 3 s; one attempt may
 /// hang for 10 s on a server that went away; what's left is for signing in and asking.
@@ -40,6 +42,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 pub struct Restart {
     /// Names this run ([`yapp_protocol::gateway::Ready::run`]).
     run: String,
+    since: Instant,
     /// Held to read while a seat is being taken back, so the moment ends before or after
     /// that, never in the middle.
     open: RwLock<bool>,
@@ -55,6 +58,7 @@ impl Default for Restart {
     fn default() -> Self {
         Restart {
             run: name(),
+            since: Instant::now(),
             open: RwLock::new(true),
             asks: LoginLimiter::new(ASKS, Duration::from_secs(60)),
         }
@@ -196,8 +200,9 @@ pub(crate) async fn moment(state: &AppState, media: &dyn MediaBackend) {
 }
 
 /// Hold those in a room without a seat there to what the database says they may do now:
-/// out if they may not be there or sit elsewhere, and sending no more than they may. No data
-/// either: that's for a terminal shared from a seat, and none is shared across a restart.
+/// out if they may not be there, sit elsewhere or may have been signed out ([`signed_out`]),
+/// and sending no more than they may. No data either: that's for a terminal shared from a
+/// seat, and none is shared across a restart.
 async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError> {
     let present = media.occupants().await.map_err(AppError::Internal)?;
     let mut unseated: Vec<(Present, (UserId, ChannelId))> = Vec::new();
@@ -220,15 +225,19 @@ async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError
     let seats: Vec<_> = unseated.iter().map(|(_, seat)| *seat).collect();
     let mut conn = state.pool.acquire().await?;
     let rights = authz::media_rights_of_each(&mut conn, &seats).await?;
+    let signed_out = signed_out(&mut conn, &seats, state.voice_restart.since.elapsed()).await?;
     drop(conn);
-    for ((person, (user, _)), rights) in unseated.into_iter().zip(rights) {
+    for ((person, (user, channel)), rights) in unseated.into_iter().zip(rights) {
         // In a seat meanwhile: that is followed now, and the next look sees to any other room.
         if state.hub.voice_channel_of(user).is_some() {
             continue;
         }
         // A track that isn't what it says nobody may send, and holding them to their
         // rights wouldn't take it down.
-        if !rights.join || person.sends.contains(&MediaSource::Unknown) {
+        if !rights.join
+            || signed_out.contains(&user)
+            || person.sends.contains(&MediaSource::Unknown)
+        {
             take_out(media, &person.who).await;
             continue;
         }
@@ -241,7 +250,34 @@ async fn hold(state: &AppState, media: &dyn MediaBackend) -> Result<(), AppError
             if let Err(e) = media.restrict(&person.who, &left).await {
                 tracing::warn!(error = %e, room = %person.who.room, identity = %person.who.identity, "holding someone still in a call to their rights failed");
             }
+            // They may have sat down meanwhile, and been held to less since: that stands.
+            if let Err(e) = tell(media, &state.hub, user, channel).await {
+                tracing::warn!(error = %e, %user, %channel, "telling again what someone back in a call may send failed");
+            }
         }
     }
     Ok(())
+}
+
+/// Which of those in `seats` have no device signed in any more, or signed one out in the
+/// last `within`. The media server knows the person and not the device, so that may be the
+/// one in the room: with another of theirs, their call ends too.
+async fn signed_out(
+    conn: &mut PgConnection,
+    seats: &[(UserId, ChannelId)],
+    within: Duration,
+) -> Result<HashSet<UserId>, AppError> {
+    let users: Vec<Uuid> = seats.iter().map(|(user, _)| user.as_uuid()).collect();
+    let out: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM unnest($1::uuid[]) AS u (id) \
+         WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id \
+                             AND s.revoked_at IS NULL AND s.expires_at > now()) \
+            OR EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id \
+                         AND s.revoked_at > now() - make_interval(secs => $2))",
+    )
+    .bind(users)
+    .bind(within.as_secs_f64())
+    .fetch_all(conn)
+    .await?;
+    Ok(out.into_iter().map(UserId::from_uuid).collect())
 }

@@ -322,6 +322,86 @@ async fn a_device_signed_out_meanwhile_isnt_let_back(pool: PgPool) {
     assert!(before_long(|| night.bob_may_send(room).is_none()).await);
 }
 
+/// He signs his laptop out from his phone before the laptop has its seat back: the media
+/// server knows him and not his devices, so whoever is in the room for him goes.
+#[sqlx::test(migrations = "./migrations")]
+async fn signing_a_device_out_before_its_back_ends_the_call(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _laptop = night.sits(&night.bob, room).await;
+    let phone = night.c.login("bob").await;
+    let night = night.restarts(LONG, &[]).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(night.bob_may_send(room).is_some(), "waited for");
+
+    let others = night.c.get(&phone, "/v1/sessions").await;
+    let others: Value = others.json().await.unwrap();
+    let mut others = others["sessions"].as_array().unwrap().iter();
+    let laptop = others.find(|s| s["current"] == false).unwrap()["id"].clone();
+    let path = format!("/v1/sessions/{}", laptop.as_str().unwrap());
+    let out = night.c.ask(&phone, Method::DELETE, &path, &json!({})).await;
+    assert!(out.status().is_success(), "{}", out.status());
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    assert_eq!(night.seat_of(night.c.s.bob), None);
+}
+
+/// Signed out everywhere while the server was away: no device of his can come back.
+#[sqlx::test(migrations = "./migrations")]
+async fn someone_with_no_device_left_is_out_before_the_moment_ends(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _alice = night.sits(&night.alice, room).await;
+    let _bob = night.sits(&night.bob, room).await;
+    let signed_out = "UPDATE sessions SET revoked_at = now() WHERE user_id = :bob";
+    let night = night.restarts(LONG, &[signed_out]).await;
+    assert!(before_long(|| night.bob_may_send(room).is_none()).await);
+    let alice = night.media.may_send(night.c.s.alice, room);
+    assert!(alice.is_some(), "she is still waited for");
+}
+
+/// The server restarts twice in a row: those waited for by the first are waited for by the
+/// second, and nobody is taken out as the first one stops.
+#[sqlx::test(migrations = "./migrations")]
+async fn stopping_before_everyone_is_back_takes_nobody_out(pool: PgPool) {
+    let mut night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    for restart in 1..=3 {
+        night = night.restarts(LONG, &[]).await;
+        // What the one that stopped left running has had time to do harm.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(night.bob_may_send(room).is_some(), "restart {restart}");
+    }
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+}
+
+/// Still without his seat, bob may send data, and is told not to. Before that arrives he's
+/// back and timed out: what was found out about him before doesn't undo it.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_looked_up_before_the_seat_undoes_nothing_after(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let night = night.restarts(LONG, &[]).await;
+    let bob = night.c.s.bob;
+    night.media.change.hold_next();
+    night.media.let_send_data(bob, room);
+    night.media.change.reached().await;
+
+    let (_ws, back) = night.comes_back(&night.bob, room).await;
+    assert_eq!(back, StatusCode::OK);
+    let timed_out = night.c.time_out(&night.alice, night.c.s.ws_a, bob, 5).await;
+    assert!(timed_out.is_success(), "{timed_out}");
+    let silent = || night.bob_may_send(room).is_some_and(|may| may.is_empty());
+    assert!(eventually(silent).await);
+
+    let told = night.media.asked_about(bob, room).len();
+    night.media.change.let_go();
+    assert!(eventually(|| night.media.asked_about(bob, room).len() > told).await);
+    assert!(eventually(silent).await, "{:?}", night.bob_may_send(room));
+}
+
 /// Losing this role closes no room: the seat comes back. But what the role spared bob holds
 /// now, before he's back and after.
 #[sqlx::test(migrations = "./migrations")]
@@ -979,6 +1059,28 @@ async fn a_call_a_crash_left_kept_is_recorded_as_it_was(pool: PgPool) {
     let night = night.restarts(Duration::from_secs(1), &[]).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(records(&night).await.len(), 1, "once");
+}
+
+/// A backup from days ago says a call was kept: nobody is in that one any more, so it's
+/// recorded, and isn't shown as going on meanwhile.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_call_kept_days_ago_is_recorded_at_once(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    let left = "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \
+                SELECT id, :bob, now() - interval '27 hours', now() - interval '25 hours' \
+                FROM channels WHERE kind = 'direct'";
+    let night = night.restarts(LONG, &[left]).await;
+    assert!(!night.c.srv.state().hub.call_going(dm));
+    let [record] = records(&night).await[..] else {
+        panic!("one record");
+    };
+    assert!(!record.missed);
+    assert_eq!(
+        record.ended_at - record.started_at,
+        Duration::from_secs(2 * 3600)
+    );
+    assert_eq!(kept(&night).await, 0);
 }
 
 /// A block that lands during the restart ends a one-to-one call, as it does at any time.

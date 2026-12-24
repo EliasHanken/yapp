@@ -559,16 +559,7 @@ pub fn spawn_follower(
         restart::moment(&checker, check_media.as_ref()).await;
         let mut check = tokio::time::interval(checker.config.media_reconcile);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut suspects = Suspects::default();
-        loop {
-            tokio::select! {
-                _ = checker.shutdown.cancelled() => return,
-                _ = check.tick() => {}
-            }
-            if let Err(e) = reconcile(check_media.as_ref(), &checker.hub, &mut suspects).await {
-                tracing::warn!(error = %e, "checking media rooms against seats failed");
-            }
-        }
+        check_rooms(&checker.shutdown, check, check_media.as_ref(), &checker.hub).await;
     });
     let older = Arc::new(OlderPasses::default());
     older_passes::spawn_looker(state.clone(), media.clone(), older.clone());
@@ -578,6 +569,28 @@ pub fn spawn_follower(
         older,
     };
     Some(tokio::spawn(follower.follow(changed, drained)))
+}
+
+/// Check the rooms against the seats at every tick of `check`, until `stop`. That comes
+/// first: a server stopping while people may still take their seats back leaves them where
+/// they are, for the next one to wait for.
+async fn check_rooms(
+    stop: &CancellationToken,
+    mut check: tokio::time::Interval,
+    media: &dyn MediaBackend,
+    hub: &Hub,
+) {
+    let mut suspects = Suspects::default();
+    loop {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return,
+            _ = check.tick() => {}
+        }
+        if let Err(e) = reconcile(media, hub, &mut suspects).await {
+            tracing::warn!(error = %e, "checking media rooms against seats failed");
+        }
+    }
 }
 
 /// How many people's changes are carried out side by side. A lockdown may bring one for
@@ -757,6 +770,7 @@ mod tests {
     struct Slow {
         now: AtomicUsize,
         most_at_once: AtomicUsize,
+        looked: AtomicUsize,
         done: Mutex<Vec<Occupant>>,
     }
 
@@ -770,6 +784,7 @@ mod tests {
         }
 
         fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
+            self.looked.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(Vec::new()) })
         }
 
@@ -791,6 +806,20 @@ mod tests {
                 Ok(())
             })
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_stopping_checks_no_rooms_any_more() {
+        let (media, hub) = (Slow::default(), Hub::new(1));
+        let stop = CancellationToken::new();
+        stop.cancel();
+        // A check is due as well, each time.
+        for _ in 0..32 {
+            let check = tokio::time::interval(Duration::from_secs(60));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            check_rooms(&stop, check, &media, &hub).await;
+        }
+        assert_eq!(media.looked.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

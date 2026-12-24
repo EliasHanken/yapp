@@ -279,10 +279,15 @@ async fn keep(state: &AppState, call: &CallEnded) -> Result<(), AppError> {
     Ok(())
 }
 
+/// How old a kept call may be to be waited for: an older one comes from a restored backup, or
+/// from a server that was away so long that nobody is in it.
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Take up the calls kept when the server stopped: their people may take their seats back
 /// for a moment ([`voice::restart`]), and one nobody comes back to is recorded as ending
 /// when the server stopped. They're forgotten once recorded, or once they go on past that moment
-/// ([`forget_kept`]), so a crash meanwhile only has them taken up again.
+/// ([`forget_kept`]), so a crash meanwhile only has them taken up again. One kept longer than
+/// [`KEPT_FOR`] ago is recorded at once.
 pub(crate) async fn take_up(state: &AppState) -> Result<(), AppError> {
     let kept: Vec<(Uuid, Uuid, OffsetDateTime, OffsetDateTime)> =
         sqlx::query_as("SELECT channel_id, caller_id, started_at, stopped_at FROM calls_kept")
@@ -290,6 +295,19 @@ pub(crate) async fn take_up(state: &AppState) -> Result<(), AppError> {
             .await?;
     for (channel, caller, started_at, stopped_at) in kept {
         let (channel, caller) = (ChannelId::from_uuid(channel), UserId::from_uuid(caller));
+        if OffsetDateTime::now_utc() - stopped_at > KEPT_FOR {
+            let over = CallEnded {
+                channel,
+                caller,
+                started_at,
+                ended_at: stopped_at,
+                answered: true,
+                picked_up: false,
+                counted_at: None,
+            };
+            write(state, &over).await;
+            continue;
+        }
         (state.hub).hold_call(channel, caller, started_at, stopped_at);
     }
     if state.media.is_none() {

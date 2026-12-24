@@ -163,9 +163,12 @@ Until now the new server knew of no seats and took everyone out at once.
   out before it stops, for at most 5 s. Until someone has their seat back, moderators can't
   disconnect or move them; a time-out, a ban or removing them works within seconds. During
   the moment too, every 2 s, people in rooms without a seat are held to what they may do:
-  out if they may not join, have sat down in another room since, or send a track that isn't
-  what it says, without microphone, camera or share if they may not use them, and without data, which is for terminals. That
-  only ever takes away. Once they have their seat, their app is always told their rights
+  out if they may not join, have sat down in another room since, send a track that isn't
+  what it says, have no device signed in any more, or had one signed out since the start. The
+  media server knows the person and not the device, so that last one ends the call of a
+  device that stays signed in too, if it isn't back yet: rare, and one press to join again.
+  Whoever stays is without microphone, camera or share if they may not use them, and without
+  data, which is for terminals. That only ever takes away. Once they have their seat, their app is always told their rights
   and the media server holds them to exactly those, so a time-out or a mute that ended
   around the restart is over.
 - **Not there yet.** The media server may have restarted too (both run on one machine), and
@@ -209,7 +212,8 @@ Until now the new server knew of no seats and took everyone out at once.
   is rung again. Past the moment it's no longer kept, so a crash later doesn't record it
   with the length it had at the restart. During the moment it goes on with nobody in it, so
   the first one back who hangs up ends it for nobody else. If nobody else asks for a seat,
-  it ended then; if nobody asked at all, when the server stopped.
+  it ended then; if nobody asked at all, when the server stopped. One kept more than a day
+  ago, from a restored backup say, is recorded at once and waited for by nobody.
   An unanswered one ends as "Missed call": its rings are gone.
 - **Stopping.** The server now also stops gracefully on SIGTERM, which is what systemd and
   Docker send. Requests are drained first, for at most 10 s; then seat changes are carried
