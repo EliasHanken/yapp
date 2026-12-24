@@ -117,8 +117,8 @@ For Bo there's no problem: the share plays through YAPP, so Bo's echo canceller 
   third patched crate. Look again at the next SDK, or when somebody misses it.
 - **A window's sound needs macOS 15.2.** Before that macOS doesn't say which window was picked, so nothing
   notices it close, and its app would be heard on. A whole screen has its sound from 14.4.
-- **It ends when nobody is there:** locking, sleep and switching user turn it off, and it stays off until
-  you turn it on again. The picture goes on, and so does the sound when only YAPP's window is closed.
+- **It ends when nobody is there:** locking, sleep and switching user end the whole share since 0.0.6,
+  the sound with it. When only YAPP's window is closed, both go on.
 - **It ends with the picture,** also when a reconnect can't bring that back.
 - **What goes along is said before it's on,** under the bar's line and with the switch.
 - **No release sends yet, 0.0.6 neither.** Listening is new in 0.0.6 (0.0.5 went out without it), so
