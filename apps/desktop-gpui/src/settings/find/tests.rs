@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
-    CallEvents, Connected, DeviceSelection, MediaPass,
+    CallEvents, Connected, DeviceSelection, MediaPass, PersonVolumes,
 };
 use yapp_protocol::http::MediaEngine;
 
@@ -71,6 +71,7 @@ impl CallEngine for MaybeCamera {
         &self,
         _: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         _: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
