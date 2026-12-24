@@ -36,7 +36,7 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
-    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCShareableContent,
+    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCDisplay, SCShareableContent,
     SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
     SCStreamOutput, SCStreamOutputType,
 };
@@ -116,8 +116,8 @@ impl ScreenSource for ScreenCaptureKit {
                 "sharing needs macOS 14.4 or later".into(),
             ));
         }
-        let filter = match target {
-            ShareTarget::Window(id) => window_filter(id)?,
+        let (filter, left_out) = match target {
+            ShareTarget::Window(id) => (window_filter(id)?, false),
             ShareTarget::Screen(id) => screen_filter(id)?,
             ShareTarget::SystemPicker => pick(wanted)?,
         };
@@ -133,15 +133,9 @@ impl ScreenSource for ScreenCaptureKit {
             ShareTarget::Screen(_) => None,
         };
         // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
-        let display = unsafe { filter.style() } == SCShareableContentStyle::Display;
-        let shows_this_app = shows_us(
-            display,
-            // A screen shared by id leaves this app out; one picked in the system's
-            // picker only where macOS says which display it is ([`leaving_us_out`]).
-            target != ShareTarget::SystemPicker || leave_us_out(display, at_least(15, 2)),
-            window.is_some_and(is_ours),
-        );
+        let display = may_be_a_display(unsafe { filter.style() });
         let ours = window.is_some_and(is_ours);
+        let shows_this_app = shows_us(display, left_out, ours);
         let sound = (self.sound).then(|| sound_of(display, ours, || app_of(&filter)));
         Ok(Box::new(Opened {
             filter,
@@ -176,7 +170,7 @@ enum Answer {
 /// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
 /// runs; this thread only waits for the answer, until the share is no longer `wanted`.
 /// The app can't close the picker, so the person answers or cancels it there.
-fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureError> {
+fn pick(wanted: &dyn Fn() -> bool) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     let (tx, rx) = mpsc::channel();
     run_on_main(move |_| {
         OBSERVER.with(|observer| {
@@ -216,8 +210,14 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
     }
 }
 
-/// Whether what a filter captures includes this app's own windows: a whole `display`
-/// they weren't `left_out` of, or a window that is `ours`.
+/// Whether a filter of this `style` counts as a whole display: anything but one window,
+/// also a style macOS gives no name.
+fn may_be_a_display(style: SCShareableContentStyle) -> bool {
+    style != SCShareableContentStyle::Window
+}
+
+/// Whether what a filter captures may include this app's own windows: a whole `display`
+/// that this app wasn't `left_out` of, or a window that is `ours`.
 fn shows_us(display: bool, left_out: bool, ours: bool) -> bool {
     (display && !left_out) || ours
 }
@@ -247,19 +247,25 @@ fn leave_us_out(is_display: bool, says_which: bool) -> bool {
 /// windows, as a screen shared by id is ([`screen_filter`]): your messages and the share
 /// you are watching (which would show itself, smaller and smaller) don't go out. Before
 /// macOS 15.2 a filter doesn't say which display it holds, so it is shared as picked,
-/// this app's windows included.
+/// this app's windows included. Also says whether this app was left out.
 fn leaving_us_out(
     filter: Retained<SCContentFilter>,
-) -> Result<Retained<SCContentFilter>, CaptureError> {
+) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
     let is_display = unsafe { filter.style() } == SCShareableContentStyle::Display;
     if !leave_us_out(is_display, at_least(15, 2)) {
-        return Ok(filter);
+        return Ok((filter, false));
     }
     // SAFETY: `includedDisplays` exists from macOS 15.2, checked above.
     let Some(display) = (unsafe { filter.includedDisplays() }).firstObject() else {
-        return Ok(filter);
+        return Ok((filter, false));
     };
+    without_us(&display)
+}
+
+/// All of `display` but this app's windows, and whether this app was left out: with every
+/// window it has or opens, not only those on screen now.
+fn without_us(display: &SCDisplay) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     // This process's own content needs no permission.
     let own = shareable(Shareable::ThisProcess)?;
     let pid = std::process::id() as i32;
@@ -274,18 +280,20 @@ fn leaving_us_out(
         if ours.is_empty() {
             // Not listed as an application: leave out the windows it has now.
             let windows: Vec<_> = own.windows().iter().collect();
-            SCContentFilter::initWithDisplay_excludingWindows(
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
-                &display,
+                display,
                 &NSArray::from_retained_slice(&windows),
-            )
+            );
+            (filter, false)
         } else {
-            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
-                &display,
+                display,
                 &NSArray::from_retained_slice(&ours),
                 &NSArray::new(),
-            )
+            );
+            (filter, true)
         }
     })
 }
@@ -543,7 +551,7 @@ fn window_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
 /// The filter for display `id`, all of it but this app's own windows: your messages and
 /// the share you are watching (which would show itself, smaller and smaller) don't go
 /// out. Needs Screen Recording, already granted.
-fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
+fn screen_filter(id: u64) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     if !CGPreflightScreenCaptureAccess() {
         return Err(CaptureError::NotPermitted);
     }
@@ -553,22 +561,7 @@ fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
         .iter()
         .find(|d| u64::from(unsafe { d.displayID() }) == id)
         .ok_or(CaptureError::NotFound)?;
-    let pid = std::process::id() as i32;
-    // SAFETY: plain getters on objects ScreenCaptureKit returned.
-    let ours: Vec<_> = unsafe { all.applications() }
-        .iter()
-        .filter(|app| unsafe { app.processID() } == pid)
-        .collect();
-    // SAFETY: a standard initialiser with a display and applications ScreenCaptureKit
-    // gave us.
-    Ok(unsafe {
-        SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-            SCContentFilter::alloc(),
-            &display,
-            &NSArray::from_retained_slice(&ours),
-            &NSArray::new(),
-        )
-    })
+    without_us(&display)
 }
 
 pub(super) enum Shareable {
@@ -887,6 +880,13 @@ mod tests {
         );
         assert!(!shows_us(false, false, false), "someone else's window");
         assert!(shows_us(false, false, true), "a window of this app");
+    }
+
+    #[test]
+    fn a_style_macos_gives_no_name_counts_as_a_display() {
+        assert!(!may_be_a_display(SCShareableContentStyle::Window));
+        assert!(may_be_a_display(SCShareableContentStyle::Display));
+        assert!(may_be_a_display(SCShareableContentStyle::None));
     }
 
     #[test]

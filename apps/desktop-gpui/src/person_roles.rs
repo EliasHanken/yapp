@@ -172,6 +172,11 @@ impl PersonRoles {
         }
     }
 
+    pub(crate) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     pub(crate) fn user(&self) -> UserId {
         self.member.user.id
     }
@@ -295,7 +300,7 @@ impl Render for PersonRoles {
             .collect();
         let none = own.is_empty().then(|| {
             crate::settings::helper_text(
-                "There are no roles here yet. Make one in Settings › Roles.",
+                "There are no roles here yet. Make one on the Roles page.",
                 &t,
             )
         });

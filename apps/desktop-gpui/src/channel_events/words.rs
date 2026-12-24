@@ -60,12 +60,19 @@ fn day(date: Date, today: Date) -> String {
     }
 }
 
-/// What tells you that the event called `name`, one you answered, starts soon. It comes
-/// without a name if you blocked its maker.
-pub(crate) fn coming_up(name: &str) -> String {
-    match name {
-        "" => "An event starts soon".to_owned(),
-        name => format!("Coming up: {name}"),
+/// Whether `event` has started by `now`.
+pub(crate) fn has_started(event: &EventDto, now: OffsetDateTime) -> bool {
+    event.dates.first().is_some_and(|d| d.starts_at <= now)
+}
+
+/// What tells you that the event called `name`, one you answered, starts soon, or that it
+/// has `started`. It comes without a name if you blocked its maker.
+pub(crate) fn coming_up(name: &str, started: bool) -> String {
+    match (name, started) {
+        ("", false) => "An event starts soon".to_owned(),
+        ("", true) => "An event is on now".to_owned(),
+        (name, false) => format!("Coming up: {name}"),
+        (name, true) => format!("On now: {name}"),
     }
 }
 

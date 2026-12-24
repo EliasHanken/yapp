@@ -32,7 +32,9 @@ use crate::call::CallEngine;
 use crate::downloaded;
 use crate::engine::{self, Shared, now_ms};
 use crate::error::{ClientError, Result, UploadKind, login_error};
+use crate::known_servers::KnownServers;
 use crate::paths::{attachments_dir, cache_path, instance_dir};
+use crate::picture_notes::{StuckNotes, name_of, ready_to_send};
 use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
 use crate::server_address::is_this_computer;
@@ -456,15 +458,22 @@ pub(crate) fn check_origin(origin: &Url) -> Result<()> {
 /// The cache preference that says this device asked the account to make recovery codes.
 const CODES_ASKED: &str = "recovery_codes_asked";
 
-fn session_storage(config: &ClientConfig) -> SessionStorage {
+pub(crate) fn session_storage(config: &ClientConfig) -> SessionStorage {
     let file = instance_dir(&config.data_dir, &config.server_origin).join("session.token");
     SessionStorage::new(&config.token_store, file, &config.server_origin)
 }
 
-fn remove_if_exists(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_exists(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
+    }
+}
+
+impl Shared {
+    /// Hold `lock` from now on, or with none let go: this client is closed.
+    fn hold_open(&self, lock: Option<crate::open_here::OpenHere>) {
+        *(self.open_here.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = lock;
     }
 }
 
@@ -655,6 +664,9 @@ impl ClientHandle {
             .passkeys
             .removed
             .store(passkeys_removed, std::sync::atomic::Ordering::Release);
+        if passkeys_removed {
+            handle.shared.passkey_here(false);
+        }
         session_storage(&config).save(&saved)?;
         Ok(handle)
     }
@@ -702,7 +714,10 @@ impl ClientHandle {
     }
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
+        let folder = instance_dir(&config.data_dir, &config.server_origin);
+        let open_here = crate::open_here::beside_others(&folder);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
+        let cache_was_here = cache_file.exists();
         let cache = Cache::open(&cache_file)?;
         let api = Api::new(
             http,
@@ -718,8 +733,11 @@ impl ClientHandle {
             config.link_check,
             cache_file,
             Some(session_storage(config)),
+            Some(KnownServers::in_dir(&config.data_dir)),
             false,
         );
+        shared.hold_open(open_here);
+        (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
         let mut tasks = vec![
@@ -761,6 +779,7 @@ impl ClientHandle {
         link_check: Duration,
         cache_path: PathBuf,
         storage: Option<SessionStorage>,
+        known_servers: Option<KnownServers>,
         offline: bool,
     ) -> Arc<Shared> {
         let (events, _) = broadcast::channel(1024);
@@ -772,6 +791,8 @@ impl ClientHandle {
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
+            open_here: Default::default(),
+            cache_was_here: Default::default(),
             api,
             cache,
             user,
@@ -788,6 +809,7 @@ impl ClientHandle {
             cache_path,
             kept_files: Default::default(),
             storage,
+            known_servers,
             offline,
             presence: Default::default(),
             blocks,
@@ -901,6 +923,7 @@ impl ClientHandle {
             Duration::from_secs(1),
             Duration::from_secs(10),
             cache_path.to_path_buf(),
+            None,
             None,
             true,
         );
@@ -1148,20 +1171,27 @@ impl ClientHandle {
         }
     }
 
-    /// Upload the file at `path` to send in `channel`. Needs a connection (uploads are
-    /// not queued). The file is kept here too, so showing it needs no download.
+    /// Upload the file at `path` to send in `channel`, a picture without its hidden notes.
+    /// Needs a connection (uploads are not queued). What was sent is kept here too, so
+    /// showing it needs no download.
     pub async fn upload_attachment(
         &self,
         channel: ChannelId,
         path: &Path,
     ) -> Result<AttachmentDto> {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        self.upload_file(channel, path, StuckNotes::Refuse).await
+    }
+
+    pub(crate) async fn upload_file(
+        &self,
+        channel: ChannelId,
+        path: &Path,
+        stuck: StuckNotes,
+    ) -> Result<AttachmentDto> {
+        let name = name_of(path);
         // Before reading a file that's too large to send.
         self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = ready_to_send(path, tokio::fs::read(path).await?, stuck).await?;
         self.upload_bytes(channel, Upload::File(&name), bytes).await
     }
 
@@ -2213,10 +2243,62 @@ impl ClientHandle {
             self.shutdown().await;
             return Ok(());
         }
+        self.end_session().await;
+        let deleted = self.delete_saved().await;
+        self.shared.hold_open(None);
+        deleted
+    }
+
+    /// Undo signing in, for when nobody waited for it: its session ends, and what it saved
+    /// here goes. Not what was here before it: an account's messages, drafts and what
+    /// wasn't sent yet. And nothing while another client is open on this server, or once
+    /// another sign-in has saved its own session.
+    pub async fn undo_sign_in(self) -> Result<()> {
+        if self.shared.offline {
+            self.shutdown().await;
+            return Ok(());
+        }
+        self.end_session().await;
+        let sh = &self.shared;
+        sh.cache.close().await;
+        sh.kept_files.end().await;
+        sh.hold_open(None);
+        // From here on nobody opens this server, so what's true stays true.
+        let folder = sh.cache_path.parent().unwrap_or(&sh.cache_path);
+        let _alone = match crate::open_here::alone(folder) {
+            Ok(alone) => alone,
+            Err(e) => {
+                tracing::warn!(error = %e, "a sign-in was undone, but what it saved stays");
+                return Ok(());
+            }
+        };
+        if !self.saved_session_is_its_own() {
+            return Ok(());
+        }
+        if let Some(storage) = &sh.storage {
+            storage.delete()?;
+        }
+        if !sh.cache_was_here.load(std::sync::atomic::Ordering::Acquire) {
+            remove_cache_files(&sh.cache_path)?;
+        }
+        Ok(())
+    }
+
+    /// End the session at the server, if it answers, and stop syncing.
+    async fn end_session(&self) {
         if let Err(e) = self.shared.api.logout().await {
-            tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
+            tracing::warn!(error = %e, "server logout failed; going on here anyway");
         }
         self.stop().await;
+    }
+
+    fn saved_session_is_its_own(&self) -> bool {
+        let saved = (self.shared.storage.as_ref()).and_then(|s| s.load().ok().flatten());
+        saved.is_some_and(|saved| saved.token == self.shared.api.token().expose())
+    }
+
+    /// Delete this account's cache, files and saved session.
+    async fn delete_saved(&self) -> Result<()> {
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
@@ -2239,6 +2321,7 @@ impl ClientHandle {
     pub async fn shutdown(self) {
         self.stop().await;
         self.shared.cache.close().await;
+        self.shared.hold_open(None);
     }
 
     async fn stop(&self) {

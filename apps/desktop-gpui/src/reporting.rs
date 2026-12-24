@@ -1,5 +1,5 @@
 //! Reporting from the chat (beta slice 5a): Report… on a message's More, on a person's
-//! menu in the members panel, or on a friend request's ⋯ on the Requests page opens the
+//! menu on the People page, or on a friend request's ⋯ on the Requests page opens the
 //! report sheet (`report_sheet.rs`); once it's sent, a toast says so.
 
 use gpui::{AppContext as _, Context, Window};

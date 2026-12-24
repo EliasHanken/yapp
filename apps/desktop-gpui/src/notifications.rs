@@ -12,7 +12,7 @@ pub mod rules;
 pub mod text;
 
 pub use rules::Notices;
-use rules::{ANSWER, DECLINE, Post, Tag};
+use rules::{ANSWER, DECLINE, Post, Tag, join_button};
 
 /// The Windows AppUserModelID and the name the system shows for the app.
 pub const APP_ID: &str = "YAPP.Desktop";
@@ -50,22 +50,19 @@ pub fn deliver(posts: Vec<Post>, out: &mut impl Notifier) {
     }
 }
 
-/// The notice as GPUI posts it: a call gets its buttons.
+/// The notice as GPUI posts it, with its buttons: a call's, and an event's you can join.
 fn system_notification(notice: rules::Notice, reads_markup: bool) -> SystemNotification {
-    let actions = match notice.tag {
-        Tag::Call(_) => [(ANSWER, "Answer"), (DECLINE, "Decline")]
-            .into_iter()
-            .map(|(id, label)| SystemNotificationAction {
-                id: SharedString::new_static(id),
-                label: SharedString::new_static(label),
-            })
-            .collect(),
-        Tag::Message(_)
-        | Tag::Reminder { .. }
-        | Tag::Event { .. }
-        | Tag::Moved(_)
-        | Tag::Disconnected(_) => Vec::new(),
+    let buttons = match notice.tag {
+        Tag::Call(_) => vec![(ANSWER, "Answer"), (DECLINE, "Decline")],
+        Tag::Event { .. } => (notice.joins.and_then(join_button)).into_iter().collect(),
+        Tag::Message(_) | Tag::Reminder { .. } | Tag::Moved(_) | Tag::Disconnected(_) => Vec::new(),
     };
+    let actions = (buttons.into_iter())
+        .map(|(id, label)| SystemNotificationAction {
+            id: SharedString::new_static(id),
+            label: SharedString::new_static(label),
+        })
+        .collect();
     // Message text is other people's: it must stay text. (The summary is plain text
     // to a freedesktop server already.)
     let body = match reads_markup {
@@ -107,6 +104,7 @@ mod tests {
             tag,
             title: "Bob".into(),
             body: body.into(),
+            joins: None,
         }
     }
 
@@ -149,6 +147,32 @@ mod tests {
     }
 
     #[test]
+    fn an_event_offers_join_only_while_theres_a_way_in() {
+        let tag = Tag::Event {
+            channel: ChannelId::new(),
+            message: yapp_domain::MessageId::new(),
+        };
+        let mut out = Fake::default();
+        for joins in [Some("Join"), Some("Switch"), None] {
+            let notice = Notice {
+                joins,
+                ..notice(tag, "Fri 8 January")
+            };
+            deliver(vec![Post::Show(notice)], &mut out);
+        }
+        let labels = |n: &SystemNotification| -> Vec<String> {
+            n.actions.iter().map(|a| a.label.to_string()).collect()
+        };
+        assert_eq!(labels(&out.shown[0]), ["Join"]);
+        assert_eq!(
+            labels(&out.shown[1]),
+            ["Switch"],
+            "it takes you out of a call"
+        );
+        assert!(labels(&out.shown[2]).is_empty());
+    }
+
+    #[test]
     fn taking_one_away_names_its_tag() {
         let ch = ChannelId::new();
         let mut out = Fake::default();
@@ -175,6 +199,7 @@ mod tests {
             tag: Tag::Message(ChannelId::new()),
             title: r#"<image src="x"/>Bob & co"#.into(),
             body: "</text><action content='x'/>".into(),
+            joins: None,
         }
     }
 

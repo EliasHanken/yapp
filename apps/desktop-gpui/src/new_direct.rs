@@ -22,6 +22,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Cancel, Changed, Submit, TextInput};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::check_box::check_box;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::reachable;
 use crate::ui::problem::problem;
@@ -213,15 +214,7 @@ impl NewDirectDialog {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(14.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(if chosen { c.accent } else { c.line })
-                    .when(chosen, |d| d.bg(c.accent)),
-            )
+            .child(check_box(&t, chosen))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)

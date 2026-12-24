@@ -55,17 +55,19 @@ impl Shared {
     pub(crate) async fn refresh_dm_requests(&self) -> Result<()> {
         let _turn = self.dm_requests.reading.lock().await;
         let r: DmRequestsResponse = self.api.get_json("/v1/dms/requests").await?;
-        if self.dm_requests.replace(r.requests) {
+        self.dm_requests_now(r.requests);
+        Ok(())
+    }
+
+    fn dm_requests_now(&self, list: Vec<DmRequestDto>) {
+        if self.dm_requests.replace(list) {
             let _ = self.events.send(ClientEvent::DmRequestsChanged);
         }
-        Ok(())
     }
 
     /// The server has no requests: hold none.
     pub(crate) fn forget_dm_requests(&self) {
-        if self.dm_requests.replace(Vec::new()) {
-            let _ = self.events.send(ClientEvent::DmRequestsChanged);
-        }
+        self.dm_requests_now(Vec::new());
     }
 }
 
@@ -107,6 +109,13 @@ impl ClientHandle {
     /// that have something in them. Empty on a server without them.
     pub fn dm_requests(&self) -> Vec<DmRequestDto> {
         self.shared.dm_requests.list()
+    }
+
+    /// Pretend the server lists these now, and say so if they changed, as
+    /// `dm_requests.changed` would.
+    #[cfg(feature = "testing")]
+    pub fn pretend_dm_requests(&self, list: Vec<DmRequestDto>) {
+        self.shared.dm_requests_now(list);
     }
 
     /// Who can message you, from the server.

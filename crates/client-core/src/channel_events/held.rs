@@ -123,7 +123,12 @@ impl Held {
         }
         // A change to the event itself may have moved what's yours of it.
         let stale = event.mine.is_none() && event.version > entry.event.version;
-        entry.event = Arc::new(event_with_mine(event, Some(&entry.event)));
+        let mut now = event_with_mine(event, Some(&entry.event));
+        if stale && let Some(mine) = now.mine.as_mut() {
+            // It may be in another by now: nobody is led into the one before.
+            mine.voice_channel = None;
+        }
+        entry.event = Arc::new(now);
         entry.rev = rev;
         list.changes += 1;
         list.sort();
@@ -259,6 +264,28 @@ mod tests {
         let mut moved = event.shared();
         moved.version += 1;
         assert_eq!(held.take(&moved, 5, at(0)), Then::Read);
+    }
+
+    /// It was moved to another voice channel, or only got a new name: this device can't tell.
+    #[test]
+    fn nobody_is_led_into_the_voice_channel_it_was_in_before_it_changed() {
+        let held = Held::default();
+        let mut event = an_event("games", 5);
+        event.in_voice = true;
+        event.mine = Some(MyEventDto {
+            interested: true,
+            voice_channel: Some(ChannelId::new()),
+            ..MyEventDto::default()
+        });
+        held.replace(0, vec![event.clone()]);
+        let mine = || held.of_message(event.message_id).unwrap().mine.clone();
+        held.take(&going(&event, 2), 4, at(0));
+        assert_eq!(mine(), event.mine, "an answer moves nothing");
+        let mut moved = event.shared();
+        moved.version += 1;
+        assert_eq!(held.take(&moved, 5, at(0)), Then::Read);
+        let mine = mine().unwrap();
+        assert_eq!((mine.interested, mine.voice_channel), (true, None));
     }
 
     /// Bo's answer came while yours was on its way back.

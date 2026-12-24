@@ -54,6 +54,7 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
 | `focus_ring` | `#5266dc` | `#6d83f2` | Keyboard focus |
 | `danger` | `#c03530` | `#f07a72` | Errors, what can't be undone |
 | `danger_strong` | `#c03530` | `#c03530` | Fills under words: Delete, mention counts |
+| `danger_pill` | danger 12 % | danger 18 % | Behind the icon of what you've cut off: muted, deafened |
 | `success` | `#1a7a50` | `#3fb27f` | Online, connected |
 | `warning` | `#8f5d00` | `#e0a84a` | Idle, reconnecting |
 | `toast`, `toast_text` | `#1b1c1f`, `#f3f3f5` | `#e7e8ea`, `#111214` | Toasts and tooltips (inverted) |
@@ -70,6 +71,40 @@ use them through `Theme`; no view writes a colour, and new pieces use the compon
   macOS, Segoe UI on Windows); we don't ship a font, to keep the app small.
 - Shell: rail 56, sidebar 236, details 264, header 44, icon buttons 28 with 15 px icons;
   pictures 18 (sidebar rows), 24 (Details), 28 (messages, profile bar).
+- Workspace icons: 36 in the rail, corners 24 % of the size, white letters over a darker shape
+  on one of the eight colours (`workspace_icon.rs`). Each colour is darkened until white reads
+  at 4.5:1. The open one has a ring in the text colour, 2 wide with a gap of 2; the ring turns
+  `focus_ring` while it has the keys.
+
+### Buttons that are on
+
+A button says what it means, not just that it's on (`ui/look.rs`). The shape changes with the
+colour, so it also reads in grey.
+
+| Look | Means | Drawn |
+| --- | --- | --- |
+| Rest | nothing out of the ordinary; an open microphone too | grey line icon |
+| On its way | starting or stopping | accent outline |
+| Sending | people get it from you: camera, screen, terminal | `accent_strong` fill, solid icon |
+| Cut off | you're muted or deafened, or someone muted you | `danger_pill`, a line through the icon |
+| Open | the menu or panel it shows is there | `accent_pill` |
+
+A line through an icon means muted or deafened and nothing else.
+
+### The call's bar
+
+`call_bar.rs` says what's in it, from how the call is and how wide the bar is. Microphone,
+headphones, camera, screen and More are always there, in that order. What else runs comes out
+on their left, so they never move under your hand. Something at rest may wait in More;
+something that isn't at rest never hides. Leave stands apart, and fold is alone at the far
+right.
+
+Before the call is connected, what needs it (camera, screen, terminal) is there already,
+dimmed and with the reason in its tooltip. So nothing slides under a press when the call
+comes up.
+
+By keyboard it's one Tab stop (`ui/toolbar.rs`): ← → Home End move in it. Leave and fold are
+stops of their own, so no arrow lands on Leave by mistake.
 
 ### Accessibility adjustments from the mockup
 

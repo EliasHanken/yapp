@@ -115,7 +115,7 @@ address: past that, new links stay plain links until the next hour, and cards ke
 they're from. One person's links may cause 15 of them an hour and a workspace's 30; opening
 channels, which looks again at what's old, 5 and 10 more.
 
-A workspace's owner or admins turn this off in Settings › This workspace › GitHub. To turn
+A workspace's owner or admins turn this off under Run … in its menu, on GitHub. To turn
 it off for the whole server, start it with `--no-link-cards` (or `YAPP_NO_LINK_CARDS=1`).
 
 ### Behind a reverse proxy instead
@@ -239,7 +239,7 @@ run beside the server as a second process of the same program, `yapp-server bots
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
 (`/duel`), a quiz (`/quiz`) and scores (`/scores`) in a channel. Without this, the server
-runs as before, and Settings › Apps says it isn't running them.
+runs as before, and a workspace's Apps page says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
 lets its holder act as every one of those bots, so only the two users may read the file.
@@ -361,6 +361,26 @@ removes them all. If they can do neither, `yapp-server admin passkeys-off <usern
 the same way, removes every passkey of theirs. Either way, devices that are signed in stay
 signed in, also those a passkey signed in: they sign out the ones they don't know in
 Settings › Devices.
+
+Pictures are kept without their hidden notes (place, time, camera): the app takes them out
+of photos before it sends them, and the server out of profile pictures, banners, stickers
+and custom emoji. Profile pictures and banners stored by an older server are cleaned once
+with this, which must run as the server's own user:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures --look-only'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures'
+```
+
+The first only counts them. You can stop the second with Ctrl-C: it finishes the picture at
+hand. If it's cut off or the disk is full, everyone keeps the picture they had. Run it
+again for the rest: it also deletes the old files that an earlier run left, and names those
+it can't delete. Cleaned pictures get a new id, which
+apps hear of when they next connect, so run it just before you restart the server. Backups
+made earlier still hold the old files.
+
+Never run it while a backup is being made: the backup would name pictures whose files it no
+longer finds. Make a fresh backup when it's done.
 
 ## 7. Backups
 

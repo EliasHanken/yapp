@@ -341,8 +341,8 @@ pub(crate) fn answer_unless_called_off<T>(
 
 /// As [`platform`], and the sound of what's shared can go with it, where that's built (macOS).
 ///
-/// Not for a release yet: apps up to 0.0.4 play any sound in a call without being asked, so
-/// one that only listens to the shares you open has to be out first
+/// Not for a release yet: no app that can hear a share is out, and those up to 0.0.3 play
+/// any sound in a call without being asked. One that listens has to be out first
 /// (docs/plans/2026-12-22-share-sound.md).
 pub fn platform_with_sound() -> Arc<dyn ScreenSource> {
     #[cfg(target_os = "macos")]

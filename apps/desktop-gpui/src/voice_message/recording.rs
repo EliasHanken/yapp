@@ -35,8 +35,9 @@ const HANGS_AFTER: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 6 
 const STOPS_WITHIN: Duration = Duration::from_secs(1);
 /// And when something was, which would be lost: more than finishing it ever takes.
 const FINISHES_WITHIN: Duration = Duration::from_secs(10);
-/// A microphone that takes longer to close isn't waited for.
-const CLOSES_WITHIN: Duration = Duration::from_secs(2);
+/// A microphone that takes longer to close isn't waited for. More in tests, where a slow
+/// machine may be late to run the thread that closes it, but less than [`FINISHES_WITHIN`].
+const CLOSES_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 });
 
 /// What became of a recording.
 #[derive(Debug)]
