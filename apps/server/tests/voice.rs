@@ -442,6 +442,31 @@ async fn signing_out_leaves_voice_without_waiting(pool: PgPool) {
     .await;
 }
 
+/// Her app gave up waiting, and she left: the join that comes through after that doesn't
+/// put her in the room.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_join_that_comes_through_after_you_left_gives_no_seat(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (_ws, _) = connect(&c, &alice).await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE channels IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let leaves = async {
+        c.someone_waits().await;
+        assert_eq!(c.leave_voice(&alice).await, StatusCode::NO_CONTENT);
+        held.commit().await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(c.join_voice(&alice, lounge), leaves);
+    assert_eq!(joined.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(c.srv.state().hub.voice_channel_of(c.s.alice), None);
+
+    assert_eq!(c.join_voice(&alice, lounge).await.status(), StatusCode::OK);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn each_device_learns_whether_it_holds_your_seat(pool: PgPool) {
     let c = Ctx::new(pool).await;

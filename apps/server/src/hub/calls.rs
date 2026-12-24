@@ -192,7 +192,7 @@ impl Inner {
     ) -> bool {
         let here = |at| at == (channel, session);
         self.seats.holder(user).is_none_or(here)
-            && !self.seats.settled_since(user, turn)
+            && self.seats.in_time(user, turn).is_ok()
             && (!call || self.calls.by_channel.contains_key(&channel))
     }
 }
@@ -210,12 +210,13 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        (self_mute, self_deaf): (bool, bool),
+        arrival: Arrival,
         ring: &[UserId],
         may_start: impl FnOnce() -> Result<Instant, JoinRefused>,
     ) -> Result<(Vec<VoiceStateDto>, Option<u64>), JoinRefused> {
         let counted_at = Cell::new(None);
         let allow = |inner: &Inner| {
+            inner.seats.in_time(user, arrival.turn)?;
             // One from before a restart that nobody is back in is over: its people hung up,
             // or their apps are about to say otherwise, and then they're in this one.
             let going = inner.calls.by_channel.contains_key(&channel);
@@ -228,7 +229,7 @@ impl Hub {
             user,
             session,
             channel,
-            (self_mute, self_deaf).into(),
+            arrival,
             allow,
             |inner, out| match counted_at.get() {
                 Some(counted_at) => {
@@ -247,18 +248,17 @@ impl Hub {
     /// restarted ([`crate::voice::restart`]; the caller checked that they were in it, and
     /// may be). In a conversation (`call`) only while its call goes on: this never starts
     /// one. Whoever sat down since, on another device or elsewhere, is where they said
-    /// last: that isn't undone. Nor is anything else settled about their seat after `turn`,
-    /// when this was asked for: an app that got no answer in time asks again, or leaves, and
-    /// the first request may come through after that.
+    /// last: that isn't undone. Nor is anything else settled about their seat since they asked
+    /// ([`Arrival`]).
     pub fn reclaim_seat(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        turn: u64,
         arrival: Arrival,
         call: bool,
     ) -> Result<(), JoinRefused> {
+        let turn = arrival.turn;
         let allow = |inner: &Inner| match inner.reclaimable(user, session, channel, turn, call) {
             true => Ok(()),
             false => Err(JoinRefused::NothingToReclaim),

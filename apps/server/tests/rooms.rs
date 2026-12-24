@@ -1133,7 +1133,7 @@ async fn what_goes_with_a_room_is_found_by_index(pool: PgPool) {
 #[test]
 fn a_visit_between_two_looks_starts_the_wait_again() {
     use std::time::Instant;
-    use yapp_server::hub::{Hub, KillSwitch, Registration};
+    use yapp_server::hub::{Arrival, Hub, KillSwitch, Registration};
     const WAIT: Duration = Duration::from_secs(180);
     let hub = Hub::new(16);
     let (user, session) = (UserId::new(), yapp_domain::SessionId::new());
@@ -1179,14 +1179,16 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
     assert_eq!(hub.empty_rooms(&[room], made + WAIT, WAIT), [room]);
 
     // No look falls between the two.
-    hub.join_voice(user, session, room, false, false).unwrap();
+    let arrival = Arrival::new(hub.seat_turn(), false, false);
+    hub.join_voice(user, session, room, arrival).unwrap();
     hub.leave_voice_in(user, room);
     assert!(hub.empty_rooms(&[room], made + WAIT, WAIT).is_empty());
     let later = made + WAIT + Duration::from_secs(5);
     assert_eq!(hub.empty_rooms(&[room], later, WAIT), [room]);
 
     // Someone in it keeps it, however long they stay.
-    hub.join_voice(user, session, room, false, false).unwrap();
+    let arrival = Arrival::new(hub.seat_turn(), false, false);
+    hub.join_voice(user, session, room, arrival).unwrap();
     let much_later = made + 10 * WAIT;
     assert!(hub.empty_rooms(&[room], much_later, WAIT).is_empty());
 }

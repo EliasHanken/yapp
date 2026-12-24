@@ -110,17 +110,21 @@ impl Seat {
 
 /// How someone sits down: as muted and deafened as their app says, and with the share that
 /// went on while the server restarted, if any ([`Hub::reclaim_seat`]). Others are told all of
-/// it at once.
+/// it at once. If anything else was settled about their seat since the `turn` they asked in
+/// ([`Hub::seat_turn`]), they don't: an app that got no answer in time asks again, or
+/// leaves, and the first request may come through after that.
 #[derive(Debug, Clone, Copy)]
 pub struct Arrival {
+    pub turn: u64,
     pub self_mute: bool,
     pub self_deaf: bool,
     pub sharing: Option<ShareDto>,
 }
 
-impl From<(bool, bool)> for Arrival {
-    fn from((self_mute, self_deaf): (bool, bool)) -> Self {
+impl Arrival {
+    pub fn new(turn: u64, self_mute: bool, self_deaf: bool) -> Self {
         Arrival {
+            turn,
             self_mute,
             self_deaf,
             sharing: None,
@@ -198,6 +202,8 @@ pub enum JoinRefused {
     Full,
     /// The join would start a call, and its starter has started too many lately.
     Limited { retry_after_s: u64 },
+    /// They left, or joined somewhere again, after asking for this ([`Arrival`]).
+    Overtaken,
     /// No seat to take back after a restart ([`Hub::reclaim_seat`]).
     NothingToReclaim,
 }
@@ -251,8 +257,16 @@ impl Seats {
     }
 
     /// Whether `user`'s seat was settled after `turn`: what was asked for then is too late.
-    pub(super) fn settled_since(&self, user: UserId, turn: u64) -> bool {
+    fn settled_since(&self, user: UserId, turn: u64) -> bool {
         self.settled.get(&user).is_some_and(|last| *last > turn)
+    }
+
+    /// Refuses a join asked for in `turn` that came too late ([`Self::settled_since`]).
+    pub(super) fn in_time(&self, user: UserId, turn: u64) -> Result<(), JoinRefused> {
+        match self.settled_since(user, turn) {
+            true => Err(JoinRefused::Overtaken),
+            false => Ok(()),
+        }
     }
 
     /// Whether anyone is in `channel`.
@@ -496,11 +510,10 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        self_mute: bool,
-        self_deaf: bool,
+        arrival: Arrival,
     ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
-        let flags = (self_mute, self_deaf);
-        let seated = self.take_seat(user, session, channel, flags.into(), |_| Ok(()), |_, _| ());
+        let allow = |inner: &Inner| inner.seats.in_time(user, arrival.turn);
+        let seated = self.take_seat(user, session, channel, arrival, allow, |_, _| ());
         seated.map(|(states, ())| states)
     }
 
@@ -999,8 +1012,8 @@ impl Hub {
         self.unseat(user, |seat| seat.channel == channel);
     }
 
-    /// A turn for asking for a seat back, taken as the request comes in: what is settled
-    /// about that seat after it stands ([`Hub::reclaim_seat`]).
+    /// A turn for asking for a seat, or for one back, taken as the request comes in: what is
+    /// settled about their seat after it stands ([`Arrival`]).
     pub fn seat_turn(&self) -> u64 {
         self.read().seats.turn()
     }
