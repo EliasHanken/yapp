@@ -828,3 +828,52 @@ async fn a_second_microphone_nobody_was_told_of_is_taken_out(pool: PgPool) {
     call.check(&mut suspects).await;
     assert!(!call.is_in(&call.mira));
 }
+
+/// Two moments' gaps that have nothing to do with each other: an honest app may have them.
+#[sqlx::test(migrations = "./migrations")]
+async fn gaps_of_different_kinds_dont_add_up(pool: PgPool) {
+    use MediaSource::{Camera, Microphone};
+    let call = Call::start(pool).await;
+    let mut suspects = Suspects::default();
+    let kim = call.kim.id;
+    call.media.publishes(kim, call.room, &[Microphone, Camera]);
+    call.check(&mut suspects).await;
+    call.media
+        .publishes(kim, call.room, &[Microphone, Microphone]);
+    call.check(&mut suspects).await;
+    assert!(call.is_in(&call.kim), "a camera, then a microphone");
+    call.check(&mut suspects).await;
+    assert!(!call.is_in(&call.kim), "the same twice in a row");
+}
+
+/// Being muted for everyone may be on its way to the media server at a check, which is
+/// remembered for as long as a pass lives. A gap in that time is still only a gap.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_gap_after_going_past_ones_rights_is_only_a_gap(pool: PgPool) {
+    use MediaSource::Microphone;
+    let call = Call::start(pool).await;
+    let mut suspects = Suspects::default();
+    let publishes = |sources: &[MediaSource]| {
+        call.media.publishes(call.bob.id, call.room, sources);
+    };
+    let ws = call.c.s.ws_a;
+    let mute = format!("/v1/workspaces/{ws}/voice-mutes/{}", call.bob.id);
+    let muted = async |on: bool| {
+        let method = if on { Method::PUT } else { Method::DELETE };
+        let r = call.ask(&call.alice, method, &mute, json!({ "minutes": 60 }));
+        assert_eq!(r.await.status(), StatusCode::NO_CONTENT);
+    };
+    muted(true).await;
+    publishes(&[Microphone]);
+    call.check(&mut suspects).await;
+    muted(false).await;
+    publishes(&[Microphone, Microphone]);
+    call.check(&mut suspects).await;
+    assert!(call.is_in(&call.bob));
+    publishes(&[Microphone]);
+    call.check(&mut suspects).await;
+    muted(true).await;
+    publishes(&[Microphone]);
+    call.check(&mut suspects).await;
+    assert!(!call.is_in(&call.bob), "past his rights again");
+}
