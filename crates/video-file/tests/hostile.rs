@@ -78,6 +78,11 @@ fn change_for(mut rng: Rng, more: impl Fn(u32) -> bool) -> u32 {
         Recipe::PHONE.video(),
         Recipe::MP4.video(),
         Recipe {
+            codec: *b"av01",
+            ..Recipe::MP4
+        }
+        .video(),
+        Recipe {
             index_first: true,
             ..Recipe::PHONE
         }
@@ -124,7 +129,7 @@ fn change(bytes: &mut Vec<u8>, rng: &mut Rng) {
 fn a_claimed_length_is_not_believed() {
     let video = Recipe::MP4.video();
     for name in [
-        b"stts", b"stsz", b"stsc", b"stco", b"elst", b"stsd", b"stss",
+        b"stts", b"stsz", b"stsc", b"stco", b"elst", b"stsd", b"stss", b"stps",
     ] {
         let mut huge = video.clone();
         let at = video.windows(4).position(|w| w == name).unwrap();

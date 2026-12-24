@@ -39,7 +39,8 @@ pub fn send_with_notes(names: &[String]) -> Ask {
         detail: format!(
             "A picture or video can carry notes you don't see, such as where {was} taken. \
              YAPP takes them out of most, but couldn't here. To send {it} without, save {it} \
-             as a new JPEG, PNG or MP4 first."
+             as a new JPEG, PNG or MP4 first. A file's name is always sent, and so is what's \
+             written into the pictures of a video."
         ),
         action: "Send as it is",
     }

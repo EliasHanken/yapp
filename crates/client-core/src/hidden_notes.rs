@@ -5,6 +5,7 @@
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use yapp_domain::ChannelId;
 use yapp_picture_notes::{self as picture, without_notes};
@@ -13,6 +14,27 @@ use yapp_video_file::{self as video, Video};
 
 use crate::client::ClientHandle;
 use crate::error::{ClientError, Result};
+
+/// A file whose notes can't be taken out, as it was when that was found out: what the person
+/// is asked about, and what their yes is for. Changed since, it's another file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckFile {
+    pub path: PathBuf,
+    length: u64,
+    changed: Option<SystemTime>,
+}
+
+impl StuckFile {
+    /// The file at `path` as it is now.
+    async fn at(path: &Path) -> io::Result<StuckFile> {
+        let about = tokio::fs::metadata(path).await?;
+        Ok(StuckFile {
+            path: path.to_owned(),
+            length: about.len(),
+            changed: about.modified().ok(),
+        })
+    }
+}
 
 /// What becomes of a file whose notes can't be taken out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,19 +51,24 @@ pub(crate) async fn read_to_send(path: &Path, stuck: StuckNotes) -> Result<Vec<u
         (None, StuckNotes::SendAsItIs) => whole(file).map(Some),
         (found, _) => Ok(found),
     });
-    found.await?.ok_or_else(|| stays(path))
+    match found.await? {
+        Some(bytes) => Ok(bytes),
+        None => Err(stays(path).await?),
+    }
 }
 
 /// The picture at `path`, as it may be sent.
 pub(crate) async fn read_picture(path: &Path) -> Result<Vec<u8>> {
     let found = on_file(path, |file| clean_picture(whole(file)?));
-    found.await?.ok_or_else(|| stays(path))
+    match found.await? {
+        Some(bytes) => Ok(bytes),
+        None => Err(stays(path).await?),
+    }
 }
 
-fn stays(path: &Path) -> ClientError {
-    ClientError::NotesStay {
-        files: vec![path.to_owned()],
-    }
+async fn stays(path: &Path) -> io::Result<ClientError> {
+    let files = vec![StuckFile::at(path).await?];
+    Ok(ClientError::NotesStay { files })
 }
 
 /// Runs `work` on the file at `path`, off the threads that must not wait.
@@ -148,8 +175,8 @@ pub fn name_of(path: &Path) -> String {
 }
 
 /// What `files` are called, in a row.
-pub fn names_of(files: &[PathBuf]) -> String {
-    let names: Vec<_> = files.iter().map(|f| name_of(f)).collect();
+pub fn names_of(files: &[StuckFile]) -> String {
+    let names: Vec<_> = files.iter().map(|f| name_of(&f.path)).collect();
     names.join(", ")
 }
 
@@ -162,13 +189,14 @@ impl ClientHandle {
         &self,
         channel: ChannelId,
         paths: &[PathBuf],
-        approved: &[PathBuf],
+        approved: &[StuckFile],
     ) -> Result<Vec<AttachmentDto>> {
         let mut files = Vec::new();
         for path in paths {
-            self.check_upload_size(tokio::fs::metadata(path).await?.len())?;
-            if !approved.contains(path) && on_file(path, notes_stay).await? {
-                files.push(path.clone());
+            let now = StuckFile::at(path).await?;
+            self.check_upload_size(now.length)?;
+            if !approved.contains(&now) && on_file(path, notes_stay).await? {
+                files.push(now);
             }
         }
         if !files.is_empty() {
@@ -176,7 +204,8 @@ impl ClientHandle {
         }
         let mut uploaded = Vec::with_capacity(paths.len());
         for path in paths {
-            let stuck = match approved.contains(path) {
+            // Again: the ones before it took their time.
+            let stuck = match approved.contains(&StuckFile::at(path).await?) {
                 true => StuckNotes::SendAsItIs,
                 false => StuckNotes::Refuse,
             };

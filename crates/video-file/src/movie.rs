@@ -9,7 +9,8 @@ use crate::tables::Places;
 use crate::track::{Role, Seen, Track};
 
 /// The longest index that's read, in bytes: more than an hour of video needs. All that's
-/// held in memory is this and a few times as much again.
+/// held in memory is this and a few times as much again, since a track's chunks are counted
+/// too (`tables::MAX_CHUNKS`).
 pub const MAX_INDEX: u64 = 8 << 20;
 /// The most parts looked through for the index, and the most tracks. A few are usual.
 const MAX_PARTS: usize = 4096;
@@ -31,7 +32,10 @@ impl Video {
     pub fn read(file: &mut (impl Read + Seek)) -> Result<Video, Error> {
         let end = file.seek(SeekFrom::End(0))?;
         let outside = Outside::read(file, end)?;
-        let movie = Movie::read(&outside.index)?;
+        let movie = Movie::read(&outside.index).map_err(|e| match e {
+            Error::NotAVideo if outside.notes => Error::OtherKind,
+            e => e,
+        })?;
         movie.arrange(&outside.data, outside.mov)
     }
 
@@ -62,6 +66,8 @@ struct Outside {
     data: Vec<Range<u64>>,
     /// Whether it's a MOV rather than an MP4.
     mov: bool,
+    /// Whether there's something else that can be a note.
+    notes: bool,
 }
 
 impl Outside {
@@ -71,6 +77,7 @@ impl Outside {
         let mut data = Vec::new();
         // One from before there were kinds of file is a MOV.
         let mut mov = true;
+        let mut notes = false;
         for _ in 0..MAX_PARTS {
             if end - at < 8 {
                 break;
@@ -78,7 +85,10 @@ impl Outside {
             let (name, body) = match part_at(file, at, end) {
                 Ok(part) => part,
                 // Some phones write notes of their own after the last part. They stay behind.
-                Err(Error::Damaged) if found.is_some() => break,
+                Err(Error::Damaged) if found.is_some() => {
+                    notes = true;
+                    break;
+                }
                 Err(e) => return Err(e),
             };
             match &name {
@@ -101,7 +111,8 @@ impl Outside {
                     found = Some(index);
                 }
                 b"mdat" => data.push(body.clone()),
-                _ => {}
+                b"free" | b"skip" | b"wide" => {}
+                _ => notes = true,
             }
             at = body.end;
         }
@@ -109,6 +120,7 @@ impl Outside {
             index: found.ok_or(Error::Damaged)?,
             data,
             mov,
+            notes,
         })
     }
 }
@@ -154,6 +166,9 @@ impl<'a> Movie<'a> {
         head.time(long)?;
         head.time(long)?;
         let timescale = head.u32()?;
+        if timescale == 0 {
+            return Err(Error::Damaged);
+        }
         head.time(long)?;
         let playing = head.array()?;
         head.take(10)?;
@@ -169,7 +184,9 @@ impl<'a> Movie<'a> {
                 seen.push(Seen::of(body)?);
             }
         }
-        let picture = choose(&seen, Role::Picture)?.ok_or(Error::NotAVideo)?;
+        let Some(picture) = choose(&seen, Role::Picture)? else {
+            return Err(without_pictures(moov, &seen));
+        };
         let sound = choose(&seen, Role::Sound)?;
         Ok(Movie {
             timescale,
@@ -209,6 +226,9 @@ impl<'a> Movie<'a> {
             last = place.end;
             begins[track][n] = long;
             long += place.end - place.start;
+            if place.is_empty() {
+                continue;
+            }
             match samples.last_mut() {
                 Some(before) if before.end == place.start => before.end = place.end,
                 _ => samples.push(place),
@@ -285,22 +305,40 @@ impl<'a> Movie<'a> {
     }
 }
 
-/// The track that plays by itself: the first that's on, or else the first. One of a codec
-/// that isn't known is passed over, as long as there's another.
+/// The track that plays by itself. One that's off is neither seen nor heard, so whoever
+/// sends the video doesn't know of it: it stays behind. Of several that are on, all play,
+/// unless they stand in for each other: then the first does.
 fn choose<'a>(seen: &[Seen<'a>], role: Role) -> Result<Option<Track<'a>>, Error> {
-    let these = || seen.iter().filter(|t| t.role == Some(role));
-    let on = these().filter(|t| t.enabled);
-    let mut unknown = false;
-    for track in on.chain(these().filter(|t| !t.enabled)) {
-        match track.read(role) {
-            Ok(Some(track)) => return Ok(Some(track)),
-            Ok(None) => {}
-            Err(Error::OtherKind) => unknown = true,
-            Err(e) => return Err(e),
+    let mut chosen: Option<Track> = None;
+    for track in seen.iter().filter(|t| t.enabled && t.role == Some(role)) {
+        let Some(track) = track.read(role)? else {
+            continue;
+        };
+        match &chosen {
+            None => chosen = Some(track),
+            Some(first) if first.group != 0 && first.group == track.group => {}
+            Some(_) => return Err(Error::OtherKind),
         }
     }
-    match unknown {
-        true => Err(Error::OtherKind),
-        false => Ok(None),
+    Ok(chosen)
+}
+
+/// What a file is that shows no pictures: no video if it's sound alone, whose title and
+/// cover are meant to be seen, and otherwise one that can't be cleaned.
+fn without_pictures(moov: &[u8], seen: &[Seen]) -> Error {
+    /// How a place is written down: by MOV, by MP4, by Apple and as a picture has it.
+    const PLACES: [&[u8]; 4] = [
+        b"\xA9xyz",
+        b"loci",
+        b"com.apple.quicktime.location",
+        b"GPSLatitude",
+    ];
+    let names_a_place = PLACES
+        .iter()
+        .any(|place| moov.windows(place.len()).any(|w| w == *place));
+    match seen {
+        [] => Error::Damaged,
+        _ if names_a_place || seen.iter().any(|t| t.role != Some(Role::Sound)) => Error::OtherKind,
+        _ => Error::NotAVideo,
     }
 }

@@ -84,7 +84,9 @@ fn it_looks_and_plays_as_before() {
         let video = recipe.video();
         let clean = cleaned(&video).unwrap();
         for (before, after) in tracks(&video).iter().zip(tracks(&clean)) {
-            for table in ["stts", "ctts", "stss", "stsc", "stsz", "sgpd", "sbgp"] {
+            for table in [
+                "stts", "ctts", "stss", "stps", "sdtp", "stsc", "stsz", "sgpd", "sbgp",
+            ] {
                 let path = format!("mdia/minf/stbl/{table}");
                 assert_eq!(at(before, &path), at(after, &path), "{table}");
             }
@@ -145,11 +147,75 @@ fn a_video_that_points_elsewhere_is_refused() {
     assert_eq!(cleaned(&elsewhere), Err(Error::OtherKind));
 }
 
+/// The song's title and cover are meant to be seen. A place isn't, nor what another track
+/// may hold.
 #[test]
-fn sound_alone_is_no_video() {
+fn sound_alone_is_no_video_unless_it_carries_more() {
+    let song = Recipe::SONG.video();
+    assert_eq!(cleaned(&song), Err(Error::NotAVideo));
+    for (what, more) in [
+        ("a place", changed(&song, b"titl", b"loci")),
+        ("its place", changed(&song, b"titl", b"\xA9xyz")),
+        (
+            "a list of notes",
+            [&song[..], b"\0\0\0\x0Cuuidnote"].concat(),
+        ),
+        (
+            "a track of words",
+            changed(&Recipe::MP4.video(), b"vide", b"text"),
+        ),
+    ] {
+        assert_eq!(cleaned(&more), Err(Error::OtherKind), "{what}");
+    }
+}
+
+/// `video` with track `n` on or off, and in this group of tracks that stand in for each
+/// other. It's an [`Recipe::long`] one or not.
+fn switched(video: &[u8], long: bool, n: usize, on: bool, group: u8) -> Vec<u8> {
+    let heads = video.windows(4).enumerate().filter(|(_, w)| w == b"tkhd");
+    let head = heads.map(|(at, _)| at + 4).nth(n).unwrap();
+    let mut out = video.to_vec();
+    out[head + 3] = if on { 7 } else { 6 };
+    out[head + if long { 47 } else { 35 }] = group;
+    out
+}
+
+/// Whoever sends a video in which the sound is off doesn't hear it, and isn't to send it.
+#[test]
+fn what_is_off_stays_behind() {
     let video = Recipe::MP4.video();
-    let sound = changed(&video, b"vide", b"text");
-    assert_eq!(cleaned(&sound), Err(Error::NotAVideo));
+    let silent = cleaned(&switched(&video, false, 1, false, 0)).unwrap();
+    assert_eq!(tracks(&silent).len(), 1);
+    assert!(!holds(&silent, b"[sound x]"));
+    let dark = switched(&video, false, 0, false, 0);
+    assert_eq!(cleaned(&dark), Err(Error::OtherKind), "nothing to see");
+
+    // The one that's on is of an unknown kind: the other doesn't take its place.
+    let mut phone = Recipe::PHONE.video();
+    let codec = phone.windows(4).position(|w| w == b"mp4a").unwrap();
+    phone[codec..codec + 4].copy_from_slice(b"lpcm");
+    assert_eq!(cleaned(&phone), Err(Error::OtherKind));
+}
+
+/// Players play both, such as a game and who plays it: neither is dropped unsaid.
+#[test]
+fn two_sounds_that_are_both_on_are_not_chosen_between() {
+    let phone = Recipe::PHONE.video();
+    let both = switched(&phone, true, 2, true, 0);
+    assert_eq!(cleaned(&both), Err(Error::OtherKind));
+    // Two languages, of which one plays.
+    let either = switched(&switched(&phone, true, 1, true, 1), true, 2, true, 1);
+    let clean = cleaned(&either).unwrap();
+    assert!(holds(&clean, b"[sound x]") && !holds(&clean, b"[other sound x]"));
+}
+
+#[test]
+fn a_movie_without_a_clock_is_damaged() {
+    let mut video = Recipe::MP4.video();
+    let clock = video.windows(4).position(|w| w == b"mvhd").unwrap() + 16;
+    assert_eq!(number(&video, clock), 600);
+    video[clock..clock + 4].fill(0);
+    assert_eq!(cleaned(&video), Err(Error::Damaged));
 }
 
 /// A small file whose tables point many times at the same bytes would come out huge.
@@ -291,6 +357,7 @@ fn a_new_file_past_4_gb_says_so() {
         (b"stts", &[0, 1, 2, 20][..]),
         (b"ctts", &[0, 1, 2, 20]),
         (b"stss", &[0, 1, 1]),
+        (b"stps", &[0, 0]),
         (b"stsc", &[0, 1, 1, 1, 1]),
         (b"stsz", &[0, long, 2]),
         (b"stco", &[0, 2, 10_000, long + 10_000]),

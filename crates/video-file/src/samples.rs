@@ -43,8 +43,10 @@ pub struct Recipe {
     pub long: bool,
     /// The codec of the picture: `avc1`, `hvc1`, `av01`, or one nobody knows.
     pub codec: Name,
-    /// How many tracks of sound. The second says so in its samples.
+    /// How many tracks of sound. The second says so in its samples, and it's off.
     pub sounds: u32,
+    /// Sound alone, with a title and a cover and nothing of where it was made.
+    pub song: bool,
 }
 
 impl Recipe {
@@ -55,6 +57,7 @@ impl Recipe {
         long: true,
         codec: *b"hvc1",
         sounds: 2,
+        song: false,
     };
     /// H.264 with one track of sound.
     pub const MP4: Recipe = Recipe {
@@ -63,6 +66,11 @@ impl Recipe {
         long: false,
         codec: *b"avc1",
         sounds: 1,
+        song: false,
+    };
+    pub const SONG: Recipe = Recipe {
+        song: true,
+        ..Recipe::MP4
     };
 
     /// The video.
@@ -73,7 +81,9 @@ impl Recipe {
             out.put(b"\0\0\0\0");
             out.put(if self.mov { b"qt  " } else { b"isom" });
         });
-        part(&mut file, b"uuid", |out| out.put(PLACE.as_bytes()));
+        if !self.song {
+            part(&mut file, b"uuid", |out| out.put(PLACE.as_bytes()));
+        }
         let tracks = self.tracks();
         let (data, places) = interleaved(&tracks);
         if self.index_first {
@@ -87,6 +97,9 @@ impl Recipe {
             file.put(&data);
             file.put(&self.index(&tracks, &places, from));
         }
+        if self.song {
+            return file;
+        }
         // What some phones write after the end, which is no part at all.
         file.put(b"\xFF\xFF\xFF\xFFnote");
         file.put(PLACE.as_bytes());
@@ -94,12 +107,21 @@ impl Recipe {
     }
 
     fn tracks(&self) -> Vec<Made> {
-        let mut tracks = vec![Made::new(*b"vide", "picture", PICTURES)];
+        let mut tracks = Vec::new();
+        if !self.song {
+            tracks.push(Made::new(*b"vide", "picture", PICTURES));
+        }
         for n in 0..self.sounds {
             let what = ["sound", "other sound"][n.min(1) as usize];
-            tracks.push(Made::new(*b"soun", what, SOUNDS));
+            let track = Made::new(*b"soun", what, SOUNDS);
+            tracks.push(Made {
+                on: n == 0,
+                ..track
+            });
         }
-        tracks.push(Made::new(*b"meta", PLACE, 1));
+        if !self.song {
+            tracks.push(Made::new(*b"meta", PLACE, 1));
+        }
         tracks
     }
 
@@ -120,7 +142,7 @@ impl Recipe {
                 let begins: Vec<u64> = places.iter().map(|p| p + from).collect();
                 self.track(out, track, &begins, id);
             }
-            notes(out);
+            self.notes(out);
         });
         out
     }
@@ -135,7 +157,7 @@ impl Recipe {
         let picture = track.role == *b"vide";
         part(out, b"trak", |out| {
             part(out, b"tkhd", |out| {
-                out.put_long(self.long, 7);
+                out.put_long(self.long, if track.on { 7 } else { 6 });
                 out.put_time(self.long, MADE.into());
                 out.put_time(self.long, MADE.into());
                 out.put_u32(id);
@@ -185,8 +207,18 @@ impl Recipe {
                     });
                 });
             });
-            notes(out);
+            self.notes(out);
         });
+    }
+
+    fn notes(&self, out: &mut Vec<u8>) {
+        match self.song {
+            true => part(out, b"udta", |out| {
+                part(out, b"titl", |out| out.put(b"A made-up song"));
+                part(out, b"covr", |out| out.put(b"\xFF\xD8\xFF\xE0"));
+            }),
+            false => notes(out),
+        }
     }
 
     fn entry(&self, out: &mut Vec<u8>, role: Name) {
@@ -204,13 +236,20 @@ impl Recipe {
                 match &self.codec {
                     b"hvc1" => part(out, b"hvcC", |out| {
                         out.put(&[1; 22]);
-                        // One kind of set, of which there's one, two bytes long.
-                        out.put(b"\x01\xA0\0\x01\0\x02VP");
+                        // Two kinds of set: one that's needed, two bytes long, and a note.
+                        out.put(b"\x02\xA0\0\x01\0\x02\x40\x01\x27\0\x01");
+                        out.put(&[0, CAMERA.len() as u8 + 2, 0x4E, 0x01]);
+                        out.put(CAMERA.as_bytes());
                         out.put(PLACE.as_bytes());
                     }),
-                    b"av01" => part(out, b"av1C", |out| out.put(b"\x81\x05\x0C\0")),
+                    b"av01" => part(out, b"av1C", |out| {
+                        // The head of the sequence, and a note.
+                        out.put(b"\x81\x05\x0C\0\x0A\x02SH\x2A");
+                        out.put(&[CAMERA.len() as u8]);
+                        out.put(CAMERA.as_bytes());
+                    }),
                     _ => part(out, b"avcC", |out| {
-                        out.put(b"\x01\x4D\0\x28\xFF\xE1\0\x02SP\x01\0\x02PP");
+                        out.put(b"\x01\x4D\0\x28\xFF\xE1\0\x02\x67P\x01\0\x02\x68P");
                         out.put(PLACE.as_bytes());
                     }),
                 }
@@ -274,6 +313,8 @@ fn put_all(out: &mut Vec<u8>, numbers: &[u32]) {
 /// A track to write.
 struct Made {
     role: Name,
+    /// It plays unless something else is chosen.
+    on: bool,
     /// Its samples, by chunks.
     chunks: Vec<Vec<Vec<u8>>>,
 }
@@ -285,6 +326,7 @@ impl Made {
         let chunk = |c: u32| (0..in_each).map(|n| sample(c * in_each + n)).collect();
         Made {
             role,
+            on: true,
             chunks: (0..CHUNKS).map(chunk).collect(),
         }
     }
@@ -298,6 +340,11 @@ impl Made {
                 put_all(out, &[0, 2, 1, 40, count - 1, 20]);
             });
             part(out, b"stss", |out| put_all(out, &[0, 2, 1, 5]));
+            part(out, b"stps", |out| put_all(out, &[0, 1, 9]));
+            part(out, b"sdtp", |out| {
+                out.put(&[0; 4]);
+                out.put(&vec![0x18; count as usize]);
+            });
         }
         if self.role == *b"soun" {
             part(out, b"sgpd", |out| {

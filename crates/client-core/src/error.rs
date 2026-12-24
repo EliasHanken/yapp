@@ -133,13 +133,15 @@ pub enum ClientError {
     /// A picture that's damaged, or that would take too much memory to show.
     #[error("the picture is damaged or too large to show")]
     NotShown,
-    /// The pictures and videos `files` can carry hidden notes, and they can't be taken out: nothing was
-    /// sent.
+    /// The pictures and videos `files` can carry hidden notes, and they can't be taken out:
+    /// nothing was sent.
     #[error(
         "the hidden notes in {} can't be taken out, such as where it was taken",
         crate::hidden_notes::names_of(files)
     )]
-    NotesStay { files: Vec<std::path::PathBuf> },
+    NotesStay {
+        files: Vec<crate::hidden_notes::StuckFile>,
+    },
     #[error("keychain error: {0}")]
     Keychain(String),
     #[error("{0}")]

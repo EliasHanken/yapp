@@ -6,6 +6,10 @@ use std::ops::Range;
 use crate::Error;
 use crate::parts::{Fields, Name, Put, find, need, part, parts};
 
+/// The most chunks a track can have: over half an hour even with one for each picture, and
+/// most have fewer than two a second. Each takes far more memory than its row does.
+pub(crate) const MAX_CHUNKS: usize = 1 << 17;
+
 /// A table whose rows were counted: they're all there.
 #[derive(Clone, Copy)]
 struct Table<'a> {
@@ -20,6 +24,14 @@ impl<'a> Table<'a> {
         let mut fields = Fields::new(body);
         let version = fields.u32()?;
         Self::counted(fields, version, row)
+    }
+
+    /// Itself, unless it has more rows than a track may have chunks.
+    fn few(self) -> Result<Self, Error> {
+        match self.count as usize {
+            ..=MAX_CHUNKS => Ok(self),
+            _ => Err(Error::Damaged),
+        }
     }
 
     /// As [`Self::read`], from where the number of rows is.
@@ -136,6 +148,10 @@ pub(crate) struct Tables<'a> {
     delay_range: Option<&'a [u8]>,
     /// The samples that can be started from; all can, if it isn't said.
     starts: Option<Table<'a>>,
+    /// Those that nearly can, in a MOV.
+    part_starts: Option<Table<'a>>,
+    /// Which samples others need, in a byte for each.
+    needed: Option<&'a [u8]>,
     run_up: Option<RunUp<'a>>,
     chunks: Table<'a>,
     sizes: Sizes<'a>,
@@ -172,7 +188,8 @@ impl<'a> Tables<'a> {
             }
         }
         let starts = table(b"stss", 4)?;
-        if let Some(starts) = &starts {
+        let part_starts = table(b"stps", 4)?;
+        for starts in [&starts, &part_starts].into_iter().flatten() {
             let mut last = 0;
             for [sample] in starts.rows() {
                 if sample <= last || sample > samples {
@@ -191,6 +208,8 @@ impl<'a> Tables<'a> {
             delays,
             delay_range,
             starts,
+            part_starts,
+            needed: find(stbl, b"sdtp")?.filter(|n| n.len() == 4 + samples as usize),
             run_up: RunUp::read(stbl, samples)?,
             chunks: Table::read(need(stbl, b"stsc")?, 12)?,
             sizes,
@@ -206,11 +225,11 @@ impl<'a> Tables<'a> {
     fn find_chunks(&self, stbl: &[u8], entries: u32) -> Result<Vec<Range<u64>>, Error> {
         let begins: Vec<u64> = match find(stbl, b"stco")? {
             Some(short) => {
-                let short = Table::read(short, 4)?;
+                let short = Table::read(short, 4)?.few()?;
                 short.rows().map(|[at]| at.into()).collect()
             }
             None => {
-                let long = Table::read(need(stbl, b"co64")?, 8)?;
+                let long = Table::read(need(stbl, b"co64")?, 8)?.few()?;
                 let whole = |[high, low]: [u32; 2]| u64::from(high) << 32 | u64::from(low);
                 long.rows().map(whole).collect()
             }
@@ -263,6 +282,12 @@ impl<'a> Tables<'a> {
         if let Some(starts) = &self.starts {
             starts.write(out, b"stss");
         }
+        if let Some(starts) = &self.part_starts {
+            starts.write(out, b"stps");
+        }
+        if let Some(needed) = self.needed {
+            part(out, b"sdtp", |out| out.put(needed));
+        }
         if let Some(run_up) = &self.run_up {
             run_up.write(out);
         }
@@ -291,5 +316,38 @@ impl<'a> Tables<'a> {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tables of `count` samples of a byte each, every one a chunk of its own.
+    fn of_single_ones(count: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut table = |name: &Name, numbers: &[u32]| {
+            part(&mut out, name, |out| {
+                numbers.iter().for_each(|n| out.put_u32(*n));
+            });
+        };
+        table(b"stsz", &[0, 1, count]);
+        table(b"stts", &[0, 1, count, 1]);
+        table(b"stsc", &[0, 1, 1, 1, 1]);
+        let places: Vec<u32> = [0, count].into_iter().chain(0..count).collect();
+        table(b"stco", &places);
+        out
+    }
+
+    /// Each takes a few times the memory its row does.
+    #[test]
+    fn only_so_many_chunks_are_kept() {
+        let most = MAX_CHUNKS as u32;
+        assert!(matches!(
+            Tables::read(&of_single_ones(most), 1),
+            Ok(Some(_))
+        ));
+        let more = of_single_ones(most + 1);
+        assert!(matches!(Tables::read(&more, 1), Err(Error::Damaged)));
     }
 }

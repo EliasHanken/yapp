@@ -103,23 +103,23 @@ async fn pictures_whose_notes_stay_go_only_once_you_say_so(pool: PgPool) {
     ];
 
     let refused = alice.upload_attachments(ch, &files, &[]);
-    match refused.await.unwrap_err() {
-        ClientError::NotesStay { files: stay } => assert_eq!(stay, files[1..3]),
-        e => panic!("{e:?}"),
-    }
+    let ClientError::NotesStay { files: stay } = refused.await.unwrap_err() else {
+        panic!("it isn't what was asked about");
+    };
+    assert!(stay.iter().map(|f| &f.path).eq(&files[1..3]), "{stay:?}");
     let alone = alice.upload_attachment(ch, &files[1]).await.unwrap_err();
     assert!(matches!(alone, ClientError::NotesStay { .. }), "{alone:?}");
     assert_eq!(uploads(&pool).await, 0, "nothing left this device");
 
     // A yes to one is no yes to another.
-    let other = alice.upload_attachments(ch, &files, &files[1..2]);
+    let other = alice.upload_attachments(ch, &files, &stay[..1]);
     match other.await.unwrap_err() {
-        ClientError::NotesStay { files: stay } => assert_eq!(stay, files[2..3]),
+        ClientError::NotesStay { files } => assert_eq!(files, stay[1..]),
         e => panic!("{e:?}"),
     }
     assert_eq!(uploads(&pool).await, 0, "still nothing");
 
-    let sent = alice.upload_attachments(ch, &files, &files[1..3]);
+    let sent = alice.upload_attachments(ch, &files, &stay);
     let sent = sent.await.unwrap();
     assert_eq!(sent.len(), 4);
     let jpeg = arrives(&alice, &bob, &env, &sent[0]).await;

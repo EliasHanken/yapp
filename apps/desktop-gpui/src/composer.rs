@@ -14,7 +14,7 @@ use gpui::{
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
 use yapp_client_core::composer::{Answer, Chip, Composer, Suggesting};
-use yapp_client_core::{ClientError, SendOptions, TRYING_OUT, name_of};
+use yapp_client_core::{ClientError, SendOptions, StuckFile, TRYING_OUT, name_of};
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
@@ -343,13 +343,13 @@ impl Shell {
         self.submit_with(target, silent, Vec::new(), window, cx);
     }
 
-    /// [`Self::submit_in`]; the pictures and videos `approved` may go with hidden notes that can't be
+    /// [`Self::submit_in`]; the files `approved` may go with hidden notes that can't be
     /// taken out.
     fn submit_with(
         &mut self,
         target: ComposeTarget,
         silent: bool,
-        approved: Vec<PathBuf>,
+        approved: Vec<StuckFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -496,7 +496,7 @@ impl Shell {
         text: String,
         gif: Option<DraftGif>,
         silent: bool,
-        approved: Vec<PathBuf>,
+        approved: Vec<StuckFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -572,13 +572,13 @@ impl Shell {
         .detach();
     }
 
-    /// The pictures and videos `files` in `target`'s draft have hidden notes that can't be taken out:
+    /// The files `files` in `target`'s draft have hidden notes that can't be taken out:
     /// ask whether they may go as they are, and then send the draft. A yes is about these
     /// and those `approved` before, not about what else is in the draft by then.
     pub(crate) fn ask_to_send_with_notes(
         &mut self,
-        files: Vec<PathBuf>,
-        approved: Vec<PathBuf>,
+        files: Vec<StuckFile>,
+        approved: Vec<StuckFile>,
         target: ComposeTarget,
         silent: bool,
         window: &mut Window,
@@ -590,7 +590,7 @@ impl Shell {
             return self.show_failure_in(target, "Not sent", &why, cx);
         }
         let timeline = self.timeline_of(target);
-        let names: Vec<_> = files.iter().map(|f| name_of(f)).collect();
+        let names: Vec<_> = files.iter().map(|f| name_of(&f.path)).collect();
         let ask = asks::send_with_notes(&names);
         let approved = [approved, files].concat();
         let confirmation = Confirmation::new(ask, cx, move |s: &mut Self, window, cx| {

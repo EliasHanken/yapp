@@ -385,8 +385,9 @@ Settings › Devices.
 Pictures are kept without their hidden notes (place, time, camera): the app takes them out
 of photos and videos before it sends them, and the server out of profile pictures, banners,
 stickers and custom emoji. The server leaves files in messages as they came, so those from
-older apps and from bots can still have theirs. Profile pictures and banners stored by an older server are cleaned once
-with this, which must run as the server's own user:
+older apps and from bots can still have theirs, and what a camera writes into a video's
+pictures themselves stays. Profile pictures and banners stored by an older server are cleaned
+once with this, which must run as the server's own user:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures --look-only'

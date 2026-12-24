@@ -13,8 +13,8 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
-use yapp_client_core::ClientError;
 use yapp_client_core::cache::{DeliveryState, PostView, Timeline};
+use yapp_client_core::{ClientError, StuckFile};
 use yapp_domain::{ChannelId, ChannelMedium, PostTitle};
 use yapp_protocol::forum::ForumSort;
 
@@ -180,7 +180,7 @@ impl Shell {
     pub(crate) fn submit_post(
         &mut self,
         silent: bool,
-        approved: Vec<PathBuf>,
+        approved: Vec<StuckFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

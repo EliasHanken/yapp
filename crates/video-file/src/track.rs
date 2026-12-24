@@ -15,6 +15,8 @@ pub(crate) enum Role {
 pub(crate) struct Track<'a> {
     role: Role,
     pub(crate) length: u64,
+    /// Those of the same group stand in for each other. 0 is none.
+    pub(crate) group: u16,
     /// Volume and a reserved field, then the matrix that turns it, then width and height.
     volume: [u8; 4],
     shape: [u8; 44],
@@ -59,8 +61,9 @@ impl<'a> Seen<'a> {
         head.time(long)?;
         head.take(8)?;
         let length = head.time(long)?;
-        // Reserved, its layer, and which other tracks could stand in for it: none is left.
-        head.take(12)?;
+        // Reserved, and its layer.
+        head.take(10)?;
+        let group = head.u16()?;
         let (volume, shape) = (head.array()?, head.array()?);
 
         let mdia = need(self.trak, b"mdia")?;
@@ -89,6 +92,7 @@ impl<'a> Seen<'a> {
         Ok(Some(Track {
             role,
             length,
+            group,
             volume,
             shape,
             edits,
