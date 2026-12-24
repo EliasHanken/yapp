@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use yapp_picture_size::NotShown;
 
 use super::effects::{BACKGROUND_SIZE, BackgroundPicture, BuiltinBackground};
 
@@ -80,6 +81,9 @@ fn prepare(bytes: &[u8]) -> Result<image::RgbImage, BackgroundError> {
         return Err(BackgroundError::TooManyPixels);
     }
     let mut reader = reader()?;
+    if yapp_picture_size::measure(bytes) == Err(NotShown::Damaged) {
+        return Err(BackgroundError::Unreadable("it's damaged".into()));
+    }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_BACKGROUND_SIDE);
     limits.max_image_height = Some(MAX_BACKGROUND_SIDE);
@@ -359,6 +363,17 @@ mod tests {
             prepare(&vec![0; MAX_BACKGROUND_BYTES as usize + 1]),
             Err(BackgroundError::TooBig)
         );
+    }
+
+    #[test]
+    fn a_damaged_picture_is_refused() {
+        use yapp_picture_notes::Kind;
+        use yapp_picture_notes::samples::{cut_off, plain};
+        let damaged = BackgroundError::Unreadable("it's damaged".into());
+        for kind in [Kind::WebP, Kind::Gif] {
+            assert_eq!(prepare(&cut_off(kind)), Err(damaged.clone()));
+            assert!(prepare(plain(kind)).is_ok(), "{kind:?}");
+        }
     }
 
     #[test]

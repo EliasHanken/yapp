@@ -95,12 +95,9 @@ impl ClientHandle {
     /// never changes under its id).
     pub async fn profile_image_file(&self, id: ProfileImageId) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("profile-{id}"));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let bytes = self.shared.api.download_profile_image(id).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.download_profile_image(id).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 
     /// Your change shows here at once, without waiting for the gateway's echo.
