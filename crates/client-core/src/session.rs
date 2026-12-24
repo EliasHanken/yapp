@@ -158,20 +158,25 @@ pub(crate) fn save_file(path: &Path, json: &[u8]) -> Result<()> {
 /// The same by way of `tmp`, a new file beside it. A save that fails leaves none.
 pub(crate) fn save_file_by_way_of(tmp: &Path, path: &Path, json: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            b.mode(0o700);
-        }
-        b.create(dir)?;
+        private_dir(dir)?;
     }
     let saved = write_new(tmp, json).and_then(|()| std::fs::rename(tmp, path));
     if saved.is_err() {
         let _ = std::fs::remove_file(tmp);
     }
     Ok(saved?)
+}
+
+/// Make `dir`, for this user only, unless it's there.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(dir)
 }
 
 fn write_new(path: &Path, json: &[u8]) -> std::io::Result<()> {

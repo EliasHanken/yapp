@@ -950,3 +950,145 @@ fn a_new_accounts_server_is_kept_before_its_codes_are_read(cx: &mut TestAppConte
     let kept: Vec<_> = kept.iter().map(|k| k.address.to_string()).collect();
     assert_eq!(kept, [format!("http://{}/", s.host)]);
 }
+
+/// The answer to signing in as Ida.
+const SIGNED_IN: &str = r#"{"token":"made-up","expires_at":"2099-01-01T00:00:00Z",
+    "user":{"id":"01890a5d-ac96-774b-bcce-b302099a8057","username":"ida",
+            "display_name":"Ida"}}"#;
+
+/// Where the session for the screen's own server is saved.
+fn session_file(s: &Screen<'_>) -> std::path::PathBuf {
+    let server = format!("http://{}", s.host).parse().expect("an address");
+    yapp_client_core::paths::instance_dir(s.dir.path(), &server).join("session.token")
+}
+
+/// It succeeded, but by then another server was typed: nothing of it stays.
+#[gpui::test]
+fn a_sign_in_dropped_as_it_succeeds_is_taken_back(cx: &mut TestAppContext) {
+    let mut s = open(cx, |path| match path {
+        "/v1/sessions" => (201, SIGNED_IN.into()),
+        _ => board_games(path),
+    });
+    let host = s.host.clone();
+    let saved = session_file(&s);
+    signing_in_at(&mut s, &host);
+    s.cx.simulate_keystrokes("enter");
+    // The answer comes, and the screen hasn't seen it yet.
+    for _ in 0..1000 {
+        if saved.exists() {
+            break;
+        }
+        s.rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    assert!(saved.exists());
+    on_form(&mut s, |form, _, cx| {
+        (form.server).update(cx, |input, cx| {
+            input.set_text("https://chat.example.org", cx)
+        })
+    });
+    assert!(run_jobs_until(&s.rt, s.cx, |_| !saved.exists()));
+    assert_eq!(s.fields(), ["Server", "Username", "Password"]);
+    assert!(s.paths().iter().any(|p| p == "/v1/sessions/current"));
+    assert_eq!(KnownServers::in_dir(s.dir.path()).list(), []);
+}
+
+/// "Change" beside the server ends what's on its way to that one, and what was chosen for
+/// it goes: it isn't in view while another is typed.
+#[gpui::test]
+fn change_beside_the_server_starts_over(cx: &mut TestAppContext) {
+    const CHANGE: &str = "Change the server";
+    let mut s = open(cx, board_games);
+    s.paste_the_link();
+    s.press(CHANGE);
+    run_jobs(&s.rt, s.cx);
+    assert_eq!(
+        s.fields(),
+        [LINK, "Server"],
+        "the lookup's answer is nobody's"
+    );
+    assert!(!s.says("Board game club"));
+
+    for sent in [false, true] {
+        s.cx.simulate_keystrokes("enter");
+        assert!(s.until_it_says("Join Board game club"));
+        on_form(&mut s, |form, _, cx| {
+            for (input, text) in [
+                (&form.display_name, "Ida"),
+                (&form.password, "correct horse"),
+            ] {
+                input.update(cx, |input, cx| input.set_text(text, cx));
+            }
+        });
+        if sent {
+            on_form(&mut s, |form, window, cx| form.submit(window, cx));
+            assert!(s.form.read_with(s.cx, |form, _| form.busy));
+        }
+        s.press(CHANGE);
+        assert_eq!(secrets(&mut s), ["", "", "", ""]);
+        assert!(!s.form.read_with(s.cx, |form, _| form.busy));
+        run_jobs(&s.rt, s.cx);
+        assert_eq!(s.fields(), [LINK, "Server"]);
+        assert!(s.tree().with_role("Alert").is_empty());
+    }
+}
+
+/// Whose an address is stands at its end.
+#[gpui::test]
+fn a_long_address_is_shown_whole(cx: &mut TestAppContext) {
+    let mut s = open(cx, board_games);
+    let mut height_of = |server: String| {
+        let server = server.parse().expect("an address");
+        on_form(&mut s, |form, window, cx| form.ask_code(server, window, cx));
+        let line = s.cx.debug_bounds("code-server").expect("its line");
+        let form = s.cx.debug_bounds("sign-in").expect("the form");
+        assert!(line.right() <= form.right(), "{line:?}");
+        line.size.height
+    };
+    let one = height_of("https://chat.example.org".into());
+    let part = "chat-example-org".repeat(3);
+    let long = height_of(format!("https://{part}.{part}.{part}.example.net"));
+    assert!(long >= one * 3.0, "{long:?}, one line is {one:?}");
+}
+
+/// What a server left here is deleted only after asking, and not under an open client.
+#[gpui::test]
+fn forgetting_a_server_that_left_something_asks_first(cx: &mut TestAppContext) {
+    let mut s = open_after(cx, board_games, None, |known, host| {
+        used(known, &format!("http://{host}"));
+    });
+    let saved = session_file(&s);
+    std::fs::create_dir_all(saved.parent().expect("a folder")).expect("made");
+    std::fs::write(&saved, SIGNED_IN).expect("written");
+    let server = format!("http://{}", s.host).parse().expect("an address");
+    let config = yapp_client_core::ClientConfig::new(server, s.dir.path().into());
+    let client = (s
+        .rt
+        .block_on(yapp_client_core::ClientHandle::restore(config)))
+    .expect("opened")
+    .expect("signed in");
+    let kept = |s: &Screen<'_>| KnownServers::in_dir(s.dir.path()).list().len();
+    let ask = |s: &mut Screen<'_>| {
+        s.press("Your servers");
+        s.cx.simulate_keystrokes("end enter");
+        let title = s.tree().one("AlertDialog").label.clone();
+        assert_eq!(title, Some(format!("Forget {}?", s.host)));
+        assert_eq!(on(s).as_deref(), Some("Cancel"));
+    };
+
+    ask(&mut s);
+    s.cx.simulate_keystrokes("enter");
+    assert!(s.tree().with_role("AlertDialog").is_empty());
+    assert_eq!(kept(&s), 1);
+    assert_eq!(on(&mut s).as_deref(), Some("Your servers"));
+
+    ask(&mut s);
+    s.cx.simulate_keystrokes("tab enter");
+    assert!(s.says("YAPP is open there. Close it first."));
+    assert_eq!((kept(&s), saved.exists()), (1, true));
+
+    s.rt.block_on(client.shutdown());
+    ask(&mut s);
+    s.cx.simulate_keystrokes("tab enter");
+    assert_eq!((kept(&s), saved.exists()), (0, false));
+    assert_eq!(server_typed(&mut s), "");
+}

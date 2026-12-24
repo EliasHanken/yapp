@@ -47,6 +47,7 @@ mod left_at;
 pub mod link_cards;
 mod moderation;
 mod notification_prefs;
+mod open_here;
 pub mod passkeys;
 pub mod paths;
 mod peace;

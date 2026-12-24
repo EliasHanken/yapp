@@ -19,6 +19,15 @@ pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
     }
 }
 
+pub fn forget_server(host: &str) -> Ask {
+    Ask {
+        title: format!("Forget {host}?"),
+        detail: "What YAPP keeps from it on this computer goes too, with messages not sent yet."
+            .into(),
+        action: "Forget",
+    }
+}
+
 pub fn remove_member(name: &str, workspace: &str) -> Ask {
     Ask {
         title: format!("Remove {name} from {workspace}?"),

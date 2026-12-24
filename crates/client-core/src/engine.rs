@@ -43,6 +43,9 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
+    /// without its server.
+    pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,

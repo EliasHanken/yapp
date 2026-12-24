@@ -461,6 +461,13 @@ pub(crate) fn remove_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+impl Shared {
+    /// Hold `lock` from now on, or with none let go: this client is closed.
+    fn hold_open(&self, lock: Option<crate::open_here::OpenHere>) {
+        *(self.open_here.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = lock;
+    }
+}
+
 fn remove_cache_files(cache_path: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut p = cache_path.as_os_str().to_owned();
@@ -698,6 +705,8 @@ impl ClientHandle {
     }
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
+        let folder = instance_dir(&config.data_dir, &config.server_origin);
+        let open_here = crate::open_here::beside_others(&folder)?;
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
         let cache = Cache::open(&cache_file)?;
         let api = Api::new(
@@ -717,6 +726,7 @@ impl ClientHandle {
             Some(KnownServers::in_dir(&config.data_dir)),
             false,
         );
+        shared.hold_open(Some(open_here));
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
         let mut tasks = vec![
@@ -768,6 +778,7 @@ impl ClientHandle {
         let inbox = crate::inbox::InboxState::restored(&cache);
         let blocks = crate::moderation::Blocks::restored(&cache);
         Arc::new(Shared {
+            open_here: Default::default(),
             api,
             cache,
             user,
@@ -2196,10 +2207,16 @@ impl ClientHandle {
     /// your microphone, camera and share, and a preview of your camera.
     pub fn logout(self) -> impl Future<Output = Result<()>> + Send {
         self.shared.calls_end.cancel();
-        self.sign_out()
+        self.sign_out(false)
     }
 
-    async fn sign_out(self) -> Result<()> {
+    /// Undo signing in, for when nobody waited for it: its session ends, and what it saved
+    /// here goes, unless another sign-in to this server has saved its own since.
+    pub async fn undo_sign_in(self) -> Result<()> {
+        self.sign_out(true).await
+    }
+
+    async fn sign_out(self, only_its_own: bool) -> Result<()> {
         if self.shared.offline {
             self.shutdown().await;
             return Ok(());
@@ -2208,6 +2225,24 @@ impl ClientHandle {
             tracing::warn!(error = %e, "server logout failed; deleting local data anyway");
         }
         self.stop().await;
+        let deleted = match only_its_own && !self.saved_session_is_its_own() {
+            true => {
+                self.shared.cache.close().await;
+                Ok(())
+            }
+            false => self.delete_saved().await,
+        };
+        self.shared.hold_open(None);
+        deleted
+    }
+
+    fn saved_session_is_its_own(&self) -> bool {
+        let saved = (self.shared.storage.as_ref()).and_then(|s| s.load().ok().flatten());
+        saved.is_some_and(|saved| saved.token == self.shared.api.token().expose())
+    }
+
+    /// Delete this account's cache, files and saved session.
+    async fn delete_saved(&self) -> Result<()> {
         let sh = &self.shared;
         let wiped = sh.cache.delete_all().await;
         sh.cache.close().await;
@@ -2230,6 +2265,7 @@ impl ClientHandle {
     pub async fn shutdown(self) {
         self.stop().await;
         self.shared.cache.close().await;
+        self.shared.hold_open(None);
     }
 
     async fn stop(&self) {

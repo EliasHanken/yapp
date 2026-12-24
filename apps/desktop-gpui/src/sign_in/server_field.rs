@@ -2,12 +2,15 @@
 //! one, type another, or have one forgotten.
 
 use gpui::{
-    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use url::Url;
+use yapp_client_core::ClientError;
 
 use super::{SignIn, address};
+use crate::confirm::{Answer, ConfirmDialog, asks};
 use crate::form;
 use crate::icons::Icon;
 use crate::root::host_of;
@@ -24,6 +27,15 @@ pub(super) const INVITE_BRINGS_IT: &str = "An invite link brings its server with
 enum Choice {
     Use(Url),
     Forget(Url),
+}
+
+/// Asking whether to forget a server that left something here.
+pub(super) struct Forgetting {
+    server: Url,
+    dialog: Entity<ConfirmDialog>,
+    /// What had the keys before.
+    restore: Option<FocusHandle>,
+    _sub: Subscription,
 }
 
 impl SignIn {
@@ -80,7 +92,7 @@ impl SignIn {
                 match event {
                     MenuEvent::Chose(Choice::Use(server)) => this.use_server(&server, window, cx),
                     MenuEvent::Chose(Choice::Forget(server)) => {
-                        this.forget_server(&server, window, cx)
+                        this.ask_to_forget(server, window, cx)
                     }
                     MenuEvent::Dismissed => {}
                 }
@@ -114,6 +126,62 @@ impl SignIn {
         self.ask_for_passkeys(cx);
     }
 
+    /// Forget `server`, asking first if that deletes anything.
+    pub(super) fn ask_to_forget(
+        &mut self,
+        server: Url,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.servers.keeps_messages(&server) {
+            return self.forget_server(&server, window, cx);
+        }
+        let (ask, theme) = (asks::forget_server(&host_of(&server)), self.theme);
+        let dialog = cx.new(|cx| ConfirmDialog::new(ask, theme, cx));
+        let sub = cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
+            this.answer_forgetting(*answer, window, cx)
+        });
+        let restore = window.focused(cx);
+        window.focus(&dialog.read(cx).cancel_button(), cx);
+        self.forgetting = Some(Forgetting {
+            server,
+            dialog,
+            restore,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn answer_forgetting(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = self.forgetting.take() else {
+            return;
+        };
+        if let Some(focus) = &asked.restore {
+            window.focus(focus, cx);
+        }
+        if answer == Answer::Yes {
+            self.forget_server(&asked.server, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The question, over the dimmed form.
+    pub(super) fn render_forgetting(&self) -> Option<AnyElement> {
+        let asked = self.forgetting.as_ref()?;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(self.theme.colors.scrim)
+                .occlude()
+                .child(asked.dialog.clone())
+                .into_any_element(),
+        )
+    }
+
     /// Forget `server` and what it left here, and go on with the next one there is.
     pub(super) fn forget_server(
         &mut self,
@@ -124,7 +192,11 @@ impl SignIn {
         self.give_up();
         if let Err(e) = self.servers.forget(server) {
             log::warn!("couldn't forget a server: {e}");
-            return self.fail("The server couldn’t be forgotten. Try again.".into(), cx);
+            let why = match e {
+                ClientError::OpenThere => "YAPP is open there. Close it first.",
+                _ => "The server couldn’t be forgotten. Try again.",
+            };
+            return self.fail(why.into(), cx);
         }
         self.known = self.servers.known();
         self.usual = self.servers.usual();

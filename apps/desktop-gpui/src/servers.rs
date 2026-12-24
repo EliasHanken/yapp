@@ -91,8 +91,14 @@ impl Servers {
         }
     }
 
+    /// Whether forgetting `server` would delete messages or files. If that can't be told,
+    /// yes: asking once too often costs less.
+    pub fn keeps_messages(&self, server: &Url) -> bool {
+        ClientHandle::keeps_messages(&self.config(server.clone())).unwrap_or(true)
+    }
+
     /// Offer `server` no more, and delete what it left here: a session that ran out, and
-    /// the messages and files kept with it.
+    /// the messages and files kept with it. Not while YAPP is open there.
     pub fn forget(&self, server: &Url) -> Result<(), yapp_client_core::ClientError> {
         ClientHandle::delete_kept(&self.config(server.clone()))?;
         self.known.forget(server)

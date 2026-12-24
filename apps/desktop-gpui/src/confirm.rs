@@ -129,6 +129,11 @@ impl ConfirmDialog {
         self
     }
 
+    /// Cancel's button: with the keys there from the start, Enter changes nothing.
+    pub fn cancel_button(&self) -> FocusHandle {
+        self.cancel.clone()
+    }
+
     /// What Enter answers: the button that has focus, and with none of them the action,
     /// or the other way out when there is one.
     fn enter(&self, window: &Window) -> Answer {
