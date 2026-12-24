@@ -17,7 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, LeftHere, Revealed, format};
+use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
@@ -904,14 +904,13 @@ impl Shell {
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
             let left = match job.await {
-                Ok(Ok(left)) => left,
-                Ok(Err(e)) => {
-                    eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
-                    LeftHere::Nothing
-                }
-                Err(_) => LeftHere::Nothing,
+                Ok(left) => left.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
             };
-            let notice = crate::leaving::notice(notice, left);
+            if let Err(e) = &left {
+                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+            }
+            let notice = crate::leaving::notice(notice, left.ok());
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();

@@ -39,6 +39,7 @@ use crate::reads::{self, PendingReads};
 use crate::recovery_codes::RecoveryCodes;
 use crate::server_address::is_this_computer;
 use crate::session::{SavedSession, SessionStorage, TokenStore};
+use crate::{kept_here, open_here};
 
 /// How to reach a server and where to keep local data.
 #[derive(Debug, Clone)]
@@ -163,6 +164,8 @@ impl std::fmt::Debug for CreatedInvite {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftHere {
     Nothing,
+    /// The same account signed in here since, so all that's kept is that session's.
+    SignedInSince,
     /// The account's messages, drafts and files, for the client that still uses them:
     /// another copy of the app, or the command line.
     ForAnotherClient,
@@ -472,73 +475,62 @@ pub(crate) fn session_storage(config: &ClientConfig) -> SessionStorage {
     SessionStorage::new(&config.token_store, file, &config.server_origin)
 }
 
-pub(crate) fn remove_if_exists(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
-}
-
 impl Shared {
     /// Hold `lock` from now on, or with none let go: this client is closed.
-    fn hold_open(&self, lock: Option<crate::open_here::OpenHere>) {
+    fn hold_open(&self, lock: Option<open_here::OpenHere>) {
         *(self.open_here.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) = lock;
     }
 
-    /// Whose session is saved here now, if someone signed in after this client did. One
-    /// that can't be read counts as this client's own: it's no use to anyone.
-    fn signed_in_since(&self) -> Option<UserId> {
-        let saved = self.storage.as_ref()?.load().ok().flatten()?;
-        (saved.token != self.api.token().expose()).then_some(saved.user.id)
+    /// The server's folder.
+    fn folder(&self) -> &Path {
+        self.cache_path.parent().unwrap_or(&self.cache_path)
     }
 
-    /// Close, and delete the saved session if it's still this client's own: it has ended,
-    /// and the next start would sign out with it. With `kept_too` this account's cache and
-    /// files go as well, unless another client uses them.
+    /// Whose session is saved here now, if someone signed in after this client did. A
+    /// corrupt one counts as this client's own: it's no use to anyone.
+    fn signed_in_since(&self) -> Result<Option<UserId>> {
+        let saved = match self.storage.as_ref().map(SessionStorage::load) {
+            None | Some(Err(ClientError::Corrupt(_))) => None,
+            Some(saved) => saved?,
+        };
+        let another = saved.filter(|saved| saved.token != self.api.token().expose());
+        Ok(another.map(|saved| saved.user.id))
+    }
+
+    /// Of a client that's closed: with `kept_too`, delete what this account has here, by
+    /// way of a mark ([`kept_here`]). Then the saved session, last, if it's still this
+    /// client's own: it has ended, and the next start would sign out with it.
     ///
-    /// Another one does if the same account signed in here since, open or not, or if one
-    /// is open. Where there can be no lock, only the first can be told: then signing out
-    /// deletes, as it says it does.
-    fn delete_saved(&self, kept_too: bool, rt: &tokio::runtime::Handle) -> Result<LeftHere> {
+    /// All of it stays if the same account signed in here since. If whose session is saved
+    /// can't be told, it stays too, and that's an error.
+    fn delete_saved(&self, kept_too: bool) -> Result<LeftHere> {
+        let (folder, me) = (self.folder(), self.user.id);
+        let since = {
+            let _alone = open_here::at_the_session(folder);
+            let since = self.signed_in_since();
+            // Where a sign-in, which takes it away, can't come between.
+            let marks = kept_too && matches!(since, Ok(since) if since != Some(me));
+            since.map(|since| (since, marks.then(|| kept_here::mark(folder, me))))
+        };
         self.hold_open(None);
-        // While this is held nobody opens this server, so what's true stays true.
-        let alone = crate::open_here::alone(self.cache_path.parent().unwrap_or(&self.cache_path));
-        let since = self.signed_in_since();
-        let session = match &self.storage {
-            Some(storage) if since.is_none() => storage.delete(),
-            _ => Ok(()),
-        };
-        let in_use = match since {
-            Some(user) => user == self.user.id,
-            None => matches!(alone, Err(ClientError::OpenThere)),
-        };
-        let deleted = if kept_too && !in_use {
-            // Emptied first, for when its file can't be removed.
-            let emptied = rt.block_on(self.cache.delete_all());
-            rt.block_on(self.cache.close());
-            remove_cache_files(&self.cache_path).and(emptied)
-        } else {
-            rt.block_on(self.cache.close());
-            Ok(())
-        };
-        session.and(deleted)?;
-        Ok(match in_use {
-            true => LeftHere::ForAnotherClient,
-            false => LeftHere::Nothing,
-        })
-    }
-}
-
-fn remove_cache_files(cache_path: &Path) -> Result<()> {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut p = cache_path.as_os_str().to_owned();
-        p.push(suffix);
-        remove_if_exists(Path::new(&p))?;
-    }
-    remove_if_exists(&crate::call::backgrounds::yours_path(cache_path))?;
-    match std::fs::remove_dir_all(attachments_dir(cache_path)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+        let (since, marked) = since?;
+        if since == Some(me) {
+            return Ok(LeftHere::SignedInSince);
+        }
+        let gone = marked.map(|marked| {
+            let still = || marked.is_err() || kept_here::is_marked(folder, me);
+            match kept_here::delete(folder, me, still)? {
+                true => Ok(LeftHere::Nothing),
+                false => marked.map(|()| LeftHere::ForAnotherClient),
+            }
+        });
+        let _alone = open_here::at_the_session(folder);
+        if let Some(storage) = &self.storage
+            && self.signed_in_since()?.is_none()
+        {
+            storage.delete()?;
+        }
+        gone.unwrap_or(Ok(LeftHere::Nothing))
     }
 }
 
@@ -698,16 +690,9 @@ impl ClientHandle {
             expires_at: resp.expires_at,
             recovery_codes_unsaved: codes_unsaved,
         };
-        let storage = session_storage(&config);
-        let replaced = storage.load().ok().flatten();
-        if let Some(other) = replaced.as_ref().filter(|r| r.user.id != saved.user.id) {
-            // One account per instance: the other's cache goes (threat model T9).
-            remove_cache_files(&cache_path(
-                &config.data_dir,
-                &config.server_origin,
-                other.user.id,
-            ))?;
-        }
+        let folder = instance_dir(&config.data_dir, &config.server_origin);
+        // One account per instance (threat model T9).
+        kept_here::delete_others(&folder, saved.user.id)?;
         let handle = Self::start(&config, http.clone(), &saved)?;
         *handle
             .shared
@@ -731,7 +716,14 @@ impl ClientHandle {
         if passkeys_removed {
             handle.shared.passkey_here(false);
         }
-        storage.save(&saved)?;
+        let replaced = {
+            let _alone = open_here::at_the_session(&folder);
+            let storage = session_storage(&config);
+            let replaced = storage.load().ok().flatten();
+            kept_here::unmark(&folder, saved.user.id)?;
+            storage.save(&saved)?;
+            replaced
+        };
         if let Some(replaced) = replaced {
             handle.end_replaced(&config, http, replaced);
         }
@@ -740,7 +732,8 @@ impl ClientHandle {
 
     /// End the session a new sign-in replaced, at the server. Only once the new one is
     /// saved: a client still open with the old one signs out then, and has to find that
-    /// what's kept here is in use ([`Shared::delete_saved`]).
+    /// what's kept here is in use ([`Shared::delete_saved`]). Tried once: if it can't be
+    /// done, that session runs out by itself.
     fn end_replaced(&self, config: &ClientConfig, http: api::Http, replaced: SavedSession) {
         let origin = config.server_origin.clone();
         let api = Api::new(http, origin, Token::new(replaced.token));
@@ -758,6 +751,11 @@ impl ClientHandle {
     /// immediately; syncing starts in the background.
     pub async fn restore(config: ClientConfig) -> Result<Option<ClientHandle>> {
         check_origin(&config.server_origin)?;
+        let data_dir = config.data_dir.clone();
+        let finishing = move || kept_here::delete_marked_everywhere(&data_dir);
+        if tokio::task::spawn_blocking(finishing).await.is_err() {
+            tracing::warn!("deleting what's marked stopped");
+        }
         let Some(saved) = session_storage(&config).load()? else {
             return Ok(None);
         };
@@ -770,9 +768,9 @@ impl ClientHandle {
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {
         let folder = instance_dir(&config.data_dir, &config.server_origin);
-        let open_here = crate::open_here::beside_others(&folder);
+        let open_here = open_here::beside_others(&folder, saved.user.id);
         let cache_file = cache_path(&config.data_dir, &config.server_origin, saved.user.id);
-        let cache_was_here = cache_file.exists();
+        let cache_was_here = cache_file.exists() && !kept_here::is_marked(&folder, saved.user.id);
         let cache = Cache::open(&cache_file)?;
         let api = Api::new(
             http,
@@ -2217,6 +2215,7 @@ impl ClientHandle {
         let Some(storage) = &self.shared.storage else {
             return Ok(());
         };
+        let _alone = open_here::at_the_session(self.shared.folder());
         let Some(mut saved) = storage.load()? else {
             return Ok(());
         };
@@ -2284,9 +2283,10 @@ impl ClientHandle {
     }
 
     /// Revoke the session on the server (best effort), then delete all local data for
-    /// this account: cache rows, cache files and the saved session. What another client
-    /// still uses stays, and the answer says so. An offline handle (a fixture or
-    /// benchmark cache) has no session and owns no files: it only closes.
+    /// this account: its cache, its files and the saved session. What another client still
+    /// uses stays for now, and the answer says so. On an error not all of it is gone; the
+    /// next start tries again. An offline handle (a fixture or benchmark cache) has no
+    /// session and owns no files: it only closes.
     ///
     /// Your call ends when this is called, not once the server has answered: with it go
     /// your microphone, camera and share, and a preview of your camera.
@@ -2325,14 +2325,18 @@ impl ClientHandle {
         self.stop().await;
     }
 
-    /// [`Shared::delete_saved`], on a thread of its own: whoever signs in meanwhile waits
-    /// for it, and would hold up the one it needs.
+    /// Close, then [`Shared::delete_saved`].
     async fn delete_saved(&self, kept_too: bool) -> Result<LeftHere> {
-        let (sh, rt) = (self.shared.clone(), tokio::runtime::Handle::current());
-        // A download or upload still going may end later than this.
-        sh.kept_files.end().await;
-        let deleting = tokio::task::spawn_blocking(move || sh.delete_saved(kept_too, &rt));
+        self.close_files().await;
+        let sh = self.shared.clone();
+        let deleting = tokio::task::spawn_blocking(move || sh.delete_saved(kept_too));
         deleting.await.map_err(|_| ClientError::Closed)?
+    }
+
+    /// Close what's kept here. A download or upload still going may end later than this.
+    async fn close_files(&self) {
+        self.shared.cache.close().await;
+        self.shared.kept_files.end().await;
     }
 
     /// This client's cache, to put things in as a server would, for an app's tests.
@@ -2341,11 +2345,20 @@ impl ClientHandle {
         self.shared.cache.clone()
     }
 
-    /// Stop syncing and close the cache. Pending sends stay queued on disk.
+    /// Stop syncing and close the cache. Pending sends stay queued on disk, unless the
+    /// account signed out here meanwhile and this was its last client.
     pub async fn shutdown(self) {
         self.stop().await;
-        self.shared.cache.close().await;
+        self.close_files().await;
         self.shared.hold_open(None);
+        if self.shared.offline {
+            return;
+        }
+        let sh = self.shared.clone();
+        let finishing = move || kept_here::delete_marked(sh.folder());
+        if tokio::task::spawn_blocking(finishing).await.is_err() {
+            tracing::warn!("deleting what's marked stopped");
+        }
     }
 
     async fn stop(&self) {
@@ -2355,5 +2368,41 @@ impl ClientHandle {
         for t in tasks {
             let _ = t.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The server's gone by the time the replaced session would be ended there.
+    #[tokio::test]
+    async fn a_replaced_session_that_cant_be_ended_doesnt_keep_the_new_one_from_signing_in() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nobody listens there.
+        let nowhere = "http://127.0.0.1:9".parse().unwrap();
+        let config = || ClientConfig::new(Url::clone(&nowhere), dir.path().into());
+        let user = UserDto {
+            id: UserId::new(),
+            username: "ida".into(),
+            display_name: "Ida".into(),
+            avatar: None,
+            bot: false,
+        };
+        let sign_in = |token: &str| {
+            let resp = serde_json::json!({
+                "token": token, "expires_at": "2099-01-01T00:00:00Z", "user": user,
+            });
+            let http = http_client(&config()).unwrap();
+            let resp = serde_json::from_value(resp).unwrap();
+            ClientHandle::signed_in(config(), http, resp, false).unwrap()
+        };
+        let first = sign_in("first");
+        let second = sign_in("second");
+        let saved = || session_storage(&config()).load().unwrap().map(|s| s.token);
+        assert_eq!(saved().as_deref(), Some("second"));
+        second.shutdown().await;
+        assert_eq!(saved().as_deref(), Some("second"));
+        assert_eq!(first.logout().await.unwrap(), LeftHere::SignedInSince);
     }
 }

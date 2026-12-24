@@ -480,13 +480,23 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
         Cmd::Mcp => return mcp::run(&cli.server).await,
         Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
-            Some(c) => println!(
-                "logged out; {}",
-                match c.logout().await? {
-                    LeftHere::Nothing => "local data deleted",
-                    LeftHere::ForAnotherClient => "local data stays: another copy of YAPP uses it",
-                }
-            ),
+            Some(c) => {
+                let left = c.logout().await.context(
+                    "logged out, but not everything on this computer could be deleted; \
+                     the next command tries again",
+                )?;
+                println!(
+                    "logged out; {}",
+                    match left {
+                        LeftHere::Nothing => "local data deleted",
+                        LeftHere::SignedInSince =>
+                            "local data stays: another copy of YAPP signed in to this account since",
+                        LeftHere::ForAnotherClient =>
+                            "local data stays until the other copy of YAPP that has this account \
+                             open signs out or closes",
+                    }
+                );
+            }
             None => println!("not logged in"),
         },
     }

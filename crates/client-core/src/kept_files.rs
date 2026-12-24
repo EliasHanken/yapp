@@ -18,7 +18,22 @@ impl KeptFiles {
     /// Write `bytes` to `path` as a downloaded file ([`downloaded::write`]), making its
     /// directory if needed. [`ClientError::Closed`] after [`end`](Self::end).
     pub(crate) async fn write(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
-        let (ended, path) = (self.ended.clone(), path.to_owned());
+        let path = path.to_owned();
+        self.unless_ended(move || {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            Ok(downloaded::write(&path, &bytes[..])?)
+        })
+        .await
+    }
+
+    /// Run `write`, or answer [`ClientError::Closed`] after [`end`](Self::end).
+    pub(crate) async fn unless_ended(
+        &self,
+        write: impl FnOnce() -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let ended = self.ended.clone();
         // One job under one lock: a caller that gives up doesn't stop a write, so `end`
         // has to be able to wait for it.
         let writing = tokio::task::spawn_blocking(move || {
@@ -26,10 +41,7 @@ impl KeptFiles {
             if *ended {
                 return Err(ClientError::Closed);
             }
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            Ok(downloaded::write(&path, &bytes[..])?)
+            write()
         });
         writing.await.map_err(|_| ClientError::Closed)?
     }

@@ -14,18 +14,24 @@ use crate::shell::Shell;
 pub(crate) const SIGNED_OUT_ELSEWHERE: &str =
     "You were signed out: your session ended or was signed out from another device.";
 
-/// What the sign-in screen says when signing out left something.
-const STILL_HERE: &str =
-    "Your messages and drafts are still on this computer: another copy of YAPP uses them.";
+/// What the sign-in screen says of what signing out left here, and how to get rid of it.
+const SIGNED_IN_SINCE: &str = "You're still signed in to this account in another copy of YAPP, \
+     so your messages and drafts stay on this computer. Sign out there too to delete them.";
+const OPEN_ELSEWHERE: &str = "Your messages and drafts are still on this computer: this account \
+     is open in another copy of YAPP. Sign out there too, or close it, to delete them.";
+const NOT_ALL_DELETED: &str = "YAPP couldn't delete everything on this computer. It tries again \
+     the next time it starts, or you can choose Forget under Your servers.";
 
 /// What the sign-in screen says: `why` you were signed out, if you didn't ask to be, and
-/// what's `left`.
-pub(crate) fn notice(why: Option<String>, left: LeftHere) -> Option<String> {
-    let stays = (left == LeftHere::ForAnotherClient).then(|| STILL_HERE.to_owned());
-    match (why, stays) {
-        (Some(why), Some(stays)) => Some(format!("{why} {stays}")),
-        (why, stays) => why.or(stays),
-    }
+/// what's `left`; `None` if not all could be deleted.
+pub(crate) fn notice(why: Option<String>, left: Option<LeftHere>) -> Option<String> {
+    let left = match left {
+        Some(LeftHere::Nothing) => return why,
+        Some(LeftHere::SignedInSince) => SIGNED_IN_SINCE,
+        Some(LeftHere::ForAnotherClient) => OPEN_ELSEWHERE,
+        None => NOT_ALL_DELETED,
+    };
+    Some(why.map_or(left.to_owned(), |why| format!("{why} {left}")))
 }
 
 /// What the chat says after signing in cancelled a deletion.
@@ -100,12 +106,17 @@ mod tests {
     #[test]
     fn signing_out_says_what_stays_and_why_if_you_didnt_ask() {
         let why = || Some(SIGNED_OUT_ELSEWHERE.to_owned());
-        assert_eq!(notice(None, LeftHere::Nothing), None);
-        assert_eq!(notice(why(), LeftHere::Nothing), why());
-        let stays = notice(None, LeftHere::ForAnotherClient);
-        assert_eq!(stays.as_deref(), Some(STILL_HERE));
-        let both = notice(why(), LeftHere::ForAnotherClient).unwrap_or_default();
-        assert_eq!(both, format!("{SIGNED_OUT_ELSEWHERE} {STILL_HERE}"));
+        assert_eq!(notice(None, Some(LeftHere::Nothing)), None);
+        assert_eq!(notice(why(), Some(LeftHere::Nothing)), why());
+        for (left, said) in [
+            (Some(LeftHere::SignedInSince), SIGNED_IN_SINCE),
+            (Some(LeftHere::ForAnotherClient), OPEN_ELSEWHERE),
+            (None, NOT_ALL_DELETED),
+        ] {
+            assert_eq!(notice(None, left).as_deref(), Some(said));
+            let both = format!("{SIGNED_OUT_ELSEWHERE} {said}");
+            assert_eq!(notice(why(), left), Some(both));
+        }
     }
 
     #[test]
