@@ -6,16 +6,23 @@
 //! said whether or not you hear it, and not kept. One sound plays at a time. It stops when you
 //! turn sounds off, deafen, or mute or block whoever played it, when it's removed, and when
 //! you leave.
+//!
+//! Those who may keep a workspace's sounds add, change and remove them from here too. The
+//! server is asked each time: none are kept for that.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{ChannelId, ChannelMedium, SoundId, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, ChannelMedium, ReactionEmoji, SoundId, SoundName, UserId, WorkspaceId,
+};
 use yapp_protocol::http::ListWorkspacesResponse;
-use yapp_protocol::soundboard::{MAX_BYTES, ONE_EVERY, PlaySoundRequest, SoundDto};
+use yapp_protocol::soundboard::{
+    EditSoundRequest, MAX_BYTES, ONE_EVERY, PlaySoundRequest, SetSoundboardRequest, SoundDto,
+};
 
 use crate::call::{SoundToPlay, StopSound};
 use crate::client::{ClientEvent, ClientHandle};
@@ -75,6 +82,8 @@ pub(crate) struct Soundboard(Mutex<Held>);
 struct Held {
     /// Your choices once read or set; `None` until then.
     prefs: Option<SoundboardPrefs>,
+    /// The workspaces that have it on.
+    on: HashSet<WorkspaceId>,
     /// The voice rooms sounds can be played in, and each one's workspace.
     rooms: HashMap<ChannelId, WorkspaceId>,
     /// The workspace whose sounds are kept: that of your call.
@@ -130,12 +139,14 @@ impl Soundboard {
 
     /// Take what the workspace list says.
     pub(crate) fn take_directory(&self, dir: &ListWorkspacesResponse) {
-        let on = dir.workspaces.iter().filter(|w| w.soundboard);
-        let rooms = on.flat_map(|w| {
+        let on = || dir.workspaces.iter().filter(|w| w.soundboard);
+        let rooms = on().flat_map(|w| {
             let voice = (w.channels.iter()).filter(|c| c.medium == ChannelMedium::Voice);
             voice.map(|c| (c.id, w.id))
         });
-        self.lock().rooms = rooms.collect();
+        let mut held = self.lock();
+        held.rooms = rooms.collect();
+        held.on = on().map(|w| w.id).collect();
     }
 }
 
@@ -278,18 +289,21 @@ async fn gathered(sh: &Shared, workspace: WorkspaceId, round: u64) -> Result<()>
 
 /// The file of `sound`: held already, or fetched now, and kept if `round` still goes.
 async fn fetched(sh: &Shared, sound: SoundId, round: u64) -> Result<Arc<[u8]>> {
-    if let Some(file) = sh.soundboard.lock().files.get(&sound) {
-        return Ok(file.clone());
-    }
-    let file = sh.api.sound_file(sound, MAX_BYTES).await?;
-    let file: Arc<[u8]> = file
-        .ok_or_else(|| ClientError::Corrupt("a sound larger than one may be".into()))?
-        .into();
+    let file = held_or_fetched(sh, sound).await?;
     let mut held = sh.soundboard.lock();
     if held.round == round && held.hears && held.here.is_some() {
         held.files.insert(sound, file.clone());
     }
     Ok(file)
+}
+
+async fn held_or_fetched(sh: &Shared, sound: SoundId) -> Result<Arc<[u8]>> {
+    if let Some(file) = sh.soundboard.lock().files.get(&sound) {
+        return Ok(file.clone());
+    }
+    let file = sh.api.sound_file(sound, MAX_BYTES).await?;
+    let file = file.ok_or_else(|| ClientError::Corrupt("a sound larger than one may be".into()))?;
+    Ok(file.into())
 }
 
 /// `by` played `sound` in `room`: say so if that's your call, and play it if you want to
@@ -396,6 +410,12 @@ impl ClientHandle {
         let _ = self.shared.events.send(ClientEvent::CallSoundsChanged);
     }
 
+    /// Pretend `workspace` has the soundboard on.
+    #[cfg(feature = "testing")]
+    pub fn pretend_soundboard_on(&self, workspace: WorkspaceId) {
+        self.shared.soundboard.lock().on.insert(workspace);
+    }
+
     /// Pretend the server said `by` played `sound` in `room`.
     #[cfg(feature = "testing")]
     pub fn pretend_sound_played(&self, room: ChannelId, by: UserId, sound: SoundId) {
@@ -470,6 +490,56 @@ impl ClientHandle {
     /// `workspace`'s sounds now. [`ClientEvent::SoundsChanged`] says when to ask again.
     pub async fn sounds(&self, workspace: WorkspaceId) -> Result<SoundList> {
         Ok(Arc::new(self.shared.api.sounds(workspace).await?))
+    }
+
+    /// Whether sounds can be played in `workspace`'s voice rooms.
+    pub fn soundboard_is_on(&self, workspace: WorkspaceId) -> bool {
+        self.shared.soundboard.lock().on.contains(&workspace)
+    }
+
+    /// Turn the soundboard on or off for everyone in `workspace`: whoever manages it.
+    pub async fn set_soundboard(&self, workspace: WorkspaceId, enabled: bool) -> Result<()> {
+        let req = SetSoundboardRequest { enabled };
+        self.shared.api.set_soundboard(workspace, req).await?;
+        self.refresh_workspaces().await
+    }
+
+    /// Add `file` to `workspace`'s sounds: one mono Ogg Opus stream, no longer nor larger than
+    /// a sound may be. Whoever may add emoji.
+    pub async fn add_sound(
+        &self,
+        workspace: WorkspaceId,
+        name: SoundName,
+        emoji: Option<ReactionEmoji>,
+        file: Vec<u8>,
+    ) -> Result<SoundDto> {
+        let label = EditSoundRequest { name, emoji };
+        Ok(self.shared.api.add_sound(workspace, &label, file).await?)
+    }
+
+    /// Give `sound` another name and emoji: your own, or that of someone below you.
+    pub async fn edit_sound(
+        &self,
+        sound: &SoundDto,
+        name: SoundName,
+        emoji: Option<ReactionEmoji>,
+    ) -> Result<SoundDto> {
+        let (api, label) = (&self.shared.api, EditSoundRequest { name, emoji });
+        Ok(api.edit_sound(sound.workspace_id, sound.id, &label).await?)
+    }
+
+    /// Remove `sound`, for everyone and for good: the same people.
+    pub async fn remove_sound(&self, sound: &SoundDto) -> Result<()> {
+        Ok(self
+            .shared
+            .api
+            .remove_sound(sound.workspace_id, sound.id)
+            .await?)
+    }
+
+    /// The file of `sound`, to hear it outside a call. It isn't kept.
+    pub async fn sound_file(&self, sound: SoundId) -> Result<Arc<[u8]>> {
+        held_or_fetched(&self.shared, sound).await
     }
 
     /// Play `sound` to everyone in your call, you included: it comes back as anyone else's

@@ -19,6 +19,7 @@ impl ClientHandle {
             &shared.server_webhooks,
             &shared.server_welcome,
             &shared.server_mcp,
+            &shared.server_soundboard,
         ] {
             has.store(true, Ordering::Relaxed);
         }

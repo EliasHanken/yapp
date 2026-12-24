@@ -35,7 +35,9 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
-use yapp_protocol::soundboard::{PlaySoundRequest, SoundDto, SoundListResponse};
+use yapp_protocol::soundboard::{
+    EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
+};
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
 use yapp_protocol::voice_messages::{self, Waveform};
 
@@ -1703,6 +1705,62 @@ impl Api {
     ) -> Result<Option<Vec<u8>>, ApiError> {
         self.download(&format!("/v1/sounds/{id}"), Some(at_most))
             .await
+    }
+
+    /// Add `file` to `workspace`'s sounds, called and marked as `label` says.
+    pub(crate) async fn add_sound(
+        &self,
+        workspace: WorkspaceId,
+        label: &EditSoundRequest,
+        file: Vec<u8>,
+    ) -> Result<SoundDto, ApiError> {
+        let mut url = join(&self.base, &format!("/v1/workspaces/{workspace}/sounds"));
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("name", label.name.as_str());
+            if let Some(emoji) = &label.emoji {
+                q.append_pair("emoji", emoji.as_str());
+            }
+        }
+        let resp = self
+            .http
+            .change(Method::POST, url)?
+            .body(file)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn edit_sound(
+        &self,
+        workspace: WorkspaceId,
+        id: SoundId,
+        label: &EditSoundRequest,
+    ) -> Result<SoundDto, ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/sounds/{id}");
+        let resp = self.send_json(Method::PATCH, &path, label).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn remove_sound(
+        &self,
+        workspace: WorkspaceId,
+        id: SoundId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/sounds/{id}");
+        self.send(Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn set_soundboard(
+        &self,
+        workspace: WorkspaceId,
+        req: SetSoundboardRequest,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/soundboard");
+        self.send_json(Method::PUT, &path, &req).await.map(drop)
     }
 
     pub(crate) async fn play_sound(&self, req: &PlaySoundRequest) -> Result<(), ApiError> {

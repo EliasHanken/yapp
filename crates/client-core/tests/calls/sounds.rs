@@ -4,7 +4,7 @@
 use reqwest::Method;
 use tokio::sync::broadcast;
 use yapp_client_core::{KnownSounds, SoundList, SoundboardPrefs};
-use yapp_domain::{Role, Standing, UserId, WorkspaceId};
+use yapp_domain::{ReactionEmoji, Role, SoundName, Standing, UserId, WorkspaceId};
 use yapp_ogg_opus::Writer;
 use yapp_protocol::http::{LoginRequest, LoginResponse};
 use yapp_protocol::soundboard::SoundDto;
@@ -382,6 +382,54 @@ async fn while_trying_out_a_role_you_play_none(pool: PgPool) {
     p.alice.stop_trying_out();
     let plays = || async { p.alice.play_sound(p.horn.id).await.is_ok() };
     assert!(eventually(T, plays).await, "it took no turn of hers");
+}
+
+/// From the app itself, by someone in no call: only what they may, and everyone hears of it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn those_who_keep_the_sounds_add_change_and_remove_them(pool: PgPool) {
+    let p = Party::new(pool, FakeEngine::default()).await;
+    p.alice.leave_voice().await.unwrap();
+    let (alice, bob, workspace) = (&p.alice, &p.bob, p.board.workspace);
+    let name = |name| SoundName::parse(name).unwrap();
+    let party = ReactionEmoji::parse("🎉").unwrap();
+    let bob_knows = |label: (&'static str, Option<ReactionEmoji>)| {
+        eventually(T, move || {
+            let label = label.clone();
+            async move {
+                let sounds = known(bob).unwrap_or_default();
+                let mut labels = sounds.iter().map(|s| (s.name.as_str(), s.emoji.clone()));
+                labels.any(|l| l == label)
+            }
+        })
+    };
+
+    let bell = alice
+        .add_sound(workspace, name("Bell & all"), Some(party.clone()), blip(2))
+        .await
+        .unwrap();
+    assert_eq!(bell.created_by, Some(alice.user_id()));
+    assert!(bob_knows(("Bell & all", Some(party))).await);
+    assert_eq!(*alice.sound_file(bell.id).await.unwrap(), *blip(2));
+    let refused = bob.add_sound(workspace, name("mine"), None, blip(3)).await;
+    assert!(refused.is_err(), "a member may not");
+    let bad = alice.add_sound(workspace, name("no"), None, b"no".to_vec());
+    assert!(bad.await.is_err());
+
+    let gong = alice.edit_sound(&bell, name("Gong"), None).await.unwrap();
+    assert_eq!((gong.id, gong.name.as_str()), (bell.id, "Gong"));
+    assert!(bob_knows(("Gong", None)).await);
+    assert!(bob.remove_sound(&gong).await.is_err());
+    alice.remove_sound(&gong).await.unwrap();
+    assert_eq!(
+        *alice.sounds(workspace).await.unwrap(),
+        std::slice::from_ref(&p.horn)
+    );
+
+    assert!(alice.soundboard_is_on(workspace));
+    assert!(bob.set_soundboard(workspace, false).await.is_err());
+    alice.set_soundboard(workspace, false).await.unwrap();
+    assert!(!alice.soundboard_is_on(workspace), "at once");
+    assert!(eventually(T, || async { !bob.soundboard_is_on(workspace) }).await);
 }
 
 /// The sounds `of`'s call has, once known.
