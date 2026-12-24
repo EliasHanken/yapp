@@ -22,6 +22,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::in_view::in_view;
 
 mod line;
 
@@ -275,12 +276,15 @@ impl Render for StartDialog {
             .bg(c.bg)
             .text_color(c.text)
             .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                LABEL,
-                Some(WHERE_TO_RUN.into()),
-                icon_button("start-terminal-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
-                &t,
+            .child(in_view(
+                "start-terminal-top",
+                form::dialog_header(
+                    LABEL,
+                    Some(WHERE_TO_RUN.into()),
+                    icon_button("start-terminal-close", Icon::Close, "Close (Esc)", &t)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    &t,
+                ),
             ))
             .child(
                 div()
@@ -297,7 +301,8 @@ impl Render for StartDialog {
                     .font_family(MONO)
                     .child(self.command.clone()),
             )
-            .child(
+            .child(in_view(
+                "start-terminal-end",
                 div().flex().justify_end().child(
                     primary_button("start-terminal-copy", copy, true, &t)
                         .debug_selector(|| "start-terminal-copy".into())
@@ -308,7 +313,7 @@ impl Render for StartDialog {
                             cx.notify();
                         })),
                 ),
-            )
+            ))
     }
 }
 

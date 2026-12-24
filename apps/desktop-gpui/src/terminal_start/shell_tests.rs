@@ -279,8 +279,8 @@ fn the_line_makes_room_for_the_question(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
     let mut call = in_call(cx, Some(How::Told));
-    let narrow = px(crate::NARROWEST_WINDOW);
-    call.app.cx.simulate_resize(size(narrow, px(400.0)));
+    let (narrow, low) = (px(crate::NARROWEST_WINDOW), px(400.0));
+    call.app.cx.simulate_resize(size(narrow, low));
     call.app.cx.run_until_parked();
     let dock = call.app.cx.debug_bounds("call-controls").expect("the dock");
     let button = call
@@ -292,17 +292,30 @@ fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
     assert!(button.left() >= dock.left() && button.right() <= dock.right());
     assert!(dock.right() <= leave.left() && leave.right() <= narrow);
 
-    // As long as a path gets, without a space to break at.
+    // An ordinary line leaves the whole dialog in view.
+    (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
+    let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+    assert!(copy.right() <= narrow && copy.bottom() <= low, "{copy:?}");
+    call.app.cx.simulate_keystrokes("escape");
+    call.app.cx.run_until_parked();
+    assert!(!call.dialog_is_open());
+
+    // One with a very long path, without a space to break at, goes on below, and the dialog
+    // scrolls to Copy with the keys.
     call.app.cx.update(|_, cx| {
-        cx.global_mut::<TerminalStart>().data = Some(format!("/{}", "a".repeat(100)).into())
+        cx.global_mut::<TerminalStart>().data = Some(format!("/{}", "a".repeat(200)).into())
     });
     (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
     let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
     let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
     assert!(command.left() >= px(0.0) && command.right() <= narrow);
     assert!(
-        command.size.height > px(60.0),
-        "it goes on below: {command:?}"
+        command.bottom() <= copy.top() && copy.bottom() > low,
+        "{command:?} {copy:?}"
     );
-    assert!(copy.right() <= narrow && copy.bottom() <= px(400.0));
+    call.app.tab_to("Copy");
+    call.app.cx.run_until_parked();
+    let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+    assert!(copy.top() >= px(0.0) && copy.bottom() <= low, "{copy:?}");
+    assert!(copy.left() >= px(0.0) && copy.right() <= narrow, "{copy:?}");
 }
