@@ -21,7 +21,7 @@ pub const MAX_ICON_LETTERS: usize = 3;
 /// How long the look before this one can be put back.
 pub const LAST_LOOK_DAYS: i64 = 7;
 
-/// Most changes to one workspace's look in an hour, and to its name in a day.
+/// Most changes one person makes to a workspace's look in an hour, and to its name in a day.
 pub const MAX_LOOK_CHANGES_PER_HOUR: usize = 10;
 pub const MAX_NEW_NAMES_PER_DAY: usize = 5;
 

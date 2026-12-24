@@ -6,12 +6,14 @@
 //! - The look before this one stays for a week, and can be put back ([`put_back`]).
 //! - A picture is sent first and named by a look after. One no look shows is deleted with
 //!   its file ([`pictures`]).
-//! - The server's admins can take a reported look away, and then nobody changes it until
-//!   they allow it ([`take_away`], [`allow`]).
+//! - A report keeps how the workspace looked and what it was called ([`reported`]). The
+//!   server's admins can take the look away, or give the workspace another name, and then
+//!   nobody changes that until they allow it ([`take_away`], [`operator`], [`allow`]).
 
 pub mod http;
 pub mod operator;
 mod pictures;
+pub mod reported;
 
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
@@ -115,12 +117,13 @@ fn checked(look: LookDto) -> Result<LookDto, AppError> {
 struct State {
     look_version: i32,
     look_locked: bool,
+    name_locked: bool,
 }
 
 impl State {
     /// `workspace`'s, once it's the caller's turn there.
     async fn read(conn: &mut PgConnection, workspace: WorkspaceId) -> Result<State, AppError> {
-        let state = "SELECT look_version, look_locked FROM workspaces WHERE id = $1";
+        let state = "SELECT look_version, look_locked, name_locked FROM workspaces WHERE id = $1";
         sqlx::query_as(state)
             .bind(workspace.as_uuid())
             .fetch_optional(conn)
@@ -242,7 +245,7 @@ async fn change(
             unused: Vec::new(),
         });
     }
-    LOOKS.ensure_rested(&mut tx, workspace).await?;
+    LOOKS.ensure_rested(&mut tx, actor, workspace).await?;
     pictures::ensure_sent(&mut tx, workspace, &new).await?;
     let dropped = replace(&mut tx, actor, workspace, &new).await?;
     let detail = parts_changed(&before.look, &new);
@@ -362,7 +365,7 @@ async fn put_back(
     if page(&mut tx, workspace).await?.last.is_none() {
         return Err(AppError::NotFound);
     }
-    LOOKS.ensure_rested(&mut tx, workspace).await?;
+    LOOKS.ensure_rested(&mut tx, actor, workspace).await?;
     let swapped = sqlx::query(
         "UPDATE workspace_looks SET is_last = NOT is_last, \
          changed_by = CASE WHEN is_last THEN $2 ELSE changed_by END, \
@@ -400,7 +403,10 @@ async fn rename(
     if before == name.as_str() {
         return Ok(false);
     }
-    NAMES.ensure_rested(&mut tx, workspace).await?;
+    if State::read(&mut tx, workspace).await?.name_locked {
+        return Err(AppError::Forbidden);
+    }
+    NAMES.ensure_rested(&mut tx, actor, workspace).await?;
     sqlx::query("UPDATE workspaces SET name = $2 WHERE id = $1")
         .bind(workspace.as_uuid())
         .bind(name.as_str())
@@ -413,8 +419,9 @@ async fn rename(
     Ok(true)
 }
 
-/// How often something may be done in a workspace, whoever does it. Counted in its log, so
-/// neither a second account nor a restart starts it again.
+/// How often one person may do something in a workspace. Counted in its log, so a restart
+/// doesn't start it again, and for each on their own: nobody who may change the look can
+/// keep whoever runs the place from putting it right.
 struct Rest {
     action: AuditAction,
     most: usize,
@@ -437,15 +444,17 @@ impl Rest {
     async fn ensure_rested(
         &self,
         tx: &mut PgConnection,
+        actor: UserId,
         workspace: WorkspaceId,
     ) -> Result<(), AppError> {
-        // The oldest of the last `most`: once that's long enough ago, there is room for one.
+        // The oldest of their last `most`: once that's long enough ago, there is room for one.
         let oldest: Option<OffsetDateTime> = sqlx::query_scalar(
             "SELECT created_at FROM audit_log WHERE workspace_id = $1 AND action = $2 \
-             ORDER BY id DESC OFFSET $3 LIMIT 1",
+             AND actor_id = $3 ORDER BY id DESC OFFSET $4 LIMIT 1",
         )
         .bind(workspace.as_uuid())
         .bind(moderation::action_name(self.action))
+        .bind(actor.as_uuid())
         .bind(i64::try_from(self.most.saturating_sub(1)).unwrap_or(i64::MAX))
         .fetch_optional(tx)
         .await?;
@@ -488,12 +497,14 @@ pub(crate) async fn take_away(
     Ok(pictures.into_iter().map(LookPictureId::from_uuid).collect())
 }
 
-/// Let `workspace` choose a look again.
+/// Let `workspace` choose a look and a name again.
 pub async fn allow(pool: &PgPool, workspace: WorkspaceId) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     moderation::lock_bans(&mut tx, workspace, BanLock::Change).await?;
-    if State::read(&mut tx, workspace).await?.look_locked {
-        sqlx::query("UPDATE workspaces SET look_locked = false WHERE id = $1")
+    let state = State::read(&mut tx, workspace).await?;
+    if state.look_locked || state.name_locked {
+        let open = "UPDATE workspaces SET look_locked = false, name_locked = false WHERE id = $1";
+        sqlx::query(open)
             .bind(workspace.as_uuid())
             .execute(&mut *tx)
             .await?;
@@ -502,50 +513,6 @@ pub async fn allow(pool: &PgPool, workspace: WorkspaceId) -> Result<(), AppError
     }
     tx.commit().await?;
     Ok(())
-}
-
-/// Workspaces as the server's admins are shown them in a report.
-pub(crate) struct Reported {
-    pub name: String,
-    pub look: LookDto,
-    pub version: i32,
-    pub locked: bool,
-}
-
-/// `workspaces` as they look now.
-pub(crate) async fn reported(
-    conn: &mut PgConnection,
-    workspaces: &[Uuid],
-) -> Result<std::collections::HashMap<Uuid, Reported>, AppError> {
-    #[derive(FromRow)]
-    struct Row {
-        id: Uuid,
-        name: String,
-        #[sqlx(flatten)]
-        state: State,
-        #[sqlx(flatten)]
-        look: Stored,
-    }
-    let rows: Vec<Row> = sqlx::query_as(concat!(
-        "SELECT w.id, w.name, w.look_version, w.look_locked, ",
-        look_columns!("l"),
-        "FROM workspaces w \
-         LEFT JOIN workspace_looks l ON l.workspace_id = w.id AND NOT l.is_last \
-         WHERE w.id = ANY($1)",
-    ))
-    .bind(workspaces)
-    .fetch_all(conn)
-    .await?;
-    let reported = |row: Row| Reported {
-        name: row.name,
-        look: row.look.look(),
-        version: row.state.look_version,
-        locked: row.state.look_locked,
-    };
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.id, reported(row)))
-        .collect())
 }
 
 #[cfg(test)]

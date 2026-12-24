@@ -484,11 +484,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
                 .to_owned()
         }
         AuditAction::LookAllowed => {
-            "The server's admins allow a new icon and banner again".to_owned()
+            "The server's admins allow a new icon, banner and name again".to_owned()
         }
         AuditAction::WorkspaceRenamed => {
             format!("{actor} renamed the workspace {}", entry.detail)
         }
+        AuditAction::NameRemoved => format!(
+            "The server's admins named the workspace {}. Nobody can change that until they allow it",
+            entry.detail
+        ),
         // The detail is "#<channel>: seen by …", and what's limited there.
         AuditAction::ChannelAccessChanged => {
             format!("{actor} changed who can use {}", entry.detail)
@@ -673,6 +677,11 @@ mod tests {
             (
                 entry(WorkspaceRenamed, None, "Owls to Night Owls"),
                 "Alice renamed the workspace Owls to Night Owls",
+            ),
+            (
+                entry(NameRemoved, None, "Workspace"),
+                "The server's admins named the workspace Workspace. Nobody can change that until \
+                 they allow it",
             ),
             (
                 entry(ChannelAccessChanged, None, "#design: seen by everyone"),

@@ -93,6 +93,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LookRemoved => "look_removed",
         AuditAction::LookAllowed => "look_allowed",
         AuditAction::WorkspaceRenamed => "workspace_renamed",
+        AuditAction::NameRemoved => "name_removed",
         AuditAction::ChannelAccessChanged => "channel_access_changed",
         AuditAction::ChannelClosed => "channel_closed",
         AuditAction::Unknown => "unknown",

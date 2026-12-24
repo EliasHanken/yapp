@@ -2712,6 +2712,7 @@ fn report_types() {
                     note: "worried".into(),
                     at: datetime!(2026-12-18 09:00:00 UTC),
                     friend_request_sent_at: None,
+                    seen: None,
                 }],
                 snapshot: Some(ReportSnapshotDto {
                     author: Some(user()),
@@ -4492,6 +4493,7 @@ fn golden_look() {
             AuditAction::LookRemoved,
             AuditAction::LookAllowed,
             AuditAction::WorkspaceRenamed,
+            AuditAction::NameRemoved,
         ],
     );
     let workspace_id = WorkspaceId::from_uuid(uid(2));
@@ -4522,14 +4524,20 @@ fn golden_look() {
                 note: String::new(),
                 at: datetime!(2026-12-23 21:00:00 UTC),
                 friend_request_sent_at: None,
+                seen: Some(SeenLookDto {
+                    name: "Owls".into(),
+                    look: pictures.clone(),
+                }),
             }],
             snapshot: None,
             look: Some(WorkspaceLookDto {
                 workspace_id,
                 name: "Night Owls".into(),
-                look: pictures,
+                look: LookDto::default(),
+                last: Some(pictures),
                 changed_since: true,
                 locked: true,
+                name_locked: true,
             }),
         },
     );

@@ -3,6 +3,8 @@
 //! that was reported. And its name.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/apps.rs"]
+mod apps;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -13,13 +15,15 @@ use support::{Ctx, PW, error_code};
 use time::{Duration, OffsetDateTime};
 use yapp_domain::{
     BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, IconShape, LookPictureId, MAX_ICON_BYTES,
-    ProfileColour, UserId, WorkspaceId,
+    ProfileColour, UserId, WorkspaceId, WorkspaceName,
 };
-use yapp_picture_notes::samples::{PLACE, png_chunk};
+use yapp_picture_notes::Kind;
+use yapp_picture_notes::samples::{PLACE, plain, png_chunk};
+use yapp_protocol::ai_tokens::AiTokenCreatedResponse;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, AuditLogResponse, ListWorkspacesResponse, WorkspaceDto};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto};
-use yapp_protocol::reports::{ReportGroupDto, ReportsResponse};
+use yapp_protocol::reports::{ReportGroupDto, ReportsResponse, SeenLookDto};
 use yapp_protocol::version::DIRECTORY;
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
@@ -223,6 +227,19 @@ impl Ctx {
         self.post_json(admin, &path, &body).await.status()
     }
 
+    /// Everyone here may change the look now, or not any more.
+    async fn everyone_changes_the_look(&self, may: bool) {
+        let how = if may { "array_append" } else { "array_remove" };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE workspace_roles SET switches = {how}(switches, 'change_look') \
+             WHERE workspace_id = $1 AND builtin = 'everyone'"
+        )))
+        .bind(self.s.ws_a.as_uuid())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
     /// Move everything in the workspace's log `by` back.
     async fn log_was(&self, by: Duration) {
         sqlx::query("UPDATE audit_log SET created_at = created_at - $1")
@@ -297,14 +314,7 @@ async fn only_those_with_the_switch_change_it(pool: PgPool) {
     }
     c.looks(&ada, &teal(), 0).await;
 
-    sqlx::query(
-        "UPDATE workspace_roles SET switches = array_append(switches, 'change_look') \
-         WHERE workspace_id = $1 AND builtin = 'everyone'",
-    )
-    .bind(c.s.ws_a.as_uuid())
-    .execute(&c.pool)
-    .await
-    .unwrap();
+    c.everyone_changes_the_look(true).await;
     let picture = c.sent(&bob, "icon", icon()).await;
     c.looks(&bob, &with_icon(picture), 1).await;
     assert_eq!(
@@ -523,18 +533,19 @@ async fn old_looks_and_unused_pictures_are_forgotten(pool: PgPool) {
     assert_eq!(c.put_back(&alice, 3).await.status(), StatusCode::NOT_FOUND);
 }
 
-/// Ten changes an hour and five names a day for the workspace, whoever makes them.
+/// Ten changes an hour and five names a day for each person; what one uses up, another
+/// still has.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_look_and_a_name_rest(pool: PgPool) {
     let c = Ctx::new(pool).await;
-    let alice = c.login("alice").await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let (_, ada) = c.person("ada", "admin").await;
+    c.everyone_changes_the_look(true).await;
     let looks = [teal(), LookDto::default()];
     for n in 0..10_u32 {
-        let who = if n % 2 == 0 { &alice } else { &ada };
-        c.looks(who, &looks[n as usize % 2], n).await;
+        c.looks(&bob, &looks[n as usize % 2], n).await;
     }
-    let r = c.set(&ada, &teal(), 10).await;
+    let r = c.set(&bob, &teal(), 10).await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     let wait: u64 = r.headers()["retry-after"]
         .to_str()
@@ -543,21 +554,26 @@ async fn a_look_and_a_name_rest(pool: PgPool) {
         .unwrap();
     assert!((3500..=3601).contains(&wait), "{wait}");
     assert_eq!(
-        c.put_back(&alice, 10).await.status(),
+        c.put_back(&bob, 10).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
+    c.looks(&alice, &teal(), 10).await;
+    let r = c.put_back(&alice, 11).await;
+    assert_eq!(r.status(), StatusCode::OK, "whoever runs it puts it right");
 
     for n in 0..5 {
-        let r = c.rename(&alice, &format!("Owls {n}")).await;
+        let r = c.rename(&ada, &format!("Owls {n}")).await;
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
-    let again = c.rename(&alice, "Owls 4").await;
+    let again = c.rename(&ada, "Owls 4").await;
     assert_eq!(again.status(), StatusCode::NO_CONTENT, "it's called that");
     let r = c.rename(&ada, "Owls").await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let r = c.rename(&alice, "Night Owls").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
 
     c.log_was(Duration::minutes(61)).await;
-    c.looks(&ada, &teal(), 10).await;
+    c.looks(&bob, &teal(), 12).await;
     let r = c.rename(&ada, "Owls").await;
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS, "a day for names");
     c.log_was(Duration::DAY).await;
@@ -669,45 +685,309 @@ async fn the_servers_admins_take_a_reported_look_away(pool: PgPool) {
     assert_eq!(said, expected);
 }
 
-/// Whoever runs the server does the same from its own program.
+/// A report keeps what was seen: changed twice since, the look and its picture are still
+/// there to judge, and once it's dismissed the picture goes like any other.
 #[sqlx::test(migrations = "./migrations")]
-async fn the_operator_takes_a_reported_look_away(pool: PgPool) {
-    let (c, files) = with_files(pool).await;
+async fn a_report_keeps_the_look_and_the_name(pool: PgPool) {
+    let c = Ctx::new(pool).await;
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let admin = c.admin("root").await;
+    let name = c.listed(&bob).await.name;
     let owl = c.sent(&alice, "icon", icon()).await;
     c.looks(&alice, &with_icon(owl), 0).await;
-    assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
     assert_eq!(c.report_look(&bob, ws).await, StatusCode::NO_CONTENT);
-    let waiting = operator::waiting(&c.pool).await.unwrap();
-    assert_eq!((waiting.len(), waiting[0].workspace), (1, ws.as_uuid()));
-    assert_eq!(waiting[0].reasons, ["hate"]);
-    assert!(!waiting[0].changed_since && waiting[0].notes.is_empty());
+    let look = |groups: &[ReportGroupDto]| groups[0].look.clone().unwrap();
+    assert!(!look(&c.reported(&admin).await).changed_since);
 
+    let r = c.rename(&alice, "Night Owls").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let now = look(&c.reported(&admin).await);
+    assert!(now.changed_since, "another name");
+    assert_eq!(c.rename(&alice, &name).await.status(), 204);
+    assert!(!look(&c.reported(&admin).await).changed_since);
+
+    c.looks(&alice, &teal(), 1).await;
+    c.looks(&alice, &LookDto::default(), 2).await;
+    let later = OffsetDateTime::now_utc() + Duration::hours(2);
+    assert_eq!(sweep(&c.pool, later).await.unwrap(), []);
+    assert_eq!(c.sees_picture(&admin, owl).await, StatusCode::OK);
+    let groups = c.reported(&admin).await;
+    let seen = SeenLookDto {
+        name: name.clone(),
+        look: with_icon(owl),
+    };
+    assert_eq!(groups[0].reports[0].seen, Some(seen.clone()));
+    let now = look(&groups);
+    assert!(now.changed_since && now.look.is_made_up());
+    assert_eq!((now.name, now.last), (name, Some(teal())));
+
+    let done = c.resolve(&admin, &groups[0], "dismiss").await;
+    assert_eq!(done, StatusCode::NO_CONTENT);
+    assert_eq!(c.sees_picture(&admin, owl).await, StatusCode::NOT_FOUND);
+    assert_eq!(sweep(&c.pool, later).await.unwrap(), [owl]);
+}
+
+/// A report that's dismissed changes nothing: the look it was about can be put back.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dismissed_look_can_be_put_back(pool: PgPool) {
+    let (c, files) = with_files(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let admin = c.admin("root").await;
+    let owl = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(owl), 0).await;
+    assert_eq!(c.report_look(&bob, c.s.ws_a).await, StatusCode::NO_CONTENT);
+    c.looks(&alice, &teal(), 1).await;
+    let groups = c.reported(&admin).await;
+    let done = c.resolve(&admin, &groups[0], "dismiss").await;
+    assert_eq!(done, StatusCode::NO_CONTENT);
+    assert_eq!(c.put_back(&alice, 2).await.status(), StatusCode::OK);
+    assert_eq!(c.listed(&bob).await.look, with_icon(owl));
+    assert_eq!(c.sees_picture(&bob, owl).await, StatusCode::OK);
+    assert!(stored(&files, owl).await);
+}
+
+/// Whoever runs the server does the same from its own program, and the running server tells
+/// everyone there.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operator_takes_a_reported_look_away(pool: PgPool) {
+    let files = tempfile::tempdir().unwrap();
+    let config = Config {
+        objects_dir: files.path().to_owned(),
+        looks_every: std::time::Duration::from_millis(20),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let objects = ObjectStore::local(files.path());
-    operator::take_away(&c.pool, &objects, ws).await.unwrap();
+    let nothing = operator::waiting(&c.pool).await.unwrap();
+    assert_eq!(
+        operator::describe(&nothing, &objects),
+        "no look is reported\n"
+    );
+    let owl = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(owl), 0).await;
+    let name = c.listed(&bob).await.name;
+    let body = json!({
+        "look": { "workspace_id": ws }, "reason": "hate", "note": "see\nthe \u{1b}[2Jowl",
+    });
+    let r = c.post_json(&bob, "/v1/reports", &body).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let drawn = LookDto {
+        icon: IconDto::Letters {
+            letters: "NO".into(),
+        },
+        banner: BannerDto::Drawn,
+        ..teal()
+    };
+    c.looks(&alice, &drawn, 1).await;
+    let waiting = operator::waiting(&c.pool).await.unwrap();
+    let file = objects.path(&owl.to_string());
+    assert!(file.is_file());
+    assert_eq!(
+        operator::describe(&waiting, &objects),
+        format!(
+            "{name:?} ({ws}): hate, changed since\n  \
+             they wrote: \"see\\nthe \\u{{1b}}[2Jowl\"\n  \
+             reported: {name:?}, icon {file}, teal\n  \
+             now: {name:?}, letters \"NO\", a drawn banner, teal\n  \
+             can be put back: icon {file}, teal\n",
+            file = file.display()
+        )
+    );
+
+    let mut bobs = c.gateway_with(&bob, &[DIRECTORY]).await;
+    let left = operator::take_away(&c.pool, &objects, ws).await.unwrap();
+    assert_eq!(left, []);
+    support::next_matching(&mut bobs, "directory.changed", |f| {
+        matches!(f, ServerFrame::DirectoryChanged).then_some(())
+    })
+    .await;
     assert!(!stored(&files, owl).await);
     assert!(c.listed(&bob).await.look.is_made_up());
     assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
-    let r = c.set(&alice, &teal(), 2).await;
+    let r = c.set(&alice, &teal(), 3).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     operator::allow(&c.pool, ws).await.unwrap();
-    c.looks(&alice, &teal(), 2).await;
+    c.looks(&alice, &teal(), 3).await;
 }
 
-/// Pictures sent and never used don't pile up.
+/// A picture whose file can't be deleted is named, not passed over.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operator_hears_of_files_left_behind(pool: PgPool) {
+    let (c, files) = with_files(pool).await;
+    let alice = c.login("alice").await;
+    let owl = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(owl), 0).await;
+    let objects = ObjectStore::local(files.path());
+    // A folder in the file's place can't be deleted as a file.
+    let file = objects.path(&owl.to_string());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let left = operator::take_away(&c.pool, &objects, c.s.ws_a).await;
+    assert_eq!(left.unwrap(), [owl]);
+}
+
+/// A name that was reported is replaced, for everyone, and stays so until it's allowed.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operator_replaces_a_reported_name(pool: PgPool) {
+    let config = Config {
+        looks_every: std::time::Duration::from_millis(20),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    c.looks(&alice, &teal(), 0).await;
+    assert_eq!(c.report_look(&bob, ws).await, StatusCode::NO_CONTENT);
+    let mut bobs = c.gateway_with(&bob, &[DIRECTORY]).await;
+    let name = WorkspaceName::parse("Workspace").unwrap();
+    operator::rename(&c.pool, ws, &name).await.unwrap();
+    support::next_matching(&mut bobs, "directory.changed", |f| {
+        matches!(f, ServerFrame::DirectoryChanged).then_some(())
+    })
+    .await;
+    let listed = c.listed(&bob).await;
+    assert_eq!((listed.name.as_str(), listed.look), ("Workspace", teal()));
+    assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
+    let r = c.rename(&alice, "Owls").await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    c.looks(&alice, &LookDto::default(), 1).await;
+    operator::allow(&c.pool, ws).await.unwrap();
+    assert_eq!(c.rename(&alice, "Owls").await.status(), 204);
+    use AuditAction::{LookAllowed, LookChanged, NameRemoved, WorkspaceRenamed};
+    let said: Vec<_> = c.log(&alice).await.into_iter().map(|e| e.0).collect();
+    let expected = [
+        WorkspaceRenamed,
+        LookAllowed,
+        LookChanged,
+        NameRemoved,
+        LookChanged,
+    ];
+    assert_eq!(said, expected);
+}
+
+/// Pictures sent and never used don't pile up, and don't keep others from sending theirs.
 #[sqlx::test(migrations = "./migrations")]
 async fn only_so_many_pictures_wait_to_be_used(pool: PgPool) {
     let c = Ctx::new(pool).await;
-    let alice = c.login("alice").await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    c.everyone_changes_the_look(true).await;
     sqlx::query(
-        "INSERT INTO look_pictures (id, workspace_id, place, content_type, size) \
-         SELECT gen_random_uuid(), $1, 'icon', 'image/png', 1 FROM generate_series(1, 20)",
+        "INSERT INTO look_pictures (id, workspace_id, place, content_type, size, sent_by) \
+         SELECT gen_random_uuid(), $1, 'icon', 'image/png', 1, $2 FROM generate_series(1, 20)",
     )
     .bind(c.s.ws_a.as_uuid())
+    .bind(c.s.bob.as_uuid())
     .execute(&c.pool)
     .await
     .unwrap();
-    let r = c.send_picture(&alice, "icon", icon()).await;
+    let r = c.send_picture(&bob, "icon", icon()).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    c.sent(&alice, "icon", icon()).await;
+}
+
+/// What someone may do is asked again when they save: a picture sent before counts for
+/// nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_switch_taken_after_the_picture_was_sent(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let bob = c.login("bob").await;
+    c.everyone_changes_the_look(true).await;
+    let owl = c.sent(&bob, "icon", icon()).await;
+    c.everyone_changes_the_look(false).await;
+    let r = c.set(&bob, &with_icon(owl), 0).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(c.listed(&bob).await.look.is_made_up());
+}
+
+/// The look is for people: a bot's and an AI's token don't read or change it.
+#[sqlx::test(migrations = "./migrations")]
+async fn no_bot_or_ai_changes_the_look(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let owl = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(owl), 0).await;
+    c.everyone_changes_the_look(true).await;
+    let bot = c.bot_app(&alice, "com.example.painter", &["messages:read"], "");
+    let bot = bot.await.token;
+    let ws = c.s.ws_a;
+    let on = json!({ "enabled": true });
+    let tools = format!("/v1/workspaces/{ws}/ai-tools");
+    let r = c.ask_json(&alice, Method::PUT, &tools, &on).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let mint = json!({ "workspace_id": ws, "name": "My AI", "password": PW });
+    let made = c.post_json(&alice, "/v1/account/ai-tokens", &mint).await;
+    let made: AiTokenCreatedResponse = made.json().await.unwrap();
+    for (who, token) in [("bot", bot.as_str()), ("AI", made.secret.as_str())] {
+        let refused = StatusCode::UNAUTHORIZED;
+        let read = c.get(token, &c.look_path()).await;
+        assert_eq!(read.status(), refused, "{who}");
+        assert_eq!(c.set(token, &teal(), 1).await.status(), refused, "{who}");
+        assert_eq!(c.put_back(token, 1).await.status(), refused, "{who}");
+        let sent = c.send_picture(token, "icon", icon()).await;
+        assert_eq!(sent.status(), refused, "{who}");
+        assert_eq!(c.sees_picture(token, owl).await, refused, "{who}");
+        assert_eq!(c.rename(token, "Bots").await.status(), refused, "{who}");
+        assert_eq!(c.report_look(token, ws).await, refused, "{who}");
+    }
+    assert_eq!(c.look_page(&alice).await.version, 1);
+}
+
+/// `plain`, a picture of any of the kinds, as one of `width` × `height`: only where its
+/// size is written is changed, and nobody here looks at its pixels.
+fn sized(kind: Kind, width: u16, height: u16) -> Vec<u8> {
+    let mut picture = plain(kind).to_vec();
+    match kind {
+        Kind::Jpeg => {
+            // A frame's header: its marker, its length, the bits of a sample, then the size.
+            let frame = picture
+                .windows(2)
+                .position(|two| two[0] == 0xFF && (0xC0..=0xC2).contains(&two[1]))
+                .unwrap();
+            picture[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+            picture[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
+        }
+        Kind::Gif => {
+            picture[6..8].copy_from_slice(&width.to_le_bytes());
+            picture[8..10].copy_from_slice(&height.to_le_bytes());
+        }
+        Kind::WebP => match &picture[12..16] {
+            b"VP8 " => {
+                picture[26..28].copy_from_slice(&width.to_le_bytes());
+                picture[28..30].copy_from_slice(&height.to_le_bytes());
+            }
+            b"VP8L" => {
+                let sides = u32::from(width - 1) | (u32::from(height - 1) << 14);
+                let more = u32::from_le_bytes(picture[21..25].try_into().unwrap()) & (0xF << 28);
+                picture[21..25].copy_from_slice(&(sides | more).to_le_bytes());
+            }
+            other => panic!("{other:?}"),
+        },
+        Kind::Png | Kind::Other => unreachable!("see `still`"),
+    }
+    picture
+}
+
+/// Not only PNGs: every kind the app shows can be an icon and a banner.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_look_takes_every_kind_of_still_picture(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let side = u16::try_from(ICON_SIDE).unwrap();
+    let wide = (BANNER_WIDTH as u16, BANNER_HEIGHT as u16);
+    for (kind, content_type) in [
+        (Kind::Jpeg, "image/jpeg"),
+        (Kind::Gif, "image/gif"),
+        (Kind::WebP, "image/webp"),
+    ] {
+        for (place, (width, height)) in [("icon", (side, side)), ("banner", wide)] {
+            let id = c.sent(&alice, place, sized(kind, width, height)).await;
+            let r = c.get(&alice, &format!("/v1/look-pictures/{id}")).await;
+            assert_eq!(r.headers()["content-type"], content_type, "{place}");
+        }
+        let wrong = c.send_picture(&alice, "icon", sized(kind, side, side + 1));
+        assert_eq!(wrong.await.status(), StatusCode::BAD_REQUEST, "{kind:?}");
+    }
 }

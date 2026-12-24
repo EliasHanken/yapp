@@ -22,8 +22,19 @@ use crate::{invites, pictures, standing, workspaces};
 /// How long a picture no look shows is kept from when it was sent.
 const UNUSED_KEPT: Duration = Duration::HOUR;
 
-/// Most pictures of one workspace that no look shows.
+/// Most pictures one person sent for a workspace that no look shows.
 const MAX_UNUSED: i64 = 20;
+
+/// Whether the picture `p` is wanted: a look shows it, or one that was reported did and
+/// whoever judges the report has to see it.
+macro_rules! wanted {
+    () => {
+        "(EXISTS (SELECT 1 FROM workspace_looks l WHERE p.id IN (l.icon_picture, l.banner_picture)) \
+         OR EXISTS (SELECT 1 FROM reports r WHERE r.look_of = p.workspace_id \
+             AND r.status = 'open' \
+             AND p.id::text IN (r.look #>> '{icon,picture}', r.look #>> '{banner,picture}')))"
+    };
+}
 
 /// How often [`sweep`] runs.
 const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -65,16 +76,22 @@ impl Place {
     }
 }
 
-/// `workspace` takes a picture for its look now.
-async fn ensure_room(conn: &mut PgConnection, workspace: WorkspaceId) -> Result<(), AppError> {
+/// `workspace` takes a picture for its look from `actor` now.
+async fn ensure_room(
+    conn: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+) -> Result<(), AppError> {
     if State::read(&mut *conn, workspace).await?.look_locked {
         return Err(AppError::Forbidden);
     }
-    let unused: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM look_pictures p WHERE p.workspace_id = $1 AND NOT EXISTS \
-         (SELECT 1 FROM workspace_looks l WHERE p.id IN (l.icon_picture, l.banner_picture))",
-    )
+    let unused: i64 = sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM look_pictures p \
+         WHERE p.workspace_id = $1 AND p.sent_by = $2 AND NOT ",
+        wanted!(),
+    ))
     .bind(workspace.as_uuid())
+    .bind(actor.as_uuid())
     .fetch_one(conn)
     .await?;
     if unused >= MAX_UNUSED {
@@ -97,7 +114,7 @@ pub(super) async fn take_in(
         // Before taking it in: those who may not send nothing to storage.
         let mut conn = state.pool.acquire().await?;
         standing::ensure_may(&mut conn, actor, workspace, Power::ChangeLook).await?;
-        ensure_room(&mut conn, workspace).await?;
+        ensure_room(&mut conn, actor, workspace).await?;
     }
     let id = LookPictureId::new();
     let (key, needed) = (id.to_string(), place.needed());
@@ -120,7 +137,7 @@ pub(super) async fn take_in(
             let size = i64::try_from(screened.size).map_err(|e| AppError::Internal(e.into()))?;
             let mut tx = pool.begin().await?;
             standing::take_turn(&mut tx, actor, workspace, Power::ChangeLook).await?;
-            ensure_room(&mut tx, workspace).await?;
+            ensure_room(&mut tx, actor, workspace).await?;
             sqlx::query(
                 "INSERT INTO look_pictures (id, workspace_id, place, content_type, size, sent_by) \
                  VALUES ($1, $2, $3, $4, $5, $6)",
@@ -174,18 +191,18 @@ pub(super) async fn ensure_sent(
     Ok(())
 }
 
-/// Forget `dropped`, pictures of a look of `workspace` that's gone, unless another look
-/// shows them. Returns those forgotten, whose files can go once `tx` is committed.
+/// Forget `dropped`, pictures of a look of `workspace` that's gone, unless they're still
+/// [`wanted`]. Returns those forgotten, whose files can go once `tx` is committed.
 pub(super) async fn forget_unused(
     tx: &mut PgConnection,
     workspace: WorkspaceId,
     dropped: &[Uuid],
 ) -> Result<Vec<LookPictureId>, AppError> {
-    let unused: Vec<Uuid> = sqlx::query_scalar(
-        "DELETE FROM look_pictures p WHERE p.workspace_id = $1 AND p.id = ANY($2) \
-         AND NOT EXISTS (SELECT 1 FROM workspace_looks l \
-             WHERE p.id IN (l.icon_picture, l.banner_picture)) RETURNING p.id",
-    )
+    let unused: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "DELETE FROM look_pictures p WHERE p.workspace_id = $1 AND p.id = ANY($2) AND NOT ",
+        wanted!(),
+        " RETURNING p.id",
+    ))
     .bind(workspace.as_uuid())
     .bind(dropped)
     .fetch_all(tx)
@@ -193,13 +210,19 @@ pub(super) async fn forget_unused(
     Ok(unused.into_iter().map(LookPictureId::from_uuid).collect())
 }
 
-/// Delete the files of `pictures`, which nothing names any more.
-pub(crate) async fn delete_files(objects: &ObjectStore, pictures: &[LookPictureId]) {
+/// Delete the files of `pictures`, which nothing names any more. Returns those still there.
+pub(crate) async fn delete_files(
+    objects: &ObjectStore,
+    pictures: &[LookPictureId],
+) -> Vec<LookPictureId> {
+    let mut left = Vec::new();
     for picture in pictures {
         if let Err(e) = objects.delete(&picture.to_string()).await {
             tracing::warn!(error = %e, %picture, "deleting an unused look's picture failed");
+            left.push(*picture);
         }
     }
+    left
 }
 
 /// A picture for `viewer`: a member of its workspace, or an admin of the server while a
@@ -232,8 +255,8 @@ pub(super) async fn send(
     pictures::send(state, &id.to_string(), &content_type, size).await
 }
 
-/// Forget looks that can't be put back any more by `now`, then every picture no look shows,
-/// sent more than an hour before. Returns those pictures, whose files can go.
+/// Forget looks that can't be put back any more by `now`, then every picture that isn't
+/// [`wanted`], sent more than an hour before. Returns those pictures, whose files can go.
 pub async fn sweep(pool: &PgPool, now: OffsetDateTime) -> Result<Vec<LookPictureId>, AppError> {
     sqlx::query(
         "DELETE FROM workspace_looks last USING workspace_looks now \
@@ -243,11 +266,11 @@ pub async fn sweep(pool: &PgPool, now: OffsetDateTime) -> Result<Vec<LookPicture
     .bind(now - Duration::days(LAST_LOOK_DAYS))
     .execute(pool)
     .await?;
-    let unused: Vec<Uuid> = sqlx::query_scalar(
-        "DELETE FROM look_pictures p WHERE p.created_at <= $1 AND NOT EXISTS \
-         (SELECT 1 FROM workspace_looks l WHERE p.id IN (l.icon_picture, l.banner_picture)) \
-         RETURNING p.id",
-    )
+    let unused: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "DELETE FROM look_pictures p WHERE p.created_at <= $1 AND NOT ",
+        wanted!(),
+        " RETURNING p.id",
+    ))
     .bind(now - UNUSED_KEPT)
     .fetch_all(pool)
     .await?;
@@ -264,7 +287,9 @@ pub(crate) fn spawn_sweeper(state: AppState) {
                 () = state.shutdown.cancelled() => return,
             }
             match sweep(&state.pool, OffsetDateTime::now_utc()).await {
-                Ok(unused) => delete_files(&state.objects, &unused).await,
+                Ok(unused) => {
+                    delete_files(&state.objects, &unused).await;
+                }
                 Err(e) => tracing::warn!(error = %e, "sweeping looks failed"),
             }
         }
