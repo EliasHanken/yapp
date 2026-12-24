@@ -712,6 +712,7 @@ pub async fn add_panel(
 ) -> Result<(StatusCode, Json<PanelDto>), AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
     let added = panels::add(&state, session.user.id, channel, req).await?;
     Ok((StatusCode::CREATED, Json(added)))
 }
@@ -747,6 +748,7 @@ pub async fn change_panel(
     let channel = parse_id::<ChannelId>(&channel)?;
     let panel = (parse_id::<InstallationId>(&installation)?, panel.as_str());
     let Json(req) = body.map_err(json_error)?;
+    state.limit_change(session.user.id)?;
     panels::change(&state, session.user.id, channel, panel, req)
         .await
         .map(Json)
@@ -760,6 +762,7 @@ pub async fn remove_panel(
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let panel = (parse_id::<InstallationId>(&installation)?, panel.as_str());
+    state.limit_change(session.user.id)?;
     panels::remove(&state, session.user.id, channel, panel).await?;
     Ok(StatusCode::NO_CONTENT)
 }

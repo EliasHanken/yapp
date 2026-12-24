@@ -19,12 +19,12 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code, next_matching};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::apps::{BotSelfDto, InstallAppResponse};
 use yapp_protocol::events::Event;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, ErrorBody, MessageDto};
-use yapp_protocol::interactions::{InteractResponse, InteractionAction};
+use yapp_protocol::interactions::{BotAnswerResponse, InteractResponse, InteractionAction};
 use yapp_protocol::panels::*;
 use yapp_protocol::widgets::WidgetsResponse;
 use yapp_server::app::Config;
@@ -209,9 +209,14 @@ impl Game {
 
     /// Its bot can't read the general channel any more.
     async fn keep_the_bot_out(&self) {
+        self.keep_out(self.app.installation.bot.id).await;
+    }
+
+    /// `who` can't read the general channel any more, and nothing told anyone.
+    async fn keep_out(&self, who: UserId) {
         sqlx::query("INSERT INTO channel_bans (channel_id, user_id) VALUES ($1, $2)")
             .bind(self.c.s.a_general.as_uuid())
-            .bind(self.app.installation.bot.id.as_uuid())
+            .bind(who.as_uuid())
             .execute(&self.c.pool)
             .await
             .unwrap();
@@ -617,6 +622,101 @@ async fn a_channel_holds_five_and_two_cant_both_be_the_fifth(pool: PgPool) {
     assert_eq!(g.list(&g.alice).await.len(), 5);
 }
 
+/// Nor is one with a character no panel's id has, which the database wouldn't take.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_id_no_panel_has_isnt_there(pool: PgPool) {
+    let g = Game::new(pool).await;
+    g.added("shown").await;
+    let general = g.c.s.a_general;
+    let shown = json!({ "state": "shown" });
+    for id in ["%00", "scores%00", "Scores", "%C3%A5"] {
+        let path = g.path("").replace("/scores", &format!("/{id}"));
+        for (method, body) in [
+            (Method::GET, None),
+            (Method::PATCH, Some(shown.clone())),
+            (Method::DELETE, None),
+        ] {
+            let r = g.ask(&g.alice, method.clone(), &path, body).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {id}");
+        }
+        let path = g.bot_path(general, id);
+        for (method, body) in [(Method::PUT, Some(page())), (Method::DELETE, None)] {
+            let r = g.ask(&g.app.token, method.clone(), &path, body).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "bot: {method} {id}");
+        }
+    }
+    let r = g.add_in(&g.alice, general, "\0", "shown").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let press = json!({ "type": "widget_button", "custom_id": "again", "widget_id": "\0",
+                        "installation_id": g.app.installation.id });
+    let path = format!("/v1/channels/{general}/interactions");
+    let r = g.c.post_json(&g.bob, &path, &press).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+/// Bob, who may not, is told so without waiting for whoever changes something: waiting for
+/// the workspace would hold up the next one.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_may_not_take_one_out_holds_nobody_up(pool: PgPool) {
+    let g = Game::new(pool).await;
+    g.added("shown").await;
+    let held = (g.c)
+        .hold(
+            "SELECT id FROM workspaces WHERE id = ANY($1) FOR UPDATE",
+            &[g.c.s.ws_a.as_uuid()],
+        )
+        .await;
+    let refused = tokio::time::timeout(Duration::from_secs(3), g.remove(&g.bob)).await;
+    assert_eq!(refused.expect("at once"), StatusCode::FORBIDDEN);
+    held.rollback().await.unwrap();
+}
+
+// ---- Two things at once ----
+
+/// An upload holds the app, then where it's installed. Whoever adds or presses meanwhile
+/// waits for the app first too, or both would wait for each other.
+#[sqlx::test(migrations = "./migrations")]
+async fn adding_and_pressing_wait_for_an_upload(pool: PgPool) {
+    let g = Game::new(pool).await;
+    let app = [g.app.installation.app_id.as_uuid()];
+    let meanwhile = async |first: &mut sqlx::PgTransaction<'static>| {
+        g.c.someone_waits().await;
+        sqlx::query("SELECT 1 FROM app_installations FOR UPDATE")
+            .execute(&mut **first)
+            .await
+            .expect("no deadlock");
+    };
+    let upload = "SELECT id FROM apps WHERE id = ANY($1) FOR UPDATE";
+    let mut held = g.c.hold(upload, &app).await;
+    let (added, ()) = tokio::join!(g.added("shown"), async {
+        meanwhile(&mut held).await;
+        held.commit().await.unwrap();
+    });
+    assert_eq!(added.state, PanelState::Shown);
+    g.sent(&page()).await;
+    let mut held = g.c.hold(upload, &app).await;
+    let (pressed, ()) = tokio::join!(g.press(&g.bob, "again", None), async {
+        meanwhile(&mut held).await;
+        held.commit().await.unwrap();
+    });
+    assert_eq!(pressed.status(), StatusCode::ACCEPTED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_panel_of_an_app_uninstalled_meanwhile_isnt_there(pool: PgPool) {
+    let g = Game::new(pool).await;
+    let gone = "DELETE FROM app_installations WHERE id = ANY($1) RETURNING id";
+    let held = (g.c).hold(gone, &[g.app.installation.id.as_uuid()]).await;
+    let (added, ()) =
+        g.c.overtaken(
+            held,
+            g.add_in(&g.alice, g.c.s.a_general, "scores", "shown"),
+            async {},
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::NOT_FOUND);
+}
+
 // ---- When its app stops, or its bot leaves ----
 
 #[sqlx::test(migrations = "./migrations")]
@@ -745,6 +845,23 @@ async fn a_panels_id_is_no_widgets(pool: PgPool) {
     assert!(widgets.widgets.is_empty());
 }
 
+/// It grows with its own panel alone: a bot can't tell from it how busy the server is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_rev_says_nothing_of_other_panels(pool: PgPool) {
+    let g = Game::new(pool).await;
+    let since_1970 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = u64::try_from(since_1970.unwrap().as_millis()).unwrap();
+    let rev = g.added("shown").await.rev;
+    assert!(rev.abs_diff(now) < 60_000, "{rev} at {now}");
+    assert!(rev < 1 << 53, "whole in JavaScript too");
+    // Ahead of the clock, it still grows.
+    sqlx::query("UPDATE app_panels SET rev = rev + 1000000")
+        .execute(&g.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(g.sent(&page()).await.rev, rev + 1_000_001);
+}
+
 // ---- Presses ----
 
 #[sqlx::test(migrations = "./migrations")]
@@ -835,6 +952,63 @@ async fn an_answer_may_take_the_one_who_pressed_to_its_message(pool: PgPool) {
     let last: MessageDto = serde_json::from_value(page["messages"][0].clone()).unwrap();
     assert_eq!(last.body, "Who's in?");
     assert_eq!(taken, Some(last.id));
+
+    // Kept out since the press, Bob isn't told of a message he can't read.
+    let press = g.press(&g.bob, "again", None).await;
+    g.keep_out(g.c.s.bob).await;
+    let r = g
+        .answer(press, json!({ "body": "Where's Bob?", "take_there": true }))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let taken = next_matching(&mut bobs, "an answer", |f| match f {
+        ServerFrame::InteractionAnswered { take_there, .. } => Some(take_there),
+        _ => None,
+    });
+    assert_eq!(taken.await, None);
+}
+
+/// While it's tried, nobody else hears of the panel: what its bot says to everyone comes to
+/// the one who pressed, and isn't kept.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_in_a_trial_comes_to_the_one_trying_alone(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let scopes = ["widgets", "messages:write", "commands"];
+    let app = c.bot_app(&alice, "com.example.game", &scopes, TWO).await;
+    let g = Game { c, alice, bob, app };
+    g.added("trying").await;
+    g.sent(&page()).await;
+    let mut alices = g.c.gateway(&g.alice).await;
+    let press = g.press(&g.alice, "again", None).await;
+    let button = json!({ "type": "button", "custom_id": "me", "label": "Me" });
+    let said = json!({ "body": "Who's in?", "take_there": true, "components": [button] });
+    let r = g.answer(press, said).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let answer: BotAnswerResponse = r.json().await.unwrap();
+    assert_eq!(answer.message, None);
+    let heard = next_matching(&mut alices, "the answer", |f| match f {
+        ServerFrame::EphemeralMessage(m) => Some(m.message.body),
+        ServerFrame::MessageCreated { .. } => panic!("everyone's"),
+        _ => None,
+    });
+    assert_eq!(heard.await, "Who's in?");
+    let taken = next_matching(&mut alices, "taken", |f| match f {
+        ServerFrame::InteractionAnswered { take_there, .. } => Some(take_there),
+        _ => None,
+    });
+    assert_eq!(taken.await, None);
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM messages")
+        .fetch_one(&g.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+
+    // Shown, it's said to everyone.
+    g.show(&g.alice).await;
+    let press = g.press(&g.alice, "again", None).await;
+    let r = g.answer(press, json!({ "body": "Who's in?" })).await;
+    let answer: BotAnswerResponse = r.json().await.unwrap();
+    assert!(answer.message.is_some());
 }
 
 // ---- What the bot hears, and what's logged ----
@@ -967,6 +1141,88 @@ async fn sixty_pages_a_minute_refused_ones_too(pool: PgPool) {
     assert_eq!(g.clear().await.status(), StatusCode::TOO_MANY_REQUESTS);
     // Its other writes, and reads, are counted apart.
     assert_eq!(g.bots_list().await.len(), 1);
+}
+
+/// Another time it holds for is no new page, but counted as a change: else a bot that sends
+/// another each time would have every page written.
+#[sqlx::test(migrations = "./migrations")]
+async fn another_time_it_holds_for_counts_as_a_change(pool: PgPool) {
+    let limits = Budget {
+        panel_changes_per_minute: 3,
+        ..quick().bot_limits
+    };
+    let g = Game::with(pool, limited(limits)).await;
+    g.added("shown").await;
+    let holding = |seconds: u32| {
+        let mut page = page();
+        page["fresh_for"] = seconds.into();
+        page
+    };
+    let rev = g.sent(&holding(60)).await.rev;
+    for seconds in [61, 62] {
+        let again = g.sent(&holding(seconds)).await;
+        assert_eq!((again.changed, again.rev), (false, rev));
+    }
+    assert!(!g.sent(&holding(62)).await.changed, "as it was: no change");
+    let r = g.send(&holding(63)).await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// A manifest is up to 64 KB. A bot whose five panels are in 500 channels gets its list
+/// anyway, its manifest read once: once for each would be 2,500 times.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_bots_long_list_reads_its_manifest_once(pool: PgPool) {
+    let g = Game::new(pool).await;
+    let mut toml = String::new();
+    for n in 0..5 {
+        toml.push_str(&format!(
+            "[[widgets]]\nid = \"p{n}\"\nslot = \"channel.panel\"\ntitle = \"Panel {n}\"\n"
+        ));
+    }
+    let choices: Vec<String> = (0..25).map(|n| format!("\"{n:0>12}\"")).collect();
+    for command in 0..25 {
+        toml.push_str(&format!(
+            "[[commands]]\nname = \"c{command}\"\ndescription = \"Something\"\n"
+        ));
+        for option in 0..2 {
+            toml.push_str(&format!(
+                "[[commands.options]]\nname = \"o{option}\"\nkind = \"choice\"\n\
+                 choices = [{}]\n",
+                choices.join(",")
+            ));
+        }
+    }
+    let scopes = ["widgets", "commands"];
+    let big =
+        g.c.bot_app(&g.alice, "com.example.big", &scopes, &toml)
+            .await;
+    let bytes: i32 = sqlx::query_scalar("SELECT max(octet_length(manifest)) FROM app_versions")
+        .fetch_one(&g.c.pool)
+        .await
+        .unwrap();
+    assert!(bytes > 15_000, "{bytes}");
+    for sql in [
+        "INSERT INTO channels (id, workspace_id, name, kind) \
+         SELECT gen_random_uuid(), i.workspace_id, 'many-' || n, 'public' \
+         FROM app_installations i, generate_series(1, 500) n WHERE i.id = $1",
+        "INSERT INTO app_panels (installation_id, panel_id, channel_id) \
+         SELECT $1, 'p' || n, c.id FROM channels c, generate_series(0, 4) n \
+         WHERE c.name LIKE 'many-%'",
+    ] {
+        sqlx::query(sql)
+            .bind(big.installation.id.as_uuid())
+            .execute(&g.c.pool)
+            .await
+            .unwrap();
+    }
+    let asked = std::time::Instant::now();
+    let r = g.c.get(&big.token, "/v1/bot/panels").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let panels = r.json::<BotPanelsResponse>().await.unwrap().panels;
+    assert_eq!(panels.len(), 2_500);
+    let took = asked.elapsed();
+    println!("2,500 panels of a manifest of {bytes} bytes in {took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 /// Two seconds between changes; the same page again is none.
