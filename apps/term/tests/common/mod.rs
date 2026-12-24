@@ -1,23 +1,31 @@
-//! Plays the person's terminal window and the app, around the real `yapp-term`. Shells get
-//! an empty home folder, no start-up files and an environment of four variables.
+//! Plays the person's terminal window and the app, around the real `yapp-term`.
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)] // Each test file uses some of it.
+
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod system;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod system;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{VoidListener, WindowSize};
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::tty::{self, Options, Pty};
 use alacritty_terminal::vte::ansi::Processor;
-use rustix::event::{PollFd, PollFlags, poll};
 use yapp_terminal::local::{Listener, Tell, Terminal, Told};
 use yapp_terminal::wire::Row;
 use yapp_terminal::{State, Took, View};
+
+#[cfg(unix)]
+#[allow(unused_imports)] // As above.
+pub use system::shared;
 
 pub const COLS: u16 = 80;
 pub const ROWS: u16 = 24;
@@ -49,93 +57,76 @@ impl Dimensions for Dim {
     }
 }
 
+/// What a window says back to a program that asks it something.
+#[derive(Clone, Default)]
+struct Answers(Arc<Mutex<Vec<u8>>>);
+impl EventListener for Answers {
+    fn send_event(&self, event: Event) {
+        if let Event::PtyWrite(answer) = event {
+            self.0.lock().unwrap().extend(answer.as_bytes());
+        }
+    }
+}
+
 /// What the window shows and received.
 struct Shown {
-    term: Term<VoidListener>,
+    term: Term<Answers>,
+    answers: Answers,
     parser: Processor,
     /// Everything it was sent, unless told not to look.
+    look: bool,
     bytes: Vec<u8>,
     count: usize,
     ended: bool,
 }
 
+impl Shown {
+    fn takes(&mut self, bytes: &[u8]) {
+        self.count += bytes.len();
+        if self.look {
+            self.bytes.extend(bytes);
+            self.parser.advance(&mut self.term, bytes);
+        }
+    }
+}
+
 /// The person's terminal window, with something running in it.
 pub struct Window {
-    pty: Pty,
+    pty: system::Pty,
     shown: Arc<Mutex<Shown>>,
 }
 
 impl Window {
-    /// Opens it with `sh -c script`; `$YAPP_TERM_BIN` is `yapp-term`.
+    /// Opens it with a script of the system's own kind, for which the variable
+    /// `YAPP_TERM_BIN` is `yapp-term`.
     pub fn open(home: &Home, script: &str) -> Window {
         Window::open_quietly(home, script, true)
     }
 
     /// `look`: keep what it shows. Without, only count it.
     pub fn open_quietly(home: &Home, script: &str, look: bool) -> Window {
-        let mut args: Vec<String> = vec!["-i".into()];
-        args.extend(home.env());
-        args.extend(["/bin/sh".into(), "-c".into(), script.into()]);
-        let options = Options {
-            shell: Some(tty::Shell::new("/usr/bin/env".into(), args)),
-            working_directory: Some(home.path().to_owned()),
-            ..Options::default()
-        };
-        let pty = tty::new(&options, window_size(COLS, ROWS), 0).unwrap();
+        let answers = Answers::default();
         let shown = Arc::new(Mutex::new(Shown {
-            term: Term::new(Config::default(), &Dim(COLS, ROWS), VoidListener),
+            term: Term::new(Config::default(), &Dim(COLS, ROWS), answers.clone()),
+            answers,
             parser: Processor::new(),
+            look,
             bytes: Vec::new(),
             count: 0,
             ended: false,
         }));
-        let (s, from) = (shown.clone(), pty.file().try_clone().unwrap());
-        std::thread::spawn(move || {
-            let mut buf = vec![0; 65_536];
-            loop {
-                let _ = poll(&mut [PollFd::new(&from, PollFlags::IN)], None);
-                match rustix::io::read(&from, &mut buf[..]) {
-                    Ok(n @ 1..) => {
-                        let mut s = s.lock().unwrap();
-                        let s = &mut *s;
-                        s.count += n;
-                        if look {
-                            s.bytes.extend(&buf[..n]);
-                            s.parser.advance(&mut s.term, &buf[..n]);
-                        }
-                    }
-                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
-                    _ => break,
-                }
-            }
-            s.lock().unwrap().ended = true;
-        });
+        let pty = system::Pty::open(home, script, shown.clone());
         Window { pty, shown }
     }
 
     /// The person types.
     pub fn types(&self, keys: &[u8]) {
-        let mut rest = keys;
-        while !rest.is_empty() {
-            match rustix::io::write(self.pty.file(), rest) {
-                Ok(n) => rest = &rest[n..],
-                Err(rustix::io::Errno::AGAIN) => {
-                    let _ = poll(&mut [PollFd::new(self.pty.file(), PollFlags::OUT)], None);
-                }
-                Err(e) => panic!("{e}"),
-            }
-        }
+        self.pty.types(keys);
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
         self.shown.lock().unwrap().term.resize(Dim(cols, rows));
-        let size = rustix::termios::Winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        rustix::termios::tcsetwinsize(self.pty.file(), size).unwrap();
+        self.pty.resize(cols, rows);
     }
 
     /// The rows on screen, read by another terminal than the one under test.
@@ -176,15 +167,6 @@ impl Window {
         self.shown.lock().unwrap().bytes.clone()
     }
 
-    /// The person types `command`; waits until the window was sent all that it prints.
-    pub fn runs(&self, command: &str) {
-        let before = self.count();
-        self.types(format!("{command}; echo DO''NE\r").as_bytes());
-        until("the command is done", || {
-            self.bytes()[before..].windows(4).any(|w| w == b"DONE")
-        });
-    }
-
     /// How much it was sent.
     pub fn count(&self) -> usize {
         self.shown.lock().unwrap().count
@@ -196,7 +178,7 @@ impl Window {
 
     /// The process that runs in it.
     pub fn pid(&self) -> u32 {
-        self.pty.child().id()
+        self.pty.pid()
     }
 }
 
@@ -216,7 +198,7 @@ impl Home {
     pub fn new() -> Home {
         let dir = tempfile::Builder::new()
             .prefix("yt")
-            .tempdir_in("/tmp")
+            .tempdir_in(system::temporary())
             .unwrap();
         std::fs::create_dir_all(dir.path().join("data")).unwrap();
         std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
@@ -229,22 +211,6 @@ impl Home {
 
     pub fn data(&self) -> PathBuf {
         self.path().join("data")
-    }
-
-    fn env(&self) -> Vec<String> {
-        let home = self.path().display();
-        vec![
-            format!("HOME={home}"),
-            format!("ZDOTDIR={home}"),
-            format!("TMPDIR={home}/tmp"),
-            format!("YAPP_DATA_DIR={home}/data"),
-            format!("YAPP_TERM_BIN={}", env!("CARGO_BIN_EXE_yapp-term")),
-            "PATH=/usr/bin:/bin:/usr/sbin:/sbin".into(),
-            "TERM=xterm-256color".into(),
-            "LANG=en_US.UTF-8".into(),
-            "PS1=$ ".into(),
-            "SHELL=/bin/sh".into(),
-        ]
     }
 
     /// Every file in it, read.
@@ -384,15 +350,4 @@ impl App {
     pub fn is_over(&self) -> bool {
         *self.over.lock().unwrap()
     }
-}
-
-/// A shared `sh` with a `$ ` prompt, and everyone around it.
-pub fn shared(home: &Home) -> (Listener, Window, App) {
-    let listener = Listener::bind(&home.data()).unwrap();
-    let window = Window::open(home, "exec \"$YAPP_TERM_BIN\"");
-    let app = App::welcome(&listener);
-    window.wait_for("$");
-    app.tell(Tell::Share);
-    app.wait_for("$");
-    (listener, window, app)
 }
