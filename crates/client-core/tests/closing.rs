@@ -129,6 +129,17 @@ const MOMENTS: [Moment; 7] = [
     Moment::Calling,
 ];
 
+/// Alice signs in and closes the app.
+async fn signs_in(config: ClientConfig) {
+    let alice = ClientHandle::login(config, "alice", PW, None).await;
+    assert!(ends(alice.unwrap().shutdown()).await.is_some(), "closing");
+}
+
+/// What `closing` comes to, or `None` if it doesn't end: a test fails then, and never hangs.
+async fn ends<O>(closing: impl Future<Output = O>) -> Option<O> {
+    tokio::time::timeout(T, closing).await.ok()
+}
+
 /// Alice's saved session opened again, as the app does when it starts, at `moment`.
 async fn alice_at(moment: Moment, env: &Env, name: &str) -> (ClientHandle, FaultProxy) {
     let proxy = FaultProxy::start(env.addr).await;
@@ -140,16 +151,12 @@ async fn alice_at(moment: Moment, env: &Env, name: &str) -> (ClientHandle, Fault
         request_timeout: Duration::from_secs(2),
         ..env.config(origin, name)
     };
-    let signed_in = ClientHandle::login(
-        ClientConfig {
-            request_timeout: Duration::from_secs(30),
-            ..config.clone()
-        },
-        "alice",
-        PW,
-        None,
-    );
-    signed_in.await.unwrap().shutdown().await;
+    signs_in(ClientConfig {
+        request_timeout: Duration::from_secs(30),
+        call_engine: None,
+        ..config.clone()
+    })
+    .await;
     match moment {
         Moment::SessionEnded => {
             let ended = "UPDATE sessions SET revoked_at = now() WHERE revoked_at IS NULL";
@@ -222,26 +229,33 @@ fn kept(dir: &Path) -> Vec<String> {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn signing_out_ends_and_leaves_nothing_whatever_goes_on(pool: PgPool) {
     let env = env(pool).await;
+    let mut stuck = Vec::new();
     for moment in MOMENTS {
         let name = format!("out-{moment:?}");
         let (alice, _proxy) = alice_at(moment, &env, &name).await;
         let dir = env.dir.path().join(&name);
         assert!(!kept(&dir).is_empty(), "{moment:?}: nothing to delete");
-        let out = tokio::time::timeout(T, alice.logout()).await;
-        let left = out.unwrap_or_else(|_| panic!("{moment:?}: still signing out"));
+        let Some(left) = ends(alice.logout()).await else {
+            stuck.push((moment, kept(&dir).len()));
+            continue;
+        };
         assert_eq!(left.unwrap(), LeftHere::Nothing, "{moment:?}");
         assert_eq!(kept(&dir), Vec::<String>::new(), "{moment:?}");
     }
+    assert!(stuck.is_empty(), "never out, with files left: {stuck:?}");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn closing_ends_whatever_goes_on(pool: PgPool) {
     let env = env(pool).await;
+    let mut stuck = Vec::new();
     for moment in MOMENTS {
         let (alice, _proxy) = alice_at(moment, &env, &format!("close-{moment:?}")).await;
-        let closed = tokio::time::timeout(T, alice.shutdown()).await;
-        closed.unwrap_or_else(|_| panic!("{moment:?}: still closing"));
+        if ends(alice.shutdown()).await.is_none() {
+            stuck.push(moment);
+        }
     }
+    assert!(stuck.is_empty(), "never closed: {stuck:?}");
 }
 
 /// A session that ran out is signed out of without a client being opened, so there's no
@@ -254,8 +268,11 @@ async fn a_session_that_ran_out_starts_nothing_to_wait_for(pool: PgPool) {
         call_engine: Some(engine.clone()),
         ..env.config(env.origin(), "ran-out")
     };
-    let alice = ClientHandle::login(config.clone(), "alice", PW, None).await;
-    alice.unwrap().shutdown().await;
+    signs_in(ClientConfig {
+        call_engine: None,
+        ..config.clone()
+    })
+    .await;
     let folder = yapp_client_core::paths::instance_dir(&config.data_dir, &config.server_origin);
     let session = folder.join("session.token");
     let saved = std::fs::read_to_string(&session).unwrap();
@@ -264,8 +281,8 @@ async fn a_session_that_ran_out_starts_nothing_to_wait_for(pool: PgPool) {
     std::fs::write(&session, saved.to_string()).unwrap();
 
     let dir = config.data_dir.clone();
-    let out = tokio::time::timeout(T, ClientHandle::logout_ended(config)).await;
-    let left = out.expect("still signing out").unwrap();
+    let left = ends(ClientHandle::logout_ended(config)).await;
+    let left = left.expect("still signing out").unwrap();
     assert_eq!(left, Some(LeftHere::Nothing));
     assert_eq!(kept(&dir), Vec::<String>::new());
     assert_eq!(engine.getting_ready.load(Ordering::SeqCst), 0);

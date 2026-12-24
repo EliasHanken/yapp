@@ -265,20 +265,22 @@ async fn why_is_asked_only_of_whom_the_certificate_names() {
     assert!(unknown.contains("certificate"), "{unknown}");
 }
 
-/// Set while [`SLOW`] may finish being made.
+/// Set once [`SLOW`] may finish being made, which it does by itself after a while.
 static MAY_FINISH: AtomicBool = AtomicBool::new(false);
 static SLOW: Once = Once::new(|| {
-    while !MAY_FINISH.load(Ordering::SeqCst) {
+    let since = Instant::now();
+    while !MAY_FINISH.load(Ordering::SeqCst) && since.elapsed() < T {
         std::thread::sleep(Duration::from_millis(5));
     }
     Some(ours())
 });
 
-/// On this test's one thread, waiting for it to be made would be for good.
 #[tokio::test]
 async fn the_first_call_isnt_held_up_by_making_ours() {
     let made = async || {
+        let until = Instant::now() + T;
         while SLOW.made.get().is_none() {
+            assert!(Instant::now() < until, "made");
             sleep(Duration::from_millis(5)).await;
         }
         // Whoever made it says what to expect right after.
@@ -288,6 +290,7 @@ async fn the_first_call_isnt_held_up_by_making_ours() {
     let to = || Some(Origin::read(&url).unwrap());
     SLOW.expect(to());
     SLOW.expect(None);
+    assert!(SLOW.made.get().is_none(), "the caller waited for it");
     MAY_FINISH.store(true, Ordering::SeqCst);
     made().await;
     assert_eq!(came.load(Ordering::SeqCst), 0, "no call came after all");
