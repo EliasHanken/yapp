@@ -28,7 +28,7 @@ use support::{Ctx, Ws, next_matching};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use voice::state_where;
-use yapp_domain::{ChannelId, ChannelUse, Switch, UserId};
+use yapp_domain::{ChannelId, ChannelUse, SoundId, Switch, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
 use yapp_protocol::rooms::StartRoomResponse;
@@ -508,6 +508,44 @@ async fn a_time_out_or_a_mute_holds_through_the_restart(pool: PgPool) {
     night.media.leave(bob, room);
     assert!(night.media.enter(&pass));
     assert!(before_long(|| night.bob_may_send(room) != Some(ALL.to_vec())).await);
+}
+
+/// A sound goes from seat to seat: bob plays none before he's back in his, and a mute
+/// from during the restart holds for sounds too.
+#[sqlx::test(migrations = "./migrations")]
+async fn sounds_wait_for_the_seat_and_go_by_its_rights(pool: PgPool) {
+    let mut night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let (_ws, _) = night.sits(&night.alice, room).await;
+    let (_ws, _) = night.sits(&night.bob, room).await;
+    let sound = SoundId::new();
+    let a_sound = format!(
+        "UPDATE workspaces SET soundboard = true WHERE id = '{ws}'; \
+         INSERT INTO sounds (id, workspace_id, name, size, duration_ms) \
+         VALUES ('{sound}', '{ws}', 'Blip', 1, 1)",
+        ws = night.c.s.ws_a
+    );
+    let plays = async |night: &Night| {
+        let body = json!({ "sound_id": sound });
+        let path = "/v1/voice/sound";
+        let r = night.c.ask(&night.bob, Method::POST, path, &body).await;
+        r.status()
+    };
+    for (meanwhile, once_back) in [
+        (a_sound.as_str(), StatusCode::NO_CONTENT),
+        (MUTED, StatusCode::FORBIDDEN),
+    ] {
+        let config = Config {
+            voice_reclaim: LONG,
+            sounds_per_user: (1000, Duration::from_secs(10)),
+            ..night.media.config(NEVER)
+        };
+        night = night.restarts_as(config, &[meanwhile]).await;
+        assert_eq!(plays(&night).await, StatusCode::NOT_FOUND, "no seat yet");
+        let (_ws, back) = night.comes_back(&night.bob, room).await;
+        assert_eq!(back, StatusCode::OK);
+        assert_eq!(plays(&night).await, once_back);
+    }
 }
 
 /// He's muted, and sits down as if for the first time instead of asking for his seat back,
