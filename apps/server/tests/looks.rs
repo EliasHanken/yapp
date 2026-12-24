@@ -27,9 +27,10 @@ use yapp_protocol::reports::{ReportGroupDto, ReportsResponse, SeenLookDto};
 use yapp_protocol::version::DIRECTORY;
 use yapp_server::app::Config;
 use yapp_server::auth::hash_password;
+use yapp_server::db::MIGRATOR;
 use yapp_server::looks::{operator, sweep};
 use yapp_server::storage::ObjectStore;
-use yapp_server::testing::{add_member, insert_user};
+use yapp_server::testing::{add_member, empty_database, insert_user, insert_workspace};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -717,7 +718,7 @@ async fn a_report_keeps_the_look_and_the_name(pool: PgPool) {
         name: name.clone(),
         look: with_icon(owl),
     };
-    assert_eq!(groups[0].reports[0].seen, Some(seen.clone()));
+    assert_eq!(groups[0].reports[0].seen, [seen]);
     let now = look(&groups);
     assert!(now.changed_since && now.look.is_made_up());
     assert_eq!((now.name, now.last), (name, Some(teal())));
@@ -798,8 +799,16 @@ async fn the_operator_takes_a_reported_look_away(pool: PgPool) {
     );
 
     let mut bobs = c.gateway_with(&bob, &[DIRECTORY]).await;
-    let left = operator::take_away(&c.pool, &objects, ws).await.unwrap();
-    assert_eq!(left, []);
+    let done = operator::change(&c.pool, &objects, ws, true, None).await;
+    let done = done.unwrap();
+    assert_eq!((&done.undeleted[..], &done.missing[..]), (&[][..], &[][..]));
+    assert_eq!(
+        operator::describe_now(ws, &done.now, &objects),
+        format!(
+            "now: {name:?} ({ws}), the made-up look\n\
+             nobody there can change the look until you --allow it\n"
+        )
+    );
     support::next_matching(&mut bobs, "directory.changed", |f| {
         matches!(f, ServerFrame::DirectoryChanged).then_some(())
     })
@@ -809,7 +818,14 @@ async fn the_operator_takes_a_reported_look_away(pool: PgPool) {
     assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
     let r = c.set(&alice, &teal(), 3).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
-    operator::allow(&c.pool, ws).await.unwrap();
+    let now = operator::allow(&c.pool, ws).await.unwrap();
+    assert_eq!(
+        operator::describe_now(ws, &now, &objects),
+        format!(
+            "now: {name:?} ({ws}), the made-up look\n\
+             both the look and the name can be changed there\n"
+        )
+    );
     c.looks(&alice, &teal(), 3).await;
 }
 
@@ -825,8 +841,236 @@ async fn the_operator_hears_of_files_left_behind(pool: PgPool) {
     let file = objects.path(&owl.to_string());
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    let left = operator::take_away(&c.pool, &objects, c.s.ws_a).await;
-    assert_eq!(left.unwrap(), [owl]);
+    let done = operator::change(&c.pool, &objects, c.s.ws_a, true, None).await;
+    let done = done.unwrap();
+    assert_eq!((done.undeleted, done.missing), (vec![owl], vec![]));
+}
+
+/// In a folder that isn't the server's no file is there to delete: that's said.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operator_hears_of_files_that_werent_there(pool: PgPool) {
+    let (c, files) = with_files(pool).await;
+    let alice = c.login("alice").await;
+    let owl = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(owl), 0).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let wrong = ObjectStore::local(elsewhere.path());
+    let done = operator::change(&c.pool, &wrong, c.s.ws_a, true, None).await;
+    let done = done.unwrap();
+    assert_eq!((done.undeleted, done.missing), (vec![], vec![owl]));
+    assert!(stored(&files, owl).await);
+}
+
+/// A name and a look are taken away in one go, or one after the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_operator_takes_both_away(pool: PgPool) {
+    let (c, files) = with_files(pool).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let objects = ObjectStore::local(files.path());
+    let name = WorkspaceName::parse("Workspace").unwrap();
+    let mut version = 0;
+    for at_once in [true, false] {
+        let owl = c.sent(&alice, "icon", icon()).await;
+        c.looks(&alice, &with_icon(owl), version).await;
+        assert_eq!(c.rename(&alice, "Bad Owls").await.status(), 204);
+        assert_eq!(c.report_look(&bob, ws).await, StatusCode::NO_CONTENT);
+        if !at_once {
+            let done = operator::change(&c.pool, &objects, ws, false, Some(&name)).await;
+            let said = operator::describe_now(ws, &done.unwrap().now, &objects);
+            let file = objects.path(&owl.to_string());
+            let still = format!("now: \"Workspace\" ({ws}), icon {}, teal\n", file.display());
+            assert!(said.starts_with(&still), "{said}");
+            assert!(said.contains("change the name until"), "{said}");
+        }
+        let also = at_once.then_some(&name);
+        let done = operator::change(&c.pool, &objects, ws, true, also).await;
+        let now = done.unwrap().now;
+        assert!(now.look_locked && now.name_locked && now.look.is_made_up());
+        assert_eq!(now.name, "Workspace");
+        assert!(!stored(&files, owl).await);
+        assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
+        operator::allow(&c.pool, ws).await.unwrap();
+        version += 2;
+    }
+}
+
+/// Everyone in each workspace the command changed is told, and nobody is forgotten when
+/// that fails at first.
+#[sqlx::test(migrations = "./migrations")]
+async fn members_are_told_even_if_it_fails_at_first(pool: PgPool) {
+    let config = Config {
+        looks_every: std::time::Duration::from_millis(20),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let mut both = Vec::new();
+    for who in ["bob", "carol"] {
+        let token = c.login(who).await;
+        both.push(c.gateway_with(&token, &[DIRECTORY]).await);
+    }
+    let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&c.pool).await.unwrap();
+    run("ALTER TABLE memberships RENAME TO away").await;
+    run("UPDATE workspaces SET look_untold = true").await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let untold = "SELECT count(*) FROM workspaces WHERE look_untold";
+    let untold: i64 = sqlx::query_scalar(untold).fetch_one(&c.pool).await.unwrap();
+    assert_eq!(untold, 2, "still to be told");
+    run("ALTER TABLE away RENAME TO memberships").await;
+    for one in &mut both {
+        support::next_matching(one, "directory.changed", |f| {
+            matches!(f, ServerFrame::DirectoryChanged).then_some(())
+        })
+        .await;
+    }
+}
+
+/// The same person reports it again after it changed: the first look stays, and the newest.
+#[sqlx::test(migrations = "./migrations")]
+async fn reported_again_it_keeps_the_new_look_too(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let admin = c.admin("root").await;
+    let mut looks = Vec::new();
+    for (version, colour) in ProfileColour::ALL.into_iter().take(7).enumerate() {
+        let look = LookDto {
+            colour: Some(colour),
+            ..LookDto::default()
+        };
+        c.looks(&alice, &look, u32::try_from(version).unwrap())
+            .await;
+        looks.push(look);
+        for _ in 0..2 {
+            assert_eq!(c.report_look(&bob, ws).await, StatusCode::NO_CONTENT);
+        }
+        let groups = c.reported(&admin).await;
+        assert_eq!(groups[0].reports.len(), 1);
+        let seen = groups[0].reports[0].seen.iter().map(|s| s.look.clone());
+        let mut kept = looks.clone();
+        if kept.len() > 5 {
+            kept.drain(1..kept.len() - 4);
+        }
+        assert_eq!(seen.collect::<Vec<_>>(), kept);
+    }
+}
+
+/// A look changed while it's being reported: what the report keeps can be looked at.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_look_that_changes_while_its_reported(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let admin = c.admin("root").await;
+    for round in 0..3 {
+        let owl = c.sent(&alice, "icon", icon()).await;
+        let version = round * 3;
+        c.looks(&alice, &with_icon(owl), version).await;
+        let change = async {
+            c.looks(&alice, &teal(), version + 1).await;
+            c.looks(&alice, &LookDto::default(), version + 2).await;
+        };
+        let (reported, ()) = tokio::join!(c.report_look(&bob, c.s.ws_a), change);
+        assert_eq!(reported, StatusCode::NO_CONTENT);
+        let groups = c.reported(&admin).await;
+        for seen in &groups[0].reports[0].seen {
+            if let IconDto::Picture { picture } = seen.look.icon {
+                assert_eq!(c.sees_picture(&admin, picture).await, StatusCode::OK);
+            }
+        }
+        let done = c.resolve(&admin, &groups[0], "dismiss").await;
+        assert_eq!(done, StatusCode::NO_CONTENT);
+    }
+}
+
+/// What a report kept goes 90 days after it closes, as reported messages do, and the look
+/// isn't said to have changed because of that.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_a_report_kept_goes_after_90_days(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let admin = c.admin("root").await;
+    c.looks(&alice, &teal(), 0).await;
+    assert_eq!(c.report_look(&bob, c.s.ws_a).await, StatusCode::NO_CONTENT);
+    let after = async |days| {
+        let then = OffsetDateTime::now_utc() + Duration::days(days);
+        let swept = yapp_server::reports::sweep_snapshots(&c.pool, then);
+        swept.await.unwrap()
+    };
+    assert_eq!(after(1000).await, 0, "it's open");
+    let open = c.reported(&admin).await;
+    let done = c.resolve(&admin, &open[0], "dismiss").await;
+    assert_eq!(done, StatusCode::NO_CONTENT);
+    let closed = async || {
+        let r = c.get(&admin, "/v1/admin/reports?status=closed").await;
+        let mut groups = r.json::<ReportsResponse>().await.unwrap().groups;
+        groups.remove(0)
+    };
+    assert_eq!(after(89).await, 0);
+    assert_eq!(closed().await.reports[0].seen.len(), 1);
+    assert_eq!(after(91).await, 1);
+    let group = closed().await;
+    assert_eq!(group.reports[0].seen, []);
+    assert!(!group.look.unwrap().changed_since);
+}
+
+/// Workspaces and reports from before looks: nothing about them changes, and they can have
+/// a look.
+#[sqlx::test(migrations = false)]
+async fn a_server_from_before_looks_goes_on(pool: PgPool) {
+    empty_database(&pool).await.unwrap();
+    let ours = MIGRATOR.iter().find(|m| m.description == "workspace looks");
+    let ours = ours.expect("the migration that brings looks").version;
+    for m in MIGRATOR.iter().filter(|m| m.version < ours) {
+        sqlx::raw_sql(m.sql.clone()).execute(&pool).await.unwrap();
+    }
+    let ws = insert_workspace(&pool, "Owls").await;
+    let ada = insert_user(&pool, "ada", "x").await;
+    add_member(&pool, ws, ada, "owner").await;
+    let id = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO reports (id, workspace_id, reporter_id, subject, reason) \
+         VALUES ($1, $2, $3, $3, 'spam')",
+    )
+    .bind(id)
+    .bind(ws.as_uuid())
+    .bind(ada.as_uuid())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO audit_log (workspace_id, actor_id, action, detail) \
+         VALUES ($1, $2, 'channel_moved', '#owls to Night')",
+    )
+    .bind(ws.as_uuid())
+    .bind(ada.as_uuid())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for m in MIGRATOR.iter().filter(|m| m.version >= ours) {
+        sqlx::raw_sql(m.sql.clone()).execute(&pool).await.unwrap();
+    }
+    let row: (String, i32, bool, bool, bool) = sqlx::query_as(
+        "SELECT name, look_version, look_locked, name_locked, look_untold FROM workspaces \
+         WHERE id = $1",
+    )
+    .bind(ws.as_uuid())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("Owls".to_owned(), 0, false, false, false));
+    let report: (String, Option<uuid::Uuid>) =
+        sqlx::query_as("SELECT status, look_of FROM reports WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(report, ("open".to_owned(), None));
+    assert_eq!(operator::waiting(&pool).await.unwrap(), []);
+    let nowhere = ObjectStore::local(std::env::temp_dir());
+    let name = WorkspaceName::parse("Workspace").unwrap();
+    let done = operator::change(&pool, &nowhere, ws, true, Some(&name)).await;
+    assert_eq!(done.unwrap().now.name, "Workspace");
 }
 
 /// A name that was reported is replaced, for everyone, and stays so until it's allowed.
@@ -843,7 +1087,9 @@ async fn the_operator_replaces_a_reported_name(pool: PgPool) {
     assert_eq!(c.report_look(&bob, ws).await, StatusCode::NO_CONTENT);
     let mut bobs = c.gateway_with(&bob, &[DIRECTORY]).await;
     let name = WorkspaceName::parse("Workspace").unwrap();
-    operator::rename(&c.pool, ws, &name).await.unwrap();
+    let nowhere = ObjectStore::local(std::env::temp_dir());
+    let done = operator::change(&c.pool, &nowhere, ws, false, Some(&name)).await;
+    assert!(done.unwrap().missing.is_empty());
     support::next_matching(&mut bobs, "directory.changed", |f| {
         matches!(f, ServerFrame::DirectoryChanged).then_some(())
     })

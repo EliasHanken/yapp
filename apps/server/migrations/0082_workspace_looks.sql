@@ -50,13 +50,18 @@ ALTER TABLE workspaces
     ADD COLUMN look_untold boolean NOT NULL DEFAULT false;
 CREATE INDEX workspaces_look_untold ON workspaces (id) WHERE look_untold;
 
--- A report about a workspace's look and name, and both as they were then. The pictures of a
--- reported look stay while the report is open.
-ALTER TABLE reports
-    ADD COLUMN look_of uuid REFERENCES workspaces (id) ON DELETE CASCADE,
-    ADD COLUMN look_name text,
-    ADD COLUMN look jsonb;
+-- A report about a workspace's look and name, and both as they were when it was made, and
+-- each time that person reported it again. The pictures of a reported look stay while the
+-- report is open; what's here goes 90 days after it closes.
+ALTER TABLE reports ADD COLUMN look_of uuid REFERENCES workspaces (id) ON DELETE CASCADE;
 CREATE INDEX reports_look_of ON reports (look_of) WHERE look_of IS NOT NULL;
+CREATE TABLE report_looks (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    report_id uuid NOT NULL REFERENCES reports (id) ON DELETE CASCADE,
+    name      text NOT NULL,
+    look      jsonb NOT NULL
+);
+CREATE INDEX report_looks_report ON report_looks (report_id);
 
 -- How often someone changed a look or a name is counted in the log.
 CREATE INDEX audit_log_by_action ON audit_log (workspace_id, action, id DESC);

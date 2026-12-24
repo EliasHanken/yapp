@@ -8,22 +8,20 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use sqlx::types::Json;
-use sqlx::{FromRow, PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_domain::{IconShape, LookPictureId, ProfileColour, WorkspaceId, WorkspaceName};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 use yapp_protocol::reports::SeenLookDto;
 
+use super::pictures;
 use super::reported::{self, Now};
-use super::{http, pictures};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::moderation::{self, BanLock};
 use crate::storage::ObjectStore;
-
-pub use super::allow;
+use crate::workspaces;
 
 /// How often the server looks for what the command changed.
 pub const TOLD_EVERY: Duration = Duration::from_secs(10);
@@ -43,31 +41,25 @@ pub struct Waiting {
 
 /// Every workspace whose look has open reports, the longest waiting first.
 pub async fn waiting(pool: &PgPool) -> Result<Vec<Waiting>, AppError> {
-    #[derive(FromRow)]
-    struct Row {
-        look_of: Uuid,
-        reason: String,
-        note: String,
-        look_name: Option<String>,
-        look: Option<Json<LookDto>>,
-    }
     let mut conn = pool.acquire().await?;
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT look_of, reason, note, look_name, look FROM reports \
+    let rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, look_of, reason, note FROM reports \
          WHERE look_of IS NOT NULL AND status = 'open' ORDER BY created_at, id",
     )
     .fetch_all(&mut *conn)
     .await?;
-    let about: Vec<Uuid> = rows.iter().map(|row| row.look_of).collect();
+    let reports: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+    let mut seen = reported::seen(&mut conn, &reports).await?;
+    let about: Vec<Uuid> = rows.iter().map(|row| row.1).collect();
     let mut now = reported::now(&mut conn, &about).await?;
     let mut waiting: Vec<Waiting> = Vec::new();
-    for row in rows {
-        let workspace = WorkspaceId::from_uuid(row.look_of);
+    for (report, look_of, reason, note) in rows {
+        let workspace = WorkspaceId::from_uuid(look_of);
         let at = match waiting.iter().position(|w| w.workspace == workspace) {
             Some(at) => at,
             None => {
                 // Gone since, and its reports with it.
-                let Some(now) = now.remove(&row.look_of) else {
+                let Some(now) = now.remove(&look_of) else {
                     continue;
                 };
                 waiting.push(Waiting {
@@ -81,16 +73,16 @@ pub async fn waiting(pool: &PgPool) -> Result<Vec<Waiting>, AppError> {
             }
         };
         let w = &mut waiting[at];
-        if !w.reasons.contains(&row.reason) {
-            w.reasons.push(row.reason);
+        if !w.reasons.contains(&reason) {
+            w.reasons.push(reason);
         }
-        if !row.note.is_empty() {
-            w.notes.push(row.note);
+        if !note.is_empty() {
+            w.notes.push(note);
         }
-        if let Some(seen) = reported::seen(row.look_name, row.look)
-            && !w.seen.contains(&seen)
-        {
-            w.seen.push(seen);
+        for seen in seen.remove(&report).unwrap_or_default() {
+            if !w.seen.contains(&seen) {
+                w.seen.push(seen);
+            }
         }
     }
     Ok(waiting)
@@ -103,8 +95,10 @@ pub fn describe(waiting: &[Waiting], objects: &ObjectStore) -> String {
     }
     let mut out = String::new();
     for w in waiting {
-        let changed = !w.seen.first().is_some_and(|seen| w.now.is_as(seen));
-        let since = if changed { ", changed since" } else { "" };
+        let since = match w.now.changed_since(&w.seen) {
+            true => ", changed since",
+            false => "",
+        };
         let reasons = w.reasons.join(", ");
         // What people wrote is quoted, so nothing in it moves the cursor or adds a line.
         let _ = writeln!(out, "{:?} ({}): {reasons}{since}", w.now.name, w.workspace);
@@ -154,38 +148,90 @@ fn in_words(look: &LookDto, objects: &ObjectStore) -> String {
     }
 }
 
-/// Take `workspace`'s look away ([`super::take_away`]), with its files in `objects`, and
-/// close the reports about it. Returns the pictures whose files couldn't be deleted.
-pub async fn take_away(
+/// What the command did, and how it is now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Done {
+    pub now: Now,
+    /// Pictures whose files couldn't be deleted, and those that had none: this isn't the
+    /// server's data folder, or they were lost before.
+    pub undeleted: Vec<LookPictureId>,
+    pub missing: Vec<LookPictureId>,
+}
+
+/// Take `workspace`'s look away if `look` says so ([`super::take_away`]), with its files in
+/// `objects`; call it `name` if there's one, and keep it from choosing another. Both or
+/// neither happen, and the reports about it are closed.
+pub async fn change(
     pool: &PgPool,
     objects: &ObjectStore,
     workspace: WorkspaceId,
-) -> Result<Vec<LookPictureId>, AppError> {
+    look: bool,
+    name: Option<&WorkspaceName>,
+) -> Result<Done, AppError> {
     let mut tx = pool.begin().await?;
-    let unused = super::take_away(&mut tx, workspace).await?;
-    close_reports(&mut tx, workspace, "look_removed").await?;
+    moderation::lock_bans(&mut tx, workspace, BanLock::Change).await?;
+    let pictures = match look {
+        true => super::take_away(&mut tx, workspace).await?,
+        false => Vec::new(),
+    };
+    if let Some(name) = name {
+        rename(&mut tx, workspace, name).await?;
+    }
+    let outcome = match look {
+        true => "look_removed",
+        false => "name_removed",
+    };
+    close_reports(&mut tx, workspace, outcome).await?;
+    let now = now(&mut tx, workspace).await?;
     tx.commit().await?;
-    Ok(pictures::delete_files(objects, &unused).await)
+    let mut missing = Vec::new();
+    for picture in &pictures {
+        if !objects.path(&picture.to_string()).exists() {
+            missing.push(*picture);
+        }
+    }
+    Ok(Done {
+        now,
+        undeleted: pictures::delete_files(objects, &pictures).await,
+        missing,
+    })
 }
 
-/// Call `workspace` `name`, keep it from choosing another, and close the reports about it.
-pub async fn rename(
-    pool: &PgPool,
+/// Let `workspace` choose a look and a name again ([`super::allow`]).
+pub async fn allow(pool: &PgPool, workspace: WorkspaceId) -> Result<Now, AppError> {
+    super::allow(pool, workspace).await?;
+    now(&mut *pool.acquire().await?, workspace).await
+}
+
+async fn now(conn: &mut PgConnection, workspace: WorkspaceId) -> Result<Now, AppError> {
+    let mut found = reported::now(conn, &[workspace.as_uuid()]).await?;
+    found.remove(&workspace.as_uuid()).ok_or(AppError::NotFound)
+}
+
+/// How `workspace` is `now`, as the command prints it once it changed something.
+pub fn describe_now(workspace: WorkspaceId, now: &Now, objects: &ObjectStore) -> String {
+    let look = in_words(&now.look, objects);
+    let locked = match (now.look_locked, now.name_locked) {
+        (true, true) => "nobody there can change the look or the name until you --allow it",
+        (true, false) => "nobody there can change the look until you --allow it",
+        (false, true) => "nobody there can change the name until you --allow it",
+        (false, false) => "both the look and the name can be changed there",
+    };
+    format!("now: {:?} ({workspace}), {look}\n{locked}\n", now.name)
+}
+
+async fn rename(
+    tx: &mut PgConnection,
     workspace: WorkspaceId,
     name: &WorkspaceName,
 ) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
-    moderation::lock_bans(&mut tx, workspace, BanLock::Change).await?;
     sqlx::query("UPDATE workspaces SET name = $2, name_locked = true WHERE id = $1")
         .bind(workspace.as_uuid())
         .bind(name.as_str())
         .execute(&mut *tx)
         .await?;
     let action = AuditAction::NameRemoved;
-    moderation::record_without_actor(&mut tx, workspace, action, None, name.as_str()).await?;
-    close_reports(&mut tx, workspace, "name_removed").await?;
-    tx.commit().await?;
-    Ok(())
+    moderation::record_without_actor(tx, workspace, action, None, name.as_str()).await
 }
 
 /// Close the reports about `workspace`, since `outcome` happened, and leave word for the
@@ -221,19 +267,30 @@ pub(crate) fn spawn_teller(state: AppState) {
                 _ = every.tick() => {}
                 () = state.shutdown.cancelled() => return,
             }
-            let untold: Result<Vec<Uuid>, _> = sqlx::query_scalar(
-                "UPDATE workspaces SET look_untold = false WHERE look_untold RETURNING id",
-            )
-            .fetch_all(&state.pool)
-            .await;
-            match untold {
-                Ok(untold) => {
-                    for workspace in untold {
-                        http::tell_members(&state, WorkspaceId::from_uuid(workspace)).await;
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "looking for changed looks failed"),
+            if let Err(e) = tell_untold(&state).await {
+                tracing::warn!(error = %e, "telling of looks the command changed failed");
             }
         }
     });
+}
+
+/// Tell those members now. The mark goes only once it's known whom to tell: until then a
+/// failure leaves it for the next time.
+async fn tell_untold(state: &AppState) -> Result<(), AppError> {
+    let mut tx = state.pool.begin().await?;
+    let untold: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE workspaces SET look_untold = false WHERE look_untold RETURNING id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut members = Vec::new();
+    for workspace in untold {
+        let workspace = WorkspaceId::from_uuid(workspace);
+        members.push(workspaces::member_ids(&mut tx, workspace).await?);
+    }
+    tx.commit().await?;
+    for members in members {
+        state.directory_changed(&members);
+    }
+    Ok(())
 }
