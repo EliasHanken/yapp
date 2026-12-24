@@ -20,6 +20,7 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::calls::declined_line;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::theme::Theme;
@@ -104,6 +105,8 @@ struct Tile {
     label: String,
     /// Not in the call: faded.
     ghost: bool,
+    /// It's you, and you aren't heard: the line says so in red, with this mark.
+    cut_off: Option<Icon>,
 }
 
 /// The status line under a name in the call: deafened, else muted, else sharing,
@@ -440,6 +443,10 @@ impl Shell {
                 caption,
                 label,
                 ghost: false,
+                // Only yours: a big call would be full of red.
+                cut_off: (state.user_id == self.client.user_id())
+                    .then(|| self.mark_in_call(state))
+                    .flatten(),
             };
             let who = tile.person.id;
             let tile = self.render_stage_tile(tile, size, cx);
@@ -457,6 +464,7 @@ impl Shell {
                 caption: Some(ghost.line()),
                 label,
                 ghost: true,
+                cut_off: None,
             };
             tiles.push(self.render_stage_tile(tile, size, cx));
         }
@@ -560,12 +568,20 @@ impl Shell {
             .child(
                 div()
                     .max_w_full()
-                    .truncate()
+                    .min_w_0()
                     .h(px(tile_size::CAPTION_LINE))
                     .line_height(px(tile_size::CAPTION_LINE))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
                     .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .children(tile.caption),
+                    .text_color(if tile.cut_off.is_some() {
+                        c.danger
+                    } else {
+                        c.muted
+                    })
+                    .children(tile.cut_off.map(|mark| icon(mark, 12.0, c.danger)))
+                    .children((tile.caption).map(|says| div().min_w_0().truncate().child(says))),
             );
         self.face_with_menu(element, &tile_person, cx)
             .into_any_element()

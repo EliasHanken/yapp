@@ -122,6 +122,47 @@ fn stepping_back_without_the_server_says_so_in_the_viewer(cx: &mut TestAppContex
     assert!(can_go_back(&mut o), "to try again");
 }
 
+fn is_looking(o: &mut Opened<'_>) -> bool {
+    o.shell(|s, _, _| (s.image_viewer.as_ref()).is_some_and(|v| v.beyond.is_looking()))
+}
+
+#[gpui::test]
+fn an_arrow_held_down_goes_through_the_images_here_and_loads_no_more(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let (home, messages) = general(101..=300, &[250, 260, 300], |_| mira.clone());
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    step(&mut o, "left");
+    assert!(shows(&mut o, "260.png"));
+    o.goes_on("left", 1);
+    assert!(settled(&mut o));
+    assert!(shows(&mut o, "250.png"));
+    o.goes_on("left", 3);
+    assert!(!is_looking(&mut o), "not until it's pressed again");
+    assert_eq!(failure(&mut o), None);
+    o.cx.simulate_keystrokes("left");
+    assert!(is_looking(&mut o));
+}
+
+#[gpui::test]
+fn closing_the_viewer_stops_the_look_through_history(cx: &mut TestAppContext) {
+    let mira = person("Mira");
+    let (home, messages) = general(101..=300, &[300], |_| mira.clone());
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    // What opening the channel began is over.
+    o.run_jobs();
+    let jobs = |o: &Opened<'_>| o.rt.metrics().num_alive_tasks();
+    let before = jobs(&o);
+    o.cx.simulate_keystrokes("left");
+    assert_eq!(jobs(&o), before + 1, "it looks");
+    o.cx.simulate_keystrokes("escape");
+    assert!(o.shell(|s, _, _| s.image_viewer.is_none()));
+    // Enough for a stopped one to go, too little for an answer.
+    o.rt.block_on(tokio::task::yield_now());
+    assert_eq!(jobs(&o), before);
+}
+
 /// Messages 6 to 100 aren't held, and the server can't be reached.
 #[gpui::test]
 fn stepping_on_doesnt_pass_over_messages_that_arent_here(cx: &mut TestAppContext) {

@@ -188,7 +188,7 @@ impl Shell {
                 let row = Row {
                     id: ("details-pin", ix),
                     icon: Icon::Pin,
-                    text: preview(&m.body, m.attachments.len(), m.gif.is_some()),
+                    text: preview(&m.body, &m.attachments, m.gif.is_some()),
                     who: m.author.display_name.clone(),
                     when: self.moment(m.created_at),
                     target: Target::of_server(m)?,

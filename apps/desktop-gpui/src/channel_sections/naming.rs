@@ -215,6 +215,21 @@ impl Render for NamingDialog {
 }
 
 impl Shell {
+    #[cfg(test)]
+    pub(crate) fn name_a_new_section(
+        &mut self,
+        workspace: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let naming = Naming::New {
+            workspace,
+            workspace_name: "Home".into(),
+            with: None,
+        };
+        self.name_section(naming, window, cx)
+    }
+
     pub(super) fn name_section(
         &mut self,
         naming: Naming,

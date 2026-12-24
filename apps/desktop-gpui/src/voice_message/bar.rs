@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::fitting::fitting;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
+use crate::ui::look::Look;
 
 pub(super) const BAR_HEIGHT: f32 = 24.0;
 pub(super) const CALL_CANT_HEAR: &str = "The call can't hear you while you listen.";
@@ -291,7 +292,7 @@ impl Shell {
                 .when(*silent, |d| {
                     d.child(
                         IconButton::new("voice-silent", Icon::BellOff, "Send silently")
-                            .toggled(true)
+                            .look(Look::Open)
                             .build(&t)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.send_voice_message_silently(false, cx)

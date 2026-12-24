@@ -1,4 +1,4 @@
-//! Settings › This workspace › AI tools, for its owner and admins: one paragraph on what
+//! A workspace's own AI tools page, for its owner and admins: one paragraph on what
 //! the switch allows, the switch, and members' live tokens (who, the token's name, what
 //! it reads, made, ends, last used) with Revoke. Never a token itself, and never what
 //! anyone asked. Turning it off is confirmed: it ends every member's token here for good.

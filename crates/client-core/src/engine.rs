@@ -30,6 +30,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
@@ -42,6 +43,11 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
+    /// without its server.
+    pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
+    /// The cache is older than this client: from an earlier session of the same account.
+    pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,
@@ -66,6 +72,8 @@ pub(crate) struct Shared {
     pub(crate) cache_path: PathBuf,
     /// The saved-session slot; `None` for an offline handle, which has no session.
     pub(crate) storage: Option<SessionStorage>,
+    /// Where it's kept that a passkey was used here; `None` for an offline handle.
+    pub(crate) known_servers: Option<KnownServers>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.

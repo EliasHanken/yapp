@@ -61,6 +61,8 @@ pub enum Command {
     StatusSentence,
     Theme(Appearance),
     WhatsNew,
+    CheckForUpdates,
+    RestartToUpdate,
     SignOut,
     /// One of the composer's own.
     InComposer(Builtin),
@@ -69,7 +71,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 44] = [
+    pub(crate) const ALL: [Command; 46] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -113,6 +115,8 @@ impl Command {
         Command::Theme(Appearance::Light),
         Command::Theme(Appearance::Dark),
         Command::WhatsNew,
+        Command::CheckForUpdates,
+        Command::RestartToUpdate,
         Command::SignOut,
     ];
 
@@ -163,6 +167,8 @@ impl Command {
             Command::Theme(Appearance::Light) => "Theme: light",
             Command::Theme(Appearance::Dark) => "Theme: dark",
             Command::WhatsNew => "What's new in YAPP",
+            Command::CheckForUpdates => "Check for updates",
+            Command::RestartToUpdate => "Restart to update",
             Command::SignOut => "Sign out of this device…",
             Command::InComposer(builtin) => builtin.name,
         }
@@ -177,7 +183,7 @@ impl Command {
             Command::NewWorkspace => "create server community add",
             Command::JoinWorkspace => "server community code",
             Command::InvitePeople => "add link friends members",
-            Command::Members => "people roles ban kick reports moderation",
+            Command::Members => "people who here message block remove kick ban",
             Command::WelcomePage => "guidelines info",
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
@@ -214,6 +220,8 @@ impl Command {
             Command::Theme(Appearance::Light) => "appearance bright day white colours colors",
             Command::Theme(Appearance::Dark) => "appearance night black mode colours colors",
             Command::WhatsNew => "changelog release notes version update news",
+            Command::CheckForUpdates => "new version upgrade latest",
+            Command::RestartToUpdate => "new version upgrade relaunch install",
             Command::SignOut => "log logout switch account",
             Command::InComposer(builtin) => builtin.words,
         }
@@ -262,6 +270,8 @@ impl Command {
             | Command::StatusSentence
             | Command::Theme(_)
             | Command::WhatsNew
+            | Command::CheckForUpdates
+            | Command::RestartToUpdate
             | Command::SignOut => None,
         }
     }
@@ -303,6 +313,8 @@ impl Command {
             Command::Status(_) => Icon::Profile,
             Command::StatusSentence => Icon::Emoji,
             Command::Theme(_) => Icon::Appearance,
+            Command::CheckForUpdates => Icon::Download,
+            Command::RestartToUpdate => Icon::Retry,
             Command::SignOut => Icon::SignOut,
             Command::InComposer(builtin) => symbol_icon(builtin.symbol),
         }
@@ -327,6 +339,7 @@ impl Command {
             Command::Threads => here.threads,
             Command::Reminders => here.reminders,
             Command::StatusSentence => here.sentences,
+            Command::RestartToUpdate => here.restart,
             _ => true,
         }
     }
@@ -432,6 +445,7 @@ mod tests {
                 Command::NewWorkspace,
                 Command::WhatsNew,
                 Command::CatchUp,
+                Command::CheckForUpdates,
             ]
         );
         assert!(
@@ -479,6 +493,20 @@ mod tests {
             [Command::ToggleMuted, Command::ToggleMute]
         );
         assert_eq!(commands("leave", &in_voice()), [Command::LeaveVoice]);
+    }
+
+    #[test]
+    fn restart_to_update_is_offered_only_while_one_waits() {
+        let ready = Here {
+            restart: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("update", &ready)[..2],
+            [Command::CheckForUpdates, Command::RestartToUpdate]
+        );
+        let without = commands("update", &Here::default());
+        assert!(!without.contains(&Command::RestartToUpdate));
     }
 
     #[test]

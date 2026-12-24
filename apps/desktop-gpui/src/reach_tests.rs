@@ -18,6 +18,7 @@ use crate::message_panel::{MENTIONS, PINNED, PanelKind, PanelRow, SAVED};
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::reminders::REMINDERS;
 use crate::report_sheet::ReportSubject;
+use crate::running::RunPage;
 use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
@@ -92,7 +93,7 @@ fn round_of(cx: &mut VisualTestContext) -> (Vec<A11yNode>, Vec<String>) {
 }
 
 /// The names of what Tab stops at on its way round.
-fn round(cx: &mut VisualTestContext) -> Vec<String> {
+pub(crate) fn round(cx: &mut VisualTestContext) -> Vec<String> {
     let (stops, wrong) = round_of(cx);
     assert!(wrong.is_empty(), "{wrong:#?}");
     let name = |n: A11yNode| n.label.or(n.placeholder).unwrap_or_default();
@@ -155,17 +156,16 @@ fn an_invite_can_be_answered_or_left(cx: &mut TestAppContext) {
     let invite = yapp_protocol::invite::parse_app_link(link).expect("a link");
     // For a server this app doesn't use: nothing is asked of it before Continue.
     let here = Here::Out {
-        current: "home.example.net".into(),
+        current: Some("home.example.net".into()),
         known: false,
     };
-    let nowhere = url::Url::parse("http://127.0.0.1:9").expect("an address");
-    let config = yapp_client_core::ClientConfig::new(nowhere, dir.path().into());
+    let servers = crate::servers::Servers::new(None, dir.path().into());
     let handle = rt.handle().clone();
     let (_, said, cx) = alone(
         cx,
         |_, cx| {
             let offer = Offer::new(invite, here);
-            InviteOffer::new(offer, handle, config, Theme::load(true), cx)
+            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
         },
         |e: &OfferEvent| match e {
             OfferEvent::Dismiss => "dismiss".into(),
@@ -395,7 +395,9 @@ openings! {
     NewItem => |s, window, cx| s.new_channel(window, cx),
     NewDirect => |s, window, cx| s.new_direct(window, cx),
     AddFriend => |s, window, cx| s.add_friend(window, cx),
-    Members => |s, window, cx| s.open_members_with(0, None, None, window, cx),
+    Run => |s, window, cx| {
+        s.open_run(0, RunPage::People, window, cx);
+    },
     Mentions => |s, window, cx| listing(ModalKind::Mentions, MENTIONS, 2, s, window, cx),
     Saved => |s, window, cx| listing(ModalKind::Saved, SAVED, 2, s, window, cx),
     Threads => |s, window, cx| listing(ModalKind::Threads, THREADS, 2, s, window, cx),
@@ -425,10 +427,6 @@ openings! {
     },
     WhatsNew => |s, window, cx| s.open_whats_new(window, cx),
     Welcome => |s, window, cx| s.open_welcome(window, cx),
-    SectionName => |s, window, cx| {
-        s.client.pretend_server_has_sections_for_tests();
-        s.new_section(None, window, cx)
-    },
     // With the month it can pick a day in.
     EventForm => |s, window, cx| {
         let home = s.workspaces[0].id;
@@ -445,6 +443,10 @@ openings! {
         let channel = s.channel.expect("open");
         s.open_kept_out(channel, window, cx)
     },
+    SectionName => |s, window, cx| {
+        let home = s.workspaces[0].id;
+        s.name_a_new_section(home, window, cx)
+    },
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {
@@ -458,8 +460,9 @@ openings! {
 /// Fill what only a server could: who's in a workspace, and who's kept out of a channel.
 fn fill(s: &mut Shell, cx: &mut gpui::Context<Shell>) {
     let people = ["Mira", "Ola"].map(person);
-    if let Some(panel) = s.modal_view::<crate::members::MembersPanel>(ModalKind::Members) {
-        panel.update(cx, |p, cx| p.pretend_members(people.to_vec(), cx));
+    if let Some(panel) = s.run_panel() {
+        let members = [Role::Owner, Role::Member].map(crate::running::tests::member);
+        panel.update(cx, |p, cx| p.pretend_members(members.to_vec(), cx));
     }
     s.pretend_kept_out(people.to_vec(), cx);
 }

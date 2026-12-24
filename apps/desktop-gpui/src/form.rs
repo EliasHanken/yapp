@@ -423,6 +423,25 @@ pub(crate) mod testing {
         }
     }
 
+    /// [`offline_client`], whose requests go to a server on this computer that answers with
+    /// `answer` ([`serve`]) while the runtime runs.
+    pub(crate) fn client_served<A>(
+        answer: impl Fn(Asked) -> A + Clone + Send + 'static,
+    ) -> (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir)
+    where
+        A: Future<Output = (u16, String)> + Send + 'static,
+    {
+        let (rt, _, dir) = offline_client();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = listener.expect("a port");
+        let origin = format!("http://{}", listener.local_addr().expect("its address"));
+        rt.spawn(serve(listener, answer));
+        let (cache, origin) = (dir.path().join("served.db"), origin.parse());
+        let origin = origin.expect("an address");
+        let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin);
+        (rt, client.expect("a client"), dir)
+    }
+
     /// Tab as the shell takes it, for a page tested without the shell around it.
     pub(crate) fn step(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.focus_next(cx));
