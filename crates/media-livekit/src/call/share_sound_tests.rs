@@ -779,6 +779,34 @@ async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
     heard.ends().await;
 }
 
+/// Our server's word is enough, also where the media server would still take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_back_by_our_server_your_shares_sound_goes_out_until_its_over() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
+    let who = bo.room.local_participant().identity().to_string();
+    heard.you.set_share_volume(&who, ShareVolume::FULL);
+    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
+    bo.hold_back(true);
+    said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
+    let quiet = Duration::from_secs(1);
+    heard.shares.stays_quiet(quiet, "while held back").await;
+    // Whatever the media server gives back, and whatever is pressed.
+    heard.lets_send(&bo, &MUTED).await;
+    heard.lets_send(&bo, &SHARING).await;
+    bo.share_sound(false);
+    bo.share_sound(true);
+    heard.shares.stays_quiet(quiet, "still held back").await;
+    assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
+    bo.hold_back(false);
+    heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
 /// The connection starts anew while muted.
 #[tokio::test(flavor = "multi_thread")]
 async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {

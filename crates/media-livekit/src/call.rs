@@ -465,6 +465,10 @@ impl Call for LiveKitCall {
         self.sharer.share_sound(self.room.clone(), on);
     }
 
+    fn hold_back(&self, held: bool) {
+        self.sharer.sent.sound.hold_back(self.room.clone(), held);
+    }
+
     fn watch(&self, identity: &str, frames: ShareFrames) {
         self.watchers
             .watch(&self.room, identity, TrackSource::Screenshare, None, frames);
