@@ -64,19 +64,24 @@ mod details;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]
+mod dev_files;
+#[cfg(debug_assertions)]
 mod dev_screen;
 #[cfg(debug_assertions)]
 mod dev_update;
 mod dm_requests;
 mod draft_gif;
+mod draft_pictures;
 mod drafts;
 mod dropdown;
 mod edit_gif;
 mod editing;
 mod effects_picker;
 mod emoji_picker;
+mod ended_unseen;
 mod errors;
 mod escape;
+mod file_dialog;
 mod files_said;
 mod first_moves;
 mod flags;
@@ -181,6 +186,7 @@ mod shell;
 mod shell_fixture;
 mod sign_in;
 mod small_moves;
+mod soundboard;
 mod sounds;
 mod stage;
 mod status;

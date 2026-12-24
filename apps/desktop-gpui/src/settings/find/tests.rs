@@ -90,6 +90,7 @@ pub(in crate::settings) struct Has {
     pub devices: bool,
     pub camera: bool,
     pub capture: bool,
+    pub soundboard: bool,
 }
 
 impl Has {
@@ -102,6 +103,7 @@ impl Has {
         devices: true,
         camera: true,
         capture: true,
+        soundboard: true,
     };
     const NONE: Has = Has {
         friends: false,
@@ -112,6 +114,7 @@ impl Has {
         devices: false,
         camera: false,
         capture: false,
+        soundboard: false,
     };
 
     /// A microphone and speakers, as an engine would list them.
@@ -139,7 +142,7 @@ impl Has {
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 10] {
+    fn each_way() -> [Has; 11] {
         let all = Has::ALL;
         [
             Has {
@@ -172,6 +175,10 @@ impl Has {
             },
             Has {
                 capture: false,
+                ..all
+            },
+            Has {
+                soundboard: false,
                 ..all
             },
             Has::NONE,
@@ -249,6 +256,7 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("mic", Voice, "Microphone"),
         ("background noise", Voice, "Noise suppression"),
         ("ringtone", Sounds, "Calls"),
+        ("turn off memes", Sounds, SOUNDBOARD),
         ("who can dm", Privacy, "Who can message me"),
         ("log out", Devices, "Signed-in devices"),
         ("nickname", Profile, "Your card"),

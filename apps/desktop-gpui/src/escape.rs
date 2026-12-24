@@ -29,6 +29,8 @@ pub(crate) enum Layer {
     /// The composer's Aa menu.
     FormatMenu,
     CallDetails,
+    /// The call's sounds (`soundboard.rs`).
+    Sounds,
     /// A request being read: back to the list, or to Activity.
     Request,
     /// A share or a camera filling the main area, the messages out of sight.
@@ -59,7 +61,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    const TOP_FIRST: [Layer; 27] = [
+    const TOP_FIRST: [Layer; 28] = [
         Layer::Carried,
         Layer::Confirm,
         Layer::Panel,
@@ -70,6 +72,7 @@ impl Layer {
         Layer::AddMenu,
         Layer::FormatMenu,
         Layer::CallDetails,
+        Layer::Sounds,
         Layer::Request,
         Layer::EnlargedShare,
         Layer::Edit,
@@ -196,6 +199,7 @@ impl Shell {
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
             Layer::CallDetails => self.call_details.close(),
+            Layer::Sounds => self.close_sounds(window, cx),
             Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),
             Layer::Edit => self.cancel_edit(window, cx),

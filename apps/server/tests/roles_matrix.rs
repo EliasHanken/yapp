@@ -73,6 +73,7 @@ enum Door {
     SetVoiceSettings,
     SetLinkCards,
     SetTone,
+    SetSoundboard,
     Rename,
     PutLookBack,
     SeeAiTools,
@@ -85,6 +86,8 @@ enum Door {
     InstallApp,
     RemoveEmoji,
     RemoveSticker,
+    RenameSound,
+    RemoveSound,
     DeleteMessage,
     Remove,
     Ban,
@@ -116,7 +119,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 59] = {
+const DOORS: [(Door, Power, StatusCode); 62] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -143,6 +146,7 @@ const DOORS: [(Door, Power, StatusCode); 59] = {
         (D::SetVoiceSettings, P::ManageSettings, DONE),
         (D::SetLinkCards, P::ManageSettings, OK),
         (D::SetTone, P::ManageSettings, DONE),
+        (D::SetSoundboard, P::ManageSettings, DONE),
         (D::Rename, P::ManageSettings, DONE),
         (D::PutLookBack, P::ChangeLook, NONE),
         (D::SeeAiTools, P::ManageSettings, OK),
@@ -155,6 +159,8 @@ const DOORS: [(Door, Power, StatusCode); 59] = {
         (D::InstallApp, P::ManageApps, NONE),
         (D::RemoveEmoji, P::ManageEmoji, NONE),
         (D::RemoveSticker, P::ManageEmoji, NONE),
+        (D::RenameSound, P::ManageEmoji, NONE),
+        (D::RemoveSound, P::ManageEmoji, NONE),
         (D::DeleteMessage, P::DeleteOthersMessages, OK),
         (D::Remove, P::RemoveMember, DONE),
         (D::Ban, P::BanMember, DONE),
@@ -302,7 +308,7 @@ impl Ctx {
             .bearer_auth(token)
             .header(
                 "Yapp-Features",
-                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1",
+                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1, soundboard.v1",
             )
             .json(&body)
             .send()
@@ -408,6 +414,7 @@ impl Ctx {
             ),
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
             SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
+            SetSoundboard => (put, format!("{ws}/soundboard"), json!({ "enabled": false })),
             Rename => (put, format!("{ws}/name"), json!({ "name": "Night Owls" })),
             PutLookBack => (post, format!("{ws}/look/put-back"), json!({ "version": 0 })),
             SeeAiTools => (get, format!("{ws}/ai-tools"), none),
@@ -428,6 +435,12 @@ impl Ctx {
             ),
             RemoveEmoji => (delete, format!("{ws}/emoji/{new}"), none),
             RemoveSticker => (delete, format!("{ws}/stickers/{new}"), none),
+            RenameSound => (
+                Method::PATCH,
+                format!("{ws}/sounds/{new}"),
+                json!({ "name": "Horn" }),
+            ),
+            RemoveSound => (delete, format!("{ws}/sounds/{new}"), none),
             DeleteMessage => {
                 let m = self.say(&p.tims_token, general, "rude").await;
                 (delete, format!("/v1/channels/{general}/messages/{m}"), none)

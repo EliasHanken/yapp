@@ -1116,6 +1116,12 @@ impl Voices {
         self.lock().choice()
     }
 
+    /// `user` isn't in `room`, for all the server said of seats; false while it said nothing.
+    pub(crate) fn elsewhere(&self, user: UserId, room: ChannelId) -> bool {
+        let state = self.lock();
+        state.seats_known && state.seats.get(&user).is_none_or(|s| s.channel_id != room)
+    }
+
     /// A fresh snapshot replaces everything we knew. Your own seat in it (taken on any
     /// device) also sets your choice, so this device's buttons match. A snapshot older
     /// than a join from this device says nothing of your seat: the join's own seat word,
@@ -1233,6 +1239,10 @@ impl Voices {
         // Stale (left meanwhile, or moved on): it says nothing of your seat now.
         if fresh {
             mine.floor = ticket.telling.sent;
+            // A join muted makes that your choice, unless you've pressed something since.
+            if !mine.unsent && mine.wanted == ticket.wanted {
+                mine.wanted = ticket.telling.sent;
+            }
             // Something louder pressed since, and lost with the connection, still is.
             mine.failed = !mine.unsent && louder(mine.wanted, ticket.wanted);
             if !mine_newer {
@@ -2218,6 +2228,35 @@ mod tests {
         assert_eq!(voices.choice(), MUTED, "muted in the new call");
         voices.joined(me, seat(me, new, true, false));
         assert_eq!(voices.choice(), MUTED, "and its echo makes it your choice");
+    }
+
+    /// The answer is enough to make muted your choice: moving on before the gateway has
+    /// said the seat is yours takes the mute along.
+    #[test]
+    fn joined_muted_and_moving_on_at_once_stays_muted() {
+        let (voices, me, _old) = seated();
+        let (first, next) = (ChannelId::new(), ChannelId::new());
+        let ticket = voices.begin_join_as(first, true);
+        voices.joined_room(me, first, vec![seat(me, first, true, false)], None, ticket);
+        let ticket = voices.begin_join(next);
+        let there = seat(me, next, ticket.telling.sent.self_mute, false);
+        voices.joined(me, seat(me, first, true, false));
+        voices.joined_room(me, next, vec![there], None, ticket);
+        voices.joined(me, there);
+        assert_eq!(voices.choice(), MUTED);
+        assert!(there.self_mute, "and everyone sees it");
+    }
+
+    /// Unmute pressed while a join muted is on its way is for the new seat: the answer
+    /// doesn't take it back.
+    #[test]
+    fn an_unmute_pressed_while_joining_muted_counts() {
+        let (voices, me, _old) = seated();
+        let new = ChannelId::new();
+        let ticket = voices.begin_join_as(new, true);
+        assert!(!voices.choose(me, |_| OPEN), "the join tells it once there");
+        voices.joined_room(me, new, vec![seat(me, new, true, false)], None, ticket);
+        assert_eq!(voices.next_tell().map(|t| t.sent), Some(OPEN));
     }
 
     /// A join muted that fails leaves you as you were: unmuted where you are, and the

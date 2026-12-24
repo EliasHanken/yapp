@@ -1,0 +1,24 @@
+[package]
+name = "yapp-picture-size"
+version = "0.0.1"
+description = "How large a JPEG, PNG, GIF or WebP picture is, every part of it, and whether it can be shown."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+# Reads a GIF's frames; already in the tree through `image`.
+gif = { version = "0.14", default-features = false, features = ["std"] }
+# Reads a JPEG's size.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[dev-dependencies]
+# Made-up pictures, still and moving.
+yapp-picture-notes = { path = "../picture-notes", features = ["samples"] }
+# Pictures as real encoders write them.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
+[lints]
+workspace = true

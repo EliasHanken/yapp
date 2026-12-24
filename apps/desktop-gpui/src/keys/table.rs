@@ -10,8 +10,8 @@ use crate::ui::{day_grid, grid, menu, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
-    paged, quick_capture, search, settings, sign_in, tabbing, terminal_screen, text_input,
-    voice_message, watch_and_talk, welcome_page,
+    paged, quick_capture, search, settings, sign_in, soundboard, tabbing, terminal_screen,
+    text_input, voice_message, watch_and_talk, welcome_page,
 };
 
 /// Every key there is, by group.
@@ -392,6 +392,14 @@ pub const ONLY_PICTURE: Key = Key::new(&["mod-shift-f"], "Only the picture", SHE
     Box::new(watch_and_talk::ToggleOnlyPicture)
 })
 .on_sheet(Sheet::Call, 6);
+/// P for "Play a sound": S is the screen's.
+pub const SOUNDS: Key = Key::new(
+    &["mod-shift-p"],
+    "Open or close the call's sounds",
+    SHELL,
+    || Box::new(soundboard::ToggleSounds),
+)
+.on_sheet(Sheet::Call, 7);
 
 const IN_A_CALL: &[Key] = &[
     MUTE,
@@ -400,6 +408,7 @@ const IN_A_CALL: &[Key] = &[
     SHARE,
     STOP_EVERYTHING,
     ONLY_PICTURE,
+    SOUNDS,
     Key::new(
         &["down"],
         "The choices of a button, in a call's bar",
@@ -828,6 +837,8 @@ const USUAL_IN_LISTS: &[Key] = &[
     found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),
     found_below(quick_capture::CARD_CONTEXT),
+    found_above(soundboard::KEY_CONTEXT),
+    found_below(soundboard::KEY_CONTEXT),
     PALETTE_UP,
     PALETTE_DOWN,
     PALETTE_FILL_IN,

@@ -3,6 +3,8 @@
 //! sees them, and they work only in their own workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "support/peace.rs"]
+mod peace;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -66,7 +68,7 @@ impl Ctx {
         self.get(token, &format!("/v1/custom-emoji/{id}")).await
     }
 
-    async fn say(&self, token: &str, channel: ChannelId, text: &str) -> MessageDto {
+    async fn says(&self, token: &str, channel: ChannelId, text: &str) -> MessageDto {
         let body = json!({"client_message_id": uuid::Uuid::now_v7(), "body": text});
         let resp = self.post(token, channel, body).await;
         assert!(resp.status().is_success(), "{}", resp.status());
@@ -219,12 +221,24 @@ async fn a_workspace_has_at_most_so_many(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_banned_meanwhile_adds_no_emoji(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (alice, ws) = (c.login("alice").await, c.s.ws_a);
+    let (ada_id, ada) = c.joined("ada", ws, "admin").await;
+    let r = c
+        .banned_meanwhile(ws, ada_id, c.add_emoji(&ada, ws, "late", PNG))
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(names(c.emoji_of(&alice, ws).await).await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn custom_emoji_react_only_in_their_own_workspace(pool: PgPool) {
     let c = Ctx::new(pool).await;
     let (alice, carol) = (c.login("alice").await, c.login("carol").await);
     added(c.add_emoji(&alice, c.s.ws_a, "blob_wave", PNG).await).await;
 
-    let m = c.say(&alice, c.s.a_general, "it works").await;
+    let m = c.says(&alice, c.s.a_general, "it works").await;
     assert_eq!(
         c.react(&alice, c.s.a_general, m.id, ":blob_wave:")
             .await
@@ -238,7 +252,7 @@ async fn custom_emoji_react_only_in_their_own_workspace(pool: PgPool) {
         StatusCode::BAD_REQUEST,
         "unknown here"
     );
-    let theirs = c.say(&carol, c.s.b_general, "hi").await;
+    let theirs = c.says(&carol, c.s.b_general, "hi").await;
     assert_eq!(
         c.react(&carol, c.s.b_general, theirs.id, ":blob_wave:")
             .await
@@ -254,7 +268,7 @@ async fn removing_one_tells_members_and_its_image_goes(pool: PgPool) {
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let ws = c.s.ws_a;
     let parrot = added(c.add_emoji(&alice, ws, "blob_wave", PNG).await).await;
-    let m = c.say(&alice, c.s.a_general, "before").await;
+    let m = c.says(&alice, c.s.a_general, "before").await;
     c.react(&alice, c.s.a_general, m.id, ":blob_wave:").await;
     let mut bobs = c.gateway(&bob).await;
 

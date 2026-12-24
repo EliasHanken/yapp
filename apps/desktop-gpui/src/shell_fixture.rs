@@ -107,7 +107,7 @@ impl Opened<'_> {
 }
 
 /// Something that covers the whole window: its name, and how it's opened.
-type Cover = (
+pub(crate) type Cover = (
     &'static str,
     fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>),
 );
@@ -197,6 +197,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: None,
         sections: Vec::new(),
         look: Default::default(),

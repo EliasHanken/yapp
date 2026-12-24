@@ -1580,6 +1580,7 @@ struct WorkspaceRow {
     event_makers: String,
     link_cards: bool,
     tone: String,
+    soundboard: bool,
     #[sqlx(flatten)]
     look: looks::Stored,
 }
@@ -1632,7 +1633,8 @@ pub async fn list_workspaces(
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
          m.rules_accepted_version AS rules_accepted, m.welcome_waits AND ",
         crate::welcome::has_words!("w"),
-        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.tone, ",
+        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.tone, \
+         w.soundboard, ",
         looks::look_columns!("k"),
         ", \
          ARRAY(SELECT mr.role_id FROM member_roles mr \
@@ -1769,6 +1771,7 @@ pub async fn list_workspaces(
                 kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).
                 tone: Tone::parse(&w.tone).unwrap_or_default(),
+                soundboard: w.soundboard,
                 standing: roles.then(|| yapp_protocol::roles::StandingDto {
                     level: who.level(),
                     switches: who.switches().iter().collect(),
