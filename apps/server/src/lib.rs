@@ -52,6 +52,7 @@ pub mod mutes;
 pub mod passkeys;
 pub mod password_slots;
 pub mod peace;
+pub mod picture_notes;
 pub mod pins;
 pub mod places;
 pub mod polls;

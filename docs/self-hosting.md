@@ -362,6 +362,26 @@ the same way, removes every passkey of theirs. Either way, devices that are sign
 signed in, also those a passkey signed in: they sign out the ones they don't know in
 Settings › Devices.
 
+Pictures are kept without their hidden notes (place, time, camera): the app takes them out
+of photos before it sends them, and the server out of profile pictures, banners, stickers
+and custom emoji. Profile pictures and banners stored by an older server are cleaned once
+with this, which must run as the server's own user:
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures --look-only'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures'
+```
+
+The first only counts them. You can stop the second with Ctrl-C: it finishes the picture at
+hand. If it's cut off or the disk is full, everyone keeps the picture they had. Run it
+again for the rest: it also deletes the old files that an earlier run left, and names those
+it can't delete. Cleaned pictures get a new id, which
+apps hear of when they next connect, so run it just before you restart the server. Backups
+made earlier still hold the old files.
+
+Never run it while a backup is being made: the backup would name pictures whose files it no
+longer finds. Make a fresh backup when it's done.
+
 ## 7. Backups
 
 `scripts/backup.sh` writes the database (a `pg_dump`) and the data directory, with

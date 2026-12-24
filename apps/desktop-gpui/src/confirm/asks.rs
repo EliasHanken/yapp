@@ -19,6 +19,23 @@ pub fn open_link(text: &str, host: &str, address: &str) -> Ask {
     }
 }
 
+/// Before pictures go whose hidden notes can't be taken out.
+pub fn send_with_notes(names: &[String]) -> Ask {
+    let (it, was) = match names {
+        [_] => ("it", "it was"),
+        _ => ("them", "they were"),
+    };
+    Ask {
+        title: format!("Send {} with hidden notes?", names.join(", ")),
+        detail: format!(
+            "A picture can carry notes you don't see, such as where {was} taken. YAPP takes \
+             them out of JPEG, PNG, GIF and WebP pictures, but couldn't here. To send {it} \
+             without, save {it} as one of those first."
+        ),
+        action: "Send as it is",
+    }
+}
+
 pub fn remove_member(name: &str, workspace: &str) -> Ask {
     Ask {
         title: format!("Remove {name} from {workspace}?"),
@@ -404,6 +421,17 @@ mod tests {
         assert!(delete_emoji("party", "Gamers").title.contains(":party:"));
         assert!(delete_sticker("cat", false).title.contains("cat"));
         assert!(delete_message("hello there").title.contains("hello there"));
+    }
+
+    #[test]
+    fn sending_with_notes_names_the_pictures_and_says_what_to_do_instead() {
+        let one = send_with_notes(&["a.heic".into()]);
+        assert_eq!(one.title, "Send a.heic with hidden notes?");
+        assert!(one.detail.contains("where it was taken"));
+        assert!(one.detail.contains("save it as one of those first"));
+        let two = send_with_notes(&["a.heic".into(), "b.tif".into()]);
+        assert_eq!(two.title, "Send a.heic, b.tif with hidden notes?");
+        assert!(two.detail.contains("where they were taken"));
     }
 
     #[test]
