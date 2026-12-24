@@ -15,6 +15,9 @@ impl Shell {
     pub(crate) fn here(&self, in_composer: &[Builtin], cx: &App) -> Here {
         Here {
             watching: self.watching_large(),
+            camera_now: self.camera_action(crate::camera::camera_shown()),
+            terminal_runs: self.terminal_runs(),
+            call_open: self.call_in_view(),
             ..Here::now(&self.client, self.workspace_and_standing(), in_composer, cx)
         }
     }

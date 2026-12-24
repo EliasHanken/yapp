@@ -9,7 +9,7 @@ use crate::dropdown::DropdownOption;
 /// One option: the system default, a device that's there, or your pick while it's
 /// unplugged.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DeviceRow {
+pub(crate) struct DeviceRow {
     pub label: String,
     pub detail: Option<String>,
     pub selected: bool,
@@ -20,7 +20,7 @@ pub(super) struct DeviceRow {
 }
 
 /// The rows for one kind of device.
-pub(super) fn device_rows(present: &[AudioDevice], choice: &DeviceChoice) -> Vec<DeviceRow> {
+pub(crate) fn device_rows(present: &[AudioDevice], choice: &DeviceChoice) -> Vec<DeviceRow> {
     let default = match present.iter().find(|d| d.is_default) {
         Some(d) => format!("System default ({})", d.name),
         None => "System default".to_owned(),

@@ -5,6 +5,7 @@ use yapp_client_core::ClientHandle;
 use yapp_client_core::composer::sources::Builtin;
 use yapp_domain::{Power, Standing, WorkspaceId};
 
+use crate::camera::CameraAction;
 use crate::share::{ShareAction, share_action};
 
 /// Where you are, as far as actions care.
@@ -25,6 +26,12 @@ pub struct Here {
     pub invites: bool,
     /// This app offers a camera of yours.
     pub camera: bool,
+    /// What the camera's button does now, in your call.
+    pub camera_now: Option<CameraAction>,
+    /// A terminal of yours asks, is shared or is being stopped.
+    pub terminal_runs: bool,
+    /// The call you're in is open on screen.
+    pub call_open: bool,
     /// This app takes a picture of part of the screen.
     pub capture: bool,
     /// What the server has.
@@ -44,7 +51,7 @@ pub struct Here {
 impl Here {
     /// Asked each time a list is made: you may join or leave a call while it's open.
     /// `workspace` is the one on screen and where you stand there, and `in_composer` what
-    /// the composer offers. Whether something large is watched is the shell's to add.
+    /// the composer offers. What only the shell knows of your call is its own to add.
     pub fn now(
         client: &ClientHandle,
         workspace: Option<(WorkspaceId, Standing)>,
@@ -61,6 +68,9 @@ impl Here {
             sharing: share == Some(ShareAction::Stop),
             terminal: crate::terminal_start::offered(client, cx),
             watching: false,
+            camera_now: None,
+            terminal_runs: false,
+            call_open: false,
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
             invites: workspace.is_some_and(|(_, me)| me.may(Power::ManageInvites)),
             camera: crate::camera::camera_shown() && client.has_camera(),

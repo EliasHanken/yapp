@@ -25,6 +25,7 @@ use yapp_domain::{
 use crate::attachments::LocalFile;
 use crate::avatar::ProfileImages;
 use crate::bench;
+use crate::camera::CameraAction;
 use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
@@ -42,7 +43,7 @@ use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target}
 use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
-use crate::settings::{SettingsEvent, SettingsPanel};
+use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
 use crate::small_moves::sliding;
 use crate::status;
 use crate::text_input::{
@@ -1736,6 +1737,14 @@ impl Shell {
         }
     }
 
+    /// Settings → Voice.
+    pub(crate) fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.fixture {
+            let panel = self.show_settings(window, cx);
+            panel.update(cx, |p, cx| p.select_tab(SettingsTab::Voice, cx));
+        }
+    }
+
     /// The settings, open where `found` is, marked for a moment.
     pub(crate) fn open_setting(
         &mut self,
@@ -2322,6 +2331,11 @@ impl Shell {
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
             Command::Camera => self.open_camera_dialog(window, cx),
+            Command::TurnCameraOn => self.turn_camera(CameraAction::TurnOn, window, cx),
+            Command::TurnCameraOff => self.turn_camera(CameraAction::TurnOff, window, cx),
+            Command::StopTerminal => self.client.stop_terminal(),
+            Command::StopEverything => self.stop_everything(cx),
+            Command::FoldCall => self.fold_or_show_call(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
@@ -3273,6 +3287,21 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleDeafen, _, cx| {
                     this.toggle_deafen(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleCamera, window, cx| {
+                    this.camera_on_or_off(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleShare, window, cx| {
+                    this.share_from_keys(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::StopEverything, _, cx| {
+                    this.stop_everything(cx)
                 }),
             )
             // Any input in the window means someone's here (for going idle on its own).

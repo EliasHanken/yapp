@@ -5,9 +5,12 @@
 //! The owner keeps a [`Toolbar`], tells it with each draw which buttons there are, and
 //! draws each with [`Toolbar::button`] inside [`Toolbar::row`].
 
-use gpui::{Context, Div, FocusHandle, InteractiveElement as _, Stateful, Window};
+use gpui::{Context, Div, FocusHandle, InteractiveElement as _, KeyContext, Stateful, Window};
 
 use crate::ui::tabs;
+
+/// Where a button's own choices open with ↓. The arrows along the bar are the tabs'.
+pub const KEY_CONTEXT: &str = "Toolbar";
 
 pub struct Toolbar<B> {
     /// Every button there has been, so one keeps its focus while it's drawn.
@@ -80,7 +83,10 @@ impl<B: Copy + PartialEq + 'static> Toolbar<B> {
         slot: fn(&mut V) -> &mut Toolbar<B>,
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
-        el.key_context(tabs::KEY_CONTEXT)
+        let mut place = KeyContext::default();
+        place.add(tabs::KEY_CONTEXT);
+        place.add(KEY_CONTEXT);
+        el.key_context(place)
             .on_action(cx.listener(move |this, _: &tabs::Before, window, cx| {
                 slot(this).go(|i, _| i.saturating_sub(1), window, cx)
             }))

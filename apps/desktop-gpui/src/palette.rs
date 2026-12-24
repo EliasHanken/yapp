@@ -15,6 +15,7 @@ use yapp_client_core::composer::sources::Builtin;
 use yapp_domain::{Presence, UserId};
 use yapp_protocol::http::UserDto;
 
+use crate::camera::CameraAction;
 use crate::composer_palette::symbol_icon;
 use crate::icons::Icon;
 use crate::keys;
@@ -55,6 +56,13 @@ pub enum Command {
     OnlyPicture,
     CaptureScreen,
     Camera,
+    TurnCameraOn,
+    TurnCameraOff,
+    StopTerminal,
+    /// Camera, screen and terminal at once.
+    StopEverything,
+    /// Fold the open call away, or show it again.
+    FoldCall,
     StartRoom,
     StartPrivateRoom,
     Status(Presence),
@@ -71,7 +79,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 46] = [
+    pub(crate) const ALL: [Command; 51] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -103,7 +111,12 @@ impl Command {
         Command::StopSharing,
         Command::OnlyPicture,
         Command::CaptureScreen,
+        Command::TurnCameraOn,
+        Command::TurnCameraOff,
         Command::Camera,
+        Command::StopTerminal,
+        Command::StopEverything,
+        Command::FoldCall,
         Command::StartRoom,
         Command::StartPrivateRoom,
         Command::Status(Presence::Online),
@@ -155,6 +168,11 @@ impl Command {
             Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
+            Command::TurnCameraOn => "Turn on your camera",
+            Command::TurnCameraOff => "Turn off your camera",
+            Command::StopTerminal => "Stop sharing your terminal",
+            Command::StopEverything => "Stop everything you're sending",
+            Command::FoldCall => "Fold the call away, or show it again",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
             Command::Status(Presence::Online) => "Status: online",
@@ -209,6 +227,11 @@ impl Command {
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
             Command::Camera => "video webcam blur background",
+            Command::TurnCameraOn => "video webcam start",
+            Command::TurnCameraOff => "video webcam stop end",
+            Command::StopTerminal => "shell console yapp-term end",
+            Command::StopEverything => "camera screen share terminal end private privacy",
+            Command::FoldCall => "hide stage smaller strip unfold",
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
             Command::Status(Presence::Online) => "available back here",
@@ -236,6 +259,9 @@ impl Command {
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
+            Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
+            Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
+            Command::StopEverything => Some(keys::STOP_EVERYTHING.shown()),
             Command::InComposer(builtin) => builtin.keys,
             Command::NewChannel
             | Command::NewConversation
@@ -259,11 +285,11 @@ impl Command {
             | Command::ToggleMuted
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
-            | Command::ShareScreen
             | Command::ShareTerminal
-            | Command::StopSharing
+            | Command::StopTerminal
             | Command::CaptureScreen
             | Command::Camera
+            | Command::FoldCall
             | Command::StartRoom
             | Command::StartPrivateRoom
             | Command::Status(_)
@@ -307,7 +333,11 @@ impl Command {
             Command::StopSharing => Icon::StopSharing,
             Command::OnlyPicture => Icon::Enlarge,
             Command::CaptureScreen => crate::quick_capture::ICON,
-            Command::Camera => Icon::Camera,
+            Command::Camera | Command::TurnCameraOn => Icon::Camera,
+            Command::TurnCameraOff => Icon::CameraOn,
+            Command::StopTerminal => Icon::TerminalShared,
+            Command::StopEverything => Icon::StopSharing,
+            Command::FoldCall => Icon::FoldCall,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
             Command::Status(_) => Icon::Profile,
@@ -320,6 +350,14 @@ impl Command {
         }
     }
 
+    /// Whether it ends something that runs now, wherever it's offered: its row says "On".
+    pub fn ends_what_runs(self) -> bool {
+        matches!(
+            self,
+            Command::TurnCameraOff | Command::StopSharing | Command::StopTerminal
+        )
+    }
+
     /// Whether it does something where you are.
     fn fits(self, here: &Here) -> bool {
         match self {
@@ -330,6 +368,13 @@ impl Command {
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
             Command::Camera => here.camera,
+            Command::TurnCameraOn => here.camera_now == Some(CameraAction::TurnOn),
+            Command::TurnCameraOff => here.camera_now == Some(CameraAction::TurnOff),
+            Command::StopTerminal => here.terminal_runs,
+            Command::StopEverything => {
+                here.sharing || here.terminal_runs || Command::TurnCameraOff.fits(here)
+            }
+            Command::FoldCall => here.call_open,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,
             Command::Friends | Command::AddFriend => here.friends,
@@ -612,5 +657,24 @@ mod tests {
             ]
         );
         assert_eq!(at_hand(&Here::default()), [Command::NewConversation]);
+    }
+
+    #[test]
+    fn your_camera_is_offered_as_what_a_press_would_do_now() {
+        let at = |camera_now| Here {
+            camera: true,
+            camera_now,
+            ..in_voice()
+        };
+        let first = |here: &Here| commands("your camera", here)[0];
+        assert_eq!(
+            first(&at(Some(CameraAction::TurnOn))),
+            Command::TurnCameraOn
+        );
+        let on = at(Some(CameraAction::TurnOff));
+        assert_eq!(first(&on), Command::TurnCameraOff);
+        assert!(commands("everything you're sending", &on).contains(&Command::StopEverything));
+        let off = at(Some(CameraAction::TurnOn));
+        assert!(!commands("everything you're sending", &off).contains(&Command::StopEverything));
     }
 }

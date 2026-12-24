@@ -12,23 +12,23 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, actions, container_query, div,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::CallState;
+use yapp_client_core::call::{CallState, YourCamera};
 use yapp_domain::{ChannelId, ChannelUse};
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::call_bar::{Button, Has, Layout, Room, Terminal, Waiting, layout};
 use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_microphone};
-use crate::camera::camera_shown;
+use crate::call_menu::CallMenu;
+use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
-use crate::share::share_action;
-use crate::shell::Shell;
+use crate::share::{ShareAction, share_action};
+use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::focus::{reachable, ring_around};
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
-use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 use crate::ui::toolbar::Toolbar;
 use crate::ui::tooltip::Tooltip;
 use crate::voice::{mute_mark, no_microphone};
@@ -39,7 +39,13 @@ actions!(
         /// ⌘⇧M: mute or unmute your microphone in a call.
         ToggleMicrophone,
         /// ⌘⇧D: deafen or undeafen in a call.
-        ToggleDeafen
+        ToggleDeafen,
+        /// ⌘⇧E: your camera on or off in a call.
+        ToggleCamera,
+        /// ⌘⇧S: share your screen in a call, or stop.
+        ToggleShare,
+        /// ⌘.: stop your camera, screen and terminal at once.
+        StopEverything
     ]
 );
 
@@ -59,15 +65,15 @@ pub(crate) enum BarPlace {
 
 /// What the bar keeps between draws: which of its buttons the keys are on, and its More.
 pub(crate) struct CallBar {
-    keys: Toolbar<Button>,
-    more: ContextMenu<()>,
+    pub(crate) keys: Toolbar<Button>,
+    pub(crate) menu: CallMenu,
 }
 
 impl CallBar {
     pub fn new(cx: &mut App) -> Self {
         CallBar {
             keys: Toolbar::new(),
-            more: ContextMenu::new(cx),
+            menu: CallMenu::new(cx),
         }
     }
 }
@@ -116,6 +122,74 @@ impl Shell {
 
     pub(crate) fn call_is_connected(&self) -> bool {
         self.client.call_state() == CallState::Connected
+    }
+
+    /// Your camera on or off, from the keys, as its button does. Nothing without one; while it
+    /// can't be used yet, why.
+    pub(crate) fn camera_on_or_off(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.camera_action(camera_shown()) else {
+            return;
+        };
+        if action == CameraAction::Wait {
+            let button = call_button::camera(&self.client.camera(), self.call_is_connected());
+            return self.show_toast(button.hint, None, cx);
+        }
+        let asks = action == CameraAction::TurnOn && self.camera_previews_first();
+        if asks && self.busy_with_another(ModalKind::Camera, cx) {
+            return;
+        }
+        self.press_camera(action, window, cx);
+    }
+
+    /// Share your screen or stop, from the keys, as its button does.
+    pub(crate) fn share_from_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = share_action(&self.client) else {
+            return;
+        };
+        if action == ShareAction::Wait {
+            let share = self.client.screen_share();
+            let button = call_button::screen(&share, self.call_is_connected());
+            return self.show_toast(button.hint, None, cx);
+        }
+        let asks = action == ShareAction::OurPicker;
+        if asks && self.busy_with_another(ModalKind::SharePicker, cx) {
+            return;
+        }
+        self.press_share(action, window, cx);
+    }
+
+    /// Whether another dialog than `wanted` is open, which a key meant for the call must
+    /// not take away with what you wrote in it; says so.
+    fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
+        let busy = self.has_modal() && !self.modal_is(wanted);
+        if busy {
+            self.show_toast("Close what's open first, then try again.", None, cx);
+        }
+        busy
+    }
+
+    /// What people get from you besides your voice: your camera, screen and terminal, each
+    /// on or on its way.
+    fn sending(&self) -> [bool; 3] {
+        let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
+        let screen = self.client.screen_share().target().is_some();
+        [camera, screen, self.terminal_runs()]
+    }
+
+    /// Stop your camera, screen and terminal at once. You stay in the call, and heard or
+    /// muted as you were.
+    pub(crate) fn stop_everything(&mut self, cx: &mut Context<Self>) {
+        let [camera, screen, terminal] = self.sending();
+        if camera {
+            self.stop_camera(cx);
+        }
+        if screen {
+            self.stop_share(cx);
+        }
+        if terminal {
+            self.client.stop_terminal();
+        }
+        cx.notify();
     }
 
     /// Leave the call you're in.
@@ -213,8 +287,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let action = share_action(&self.client)?;
+        let keys = Some(crate::keys::SHARE.shown());
         let button = call_button::screen(&self.client.screen_share(), self.call_is_connected())
-            .build(id, None, &self.theme);
+            .build(id, keys, &self.theme);
         Some(
             button.on_click(
                 cx.listener(move |this, _, window, cx| this.press_share(action, window, cx)),
@@ -327,13 +402,13 @@ impl Shell {
                 false if crate::terminal_start::in_bar(&self.client, cx) => Terminal::AtRest,
                 false => Terminal::NotHere,
             },
-            preview: self.camera_offered(),
+            several: self.sending().into_iter().filter(|on| *on).count() > 1,
+            devices: self.client.has_audio_devices(),
+            cameras: self.camera_offered(),
             folds: !empty,
         };
         let layout = layout(has, room);
-        if layout.more.is_empty() {
-            self.call_bar.more.dismiss();
-        }
+        self.call_bar.menu.fits(&layout.buttons());
         let keys = &mut self.call_bar.keys;
         keys.shows(layout.buttons(), Button::More, window, cx);
         let Gaps {
@@ -407,87 +482,42 @@ impl Shell {
             Button::Screen => self.render_share("stage-share", cx),
             Button::More => return self.render_bar_more(&layout.more, cx),
         };
-        match drawn {
-            Some(el) => keys.button(button, el).into_any_element(),
-            None => div().into_any_element(),
+        let Some(el) = drawn else {
+            return div().into_any_element();
+        };
+        let el = keys.button(button, el);
+        match self.has_choices(button) {
+            true => self.with_choices(button, el, cx),
+            false => el.into_any_element(),
         }
     }
 
-    /// More, and its menu while it's open.
+    /// More, which opens what waits in it.
     fn render_bar_more(&self, waiting: &[Waiting], cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let open = self.call_bar.more.target().is_some();
         let button = IconButton::new("stage-more", Icon::More, "More")
-            .look(Look::open(open))
+            .look(Look::open(
+                self.call_bar.menu.open_for() == Some(Button::More),
+            ))
             .ring_outside()
-            .build(&t)
+            .build(&self.theme)
             .debug_selector(|| "stage-more".into())
             .on_click(cx.listener(|this, click, window, cx| {
-                this.call_bar.more.button_clicked((), click, window, cx);
-                cx.notify();
+                this.press_more(click, window, cx);
             }));
-        let menu = self.call_bar.more.render(
-            more_menu(waiting, self.call_is_connected()),
-            |this: &mut Self| &mut this.call_bar.more,
-            |this, event, window, cx| {
-                this.call_bar.more.close(window, cx);
-                if let MenuEvent::Chose(what) = event {
-                    this.take_from_more(what, window, cx);
-                }
-                cx.notify();
-            },
-            &t,
-            cx,
-        );
         div()
             .relative()
             .flex_none()
             .child(self.call_bar.keys.button(Button::More, button))
-            .children(menu)
+            .children(self.render_call_menu(Button::More, waiting, cx))
             .into_any_element()
     }
 
-    /// Something in More was chosen.
-    fn take_from_more(&mut self, what: Waiting, window: &mut Window, cx: &mut Context<Self>) {
-        match what {
-            Waiting::Headphones => self.toggle_deafen(cx),
-            Waiting::Terminal => self.start_terminal(window, cx),
-            Waiting::CameraPreview => self.open_camera_dialog(window, cx),
-            Waiting::Fold => self.fold_or_show_call(cx),
-        }
-    }
-
-    /// Before each draw: a closed More gives the keys back, and so does one whose bar has
+    /// Before each draw: a closed menu gives the keys back, and so does one whose bar has
     /// gone from the screen.
     pub(crate) fn settle_call_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.call_in_view() {
-            self.call_bar.more.dismiss();
-        }
-        self.call_bar.more.settle(window, cx);
+        let shown = self.call_in_view();
+        self.call_bar.menu.settle(shown, window, cx);
     }
-}
-
-/// What waits in More, as its menu. A terminal can't be shared until the call is `connected`.
-fn more_menu(waiting: &[Waiting], connected: bool) -> Menu<Waiting> {
-    let item = |what: &Waiting| match what {
-        Waiting::Headphones => MenuItem::new(*what, "Deafen")
-            .icon(Icon::Listening)
-            .shortcut(crate::keys::DEAFEN.shown()),
-        Waiting::Terminal => {
-            let item = MenuItem::new(*what, crate::terminal_start::LABEL).icon(Icon::Terminal);
-            match connected {
-                true => item,
-                false => (item.enabled(false)).detail("Once the call is connected"),
-            }
-        }
-        Waiting::CameraPreview => {
-            MenuItem::new(*what, "Camera preview and effects…").icon(Icon::Camera)
-        }
-        Waiting::Fold => MenuItem::new(*what, "Fold the call away").icon(Icon::FoldCall),
-    };
-    (waiting.iter()).fold(Menu::new("call-more", "More"), |menu, what| {
-        menu.item(item(what))
-    })
 }
 
 /// The room in the bar, in pixels: between its parts, between the buttons in one, and from
@@ -544,4 +574,4 @@ fn leave_button(room: Room, t: &Theme) -> Stateful<Div> {
 }
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;

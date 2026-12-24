@@ -5,7 +5,7 @@ use super::{Key, Place, Sheet};
 use crate::running::roles::keys as roles;
 use crate::shell::{self, CloseTopmost};
 use crate::ui::way_back::GoBack;
-use crate::ui::{day_grid, grid, menu, tabs};
+use crate::ui::{day_grid, grid, menu, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
@@ -371,12 +371,41 @@ pub const DEAFEN: Key = Key::new(&["mod-shift-d"], "Sound on or off", SHELL, || 
     Box::new(call_controls::ToggleDeafen)
 })
 .on_sheet(Sheet::Call, 2);
+pub const CAMERA: Key = Key::new(&["mod-shift-e"], "Camera on or off", SHELL, || {
+    Box::new(call_controls::ToggleCamera)
+})
+.on_sheet(Sheet::Call, 3);
+pub const SHARE: Key = Key::new(
+    &["mod-shift-s"],
+    "Share your screen, or stop",
+    SHELL,
+    || Box::new(call_controls::ToggleShare),
+)
+.on_sheet(Sheet::Call, 4);
+pub const STOP_EVERYTHING: Key =
+    Key::new(&["mod-."], "Stop everything you're sending", SHELL, || {
+        Box::new(call_controls::StopEverything)
+    })
+    .on_sheet(Sheet::Call, 5);
 pub const ONLY_PICTURE: Key = Key::new(&["mod-shift-f"], "Only the picture", SHELL, || {
     Box::new(watch_and_talk::ToggleOnlyPicture)
 })
-.on_sheet(Sheet::Call, 3);
+.on_sheet(Sheet::Call, 6);
 
-const IN_A_CALL: &[Key] = &[MUTE, DEAFEN, ONLY_PICTURE];
+const IN_A_CALL: &[Key] = &[
+    MUTE,
+    DEAFEN,
+    CAMERA,
+    SHARE,
+    STOP_EVERYTHING,
+    ONLY_PICTURE,
+    Key::new(
+        &["down"],
+        "The choices of a button, in a call's bar",
+        toolbar::KEY_CONTEXT,
+        || Box::new(menu::ShowMenu),
+    ),
+];
 
 // Reading: Activity, Events, Catch up, pictures and shared terminals.
 

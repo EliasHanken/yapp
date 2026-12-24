@@ -51,6 +51,9 @@ actions!(yapp_search, [SelectNext, SelectPrev]);
 
 pub(crate) const KEY_CONTEXT: &str = "Search";
 
+/// Beside an action that ends something, as that runs.
+const ON: &str = "On";
+
 /// How many settings are offered at most.
 const MAX_SETTINGS: usize = 5;
 const MAX_CHANNELS: usize = 8;
@@ -856,10 +859,10 @@ impl SearchOverlay {
                 Some(when_and_where(*sent_at_ms, *target)),
             ),
         };
-        let aria: SharedString = match &end {
-            Some(end) => format!("{title}, {end}").into(),
-            None => title.clone(),
-        };
+        // What the action ends runs now.
+        let on = matches!(hit, Hit::Command(command) if command.ends_what_runs());
+        let said = [Some(title.as_ref()), on.then_some(ON), end.as_deref()];
+        let aria = SharedString::from(said.into_iter().flatten().collect::<Vec<_>>().join(", "));
         let Hit::Message {
             channel,
             text,
@@ -870,13 +873,22 @@ impl SearchOverlay {
             let mut row = Row::new(("search-hit", ix), title)
                 .lead(lead)
                 .selected(selected);
-            if let Some(end) = end {
+            if on || end.is_some() {
+                let on = on.then(|| {
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.accent_text)
+                        .child(ON)
+                });
                 row = row.end(
                     div()
                         .flex_none()
+                        .flex()
+                        .gap(Theme::space(2))
                         .text_size(px(t.size.caption))
                         .text_color(c.muted)
-                        .child(end),
+                        .children(on)
+                        .children(end),
                 );
             }
             // The query field keeps the focus; ↑ and ↓ move the choice, not Tab.
