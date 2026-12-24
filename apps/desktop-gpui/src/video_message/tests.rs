@@ -169,15 +169,27 @@ fn it_plays_pauses_and_goes_on(cx: &mut TestAppContext) {
 fn stopped_for_another_it_keeps_its_last_picture(cx: &mut TestAppContext) {
     let count = stills::KEPT + 2;
     let mut o = open_after(cx, count, 0);
+    let see_and_play = |o: &mut Opened<'_>, n: usize| {
+        o.update(|s, _, cx| {
+            let top = gpui::ListOffset {
+                item_ix: n,
+                offset_in_item: gpui::px(0.0),
+            };
+            s.list.as_ref().expect("a list").state.scroll_to(top);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        play(o, n);
+    };
     for n in 0..count {
-        play(&mut o, n);
+        see_and_play(&mut o, n);
     }
     let shown: Vec<bool> = (0..count).map(|n| still(&mut o, n).is_some()).collect();
     assert!(!shown[0], "too long ago");
     assert!(shown[1..].iter().all(|shown| *shown), "{shown:?}");
     // On from there, and its picture is there before the first new one.
-    let last = still(&mut o, 2);
-    press(&mut o, 2);
+    let last = still(&mut o, count - 2);
+    press(&mut o, count - 2);
     assert_eq!(picture(&mut o), last);
     o.wait_until("it plays", |o| picture(o) > last);
 
@@ -192,7 +204,7 @@ fn stopped_for_another_it_keeps_its_last_picture(cx: &mut TestAppContext) {
 /// What a screen reader does with its line, also before it was ever played.
 #[gpui::test]
 fn its_place_can_be_set(cx: &mut TestAppContext) {
-    let mut o = open(cx);
+    let o = open(cx);
     let tree = a11y_tree::tree(o.cx);
     let line = tree.labelled("Place in the video");
     for action in ["SetValue", "Increment", "Decrement"] {

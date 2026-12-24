@@ -354,7 +354,7 @@ impl Shell {
             return self.show_problem_in(target, why);
         }
         let stage = match devices::permission() {
-            Permission::Granted => self.open_microphone(pressed),
+            Permission::Granted => self.open_microphone(pressed, cx),
             Permission::NotAsked => {
                 devices::ask();
                 Stage::Asking(Asking {
@@ -375,7 +375,7 @@ impl Shell {
     }
 
     /// The microphone, open or about to be, and what goes with it.
-    fn open_microphone(&mut self, pressed: Option<Instant>) -> Stage {
+    fn open_microphone(&mut self, pressed: Option<Instant>, cx: &mut Context<Self>) -> Stage {
         // What played isn't to be recorded either.
         let video_sounded = self.video_player.sounds();
         self.video_player.pause(cx);

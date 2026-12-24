@@ -109,7 +109,7 @@ fn copy_in(folder: &Path, ending: &str) -> io::Result<NamedTempFile> {
 /// another, stay. Reads the folder for temporary files: not on a thread that mustn't wait.
 pub fn sweep() {
     if let Err(e) = sweep_in(&std::env::temp_dir()) {
-        log::warn!("copies of videos may be left behind: {e}");
+        tracing::warn!("copies of videos may be left behind: {e}");
     }
 }
 
@@ -127,7 +127,7 @@ fn sweep_in(folder: &Path) -> io::Result<()> {
         });
         // Gone already, or somebody else's: the others are still looked at.
         if let Err(e) = swept {
-            log::debug!("a copy of a video stays: {e}");
+            tracing::debug!("a copy of a video stays: {e}");
         }
     }
     Ok(())
