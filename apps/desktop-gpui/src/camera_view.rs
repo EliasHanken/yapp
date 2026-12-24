@@ -10,7 +10,7 @@ use gpui::{
     IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CallState, CameraError, CameraView, YourCamera};
+use yapp_client_core::call::{CameraError, CameraView, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -60,7 +60,7 @@ impl Shell {
 
     /// Whether the main area shows your call: its channel is open, with no page (friends,
     /// message requests) over it.
-    fn call_in_view(&self) -> bool {
+    pub(crate) fn call_in_view(&self) -> bool {
         let here = self.client.voice_here();
         here.is_some() && self.channel == here && !self.page_open()
     }
@@ -164,6 +164,7 @@ impl Shell {
             }
             CameraAction::TurnOn => self.camera_asked(self.client.start_camera(), cx),
             CameraAction::TurnOff => self.stop_camera(cx),
+            CameraAction::Wait => {}
         }
     }
 
@@ -264,42 +265,29 @@ impl Shell {
     pub(crate) fn camera_action(&self, shown: bool) -> Option<CameraAction> {
         camera_button(
             shown,
-            self.client.camera_available(),
-            self.client.call_state() == CallState::Connected
+            self.client.camera_available()
+                && self.client.voice_here().is_some()
                 && self.client.may_here(ChannelUse::Camera),
+            self.call_is_connected(),
             &self.client.camera(),
         )
     }
 
     /// The camera button for `id`'s place, where there is one.
-    fn camera_button_in(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(crate) fn camera_button_in(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let action = self.camera_action(camera_shown())?;
-        let button = call_button::camera(&self.client.camera()).build(id, None, &self.theme);
+        let button = call_button::camera(&self.client.camera(), self.call_is_connected()).build(
+            id,
+            None,
+            &self.theme,
+        );
         Some(button.on_click(
             cx.listener(move |this, _, window, cx| this.press_camera(action, window, cx)),
         ))
-    }
-
-    /// The stage's camera button.
-    pub(crate) fn render_camera_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let button = self.camera_button_in("stage-camera", cx)?;
-        let more = self.camera_offered().then(|| {
-            icon_button(
-                "stage-camera-more",
-                Icon::Unfold,
-                "Camera preview and effects…",
-                &self.theme,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.open_camera_dialog(window, cx)))
-        });
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .child(button)
-                .children(more)
-                .into_any_element(),
-        )
     }
 
     /// On the voice bar throughout your call, wherever you are in the app: turns your

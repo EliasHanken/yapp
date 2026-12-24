@@ -74,6 +74,8 @@ mod call;
 mod camera;
 pub mod capture;
 pub mod clips;
+#[cfg(target_os = "macos")]
+mod core_audio;
 mod devices;
 mod even;
 mod gate;
@@ -121,6 +123,10 @@ pub struct LiveKitEngine {
     /// Makes everyone equally loud. Here rather than in a call, so a call that connects
     /// again remembers how loud each person is.
     voices: Arc<EvenVoices>,
+    /// Gets the sound of others' shares as it's played, for tests.
+    share_ear: Option<Hear>,
+    #[cfg(test)]
+    share_witness: Option<arriving::witness::Witness>,
 }
 
 /// Where a call's audio comes from and goes to.
@@ -141,6 +147,9 @@ impl LiveKitEngine {
             screens: capture::platform(),
             cameras: capture::cameras().map(Cameras::new),
             voices: Arc::default(),
+            share_ear: None,
+            #[cfg(test)]
+            share_witness: None,
         }
     }
 
@@ -152,6 +161,9 @@ impl LiveKitEngine {
             screens: Arc::new(TestPattern::default()),
             cameras: Some(Cameras::new(Arc::new(TestCamera::default()))),
             voices: Arc::default(),
+            share_ear: None,
+            #[cfg(test)]
+            share_witness: None,
         }
     }
 
@@ -160,6 +172,26 @@ impl LiveKitEngine {
     pub fn with_cameras(mut self, cameras: Arc<dyn CameraSource>) -> Self {
         self.cameras = Some(Cameras::new(cameras));
         self
+    }
+
+    /// `witness` sees what's played of others' shares.
+    #[cfg(test)]
+    pub(crate) fn with_share_witness(mut self, witness: arriving::witness::Witness) -> Self {
+        self.share_witness = Some(witness);
+        self
+    }
+
+    /// `hear` gets the sound of others' shares as it's played, at your volume: silence
+    /// while it isn't to be heard, and nothing at all of a share not received. Apart from
+    /// [`Headless::hear`], which gets voices.
+    pub fn with_share_ear(mut self, hear: Hear) -> Self {
+        self.share_ear = Some(hear);
+        self
+    }
+
+    /// Whether calls open the microphone and the speakers.
+    pub fn has_devices(&self) -> bool {
+        matches!(self.audio, Audio::Devices)
     }
 
     /// Shares capture with `screens` instead.

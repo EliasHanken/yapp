@@ -66,6 +66,8 @@ icons! {
     Calendar => "calendar",
     Channel => "hash",
     Check => "check",
+    FoldCall => "panel-top-close",
+    ShowCall => "panel-top-open",
     Fold => "chevron-up",
     Unfold => "chevron-down",
     Disclose => "chevron-right",

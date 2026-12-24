@@ -1449,6 +1449,7 @@ impl Render for RunPanel {
             name: name.clone().into(),
             heading: Some(name.into()),
             page: page.into_any_element(),
+            pinned: self.pinned(cx),
             footer,
             foot: None,
         };

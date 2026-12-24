@@ -188,13 +188,14 @@ fn yes_no(value: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::{AudioDeviceId, ChosenDevice};
+    use crate::call::{AudioDeviceId, ChosenDevice, DeviceConnection};
 
     fn speaker(id: &str, name: &str, is_default: bool) -> AudioDevice {
         AudioDevice {
             id: AudioDeviceId::new(id),
             name: name.into(),
             is_default,
+            connection: DeviceConnection::Other,
         }
     }
 

@@ -21,6 +21,10 @@ pub(crate) struct CallButton {
     /// What a press does now, or why it can't.
     pub hint: SharedString,
     pub look: Look,
+    /// Beside the icon, where there's room.
+    pub words: Option<&'static str>,
+    /// Whether a press can do something yet.
+    pub ready: bool,
 }
 
 impl CallButton {
@@ -30,7 +34,26 @@ impl CallButton {
             name,
             hint: hint.into(),
             look,
+            words: None,
+            ready: true,
         }
+    }
+
+    /// Not to be used until the call is `connected`, which `why` says: it has its place from
+    /// the start, so nothing slides under a press when the call comes up.
+    fn once(self, connected: bool, why: &'static str) -> Self {
+        match connected {
+            true => self,
+            false => CallButton {
+                hint: why.into(),
+                ready: false,
+                ..self
+            },
+        }
+    }
+
+    pub fn words(self, words: Option<&'static str>) -> Self {
+        CallButton { words, ..self }
     }
 
     /// Made, with `keys` in its tooltip; add `.on_click`.
@@ -39,8 +62,16 @@ impl CallButton {
             .hint(self.hint)
             .look(self.look)
             .ring_outside();
-        match keys {
+        let button = match self.ready {
+            true => button,
+            false => button.not_yet(),
+        };
+        let button = match keys {
             Some(keys) => button.shortcut(keys.to_owned()),
+            None => button,
+        };
+        match self.words {
+            Some(words) => button.words(words),
             None => button,
         }
         .build(t)
@@ -113,11 +144,14 @@ pub(crate) fn headphones(deaf: bool, heard: bool) -> CallButton {
 }
 
 /// Your camera. No line through it at rest: a line means muted or deafened.
-pub(crate) fn camera(camera: &YourCamera) -> CallButton {
+pub(crate) fn camera(camera: &YourCamera, connected: bool) -> CallButton {
     let button = |glyph, hint: &'static str, look| CallButton::new(glyph, "Camera", hint, look);
     match camera {
         YourCamera::Off | YourCamera::Stopped(_) => {
-            button(Icon::Camera, "Turn on camera", Look::Rest)
+            button(Icon::Camera, "Turn on camera", Look::Rest).once(
+                connected,
+                "You can turn your camera on once the call is connected",
+            )
         }
         YourCamera::Starting => button(
             Icon::Camera,
@@ -135,11 +169,14 @@ pub(crate) fn camera(camera: &YourCamera) -> CallButton {
 }
 
 /// Your screen, or a window of it.
-pub(crate) fn screen(share: &ScreenShare) -> CallButton {
+pub(crate) fn screen(share: &ScreenShare, connected: bool) -> CallButton {
     const NAME: &str = "Share your screen";
     let button = |glyph, hint: &'static str, look| CallButton::new(glyph, NAME, hint, look);
     match share {
-        ScreenShare::Off | ScreenShare::Stopped(_) => button(Icon::Share, NAME, Look::Rest),
+        ScreenShare::Off | ScreenShare::Stopped(_) => button(Icon::Share, NAME, Look::Rest).once(
+            connected,
+            "You can share your screen once the call is connected",
+        ),
         ScreenShare::Starting(_) => button(
             Icon::Share,
             "Your share is starting. Press to stop it",
@@ -269,28 +306,28 @@ mod tests {
         let target = ShareTarget::Screen(1);
         let steps = [
             [
-                camera(&YourCamera::Off),
-                screen(&ScreenShare::Off),
+                camera(&YourCamera::Off, true),
+                screen(&ScreenShare::Off, true),
                 terminal(&YourTerminal::Off),
             ],
             [
-                camera(&YourCamera::Starting),
-                screen(&ScreenShare::Starting(target)),
+                camera(&YourCamera::Starting, true),
+                screen(&ScreenShare::Starting(target), true),
                 terminal(&YourTerminal::Starting),
             ],
             [
-                camera(&YourCamera::On),
-                screen(&ScreenShare::On(target)),
+                camera(&YourCamera::On, true),
+                screen(&ScreenShare::On(target), true),
                 terminal(&YourTerminal::On { watchers: vec![] }),
             ],
             [
-                camera(&YourCamera::Stopping),
-                screen(&ScreenShare::Stopping),
+                camera(&YourCamera::Stopping, true),
+                screen(&ScreenShare::Stopping, true),
                 terminal(&YourTerminal::Stopping),
             ],
             [
-                camera(&YourCamera::Stopped(CameraStop::You)),
-                screen(&ScreenShare::Stopped(ShareStop::You)),
+                camera(&YourCamera::Stopped(CameraStop::You), true),
+                screen(&ScreenShare::Stopped(ShareStop::You), true),
                 terminal(&YourTerminal::Stopped(TerminalStop::You)),
             ],
         ];
@@ -313,5 +350,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn before_the_call_is_connected_a_button_keeps_its_name_and_says_what_it_waits_for() {
+        let off = (YourCamera::Off, ScreenShare::Off);
+        for (early, ready) in [
+            (camera(&off.0, false), camera(&off.0, true)),
+            (screen(&off.1, false), screen(&off.1, true)),
+        ] {
+            assert_eq!((early.name, early.glyph), (ready.name, ready.glyph));
+            assert!(!early.ready && ready.ready);
+            assert!(early.hint.ends_with("once the call is connected"));
+        }
+        // What's on is never held up by it.
+        assert!(camera(&YourCamera::On, false).ready);
+        assert!(screen(&ScreenShare::On(ShareTarget::Screen(1)), false).ready);
     }
 }

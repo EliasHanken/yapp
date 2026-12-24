@@ -12,6 +12,7 @@ use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
 mod inside;
+mod look;
 mod secrets;
 mod walk;
 

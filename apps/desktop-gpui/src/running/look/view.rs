@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::{IconShape, MAX_ICON_LETTERS, ProfileColour};
 use yapp_protocol::look::LookPageDto;
@@ -15,6 +15,7 @@ use crate::avatar::{Paint, colour_name, initials};
 use crate::blocking::shown_name;
 use crate::form;
 use crate::paged::find::Findable as _;
+use crate::paged::{PAGE_TOP, PINNED, Pinned};
 use crate::remote::Remote;
 use crate::role_look::{COLOURS, listed};
 use crate::running::pages::{LOOK_COLOUR, LOOK_ICON, LOOK_NAME};
@@ -24,6 +25,7 @@ use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::choice::choice;
+use crate::ui::in_view::{InView, in_view};
 use crate::ui::problem::{not_yet, outcome, problem};
 use crate::ui::save_bar::{SaveBarIds, save_bar};
 use crate::workspace_icon::{Mark, WorkspaceIcon};
@@ -81,9 +83,20 @@ impl Render for LookPage {
         let mut parts = look;
         // The name goes before the ways back, as it's changed with Save too.
         let at = parts.len().min(2);
-        let named = rename.map(|field| div().findable(LOOK_NAME).child(field).into_any_element());
+        let named = rename.map(|field| {
+            let field = div().findable(LOOK_NAME).child(field);
+            in_view("look-name-part", field).into_any_element()
+        });
         parts.splice(at..at, named);
+        let height = self.drawing_height.clone();
         div()
+            .on_children_prepainted(move |children, _, _| {
+                height.set(
+                    children
+                        .first()
+                        .map_or(px(0.0), |drawing| drawing.size.height),
+                );
+            })
             .id("look-page")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -94,7 +107,10 @@ impl Render for LookPage {
             .gap(Theme::space(5))
             .text_size(px(t.size.small))
             .child(match low {
-                true => self.render_small(&icon, &name),
+                true => {
+                    let line = in_one_line(&icon, &name);
+                    self.drawn("look-drawing-small", &icon, &name).child(line)
+                }
                 false => self.render_drawing(&icon, &name),
             })
             .children(parts)
@@ -214,20 +230,21 @@ impl LookPage {
             .child(elsewhere)
     }
 
-    /// The icon and the name in one line.
-    fn render_small(&self, icon: &WorkspaceIcon, name: &str) -> Stateful<Div> {
-        self.drawn("look-drawing-small", icon, name)
-            .flex()
-            .items_center()
-            .gap(Theme::space(3))
-            .child(icon.render(IN_RAIL))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name.to_owned()),
-            )
+    /// The drawing in one line, for the window around the page to keep on top once that has
+    /// `scrolled` the drawing itself away. A screen reader has that one still.
+    pub(in crate::running) fn pinned(
+        &mut self,
+        scrolled: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Pinned {
+        let height = self.drawing_height.get();
+        let left = Theme::space(PAGE_TOP) + height - scrolled;
+        let away = height > px(0.0) && left < height.min(px(PINNED));
+        Pinned(away.then(|| {
+            let name = self.new_name(cx);
+            let icon = self.icon(&name, cx);
+            in_one_line(&icon, &name).into_any_element()
+        }))
     }
 
     /// A drawing, which says in words what's on it.
@@ -270,7 +287,10 @@ impl LookPage {
             Shows::Picture => self.render_picture(cx),
         };
         part(LOOK_ICON, &t)
-            .child(segmented("look-icon", "What's on it", &t).children(kinds))
+            .child(in_view(
+                "look-kinds-part",
+                segmented("look-icon", "What's on it", &t).children(kinds),
+            ))
             .child(chosen)
     }
 
@@ -298,7 +318,8 @@ impl LookPage {
             .child(one.render(SHAPE))
         });
         column()
-            .child(
+            .child(in_view(
+                "look-letters-part",
                 div()
                     .flex()
                     .items_end()
@@ -314,7 +335,7 @@ impl LookPage {
                         secondary_button("look-shuffle", "Shuffle", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.shuffle(cx))),
                     ),
-            )
+            ))
             .children(self.letters_problem().map(|why| not_yet(why, &t)))
             .child(helper_text(
                 format!("Up to {MAX_ICON_LETTERS}. Leave it empty for the first of the name."),
@@ -325,7 +346,7 @@ impl LookPage {
                     .id("look-shapes")
                     .role(Role::RadioGroup)
                     .aria_label("Shape")
-                    .children(shapes),
+                    .children(each_in_view("look-shape-part", shapes)),
             )
     }
 
@@ -338,15 +359,16 @@ impl LookPage {
         };
         let open = self.picker.as_ref().map(|(picker, _)| picker.clone());
         column()
-            .child(
+            .child(in_view(
+                "look-emoji-part",
                 div().flex().child(
                     secondary_button("look-emoji-pick", label, &t)
                         .track_focus(&self.emoji_button)
                         .aria_expanded(open.is_some())
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_emoji(window, cx))),
                 ),
-            )
-            .children(open)
+            ))
+            .children(open.map(|picker| in_view("look-picker-part", picker)))
     }
 
     fn render_picture(&self, cx: &mut Context<Self>) -> Div {
@@ -357,7 +379,8 @@ impl LookPage {
             (false, None) => "Choose a picture…",
         };
         column()
-            .child(
+            .child(in_view(
+                "look-picture-part",
                 wrapped()
                     .child(
                         secondary_button("look-picture-choose", choose, &t)
@@ -367,7 +390,7 @@ impl LookPage {
                         secondary_button("look-picture-paste", "Paste", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.paste_picture(cx))),
                     ),
-            )
+            ))
             .child(helper_text(
                 "Or drop one on this page. PNG, JPEG, GIF or WebP, up to 20 MB. The middle is \
                  kept, standing still, and nothing about where or when it was taken goes along.",
@@ -388,7 +411,7 @@ impl LookPage {
                 .id("look-colours")
                 .role(Role::RadioGroup)
                 .aria_label("Which colour")
-                .children(colours),
+                .children(each_in_view("look-colour-part", colours)),
         )
     }
 
@@ -414,6 +437,13 @@ impl LookPage {
             secondary_button("look-put-back", "Put back the last look", &t)
                 .on_click(cx.listener(|this, _, _, cx| this.put_back(cx)))
         });
+        let name_stays = back.is_some().then(|| {
+            let says = "The name stays as it is.";
+            helper_text(says, &t)
+                .id("look-name-stays")
+                .role(Role::Note)
+                .aria_label(says)
+        });
         let nobodys = self.draft.look(None);
         let made_up = nobodys.colour.is_none()
             && nobodys.shape.is_none()
@@ -423,10 +453,13 @@ impl LookPage {
             secondary_button("look-make-up", "Use the made-up one", &t)
                 .on_click(cx.listener(|this, _, _, cx| this.make_up(cx)))
         });
-        column()
-            .children(changed)
-            .children(until)
-            .child(wrapped().children(back).children(make_up))
+        column().children(changed).children(until).child(in_view(
+            "look-ways-back-part",
+            wrapped()
+                .children(back)
+                .children(name_stays)
+                .children(make_up),
+        ))
     }
 
     /// The bar for what isn't saved, for the window around it to pin at the bottom.
@@ -463,6 +496,32 @@ impl LookPage {
 
 fn column() -> Div {
     div().flex().flex_col().gap(Theme::space(2))
+}
+
+/// `choices`, each brought into view by itself: in a low window not all of them fit.
+fn each_in_view<const N: usize>(
+    part: &'static str,
+    choices: [Stateful<Div>; N],
+) -> impl Iterator<Item = InView> {
+    let choices = choices.into_iter().enumerate();
+    choices.map(move |(at, choice)| in_view((part, at), choice))
+}
+
+/// The icon and the name beside each other.
+fn in_one_line(icon: &WorkspaceIcon, name: &str) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(Theme::space(3))
+        .child(icon.render(IN_RAIL))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.to_owned()),
+        )
 }
 
 fn wrapped() -> Div {

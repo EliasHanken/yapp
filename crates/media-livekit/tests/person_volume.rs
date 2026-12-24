@@ -49,8 +49,15 @@ async fn someone_muted_for_you_is_neither_heard_nor_received_by_you_alone(pool: 
         alice.client.call_stats()
     );
     assert!(!alice.client.is_speaking(bob.id), "and no ring");
-    assert!(hears(alice, dave), "only bob");
-    assert!(hears(dave, bob), "only for alice");
+    // Not at any one moment: on a slow computer a voice has gaps.
+    assert!(
+        heard_eventually(|| async { hears(alice, dave) }).await,
+        "only bob"
+    );
+    assert!(
+        heard_eventually(|| async { hears(dave, bob) }).await,
+        "only for alice"
+    );
 
     // Deafened and back: still only bob is quiet.
     alice.client.set_self_deaf(true).await.unwrap();

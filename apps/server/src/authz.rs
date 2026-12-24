@@ -371,9 +371,9 @@ pub async fn ensure_can_read(
 pub struct MediaRights {
     /// Be in the room at all, listening.
     pub join: bool,
-    /// Send their microphone.
+    /// Be heard: send their microphone, and the sound of what they share.
     pub speak: bool,
-    /// Share a window or a screen, and its sound.
+    /// Share a window or a screen; its sound too if they may `speak`.
     pub share_screen: bool,
     /// Send their camera (`camera.v1`).
     pub camera: bool,

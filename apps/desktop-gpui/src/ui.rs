@@ -57,5 +57,6 @@ pub mod steady;
 pub mod switch;
 pub mod tabs;
 pub mod toast;
+pub mod toolbar;
 pub mod tooltip;
 pub(crate) mod way_back;

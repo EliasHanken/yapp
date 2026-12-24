@@ -4,16 +4,19 @@
 //! workspace a new name can be different people: each has their part.
 
 mod draft;
+mod left;
 mod view;
 
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    PathPromptOptions, Subscription, Task, Window, actions,
+    PathPromptOptions, Pixels, Subscription, Task, Window, actions,
 };
 use yapp_client_core::{ClientError, ClientHandle, LookPlace};
 use yapp_domain::{IconLetters, IconShape, Power, ProfileColour, Standing, WorkspaceId};
@@ -26,6 +29,7 @@ use crate::remote::Remote;
 use crate::text_input::{Changed, PastedFile, TextInput, pasted_files};
 use crate::theme::Theme;
 use draft::{Draft, Shows};
+use left::{Left, Whose};
 
 actions!(look_page, [PastePicture]);
 
@@ -72,6 +76,8 @@ pub(crate) struct LookPage {
     focus: FocusHandle,
     /// The button that opens the emoji, which gets the keys back.
     emoji_button: FocusHandle,
+    /// How high the drawing on top was when last drawn.
+    drawing_height: Rc<Cell<Pixels>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -97,6 +103,19 @@ impl LookPage {
         let typed = |this: &mut Self, _, _: &Changed, cx: &mut Context<Self>| this.typed(cx);
         cx.subscribe(&letters, typed).detach();
         cx.subscribe(&name_input, typed).detach();
+        cx.on_release(|this, cx| {
+            let left = Left {
+                draft: this.draft.clone(),
+                name: this.renames(cx).then(|| this.new_name(cx)),
+            };
+            left.keep(this.whose(), cx);
+        })
+        .detach();
+        // Opened in place of another, this one is made before that one goes.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| this.take_up(cx));
+        });
         LookPage {
             theme,
             rt,
@@ -116,8 +135,29 @@ impl LookPage {
             tz: jiff::tz::TimeZone::system(),
             focus: cx.focus_handle(),
             emoji_button: cx.focus_handle().tab_stop(true),
+            drawing_height: Rc::default(),
             _tasks: Vec::new(),
         }
+    }
+
+    fn whose(&self) -> Whose {
+        (self.client.user_id(), self.workspace)
+    }
+
+    /// Go on with what wasn't saved when the page last closed.
+    fn take_up(&mut self, cx: &mut Context<Self>) {
+        let Some(Left { draft, name }) = Left::take(self.whose(), cx) else {
+            return;
+        };
+        self.draft = draft;
+        if let Some(page) = self.saved.loaded() {
+            self.draft.follow(&page.look);
+        }
+        self.show_letters(cx);
+        if let Some(name) = name {
+            self.name.update(cx, |i, cx| i.set_text(name, cx));
+        }
+        cx.notify();
     }
 
     pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
@@ -178,13 +218,18 @@ impl LookPage {
 
     /// The server says it looks like `page`.
     fn told(&mut self, page: LookPageDto, cx: &mut Context<Self>) {
-        let unsaved =
-            (self.saved.loaded()).is_some_and(|saved| !self.draft.changes(&saved.look).is_empty());
-        if !unsaved {
-            self.start_from(&page.look, cx);
-        }
+        self.follow_look(&page.look, cx);
         self.saved = Remote::Loaded(page);
         cx.notify();
+    }
+
+    /// It looks like `look` now: what isn't changed here follows.
+    fn follow_look(&mut self, look: &LookDto, cx: &mut Context<Self>) {
+        let letters = self.draft.letters.clone();
+        self.draft.follow(look);
+        if self.draft.letters != letters {
+            self.show_letters(cx);
+        }
     }
 
     /// Change `look` from here on.
@@ -360,8 +405,11 @@ impl LookPage {
 
     /// What's changed and not saved, in words.
     fn unsaved(&self, cx: &App) -> Vec<&'static str> {
-        let look = (self.saved.loaded()).filter(|_| self.may.look && !self.is_locked());
-        let mut changes = look.map_or_else(Vec::new, |saved| self.draft.changes(&saved.look));
+        let look = self.saved.loaded().is_some() && self.may.look && !self.is_locked();
+        let mut changes = match look {
+            true => self.draft.changes(),
+            false => Vec::new(),
+        };
         if self.renames(cx) {
             changes.push("the name");
         }
@@ -397,7 +445,7 @@ impl LookPage {
             return cx.notify();
         }
         let look = (self.saved.loaded())
-            .filter(|page| self.may.look && !self.draft.changes(&page.look).is_empty())
+            .filter(|_| self.may.look && !self.draft.changes().is_empty())
             .map(|page| (self.draft.clone(), page.version));
         let name = self.renames(cx).then(|| self.new_name(cx));
         let (client, ws) = (self.client.clone(), self.workspace);
@@ -425,21 +473,27 @@ impl LookPage {
         self.busy = true;
         self.note = None;
         let job = self.rt.spawn(job);
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        let whose = self.whose();
+        cx.spawn(async move |this, cx| {
             let went = job.await.unwrap_or_else(|e| Went {
                 failed: Some(e.to_string()),
                 ..Went::default()
             });
-            let _ = this.update(cx, |this, cx| this.went(went, cx));
-        }));
+            match this.upgrade() {
+                Some(this) => this.update(cx, |this, cx| this.went(went, cx)),
+                None => cx.update(|cx| left::saved_after_closing(whose, &went, cx)),
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     fn went(&mut self, went: Went, cx: &mut Context<Self>) {
         self.busy = false;
         if let Some(page) = went.page {
-            if went.look_done {
-                self.start_from(&page.look, cx);
+            match went.look_done {
+                true => self.start_from(&page.look, cx),
+                false => self.follow_look(&page.look, cx),
             }
             self.saved = Remote::Loaded(page);
         }
