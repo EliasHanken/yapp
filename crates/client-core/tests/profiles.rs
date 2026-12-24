@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState, ProfileImage};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, ProfileImage};
+use yapp_protocol::http::UserDto;
 
 const T: Duration = Duration::from_secs(5);
 
@@ -101,4 +102,67 @@ async fn bad_profiles_are_refused_before_sending(pool: PgPool) {
         .await
         .unwrap_err();
     assert!(matches!(err, ClientError::Refused(_)), "{err:?}");
+}
+
+/// Bob's app was closed as alice changed: once the server lists her, every place that reads
+/// her from the cache has her as she is now.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn who_changed_while_you_were_away_is_shown_as_they_are_now(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let (ch, ws) = (env.s.a_general, env.s.ws_a);
+    for (n, c) in [&alice, &bob].into_iter().enumerate() {
+        c.send_message(ch, "hi").await.unwrap();
+        let held = || async { bob.open_channel(ch).unwrap().len() == n + 1 };
+        assert!(eventually(T, held).await);
+    }
+    let config = env.config(env.origin(), "bob");
+    bob.shutdown().await;
+
+    alice.update_profile(Some("Alice L."), None).await.unwrap();
+    let now = pictured(&env, &alice).await;
+
+    let again = ClientHandle::restore(config).await.unwrap().unwrap();
+    let mut events = again.events();
+    assert_eq!(again.known_user(env.s.alice).unwrap().avatar, None);
+    online(&again).await;
+    assert!(again.channel_members(ch).await.unwrap().contains(&now));
+    assert_eq!(again.known_user(env.s.alice), Some(now));
+    let told = |event: &ClientEvent| matches!(event, ClientEvent::UserChanged { user_id } if *user_id == env.s.alice);
+    let said = std::iter::from_fn(|| events.try_recv().ok());
+    assert_eq!(said.filter(told).count(), 1);
+
+    // Nobody changed since, whichever list it is.
+    again.members(ws).await.unwrap();
+    again.members_among(ws, &[env.s.alice]).await.unwrap();
+    again.people().await.unwrap();
+    let said = std::iter::from_fn(|| events.try_recv().ok());
+    assert_eq!(said.filter(told).count(), 0);
+}
+
+/// Your picture, changed on another device meanwhile, is there once you're connected.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_own_change_on_another_device_is_there_once_connected(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    let config = env.config(env.origin(), "bob");
+    bob.shutdown().await;
+    let elsewhere = env.config(env.origin(), "bob-elsewhere");
+    let other = ClientHandle::login(elsewhere, "bob", support::PW, None);
+    let now = pictured(&env, &other.await.unwrap()).await;
+
+    let again = ClientHandle::restore(config).await.unwrap().unwrap();
+    let own = || async { again.user() == now };
+    assert!(eventually(T, own).await, "{:?}", again.user());
+}
+
+/// `c` chooses a picture; who they are then.
+async fn pictured(env: &Env, c: &ClientHandle) -> UserDto {
+    let path = env.dir.path().join("me.png");
+    std::fs::write(&path, PNG).unwrap();
+    let changed = c.set_profile_image(ProfileImage::Avatar, &path).await;
+    changed.unwrap().user
 }

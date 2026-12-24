@@ -198,7 +198,7 @@ impl Shell {
             Layer::SendMenu => self.close_send_menu(window, cx),
             Layer::AddMenu => self.close_add_menu(window, cx),
             Layer::FormatMenu => self.close_format_menu(window, cx),
-            Layer::CallDetails => self.call_details.close(),
+            Layer::CallDetails => self.close_call_details(window, cx),
             Layer::Sounds => self.close_sounds(window, cx),
             Layer::Request => self.leave_page(window, cx),
             Layer::EnlargedShare | Layer::EnlargedBesideChat => self.close_large(cx),

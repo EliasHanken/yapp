@@ -132,7 +132,16 @@ pub(crate) struct Modal {
     view: AnyView,
     /// Where it's scrolled to, in a window too low for all of it.
     scroll: ScrollHandle,
+    /// The one it was opened from, which comes back once this is closed. Another dialog
+    /// opened in this one's place takes that one's too.
+    from: Option<Box<LeftOpen>>,
     _sub: Subscription,
+}
+
+/// A modal with another in its place, and what had the keys in it.
+struct LeftOpen {
+    modal: Modal,
+    keys: Option<FocusHandle>,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -244,11 +253,14 @@ pub struct Shell {
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
-    pub(crate) call_details: crate::popover::PopoverToggle,
+    pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
     pub(crate) soundboard: crate::soundboard::Soundboard,
-    /// The call's report was just copied (cleared when the details open again).
-    pub(crate) call_report_copied: bool,
+    /// What's drawn from the call's numbers, made once per draw: a new sample redraws
+    /// only if it changes this.
+    pub(crate) call_figures: crate::call_delay::CallFigures,
+    /// Whose figures the stage has a place for, or with a screen reader, says.
+    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -316,6 +328,8 @@ pub struct Shell {
     invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
+    /// Counts down the last seconds alone in a call (`alone.rs`).
+    pub(crate) alone_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
     pub(crate) peace_ticker: Option<Task<()>>,
     /// A workspace whose joins spiked, and how many joined: a lockdown is suggested
@@ -384,6 +398,8 @@ pub struct Shell {
     pub(crate) room_members: crate::voice_host::RoomMembers,
     /// Someone being dragged to another voice room.
     pub(crate) person_dragging: Option<crate::voice_host::PersonDragging>,
+    /// The call connecting here, and whether to say so yet.
+    pub(crate) connecting: crate::connecting::Connecting,
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
     /// The open channel's workspace's apps, for their cards.
@@ -667,9 +683,10 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
-            call_details: Default::default(),
+            call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
-            call_report_copied: false,
+            call_figures: Default::default(),
+            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -705,6 +722,7 @@ impl Shell {
             welcome_shown: Default::default(),
             invite_over: false,
             notice_ticker: None,
+            alone_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
@@ -755,6 +773,7 @@ impl Shell {
             kept_out_here: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
+            connecting: Default::default(),
             moved: Default::default(),
             workspace_apps: Default::default(),
             gif_images,
@@ -966,6 +985,7 @@ impl Shell {
 
     /// `None`: events were dropped; refresh everything.
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+        self.follow_connecting(cx);
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1090,6 +1110,7 @@ impl Shell {
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
+                self.follow_time_alone(cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
@@ -1119,14 +1140,23 @@ impl Shell {
                 self.restart_may_wait(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
-            // numbers closes them, so they don't come back by themselves next call.
+            // numbers closes them, so they don't come back by themselves next call. A
+            // sample comes every second: drawn again only if what's drawn from it changed
+            // (the bars, the stage's figures), or for the open details' raw numbers.
             Some(ClientEvent::CallStatsChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
+                if !self.call_details.is_open() && !self.call_figures_changed() {
+                    return;
+                }
             }
-            // Nothing shows each person's delay yet (fast voice slice 2b).
-            Some(ClientEvent::VoiceDelaysChanged) => {}
+            // Each person's delay, on the stage's tiles and in Call details.
+            Some(ClientEvent::VoiceDelaysChanged) => {
+                if !self.call_figures_changed() {
+                    return;
+                }
+            }
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
@@ -1240,6 +1270,7 @@ impl Shell {
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 self.load_levels(cx);
+                self.follow_time_alone(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
@@ -1654,13 +1685,19 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        if let Some(modal) = self.modal.take()
-            && modal.kind == ModalKind::AddFriend
-            && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
-        {
-            self.keep_add_friend_answer(dialog, cx);
+        let mut from = None;
+        if let Some(modal) = self.modal.take() {
+            from = modal.from;
+            if modal.kind == ModalKind::AddFriend
+                && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
+            {
+                self.keep_add_friend_answer(dialog, cx);
+            }
         }
-        self.focus_where_you_were(window, cx);
+        match from {
+            Some(from) => self.back_to_modal(*from, window, cx),
+            None => self.focus_where_you_were(window, cx),
+        }
         self.mark_seen_if_watching(cx);
         cx.notify();
     }
@@ -1687,11 +1724,39 @@ impl Shell {
         self.card_gives_way(window, cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |s, cx| s.set_theme(theme, cx));
+        }
         self.tell_run_panel(cx, |run, cx| {
             run.set_theme(theme, cx);
             run.came_back(window, cx);
         });
         cx.notify();
+    }
+
+    /// Have `open` open a modal from the one that's open, which is back as you left it once
+    /// that's closed, however it is.
+    fn open_from_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let keys = window.focused(cx);
+        let from = (self.put_modal_aside()).map(|modal| LeftOpen { modal, keys });
+        open(self, window, cx);
+        match (&mut self.modal, from) {
+            (Some(opened), from) => opened.from = from.map(Box::new),
+            (None, Some(from)) => self.back_to_modal(from, window, cx),
+            (None, None) => {}
+        }
+    }
+
+    fn back_to_modal(&mut self, from: LeftOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_modal_back(from.modal, window, cx);
+        if let Some(keys) = from.keys {
+            window.focus(&keys, cx);
+        }
     }
 
     /// Show `view` as the modal, focused. `kind` lets the same key close it again.
@@ -1709,6 +1774,7 @@ impl Shell {
             kind,
             view: view.into(),
             scroll: ScrollHandle::new(),
+            from: None,
             _sub: sub,
         });
         cx.notify();
@@ -1843,10 +1909,7 @@ impl Shell {
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
-                SettingsEvent::WhatsNew => {
-                    this.close_modal(window, cx);
-                    this.open_whats_new(window, cx);
-                }
+                SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
                 SettingsEvent::AccountDeletionAsked { notice } => {
                     this.close_modal(window, cx);
@@ -2558,7 +2621,7 @@ impl Shell {
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
-        let card = self.render_user_card(cx);
+        let card = self.render_user_card(window, cx);
         let live_call = self.render_live_call(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
@@ -3281,6 +3344,8 @@ impl Render for Shell {
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
+        self.settle_call_details(window, cx);
+        self.make_call_figures();
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())

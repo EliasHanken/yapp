@@ -4,7 +4,7 @@
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, MouseDownEvent,
     ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Window,
-    anchored, deferred, div, px,
+    anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::emoji;
 
@@ -23,7 +23,7 @@ use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 
-const WHICH_FILES: &str = "A WAV or Ogg Opus file on this device. Up to 5 seconds of it become \
+const WHICH_FILES: &str = "A WAV, MP3 or Ogg file on this device. Up to 5 seconds of it become \
     the sound, and only those are sent.";
 const MAY_SHARE: &str = "I made this, or I'm allowed to share it here";
 
@@ -72,6 +72,7 @@ impl SoundForm {
         let choose = secondary_button("sound-choose", choose, &t)
             .debug_selector(|| "sound-choose".into())
             .track_focus(&self.choose)
+            .when(file.is_reading(), |b| b.opacity(0.6).cursor_default())
             .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)));
         let hear = file.read.as_ref().map(|_| self.render_hear(cx));
         // The keys are here when the file has been read: the same part, wherever it is now.

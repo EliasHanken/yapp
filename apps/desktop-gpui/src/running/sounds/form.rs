@@ -240,7 +240,11 @@ impl SoundForm {
 
     // ---- the file ----------------------------------------------------------------------
 
+    /// Asks for a file, unless one is being read.
     pub(super) fn choose_file(&mut self, cx: &mut Context<Self>) {
+        if self.file_mut().is_none_or(|file| file.is_reading()) {
+            return;
+        }
         let picked = file_dialog::one("Choose", cx);
         self._choosing = Some(cx.spawn(async move |this, cx| {
             if let Some(path) = picked.await {

@@ -6,13 +6,14 @@
 #   scripts/clean-dev.sh --auto   no questions; only cleans what is safe right now
 #
 # What counts as "in use", and is left alone:
-#   - the build folder while cargo or rustc runs in this repo or one of its worktrees
+#   - the build folder while cargo or rustc runs in this repo or one of its worktrees, or
+#     a program from that folder does (its tests, the app)
 #   - a worktree with uncommitted or untracked changes, a commit that is not on
 #     GitHub, or a file changed in the last 2 hours
 #
 # YAPP_CLEAN_LIMIT_GB (default 80): --auto cleans the build folder only above it, and
 # removes the build folder of a worktree still in use once it passes the limit too
-# (never while that worktree is building; it is rebuilt on its next build).
+# (never while something builds or runs there; it is rebuilt on its next build).
 # Log: ~/.local/state/yapp/clean-dev.log
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
@@ -40,9 +41,14 @@ trap 'rmdir "$lock"' EXIT
 
 gb() { du -sk "$1" 2>/dev/null | awk '{printf "%.1f", $1/1048576}'; }
 
-# Is a build running in this repo or one of its worktrees?
+# Does a program, or a script given the folder, run from there? Tests run for minutes
+# after cargo has built them.
+running_from() { pgrep -f -- "$1" >/dev/null; }
+
+# Is a build running in this repo or one of its worktrees, or a program from its folder?
 building() {
   local pids
+  running_from "$repo/target/" && return 0
   pids=$(pgrep -x cargo; pgrep -x rustc) || true
   [ -z "$pids" ] && return 1
   for pid in $pids; do
@@ -64,9 +70,10 @@ finished_worktrees() {
   done
 }
 
-# Is a build running in this one folder?
+# Is a build running in this one folder, or a program from it?
 building_in() {
   local pids cwd
+  running_from "$1" && return 0
   pids=$(pgrep -x cargo; pgrep -x rustc) || true
   for pid in $pids; do
     cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
@@ -114,7 +121,7 @@ git worktree prune
 for t in $big_targets; do
   [ -d "$t" ] || continue
   if building_in "${t%/target}"; then
-    say "clean-dev: $t is building, it stays"
+    say "clean-dev: $t is in use, it stays"
   else
     size=$(gb "$t"); rm -rf "$t" && say "removed build folder $t (${size} GB)"
   fi
