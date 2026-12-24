@@ -777,7 +777,13 @@ async fn follow(
                 microphone.reconnected(&room, &events);
                 ask_again(&room);
                 events.send(CallEvent::Reconnected);
-                for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
+                let lost: Vec<_> = sent.iter().filter(|sent| sent.is_lost(&room)).collect();
+                if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
+                    // The share is over, and its sound with it: not once more until that's
+                    // been dealt with.
+                    share_sound.fall_silent();
+                }
+                for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
                     if let Some(ended) = ended_by_reconnect(sent.source()) {
                         events.send(ended);
