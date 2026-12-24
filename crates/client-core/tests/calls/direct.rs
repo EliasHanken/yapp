@@ -469,11 +469,11 @@ async fn a_call_that_ends_mid_setup_sends_nothing_and_the_next_starts_afresh(poo
         Asked::Accept(SECOND, "answer 0/1".into()),
     ];
     two.low.comes_to(1, &offered).await;
-    let answered = [Asked::Answer(
-        FIRST,
-        two.low.id.to_string(),
-        "offer 1/2".into(),
-    )];
+    let answered = [
+        // They left.
+        Asked::Cut(Some(two.low.id.to_string())),
+        Asked::Answer(FIRST, two.low.id.to_string(), "offer 1/2".into()),
+    ];
     two.high.comes_to(0, &answered).await;
 }
 
