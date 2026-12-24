@@ -6,7 +6,8 @@
 //! (is it stretched?), a line every 100 pixels, stripes 1, 2, 4 and 8 pixels wide (is it
 //! sharp?) and colours. What moves shows that it runs: the time since the share began, the
 //! number of the frame, and a bar that crosses once a second. Drawn at its own size and
-//! then scaled down to what is sent, as a real capture is.
+//! then scaled down to what is sent, as a real capture is. Each has a quiet tone of its own
+//! for its sound, played nowhere here: only whoever opens the share gets it.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -17,6 +18,7 @@ use yapp_client_core::call::{SharePicking, ShareSource, ShareSupport, ShareTarge
 
 use super::pattern::{StopOnDrop, at_pace};
 use super::{Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, fit_within};
+use crate::headless::{Headless, Say};
 
 /// The drawn screens and window. None of them is this machine's.
 #[derive(Debug, Clone, Default)]
@@ -25,12 +27,14 @@ pub struct TestScreens {
 }
 
 /// One of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Drawn {
     target: ShareTarget,
     name: &'static str,
     size: FrameSize,
     fps: u32,
+    /// Its tone.
+    hz: f64,
 }
 
 /// A screen larger than what is sent, one that stands upright, and a small window.
@@ -43,6 +47,7 @@ const ALL: [Drawn; 3] = [
             height: 1440,
         },
         fps: 60,
+        hz: 330.0,
     },
     Drawn {
         target: ShareTarget::Screen(2),
@@ -52,6 +57,7 @@ const ALL: [Drawn; 3] = [
             height: 1920,
         },
         fps: 30,
+        hz: 440.0,
     },
     Drawn {
         target: ShareTarget::Window(3),
@@ -61,6 +67,7 @@ const ALL: [Drawn; 3] = [
             height: 640,
         },
         fps: 30,
+        hz: 550.0,
     },
 ];
 
@@ -77,7 +84,7 @@ impl ScreenSource for TestScreens {
     fn support(&self) -> ShareSupport {
         ShareSupport {
             picking: SharePicking::List,
-            system_audio: false,
+            system_audio: true,
             picker_closes: true,
             leaves_app_out: false,
         }
@@ -114,6 +121,16 @@ impl OpenSource for Drawn {
         false
     }
 
+    fn sound(&self) -> Option<Say> {
+        let tone = Headless::tone(self.hz);
+        Some(Arc::new(move |n, samples| {
+            tone(n, samples);
+            for sample in samples {
+                *sample /= QUIETER;
+            }
+        }))
+    }
+
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
         let stop = Arc::new(AtomicBool::new(false));
         let until = stop.clone();
@@ -132,6 +149,9 @@ impl OpenSource for Drawn {
         Ok(Capture::new(StopOnDrop(stop)))
     }
 }
+
+/// How much quieter their tones are than a headless call's: a twentieth of full scale.
+const QUIETER: i16 = 5;
 
 /// Brightness, and the two parts of the colour (128 is none).
 type Colour = [u8; 3];

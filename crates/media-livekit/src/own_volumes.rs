@@ -14,21 +14,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use livekit::prelude::*;
 use yapp_client_core::call::{PersonVolume, PersonVolumes};
 
-use crate::receiving;
+use crate::receiving::{self, FADED, SETTLED};
 use crate::share::watch::always_heard;
-
-/// How long someone just silenced is received still. Pausing a track cuts it off where it
-/// is, which clicks: by now they've faded out (10 ms, once the next frame is played).
-const FADED: Duration = Duration::from_millis(100);
-
-/// How long after someone was paused or resumed the media server is told again
-/// ([`receiving::say_again`]).
-const SETTLED: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub(crate) struct OwnVolumes {

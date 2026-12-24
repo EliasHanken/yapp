@@ -2,7 +2,17 @@
 
 use std::panic::{self, AssertUnwindSafe};
 
+use std::time::Duration;
+
 use livekit::prelude::RemoteTrackPublication;
+
+/// How long someone just silenced is received still. Pausing a track cuts it off where it
+/// is, which clicks: by now they've faded out (10 ms, once the next frame is played).
+pub(crate) const FADED: Duration = Duration::from_millis(100);
+
+/// How long after a track was paused or resumed the media server is told again
+/// ([`say_again`]).
+pub(crate) const SETTLED: Duration = Duration::from_millis(500);
 
 /// Receive `publication`, or pause it. Nothing happens if it's gone: its sender may leave,
 /// or reconnect, at any moment.

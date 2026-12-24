@@ -15,7 +15,8 @@
 //! (third_party/README.md, "playout processing"): before the mix, so each person has a
 //! volume of their own, and before the echo canceller's reference, which is taken from
 //! the mix, so echo cancellation knows what is really played. Only microphones get one
-//! ([`is_voice`]): a shared screen's sound and the app's own sounds play as they are.
+//! ([`is_voice`]): a shared screen's sound has a volume of its own
+//! ([`crate::share::sound`]), and the app's own sounds play as they are.
 //!
 //! Your own volume for one person ([`own`]) comes right after, on or off: before it,
 //! this would even it out again. Whom you hear at all is [`crate::own_volumes`]'s.
