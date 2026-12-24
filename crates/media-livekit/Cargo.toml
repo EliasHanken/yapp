@@ -54,7 +54,7 @@ dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGColorSpace"] }
-objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer", "CMTime", "CMBase", "CMFormatDescription", "objc2-core-video"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMBase", "CMFormatDescription", "objc2-core-audio-types", "objc2-core-video"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 # Camera capture on macOS (src/capture/mac_camera.rs), the same objc2 family.
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVError", "AVMediaFormat"] }
@@ -82,6 +82,8 @@ yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
 yapp-terminal = { path = "../terminal" }
 anyhow = "1"
+# To read what a token of LiveKit's says, as the server does.
+base64 = "0.23"
 fastrand = "2"
 hound = "3.5"
 # For the server's own test helpers (apps/server/tests/support), as the server has them.

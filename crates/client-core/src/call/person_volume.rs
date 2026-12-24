@@ -97,8 +97,8 @@ impl PersonVolume {
     }
 }
 
-/// How loud people are, for whoever isn't as loud as usual.
-pub(crate) type PersonVolumes = BTreeMap<UserId, PersonVolume>;
+/// How loud people are for you, for whoever isn't as loud as usual.
+pub type PersonVolumes = BTreeMap<UserId, PersonVolume>;
 
 /// What you chose, as kept.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

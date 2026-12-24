@@ -30,7 +30,7 @@
 //!   SDK's microphone switch stops and starts capture alone (`switch_recording_device`).
 //!
 //! So while a call is up, the outputs' shapes (channel count and sample rate) are read
-//! every [`POLL`], straight from CoreAudio (`mac`), and when a device's shape changed,
+//! every [`POLL`], straight from CoreAudio (`core_audio`), and when a device's shape changed,
 //! playout is stopped and started again ([`Follower`]). No waiting is guessed at: the
 //! profile changes some time after the microphone moved, and a restart before that
 //! would read the old format and be refused the new one again; a restart once the new
@@ -71,10 +71,7 @@
 //!
 //! Tests never open a microphone or speakers. The logic runs against fakes below; that
 //! people's volumes stay on their voices is tested on libwebrtc's stand-in for a sound
-//! card (tests/playout_hook.rs); reading the outputs is run by hand (`mac::tests`).
-
-#[cfg(target_os = "macos")]
-mod mac;
+//! card (tests/playout_hook.rs); reading the outputs is run by hand (`core_audio::tests`).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -91,7 +88,7 @@ use crate::devices;
 /// How often a call reads the outputs' shapes: garbled sound lasts at most this long,
 /// plus the restart. A reading took about 0.5 ms on the reference Mac (median of 200,
 /// three runs: 0.44 to 0.62 ms; 3 outputs among 6 devices; their names are about 0.1 ms
-/// of it; the ignored `reading_cost` test in `mac`), on a blocking thread and without
+/// of it; the ignored `reading_cost` test in `core_audio`), on a blocking thread and without
 /// libwebrtc: every 500 ms that is 0.1% of one core. Only while a call is up.
 pub(crate) const POLL: Duration = Duration::from_millis(500);
 
@@ -296,7 +293,7 @@ impl Speakers for DeviceSpeakers {
     fn outputs(&mut self) -> Vec<Output> {
         #[cfg(target_os = "macos")]
         {
-            mac::outputs()
+            crate::core_audio::outputs()
         }
         #[cfg(not(target_os = "macos"))]
         {

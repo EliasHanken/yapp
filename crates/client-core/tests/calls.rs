@@ -29,9 +29,9 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
-    Reception, Speaker, VoiceDelays,
+    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection,
+    HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
+    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -101,7 +101,9 @@ struct Placed {
     hung_up: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
-    /// How loud it was told to play each person, in order.
+    /// How loud it was told to play whom before it heard anyone.
+    people: Vec<(String, PersonVolume)>,
+    /// The same, and each change.
     volumes: Vec<(String, PersonVolume)>,
     events: CallEvents,
 }
@@ -190,6 +192,7 @@ impl CallEngine for FakeEngine {
         &self,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -214,6 +217,10 @@ impl CallEngine for FakeEngine {
             if refused {
                 return Err(CallError::Connect("the fake refuses this one".into()));
             }
+            let people = people
+                .into_iter()
+                .map(|(user, volume)| (user.to_string(), volume));
+            let people: Vec<_> = people.collect();
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 pass,
@@ -222,7 +229,8 @@ impl CallEngine for FakeEngine {
                 switches: Vec::new(),
                 hung_up: false,
                 brought_back: 0,
-                volumes: Vec::new(),
+                volumes: people.clone(),
+                people,
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -361,6 +369,12 @@ impl FakeEngine {
     }
 
     /// How loud call `i` was told to play each person, in order.
+    /// How loud call `i` was told to play whom before it heard anyone.
+    fn people(&self, i: usize) -> Vec<(String, PersonVolume)> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i).map(|c| c.people.clone()).unwrap_or_default()
+    }
+
     fn volumes(&self, i: usize) -> Vec<(String, PersonVolume)> {
         let calls = self.calls.lock().unwrap();
         calls.get(i).map(|c| c.volumes.clone()).unwrap_or_default()
@@ -399,6 +413,7 @@ fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
         id: AudioDeviceId::new(id),
         name: name.into(),
         is_default,
+        connection: DeviceConnection::Other,
     }
 }
 
@@ -548,6 +563,18 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
     );
     alice.set_self_deaf(false).await.unwrap();
     assert!(eventually(T, now(MUTED)).await, "still muted by choice");
+    alice.set_self_mute(false).await.unwrap();
+    assert!(eventually(T, now(OPEN)).await);
+
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_deaf(true).await.unwrap();
+    assert!(eventually(T, now(deaf)).await);
+    alice.unmute_and_undeafen().await.unwrap();
+    assert!(eventually(T, now(OPEN)).await, "both back at once");
+    alice.set_self_deaf(true).await.unwrap();
+    alice.undeafen_muted().await.unwrap();
+    assert!(eventually(T, now(MUTED)).await, "hearing again, and muted");
+    assert!(alice.voice_in(lounge)[0].self_mute, "for all to see");
     alice.set_self_mute(false).await.unwrap();
     assert!(eventually(T, now(OPEN)).await);
 

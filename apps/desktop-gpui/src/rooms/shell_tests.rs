@@ -27,7 +27,7 @@ const ENDED: &str = "The room ended, and its messages were deleted";
 pub(crate) struct Opened<'a> {
     pub(crate) shell: Entity<Shell>,
     pub(crate) cx: &'a mut VisualTestContext,
-    rt: tokio::runtime::Runtime,
+    pub(crate) rt: tokio::runtime::Runtime,
     dir: tempfile::TempDir,
 }
 
@@ -84,6 +84,7 @@ pub(crate) fn two_workspaces(
         tone: Default::default(),
         standing: None,
         sections: Vec::new(),
+        look: Default::default(),
     };
     let (first, second) = (WorkspaceId::new(), WorkspaceId::new());
     let general = channel(first, "general", ChannelKind::Public);
@@ -103,8 +104,16 @@ impl<'a> Opened<'a> {
         cx: &'a mut TestAppContext,
         list: impl FnOnce(UserId) -> ListWorkspacesResponse,
     ) -> (Self, ListWorkspacesResponse) {
+        Self::with(cx, offline_client(), list)
+    }
+
+    /// The same, for this client.
+    pub(crate) fn with(
+        cx: &'a mut TestAppContext,
+        (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
+        list: impl FnOnce(UserId) -> ListWorkspacesResponse,
+    ) -> (Self, ListWorkspacesResponse) {
         cx.update(crate::keys::bind_keys);
-        let (rt, client, dir) = offline_client();
         let list = list(client.user_id());
         let handle = rt.handle().clone();
         let (shell, cx) = cx.add_window_view(|window, cx| {

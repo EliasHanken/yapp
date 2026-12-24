@@ -11,6 +11,8 @@
 //! - [`TestScreens`]: drawn screens and a window to pick from, to walk the app without
 //!   sharing anything real.
 //!
+//! The sound of what's shared is captured apart from the picture ([`sound`]).
+//!
 //! Each frame sent is also offered to the app, which draws your own share from it
 //! ([`preview`]).
 //!
@@ -35,13 +37,16 @@ pub mod mac_camera;
 #[cfg(all(target_os = "macos", not(any(test, feature = "testing"))))]
 mod mac_microphone;
 #[cfg(target_os = "macos")]
+mod mac_sound;
+#[cfg(target_os = "macos")]
 mod mac_still;
 pub mod microphone;
 mod pattern;
 pub(crate) mod preview;
+pub mod sound;
 pub mod stamp;
 pub mod still;
-mod test_screens;
+pub(crate) mod test_screens;
 // Its plain-data parts are tested on every platform.
 #[cfg(any(target_os = "windows", test))]
 mod win_camera;
@@ -58,6 +63,7 @@ use yapp_client_core::call::{CaptureEnd, ShareSource, ShareSupport, ShareTarget}
 pub use camera::{CameraIn, CameraInfo, CameraPermission, CameraSource, TestCamera};
 pub use pattern::TestPattern;
 pub(crate) use preview::Preview;
+pub use sound::{ShareSound, SoundOut, SoundSource};
 pub use test_screens::TestScreens;
 
 /// Whether this app may use the camera or the microphone, as the OS says without asking.
@@ -142,6 +148,12 @@ pub trait OpenSource: Send {
     /// Whether a window this app opens during the share may be in it.
     fn may_show_new_windows(&self) -> bool {
         self.shows_this_app()
+    }
+
+    /// The sound that can go with it, if the person turns that on. `None`: it's shared
+    /// without, as this app's own window always is, whose sound is the call itself.
+    fn sound(&self) -> Option<ShareSound> {
+        None
     }
 
     /// Capture it into `out`, scaled to fit [`FrameOut::size`], until the [`Capture`] is
@@ -327,10 +339,22 @@ pub(crate) fn answer_unless_called_off<T>(
     }
 }
 
-/// How this platform captures, for the app.
+/// As [`platform`], and the sound of what's shared can go with it, where that's built (macOS).
+///
+/// Not for a release yet: no app that can hear a share is out, and those up to 0.0.3 play
+/// any sound in a call without being asked. One that listens has to be out first
+/// (docs/plans/2026-12-22-share-sound.md).
+pub fn platform_with_sound() -> Arc<dyn ScreenSource> {
+    #[cfg(target_os = "macos")]
+    return Arc::new(mac::ScreenCaptureKit::with_sound());
+    #[cfg(not(target_os = "macos"))]
+    return platform();
+}
+
+/// How this platform captures, for the app: without sound.
 pub fn platform() -> Arc<dyn ScreenSource> {
     #[cfg(target_os = "macos")]
-    return Arc::new(mac::ScreenCaptureKit);
+    return Arc::new(mac::ScreenCaptureKit::default());
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     return Arc::new(desktop::DesktopCapture);
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -376,6 +400,7 @@ mod tests {
     use std::time::Instant;
 
     use livekit::webrtc::video_source::VideoResolution;
+    use yapp_client_core::call::SharePicking;
 
     use super::*;
 
@@ -403,6 +428,15 @@ mod tests {
             answer_unless_called_off(&rx, &|| true, Duration::from_millis(50)),
             Err(NoAnswer::TimedOut)
         );
+    }
+
+    /// The way it is in every release, until one that only listens to opened shares is out.
+    #[test]
+    fn what_the_app_shares_with_has_no_sound_unless_its_asked_for() {
+        assert!(!platform().support().system_audio);
+        let with = platform_with_sound().support();
+        let possible = cfg!(target_os = "macos") && with.picking == SharePicking::System;
+        assert_eq!(with.system_audio, possible);
     }
 
     /// A video source needs a runtime.

@@ -3,9 +3,9 @@
 //!
 //! LiveKit can only stop subscribing to everything at once (`auto_subscribe`), so the
 //! room subscribes to nothing by itself and this does it instead: everyone's voice as it
-//! is published, as before, and a screen share once it is watched. Nothing else: a track
-//! that isn't one of these, or isn't what it says it is ([`as_it_says`]), is never asked
-//! for.
+//! is published, as before, and a screen share once it is watched (its sound too, which
+//! [`super::sound`] sees to). Nothing else: a track that isn't one of these, or isn't
+//! what it says it is ([`as_it_says`]), is never asked for.
 //!
 //! Unwatched, a share stays subscribed but paused: the media server sends none of it,
 //! and watching it again resumes it (with a keyframe) instead of subscribing anew.
@@ -249,7 +249,7 @@ impl Watchers {
 
 /// Whether a track of `kind` is what its `source` says: sound from a microphone or of a
 /// share, a picture from a camera or of a share. Both are up to whoever sends it.
-fn as_it_says(kind: TrackKind, source: TrackSource) -> bool {
+pub(super) fn as_it_says(kind: TrackKind, source: TrackSource) -> bool {
     match source {
         TrackSource::Microphone | TrackSource::ScreenshareAudio => kind == TrackKind::Audio,
         TrackSource::Camera | TrackSource::Screenshare => kind == TrackKind::Video,
@@ -290,7 +290,11 @@ pub(crate) fn ask_again(room: &Room) {
 }
 
 /// `identity`'s tracks from `source` in `room`, if they are what that says.
-fn tracks_of(room: &Room, identity: &str, source: TrackSource) -> Vec<RemoteTrackPublication> {
+pub(crate) fn tracks_of(
+    room: &Room,
+    identity: &str,
+    source: TrackSource,
+) -> Vec<RemoteTrackPublication> {
     room.remote_participants()
         .values()
         .filter(|p| p.identity().as_str() == identity)

@@ -18,7 +18,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
-    FRIENDS, INBOX, LINK_CARDS, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
+    FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
     PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS,
     THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
     WEBHOOKS, WELCOME, app_features,
@@ -30,6 +30,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::session::SessionStorage;
@@ -42,6 +43,11 @@ const HOLE_TICK: Duration = Duration::from_secs(2);
 const HOLE_MIN_AGE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Shared {
+    /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
+    /// without its server.
+    pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
+    /// The cache is older than this client: from an earlier session of the same account.
+    pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,
@@ -66,6 +72,8 @@ pub(crate) struct Shared {
     pub(crate) cache_path: PathBuf,
     /// The saved-session slot; `None` for an offline handle, which has no session.
     pub(crate) storage: Option<SessionStorage>,
+    /// Where it's kept that a passkey was used here; `None` for an offline handle.
+    pub(crate) known_servers: Option<KnownServers>,
     /// Opened with `open_offline`: no server session, no background tasks.
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.
@@ -80,6 +88,8 @@ pub(crate) struct Shared {
     pub(crate) rooms: crate::rooms::Rooms,
     /// How lively each workspace is.
     pub(crate) tones: crate::tone::Tones,
+    /// Each workspace's icon and banner.
+    pub(crate) looks: crate::look::Looks,
     /// Who waves at whom.
     pub(crate) waves: crate::waves::Waves,
     pub(crate) link_cards: crate::link_cards::LinkCards,
@@ -314,6 +324,7 @@ impl Shared {
         // Shown with the channels: `ChannelsChanged` below tells of it.
         self.rooms.take_directory(&dir);
         self.tones.take_directory(&dir);
+        self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
         self.access.take_directory(&dir);
@@ -572,6 +583,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
             sh.kept_out.connected(channel_bans);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
+            sh.looks.connected(ready.features.iter().any(|f| f == LOOK));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));
             sh.sections.connected(&ready.features);

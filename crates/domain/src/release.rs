@@ -1,4 +1,4 @@
-//! How a build names its release, for the server's `ready` and the app's About page:
+//! How a build names its release, for the server's `ready` and the app's About and updates page:
 //! the package version, and the commit when a release build sets `YAPP_BUILD_COMMIT` at
 //! compile time (beta slice 2). Never anything about the machine that built it.
 

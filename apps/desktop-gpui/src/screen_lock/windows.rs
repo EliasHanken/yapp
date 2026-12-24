@@ -20,28 +20,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use super::News;
 use crate::lifecycle::PutAway;
 
-type Tell = Box<dyn Fn(PutAway)>;
+type Tell = Box<dyn Fn(News)>;
 
 thread_local! {
-    /// What the window on this thread calls when the app is put away.
+    /// What the window on this thread calls with its news.
     static TELL: RefCell<Option<Tell>> = const { RefCell::new(None) };
 }
 
 /// Call `tell` each time the session locks or is switched away, or the computer goes to
-/// sleep, on a thread of its own, while the app runs.
-pub(super) fn watch(tell: impl Fn(PutAway) + Send + 'static) {
+/// sleep, on a thread of its own, while the app runs. Before that, once Windows has promised
+/// to say both, that it will.
+pub(super) fn watch(tell: impl Fn(News) + Send + 'static) {
     let started = std::thread::Builder::new()
         .name("yapp-screen-lock".into())
         .spawn(move || {
             TELL.with(|t| *t.borrow_mut() = Some(Box::new(tell)));
             if let Err(e) = listen() {
-                log::warn!("the camera won't turn off when the screen locks: {e}");
+                log::warn!("a locked screen won't end the camera or a shared terminal: {e}");
             }
         });
     if let Err(e) = started {
-        log::warn!("the camera won't turn off when the screen locks: {e}");
+        log::warn!("a locked screen won't end the camera or a shared terminal: {e}");
     }
 }
 
@@ -71,12 +73,15 @@ fn listen() -> windows::core::Result<()> {
             None,
         )?;
         // Without the one, the other is still worth having.
-        if let Err(e) =
-            RegisterSuspendResumeNotification(HANDLE(window.0), DEVICE_NOTIFY_WINDOW_HANDLE)
-        {
-            log::warn!("the camera won't turn off when the computer sleeps: {e}");
-        }
+        let sleep =
+            RegisterSuspendResumeNotification(HANDLE(window.0), DEVICE_NOTIFY_WINDOW_HANDLE);
         WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)?;
+        match sleep {
+            Ok(_) => say(News::TellsOfLocks(true)),
+            Err(e) => {
+                log::warn!("sleep won't end the camera or a shared terminal: {e}");
+            }
+        }
         let mut message = MSG::default();
         // 0 when asked to quit, -1 on an error: either way there's nothing more to hear.
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -86,14 +91,18 @@ fn listen() -> windows::core::Result<()> {
     Ok(())
 }
 
+fn say(news: News) {
+    TELL.with(|tell| {
+        if let Some(tell) = tell.borrow().as_ref() {
+            tell(news);
+        }
+    });
+}
+
 /// The window's messages.
 extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if let Some(away) = put_away(message, w) {
-        TELL.with(|tell| {
-            if let Some(tell) = tell.borrow().as_ref() {
-                tell(away);
-            }
-        });
+        say(News::Away(away));
     }
     // SAFETY: the arguments are the ones Windows gave this window.
     unsafe { DefWindowProcW(window, message, w, l) }

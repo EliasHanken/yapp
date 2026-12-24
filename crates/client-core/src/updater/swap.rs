@@ -10,7 +10,8 @@
 //!   download link instead: never a password prompt.
 //! - **Windows:** the zip is unpacked beside the exe as `.YAPP.exe.new`; the running
 //!   `YAPP.exe` is renamed aside (Windows allows that for a running exe) and the new
-//!   one renamed in.
+//!   one renamed in. Then `yapp-term.exe`, which shares a terminal and belongs beside it,
+//!   the same way; without it the app still works, so that failing undoes nothing.
 //! - **Linux:** the download is the new AppImage: made executable, then renamed over
 //!   the old one in one step (the running process keeps the old file open).
 //!
@@ -45,7 +46,7 @@ pub enum CodeRequirement {
     AnyValidSignature,
     /// Built without a team ID: the app doesn't update itself on macOS (it offers the
     /// download page), since without our team nothing ties the new bundle to us.
-    /// Settings › About says "unsigned build".
+    /// Settings › About and updates says "unsigned build".
     Unsigned,
 }
 
@@ -171,6 +172,15 @@ impl Install {
         self.spares("old")
     }
 
+    /// The program that comes beside the app in the same download, as if it were an app of
+    /// its own. In a macOS bundle and an AppImage it's inside.
+    fn helper(&self) -> Option<Install> {
+        (self.kind == InstallKind::WindowsExe).then(|| Install {
+            app: self.dir().join(HELPER),
+            ..self.clone()
+        })
+    }
+
     fn spares(&self, suffix: &str) -> Vec<PathBuf> {
         std::iter::once(self.beside(suffix))
             .chain((1..SPARE_NAMES).map(|n| self.beside(&format!("{suffix}-{n}"))))
@@ -202,6 +212,9 @@ impl Install {
         install_of(Platform::this()?, &exe, appimage.as_deref())
     }
 }
+
+/// Windows' `yapp-term`, beside the app and in the zip.
+const HELPER: &str = "yapp-term.exe";
 
 /// How many names a staged or set-aside app may take (`.YAPP.app.old`, then
 /// `.YAPP.app.old-1` …), so one leftover that can't be removed doesn't block updates.
@@ -259,6 +272,8 @@ pub trait System {
     fn is_translocated(&self, app: &Path) -> bool;
     /// Put the new app from `download` at `into` (a bundle or an exe).
     fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String>;
+    /// Windows: put the program that comes beside the app from `download` at `into`.
+    fn unpack_helper(&self, download: &Path, into: &Path) -> Result<(), String>;
     /// macOS: `codesign --verify --strict` on `bundle`, and `required`'s designated
     /// requirement if it has one.
     fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String>;
@@ -312,6 +327,11 @@ pub fn swap(sys: &dyn System, install: &Install, download: &Path) -> Result<(), 
         InstallKind::LinuxAppImage => swap_appimage(sys, install, download),
         InstallKind::MacBundle | InstallKind::WindowsExe => swap_aside(sys, install, download),
     });
+    if let Some(helper) = install.helper().filter(|_| result.is_ok())
+        && let Err(e) = swap_helper(sys, &helper, download)
+    {
+        tracing::warn!("the update is in, but without its yapp-term: {e}");
+    }
     // A fresh download is fetched for the next try; this one is done with, unless it
     // became the app (an AppImage).
     let became_the_app = install.kind == InstallKind::LinuxAppImage && result.is_ok();
@@ -378,12 +398,39 @@ fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<()
         let _ = sys.remove(&staged);
         return Err(SwapError::BadSignature(e));
     }
-    if let Err(e) = sys.rename(&install.app, &aside) {
+    move_in(sys, install, &staged, aside)
+}
+
+/// The same for what comes beside the app, which an older version may not have brought.
+fn swap_helper(sys: &dyn System, helper: &Install, download: &Path) -> Result<(), SwapError> {
+    let staged = free_name(sys, helper.staged())?;
+    let aside = free_name(sys, helper.aside())?;
+    if let Err(e) = sys.unpack_helper(download, &staged) {
         let _ = sys.remove(&staged);
+        return Err(SwapError::Unpack(e));
+    }
+    if sys.exists(&helper.app) {
+        return move_in(sys, helper, &staged, aside);
+    }
+    sys.rename(&staged, &helper.app).map_err(|e| {
+        let _ = sys.remove(&staged);
+        SwapError::Io(e.to_string())
+    })
+}
+
+/// Move the old one to `aside` and the new one in from `staged`, or leave it as it was.
+fn move_in(
+    sys: &dyn System,
+    install: &Install,
+    staged: &Path,
+    aside: PathBuf,
+) -> Result<(), SwapError> {
+    if let Err(e) = sys.rename(&install.app, &aside) {
+        let _ = sys.remove(staged);
         return Err(SwapError::Io(e.to_string()));
     }
-    if let Err(e) = sys.rename(&staged, &install.app) {
-        let _ = sys.remove(&staged);
+    if let Err(e) = sys.rename(staged, &install.app) {
+        let _ = sys.remove(staged);
         return match sys.rename(&aside, &install.app) {
             Ok(()) => Err(SwapError::Io(e.to_string())),
             Err(_) => Err(SwapError::Stranded { old_app: aside }),
@@ -396,8 +443,15 @@ fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<()
 /// the old app isn't running (never the running app). What can't be removed is stepped
 /// around by the next swap.
 pub fn finish_previous(sys: &dyn System, install: &Install) {
-    if install.kind != InstallKind::LinuxAppImage && sys.exists(&install.app) {
-        for leftover in install.aside().into_iter().chain(install.staged()) {
+    if install.kind == InstallKind::LinuxAppImage {
+        return;
+    }
+    for app in std::iter::once(install.clone()).chain(install.helper()) {
+        // Without the app itself, one set aside is all there is.
+        if !sys.exists(&app.app) {
+            continue;
+        }
+        for leftover in app.aside().into_iter().chain(app.staged()) {
             if sys.exists(&leftover) && !sys.is_running(&leftover) {
                 let _ = sys.remove(&leftover);
             }
@@ -514,9 +568,13 @@ impl System for RealSystem {
     fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String> {
         match kind {
             InstallKind::MacBundle => unpack_dmg(download, into),
-            InstallKind::WindowsExe => unpack_zip(download, into),
+            InstallKind::WindowsExe => unpack_zip(download, "YAPP.exe", into),
             InstallKind::LinuxAppImage => Err("an AppImage isn't unpacked".into()),
         }
+    }
+
+    fn unpack_helper(&self, download: &Path, into: &Path) -> Result<(), String> {
+        unpack_zip(download, HELPER, into)
     }
 
     fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String> {
@@ -576,9 +634,9 @@ fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
     copied
 }
 
-/// Extract `YAPP.exe` from the zip with Windows' own `tar` (bsdtar, in Windows 10 1803
+/// Extract the file `name` from the zip with Windows' own `tar` (bsdtar, in Windows 10 1803
 /// and later; *to verify on the beta's Windows versions*).
-fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
+fn unpack_zip(zip: &Path, name: &str, into: &Path) -> Result<(), String> {
     let dir = into.with_extension("unzip");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let result = run(std::process::Command::new("tar")
@@ -586,8 +644,8 @@ fn unpack_zip(zip: &Path, into: &Path) -> Result<(), String> {
         .arg(zip)
         .arg("-C")
         .arg(&dir)
-        .arg("YAPP.exe"))
-    .and_then(|()| std::fs::rename(dir.join("YAPP.exe"), into).map_err(|e| e.to_string()));
+        .arg(name))
+    .and_then(|()| std::fs::rename(dir.join(name), into).map_err(|e| e.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
     result
 }

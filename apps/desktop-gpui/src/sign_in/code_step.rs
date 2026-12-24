@@ -1,17 +1,29 @@
 //! The code step of signing in (two-step sign-in, `two_factor.v1`): after a right
 //! password, the same screen asks for the 6-digit code from the authenticator app. The
-//! password is held (in its hidden field) only until this step ends: signed in, Back,
-//! or "Lost your phone?", which opens setting a new password with a recovery code.
+//! password is held (in its hidden field) only until this step ends: signed in, back (at
+//! the top, Escape, or the back key), or "Lost your phone?", which opens setting a new password with a recovery code.
 //! Signing in that way turns two-step sign-in off, and the chat then says so once.
 
 use std::time::Duration;
 
-use gpui::Context;
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, StatefulInteractiveElement as _, Styled as _, div, px,
+};
 use yapp_client_core::ClientError;
 use yapp_client_core::two_factor;
 
+use super::SignIn;
+use super::joining::said;
 use crate::errors;
+use crate::keys;
+use crate::root::host_of;
 use crate::shell::Shell;
+use crate::theme::Theme;
+use crate::ui::way_back::{self, back_to};
+
+/// What the step is called.
+pub(super) const TITLE: &str = "Two-step sign-in";
 
 /// What the chat says after signing in with a recovery code, which turns two-step sign-in
 /// off and removes the passkeys; nothing if there were neither.
@@ -71,6 +83,42 @@ pub(super) fn complete(typed: &str) -> Option<String> {
     two_factor::code(typed)
 }
 
+impl SignIn {
+    /// The top of the step: the way back to the password, what this is, and which server
+    /// the code goes to.
+    pub(super) fn render_code_title(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let key = keys::BACK_SIGNING_IN.here(cx);
+        let back = cx.listener(|this, _, window, cx| this.back_to_password(window, cx));
+        let path = div()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .text_size(px(t.size.title))
+            .child(back_to("sign-in-back", "Sign in", Some(key), &t).on_click(back))
+            .child(way_back::inside(&t))
+            .child(
+                div()
+                    .id("sign-in-step")
+                    .role(Role::Heading)
+                    .aria_label(TITLE)
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(TITLE),
+            );
+        let server = self.code_for.as_ref();
+        let server = server.map(|s| said("code-server", format!("on {}", host_of(s)), &t));
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(path)
+            .children(server)
+            .into_any_element()
+    }
+}
+
 impl Shell {
     /// Signing in with a recovery code just now turned off other ways to sign in: say so,
     /// once, for long enough to read where to turn them on again.
@@ -86,11 +134,65 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::a11y_tree;
+    use crate::servers::Servers;
 
     const SERVER: &str = "http://127.0.0.1:7292";
 
     fn wrong_code() -> ClientError {
         ClientError::Refused(two_factor::WRONG_CODE.into())
+    }
+
+    /// The step is on the screen after a right password, the keys in its field.
+    #[gpui::test]
+    fn the_way_back_is_at_the_top_and_leads_to_the_password(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::keys::bind_keys);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing listens there: this form asks nobody.
+        let nobody: url::Url = "http://127.0.0.1:9".parse().unwrap();
+        let servers = Servers::new(Some(nobody.clone()), dir.path().into());
+        let handle = rt.handle().clone();
+        let (form, cx) =
+            cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
+        let ask = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| form.update(cx, |f, cx| f.ask_code(nobody.clone(), window, cx)));
+            cx.run_until_parked();
+            assert!(a11y_tree::tree(cx).has("Heading", TITLE));
+        };
+        let has_keys = |cx: &mut gpui::VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+            on.and_then(|n| n.label.clone())
+        };
+        ask(cx);
+        let buttons = a11y_tree::tree(cx);
+        let buttons = buttons.with_role("Button").into_iter();
+        let buttons: Vec<_> = buttons.filter_map(|b| b.label.clone()).collect();
+        let lost = "Lost your phone? Use a recovery code";
+        assert_eq!(buttons, ["Back to Sign in", "Verify", lost], "one way back");
+        let round = crate::reach_tests::round(cx);
+        assert_eq!(round, ["Verify", lost, "Back to Sign in", "Code"]);
+        ask(cx);
+        let back = cx.debug_bounds("sign-in-back").expect("drawn");
+        cx.simulate_click(back.center(), gpui::Modifiers::none());
+        assert_eq!(has_keys(cx).as_deref(), Some("Password"));
+
+        // By key: from the field, and from a button.
+        let here = cx.update(|_, cx| keys::BACK_SIGNING_IN.here(cx));
+        for keys in ["escape", "tab escape", "shift-tab enter", "cmd-[", &here] {
+            ask(cx);
+            cx.simulate_keystrokes(keys);
+            if keys.ends_with("enter") {
+                // A button acts as the key comes up.
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            }
+            assert_eq!(has_keys(cx).as_deref(), Some("Password"), "{keys}");
+        }
     }
 
     #[test]

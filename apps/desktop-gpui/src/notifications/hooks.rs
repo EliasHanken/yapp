@@ -17,6 +17,8 @@ use super::rules::{
 use super::text::{Content, Where};
 use super::{deliver, rules};
 use crate::calls::person_name;
+use crate::channel_events::joining::way_in;
+use crate::files_said::files_said;
 use crate::people::conversation_name;
 use crate::shell::Shell;
 
@@ -99,6 +101,7 @@ impl Shell {
             return;
         };
         let posts = notices.messages(&place, &arrivals, &situation, Instant::now());
+        self.ask_for_attention(&posts, Some(channel), cx);
         deliver(posts, &mut **cx);
     }
 
@@ -124,7 +127,23 @@ impl Shell {
             return;
         };
         let posts = notices.rings(&rings, &situation);
+        self.ask_for_attention(&posts, None, cx);
         deliver(posts, &mut **cx);
+    }
+
+    /// The taskbar button or Dock icon asks for you with `posts`, about `channel`, if the
+    /// rules say so.
+    fn ask_for_attention(
+        &self,
+        posts: &[Post],
+        channel: Option<ChannelId>,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = channel.and_then(|channel| self.workspace_of(channel));
+        let tone = self.client.tone_in(workspace);
+        if rules::asks_for_attention(posts, self.window_active, tone, rules::DOCK) {
+            crate::lifecycle::ask_for_attention(cx);
+        }
     }
 
     /// Reminders came due (`newly_due`, each told once on this device) or stopped being
@@ -151,8 +170,7 @@ impl Shell {
                     content: Content {
                         text: yapp_client_core::format::rendered(&m.body).text,
                         gif: m.gif.is_some(),
-                        files: m.attachments.len(),
-                        sticker: m.attachments.iter().any(|a| a.sticker),
+                        files: files_said(&m.attachments),
                     },
                 }
             })
@@ -189,6 +207,8 @@ impl Shell {
                     name: e.name.clone(),
                     at,
                     when: crate::channel_events::words::when(date, e.minutes, now, &self.tz),
+                    started: crate::channel_events::words::has_started(e, now),
+                    joins: way_in(e, now, &self.client).map(|way| way.word),
                 })
             })
             .collect();
@@ -241,7 +261,7 @@ impl Shell {
     }
 
     /// A notification was clicked (YAPP is in front again, unless it was Decline).
-    fn notification_clicked(&mut self, click: Click, cx: &mut Context<Self>) {
+    pub(crate) fn notification_clicked(&mut self, click: Click, cx: &mut Context<Self>) {
         match click {
             Click::Open(channel) => {
                 if self.notice_place(channel).is_some() {
@@ -266,6 +286,22 @@ impl Shell {
                     if let Some(seq) = at.and_then(|r| r.message.seq) {
                         self.reveal_remote(channel, message, seq, cx);
                     }
+                }
+            }
+            Click::JoinEvent {
+                channel,
+                message,
+                said,
+            } => {
+                // Its notification may be from a while ago: it may be over, the channel closed
+                // to you, or you in a call that Join didn't speak of. Then it's as good as a
+                // click on it.
+                let now = time::OffsetDateTime::now_utc();
+                let event = self.coming_event(message);
+                let way = event.and_then(|e| way_in(&e, now, &self.client));
+                match way.filter(|way| way.is_as_said(said)) {
+                    Some(way) => self.join_voice(way.room, cx),
+                    None => self.notification_clicked(Click::Event { channel, message }, cx),
                 }
             }
             Click::Event { channel, message } => {
@@ -345,8 +381,7 @@ fn arrival(m: &MessageView, username: &str, blocked: bool) -> Arrival {
             // As it shows: a notification has no bold or links, so no markup either.
             text: yapp_client_core::format::rendered(&m.body).text,
             gif: m.gif.is_some(),
-            files: m.attachments.len(),
-            sticker: m.attachments.iter().any(|a| a.sticker),
+            files: files_said(&m.attachments),
         },
     }
 }

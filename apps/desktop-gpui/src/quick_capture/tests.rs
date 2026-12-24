@@ -94,6 +94,7 @@ fn belongs(
         tone: Default::default(),
         standing: None,
         sections: Vec::new(),
+        look: Default::default(),
     };
     let cache = Cache::open(path).unwrap();
     rt.block_on(cache.upsert_directory(vec![workspace], directs))
@@ -476,6 +477,7 @@ fn while_a_screen_is_shared_that_may_show_it_the_card_keeps_places_to_itself(
         let started = ShareStarted {
             shows_this_app: false,
             may_show_new_windows,
+            sound: None,
         };
         app.client.pretend_sharing(ShareTarget::Screen(1), started);
     };

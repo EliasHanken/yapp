@@ -4,7 +4,10 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    Context, Entity, Focusable as _, Modifiers, MouseButton, NavigationDirection, TestAppContext,
+    VisualTestContext,
+};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelId, MessageId, Role};
 use yapp_protocol::http::{MessageDto, WorkspaceDto};
@@ -389,9 +392,15 @@ fn a_request_opens_its_page_with_the_way_back_over_it(cx: &mut TestAppContext) {
     assert!(o.read(|s| s.activity_open() && !s.requests_open()));
     assert!(o.on().contains("Ola wants to be friends"));
 
-    // By the key shown there, too.
+    // By the mouse's back button, and by the key shown there.
     o.press("enter");
-    let key = o.cx.update(|_, cx| crate::keys::BACK_TO_ACTIVITY.here(cx));
+    let at = o.cx.debug_bounds("back-to-activity").expect("drawn");
+    let button = MouseButton::Navigate(NavigationDirection::Back);
+    (o.cx).simulate_mouse_down(at.center(), button, Modifiers::none());
+    o.settle();
+    assert!(o.read(|s| s.activity_open()));
+    o.press("enter");
+    let key = o.cx.update(|_, cx| crate::keys::BACK.here(cx));
     o.press(&key);
     assert!(o.read(|s| s.activity_open() && !s.requests_open()));
 }

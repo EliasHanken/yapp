@@ -5,7 +5,6 @@
 //! The media server is a fake that passes packets on as LiveKit does: to whom they're
 //! addressed, and only from someone who may send data. `yapp-term` is played by its end of
 //! the channel. crates/media-livekit/tests/terminal.rs goes through a real LiveKit.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "../../../apps/server/tests/support/media.rs"]
@@ -26,7 +25,7 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEngine, CallError, CallEvent, CallEvents,
     CallState, ChosenDevice, Connected, DeviceKind, DeviceSelection, MeasuredStats, MediaPass,
-    PacketLine, ShareSupport, TerminalStop, TerminalWatch, YourTerminal,
+    PacketLine, PersonVolumes, ShareSupport, TerminalStop, TerminalWatch, YourTerminal,
 };
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -114,6 +113,7 @@ impl CallEngine for Engine {
         &self,
         pass: MediaPass,
         _: CallControls,
+        _: PersonVolumes,
         _: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {

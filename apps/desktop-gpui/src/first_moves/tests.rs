@@ -34,7 +34,7 @@ fn an_owner_of_an_empty_channel_can_invite_people_or_say_hello(cx: &mut TestAppC
     let place = "This is #general";
     assert_eq!(offered(&mut o, place), ["Invite people", "Say hello"]);
     choose(&mut o, "Invite people");
-    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Members)));
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::Run)));
 }
 
 #[gpui::test]

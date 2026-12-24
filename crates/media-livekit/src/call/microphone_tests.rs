@@ -11,12 +11,13 @@ use yapp_client_core::call::{MicrophoneState, NoiseSuppression};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
-use super::microphone::{Standing, allowed, standing};
+use super::microphone::{Standing, standing};
 use super::reconnect_tests::{
     Placed, T, Turn, livekit, pass, placed_in, placed_through, placed_with, turn,
 };
 use super::*;
 use crate::reception::Unanswered;
+use crate::rights::allowed;
 use crate::taking_out::take_out;
 use crate::{Headless, Pace};
 
@@ -656,7 +657,7 @@ async fn a_right_taken_away_and_back_at_once_still_brings_the_microphone_back() 
         let before = me.permission();
         heard.may_send(sources).await;
         heard.you.wait(|_| me.permission() != before).await;
-        said.push(allowed(&me));
+        said.push(allowed(&me, TrackSource::Microphone));
     }
     assert!(heard.silent_for(A_WHILE).await, "the server dropped it");
     for may_speak in said {

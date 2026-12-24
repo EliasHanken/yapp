@@ -15,16 +15,16 @@ use crate::theme::Theme;
 
 /// One option: the system's default, a camera that's there, or your pick while it isn't.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Row {
-    label: String,
-    selected: bool,
+pub(crate) struct Row {
+    pub label: String,
+    pub selected: bool,
     /// What picking it keeps: a camera, or `None` to follow the system's default.
-    camera: Option<ChosenCamera>,
-    connected: bool,
+    pub camera: Option<ChosenCamera>,
+    pub connected: bool,
 }
 
 /// The rows for the cameras `present`, with yours `chosen`.
-fn rows(present: &[Camera], chosen: Option<&ChosenCamera>) -> Vec<Row> {
+pub(crate) fn rows(present: &[Camera], chosen: Option<&ChosenCamera>) -> Vec<Row> {
     let using = chosen.and_then(|c| c.find(present));
     let default = match present.iter().find(|c| c.is_default) {
         Some(c) => format!("System default ({})", c.name),
@@ -58,7 +58,7 @@ fn rows(present: &[Camera], chosen: Option<&ChosenCamera>) -> Vec<Row> {
 
 /// What to say under the dropdown: the cameras couldn't be listed, there are none, or
 /// yours isn't connected.
-fn note(listed: &Result<Vec<Camera>, String>, rows: &[Row]) -> Option<String> {
+pub(crate) fn note(listed: &Result<Vec<Camera>, String>, rows: &[Row]) -> Option<String> {
     match listed {
         Err(why) => Some(format!("Couldn't look for cameras: {why}")),
         Ok(_) if rows.iter().any(|r| !r.connected) => Some(

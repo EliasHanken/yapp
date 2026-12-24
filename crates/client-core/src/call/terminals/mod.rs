@@ -4,7 +4,6 @@
 //! watches; what is on a terminal goes through the call's media server only, from the
 //! sharer's app to those the server lists.
 
-#[cfg(unix)]
 mod sharing;
 mod watching;
 
@@ -15,7 +14,7 @@ use tokio::task::JoinHandle;
 use yapp_domain::{ChannelUse, TerminalId, UserId};
 use yapp_terminal::View;
 
-#[cfg(all(feature = "testing", unix))]
+#[cfg(feature = "testing")]
 pub use sharing::PretendAnswers;
 pub use watching::TerminalWatch;
 pub(super) use watching::received;
@@ -75,7 +74,6 @@ pub enum TerminalStop {
 #[derive(Debug, Default)]
 pub(crate) struct Terminals {
     watching: watching::Watching,
-    #[cfg(unix)]
     sharing: sharing::Sharing,
 }
 
@@ -83,7 +81,6 @@ pub(crate) struct Terminals {
 pub(crate) fn start(sh: &Arc<Shared>) -> Vec<JoinHandle<()>> {
     vec![
         tokio::spawn(watching::run(sh.clone())),
-        #[cfg(unix)]
         tokio::spawn(sharing::run(sh.clone())),
     ]
 }
@@ -92,25 +89,18 @@ pub(crate) fn start(sh: &Arc<Shared>) -> Vec<JoinHandle<()>> {
 /// connection dropped). Said again when its connection was replaced.
 pub(super) fn line_is(sh: &Shared, line: Option<Arc<dyn PacketLine>>) {
     watching::connected(sh, line.is_some());
-    #[cfg(unix)]
     sh.calls.terminals.sharing.line_is(line);
 }
 
 /// You try out a role from now on: a terminal of yours that asks is turned away.
 pub(crate) fn trying_out(sh: &Shared) {
-    #[cfg(unix)]
     sh.calls.terminals.sharing.trying_out();
-    #[cfg(not(unix))]
-    let _ = sh;
 }
 
 /// The server says that `watchers` watch your share `id`, of whom `fresh` need a full
 /// screen.
 pub(crate) fn listed(sh: &Shared, id: TerminalId, watchers: Vec<UserId>, fresh: Vec<UserId>) {
-    #[cfg(unix)]
     sh.calls.terminals.sharing.listed(id, watchers, fresh);
-    #[cfg(not(unix))]
-    let _ = (sh, id, watchers, fresh);
 }
 
 /// The terminal `user` shares in the call this device is in, as the server says now;
@@ -163,10 +153,13 @@ impl ClientHandle {
     /// server knows of terminals, you may share here, and none asks or is shared yet. The
     /// server has the last word; this is so the app offers it only where it would work.
     pub fn may_start_terminal(&self) -> bool {
+        self.call_state() == super::CallState::Connected && self.may_start_terminal_once_up()
+    }
+
+    /// The same, but for the call being up: whether one could be shared once it is.
+    pub fn may_start_terminal_once_up(&self) -> bool {
         let sh = &self.shared;
-        cfg!(unix)
-            && here(sh).is_some()
-            && self.call_state() == super::CallState::Connected
+        here(sh).is_some()
             && sh
                 .server_terminal
                 .load(std::sync::atomic::Ordering::Relaxed)
@@ -187,16 +180,12 @@ impl ClientHandle {
 
     /// Your own terminal in the call ([`ClientEvent::TerminalChanged`]).
     pub fn your_terminal(&self) -> YourTerminal {
-        #[cfg(unix)]
-        return self.shared.calls.terminals.sharing.state();
-        #[cfg(not(unix))]
-        YourTerminal::Off
+        self.shared.calls.terminals.sharing.state()
     }
 
     /// `yapp-term` runs in `terminal` and asks to share it. If you're in a call and share
     /// none, [`Self::your_terminal`] asks you ([`YourTerminal::Asking`]); otherwise it's
     /// told why not.
-    #[cfg(unix)]
     pub fn offer_terminal(&self, terminal: yapp_terminal::local::Terminal) {
         sharing::offer(&self.shared, terminal);
     }
@@ -204,14 +193,12 @@ impl ClientHandle {
     /// Yes: share the terminal that asks ([`YourTerminal::Asking`]) with everyone in the
     /// call who opens it. Only ever from the person's own action.
     pub fn share_terminal(&self) {
-        #[cfg(unix)]
         self.shared.calls.terminals.sharing.say_yes();
     }
 
     /// Stop sharing your terminal, or don't share the one that asks. The screens of those
     /// who watch go blank; the shell goes on.
     pub fn stop_terminal(&self) {
-        #[cfg(unix)]
         self.shared.calls.terminals.sharing.say_stop();
     }
 
@@ -223,14 +210,14 @@ impl ClientHandle {
     }
 
     /// Pretend that sharing your terminal got this far, for an app's tests.
-    #[cfg(all(feature = "testing", unix))]
+    #[cfg(feature = "testing")]
     pub fn pretend_your_terminal(&self, state: YourTerminal) {
         sharing::set(&self.shared, state);
     }
 
     /// Hears what you answer about your terminal from now on, for an app's tests without a
     /// call.
-    #[cfg(all(feature = "testing", unix))]
+    #[cfg(feature = "testing")]
     pub fn pretend_answers(&self) -> PretendAnswers {
         sharing::answers(&self.shared)
     }

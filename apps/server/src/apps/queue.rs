@@ -327,16 +327,24 @@ pub async fn expire_interactions(pool: &PgPool) -> anyhow::Result<()> {
 /// `event` reached its bot, `took` after it was sent: it goes, its installation's last
 /// delivery is now, and its app's log says so. A dead letter stays one (it expired
 /// while the attempt was out): it's final.
+///
+/// Two statements, each on its own: uninstalling holds the installation, then drops its
+/// events, so holding the event while waiting for the installation would deadlock, and
+/// the event, still queued, would be sent again.
 pub async fn delivered(pool: &PgPool, event: &Queued, took: Duration) -> anyhow::Result<()> {
-    sqlx::query(
-        "WITH gone AS (DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL \
-         RETURNING installation_id) \
-         UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
-         WHERE id IN (SELECT installation_id FROM gone)",
-    )
-    .bind(event.id)
-    .execute(pool)
-    .await?;
+    let gone = sqlx::query("DELETE FROM app_events WHERE id = $1 AND dead_at IS NULL")
+        .bind(event.id)
+        .execute(pool)
+        .await?;
+    if gone.rows_affected() > 0 {
+        sqlx::query(
+            "UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
+             WHERE id = $1",
+        )
+        .bind(event.installation_id)
+        .execute(pool)
+        .await?;
+    }
     app_log::delivery(pool, &event.attempted(Some(took)), Outcome::Delivered, None).await;
     Ok(())
 }
