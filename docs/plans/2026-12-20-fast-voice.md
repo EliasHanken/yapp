@@ -748,6 +748,15 @@ heard directly. Beats are counted from a fixed start, not from the last one: wit
 coarse as Windows' (16 ms) they'd come every 31 ms otherwise, and one late beat could be taken for
 a break.
 
+**Found on the way: someone on a slow computer never heard who came later**, on the relay, with
+or without direct calls (2026-12-24, by a test that failed on Linux). A call offers eight sections,
+and until the media server answers, libwebrtc looked for addresses for each. A slow computer took
+the answer late, so its next offer listed 264. LiveKit (1.14) refuses one that long without
+telling the app, and the SDK (0.13) then waits for an answer for good. Our calls now use one
+transport from the first offer on (`max_bundle`, third_party/README.md), so each address is listed
+once. *Weak spot:* an offer refused for another reason still leaves the SDK stuck until the call is
+joined again.
+
 **While YAPP's server restarts** (ADR-0013) the call goes on, and so does the direct connection:
 the room still says who's there, and ends it when they leave or after 10 s without the room. The
 new server has offered nobody anything, so each side ends it as its seat comes back, on the
