@@ -30,6 +30,8 @@ pub(super) struct GoingDirect {
     course: Course,
     /// The step of a try under way; one at a time.
     step: Option<Step>,
+    /// The run of the server its word is from.
+    run: Option<String>,
 }
 
 struct Step {
@@ -49,6 +51,7 @@ impl GoingDirect {
         GoingDirect {
             course: Course::new(me),
             step: None,
+            run: None,
         }
     }
 
@@ -107,11 +110,11 @@ impl Driver {
 
     /// The call may have changed: who is in it, or whether there is one.
     pub(super) fn follow_direct(&mut self) {
-        let sh = &self.sh;
         // Offline it isn't known who is in it; they're as they were.
-        if !sh.voice.seats_known() {
+        if !self.server_is_sure() {
             return;
         }
+        let sh = &self.sh;
         let room = sh.voice.here();
         let situation = Situation {
             room,
@@ -129,6 +132,20 @@ impl Driver {
         self.carry_out(acts);
     }
 
+    /// Whether the server has said who is in the call, on this connection and in this run of
+    /// it. The course goes by that, too.
+    fn server_is_sure(&mut self) -> bool {
+        let voice = &self.sh.voice;
+        let (sure, run) = (voice.seats_known(), voice.run());
+        let direct = &mut self.direct;
+        if direct.run != run {
+            direct.run = run;
+            direct.course.restarted();
+        }
+        direct.course.sure(sure);
+        sure
+    }
+
     /// The course hears of it after: there's nothing left to close by then.
     fn cut_direct(&self, them: Option<UserId>) {
         if let Some(way) = self.live.as_ref().and_then(|live| live.call.direct()) {
@@ -143,6 +160,7 @@ impl Driver {
     }
 
     pub(super) fn direct_turn(&mut self, turn: Turn) {
+        self.server_is_sure();
         let (now, course) = (Instant::now(), &mut self.direct.course);
         let acts = match turn {
             Turn::Due => course.due(now),
@@ -251,12 +269,13 @@ fn chosen(choice: DirectConnections, friend: Option<bool>) -> Result<(), Unmade>
     }
 }
 
-/// Nothing was called off since `leave` was given.
+/// Nothing was called off since `leave` was given, and the server knows who is in the call:
+/// after a restart its rule holds for nobody until they're back in it.
 fn still_allowed(sh: &Shared, them: UserId, leave: Leave) -> Result<Leave, Unmade> {
     if sh.blocks.contains(them) {
         return Err(Unmade::NotAllowed);
     }
-    match sh.calls.calling_off.stands(leave) {
+    match sh.voice.seats_known() && sh.calls.calling_off.stands(leave) {
         true => Ok(leave),
         false => Err(Unmade::Failed),
     }

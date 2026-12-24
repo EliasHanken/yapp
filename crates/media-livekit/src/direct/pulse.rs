@@ -7,8 +7,10 @@
 
 use std::time::{Duration, Instant};
 
+use tokio::time::{Interval, MissedTickBehavior};
+
 /// How often each side says it's there.
-pub(super) const BEAT: Duration = Duration::from_millis(20);
+const BEAT: Duration = Duration::from_millis(20);
 
 /// Without a beat for this long, nothing is expected any more. Three lost in a row, or a
 /// short stall of a wireless network, are still fine.
@@ -17,6 +19,15 @@ const QUIET: Duration = Duration::from_millis(80);
 /// Beats for this long without such a break make a connection that works. The jitter
 /// buffer has filled by then, too.
 const STEADY: Duration = Duration::from_millis(500);
+
+/// When to say it. Windows' timers are up to 16 ms late: counted from the last one instead,
+/// beats would come every 31 ms there, and one that is lost would nearly be a break. None is
+/// made up for after a stall.
+pub(super) fn beats() -> Interval {
+    let mut beats = tokio::time::interval(BEAT);
+    beats.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    beats
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Turn {
@@ -75,6 +86,33 @@ mod tests {
             said.extend(pulse.look(now, last).map(|turn| (at, turn)));
         }
         said
+    }
+
+    /// When `beats` come in `ms`, in ms, by a clock that only looks every `step`.
+    async fn come(beats: &mut Interval, step: Duration, ms: u32) -> Vec<u128> {
+        let (start, mut said) = (tokio::time::Instant::now(), Vec::new());
+        while start.elapsed() < MS * ms {
+            tokio::select! {
+                biased;
+                _ = beats.tick() => said.push(start.elapsed().as_millis()),
+                () = std::future::ready(()) => tokio::time::advance(step).await,
+            }
+        }
+        said
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_coarse_clock_keeps_the_beat() {
+        let mut beats = beats();
+        let said = come(&mut beats, Duration::from_micros(15_625), 1_000).await;
+        assert!(said.len() >= 45, "{} in a second", said.len());
+        // With any one of them lost, half of what a break takes is left.
+        let longest = said.windows(3).map(|w| w[2] - w[0]).max().unwrap();
+        assert!(longest <= 47, "{longest} ms: {said:?}");
+        // After a stall it goes on, without a burst of those missed.
+        tokio::time::advance(MS * 500).await;
+        let said = come(&mut beats, MS, 100).await;
+        assert!(said.len() <= 6, "{said:?}");
     }
 
     #[test]

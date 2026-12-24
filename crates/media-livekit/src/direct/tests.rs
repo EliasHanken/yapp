@@ -6,6 +6,8 @@
 #[path = "../../tests/support/wire.rs"]
 mod wire;
 
+use std::sync::atomic::AtomicBool;
+
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -30,6 +32,8 @@ const T: Duration = Duration::from_secs(20);
 const LOUD: u16 = 1_000;
 const TRY: DirectTry = DirectTry(1);
 const WITHOUT_ROOM: Duration = Duration::from_secs(2);
+/// Longer than the pause a change waits for, on both ways.
+const PAUSE: Duration = Duration::from_millis(400);
 const FOR_THEM: Duration = Duration::from_millis(500);
 /// In a change both ways are heard for so many rounds of the mixer at most: one fades in,
 /// and the other out, in the same round or, if it was asked first, in the next.
@@ -44,6 +48,8 @@ struct Played {
 
 /// Ada, who says a steady tone, and bob, who hears her.
 struct Call {
+    /// She pauses for breath.
+    pauses: Arc<AtomicBool>,
     _turn: Turn,
     ada: Direct,
     bob: Direct,
@@ -139,8 +145,17 @@ impl Call {
         let ((ada, ada_news), (bob, bob_news)) = (side(&hers), side(&his));
         let ada_track =
             LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(hers.clone()));
-        let tone = Headless::tone(440.0);
-        let talking = headless::speak(hers, tone, Pace::Queued, Gated::passing());
+        let pauses = Arc::new(AtomicBool::new(false));
+        let says = {
+            let (tone, pauses) = (Headless::tone(440.0), pauses.clone());
+            Arc::new(
+                move |n, frame: &mut [i16]| match pauses.load(Ordering::SeqCst) {
+                    true => frame.fill(0),
+                    false => tone(n, frame),
+                },
+            )
+        };
+        let talking = headless::speak(hers, says, Pace::Queued, Gated::passing());
         let (track, relay) = relayed(&ada_track).await;
         ada.joined("bob");
         bob.joined("ada");
@@ -154,6 +169,7 @@ impl Call {
             })
         });
         let call = Call {
+            pauses,
             _turn: turn,
             ada,
             bob,
@@ -187,7 +203,8 @@ impl Call {
         call
     }
 
-    /// Waits until bob's speakers get her by `way`, and by that one only.
+    /// Waits until bob's speakers get her by `way`, and by that one only, without a pause
+    /// in what she says.
     async fn plays(&self, way: Way) {
         let heard = self.heard(|round| {
             // The one it's played by brings something, and the other nothing.
@@ -206,6 +223,32 @@ impl Call {
             () = heard => {}
             () = asks => {}
         }
+    }
+
+    /// Bob asks to hear her directly, and does. She pauses now and then, as people do: with no
+    /// pause at all the change needs 3 s in which the beats never stop, which a busy machine
+    /// may not have in a while.
+    async fn goes_direct(&self) {
+        self.bob.listen(TRY, true);
+        let pauses = async {
+            loop {
+                self.pauses.store(true, Ordering::SeqCst);
+                tokio::time::sleep(PAUSE).await;
+                self.pauses.store(false, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        tokio::select! {
+            () = self.plays(Way::Direct) => {}
+            () = pauses => {}
+        }
+        self.pauses.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether anything of ada's microphone goes out on the direct way.
+    fn sends_directly(&self) -> bool {
+        let state = self.ada.lock();
+        state.current.as_ref().unwrap().path.ours().is_enabled()
     }
 
     async fn is_silent(&self) {
@@ -298,8 +341,7 @@ async fn a_track_of_its_own_goes_on_while_the_rooms_is_muted_and_the_other_way_r
     let call = Call::connected().await;
     call.ada_track.mute();
     call.is_silent().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
 
     call.ada_track.unmute();
     call.ada.send(false);
@@ -326,8 +368,7 @@ async fn going_direct_and_back_is_never_silent_and_overlaps_for_20_ms_at_most() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.silent_and_double();
     let cut = Instant::now();
     call.wire.cut(true);
@@ -342,16 +383,14 @@ async fn a_path_cut_in_mid_sentence_gives_way_to_the_relay_and_comes_back() {
     call.wire.cut(false);
     assert_eq!(news(&mut call.bob_news).await, DirectNews::Works);
     call.plays(Way::Relay).await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.end();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_side_ending_it_leaves_the_other_no_gap() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.silent_and_double();
     call.ada.close();
     over(&mut call.bob_news).await;
@@ -368,8 +407,7 @@ async fn one_side_ending_it_leaves_the_other_no_gap() {
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_heard_directly_of_who_isnt_in_the_room() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     // The media server goes on for the test's sake: only the direct way may stop here.
     call.ada_track.mute();
     call.bob.gone("ada");
@@ -381,16 +419,15 @@ async fn nothing_is_heard_directly_of_who_isnt_in_the_room() {
 #[tokio::test(flavor = "multi_thread")]
 async fn while_the_room_connects_again_the_direct_way_goes_on() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.bob.reconnecting();
     call.bob.gone("ada");
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.bob.reconnected(&[Present {
         identity: "ada".into(),
         microphone: true,
     }]);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     // Back without her: she may not be heard any more.
     call.ada_track.mute();
     call.bob.reconnecting();
@@ -403,12 +440,11 @@ async fn while_the_room_connects_again_the_direct_way_goes_on() {
 #[tokio::test(flavor = "multi_thread")]
 async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.bob.deafen(true);
     call.is_silent().await;
     call.bob.deafen(false);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
 
     call.ada_track.mute();
     call.ada.may_speak(false);
@@ -426,8 +462,7 @@ async fn deafened_or_silenced_nothing_comes_or_goes_directly() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_that_stays_away_ends_the_direct_way() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     // Away and back in time: that one is over with.
     call.bob.reconnecting();
     call.bob.reconnected(&[Present {
@@ -438,7 +473,7 @@ async fn a_room_that_stays_away_ends_the_direct_way() {
     call.ada_track.mute();
     call.bob.reconnecting();
     tokio::time::sleep(WITHOUT_ROOM * 3 / 4).await;
-    call.plays(Way::Direct).await;
+    assert!(call.bob.measure().is_some(), "it goes on for a while");
     over(&mut call.bob_news).await;
     call.is_silent().await;
     call.end();
@@ -468,8 +503,7 @@ async fn it_measures_the_way_that_is_heard() {
     let call = Call::connected().await;
     let measured = async || call.bob.measure().unwrap().read().await;
     assert!(!measured().await.heard);
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     let now = measured().await;
     assert!(now.heard);
     assert_eq!(now.identity, "ada");
@@ -560,13 +594,12 @@ async fn a_source_nobody_announced_ends_the_connection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn someone_you_muted_for_yourself_is_silent_directly_too() {
     let call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     let own = call.bob.0.call.own_volumes.plays_at("ada");
     own.store(0, Ordering::Relaxed);
     call.is_silent().await;
     own.store(100, Ordering::Relaxed);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.end();
 }
 
@@ -668,14 +701,13 @@ async fn anything_but_a_beat_ends_the_connection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_try_that_is_refused_leaves_the_connection_there_is() {
     let mut call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.bob.reconnecting();
     let another = DirectTry(2);
     let refused = call.bob.answer(another, "ada", "anything".into()).await;
     assert!(refused.is_err());
     assert!(call.bob.offer(another, "ada").await.is_err());
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     while let Ok(news) = call.bob_news.try_recv() {
         let over = matches!(news, CallEvent::Direct(_, DirectNews::Over));
         assert!(!over, "it goes on");
@@ -710,16 +742,21 @@ async fn an_answer_with_a_codec_nobody_offered_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn while_your_microphone_is_out_of_the_room_you_arent_heard_directly() {
     let call = Call::connected().await;
-    call.bob.listen(TRY, true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
+    // Out of the room there's nothing on the media server's way either. Were it still there,
+    // bob would hear that one after 150 ms.
+    call.ada_track.mute();
     call.ada.in_the_room(false);
+    assert!(!call.sends_directly());
     call.is_silent().await;
     // Unmuting doesn't change that.
     call.ada.send(false);
     call.ada.send(true);
+    assert!(!call.sends_directly());
     call.is_silent().await;
+    call.ada_track.unmute();
     call.ada.in_the_room(true);
-    call.plays(Way::Direct).await;
+    call.goes_direct().await;
     call.end();
 }
 

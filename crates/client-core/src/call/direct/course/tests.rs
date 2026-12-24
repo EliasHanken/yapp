@@ -458,3 +458,38 @@ fn an_offer_waits_until_the_room_is_back_and_the_latest_counts() {
     );
     assert_eq!(b.follow(call(low), now), [], "once");
 }
+
+/// Whether it may still go direct is the server's to say, and it's away.
+#[test]
+fn while_the_server_isnt_sure_what_there_is_goes_on_and_nothing_begins() {
+    let now = Instant::now();
+    let (low, high) = two();
+    // Their second offer waits its turn, and is due while the server is away.
+    let (mut b, _) = offered(high, low, now);
+    b.signal(room(1), low, offer(1), now);
+    b.news(DirectTry(1), DirectNews::Works, now);
+    assert_eq!(b.signal(room(1), low, offer(2), now), []);
+    b.sure(false);
+    assert_eq!(b.wake_at(), Some(now + LISTEN_AFTER));
+    let later = now + BETWEEN_OFFERS;
+    assert_eq!(b.due(later), [Do::Listen(DirectTry(1))], "it goes on");
+    assert_eq!((b.wake_at(), b.due(later)), (None, vec![]));
+    let mut restarted = b;
+    restarted.restarted();
+    for sure in [false, true] {
+        restarted.sure(sure);
+        assert_eq!(restarted.follow(call(low), later), [], "it was let go of");
+    }
+
+    // The next try waits, and so does one offered before it's known who is there.
+    let (mut a, the_try, at) = listening(now);
+    a.news(the_try, DirectNews::Over, at);
+    a.sure(false);
+    let due = at + FIRST_WAIT;
+    assert_eq!((a.wake_at(), a.due(due)), (None, vec![]));
+    assert_eq!(a.offered(room(1), due), []);
+    assert_eq!((a.wake_at(), a.due(due)), (None, vec![]));
+    a.sure(true);
+    assert_eq!(a.wake_at(), Some(due));
+    the_offer(a.due(due));
+}

@@ -95,8 +95,11 @@ pub(crate) struct Course {
     with: Option<Pair>,
     /// The call's room is connecting again.
     away: bool,
+    /// The server can't be asked who is in the call, or whether it still may go direct:
+    /// what there is goes on, and nothing begins.
+    unsure: bool,
     /// Their latest offer, while the call isn't up, its room is connecting again, the
-    /// server's word isn't here yet or the one before was taken just now.
+    /// server is away or its word isn't here yet, or the one before was taken just now.
     early: Option<(Pair, Signal)>,
     /// Which of their offers were taken, newest last.
     taken: VecDeque<SignalId>,
@@ -139,6 +142,7 @@ impl Course {
             offered: None,
             with: None,
             away: false,
+            unsure: false,
             early: None,
             taken: VecDeque::new(),
             takes_from: None,
@@ -228,6 +232,17 @@ impl Course {
         self.setbacks = 0;
         acts.extend(self.begin(now));
         acts
+    }
+
+    /// Whether the server is there and has said who is in the call. While it hasn't, nothing
+    /// begins; what waited for that is due once it has.
+    pub(crate) fn sure(&mut self, sure: bool) {
+        self.unsure = !sure;
+    }
+
+    /// The server restarted. What waits to be answered was passed on by the one before.
+    pub(crate) fn restarted(&mut self) {
+        self.early = None;
     }
 
     /// The call ended, and any connection beside it. Whether it may go direct stands:
@@ -324,7 +339,7 @@ impl Course {
     fn stage_due(&self) -> Option<Instant> {
         match self.now {
             Stage::Relay => None,
-            Stage::Waiting(at) => Some(at),
+            Stage::Waiting(at) => Some(at).filter(|_| !self.unsure),
             Stage::Trying { until, .. } => Some(until),
             Stage::Made {
                 listen, listening, ..
@@ -364,7 +379,7 @@ impl Course {
 
     /// Whether an offer of `pair`'s can be answered now.
     fn takes_of(&self, pair: Pair) -> bool {
-        !self.away && self.may() == Some(pair)
+        !self.away && !self.unsure && self.may() == Some(pair)
     }
 
     fn offers(&self, pair: Pair) -> bool {
@@ -383,6 +398,10 @@ impl Course {
         };
         if !self.offers(pair) {
             return self.take_offer(now);
+        }
+        if self.unsure {
+            self.now = Stage::Waiting(now);
+            return Vec::new();
         }
         let id = SignalId::new();
         let the_try = self.start(id, true, now);

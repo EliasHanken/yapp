@@ -37,7 +37,6 @@ use livekit::webrtc::audio_track::RtcAudioTrack;
 use livekit::webrtc::stats::RtcStats;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
 use yapp_client_core::call::{
     BoxFuture, CallError, CallEvent, CallEvents, DirectNews, DirectTry, DirectWay,
 };
@@ -48,7 +47,7 @@ use crate::noise::Chain;
 use crate::own_volumes::OwnVolumes;
 use gate::{Gate, Route};
 use path::Path;
-use pulse::{BEAT, Pulse, Turn};
+use pulse::{Pulse, Turn, beats};
 use sdp::Addresses;
 use switch::{Want, Way};
 
@@ -497,8 +496,7 @@ impl Direct {
         let started = Instant::now();
         let mut worked = false;
         let mut pulse = Pulse::default();
-        let mut beats = tokio::time::interval(BEAT);
-        beats.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut beats = beats();
         while !path.is_over() && (worked || started.elapsed() < CONNECTING) {
             let look_by = pulse.look_by(path.last_beat());
             let quiet = async {

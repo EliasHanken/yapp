@@ -161,13 +161,14 @@ impl Hub {
 
     /// `user`'s device `session` just connected: what it was told of a direct connection
     /// may have been lost, so it's told how that stands. One that was offered none hears
-    /// nothing.
-    pub fn tell_direct_again(&self, user: UserId, session: SessionId) {
+    /// nothing: returns the call it's in then.
+    pub fn tell_direct_again(&self, user: UserId, session: SessionId) -> Option<ChannelId> {
         let mut out = Outbox::default();
         {
             let inner = self.read();
             let Some((channel_id, stands)) = inner.seats.direct_word(user, session) else {
-                return;
+                let seat = inner.seats.holder(user)?;
+                return Some(seat.0).filter(|_| seat.1 == session);
             };
             let direct = match stands {
                 true => DirectOffer::StillOffered,
@@ -177,6 +178,7 @@ impl Hub {
             inner.tell_direct(&mut out, (user, session), &frame);
         }
         self.finish_voice(out);
+        None
     }
 
     /// Send `frame` from `session`, the device holding `user`'s seat in `channel`'s

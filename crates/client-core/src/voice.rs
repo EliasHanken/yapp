@@ -1565,6 +1565,11 @@ impl Voices {
         self.lock().seats_known()
     }
 
+    /// The run of the server that was last heard from, if it names one.
+    pub(crate) fn run(&self) -> Option<String> {
+        self.lock().run.clone()
+    }
+
     /// Which connection is up, or was last.
     fn connection(&self) -> u64 {
         self.lock().connections

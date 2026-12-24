@@ -1301,3 +1301,34 @@ async fn asking_twice_leaves_nobody_with_an_offer_that_is_over(pool: PgPool) {
     let over = told_of_direct(&mut alice_ws).await;
     assert_eq!(over, Some(DirectOffer::Withdrawn));
 }
+
+/// Alice's connection drops between the two seats: she's offered it as she connects again,
+/// and bob with her. Whoever may not hears nothing, however often they connect.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_had_no_connection_as_the_other_came_back_is_offered_it_then(pool: PgPool) {
+    let (night, dm) = direct_through_a_restart(pool, &[]).await;
+    let alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let mut bob_ws = night.c.gateway_with(&night.bob, DIRECT).await;
+    assert_eq!(night.back_in(&night.alice, dm).await, None);
+    drop(alice_ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(night.back_in(&night.bob, dm).await, None);
+
+    let choose = async |choice: &str| {
+        sqlx::query("UPDATE users SET direct_connections = $1")
+            .bind(choice)
+            .execute(&night.c.pool)
+            .await
+            .unwrap();
+    };
+    choose("never").await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    assert_eq!(told_of_direct(&mut alice_ws).await, None);
+    assert_eq!(told_of_direct(&mut bob_ws).await, None);
+    drop(alice_ws);
+    choose("talk").await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let hers = told_of_direct(&mut alice_ws).await;
+    assert_eq!(hers, Some(DirectOffer::StillOffered));
+    assert_eq!(told_of_direct(&mut bob_ws).await, OFFERED);
+}

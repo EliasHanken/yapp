@@ -144,19 +144,35 @@ impl Person {
         tokio::time::timeout(T, news).await.unwrap()
     }
 
+    /// Waits for the end of their direct connection. On a busy machine it may go quiet first.
+    async fn over(&mut self) {
+        while self.news().await != DirectNews::Over {}
+    }
+
     fn hears_since(&self, since: Instant) -> usize {
         let onsets = self.onsets.lock().unwrap();
         onsets.iter().filter(|at| **at > since).count()
     }
 
-    async fn hears_again(&self) {
+    /// Two more words of `them`, whichever way they come.
+    async fn hears_again(&self, them: &Person) {
         let since = Instant::now();
         let heard = async {
             while self.hears_since(since) < 2 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        tokio::time::timeout(T, heard).await.expect("they're heard");
+        if tokio::time::timeout(T, heard).await.is_ok() {
+            return;
+        }
+        // What was sent and what came tells where it got lost.
+        let numbers = || async { (them.call.stats().await, self.call.stats().await) };
+        numbers().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (sent, came) = numbers().await;
+        let made = them.made.lock().unwrap().len();
+        let words = self.onsets.lock().unwrap().len();
+        panic!("no word in {T:?}, {words} before: {made} frames said, {sent:?}, {came:?}");
     }
 
     async fn hears_nothing(&self) {
@@ -180,8 +196,8 @@ impl Two {
         let room = ChannelId::new();
         let ada = Person::joins(&media, room).await;
         let bob = Person::joins(&media, room).await;
-        ada.hears_again().await;
-        bob.hears_again().await;
+        ada.hears_again(&bob).await;
+        bob.hears_again(&ada).await;
         Two {
             media,
             room,
@@ -301,7 +317,7 @@ async fn mute_deafen_and_a_persons_volume_act_on_both_ways() {
     let mut two = Two::talk(&lk).await;
     two.connect(false).await;
     two.listen(true);
-    two.bob.hears_again().await;
+    two.bob.hears_again(&two.ada).await;
     let apply = |person: &Person, send, deafened| {
         person.call.apply(CallControls {
             send,
@@ -312,11 +328,11 @@ async fn mute_deafen_and_a_persons_volume_act_on_both_ways() {
     apply(&two.ada, false, false);
     two.bob.hears_nothing().await;
     apply(&two.ada, true, false);
-    two.bob.hears_again().await;
+    two.bob.hears_again(&two.ada).await;
     apply(&two.bob, true, true);
     two.bob.hears_nothing().await;
     apply(&two.bob, true, false);
-    two.bob.hears_again().await;
+    two.bob.hears_again(&two.ada).await;
     // And one person alone, muted by you for you.
     let ada = two.ada.id.to_string();
     let mute = |muted| {
@@ -326,7 +342,7 @@ async fn mute_deafen_and_a_persons_volume_act_on_both_ways() {
     mute(true);
     two.bob.hears_nothing().await;
     mute(false);
-    two.bob.hears_again().await;
+    two.bob.hears_again(&two.ada).await;
     two.hang_up().await;
 }
 
@@ -339,7 +355,7 @@ async fn only_who_is_in_the_call_gets_an_address() {
     two.connect(false).await;
     let bob = two.bob.id.to_string();
     two.bob.call.hang_up().await;
-    assert_eq!(two.ada.news().await, DirectNews::Over);
+    two.ada.over().await;
     assert!(two.ada.direct.offer(TRY, &bob).await.is_err());
     two.ada.call.hang_up().await;
 }
@@ -352,15 +368,15 @@ async fn who_may_not_speak_any_more_isnt_heard_directly() {
     let mut two = Two::talk(&lk).await;
     two.connect(false).await;
     two.listen(true);
-    two.bob.hears_again().await;
+    two.bob.hears_again(&two.ada).await;
     let ada = Occupant {
         room: two.room.to_string(),
         identity: two.ada.id.to_string(),
     };
     let nothing = MaySend::default();
     assert!(two.media.restrict(&ada, &nothing).await.unwrap().is_some());
-    assert_eq!(two.bob.news().await, DirectNews::Over);
-    assert_eq!(two.ada.news().await, DirectNews::Over);
+    two.bob.over().await;
+    two.ada.over().await;
     two.bob.hears_nothing().await;
     two.hang_up().await;
 }

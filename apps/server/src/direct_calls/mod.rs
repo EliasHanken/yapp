@@ -283,6 +283,22 @@ pub(crate) async fn offer(
     stands.then_some(DirectOffer::Offered)
 }
 
+/// `user`'s device `session` just connected. It's told how the offer stands that it had
+/// ([`Hub::tell_direct_again`]). In a call without one it may have had no connection when
+/// the other took their seat, which offers nothing: a restart of the server brings both back
+/// at once, each at their own pace. So the rule is asked now.
+pub(crate) fn connected(state: &AppState, user: UserId, session: SessionId) {
+    let Some(channel) = state.hub.tell_direct_again(user, session) else {
+        return;
+    };
+    let state = state.clone();
+    tokio::spawn(async move {
+        if offer(&state, user, session, channel).await.is_some() {
+            state.hub.tell_direct_again(user, session);
+        }
+    });
+}
+
 /// Relay a signal from `session`, the device holding `user`'s seat in the conversation
 /// `channel`'s call, to the device holding the other seat (`call.signal`), and to
 /// nothing else.

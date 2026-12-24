@@ -739,10 +739,21 @@ none directly. By design about 80–150 ms of a voice can go missing; on loopbac
 noticed after 62–79 ms. That replaces slice 7's estimate of 100–300 ms above, and "no lost word"
 stays to be seen on real networks.
 
+**On a computer that keeps stalling a call stays on the relay, or goes back to it.** Nothing is
+lost by that: the relay's copy is the one heard. Beats that stop for 80 ms end the direct way
+until they have been steady for 500 ms again, the app waits 5 s before it listens again (each time
+longer, up to 5 minutes), and the change waits for a pause of 100 ms on both ways, or for 3 s
+without one. So someone who never pauses, on a computer that stalls every few seconds, is never
+heard directly. Beats are counted from a fixed start, not from the last one: with timers as
+coarse as Windows' (16 ms) they'd come every 31 ms otherwise, and one late beat could be taken for
+a break.
+
 **While YAPP's server restarts** (ADR-0013) the call goes on, and so does the direct connection:
 the room still says who's there, and ends it when they leave or after 10 s without the room. The
 new server has offered nobody anything, so each side ends it as its seat comes back, on the
-relay's copy without a gap, and it's offered anew, by the same rule, once both have theirs.
+relay's copy without a gap, and it's offered anew, by the same rule, once both have theirs and
+a connection to hear it on. Until the new server has said who is in the call an app begins
+nothing, and answers no offer that waited from before.
 *Why not keep it:* whoever is back first can't know whether the other may still be there, nor
 whether the rule still holds. *Weak spot:* some seconds on the relay after each restart.
 *Revisit* if people notice them. Someone who doesn't come back, or may not, isn't connected to
