@@ -7,6 +7,7 @@
 //! `PlayoutSourceSlot`): it plays on the call's speakers, echo cancellation takes it out of
 //! your microphone, and what you send never has it otherwise.
 
+mod elsewhere;
 mod even;
 mod original;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use livekit::webrtc::native::playout_source::{PlayoutSource, PlayoutSourceSlot};
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use yapp_client_core::call::{CallError, SoundRoute, SoundToPlay, StopSound};
 
+pub use elsewhere::READING;
 pub use even::EvenSound;
 pub use original::{NoSound, Original};
 
