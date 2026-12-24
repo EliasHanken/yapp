@@ -16,6 +16,7 @@ use gpui::{
     actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
+use yapp_client_core::cache::WorkspaceView;
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::welcome::WelcomeDto;
 
@@ -68,7 +69,16 @@ pub(crate) enum WelcomeEvent {
     Agreed,
 }
 
+/// Who opened the sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenedBy {
+    You,
+    /// It waited for someone new. It goes again if there's nothing on it for them.
+    Itself,
+}
+
 pub(crate) struct WelcomeSheet {
+    opened_by: OpenedBy,
     theme: Theme,
     rt: tokio::runtime::Handle,
     client: ClientHandle,
@@ -102,11 +112,12 @@ impl WelcomeSheet {
         rt: tokio::runtime::Handle,
         client: ClientHandle,
         theme: Theme,
-        workspace: WorkspaceId,
-        workspace_name: String,
+        (workspace, workspace_name): (WorkspaceId, String),
+        opened_by: OpenedBy,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut sheet = WelcomeSheet {
+            opened_by,
             theme,
             rt,
             client,
@@ -135,8 +146,11 @@ impl WelcomeSheet {
             let page = Remote::from_result(job.await);
             let _ = this.update(cx, |this, cx| {
                 this.page = page;
-                if this.page.loaded().is_some() {
+                if let Some(page) = this.page.loaded() {
                     this.tell_its_seen();
+                    if this.opened_by == OpenedBy::Itself && is_empty(page) {
+                        cx.emit(WelcomeEvent::Close);
+                    }
                 }
                 cx.notify();
             });
@@ -255,6 +269,11 @@ pub(crate) fn agree_label(workspace: &str) -> String {
 /// there is where nothing is suggested.
 fn shows_rules(page: &WelcomeDto, reading: bool) -> bool {
     !page.rules.is_empty() && (page.must_accept || reading || page.suggested.is_empty())
+}
+
+/// Whether there's nothing on it for you.
+fn is_empty(page: &WelcomeDto) -> bool {
+    page.description.is_empty() && page.rules.is_empty() && page.suggested.is_empty()
 }
 
 /// When the rules last changed, as "Updated 18 Dec".
@@ -608,6 +627,13 @@ fn call_rules_note(
 #[derive(Default)]
 pub(crate) struct ShownThisRun(HashSet<WorkspaceId>);
 
+impl ShownThisRun {
+    /// You're in `workspaces` now: one you left starts anew if you come back.
+    pub(crate) fn keep_only(&mut self, workspaces: &[WorkspaceView]) {
+        self.0.retain(|id| workspaces.iter().any(|w| w.id == *id));
+    }
+}
+
 impl Shell {
     /// The open workspace, its id and name.
     fn open_workspace(&self) -> Option<(WorkspaceId, String)> {
@@ -626,7 +652,7 @@ impl Shell {
     /// The welcome page of the open workspace (its menu, the Welcome page, the palette, the composer).
     pub(crate) fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((ws, name)) = self.open_workspace() {
-            self.open_welcome_of(ws, name, window, cx);
+            self.open_welcome_of(ws, name, OpenedBy::You, window, cx);
         }
     }
 
@@ -638,7 +664,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(ws) = self.workspaces.get(ix) {
-            self.open_welcome_of(ws.id, ws.name.clone(), window, cx);
+            self.open_welcome_of(ws.id, ws.name.clone(), OpenedBy::You, window, cx);
         }
     }
 
@@ -646,11 +672,12 @@ impl Shell {
         &mut self,
         ws: WorkspaceId,
         name: String,
+        opened_by: OpenedBy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let sheet = cx.new(|cx| WelcomeSheet::new(rt, client, theme, ws, name, cx));
+        let sheet = cx.new(|cx| WelcomeSheet::new(rt, client, theme, (ws, name), opened_by, cx));
         let sub = cx.subscribe_in(
             &sheet,
             window,
@@ -666,23 +693,34 @@ impl Shell {
         self.open_modal(ModalKind::Welcome, sheet, sub, window, cx);
     }
 
-    /// While drawing: if you're new in the open workspace or its rules wait for you, and its
-    /// page hasn't opened by itself this run, open it, once nothing else is open.
+    /// While drawing: open the welcome page that's due, if there is one.
     pub(crate) fn welcome_when_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_modal() || !self.client.server_has_welcome() {
+        if self.welcome_due().is_none() {
             return;
         }
-        // Not over a conversation or a page of your own.
-        let Some(ws) = self.channel.and_then(|ch| self.workspace_of(ch)) else {
-            return;
-        };
-        if !(self.client.welcome_waits(ws) || self.client.rules_pending(ws)) {
-            return;
+        cx.defer_in(window, |this, window, cx| {
+            // Something may have come before it since.
+            if let Some((ws, name)) = this.welcome_due() {
+                this.welcome_shown.0.insert(ws);
+                this.open_welcome_of(ws, name, OpenedBy::Itself, window, cx);
+            }
+        });
+    }
+
+    /// The open channel's workspace, if you're new there or its rules wait for you, and its
+    /// page hasn't opened by itself this run. Not while anything else asks for an answer, nor
+    /// over a conversation or a page of your own.
+    fn welcome_due(&self) -> Option<(WorkspaceId, String)> {
+        if self.window_covered() || !self.client.server_has_welcome() {
+            return None;
         }
-        if !self.welcome_shown.0.insert(ws) {
-            return;
+        let ws = self.channel.and_then(|ch| self.workspace_of(ch))?;
+        let waits = self.client.welcome_waits(ws) || self.client.rules_pending(ws);
+        if !waits || self.welcome_shown.0.contains(&ws) {
+            return None;
         }
-        cx.defer_in(window, |this, window, cx| this.open_welcome(window, cx));
+        let here = self.workspaces.iter().find(|w| w.id == ws)?;
+        Some((ws, here.name.clone()))
     }
 
     /// In place of the composer while rules wait for you: what to do, and the way there.
@@ -737,7 +775,7 @@ impl Shell {
         let name = self.workspaces.iter().find(|w| w.id == ws)?.name.clone();
         let of = name.clone();
         let read = cx.listener(move |this, _, window, cx| {
-            this.open_welcome_of(ws, of.clone(), window, cx);
+            this.open_welcome_of(ws, of.clone(), OpenedBy::You, window, cx);
         });
         Some(call_rules_note(&name, &self.theme, read))
     }

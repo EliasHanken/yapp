@@ -132,6 +132,10 @@ Picture, emoji or letters, one of eight colours, and a new name.
 - **Tests:** opens once, also after a restart. Not for people who were there before. A channel
   that is gone or closed to the person isn't shown. A withdrawn or expired invite gives no icon.
   An older app shows the channels without the lines.
+- **Nothing comes under a question:** the welcome waits until no dialog and no invite is asked about.
+  One that opened by itself and has nothing for you goes again.
+- **Known, not now:** two people who edit the welcome page at the same time: the last one to save
+  wins, without a word. The look has a version for that; the welcome page has none yet.
 - **Migration:** yes, a small one.
 - **What can go wrong:** an invite shows a picture to someone who hasn't joined. Only a valid
   invite gives it, only the icon, with the same limit on tries as the name. The app asks for it

@@ -227,10 +227,14 @@ impl LookPage {
         cx.notify();
     }
 
-    /// The workspace list says it looks different from what this page was told.
+    /// The workspace list says it looks different from what this page was told, or this page
+    /// couldn't be told.
     fn is_stale(&self) -> bool {
-        let told = self.saved.loaded().map(|page| &page.look);
-        told.is_some_and(|look| *look != self.client.look(self.workspace))
+        match &self.saved {
+            Remote::Loaded(page) => page.look != self.client.look(self.workspace),
+            Remote::Failed(_) => true,
+            Remote::Loading => false,
+        }
     }
 
     fn follow_name(&mut self, name: &str, cx: &mut Context<Self>) {

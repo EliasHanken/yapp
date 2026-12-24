@@ -634,6 +634,56 @@ async fn a_page_emptied_meanwhile_stops_waiting(pool: PgPool) {
     assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
 }
 
+/// What to do in a channel that's private now is told to nobody, so nothing waits.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_line_for_a_private_channel_waits_for_nobody(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let (ws, general) = (c.s.ws_a, c.s.a_general);
+    let alice = c.login("alice").await;
+    let carol = c.login("carol").await;
+    let to_do = json!({ general.to_string(): "Say hello" });
+    let page = json!({ "description": "", "rules": "", "suggested": [general], "to_do": to_do });
+    let set = c.set_welcome(&alice, ws, page).await;
+    assert_eq!(set.status(), StatusCode::NO_CONTENT);
+    c.joins(&carol, ws, &alice).await;
+    assert!(c.waits(&carol, ws, WELCOME_TO_DO).await);
+    sqlx::query("UPDATE channels SET kind = 'private' WHERE id = $1")
+        .bind(general.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+
+    // Nor does it wait for someone who joins only now, should the channel open up later.
+    sqlx::query("DELETE FROM memberships WHERE workspace_id = $1 AND role = 'member'")
+        .bind(ws.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.joins(&carol, ws, &alice).await;
+    sqlx::query("UPDATE channels SET kind = 'public' WHERE id = $1")
+        .bind(general.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+}
+
+/// An older app can't say the page was seen, but shows it with the rules to agree to.
+#[sqlx::test(migrations = "./migrations")]
+async fn agreeing_to_the_rules_is_seeing_the_page(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let carol = c.login("carol").await;
+    c.set_rules(&alice, ws, "Be kind.").await;
+    c.joins(&carol, ws, &alice).await;
+    assert!(c.waits(&carol, ws, WELCOME_TO_DO).await);
+    let agreed = c.accept(&carol, ws, 1).await;
+    assert_eq!(agreed.status(), StatusCode::NO_CONTENT);
+    assert!(!c.waits(&carol, ws, WELCOME_TO_DO).await);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_suggested_channel_says_what_to_do_and_is_ticked_for_you_alone(pool: PgPool) {
     let c = Ctx::new(pool).await;

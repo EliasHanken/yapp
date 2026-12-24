@@ -24,6 +24,13 @@ impl LookPage {
         self.told(page_of(look), cx);
     }
 
+    /// The server couldn't be asked.
+    pub(in crate::running) fn pretend_unanswered(&mut self, cx: &mut Context<Self>) {
+        self._tasks.clear();
+        self.saved = Remote::Failed("Can't reach the server.".into());
+        cx.notify();
+    }
+
     /// How often the server was asked how it looks, since then.
     pub(in crate::running) fn times_asked(&self) -> usize {
         self._tasks.len()

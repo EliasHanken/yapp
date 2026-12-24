@@ -233,6 +233,24 @@ fn a_new_connection_asks_again_how_it_looks(cx: &mut TestAppContext) {
     assert_eq!(look.read_with(p.cx, |page, _| page.times_asked()), 1);
 }
 
+/// Without an answer it isn't left at why: whatever is heard of the workspace next asks
+/// again, and so does a button.
+#[gpui::test]
+fn a_page_that_couldnt_be_told_asks_again(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Look);
+    p.pretend_look();
+    let look = p.view.read_with(p.cx, |p, _| p.setup.look.clone());
+    let look = look.expect("the owner's");
+    look.update(p.cx, |page, cx| page.pretend_unanswered(cx));
+    let asked = |cx: &mut VisualTestContext| look.read_with(cx, |page, _| page.times_asked());
+    choose(p.cx, "Try again");
+    assert_eq!(asked(p.cx), 1);
+    look.update(p.cx, |page, cx| {
+        page.follow("Gamers", Standing::built_in(Role::Owner), cx)
+    });
+    assert_eq!(asked(p.cx), 2);
+}
+
 // ---- in sight ------------------------------------------------------------------------------
 
 /// What's seen of the page under what's pinned on top of it.

@@ -297,6 +297,7 @@ async fn an_invite_shows_the_icon_and_only_that(pool: PgPool) {
     assert_eq!(seen.banner, BannerDto::None);
     let sent = ask("/v1/invites/picture").await;
     assert_eq!(sent.status(), StatusCode::OK);
+    assert_eq!(sent.headers()["cache-control"], "no-store");
     assert!(sent.bytes().await.unwrap().starts_with(PNG));
 
     // Taken back, it shows nothing at all.
@@ -311,6 +312,54 @@ async fn an_invite_shows_the_icon_and_only_that(pool: PgPool) {
             "{what}"
         );
     }
+}
+
+/// The picture on it is only for a link that still works, and asking counts towards the same
+/// limit as the name.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_that_stopped_working_gives_no_picture(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        objects_dir: dir.path().to_owned(),
+        login_attempts_per_ip: (4, std::time::Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let icon = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(icon), 0).await;
+    let link = async || -> CreateInviteResponse {
+        let body = json!({ "creates_accounts": false, "max_uses": 1 });
+        let invites = format!("/v1/workspaces/{ws}/invites");
+        let made = c.post_json(&alice, &invites, &body).await;
+        made.json().await.unwrap()
+    };
+    let ask = async |code: &str| {
+        let sent = c.http.post(c.url("/v1/invites/picture"));
+        sent.json(&json!({ "code": code })).send().await.unwrap()
+    };
+    let (expired, used) = (link().await, link().await);
+    assert_eq!(ask(&expired.code).await.status(), StatusCode::OK);
+    for (how, invite) in [
+        (
+            "UPDATE invites SET expires_at = now() - interval '1 minute' WHERE id = $1",
+            &expired,
+        ),
+        ("UPDATE invites SET uses = max_uses WHERE id = $1", &used),
+    ] {
+        sqlx::query(how)
+            .bind(invite.invite.id.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+        let answer = ask(&invite.code).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{how}");
+        assert_eq!(error_code(answer).await, "invalid_invite", "{how}");
+    }
+    assert_ne!(ask("yapp_i_nothing").await.status(), StatusCode::OK);
+    let limited = ask("yapp_i_nothing").await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[sqlx::test(migrations = "./migrations")]
