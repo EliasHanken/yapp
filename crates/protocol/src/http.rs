@@ -1258,6 +1258,9 @@ pub struct ErrorDetail {
     /// for. Absent for limits that aren't per person (signing in) and from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<RateLimitKind>,
+    /// With `aside_unreachable`: whom to leave out, if they're in the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<UserId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1368,8 +1371,8 @@ pub enum ErrorCode {
     /// for every reason, an unknown passkey too. `401` when signing in, `400` when adding
     /// one. Start again.
     PasskeyRefused,
-    /// Someone can't be talked to aside (`voice.aside.v1`); the message names them if
-    /// they're in the call. One answer for every reason, a block too. `409`.
+    /// Someone can't be talked to aside (`voice.aside.v1`); the message and `user_id` name
+    /// them if they're in the call. One answer for every reason, a block too. `409`.
     AsideUnreachable,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]

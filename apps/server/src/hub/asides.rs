@@ -4,12 +4,34 @@
 //! talked to any more is off the list before anything else happens. The media server
 //! doesn't hear of any of it: the speaker's app tells it who may have that track.
 
+use std::sync::atomic::Ordering;
+
 use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::aside::{AsideDto, AsideTo};
 use yapp_protocol::gateway::ServerFrame;
 
 use super::voice::Outbox;
 use super::{Hub, Inner};
+
+/// The turns ([`Hub::aside_turn`]) of the last requests that had their way on a seat. One
+/// from before changes nothing any more: it was overtaken.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AsideTurns {
+    /// Whom to talk to, or that it's over.
+    chosen: u64,
+    /// Talking to them, or not.
+    talking: u64,
+}
+
+impl AsideTurns {
+    /// As if everything was asked for in `turn`: nothing from before it counts.
+    pub(super) fn since(turn: u64) -> Self {
+        AsideTurns {
+            chosen: turn,
+            talking: turn,
+        }
+    }
+}
 
 /// Why someone didn't get to talk aside ([`Hub::choose_aside`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +40,8 @@ pub enum AsideRefused {
     NotSeated,
     /// This one of those chosen can't be reached.
     Unreachable(UserId),
+    /// Something asked for later stands.
+    Overtaken,
 }
 
 /// Why someone isn't shown talking aside ([`Hub::talk_aside`]).
@@ -27,6 +51,8 @@ pub enum TalkRefused {
     NobodyChosen,
     /// They hear nothing themselves.
     Deafened,
+    /// Something asked for later stands.
+    Overtaken,
 }
 
 impl Inner {
@@ -90,13 +116,21 @@ impl Inner {
 }
 
 impl Hub {
+    /// A turn for asking anything about talking aside, taken as the request comes in, before
+    /// anything is read for it: of two that cross, the later one decides.
+    pub fn aside_turn(&self) -> u64 {
+        self.next_aside_turn.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// `user`'s device `session`, in `channel`, talks aside to `to` from now on, in place of
-    /// whomever it did before. `closed` are those of them who turned side talk off.
+    /// whomever it did before, asked for in `turn`. `closed` are those of them who turned
+    /// side talk off.
     pub fn choose_aside(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         to: AsideTo,
         closed: &[UserId],
     ) -> Result<(), AsideRefused> {
@@ -104,8 +138,12 @@ impl Hub {
         {
             let mut inner = self.write();
             let seat = inner.seats.by_user.get(&user);
-            seat.filter(|s| s.session == session && s.channel == channel && s.may(|r| r.speak))
+            let seat = seat
+                .filter(|s| s.session == session && s.channel == channel && s.may(|r| r.speak))
                 .ok_or(AsideRefused::NotSeated)?;
+            if turn < seat.aside_turns.chosen {
+                return Err(AsideRefused::Overtaken);
+            }
             let reached = |who: &UserId| {
                 !closed.contains(who) && inner.hears_aside(user, channel, *who, false)
             };
@@ -117,6 +155,7 @@ impl Hub {
             let before = seat.aside;
             let talking = before.is_some_and(|a| a.talking);
             seat.aside = Some(AsideDto { to, talking });
+            seat.aside_turns.chosen = turn;
             if seat.aside != before {
                 let now = seat.state(user);
                 out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
@@ -126,36 +165,49 @@ impl Hub {
         Ok(())
     }
 
-    /// `user`'s device `session` began (`on`) or stopped talking to those chosen.
+    /// `user`'s device `session` began (`on`) or stopped talking to those chosen, as it said
+    /// in `turn`.
     pub fn talk_aside(
         &self,
         user: UserId,
         session: SessionId,
+        turn: u64,
         on: bool,
     ) -> Result<(), TalkRefused> {
-        let mut deafened = false;
+        let mut refused = TalkRefused::NobodyChosen;
         let done = self.change_seat(user, session, |_, seat| {
-            let Some(aside) = &mut seat.aside else {
+            if turn < seat.aside_turns.talking {
+                refused = TalkRefused::Overtaken;
                 return false;
-            };
-            deafened = on && seat.self_deaf;
-            if !deafened {
-                aside.talking = on;
             }
-            !deafened
+            match &mut seat.aside {
+                Some(_) if on && seat.self_deaf => {
+                    refused = TalkRefused::Deafened;
+                    return false;
+                }
+                Some(aside) => aside.talking = on,
+                None if on => return false,
+                None => {}
+            }
+            seat.aside_turns.talking = turn;
+            true
         });
-        match (done, deafened) {
-            (true, _) => Ok(()),
-            (false, true) => Err(TalkRefused::Deafened),
-            (false, false) => Err(TalkRefused::NobodyChosen),
+        match done {
+            true => Ok(()),
+            false => Err(refused),
         }
     }
 
-    /// `user`'s device `session` is done talking aside. Nothing happens unless it holds
-    /// their seat and they had chosen someone.
-    pub fn end_aside(&self, user: UserId, session: SessionId) {
+    /// `user`'s device `session` is done talking aside, as it said in `turn`. Nothing happens
+    /// unless it holds their seat, nor to someone chosen later.
+    pub fn end_aside(&self, user: UserId, session: SessionId, turn: u64) {
         self.change_seat(user, session, |_, seat| {
+            if turn < seat.aside_turns.chosen {
+                return false;
+            }
             seat.aside = None;
+            seat.aside_turns.chosen = turn;
+            seat.aside_turns.talking = seat.aside_turns.talking.max(turn);
             true
         });
     }

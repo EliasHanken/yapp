@@ -37,6 +37,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 
 use crate::authz::MediaRights;
 
+use super::asides::AsideTurns;
 use super::calls::CallEnded;
 use super::terminals::{Shared, Terminals};
 use super::{Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
@@ -58,6 +59,7 @@ pub(super) struct Seat {
     pub(super) terminal: Option<Shared>,
     /// Whom the person talks aside to, and whether they do now, as the owning device told us.
     pub(super) aside: Option<AsideDto>,
+    pub(super) aside_turns: AsideTurns,
     /// What the person may send here, and the turn it was read in ([`Hub::rights_turn`]);
     /// `None` until first read, just after sitting down.
     rights: Option<(u64, MediaRights)>,
@@ -437,7 +439,14 @@ impl Inner {
     /// A connection of `session` registered: if its seat was waiting out a drop, keep it.
     /// What it shared, its camera and whom it talked aside to went with the connection, as
     /// for a rejoin: an app that goes on with any of it says so again.
-    pub(super) fn voice_reconnected(&mut self, user: UserId, session: SessionId, out: &mut Outbox) {
+    /// `aside_turn` is [`Hub::aside_turn`]'s now.
+    pub(super) fn voice_reconnected(
+        &mut self,
+        user: UserId,
+        session: SessionId,
+        aside_turn: u64,
+        out: &mut Outbox,
+    ) {
         let Some(seat) = self.seats.by_user.get_mut(&user) else {
             return;
         };
@@ -448,6 +457,7 @@ impl Inner {
         seat.camera = false;
         seat.sharing = None;
         seat.aside = None;
+        seat.aside_turns = AsideTurns::since(aside_turn);
         let (now, channel) = (seat.state(user), seat.channel);
         if now != before {
             out.tell(self, channel, &ServerFrame::VoiceJoined(now));
@@ -508,6 +518,7 @@ impl Hub {
                 camera: false,
                 terminal: None,
                 aside: None,
+                aside_turns: AsideTurns::since(self.aside_turn()),
                 // Joining again where they are: what they may send is as it was.
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
                 taken_back: (held.filter(|s| s.channel == channel)).is_some_and(|s| s.taken_back),
@@ -677,6 +688,7 @@ impl Hub {
                 camera: false,
                 terminal: None,
                 aside: None,
+                aside_turns: AsideTurns::since(self.aside_turn()),
                 rights: Some((to_do.turn, to_do.rights)),
                 taken_back: false,
                 rtt_ms: None,

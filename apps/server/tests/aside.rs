@@ -1,8 +1,8 @@
 //! Side talk (`voice.aside.v1`, docs/plans/2026-12-22-side-talk.md, slice 1): whom someone
 //! in a call talks aside to is in their voice state, for as long as each of those can be
 //! talked to and the speaker may speak. Nobody learns why one of them can't. The media
-//! server is a fake (`support/media.rs`); `crates/media-livekit/tests/aside.rs` asks a real
-//! one.
+//! server is a fake (`support/media.rs`); `crates/media-livekit/tests/time_out.rs` asks a
+//! real one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "support/media.rs"]
@@ -25,12 +25,13 @@ use sqlx::PgPool;
 use support::{Ctx, Ws, comes_true, error_code};
 use tokio_tungstenite::tungstenite::Message;
 use voice::state_where;
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::aside::{AsideDto, AsideSettingsDto, MAX_ASIDE};
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{ErrorBody, ErrorCode, RateLimitKind};
+use yapp_protocol::http::{ErrorBody, ErrorCode, ListSessionsResponse, RateLimitKind};
 use yapp_protocol::share::MediaSource;
 use yapp_server::app::Config;
+use yapp_server::hub::{AsideRefused, TalkRefused};
 use yapp_server::media::{Suspects, reconcile};
 
 const APP: &[&str] = &[
@@ -191,6 +192,37 @@ impl Call {
         reconcile(self.media.as_ref(), hub, suspects).await.unwrap();
     }
 
+    /// The session `who`'s app is signed in with.
+    async fn session(&self, who: &Person) -> SessionId {
+        let r = self.ask(who, Method::GET, "/v1/sessions", json!({})).await;
+        let sessions = r.json::<ListSessionsResponse>().await.unwrap().sessions;
+        sessions.iter().find(|s| s.current).unwrap().id
+    }
+
+    /// Nobody else gets to read `table` until this is let go.
+    async fn locked(&self, table: &str) -> sqlx::PgTransaction<'static> {
+        let mut held = self.c.pool.begin().await.unwrap();
+        let sql = format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE");
+        let sql = sqlx::raw_sql(sqlx::AssertSqlSafe(sql));
+        sql.execute(&mut *held).await.unwrap();
+        held
+    }
+
+    /// Until a query with `what` in it waits for such a lock.
+    async fn waits(&self, what: &str) {
+        let waiting = async || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() \
+                 AND wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'",
+            )
+            .bind(what)
+            .fetch_one(&self.c.pool)
+            .await
+            .unwrap()
+        };
+        assert!(comes_true(waiting).await, "nothing waits: {what}");
+    }
+
     fn is_in(&self, who: &Person) -> bool {
         self.media.may_send(who.id, self.room).is_some()
     }
@@ -205,6 +237,14 @@ async fn refusal(r: Response) -> (StatusCode, ErrorCode, String) {
     let status = r.status();
     let error = r.json::<ErrorBody>().await.unwrap().error;
     (status, error.code, error.message)
+}
+
+/// Whom the refusal says to leave out, as sent.
+async fn whom_to_leave_out(r: Response) -> Option<Value> {
+    let mut body: Value = r.json().await.unwrap();
+    let error = body["error"].as_object_mut().unwrap();
+    assert_eq!(error["code"], "aside_unreachable");
+    error.remove("user_id")
 }
 
 /// The answer to choosing `name`, who is in the call and can't be reached.
@@ -351,7 +391,18 @@ async fn someone_who_isnt_in_the_call_is_refused_without_a_name(pool: PgPool) {
     for away in [call.bob.id, call.c.s.carol, UserId::new()] {
         let answer = refusal(call.choose(&call.alice, &[away]).await).await;
         assert_eq!(answer, unreachable("They"));
+        let whom = whom_to_leave_out(call.choose(&call.alice, &[away]).await).await;
+        assert_eq!(whom, None);
     }
+}
+
+/// So that the app can go on with the others: two in the call may have the same name.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_refusal_says_whom_in_the_call_to_leave_out(pool: PgPool) {
+    let call = Call::start(pool).await;
+    call.reachable(&call.kim, false).await;
+    let asked = call.choose(&call.alice, &[call.bob.id, call.kim.id]).await;
+    assert_eq!(whom_to_leave_out(asked).await, Some(json!(call.kim.id)));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -406,6 +457,34 @@ async fn someone_who_can_no_longer_be_reached_is_taken_off_at_once(pool: PgPool)
     let left = call.ask(&call.mira, Method::DELETE, "/v1/voice", json!({}));
     assert_eq!(left.await.status(), StatusCode::NO_CONTENT);
     assert_eq!(call.aside(&call.kim), None, "she left");
+}
+
+/// Whichever way someone loses their seat. The first has no connection left whose end
+/// could take him off.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_listener_signed_out_banned_or_removed_is_taken_off_at_once(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let ws = call.c.s.ws_a;
+    call.chosen(&call.alice, &[&call.bob, &call.kim, &call.mira])
+        .await;
+    call.talks(&call.alice).await;
+
+    disconnects(&call.c, &mut call.bob).await;
+    assert_eq!(call.to(&call.alice).len(), 3, "he may come back");
+    let out = call.ask(&call.bob, Method::DELETE, "/v1/sessions/current", json!({}));
+    assert_eq!(out.await.status(), StatusCode::NO_CONTENT);
+    let left = sorted(vec![call.kim.id, call.mira.id]);
+    assert_eq!(call.to(&call.alice), left, "signed out");
+
+    let ban = format!("/v1/workspaces/{ws}/bans/{}", call.kim.id);
+    let banned = call.ask(&call.alice, Method::PUT, &ban, json!({})).await;
+    assert!(banned.status().is_success(), "{}", banned.status());
+    assert_eq!(call.to(&call.alice), [call.mira.id], "banned");
+
+    let member = format!("/v1/workspaces/{ws}/members/{}", call.mira.id);
+    let removed = call.ask(&call.alice, Method::DELETE, &member, json!({}));
+    assert_eq!(removed.await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(call.aside(&call.alice), None, "removed");
 }
 
 /// A listener whose connection breaks for a moment isn't taken off; one who comes back
@@ -569,48 +648,28 @@ async fn the_switch_is_on_from_the_start_and_kept(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn turning_it_off_wins_over_being_chosen_at_that_moment(pool: PgPool) {
     let call = Call::start(pool).await;
-    let locked = async |table: &str| {
-        let mut held = call.c.pool.begin().await.unwrap();
-        let sql = format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE");
-        let sql = sqlx::raw_sql(sqlx::AssertSqlSafe(sql));
-        sql.execute(&mut *held).await.unwrap();
-        held
-    };
-    let waits = async |what: &str| {
-        let waiting = async || {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() \
-                 AND wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'",
-            )
-            .bind(what)
-            .fetch_one(&call.c.pool)
-            .await
-            .unwrap()
-        };
-        assert!(comes_true(waiting).await, "nothing waits: {what}");
-    };
     // Her request gets as far as the last thing read before whether he can be reached.
-    let mutes = locked("voice_mutes").await;
+    let mutes = call.locked("voice_mutes").await;
     let to = [call.bob.id];
     let choosing = async { call.choose(&call.alice, &to).await.status() };
     let meanwhile = async {
-        waits("voice_mutes").await;
-        let people = locked("users").await;
+        call.waits("voice_mutes").await;
+        let people = call.locked("users").await;
         mutes.commit().await.unwrap();
         let look = "NOT aside_reachable";
-        waits(look).await;
+        call.waits(look).await;
         // Whoever asks for the table now gets it as soon as `held` is let go: in line
         // behind that look, and before the next.
         let after = async |held: sqlx::PgTransaction<'static>| {
             let let_go = async {
-                waits("LOCK TABLE users").await;
+                call.waits("LOCK TABLE users").await;
                 held.commit().await.unwrap();
             };
-            tokio::join!(locked("users"), let_go).0
+            tokio::join!(call.locked("users"), let_go).0
         };
         // It's prepared first, and then run.
         let people = after(people).await;
-        waits(look).await;
+        call.waits(look).await;
         let mut people = after(people).await;
         sqlx::query("UPDATE users SET aside_reachable = false WHERE id = $1")
             .bind(call.bob.id.as_uuid())
@@ -626,6 +685,76 @@ async fn turning_it_off_wins_over_being_chosen_at_that_moment(pool: PgPool) {
         "he could be, when it was read"
     );
     assert_eq!(call.aside(&call.alice), None);
+}
+
+/// Being done came in while choosing was still looked into: it stands.
+#[sqlx::test(migrations = "./migrations")]
+async fn being_done_wins_over_a_choice_made_before(pool: PgPool) {
+    let call = Call::start(pool).await;
+    let mutes = call.locked("voice_mutes").await;
+    let to = [call.bob.id];
+    let choosing = call.choose(&call.alice, &to);
+    let meanwhile = async {
+        call.waits("voice_mutes").await;
+        let done = call.ask(&call.alice, Method::DELETE, ASIDE, json!({}));
+        assert_eq!(done.await.status(), StatusCode::NO_CONTENT);
+        mutes.commit().await.unwrap();
+    };
+    let (chosen, ()) = tokio::join!(choosing, meanwhile);
+    assert_eq!(call.aside(&call.alice), None);
+    let (status, code, _) = refusal(chosen).await;
+    assert_eq!((status, code), (StatusCode::CONFLICT, ErrorCode::Conflict));
+    call.chosen(&call.alice, &[&call.bob]).await;
+}
+
+/// Whichever way two requests cross while the older is still looked into, given to the hub
+/// here in the order they come through.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_that_cross_the_later_decides(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let session = call.session(&call.alice).await;
+    let state = call.c.srv.state().clone();
+    let hub = &state.hub;
+    let (alice, bob, kim, room) = (call.alice.id, call.bob.id, call.kim.id, call.room);
+    let choose = |turn: u64, who: UserId| {
+        let to = [who].into_iter().collect();
+        hub.choose_aside(alice, session, room, turn, to, &[])
+    };
+    let talk = |turn: u64, on: bool| hub.talk_aside(alice, session, turn, on);
+    let talking = |call: &Call| call.aside(&call.alice).unwrap().talking;
+
+    let (first, second) = (hub.aside_turn(), hub.aside_turn());
+    choose(second, kim).unwrap();
+    assert_eq!(choose(first, bob), Err(AsideRefused::Overtaken));
+    hub.end_aside(alice, session, first);
+    assert_eq!(call.to(&call.alice), [kim], "the later choice stands");
+
+    let (on, off) = (hub.aside_turn(), hub.aside_turn());
+    talk(off, false).unwrap();
+    assert_eq!(talk(on, true), Err(TalkRefused::Overtaken));
+    assert!(!talking(&call), "she let go of the key");
+    let (off, on) = (hub.aside_turn(), hub.aside_turn());
+    talk(on, true).unwrap();
+    assert_eq!(talk(off, false), Err(TalkRefused::Overtaken));
+    assert!(talking(&call), "she pressed it again");
+
+    // To those from before, not to whoever is chosen after.
+    let on = hub.aside_turn();
+    hub.end_aside(alice, session, hub.aside_turn());
+    choose(hub.aside_turn(), bob).unwrap();
+    assert_eq!(talk(on, true), Err(TalkRefused::Overtaken));
+    assert!(!talking(&call));
+
+    // Joining anew and coming back end it, for what was asked before too.
+    let before = hub.aside_turn();
+    call.sit(&call.alice).await;
+    assert_eq!(choose(before, bob), Err(AsideRefused::Overtaken));
+    let before = hub.aside_turn();
+    disconnects(&call.c, &mut call.alice).await;
+    call.alice.ws = Some(call.c.gateway_with(&call.alice.token, APP).await);
+    assert_eq!(choose(before, bob), Err(AsideRefused::Overtaken));
+    assert_eq!(call.aside(&call.alice), None);
+    choose(hub.aside_turn(), bob).unwrap();
 }
 
 #[sqlx::test(migrations = "./migrations")]

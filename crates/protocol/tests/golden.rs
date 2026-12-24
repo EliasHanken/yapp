@@ -313,6 +313,7 @@ fn golden_error() {
                 code: ErrorCode::NotFound,
                 message: "not found".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -323,6 +324,7 @@ fn golden_error() {
                 code: ErrorCode::RateLimited,
                 message: "rate limited".into(),
                 limit: Some(RateLimitKind::Calls),
+                user_id: None,
             },
         },
     );
@@ -578,6 +580,7 @@ fn golden_sessions_and_password_change() {
                 code: ErrorCode::WrongPassword,
                 message: "current password is wrong".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -699,6 +702,7 @@ fn golden_invites_and_registration() {
                     code,
                     message: message.into(),
                     limit: None,
+                    user_id: None,
                 },
             },
         );
@@ -908,6 +912,7 @@ fn workspace_management_types() {
                 code: ErrorCode::NameTaken,
                 message: "a channel with that name exists".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -1708,6 +1713,7 @@ fn camera_types() {
                 code: ErrorCode::CamerasFull,
                 message: "12 cameras are on in this call: that's as many as a call may have".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -1853,6 +1859,7 @@ fn voice_host_types() {
                 code: ErrorCode::VoiceMuted,
                 message: "a moderator muted you here until 2026-12-22 15:40".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -2616,6 +2623,7 @@ fn poll_types() {
                 code: ErrorCode::PollClosed,
                 message: "this poll has ended".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -2837,6 +2845,7 @@ fn report_types() {
                 code: ErrorCode::Conflict,
                 message: "this report was closed already".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -3307,6 +3316,7 @@ fn golden_welcome() {
                           can't see them)"
                     .into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -3539,6 +3549,7 @@ fn dm_safety_types_are_frozen() {
                 code: ErrorCode::DmClosed,
                 message: "Bob only takes messages from people they already talk to".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -3860,6 +3871,7 @@ fn friends_types_are_frozen() {
                     code,
                     message: message.into(),
                     limit: None,
+                    user_id: None,
                 },
             },
         );
@@ -4160,6 +4172,7 @@ fn golden_passkeys() {
                 code: ErrorCode::PasskeyRefused,
                 message: "that passkey didn't work: start again".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -5021,6 +5034,7 @@ fn aside_types() {
                 code: ErrorCode::AsideUnreachable,
                 message: "Mira can't be reached aside".into(),
                 limit: None,
+                user_id: Some(mira),
             },
         },
     );

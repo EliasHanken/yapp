@@ -8,14 +8,21 @@
 //!   [`MAX_ASIDE`] people you talk aside to from now on, in place of any before. Publish no
 //!   second microphone track before it's answered. `aside_unreachable` if one of them
 //!   can't be reached: they aren't in this call, their app doesn't know side talk, they
-//!   turned it off, or one of you blocked the other. The answer doesn't say which, and what
-//!   you had chosen before stands.
+//!   turned it off, or one of you blocked the other. The answer doesn't say why; it says
+//!   who (`user_id`) if they're in the call. What you had chosen before stands.
 //! - `DELETE /v1/voice/aside`: you're done, talking or not. Fine if you had chosen nobody.
 //! - `PUT /v1/voice/aside/talking` ([`AsideTalkingRequest`]): you began or stopped talking
 //!   to them. `not_found` if you have chosen nobody, `conflict` while you're deafened.
 //!   Stopping is never refused.
 //! - `GET` and `PUT /v1/account/aside-settings` ([`AsideSettingsDto`]): whether others may
 //!   talk aside to you, on all your devices. Turned off, it ends for you at once.
+//!
+//! The app sends these one at a time, each when the last is answered. If two cross all the
+//! same, the one that reached the server later decides, and the older one changes nothing
+//! once it has: choosing and beginning to talk are then answered `conflict`, being done and
+//! stopping as ever. When they arrive is all that the server can go by; two that the network
+//! turned around are taken in the wrong order. One from before you sat down, or before your
+//! device came back, counts as older too.
 //!
 //! Who talks aside to whom is in their voice state ([`AsideDto`]), and nowhere else: when
 //! the state no longer has it, it's over, and when someone is gone from it, they must hear

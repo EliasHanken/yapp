@@ -20,6 +20,9 @@ use crate::app::AppState;
 use crate::error::AppError;
 use crate::hub::{AsideRefused, TalkRefused};
 
+/// To a request that crossed a later one: what that said stands.
+const OVERTAKEN: AppError = AppError::Conflict("you asked for something else since");
+
 /// Whether others may talk aside to `user`.
 pub async fn reachable(pool: &PgPool, user: UserId) -> Result<bool, AppError> {
     let reachable = sqlx::query_scalar("SELECT aside_reachable FROM users WHERE id = $1")
@@ -56,11 +59,12 @@ async fn closed(pool: &PgPool, people: AsideTo) -> Result<Vec<UserId>, AppError>
 
 /// `session`'s device talks aside to `to` from now on. Not found without a seat on it;
 /// refused where `user` may not speak, and if one of `to` can't be reached: then whom they
-/// had chosen before stands.
+/// had chosen before stands. So does what was asked for after `turn`.
 async fn choose(
     state: &AppState,
     user: UserId,
     session: SessionId,
+    turn: u64,
     to: &[UserId],
 ) -> Result<(), AppError> {
     state.limit(RateLimitKind::Asides, user)?;
@@ -73,11 +77,15 @@ async fn choose(
         return Err(rights::why_silent(state, user, channel).await);
     }
     let off = closed(&state.pool, to).await?;
-    match state.hub.choose_aside(user, session, channel, to, &off) {
+    match state
+        .hub
+        .choose_aside(user, session, channel, turn, to, &off)
+    {
         Ok(()) => {}
         // The seat may have moved or ended while the rights were looked up.
         Err(AsideRefused::NotSeated) => return Err(AppError::NotFound),
         Err(AsideRefused::Unreachable(who)) => return Err(unreachable(state, channel, who).await?),
+        Err(AsideRefused::Overtaken) => return Err(OVERTAKEN),
     }
     // Someone may have turned it off between the look and being chosen: then nobody was
     // there to take them off. Looking again closes that gap.
@@ -88,7 +96,7 @@ async fn choose(
             Ok(())
         }
         Err(e) => {
-            state.hub.end_aside(user, session);
+            state.hub.end_aside(user, session, turn);
             Err(e)
         }
     }
@@ -107,8 +115,8 @@ fn few_others(user: UserId, to: &[UserId]) -> Result<AsideTo, AppError> {
     Ok(few)
 }
 
-/// The refusal about `who`, by name if they're in `channel`'s call, where the asker sees
-/// them anyway.
+/// The refusal about `who`: which of them, if they're in `channel`'s call, where the asker
+/// sees them anyway.
 async fn unreachable(
     state: &AppState,
     channel: ChannelId,
@@ -121,22 +129,29 @@ async fn unreachable(
             .bind(there)
             .fetch_optional(&state.pool)
             .await?;
-    Ok(AppError::AsideUnreachable(
-        name.unwrap_or_else(|| "They".to_owned()),
-    ))
+    Ok(AppError::AsideUnreachable(name.map(|name| (who, name))))
 }
 
-/// `session`'s device began or stopped talking to those chosen. Stopping is always fine
-/// and never limited: a mark that can't be taken back would say something untrue.
-fn talk(state: &AppState, user: UserId, session: SessionId, on: bool) -> Result<(), AppError> {
+/// `session`'s device began or stopped talking to those chosen, as it said in `turn`.
+/// Stopping is always fine and never limited: a mark that can't be taken back would say
+/// something untrue.
+fn talk(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    turn: u64,
+    on: bool,
+) -> Result<(), AppError> {
     if on {
         state.limit(RateLimitKind::Asides, user)?;
     }
-    match state.hub.talk_aside(user, session, on) {
-        Err(TalkRefused::NobodyChosen) if on => Err(AppError::NotFound),
+    match state.hub.talk_aside(user, session, turn, on) {
+        Err(_) if !on => Ok(()),
+        Err(TalkRefused::NobodyChosen) => Err(AppError::NotFound),
         Err(TalkRefused::Deafened) => Err(AppError::Conflict(
             "you're deafened: undeafen to talk aside",
         )),
-        Ok(()) | Err(TalkRefused::NobodyChosen) => Ok(()),
+        Err(TalkRefused::Overtaken) => Err(OVERTAKEN),
+        Ok(()) => Ok(()),
     }
 }

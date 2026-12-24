@@ -1,10 +1,13 @@
 //! HTTP handlers for side talk (`voice.aside.v1`). An app that doesn't name the feature is
 //! answered as on an unknown route.
 
+use std::convert::Infallible;
+
 use axum::Json;
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequestParts, State};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
@@ -24,8 +27,21 @@ fn known_to(features: ClientFeatures) -> Result<(), AppError> {
     }
 }
 
+/// A request's turn ([`crate::hub::Hub::aside_turn`]). A handler takes it first: signing in
+/// is read from the database too, and requests could pass each other there.
+pub struct Turn(u64);
+
+impl FromRequestParts<AppState> for Turn {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(_: &mut Parts, state: &AppState) -> Result<Self, Infallible> {
+        Ok(Turn(state.hub.aside_turn()))
+    }
+}
+
 /// `PUT /v1/voice/aside`.
 pub async fn choose(
+    Turn(turn): Turn,
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
@@ -35,7 +51,7 @@ pub async fn choose(
     let Json(req) = body.map_err(json_error)?;
     // Given up on midway, someone who turned it off meanwhile would stay chosen.
     to_the_end(async move {
-        super::choose(&state, session.user.id, session.session_id, &req.to).await?;
+        super::choose(&state, session.user.id, session.session_id, turn, &req.to).await?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -43,17 +59,21 @@ pub async fn choose(
 
 /// `DELETE /v1/voice/aside`. Fine if nobody was chosen.
 pub async fn end(
+    Turn(turn): Turn,
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
 ) -> Result<StatusCode, AppError> {
     known_to(features)?;
-    state.hub.end_aside(session.user.id, session.session_id);
+    state
+        .hub
+        .end_aside(session.user.id, session.session_id, turn);
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PUT /v1/voice/aside/talking`.
 pub async fn talking(
+    Turn(turn): Turn,
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
@@ -61,7 +81,7 @@ pub async fn talking(
 ) -> Result<StatusCode, AppError> {
     known_to(features)?;
     let Json(req) = body.map_err(json_error)?;
-    super::talk(&state, session.user.id, session.session_id, req.on)?;
+    super::talk(&state, session.user.id, session.session_id, turn, req.on)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
