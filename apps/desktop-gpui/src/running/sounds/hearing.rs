@@ -1,26 +1,19 @@
 //! Hearing a sound for yourself, as loud as others would: one at a time, on your speakers and
 //! never in a call. What a call you're in hears of you is off meanwhile, or it would come back
-//! through your microphone.
+//! through your microphone (`soundboard::hear`).
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
-use gpui::{Context, EventEmitter, Task};
+use gpui::{Context, Task};
 use yapp_client_core::ClientHandle;
-use yapp_client_core::call::{CallQuiet, SoundToPlay, StopSound};
+use yapp_client_core::call::{SoundToPlay, StopSound};
 use yapp_domain::SoundId;
 
-/// How long the speakers may still play the last of it.
-const LAST_OF_IT: Duration = Duration::from_millis(300);
-
-/// Have the shell play this: whether anything may play is up to it.
-pub(in crate::running) struct Hear(pub(in crate::running) SoundToPlay);
-
 /// A view where you can hear one.
-pub(super) trait Hears: EventEmitter<Hear> + Sized {
+pub(super) trait Hears: Sized + 'static {
     fn hearing(&mut self) -> &mut Hearing;
-    /// There was no file to play.
+    /// It couldn't be heard, and why.
     fn not_heard(&mut self, why: String);
 }
 
@@ -54,43 +47,36 @@ impl Hearing {
         self.0 = None;
     }
 
-    /// Play the file `get` gives, which lasts for `length`, in the view that keeps this.
+    /// Play the file `get` gives, in the view that keeps this.
     pub(super) fn start<V: Hears>(
         &mut self,
         sound: Option<SoundId>,
-        length: Duration,
         (rt, client): (&tokio::runtime::Handle, &ClientHandle),
         get: impl Future<Output = Result<Arc<[u8]>, String>> + Send + 'static,
         cx: &mut Context<V>,
     ) {
-        let (stop, client, job) = (StopSound::default(), client.clone(), rt.spawn(get));
-        let task = cx.spawn({
+        let (stop, client) = (StopSound::default(), client.clone());
+        let playing = rt.spawn({
             let stop = stop.clone();
-            async move |view, cx| {
-                let file = job.await.unwrap_or_else(|e| Err(e.to_string()));
-                let quiet = file
-                    .is_ok()
-                    .then(|| client.quiet_call(CallQuiet::Microphone));
-                let playing = view.update(cx, |view, cx| match file {
-                    Ok(file) => {
-                        let volume = 1.0;
-                        cx.emit(Hear(SoundToPlay { file, volume, stop }));
-                        true
-                    }
-                    Err(why) => {
-                        view.not_heard(why);
-                        false
-                    }
-                });
-                if playing.unwrap_or(false) {
-                    cx.background_executor().timer(length + LAST_OF_IT).await;
+            async move {
+                let file = get.await?;
+                if stop.is_stopped() {
+                    return Ok(());
                 }
-                drop(quiet);
-                let _ = view.update(cx, |view, cx| {
-                    view.hearing().stop();
-                    cx.notify();
-                });
+                let volume = 1.0;
+                let heard = crate::soundboard::hear(&client, SoundToPlay { file, volume, stop });
+                (heard.await).map_err(|e| format!("The sound couldn't be played: {e}."))
             }
+        });
+        let task = cx.spawn(async move |view, cx| {
+            let end = playing.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = view.update(cx, |view, cx| {
+                view.hearing().stop();
+                if let Err(why) = end {
+                    view.not_heard(why);
+                }
+                cx.notify();
+            });
         });
         self.0 = Some(Now {
             sound,

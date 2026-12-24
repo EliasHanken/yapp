@@ -12,7 +12,7 @@ use super::github::GitHubPage;
 use super::look::LookPage;
 use super::pages::RunPage;
 use super::roles::{RolesEvent, RolesPage};
-use super::sounds::{Hear, SoundsEvent, SoundsPage};
+use super::sounds::{SoundsEvent, SoundsPage};
 use super::webhooks::{WebhooksEvent, WebhooksPage};
 use super::{RunEvent, RunPanel};
 use crate::blocking::shown_name;
@@ -119,10 +119,7 @@ impl RunPanel {
             cx.subscribe(&page, |this, _, event, cx| match event {
                 SoundsEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
                 SoundsEvent::Opened => this.frame.inner.opened(),
-            })
-            .detach();
-            cx.subscribe(&page, |_, _, Hear(sound), cx| {
-                cx.emit(RunEvent::Hear(sound.clone()))
+                SoundsEvent::Back => crate::paged::Paged::go_back(this, cx),
             })
             .detach();
             page

@@ -16,7 +16,7 @@ use yapp_protocol::soundboard::SoundDto;
 
 use self::form::{FormEvent, SoundForm, What};
 use self::hearing::{Hearing, Hears};
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::{Ask, Confirmation, asks};
 use crate::errors;
 use crate::remote::Remote;
 use crate::theme::Theme;
@@ -30,18 +30,17 @@ mod part;
 pub(super) mod tests;
 mod view;
 
-pub(super) use self::hearing::Hear;
-
 /// What the page asks of the panel around it.
 pub(super) enum SoundsEvent {
     /// Ask this before doing it.
     Confirm(Confirmation),
     /// A page inside it opened.
     Opened,
+    /// Leave that one, asking first if something would be lost.
+    Back,
 }
 
 impl EventEmitter<SoundsEvent> for SoundsPage {}
-impl EventEmitter<Hear> for SoundsPage {}
 
 impl Hears for SoundsPage {
     fn hearing(&mut self) -> &mut Hearing {
@@ -57,8 +56,16 @@ impl Hears for SoundsPage {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
     Add,
+    /// The start of its row.
+    Row(SoundId),
     Change(SoundId),
     Form,
+}
+
+/// The buttons in a sound's row the keys can go to.
+struct RowKeys {
+    play: FocusHandle,
+    change: FocusHandle,
 }
 
 pub(super) struct SoundsPage {
@@ -83,9 +90,10 @@ pub(super) struct SoundsPage {
     reloads: u64,
     focus: FocusHandle,
     add_button: FocusHandle,
-    /// The button that changes each sound.
-    change_buttons: HashMap<SoundId, FocusHandle>,
+    rows: HashMap<SoundId, RowKeys>,
     keys_to: Option<KeysTo<Place>>,
+    /// The sound you're deleting, and where the keys go after it.
+    going: Option<(SoundId, Place)>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -115,8 +123,9 @@ impl SoundsPage {
             reloads: 0,
             focus: cx.focus_handle(),
             add_button: cx.focus_handle().tab_stop(true),
-            change_buttons: HashMap::new(),
+            rows: HashMap::new(),
             keys_to: None,
+            going: None,
             _tasks: Vec::new(),
         }
     }
@@ -131,6 +140,16 @@ impl SoundsPage {
 
     pub(super) fn set_standing(&mut self, me: Standing, cx: &mut Context<Self>) {
         self.me = me;
+        let still = self
+            .form
+            .as_ref()
+            .is_none_or(|(form, _)| match &form.read(cx).what {
+                What::Add { .. } => self.may_add(),
+                What::Change(sound) => self.may_change(sound),
+            });
+        if !still {
+            self.close_form("You can't do that here any more.".into());
+        }
         cx.notify();
     }
 
@@ -181,16 +200,26 @@ impl SoundsPage {
                 What::Add { .. } => None,
             });
         if let Some(sound) = changing.filter(|s| !there(s.id)) {
-            self.form = None;
-            self.keys_to = Some(KeysTo::page().if_there());
-            self.notice = Some(Err(format!("{} was deleted.", sound.name)));
+            self.close_form(format!("{} was deleted.", sound.name));
         }
-        (self.change_buttons).retain(|id, _| there(*id));
+        if let Some((going, _)) = self.going.filter(|(going, _)| !there(*going)) {
+            self.went(going);
+        }
+        self.rows.retain(|id, _| there(*id));
         for sound in &sounds {
-            let button = || cx.focus_handle().tab_stop(true);
-            self.change_buttons.entry(sound.id).or_insert_with(button);
+            self.rows.entry(sound.id).or_insert_with(|| RowKeys {
+                play: cx.focus_handle().tab_stop(true),
+                change: cx.focus_handle().tab_stop(true),
+            });
         }
         self.sounds = Remote::Loaded(sounds);
+    }
+
+    /// The page inside closes by itself, and `why`.
+    fn close_form(&mut self, why: String) {
+        self.form = None;
+        self.keys_to = Some(KeysTo::page().if_there());
+        self.notice = Some(Err(why));
     }
 
     /// What's known stays: it may be only the connection.
@@ -204,6 +233,7 @@ impl SoundsPage {
     pub(super) fn left(&mut self, cx: &mut Context<Self>) {
         self.hearing.stop();
         self.notice = None;
+        self.keys_to = None;
         if let Some((form, _)) = &self.form {
             form.update(cx, |form, cx| {
                 form.hearing.stop();
@@ -257,6 +287,24 @@ impl SoundsPage {
         Some(form.read(cx).title())
     }
 
+    /// What leaving the page inside would lose, as a question, and what staying is called.
+    pub(super) fn loses(&self, cx: &gpui::App) -> Option<(Ask, &'static str)> {
+        let (form, _) = self.form.as_ref()?;
+        let form = form.read(cx);
+        let ask = match &form.what {
+            What::Add { .. } => asks::discard_sound(),
+            What::Change(sound) => asks::discard_sound_changes(sound.name.as_str()),
+        };
+        form.is_begun(cx).then_some((ask, "Keep it"))
+    }
+
+    /// Whether to leave is being asked: nothing is sent behind the question.
+    pub(super) fn asked_to_leave(&mut self, cx: &mut Context<Self>) {
+        if let Some((form, _)) = &self.form {
+            form.update(cx, |form, cx| form.stop_saving(cx));
+        }
+    }
+
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
         let Some((form, _)) = self.form.take() else {
             return;
@@ -268,9 +316,9 @@ impl SoundsPage {
         cx.notify();
     }
 
-    /// Make a sound, if you may add one and there's room.
+    /// Make a sound, if you may add one and there's room. One that's being made stays.
     pub(super) fn add(&mut self, cx: &mut Context<Self>) {
-        if self.may_add() && !self.is_full() {
+        if self.may_add() && !self.is_full() && self.loses(cx).is_none() {
             let what = What::Add {
                 workspace: self.workspace,
                 file: Default::default(),
@@ -289,8 +337,6 @@ impl SoundsPage {
         self.notice = None;
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let form = cx.new(|cx| SoundForm::new(rt, client, theme, what, cx));
-        cx.subscribe(&form, |_, _, Hear(sound), cx| cx.emit(Hear(sound.clone())))
-            .detach();
         let sub = cx.subscribe(&form, |this, _, event, cx| this.form_done(event, cx));
         self.form = Some((form, sub));
         self.keys_to = Some(KeysTo::place(Place::Form));
@@ -299,6 +345,9 @@ impl SoundsPage {
     }
 
     fn form_done(&mut self, event: &FormEvent, cx: &mut Context<Self>) {
+        if matches!(event, FormEvent::Left) {
+            return cx.emit(SoundsEvent::Back);
+        }
         self.go_back(cx);
         let said = match event {
             FormEvent::Left => return,
@@ -322,7 +371,8 @@ impl SoundsPage {
         let form = self.form.as_ref().map(|(form, _)| form.focus_handle(cx));
         let find = |place| match place {
             Place::Add => (!self.is_full()).then(|| self.add_button.clone()),
-            Place::Change(sound) => self.change_buttons.get(&sound).cloned(),
+            Place::Row(sound) => self.rows.get(&sound).map(|keys| keys.play.clone()),
+            Place::Change(sound) => self.rows.get(&sound).map(|keys| keys.change.clone()),
             Place::Form => form,
         };
         keys_to::hand(to, &self.focus, find, window, cx);
@@ -330,11 +380,11 @@ impl SoundsPage {
 
     // ---- doing something -----------------------------------------------------------------
 
-    /// Do `job`, one at a time; `said` is what's said when it went well.
+    /// Do `job`, one at a time, and `then` once it went well.
     fn act(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
-        said: Option<String>,
+        then: impl FnOnce(&mut Self) + 'static,
         cx: &mut Context<Self>,
     ) {
         if std::mem::replace(&mut self.busy, true) {
@@ -346,11 +396,11 @@ impl SoundsPage {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.notice = match result {
-                    Ok(Ok(())) => said.map(Ok),
-                    Ok(Err(e)) => Some(Err(errors::user_message(&e, "the server"))),
-                    Err(e) => Some(Err(e.to_string())),
-                };
+                match result {
+                    Ok(Ok(())) => then(this),
+                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
+                    Err(e) => this.notice = Some(Err(e.to_string())),
+                }
                 this.reload(cx);
                 cx.notify();
             });
@@ -364,7 +414,7 @@ impl SoundsPage {
         let on = !client.soundboard_is_on(workspace);
         self.act(
             async move { client.set_soundboard(workspace, on).await },
-            None,
+            |_| {},
             cx,
         );
     }
@@ -381,13 +431,8 @@ impl SoundsPage {
             let file = client.sound_file(id).await;
             file.map_err(|e| errors::user_message(&e, "the server"))
         };
-        self.hearing.start(
-            Some(id),
-            std::time::Duration::from_millis(sound.duration_ms.into()),
-            (&self.rt, &self.client),
-            file,
-            cx,
-        );
+        self.hearing
+            .start(Some(id), (&self.rt, &self.client), file, cx);
     }
 
     fn ask_to_delete(&mut self, sound: SoundDto, cx: &mut Context<Self>) {
@@ -396,14 +441,32 @@ impl SoundsPage {
             if this.hearing.is_of(sound.id) {
                 this.hearing.stop();
             }
-            let (client, sound) = (this.client.clone(), sound.clone());
-            let said = format!("{} is deleted.", sound.name);
+            let (client, removed) = (this.client.clone(), sound.clone());
+            this.going = Some((sound.id, this.after(sound.id)));
+            let sound = sound.clone();
             this.act(
-                async move { client.remove_sound(&sound).await },
-                Some(said),
+                async move { client.remove_sound(&removed).await },
+                move |this| {
+                    this.went(sound.id);
+                    this.notice = Some(Ok(format!("{} is deleted.", sound.name)));
+                },
                 cx,
             );
         });
         cx.emit(SoundsEvent::Confirm(confirmation));
+    }
+
+    /// Where the keys go once `sound` is gone: to the one after it, or to adding one.
+    fn after(&self, sound: SoundId) -> Place {
+        let mut from = (self.sounds.loaded().into_iter().flatten()).skip_while(|s| s.id != sound);
+        from.nth(1).map_or(Place::Add, |next| Place::Row(next.id))
+    }
+
+    /// `sound` is gone: said by the server's answer or by the list, whichever is first. The keys
+    /// go on from there.
+    fn went(&mut self, sound: SoundId) {
+        if let Some((_, next)) = self.going.take_if(|(going, _)| *going == sound) {
+            self.keys_to = Some(KeysTo::place(next).if_there());
+        }
     }
 }

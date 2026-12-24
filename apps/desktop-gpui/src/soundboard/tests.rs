@@ -2,6 +2,7 @@
 //! said.
 
 use gpui::{Focusable as _, Modifiers, MouseButton, TestAppContext, px, size};
+use yapp_client_core::call::CallQuiet;
 use yapp_client_core::{ConnectionState, HeldBack, KnownSounds};
 use yapp_domain::{ChannelId, ChannelMedium, Role, SoundId, SoundName, UserId};
 use yapp_protocol::http::VoiceStateDto;
@@ -440,4 +441,17 @@ fn whoever_may_add_sounds_gets_there_from_the_panel(cx: &mut TestAppContext) {
     });
     assert_eq!(inside, (RunPage::Sounds, Some("Add a sound".into())));
     assert_eq!(focused(&mut c.o), "Choose a file…");
+}
+
+#[gpui::test]
+fn unmuting_while_you_try_a_sound_says_why_the_call_hears_nothing(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let why = |c: &mut Call<'_>| c.o.shell(|s, _, _| s.unmuted_for_later());
+    assert_eq!(why(&mut c), None);
+    let quiet =
+        c.o.shell(|s, _, _| (s.client).quiet_call(CallQuiet::Microphone));
+    let until = "The call can't hear you until you stop listening";
+    assert_eq!(why(&mut c), Some(until));
+    drop(quiet);
+    assert_eq!(why(&mut c), None);
 }

@@ -126,7 +126,7 @@ impl Drop for Running {
 impl Pretend {
     /// What this test's thread gets from now on.
     #[cfg(test)]
-    pub(super) fn in_this_test(self) {
+    pub(crate) fn in_this_test(self) {
         IN_THIS_TEST.set(self);
     }
 

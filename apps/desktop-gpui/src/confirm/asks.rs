@@ -352,6 +352,24 @@ pub fn delete_emoji(name: &str, workspace: &str) -> Ask {
     }
 }
 
+/// Leaving a sound that's being made.
+pub fn discard_sound() -> Ask {
+    Ask {
+        title: "Discard this sound?".into(),
+        detail: "It hasn't been added yet.".into(),
+        action: "Discard",
+    }
+}
+
+/// Leaving a sound that got another name or emoji.
+pub fn discard_sound_changes(name: &str) -> Ask {
+    Ask {
+        title: format!("Discard your changes to {name}?"),
+        detail: "They haven't been saved yet.".into(),
+        action: "Discard",
+    }
+}
+
 /// Deleting the sound `name` from `workspace`'s soundboard.
 pub fn delete_sound(name: &str, workspace: &str) -> Ask {
     Ask {

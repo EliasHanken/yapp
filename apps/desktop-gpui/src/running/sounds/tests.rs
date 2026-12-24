@@ -10,9 +10,7 @@ use gpui::{
     Entity, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke, ParentElement as _,
     Render, Styled as _, TestAppContext, VisualTestContext, div, size,
 };
-use yapp_client_core::call::SoundToPlay;
 use yapp_domain::{ReactionEmoji, Role, SoundName, Switch, Switches};
-use yapp_media_livekit::soundboard::EvenSound;
 
 use super::form::Chosen;
 use super::*;
@@ -31,11 +29,13 @@ impl Render for Around {
     }
 }
 
+mod in_a_call;
+
 struct Page<'a> {
     view: Entity<SoundsPage>,
     cx: &'a mut VisualTestContext,
     client: ClientHandle,
-    heard: Rc<RefCell<Vec<SoundToPlay>>>,
+    asked: Rc<RefCell<Vec<SoundsEvent>>>,
     rt: tokio::runtime::Runtime,
     dir: tempfile::TempDir,
 }
@@ -109,11 +109,15 @@ fn page(cx: &mut TestAppContext, me: Standing) -> Page<'_> {
         focus: cx.focus_handle(),
     });
     let view = around.read_with(cx, |around, _| around.page.clone());
-    let heard = Rc::<RefCell<Vec<SoundToPlay>>>::default();
-    let hears = heard.clone();
+    let asked = Rc::<RefCell<Vec<SoundsEvent>>>::default();
+    let log = asked.clone();
     cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, Hear(sound): &Hear, _| {
-            hears.borrow_mut().push(sound.clone())
+        cx.subscribe(&view, move |_, event: &SoundsEvent, _| {
+            log.borrow_mut().push(match event {
+                SoundsEvent::Confirm(question) => SoundsEvent::Confirm(question.clone()),
+                SoundsEvent::Opened => SoundsEvent::Opened,
+                SoundsEvent::Back => SoundsEvent::Back,
+            })
         })
         .detach();
     });
@@ -121,7 +125,7 @@ fn page(cx: &mut TestAppContext, me: Standing) -> Page<'_> {
         view,
         cx,
         client,
-        heard,
+        asked,
         rt,
         dir,
     }
@@ -358,45 +362,6 @@ fn a_file_that_cant_be_used_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn you_hear_the_part_as_others_would_until_it_changes(cx: &mut TestAppContext) {
-    let mut p = page(cx, adds());
-    p.adding("horn.wav", 3_000);
-    p.click("sound-hear");
-    assert!(p.until(|p| p.heard.borrow().len() == 1));
-    let first = p.heard.borrow()[0].clone();
-    assert_eq!(first.volume, 1.0);
-    let length = EvenSound::read(&first.file).unwrap().length();
-    assert_eq!(length, Duration::from_secs(3));
-    assert!(p.labels("Button").contains(&"Stop".into()));
-    assert!(p.client.call_quiet().is_some(), "a call doesn't hear it");
-
-    p.keys("shift-tab shift-tab");
-    p.click("sound-length");
-    assert!(first.stop.is_stopped(), "that was another part");
-    assert!(p.labels("Button").contains(&"Hear it".into()));
-    assert!(p.client.call_quiet().is_none());
-
-    p.click("sound-hear");
-    assert!(p.until(|p| p.heard.borrow().len() == 2));
-    let second = p.heard.borrow()[1].clone();
-    assert!(!second.stop.is_stopped());
-    p.on(|p, cx| p.left(cx));
-    assert!(second.stop.is_stopped(), "nor once it's off the screen");
-}
-
-#[gpui::test]
-fn what_you_hear_is_over_by_itself(cx: &mut TestAppContext) {
-    let mut p = page(cx, adds());
-    p.adding("horn.wav", 1_000);
-    p.click("sound-hear");
-    assert!(p.until(|p| p.heard.borrow().len() == 1));
-    p.cx.executor().advance_clock(Duration::from_secs(2));
-    p.cx.run_until_parked();
-    assert!(p.labels("Button").contains(&"Hear it".into()));
-    assert!(p.client.call_quiet().is_none());
-}
-
-#[gpui::test]
 fn an_emoji_is_picked_beside_it_and_the_keys_come_back(cx: &mut TestAppContext) {
     let mut p = page(cx, adds());
     p.on(|p, cx| p.add(cx));
@@ -477,4 +442,110 @@ fn it_fits_the_narrowest_window(cx: &mut TestAppContext) {
     let picker = p.cx.debug_bounds("sound-emoji-picker").expect("open");
     let all = gpui::Bounds::new(Default::default(), room);
     assert!(all.contains(&picker.origin) && all.contains(&picker.bottom_right()));
+}
+
+#[gpui::test]
+fn what_would_be_lost_is_asked_about_first(cx: &mut TestAppContext) {
+    let mut p = page(cx, adds());
+    let horn = sound("Horn", Some(p.client.user_id()));
+    p.arrive(vec![horn.clone()]);
+    let asks = |p: &mut Page<'_>| {
+        let loses = p.view.read_with(p.cx, |p, cx| p.loses(cx));
+        loses.map(|(ask, stay)| (ask.title, stay))
+    };
+    p.on(|p, cx| p.add(cx));
+    assert_eq!(asks(&mut p), None, "nothing's there yet");
+    p.on(|p, cx| p.go_back(cx));
+    p.adding("bell.wav", 1_000);
+    let discard = ("Discard this sound?".to_owned(), "Keep it");
+    assert_eq!(asks(&mut p), Some(discard));
+    p.on(|p, cx| p.add(cx));
+    assert!(p.part().is_some(), "Add a sound… keeps the one there is");
+
+    p.on(|p, cx| p.go_back(cx));
+    p.on(|p, cx| p.change(horn, cx));
+    assert_eq!(asks(&mut p), None, "as it was");
+    p.on_form(|f, cx| f.name.update(cx, |name, cx| name.set_text("Honk", cx)));
+    let discard = ("Discard your changes to Horn?".to_owned(), "Keep it");
+    assert_eq!(asks(&mut p), Some(discard));
+}
+
+#[gpui::test]
+fn cancel_while_it_is_sent_gives_it_up(cx: &mut TestAppContext) {
+    let mut p = page(cx, adds());
+    p.adding("bell.wav", 5_000);
+    p.click("sound-may-share");
+    p.click("sound-save");
+    assert!(p.labels("Button").contains(&"Saving…".into()));
+    p.asked.borrow_mut().clear();
+    p.click("sound-cancel");
+    let asked = p.asked.borrow_mut().pop();
+    assert!(
+        matches!(asked, Some(SoundsEvent::Back)),
+        "the panel's to ask"
+    );
+    p.on(|p, cx| p.asked_to_leave(cx));
+    assert!(p.labels("Button").contains(&"Add sound".into()));
+    // There's no server: had it gone on, it would have said so.
+    crate::form::testing::run_jobs(&p.rt, p.cx);
+    assert_eq!(p.problem(), None);
+    assert!(p.part().is_some(), "it's all there, to add after all");
+}
+
+#[gpui::test]
+fn someone_who_may_not_any_more_finds_it_closed(cx: &mut TestAppContext) {
+    let member = Standing::built_in(Role::Member);
+    let mut p = page(cx, adds());
+    let horn = sound("Horn", Some(p.client.user_id()));
+    p.arrive(vec![horn.clone()]);
+    p.adding("bell.wav", 1_000);
+    p.on(|p, cx| p.set_standing(adds(), cx));
+    assert!(p.form().is_some(), "nothing changed");
+    p.on(|p, cx| p.set_standing(member, cx));
+    assert!(p.form().is_none());
+    let said = "You can't do that here any more.";
+    assert!(p.labels("Alert").contains(&said.into()));
+
+    p.on(|p, cx| p.set_standing(adds(), cx));
+    p.on(|p, cx| p.change(horn, cx));
+    p.on(|p, cx| p.set_standing(member, cx));
+    assert!(p.form().is_none());
+}
+
+/// Whoever manages the workspace, without the switch for emoji.
+#[gpui::test]
+fn whoever_manages_the_workspace_changes_all_and_adds_none(cx: &mut TestAppContext) {
+    let manages = Switches::of(&[Switch::ManageWorkspace]);
+    let mut p = page(cx, Standing::new(Role::Member, Switches::NONE, manages));
+    p.arrive(vec![sound("Horn", Some(UserId::new()))]);
+    let buttons = p.labels("Button");
+    assert!(buttons.contains(&"Change Horn".into()));
+    assert!(buttons.contains(&"Delete Horn".into()));
+    assert!(p.cx.debug_bounds("sound-add").is_none());
+}
+
+#[gpui::test]
+fn after_deleting_one_the_keys_are_on_the_next(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner));
+    let sounds = ["Horn", "Gong", "Door"].map(|name| sound(name, None));
+    p.arrive(sounds.to_vec());
+    let delete = |p: &mut Page<'_>, gone: usize, left: Vec<SoundDto>| {
+        let sound = sounds[gone].clone();
+        let had = p
+            .view
+            .read_with(p.cx, |p, _| p.rows[&sound.id].change.clone());
+        p.cx.update(|window, cx| window.focus(&had, cx));
+        p.on(|p, cx| p.ask_to_delete(sound, cx));
+        let Some(SoundsEvent::Confirm(question)) = p.asked.borrow_mut().pop() else {
+            panic!("it asks");
+        };
+        p.cx.update(|window, cx| (question.on_yes)(window, cx));
+        // The list says so before the answer is there.
+        p.arrive(left);
+    };
+    delete(&mut p, 1, vec![sounds[0].clone(), sounds[2].clone()]);
+    assert_eq!(p.focused().as_deref(), Some("Hear Door yourself"));
+    p.on(|p, _| p.busy = false);
+    delete(&mut p, 2, vec![sounds[0].clone()]);
+    assert_eq!(p.focused().as_deref(), Some("Add a sound…"));
 }

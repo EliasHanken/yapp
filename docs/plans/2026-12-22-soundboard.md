@@ -178,18 +178,21 @@ routes):
 are its second part.
 - **Run › Sounds**, beside Emoji, for whoever may add emoji or manages the workspace: the switch,
   and the sounds with who added each. Hearing one there is for you alone, on your speakers, as
-  loud as everyone else hears it; a call you're in doesn't hear you meanwhile. Changing one is
-  its name and emoji. Deleting asks first, as with emoji: there's no undo, as the server keeps
+  loud as everyone else hears it; a call you're in doesn't hear you until the last of it has left
+  the speakers. Changing one is its name and emoji. Deleting asks first, as with emoji: there's no undo, as the server keeps
   no copy.
 - **Adding is a page inside Sounds** ("‹ Sounds › Add a sound"), not a window of its own.
   "Add a sound…" in the call's panel leads there.
 - **Files:** WAV (8 to 32 bits, up to 8 channels, 8 to 192 kHz) and Ogg Opus of one or two
-  channels, up to 64 MB and 5 minutes. MP3 is told apart and turned down in words; it needs a
-  library (question 1), and so would Ogg Vorbis, which is what many `.ogg` files are.
+  channels, up to 64 MB and 5 minutes. MP3 and Ogg Vorbis, which is what
+  many `.ogg` files are, are told apart and turned down in words; each needs a library
+  (question 1). So is Opus in surround.
 - **The part** is where it starts and how long it is, in tenths of a second: two sliders, the
   first over the file's drawing. In a file of minutes the pointer is coarse; the keys aren't.
 - **What is sent** is always a file the app makes of that part: nothing of the original's name or
   tags is in it. The name offered is the file's, to change before it's added.
+- **Leaving one half made** asks once, whichever way: Back, Cancel, Escape, a click outside.
+  While it's being sent that gives it up.
 - The emoji is picked in the picker reactions use, with standard ones only: one of the
   workspace's own could be deleted under the sound.
 
@@ -213,9 +216,14 @@ are its second part.
    call's panel.
 10. The same from "Add a sound…" in the call's panel, with someone else in the call: they hear
     neither the sound you try nor you while it plays.
-11. An MP3, a photo renamed `.wav`, a file of ten minutes: each says why not.
-12. Hear one in the list, and in a call: as loud both times. Change its name, then delete it while
+11. Leave one half made, each way out; and unmute in a call while you try one.
+12. An MP3, a photo renamed `.wav`, a file of ten minutes: each says why not.
+13. Hear one in the list, and in a call: as loud both times. Change its name, then delete it while
     someone has the panel open.
+
+The app picks files by itself with `YAPP_TEST_PICK=/a.wav:/b.mp3` (docs/running.md): one of them
+each time it's asked, in turn. With `YAPP_TEST_MICROPHONE=1` too nothing is heard, and the rest
+goes as it does with speakers.
 
 **Tests:** a full-scale square wave and a whisper-quiet clip end at the same loudness; two presses
 at once give one sound; someone muted for everyone is refused; a blocked pair gets no frame.

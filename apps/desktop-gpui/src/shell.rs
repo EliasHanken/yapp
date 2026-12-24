@@ -2174,7 +2174,6 @@ impl Shell {
                     RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                     RunEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
                     RunEvent::AppsChanged => this.apps_changed(cx),
-                    RunEvent::Hear(sound) => this.play_to_you(sound.clone()),
                     RunEvent::Dismiss => this.leave_modal(window, cx),
                     // The rest have a place of their own, which it gives way to.
                     other => {
@@ -2223,7 +2222,6 @@ impl Shell {
             RunEvent::Confirm(_)
             | RunEvent::TryOut(_)
             | RunEvent::AppsChanged
-            | RunEvent::Hear(_)
             | RunEvent::Dismiss => {}
         }
     }

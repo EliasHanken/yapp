@@ -198,18 +198,19 @@ impl SoundForm {
 
     fn render_buttons(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let done = match (&self.what, self.saving) {
+        let done = match (&self.what, self.is_saving()) {
             (_, true) => "Saving…",
             (What::Add { .. }, false) => "Add sound",
             (What::Change(_), false) => "Save",
         };
-        let ready = !self.saving && self.ready(cx).is_ok();
+        let ready = !self.is_saving() && self.ready(cx).is_ok();
         div()
             .flex()
             .justify_end()
             .gap(Theme::space(2))
             .child(
                 secondary_button("sound-cancel", "Cancel", &t)
+                    .debug_selector(|| "sound-cancel".into())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Left))),
             )
             // Before everything is there it says what's missing.

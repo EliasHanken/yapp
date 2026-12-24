@@ -17,7 +17,6 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
-use yapp_client_core::call::SoundToPlay;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
@@ -124,8 +123,6 @@ pub enum RunEvent {
     LetBackIn(UserDto, (ChannelId, String)),
     /// Ask how long they're kept out of it from now on. The term is what holds now.
     KeepOutFor(UserDto, (ChannelId, String), Term),
-    /// Play this to you alone (Sounds).
-    Hear(SoundToPlay),
 }
 
 impl EventEmitter<RunEvent> for RunPanel {}
@@ -1396,12 +1393,28 @@ impl Paged for RunPanel {
         }
     }
 
+    fn loses(&self, cx: &App) -> Option<(Ask, &'static str)> {
+        if let (RunPage::Sounds, Some(sounds)) = (self.frame.tab, &self.setup.sounds) {
+            return sounds.read(cx).loses(cx);
+        }
+        (self.has_uncopied(cx)).then(crate::paged::uncopied)
+    }
+
+    fn asked_to_leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(sounds) = &self.setup.sounds {
+            sounds.update(cx, |page, cx| page.asked_to_leave(cx));
+        }
+    }
+
     fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
         if let Some(apps) = &self.setup.apps {
             apps.update(cx, |page, cx| page.forget_handover(cx));
         }
         if let Some(webhooks) = &self.setup.webhooks {
             webhooks.update(cx, |page, cx| page.forget_shown(cx));
+        }
+        if self.frame.tab == RunPage::Sounds {
+            self.leave_inner_page(cx);
         }
     }
 

@@ -11,6 +11,7 @@ use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
+mod half_made;
 mod inside;
 mod look;
 mod secrets;

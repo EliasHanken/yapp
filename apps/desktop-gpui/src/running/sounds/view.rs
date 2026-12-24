@@ -177,12 +177,13 @@ impl SoundsPage {
         let heard = sound.clone();
         let play = IconButton::new(button_id("play"), glyph, says)
             .build(&t)
+            .when_some(self.rows.get(&id), |d, keys| d.track_focus(&keys.play))
             .on_click(cx.listener(move |this, _, _, cx| this.hear(&heard, cx)));
         let yours = self.may_change(sound).then(|| {
             let (changed, deleted) = (sound.clone(), sound.clone());
             let change = IconButton::new(button_id("change"), Icon::Edit, format!("Change {name}"))
                 .build(&t)
-                .when_some(self.change_buttons.get(&id), |d, keys| d.track_focus(keys))
+                .when_some(self.rows.get(&id), |d, keys| d.track_focus(&keys.change))
                 .on_click(cx.listener(move |this, _, _, cx| this.change(changed.clone(), cx)));
             let delete =
                 IconButton::new(button_id("delete"), Icon::Delete, format!("Delete {name}"))

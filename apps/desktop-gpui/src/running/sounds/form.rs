@@ -14,11 +14,12 @@ use yapp_domain::{MAX_SOUND_NAME_CHARS, ReactionEmoji, SoundName, WorkspaceId};
 use yapp_media_livekit::soundboard::{NoSound, Original};
 use yapp_protocol::soundboard::SoundDto;
 
-use super::hearing::{Hear, Hearing, Hears};
+use super::hearing::{Hearing, Hears};
 use super::part::{BARS, Part};
 use crate::emoji_picker::{EmojiEvent, EmojiPicker, Kind, Offer};
 use crate::errors;
 use crate::file_dialog;
+use crate::job::Job;
 use crate::popover::PopoverToggle;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
@@ -32,7 +33,6 @@ pub(super) enum FormEvent {
 }
 
 impl EventEmitter<FormEvent> for SoundForm {}
-impl EventEmitter<Hear> for SoundForm {}
 
 impl Hears for SoundForm {
     fn hearing(&mut self) -> &mut Hearing {
@@ -57,14 +57,19 @@ pub(super) struct SoundForm {
     pub(super) hearing: Hearing,
     /// Why the last thing you asked for didn't work.
     pub(super) problem: Option<String>,
-    pub(super) saving: bool,
     pub(super) choose: FocusHandle,
     pub(super) pick_emoji: FocusHandle,
     _subs: Vec<Subscription>,
     _choosing: Option<Task<()>>,
     /// Apart from choosing: asking for another file and changing your mind keeps this one.
     _reading: Option<Task<()>>,
-    _saving: Option<Task<()>>,
+    saving: Option<Saving>,
+}
+
+/// It's being sent; given up when this is dropped.
+struct Saving {
+    _job: Job,
+    _task: Task<()>,
 }
 
 pub(super) enum What {
@@ -173,13 +178,12 @@ impl SoundForm {
             picks: PopoverToggle::default(),
             hearing: Hearing::default(),
             problem: None,
-            saving: false,
             choose: cx.focus_handle().tab_stop(true),
             pick_emoji: cx.focus_handle().tab_stop(true),
             _subs: subs,
             _choosing: None,
             _reading: None,
-            _saving: None,
+            saving: None,
         }
     }
 
@@ -220,6 +224,12 @@ impl SoundForm {
             } => Some(read),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_no_problem(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        cx.notify();
     }
 
     // ---- the file ----------------------------------------------------------------------
@@ -310,8 +320,7 @@ impl SoundForm {
         let (original, part) = (read.original.clone(), read.part);
         self.problem = None;
         let cut = async move { cut(original, part).await.map(Arc::from) };
-        self.hearing
-            .start(None, part.length(), (&self.rt, &self.client), cut, cx);
+        self.hearing.start(None, (&self.rt, &self.client), cut, cx);
     }
 
     // ---- what it's called --------------------------------------------------------------
@@ -378,6 +387,20 @@ impl SoundForm {
         }
     }
 
+    /// Whether there's something here that would be lost.
+    pub(super) fn is_begun(&self, cx: &App) -> bool {
+        let name = self.name.read(cx).text();
+        match &self.what {
+            What::Add {
+                file, may_share, ..
+            } => {
+                let nothing_yet = matches!(file, Chosen::None) && name.trim().is_empty();
+                !nothing_yet || self.emoji.is_some() || *may_share
+            }
+            What::Change(sound) => name != sound.name.as_str() || self.emoji != sound.emoji,
+        }
+    }
+
     // ---- saving ------------------------------------------------------------------------
 
     /// The name it's to have, or what is still missing.
@@ -400,8 +423,18 @@ impl SoundForm {
         }
     }
 
+    pub(super) fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Give up sending it: the server drops what it didn't get whole.
+    pub(super) fn stop_saving(&mut self, cx: &mut Context<Self>) {
+        self.saving = None;
+        cx.notify();
+    }
+
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.is_saving() {
             return;
         }
         let name = match self.ready(cx) {
@@ -436,18 +469,23 @@ impl SoundForm {
             }
             What::Add { .. } => return,
         };
-        (self.saving, self.problem) = (true, None);
-        self._saving = Some(cx.spawn(async move |this, cx| {
+        self.problem = None;
+        let sending = Job(job.abort_handle());
+        let task = cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
-                this.saving = false;
+                this.saving = None;
                 match result {
                     Ok(done) => cx.emit(done),
                     Err(why) => this.problem = Some(why),
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.saving = Some(Saving {
+            _job: sending,
+            _task: task,
+        });
         cx.notify();
     }
 }

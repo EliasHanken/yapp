@@ -58,6 +58,14 @@ impl Open {
 }
 
 impl Devices {
+    /// Whether nothing real is opened.
+    pub(crate) fn is_pretend(&self) -> bool {
+        #[cfg(any(test, debug_assertions))]
+        return self.pretend.is_some();
+        #[cfg(not(any(test, debug_assertions)))]
+        false
+    }
+
     /// As chosen in Settings now.
     pub(crate) fn chosen(client: &ClientHandle) -> Devices {
         let devices = client.audio_devices();
