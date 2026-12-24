@@ -9,7 +9,7 @@
 //! Audio comes from one of two places:
 //! - [`LiveKitEngine::devices`]: the microphone and speakers, through libwebrtc's own
 //!   device module (`PlatformAudio`). Echo cancellation runs on what it captures, then
-//!   noise suppression as the call's preset says and automatic gain (`noise`). This is
+//!   noise suppression as the call's preset says and a steady volume (`noise`). This is
 //!   what the desktop app uses.
 //! - [`LiveKitEngine::headless`]: no devices, for bots and tests. What it says and hears
 //!   are functions ([`Headless`]); nothing here touches a microphone, so no OS permission
@@ -137,8 +137,8 @@ enum Audio {
 }
 
 impl LiveKitEngine {
-    /// Calls with the microphone and speakers, with echo cancellation, automatic gain and
-    /// the call's noise suppression.
+    /// Calls with the microphone and speakers, with echo cancellation, a steady volume
+    /// and the call's noise suppression.
     /// Shares capture with this platform's capturer ([`capture::platform`]), and the
     /// camera opens this platform's cameras ([`capture::cameras`]), if it has them.
     pub fn devices() -> Self {

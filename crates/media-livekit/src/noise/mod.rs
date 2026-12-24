@@ -9,8 +9,9 @@
 //!   post-processing hook (third_party/README.md).
 //!
 //! Then, for all three, the same steady volume ([`near`]), also in [`CaptureNoise`]; with
-//! Strong it turns the people around you down too. The device module's own gain control
-//! stays off: it would run before the model and lift the noise that then has to be fought,
+//! Strong it turns the people around you down too. Last of all comes the line you may have
+//! set yourself ([`line`]), whatever the preset and whatever else failed. The device
+//! module's own gain control stays off: it would run before the model and lift the noise that then has to be fought,
 //! it moves the system's microphone volume, and with one volume throughout, changing the
 //! preset doesn't change how loud you are.
 //!
@@ -53,6 +54,7 @@
 //! as captured, and from then on it reports that it gave up, so the call hands
 //! suppression back to libwebrtc (Standard) instead of sending the raw microphone as
 //! Strong. The volume goes on, unless it's the volume that panicked: then only it stops.
+//! If the line did, silence goes out instead of what it was to keep back.
 //!
 //! Headless calls (bots, tests) have no audio processing module: their audio goes
 //! through [`CaptureNoise`] directly, so Strong runs the same model there; Off and
@@ -69,6 +71,7 @@ pub(crate) mod dfn3;
 mod frames;
 #[cfg(test)]
 pub(crate) mod gain_tests;
+mod line;
 pub(crate) mod monitor;
 mod near;
 #[cfg(test)]

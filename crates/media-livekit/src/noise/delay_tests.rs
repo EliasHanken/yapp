@@ -49,7 +49,7 @@ const BURSTS: Bursts = Bursts {
     every: 50,
     length: 10,
 };
-/// Bursts not measured (gain control and the suppressors start from nothing), and
+/// Bursts not measured (the volume and the suppressors start from nothing), and
 /// bursts measured.
 const WARM_UP: usize = 2;
 const MEASURED: usize = 6;

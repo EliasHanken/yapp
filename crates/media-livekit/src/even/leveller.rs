@@ -39,7 +39,7 @@ const AT_FIRST: f32 = -24.0;
 /// go on around someone who only listens; or, before they were ever heard, their first few
 /// sentences.
 const THEM_AFTER_ALL: u32 = 6_000;
-const THEM_AT_FIRST: u32 = 60;
+const THEM_AT_FIRST: u32 = 150;
 /// Each frame of their own takes this many of the softer ones off the count.
 const A_WORD_OF_THEIRS: u32 = 10;
 

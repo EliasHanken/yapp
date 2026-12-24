@@ -163,7 +163,7 @@ mod tests {
         assert_eq!(
             explain(Strong),
             "Strong: ML noise suppression removes keyboards and street noise. People talking \
-             around you are still heard. Adds about 30 ms of delay."
+             further away than you are turned down, not silenced. Adds about 30 ms of delay."
         );
         assert_eq!(
             explain(Standard),

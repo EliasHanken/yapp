@@ -9,8 +9,8 @@
 //!   isn't sure, it stays as it is. [`judge`] decides.
 //! - **A little of the raw voice under yours** while you talk ([`UNDER`]), which fills in
 //!   what the model takes out of a voice by mistake.
-//! - **A line you set yourself** instead of all that judging ([`line`]), with any preset:
-//!   under it you send silence.
+//!
+//! With a line you set yourself ([`super::line`]) nobody is turned down here: it decides.
 //!
 //! It adds no delay: Strong's result comes 30 ms after the microphone's sound, and what
 //! the microphone hears opens it that much ahead. It works in place, on the audio thread,
@@ -21,14 +21,12 @@
 mod echo;
 mod judge;
 mod levels;
-mod line;
 
 use yapp_client_core::call::VoiceLevel;
 
 use crate::even::{Hearing, Turn};
 use echo::Echo;
 use judge::{Heard, Judge};
-use line::Line;
 
 /// The most a call turns you up, in dB: with the listener's levelling (`crate::even`),
 /// enough for a very quiet microphone (-40 dBFS). More would lift the room with it.
@@ -58,10 +56,10 @@ const SHUT: u32 = 30;
 /// How a frame is to be treated.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct How {
-    /// Turn down the people around you: with Strong.
+    /// Strong cleaned it: how it echoes says who talks, and a little raw voice goes under.
+    pub(crate) strong: bool,
+    /// And the people around you are to be turned down.
     pub(crate) only_you: bool,
-    /// Send silence under this, in dBFS, instead.
-    pub(crate) silent_below: Option<i8>,
     /// How much later than what the microphone heard the frame is, in samples; `None` if
     /// that isn't known to the sample, and then no raw voice goes under it.
     pub(crate) late: Option<usize>,
@@ -83,7 +81,6 @@ pub(crate) struct Near {
     past: Vec<f32>,
     /// The share of it under the voice now.
     under: f32,
-    line: Line,
     /// Frames of nothing at all until now.
     shut: u32,
     /// One frame as 16-bit PCM.
@@ -104,7 +101,6 @@ impl Near {
             turn: Turn::default(),
             past: Vec::new(),
             under: 0.0,
-            line: Line::default(),
             shut: 0,
             pcm: Vec::new(),
         }
@@ -136,12 +132,6 @@ impl Near {
         self.judge.sure_level()
     }
 
-    /// The loudest of the last frame before the line you set, in PCM: what a meter with
-    /// that line on it should show.
-    pub(crate) fn before_the_line(&self) -> f32 {
-        self.line.heard()
-    }
-
     /// The microphone was shut, or stopped, until now: what comes next is you, as nobody
     /// opens it for someone else.
     pub(crate) fn opened(&mut self) {
@@ -166,7 +156,7 @@ impl Near {
         }
 
         let voice = self.hearing.hear(self.rate, 1, &self.pcm);
-        let echo = how.only_you.then(|| {
+        let echo = how.strong.then(|| {
             self.echo.hear(samples);
             &self.echo
         });
@@ -182,11 +172,8 @@ impl Near {
         {
             self.volume += (self.wanted(level) - self.volume).clamp(-DOWN, UP);
         }
-        let down = match how.only_you && how.silent_below.is_none() {
-            true => said.down,
-            false => 0.0,
-        };
-        let talking = how.only_you && said.you_talk && down == 0.0;
+        let down = if how.only_you { said.down } else { 0.0 };
+        let talking = how.strong && said.you_talk && down == 0.0;
         self.put_under(if talking { how.late } else { None }, how.late);
 
         let wanted = 10_f32.powf((self.volume - down) / 20.0);
@@ -199,7 +186,6 @@ impl Near {
         for (s, p) in samples.iter_mut().zip(&self.pcm) {
             *s = f32::from(*p);
         }
-        self.line.hold(how.silent_below, samples);
     }
 
     /// Puts a little of what the microphone heard, `late` samples ago, under the frame:

@@ -1,8 +1,8 @@
 //! Everyone equally loud: each person's voice is evened out as you hear it, so nobody
 //! whispers while someone else shouts. On your side only; nothing they send changes.
 //!
-//! Their own app already runs automatic gain on their microphone (`crate::noise`), but
-//! only a little, as it lifts the people around them too. This does the rest: people it
+//! Their own app already turns them up from how loud they usually are (`crate::noise`),
+//! but only so far, as the people around them come up too. This does the rest: people it
 //! leaves quiet or loud (a quiet or far-away microphone, noise suppression that eats at
 //! the voice), bots, and apps without it.
 //!

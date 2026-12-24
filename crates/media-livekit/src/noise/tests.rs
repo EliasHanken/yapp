@@ -885,7 +885,7 @@ fn cost_per_frame() {
     report("RNNoise", delay, false, &mut |i, o| rnnoise.process(i, o));
 
     // The audio thread's side of Strong, as it runs in a call: DFN3 handed over, and
-    // gain control.
+    // the volume.
     let (mut processor, control) = CaptureNoise::new(Some(IN_A_CALL));
     control.offer_dfn3(Ok(offloaded_dfn3(clock::system())));
     control.want(true);

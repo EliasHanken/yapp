@@ -21,6 +21,7 @@ use super::budget::Budget;
 use super::clock::{self, Clock, SharedClock};
 use super::dfn3::Dfn3;
 use super::frames::{Counters, FrameCounts};
+use super::line::Line;
 use super::near::{How, Near};
 use super::offload::{Offloaded, Timely};
 use super::resample::Resampler;
@@ -142,6 +143,9 @@ struct Shared {
     frames: Counters,
     /// The line you set yourself, in dBFS, or [`NO_LINE`].
     silent_below: AtomicI16,
+    /// The line panicked: silence goes out while there's one. The call clears it to have
+    /// the processor try a fresh one.
+    line_failed: AtomicBool,
     /// The microphone in use, and how loud you were known to be at it ([`pack_level`]).
     microphone: AtomicU32,
     /// How loud you turned out to be, and at which microphone.
@@ -230,6 +234,17 @@ impl NoiseControl {
         self.0.silent_below.store(line, Ordering::SeqCst);
     }
 
+    /// Whether nothing goes out because the line itself failed.
+    pub(crate) fn is_silenced(&self) -> bool {
+        self.0.line_failed.load(Ordering::SeqCst)
+            && self.0.silent_below.load(Ordering::SeqCst) != NO_LINE
+    }
+
+    /// Give a line that failed another chance.
+    pub(crate) fn try_the_line_again(&self) {
+        self.0.line_failed.store(false, Ordering::SeqCst);
+    }
+
     /// Another microphone from now on, at which you're usually this loud, if known.
     pub(crate) fn new_microphone(&self, level: Option<VoiceLevel>) {
         let next = |n| Some(pack_level(unpack_level(n).0.wrapping_add(1), level));
@@ -280,6 +295,10 @@ pub(crate) struct CaptureNoise {
     near: Option<Near>,
     /// It panicked: off for good, whatever the suppressors do.
     near_broken: bool,
+    /// The line you set, last of all. Not a part of `near`: it holds when that fails.
+    line: Line,
+    /// It panicked, and wasn't started afresh yet.
+    line_broken: bool,
     /// [`Shared::microphone`] as last seen.
     microphone: u32,
     dfn3_budget: Budget,
@@ -340,6 +359,7 @@ impl CaptureNoise {
             clock,
             frames: Counters::default(),
             silent_below: AtomicI16::new(NO_LINE),
+            line_failed: AtomicBool::new(false),
             microphone: AtomicU32::new(pack_level(0, None)),
             learned: AtomicU32::new(pack_level(0, None)),
         });
@@ -349,6 +369,8 @@ impl CaptureNoise {
             dfn3: None,
             near: volume.map(Near::new),
             near_broken: false,
+            line: Line::default(),
+            line_broken: false,
             microphone: pack_level(0, None),
             dfn3_budget: Budget::default(),
             rnnoise_budget: Budget::default(),
@@ -396,11 +418,27 @@ impl CaptureNoise {
         self
     }
 
-    /// The loudest of the last frame before the line you set, from 0 to 1, if there's a
-    /// volume here: what a meter with that line on it should show.
-    pub(crate) fn before_the_line(&self) -> Option<f32> {
-        let near = self.near.as_ref().filter(|_| !self.near_broken);
-        near.map(|near| near.before_the_line() / 32_768.0)
+    /// With `line` in its own's place.
+    #[cfg(test)]
+    pub(super) fn with_line(mut self, line: Line) -> CaptureNoise {
+        self.line = line;
+        self
+    }
+
+    /// With a line set, the loudest of the last frame as it judged it, from 0 to 1: what a
+    /// meter with that line on it should show.
+    pub(crate) fn judged_by_the_line(&self) -> Option<f32> {
+        self.silent_below()?;
+        Some(if self.line_broken {
+            0.0
+        } else {
+            self.line.heard() / 32_768.0
+        })
+    }
+
+    /// The line you set, in dBFS.
+    fn silent_below(&self) -> Option<i8> {
+        i8::try_from(self.shared.silent_below.load(Ordering::SeqCst)).ok()
     }
 
     /// The capture is at `rate` from now on. Allocates: not per frame.
@@ -430,7 +468,8 @@ impl CaptureNoise {
     /// [`Running::GaveUp`], so the call hands noise suppression back to libwebrtc
     /// (Standard) rather than send the microphone unsuppressed while it says Strong. The
     /// volume goes on, so a quiet voice stays as loud. In [`Near`]: audio goes out without
-    /// it from then on, and suppression goes on.
+    /// it from then on, and suppression goes on. In the line you set: silence goes out,
+    /// while there's one, as what it keeps back must not.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
         let keep = self.captured.len() == samples.len();
         if keep {
@@ -444,10 +483,17 @@ impl CaptureNoise {
             }
             Running::GaveUp
         });
+        let below = self.silent_below();
+        // Before the volume: the line means the same however far you're turned up.
+        self.run_line(|line| line.judge(below, samples));
         // The same on every preset's result: it keeps what it learned of a voice when the
         // preset changes or falls back, so nothing jumps.
         if keep {
-            self.near(samples);
+            self.near(samples, below.is_none());
+        }
+        self.run_line(|line| line.hold(samples));
+        if self.line_broken && below.is_some() {
+            samples.fill(0.0);
         }
         let why = self.why(running);
         self.shared
@@ -491,18 +537,36 @@ impl CaptureNoise {
         self.broken = true;
     }
 
-    /// The volume, and the people around you, on the frame `samples` became.
-    fn near(&mut self, samples: &mut [f32]) {
+    /// Runs `with` on the line you set. Once it panicked it doesn't run until the call has
+    /// it tried again ([`NoiseControl::try_the_line_again`]).
+    fn run_line(&mut self, with: impl FnOnce(&mut Line)) {
+        if self.line_broken {
+            if self.shared.line_failed.load(Ordering::SeqCst) {
+                return;
+            }
+            self.line = Line::default();
+            self.line_broken = false;
+        }
+        if panic::catch_unwind(AssertUnwindSafe(|| with(&mut self.line))).is_err() {
+            tracing::error!("the input sensitivity panicked; silence goes out in its place");
+            self.line_broken = true;
+            self.shared.line_failed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The volume, and the people around you if they're to be `turned_down`, on the frame
+    /// `samples` became.
+    fn near(&mut self, samples: &mut [f32], turned_down: bool) {
         let microphone = self.shared.microphone.load(Ordering::SeqCst);
         if microphone != self.microphone {
             self.microphone = microphone;
             let (_, level) = unpack_level(microphone);
             self.run_near(|near, _| near.new_microphone(level));
         }
-        let line = self.shared.silent_below.load(Ordering::SeqCst);
+        let strong = self.shared.wanted.load(Ordering::SeqCst);
         let how = How {
-            only_you: self.shared.wanted.load(Ordering::SeqCst),
-            silent_below: i8::try_from(line).ok(),
+            strong,
+            only_you: strong && turned_down,
             late: match self.used {
                 Used::Dfn3 => Some(super::dfn3::DELAY),
                 Used::Light if self.resamplers.is_none() => Some(self.light.delay()),
@@ -651,6 +715,9 @@ impl CaptureProcessor for CaptureNoise {
             }
         } else if self.first_channel.len() == samples.len() {
             samples.copy_from_slice(&self.first_channel);
+        } else if self.silent_below().is_some() {
+            // It would pass the line by.
+            samples.fill(0.0);
         }
     }
 }

@@ -147,7 +147,7 @@ impl LiveKitCall {
                     .await
                     .map_err(|e| CallError::Devices(format!("opening them stopped: {e}")))??;
                 // Our processor goes after echo cancellation in what the device module
-                // captures, with gain control after it, and the gate last.
+                // captures, with the volume and your line after it, and the mute gate last.
                 let (processor, control) = CaptureNoise::new(Some(IN_A_CALL));
                 let hook = Hook::install(Gated::new(processor, gate.clone()));
                 (
@@ -177,6 +177,8 @@ impl LiveKitCall {
                 )
             }
         };
+        // Before there's a track: the first sound of every new connection keeps to it.
+        control.silent_below(controls.silent_below);
         let devices_opened = devices.is_some().then(|| started.elapsed());
         let track = LocalAudioTrack::create_audio_track("microphone", source);
         // Muted before it is published, so a muted join never sends a sound.
@@ -194,7 +196,6 @@ impl LiveKitCall {
             controls.noise_suppression,
             events.clone(),
         );
-        noise.silent_below(controls.silent_below);
         let mut options = room_options();
         if pass.microphone {
             options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
@@ -346,9 +347,10 @@ impl LiveKitCall {
 
 impl Call for LiveKitCall {
     fn apply(&self, controls: CallControls) {
+        // Before the microphone may open.
+        self.noise.silent_below(controls.silent_below);
         self.microphone.send(controls.send);
         self.noise.apply(controls.noise_suppression);
-        self.noise.silent_below(controls.silent_below);
         self.voices.set_on(controls.even_voices);
         self.own_volumes.deafen(&self.room, controls.deafened);
         self.share_sounds.deafen(&self.room, controls.deafened);
@@ -363,6 +365,7 @@ impl Call for LiveKitCall {
     }
 
     fn bring_microphone_back(&self) {
+        self.noise.try_the_line_again();
         self.microphone.look();
     }
 
@@ -822,7 +825,7 @@ fn microphone_publish_options() -> TrackPublishOptions {
 
 /// Sets libwebrtc's part of a noise suppression chain on the microphone track: its own
 /// suppressor, which runs in the device module's audio processing. Echo cancellation
-/// stays on. Its gain control stays off: ours runs instead (`crate::noise`).
+/// stays on. Its gain control stays off: our volume runs instead (`crate::noise`).
 fn set_chain(track: &LocalAudioTrack, chain: Chain) {
     let options = AudioSourceOptions {
         echo_cancellation: true,

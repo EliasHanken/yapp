@@ -10,9 +10,11 @@ use yapp_client_core::call::VoiceLevel;
 
 use super::clock::TestClock;
 use super::gain_tests::{loudness, sentence};
+use super::line::Line;
+use super::near::Near;
 use super::resample::Resampler;
 use super::tests::{PanicsAt, across_a_room, offloaded_dfn3};
-use super::{CaptureNoise, FRAME, IN_A_CALL, NoiseControl, RATE};
+use super::{CaptureNoise, FRAME, IN_A_CALL, NoiseControl, RATE, Running};
 
 /// How loud you are, and the people around you, in dBFS.
 const YOU: f64 = -26.0;
@@ -268,8 +270,100 @@ fn under_the_line_you_set_its_silence_with_any_preset_and_the_meter_still_shows_
                 .for_each(|f| mic.processor.process_frame(f));
         }
         assert!(soft.iter().all(|s| *s == 0.0), "strong: {strong}");
-        assert!(mic.processor.before_the_line().unwrap() > 0.0);
+        assert!(mic.processor.judged_by_the_line().unwrap() > 0.0);
         mic.control.silent_below(None);
         assert!(mic.hears(&you(-60.0), 1)[0] >= -3.0, "automatic again");
     }
+}
+
+/// The line is a promise: whoever set it isn't heard under it, whatever else fails.
+#[test]
+fn if_the_volume_fails_the_line_you_set_still_holds() {
+    let mut mic = Mic::with_strong();
+    mic.processor = mic.processor.with_near(Near::that_panics());
+    mic.control.silent_below(Some(-30));
+    assert!(last(&mic.hears(&you(YOU), 2)) >= -0.1, "you're over it");
+    assert_silent_under_it(&mut mic);
+}
+
+/// Frames a microphone shouldn't give, but might.
+#[test]
+fn the_line_holds_for_frames_of_any_length() {
+    let mut mic = Mic::with_strong();
+    mic.control.silent_below(Some(-30));
+    let mut out = you(-60.0);
+    for _ in 0..3 {
+        out = you(-60.0);
+        out.chunks_mut(FRAME / 2)
+            .for_each(|f| mic.processor.process_frame(f));
+    }
+    assert!(out.iter().all(|s| *s == 0.0));
+}
+
+/// Or the line would let more by as the volume is learned, and less if it stopped.
+#[test]
+fn the_line_means_the_same_however_far_you_are_turned_up() {
+    // Under it as the microphone gives it, and over it turned up.
+    let quiet = you(-45.0);
+    let peak = quiet.iter().fold(0.0_f32, |most, s| most.max(s.abs())) / 32_768.0;
+    let line = (20.0 * peak.log10()) as i8 + 3;
+    let mut mic = Mic::with_strong();
+    mic.control.new_microphone(Some(VoiceLevel::new(-45)));
+    assert!(last(&mic.hears(&quiet, 2)) >= 10.0);
+    mic.control.silent_below(Some(line));
+    let mut out = quiet.clone();
+    for _ in 0..3 {
+        out.copy_from_slice(&quiet);
+        out.chunks_mut(FRAME)
+            .for_each(|f| mic.processor.process_frame(f));
+    }
+    assert!(out.iter().all(|s| *s == 0.0));
+}
+
+/// Neither a fallback, another rate or microphone, nor another preset takes it away.
+#[test]
+fn the_line_stays_through_a_fallback_and_another_microphone() {
+    let mut mic = Mic::with_strong();
+    mic.processor = mic.processor.with_light(Box::new(PanicsAt(20)));
+    mic.control.silent_below(Some(-30));
+    assert_silent_under_it(&mut mic);
+    assert_eq!(mic.control.running(), Running::GaveUp);
+    mic.control.new_microphone(Some(VoiceLevel::new(-50)));
+    assert_silent_under_it(&mut mic);
+    mic.processor.initialize(44_100, 1);
+    mic.processor.initialize(48_000, 1);
+    assert_silent_under_it(&mut mic);
+    mic.control.want(false);
+    assert_silent_under_it(&mut mic);
+}
+
+/// Nothing may pass a line that failed; and with none set there's nothing to keep back.
+#[test]
+fn if_the_line_itself_fails_silence_goes_out_until_its_tried_again() {
+    let mut mic = Mic::with_strong();
+    mic.processor = mic.processor.with_line(Line::that_panics());
+    mic.control.silent_below(Some(-30));
+    let mut out = you(YOU);
+    out.chunks_mut(FRAME)
+        .for_each(|f| mic.processor.process_frame(f));
+    assert!(out.iter().all(|s| *s == 0.0));
+    assert!(mic.control.is_silenced(), "said");
+    mic.control.silent_below(None);
+    assert!(!mic.control.is_silenced());
+    assert!(mic.hears(&you(YOU), 1)[0] >= -0.1);
+    mic.control.silent_below(Some(-30));
+    mic.control.try_the_line_again();
+    assert!(mic.hears(&you(YOU), 1)[0] >= -0.5);
+    assert!(!mic.control.is_silenced());
+    assert_silent_under_it(&mut mic);
+}
+
+fn assert_silent_under_it(mic: &mut Mic) {
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        out = you(-60.0);
+        out.chunks_mut(FRAME)
+            .for_each(|f| mic.processor.process_frame(f));
+    }
+    assert!(out.iter().all(|s| *s == 0.0), "{:.1} dBFS", loudness(&out));
 }

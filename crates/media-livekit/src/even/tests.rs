@@ -151,7 +151,7 @@ fn noise_alone_is_left_exactly_as_it_is() {
 fn noise_after_someone_spoke_isnt_turned_up_further() {
     let mut leveller = Leveller::default();
     // They are still being turned up when they stop.
-    play(&mut leveller, true, &speech(8, -36.0, 1.0));
+    play(&mut leveller, true, &speech(12, -36.0, 1.0));
     let learned = leveller.gain_db();
     assert!((1.0..10.0).contains(&learned), "{learned:.1} dB");
     for (what, heard) in [

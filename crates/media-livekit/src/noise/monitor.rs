@@ -244,8 +244,8 @@ impl Monitor {
 impl MonitorFeed {
     /// What the microphone heard: interleaved frames of `channels`, from -1 to 1. Each
     /// whole 10 ms goes through the chain and on to the speakers. Returns the loudest of
-    /// what came out of the chain here, from 0 to 1 (0 if no frame was finished): before
-    /// the line you set, so that a meter shows where to put it.
+    /// what came out of the chain here, from 0 to 1 (0 if no frame was finished); with a
+    /// line set, of what the line judges, so that a meter shows where to put it.
     /// Real-time safe.
     pub fn hear(&mut self, data: &[f32], channels: usize) -> f32 {
         let mut loudest: f32 = 0.0;
@@ -262,7 +262,7 @@ impl MonitorFeed {
     }
 
     /// The gathered frame through the chain and into the queue; its peak, from 0 to 1,
-    /// before the line you set.
+    /// or with a line set that of what the line judged.
     fn run_chain(&mut self) -> f32 {
         let stage = usize::from(self.stage.load(Ordering::SeqCst)) % self.stages.len();
         for (p, s) in self.pcm.iter_mut().zip(&self.frame) {
@@ -293,7 +293,7 @@ impl MonitorFeed {
             // Full: the speakers stopped taking it, and this is dropped.
             let _ = self.queue.push(s);
         }
-        self.processor.before_the_line().unwrap_or(peak).min(1.0)
+        self.processor.judged_by_the_line().unwrap_or(peak).min(1.0)
     }
 }
 

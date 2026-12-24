@@ -7,6 +7,7 @@
 //! that changes. The log says so too, at info (no names, no devices), as it does each
 //! time the processor tries Strong again after a cool-down. Such a try is told only once
 //! it has held for [`HOLD`], so one that fails at once doesn't flash "Strong" in the app.
+//! Should the line you set fail, silence goes out, and the call hears that nobody hears you.
 //! It passes on how loud you turned out to be at this microphone, for the next call.
 //! The watch also sums up DFN3's late frames in the log while they happen.
 
@@ -15,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
-use yapp_client_core::call::{CallEvent, CallEvents, NoiseFallback, NoiseSuppression, VoiceLevel};
+use yapp_client_core::call::{
+    CallEvent, CallEvents, MicrophoneState, NoiseFallback, NoiseSuppression, VoiceLevel,
+};
 
 use super::frames::{FrameCounts, LateLog};
 use super::{Chain, NoiseControl, active, chain, chain_running};
@@ -57,6 +60,8 @@ struct State {
     chosen_anew: bool,
     /// How loud you are at this microphone, as the call knows it.
     level: Option<VoiceLevel>,
+    /// The call was told that nothing goes out, as the line you set failed.
+    silenced: bool,
     late_log: LateLog,
 }
 
@@ -81,6 +86,7 @@ impl CallNoise {
                 recovering_since: None,
                 chosen_anew: true,
                 level: None,
+                silenced: false,
                 late_log: LateLog::default(),
             }),
         }));
@@ -107,6 +113,25 @@ impl CallNoise {
     /// Send silence under this, in dBFS, or decide by itself.
     pub(crate) fn silent_below(&self, db: Option<i8>) {
         self.0.control.silent_below(db);
+    }
+
+    /// Gives the line you set another chance if it failed. The call hears that you're heard
+    /// again; if it fails once more, it hears that next.
+    pub(crate) fn try_the_line_again(&self) {
+        let mut state = self.lock();
+        self.0.control.try_the_line_again();
+        self.say_silenced(&mut state, false);
+    }
+
+    /// Tells the call whether nothing goes out because the line failed, if that's news.
+    fn say_silenced(&self, state: &mut State, silenced: bool) {
+        if std::mem::replace(&mut state.silenced, silenced) != silenced {
+            let microphone = match silenced {
+                true => MicrophoneState::Lost,
+                false => MicrophoneState::InTheCall,
+            };
+            self.0.events.send(CallEvent::Microphone(microphone));
+        }
     }
 
     /// Another microphone from now on, at which you're usually this loud, if known.
@@ -148,6 +173,7 @@ impl CallNoise {
             state.level = Some(level);
             self.0.events.send(CallEvent::VoiceLevel(level));
         }
+        self.say_silenced(&mut state, self.0.control.is_silenced());
         let wanted = chain_running(state.preset, running);
         if state.chain != Some(wanted) {
             (self.0.set_chain)(wanted);
@@ -268,6 +294,31 @@ mod tests {
             ]
         );
         assert_eq!(told(&mut f.events), [NoiseSuppression::Standard]);
+    }
+
+    #[test]
+    fn a_line_that_fails_tells_the_call_nobody_hears_you() {
+        use super::super::line::Line;
+
+        let mut f = start(NoiseSuppression::Off);
+        f.processor = f.processor.with_line(Line::that_panics());
+        f.noise.silent_below(Some(-40));
+        let mut said = |noise: &CallNoise| {
+            noise.check();
+            std::iter::from_fn(|| f.events.try_recv().ok())
+                .filter_map(|event| match event {
+                    CallEvent::Microphone(state) => Some(state),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(said(&f.noise), []);
+        f.processor.process_frame(&mut [9_000.0; FRAME]);
+        assert_eq!(said(&f.noise), [MicrophoneState::Lost]);
+        assert_eq!(said(&f.noise), [], "once");
+        f.noise.try_the_line_again();
+        f.processor.process_frame(&mut [9_000.0; FRAME]);
+        assert_eq!(said(&f.noise), [MicrophoneState::InTheCall]);
     }
 
     #[test]
