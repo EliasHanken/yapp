@@ -7,9 +7,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, div, hsla,
     prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::Appearance;
+use yapp_client_core::{Appearance, LooksShown};
 use yapp_domain::Tone;
 
+use super::check::Check;
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
 use crate::appearance;
 use crate::errors;
@@ -20,6 +21,9 @@ use crate::tone;
 use crate::ui::focus::reachable;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
+
+pub(super) const SHOW_BANNERS: &str = "Show banners";
+pub(super) const SHOW_COLOURS: &str = "Show community colours";
 
 /// What each choice is called here, and what it does.
 fn choice_text(choice: Appearance) -> (&'static str, &'static str) {
@@ -190,6 +194,48 @@ impl SettingsPanel {
         }));
     }
 
+    /// See how workspaces look this way from now on, the list behind this too.
+    fn show_looks(&mut self, change: impl FnOnce(&mut LooksShown), cx: &mut Context<Self>) {
+        let mut shown = self.client.looks_shown();
+        change(&mut shown);
+        let kept = self.client.set_looks_shown(shown);
+        self.appearance_result = kept.err().map(|e| errors::user_message(&e, "this device"));
+        cx.refresh_windows();
+    }
+
+    /// What you see of the looks people give their workspaces.
+    fn render_looks_shown(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let shown = self.client.looks_shown();
+        let banners = Check {
+            id: "show-banners",
+            label: SHOW_BANNERS,
+            detail: "The picture some have under their name in the channel list.",
+            checked: !shown.hides_banners,
+            enabled: true,
+        };
+        let colours = Check {
+            id: "show-community-colours",
+            label: SHOW_COLOURS,
+            detail: "A little of the workspace's colour on its open channel.",
+            checked: !shown.hides_colours,
+            enabled: true,
+        };
+        choice_card(&t)
+            .child(section_label("How workspaces look", &t))
+            .child(self.check_row(
+                banners,
+                |this, on, cx| this.show_looks(|shown| shown.hides_banners = !on, cx),
+                cx,
+            ))
+            .child(self.check_row(
+                colours,
+                |this, on, cx| this.show_looks(|shown| shown.hides_colours = !on, cx),
+                cx,
+            ))
+            .child(helper_text("Kept on this device only.", &t))
+    }
+
     fn render_own_tone(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let own = self.client.own_tone();
@@ -272,6 +318,7 @@ impl SettingsPanel {
                     )),
             )
             .child(self.render_own_tone(cx))
+            .child(self.render_looks_shown(cx))
             .children(
                 self.appearance_result
                     .clone()

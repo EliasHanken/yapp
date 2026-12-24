@@ -6,6 +6,7 @@
 //! What comes is not trusted ([`View::take`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -119,6 +120,8 @@ impl Allowance {
 #[derive(Debug, Default)]
 pub(super) struct Watching {
     all: Mutex<HashMap<UserId, Watched>>,
+    /// The call's connection is there. Set and read with `all` locked.
+    up: AtomicBool,
     /// Those to begin asking the server for, set when the client runs calls.
     begin: OnceLock<mpsc::UnboundedSender<UserId>>,
 }
@@ -197,16 +200,21 @@ pub(crate) fn unwatched(sh: &Shared, id: TerminalId) {
 
 /// The call's connection dropped, or there is a new one. What came meanwhile is lost
 /// without a trace until the next change, so no screen counts as current from the drop
-/// until a fresh one came.
+/// until one came by the new connection.
 pub(super) fn connected(sh: &Shared, up: bool) {
     let mut behind = Vec::new();
-    for (user, watched) in sh.calls.terminals.watching.lock().iter_mut() {
-        if watched.state == TerminalWatch::Live {
-            watched.state = TerminalWatch::CatchingUp;
-            behind.push(*user);
-        }
-        if up {
-            watched.lost.notify_one();
+    {
+        let watching = &sh.calls.terminals.watching;
+        let mut all = watching.lock();
+        watching.up.store(up, Ordering::Relaxed);
+        for (user, watched) in all.iter_mut() {
+            if watched.state == TerminalWatch::Live {
+                watched.state = TerminalWatch::CatchingUp;
+                behind.push(*user);
+            }
+            if up {
+                watched.lost.notify_one();
+            }
         }
     }
     for user_id in behind {
@@ -330,13 +338,15 @@ pub(in crate::call) fn received(sh: &Shared, from: &str, packet: &[u8]) {
     };
     let share = shared_by(sh, user);
     let tell = {
-        let mut all = sh.calls.terminals.watching.lock();
+        let watching = &sh.calls.terminals.watching;
+        let mut all = watching.lock();
+        let up = watching.up.load(Ordering::Relaxed);
         let watched = all.get_mut(&user);
         let Some(watched) = watched.filter(|w| Some(w.share) == share && !w.is_over()) else {
             return;
         };
         match watched.allowance.spend(packet.len(), Instant::now()) {
-            true => take(watched, packet),
+            true => take(watched, packet, up),
             false => watched.over(TerminalWatch::Unreadable),
         }
         !std::mem::replace(&mut watched.told, true)
@@ -346,9 +356,12 @@ pub(in crate::call) fn received(sh: &Shared, from: &str, packet: &[u8]) {
     }
 }
 
-fn take(watched: &mut Watched, packet: &[u8]) {
+/// Some packets still come while the call's connection is gone (not `up`): they are shown,
+/// but what follows them may be lost.
+fn take(watched: &mut Watched, packet: &[u8], up: bool) {
     match watched.view.take(packet) {
-        Took::Current => watched.state = TerminalWatch::Live,
+        Took::Current if up => watched.state = TerminalWatch::Live,
+        Took::Current => watched.state = TerminalWatch::CatchingUp,
         Took::Waiting => {}
         Took::Gap => {
             watched.state = TerminalWatch::CatchingUp;
@@ -366,7 +379,7 @@ pub(super) fn pretend(sh: &Shared, user: UserId, packets: Vec<Vec<u8>>) {
     let share = shared_by(sh, user).unwrap_or_else(TerminalId::new);
     let mut watched = Watched::of(share);
     for packet in packets {
-        take(&mut watched, &packet);
+        take(&mut watched, &packet, true);
     }
     sh.calls.terminals.watching.lock().insert(user, watched);
 }
