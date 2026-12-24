@@ -284,6 +284,15 @@ impl App {
         self.terminal.tell(tell).unwrap();
     }
 
+    /// The app closes. Waits until `yapp-term` has noticed, which nothing shows: it hangs up
+    /// too, and that's heard only while this end still listens.
+    #[cfg(unix)]
+    pub fn hang_up(&self) {
+        rustix::net::shutdown(&self.terminal, rustix::net::Shutdown::Write).unwrap();
+        until("yapp-term hangs up too", || self.is_over());
+        self.terminal.hang_up();
+    }
+
     /// While `during` runs, the app reads one packet, which `first` brings about, and leaves
     /// the rest on their way.
     pub fn slow(&self, first: impl FnOnce(), during: impl FnOnce()) {

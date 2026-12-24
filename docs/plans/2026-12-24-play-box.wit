@@ -1,0 +1,252 @@
+/// What YAPP and a game say to each other: the annex of 2026-12-24-play-box.md.
+/// All that is planned. What is built so far, and counts, is crates/box-game/wit/play.wit.
+/// Until 1.0 a new version may break it: we build every game ourselves until then.
+///
+/// A game has two halves. `rules` runs once, on the server, and decides everything.
+/// `screen` runs in the box of each person who plays or watches, and only draws.
+/// Both are plain functions: what happened goes in, what to do comes out. Neither can
+/// ask for anything, and `log` is the one thing they may call.
+package yapp:play@0.1.0;
+
+interface types {
+  /// A place at the table, 0 to 15.
+  type seat = u8;
+  /// Milliseconds since the table opened. The only clock a game has.
+  type millis = u64;
+
+  record player {
+    seat: seat,
+    /// As YAPP shows it, one line, 32 characters at most. No account, no picture.
+    name: string,
+    /// Not here right now; the seat is kept for them.
+    away: bool,
+  }
+
+  /// Game sizes: every game is 640 wide and 360 high, and the app scales it.
+  record point { x: f32, y: f32 }
+  record area { x: f32, y: f32, w: f32, h: f32 }
+}
+
+/// The half that decides.
+world rules {
+  use types.{seat, millis, player};
+
+  /// For whoever wrote the game. 200 characters, 10 a second; more is dropped.
+  import log: func(line: string);
+
+  record said {
+    seat: seat,
+    /// Counts up for each seat; YAPP tells a screen the last one the rules heard.
+    number: u32,
+    /// 1 KiB at most.
+    what: list<u8>,
+  }
+
+  variant event {
+    /// Took a seat, or came back to it. Tell them everything they may know.
+    sat(player),
+    /// Not here right now. The seat is kept for 30 seconds.
+    away(seat),
+    /// Gave the seat up, or didn't come back in time.
+    left(seat),
+    /// Somebody began to watch: tell `watchers` everything they may know.
+    watched,
+    said(said),
+  }
+
+  variant to { everyone, watchers, one(seat) }
+
+  record message {
+    to: to,
+    what: list<u8>,
+  }
+
+  record standing {
+    seat: seat,
+    /// 1 is best; two can share a place.
+    place: u8,
+    points: s32,
+  }
+
+  variant order {
+    /// Arrives, and in order. 16 KiB at most.
+    tell(message),
+    /// How things stand now: a newer one takes the place of one still waiting. 4 KiB at most.
+    show(message),
+    /// Whose move it is. The app says so to them, and to screen readers.
+    turn(list<seat>),
+    /// Call `step` again after so many milliseconds, 50 at least. For games without ticks.
+    wake(u32),
+    /// The round is over. YAPP shows the standings and hands them on.
+    finish(list<standing>),
+  }
+
+  /// Once, before anything else. All chance comes from the seed.
+  export start: func(seed: u64);
+  /// At each tick, or when something happened.
+  export step: func(now: millis, what: list<event>) -> list<order>;
+}
+
+/// The half that draws.
+world screen {
+  use types.{seat, millis, player, point, area};
+
+  import log: func(line: string);
+
+  // What happened.
+
+  record table {
+    /// None for somebody who watches.
+    you: option<seat>,
+    players: list<player>,
+    turn: list<seat>,
+    /// The person's theme is a dark one.
+    dark: bool,
+    /// The person asked for less motion.
+    calm: bool,
+  }
+
+  record action {
+    /// The number of the control in `game.toml`, never the key itself.
+    control: u8,
+    down: bool,
+  }
+
+  record pointer {
+    at: point,
+    down: bool,
+    /// 0 for a mouse; fingers count from 0.
+    finger: u8,
+  }
+
+  record typed { field: u16, text: string }
+
+  record shown {
+    /// The last of your messages the rules had heard when they sent this.
+    heard: u32,
+    what: list<u8>,
+  }
+
+  variant event {
+    /// First of all, and whenever something in it changed.
+    table(table),
+    action(action),
+    pointer(pointer),
+    /// A button of yours was pressed, by mouse, keyboard or screen reader.
+    pressed(u16),
+    /// Somebody wrote in a field of yours and pressed Enter. 200 characters at most.
+    typed(typed),
+    told(list<u8>),
+    shown(shown),
+  }
+
+  // What to draw.
+
+  /// The person's own theme, light or dark.
+  enum theme { ink, quiet, paper, raised, edge, accent, on-accent, good, bad }
+
+  variant colour {
+    theme(theme),
+    /// The colour of a seat, told apart by everyone, with a mark of its own.
+    seat(seat),
+    /// Red, green, blue and how solid, eight bits each.
+    rgba(u32),
+  }
+
+  record block {
+    at: area,
+    radius: f32,
+    fill: colour,
+  }
+
+  record stroke {
+    /// 256 points at most.
+    points: list<point>,
+    width: f32,
+    colour: colour,
+  }
+
+  record shape {
+    /// 256 points at most.
+    points: list<point>,
+    fill: colour,
+  }
+
+  enum align { start, middle, end }
+
+  record text {
+    /// The app breaks lines at its width, and cuts what doesn't fit with "…".
+    at: area,
+    size: f32,
+    bold: bool,
+    align: align,
+    colour: colour,
+    /// 500 characters at most, in the app's font.
+    words: string,
+  }
+
+  record image {
+    /// The number of a picture in the package, in the order of their names.
+    picture: u16,
+    at: area,
+  }
+
+  record face { seat: seat, at: area }
+
+  record button {
+    id: u16,
+    at: area,
+    words: string,
+    off: bool,
+  }
+
+  record field {
+    id: u16,
+    at: area,
+    hint: string,
+  }
+
+  variant item {
+    block(block),
+    stroke(stroke),
+    shape(shape),
+    text(text),
+    image(image),
+    /// Somebody's picture, drawn by the app. The game never has it.
+    face(face),
+    /// The app's own button and text field: Tab, Enter, screen readers and writing in any
+    /// language work without the game doing anything.
+    button(button),
+    field(field),
+  }
+
+  record change {
+    /// 0 to 7; a higher one lies on top.
+    layer: u8,
+    /// Put the items on top of what's there, instead of in its place.
+    add: bool,
+    items: list<item>,
+  }
+
+  record sound {
+    /// The number of a sound in the package, in the order of their names.
+    sound: u16,
+    /// 0 to 1, of how loud games are for this person.
+    volume: f32,
+  }
+
+  record picture {
+    /// Only the layers that changed: the app keeps the others as they were.
+    changes: list<change>,
+    sounds: list<sound>,
+    /// For the rules. 1 KiB at most each, 30 a second.
+    say: list<list<u8>>,
+    /// For screen readers, when something happened that can't be seen without looking.
+    aloud: option<string>,
+  }
+
+  /// Once, before anything else.
+  export start: func(seed: u64);
+  /// When the app is about to draw, and once a second while nobody can see it.
+  export frame: func(now: millis, what: list<event>) -> picture;
+}

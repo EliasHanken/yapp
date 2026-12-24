@@ -28,6 +28,10 @@ exceptions = [
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# Only the Play box runs games (docs/adr/0019-play-runtime.md): the app never does.
+deny = [
+  { crate = "wasmtime", wrappers = ["yapp-play"] },
+]
 
 [advisories]
 yanked = "warn"

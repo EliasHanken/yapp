@@ -16,6 +16,8 @@ cd "$(dirname "$0")/.."
 if [[ "${1:-}" != --no-build ]]; then
   scripts/libwebrtc.sh >/dev/null  # the checked libwebrtc voice links against
   cargo build -q -p yapp-gpui -p yapp-term
+  # By itself, as in the release: together they'd share what each asks of a crate.
+  cargo build -q -p yapp-game
 fi
 
 app="target/debug/YAPP Dev.app"
@@ -24,10 +26,12 @@ mkdir -p "$app/Contents/MacOS"
 # would make macOS resolve the binary outside the bundle).
 cp -c target/debug/yapp-gpui "$app/Contents/MacOS/yapp-gpui" 2>/dev/null \
   || cp target/debug/yapp-gpui "$app/Contents/MacOS/yapp-gpui"
-# Beside it, as in the release: what shares a terminal in a call.
-if [ -f target/debug/yapp-term ]; then
-  cp target/debug/yapp-term "$app/Contents/MacOS/yapp-term"
-fi
+# Beside it, as in the release: what shares a terminal in a call, and a game's window.
+for program in yapp-term yapp-game; do
+  if [ -f "target/debug/$program" ]; then
+    cp "target/debug/$program" "$app/Contents/MacOS/$program"
+  fi
+done
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

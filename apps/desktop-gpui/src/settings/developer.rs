@@ -43,6 +43,8 @@ pub enum DeveloperEvent {
     Confirm(Confirmation),
     /// An app's page opened: it starts at its top.
     Opened,
+    /// Play a game from a file.
+    TryAGame,
 }
 
 impl EventEmitter<DeveloperEvent> for DeveloperPage {}

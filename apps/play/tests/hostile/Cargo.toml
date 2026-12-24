@@ -1,0 +1,22 @@
+[package]
+name = "yapp-hostile"
+version = "0.0.1"
+description = "A game that does everything a game must not, for the Play box's tests."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+rules = ["dep:wit-bindgen"]
+screen = ["dep:wit-bindgen"]
+
+[dependencies]
+wit-bindgen = { version = "0.60", optional = true, default-features = false, features = ["macros", "realloc", "std"] }
+
+[lints]
+workspace = true

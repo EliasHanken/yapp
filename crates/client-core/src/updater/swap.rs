@@ -219,9 +219,9 @@ impl Install {
 }
 
 /// Windows: the programs beside the app and in the zip, and nothing else is taken from it.
-/// `yapp-term` shares a terminal. `yapp-game` is the window of web games, which no release has
-/// yet: an app updates itself with the list it was built with, so a program has to be here one
-/// release before the one that first brings it.
+/// `yapp-term` shares a terminal. `yapp-game` is the window of web games. An app updates itself
+/// with the list it was built with, so a program has to be here one release before the one
+/// that first brings it.
 const BESIDE: &[&str] = &["yapp-term.exe", "yapp-game.exe"];
 
 /// How many names a staged or set-aside app may take (`.YAPP.app.old`, then
