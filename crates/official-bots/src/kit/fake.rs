@@ -37,6 +37,8 @@ pub struct State {
     /// People who can't read the channel any more, and cards that are deleted.
     pub gone: HashSet<UserId>,
     pub deleted: HashSet<MessageId>,
+    /// Channels the bot can't see.
+    pub locked: HashSet<ChannelId>,
     /// Nothing answers.
     pub down: bool,
     /// Storage doesn't take anything.
@@ -196,10 +198,13 @@ impl Server for Fake {
         Ok(())
     }
 
-    async fn readers(&self, _: ChannelId, people: &[UserId]) -> Result<Vec<UserId>> {
+    async fn readers(&self, channel: ChannelId, people: &[UserId]) -> Result<Vec<UserId>> {
         self.travel().await?;
         assert!(people.len() <= 100);
         let state = self.state();
+        if state.locked.contains(&channel) {
+            return Err(refused(404, ErrorCode::NotFound));
+        }
         let there = people.iter().filter(|p| !state.gone.contains(p));
         Ok(there.copied().collect())
     }
@@ -210,12 +215,22 @@ impl Server for Fake {
         if state.no_edits {
             return Err(Error::Network("cut off".into()));
         }
-        if state.deleted.contains(&message) {
+        if state.deleted.contains(&message) || state.locked.contains(&channel) {
             return Err(refused(404, ErrorCode::NotFound));
         }
         state.may_write(Some(channel))?;
         state.edits.push((Instant::now(), message, new));
         Ok(())
+    }
+
+    async fn is_there(&self, channel: ChannelId, message: MessageId) -> Result<bool> {
+        self.travel().await?;
+        let mut state = self.state();
+        if state.no_edits {
+            return Err(Error::Network("cut off".into()));
+        }
+        state.may_write(Some(channel))?;
+        Ok(!state.deleted.contains(&message) && !state.locked.contains(&channel))
     }
 
     async fn post_once(

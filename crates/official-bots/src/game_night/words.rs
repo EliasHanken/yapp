@@ -1,5 +1,6 @@
 //! What people are told privately, and what the buttons are called.
 
+use time::Date;
 use yapp_bot::Interaction;
 
 use super::game::Press;
@@ -32,6 +33,32 @@ pub const ONE_EACH: &str = "You have one open already. Finish it or call it off 
 pub const STARTED_A_LOT: &str = "You've started a lot of games. Try again in a few minutes.";
 pub const NO_SCORES: &str = "Nobody has scored here this month. Start with /duel or /quiz.";
 pub const SCORES_ABOVE: &str = "The scores were posted here a moment ago. Look a bit further up.";
+
+/// `/daily`. The example's game is made up: none is named here.
+pub const NO_RESULT: &str = "I can't find a result in that. Paste it as the game gives it, with a line like: Somegame 123 4/6";
+pub const ONE_AT_A_TIME: &str = "There's more than one result in that. Paste them one at a time.";
+pub const ON_THE_CARD: &str = "Counted. It's on this puzzle's card, a bit further up.";
+pub const SAME_RESULT: &str = "That one is on the card already.";
+pub const FIRST_STAYS: &str =
+    "Your first result for this puzzle stays: it can be changed for ten minutes.";
+pub const TOO_OLD: &str = "That puzzle is too old to count: only today's and yesterday's do.";
+pub const ANOTHER_DAY: &str = "That isn't the puzzle people here are on, so it doesn't count yet. If it's today's, paste it again once someone else has it too.";
+pub const PASTED_A_LOT: &str = "You've pasted a lot of results. Try again in an hour.";
+pub const MANY_RESULTS: &str = "A lot of results came in just now. Try again in a few minutes.";
+pub const STARTED_ENOUGH: &str = "You've started as many daily games as one person can. If someone else pastes this one first, you can join in.";
+pub const NOT_KEPT: &str = "I couldn't keep that just now. Try again in a moment.";
+pub const GAME_FULL: &str =
+    "Fifty people have results for this game here, and that's all I can keep.";
+pub const NO_ROOM_FOR_A_GAME: &str =
+    "There are too many daily games here already. One that nobody plays any more makes room later.";
+pub const NO_DAILY: &str =
+    "No daily results here yet. Finish a puzzle, then send /daily and paste your result.";
+
+/// A game that's hidden in a channel.
+pub fn hidden(until: Date) -> String {
+    let (day, month) = (until.day(), until.month());
+    format!("This game's card was deleted here, so it's off in this channel until {day} {month}.")
+}
 
 /// The press `i` is, on `route`; none if its button is from another version.
 pub fn press(route: &str, i: &Interaction) -> Option<Press> {

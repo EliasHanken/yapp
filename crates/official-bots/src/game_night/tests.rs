@@ -32,7 +32,7 @@ impl Drop for Running {
 }
 
 fn run(server: &Fake) -> Running {
-    let desk = Arc::new(Desk::new(server.clone()));
+    let desk = Arc::new(Desk::new(server.clone(), Arc::default()));
     Running {
         server: server.clone(),
         keeper: tokio::spawn(Arc::clone(&desk).keep()),

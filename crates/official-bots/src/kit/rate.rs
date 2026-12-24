@@ -30,7 +30,8 @@ impl Used {
         (self.much - back).max(0.0)
     }
 
-    fn has_room(&self, rate: &Rate) -> bool {
+    /// Whether one can be taken.
+    pub fn has_room(&self, rate: &Rate) -> bool {
         self.now(rate) + 1.0 <= rate.most
     }
 

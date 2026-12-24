@@ -39,6 +39,14 @@ pub trait Server: Send + Sync + 'static {
         new: Message,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// Whether its own `message` in `channel` is there, which changes nothing about it; not
+    /// either if the bot lost the channel.
+    fn is_there(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> impl Future<Output = Result<bool>> + Send;
+
     /// Post `message` once, however often it's tried with this `id`.
     fn post_once(
         &self,
@@ -71,6 +79,17 @@ impl Server for Client {
 
     async fn edit(&self, channel: ChannelId, message: MessageId, new: Message) -> Result<()> {
         Client::edit(self, channel, message, new).await.map(drop)
+    }
+
+    /// A bot that can't read messages can't ask for one. An edit that leaves nothing is
+    /// refused, but only once the message was found (`apps/server/tests/bot_api.rs`:
+    /// `an_edit_that_leaves_nothing_tells_a_message_from_a_deleted_one`).
+    async fn is_there(&self, channel: ChannelId, message: MessageId) -> Result<bool> {
+        match Client::edit(self, channel, message, Message::default()).await {
+            Err(Error::Api { status: 404, .. }) => Ok(false),
+            Ok(_) | Err(Error::Api { status: 400, .. }) => Ok(true),
+            Err(e) => Err(e),
+        }
     }
 
     async fn post_once(

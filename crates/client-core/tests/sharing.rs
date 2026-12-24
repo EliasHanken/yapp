@@ -859,7 +859,9 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
 
     let away = || async { alice.connection() != ConnectionState::Online && !bob.voice_known() };
-    let back = || async { alice.voice_known() && since(&bob, lounge, a).is_some() };
+    // Bob's app shows the old seats until it's told the new ones.
+    let back =
+        || async { alice.voice_known() && bob.voice_known() && since(&bob, lounge, a).is_some() };
     env.stop_server().await;
     assert!(eventually(T, away).await);
     env.start_server_with(config(&media)).await;
@@ -883,7 +885,8 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     assert!(eventually(T, away).await);
     alice.stop_screen_share().await;
     env.start_server_with(config(&media)).await;
-    let seated = || async { bob.voice_in(lounge).iter().any(|seat| seat.user_id == a) };
+    let seated =
+        || async { bob.voice_known() && bob.voice_in(lounge).iter().any(|seat| seat.user_id == a) };
     assert!(eventually(BACK, seated).await, "{}", alice.voice_debug());
     assert!(since(&bob, lounge, a).is_none(), "back without a share");
     env.stop_server().await;

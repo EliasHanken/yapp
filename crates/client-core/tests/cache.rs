@@ -918,7 +918,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
         .await
         .unwrap();
     let Fx { _dir, cache, x, .. } = f;
-    drop(cache);
+    cache.close().await;
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         // Back to the v16 shape: no live-rows index, and no threads (v18, v19).
@@ -962,7 +962,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
         .unwrap();
     }
     let cache = Cache::open(&path).unwrap();
-    drop(cache);
+    cache.close().await;
     let c = rusqlite::Connection::open(&path).unwrap();
     let indexed: i64 = c
         .query_row(
@@ -1166,7 +1166,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
         .await
         .unwrap();
     let Fx { _dir, cache, x, .. } = f;
-    drop(cache);
+    cache.close().await;
     {
         // Back to the v2 shape: every channel in a workspace, no direct_members.
         let c = rusqlite::Connection::open(&path).unwrap();
@@ -1527,7 +1527,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
     let Fx {
         _dir, cache, x, y, ..
     } = f;
-    drop(cache);
+    cache.close().await;
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute(
@@ -1934,7 +1934,7 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
     let Fx {
         _dir, cache, x, y, ..
     } = f;
-    drop(cache);
+    cache.close().await;
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(BEFORE_VOICE_PLAYED)
@@ -1963,7 +1963,7 @@ async fn unreadable_files_do_not_stop_the_update_for_voice_messages() {
         let Fx {
             _dir, cache, x, y, ..
         } = f;
-        drop(cache);
+        cache.close().await;
         let conn = rusqlite::Connection::open(&path).unwrap();
         let set = "UPDATE messages SET attachments = ?1 WHERE seq = ?2 AND channel_id = ?3";
         let plain = r#"[{"name": "Voice message.ogg"}]"#;
@@ -2018,12 +2018,12 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
     let cache = open();
     cache.upsert_directory(list.clone(), vec![]).await.unwrap();
-    drop(cache);
+    cache.close().await;
     let cache = open();
     let me = kept(&cache);
     assert_eq!((me.role(), me.level()), (Role::Moderator, Level::Staff));
     assert!(me.may(Power::ManageInvites) && !me.may(Power::TimeOut));
-    drop(cache);
+    cache.close().await;
 
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
@@ -2037,7 +2037,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     drop(c);
     let cache = open();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
-    drop(cache);
+    cache.close().await;
 
     // A row that can't be read keeps nobody from their messages: neither while the cache
     // is brought up to date nor after.
