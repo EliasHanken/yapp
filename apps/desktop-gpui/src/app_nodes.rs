@@ -146,8 +146,9 @@ impl Shell {
                     labelled(label.as_deref(), people, &t)
                 }
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
-                // Kinds this build doesn't know: left out.
-                WidgetNode::Unknown(_) => continue,
+                // Rows come only on panels, which this build doesn't draw yet; and kinds it
+                // doesn't know: left out.
+                WidgetNode::Rows { .. } | WidgetNode::Unknown(_) => continue,
             };
             out.push(element);
         }

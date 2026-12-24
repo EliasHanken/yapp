@@ -12,6 +12,7 @@ members = [
     "apps/term",
     "benchmarks/harness",
     "benchmarks/load",
+    "crates/app-content",
     "crates/app-manifest",
     "crates/box-game",
     "crates/client-core",

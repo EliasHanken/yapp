@@ -175,6 +175,7 @@ impl Interaction {
             body: Some(message.body),
             components: message.components,
             ephemeral: false,
+            take_there: false,
         };
         self.send(&answer).await?.message.ok_or_else(|| {
             Error::Decode("an answer in the channel came back without its message".into())
@@ -187,6 +188,7 @@ impl Interaction {
             body: Some(body.into()),
             components: Vec::new(),
             ephemeral: true,
+            take_there: false,
         };
         self.send(&answer).await.map(drop)
     }

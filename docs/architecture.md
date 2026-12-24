@@ -62,7 +62,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
-| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
+| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
 | `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, rendition, single-instance, terminal |
 | `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
@@ -81,6 +81,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/video-file` | Apache-2.0 OR MIT | Takes the hidden notes out of MP4 and MOV videos, without encoding them again | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
+| `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels | domain, protocol |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
 | `crates/lab` | the repository's | Seeds the test lab (`scripts/lab.sh`) through the public API | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |

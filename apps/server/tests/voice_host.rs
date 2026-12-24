@@ -28,7 +28,7 @@ use yapp_protocol::http::{AuditAction, AuditLogResponse, WorkspaceDto};
 use yapp_protocol::share::MediaSource;
 use yapp_protocol::voice_host::{HeldBackBy, MoveOutcome, MovePeopleResponse};
 use yapp_server::app::Config;
-use yapp_server::hub::{EncodedFrame, Hub, KillSwitch, Registration};
+use yapp_server::hub::{Arrival, EncodedFrame, Hub, KillSwitch, Registration};
 use yapp_server::media::Occupant;
 
 const HOST_APP: &[&str] = &[
@@ -459,7 +459,8 @@ fn sit_a_guest(hub: &Hub, room: ChannelId) -> tokio::sync::mpsc::Receiver<Encode
         wants_passkeys: false,
         wants_events: false,
     });
-    hub.join_voice(user, session, room, false, false).unwrap();
+    let arrival = Arrival::new(hub.seat_turn(), false, false);
+    hub.join_voice(user, session, room, arrival).unwrap();
     rx
 }
 

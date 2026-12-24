@@ -240,6 +240,7 @@ fn golden_events() {
                 action: InteractionAction::WidgetButton {
                     widget_id: "poll".into(),
                     custom_id: "vote:pizza".into(),
+                    row: None,
                 },
             }),
         ),

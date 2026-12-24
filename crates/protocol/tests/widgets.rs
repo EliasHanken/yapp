@@ -115,6 +115,7 @@ fn golden_widgets() {
             installation_id: InstallationId::from_uuid(uid(20)),
             widget_id: "poll".into(),
             custom_id: "vote:pizza".into(),
+            row: None,
         },
     );
 }

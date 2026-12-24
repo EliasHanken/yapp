@@ -269,7 +269,7 @@ pub fn has_hidden_characters(text: &str) -> bool {
 }
 
 /// `text` less what [`has_hidden_characters`] finds in it.
-pub(crate) fn without_hidden_characters(text: &str) -> String {
+pub fn without_hidden_characters(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut kept = String::with_capacity(text.len());
     let mut i = 0;
