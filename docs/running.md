@@ -210,6 +210,19 @@ scripts/check.sh   # fmt, clippy -D warnings, cargo deny, all tests (needs the d
 ```
 
 CI runs the same on Linux and Windows for each pull request that's ready for review
-(`.github/workflows/ci.yml`); macOS is checked on our own machines. `scripts/xplat/` measures
+(`.github/workflows/ci.yml`), as jobs beside each other:
+
+| Job | What it runs |
+|---|---|
+| Linux lint, Windows lint | fmt, `cargo deny` and the release files' checks (Linux only), clippy |
+| Linux tests (media) | The call engine's tests with a LiveKit, every library's unit tests, and the measurements over a bad network |
+| Linux tests (server) | The server's and the client's tests |
+| Linux tests (app) | The programs' unit tests and every other crate's tests; then the app opens its window |
+| Windows tests (server), (media app) | The same parts, two of them in one job as there's no LiveKit |
+
+`scripts/affected-tests.sh` says which tests are in which part, and leaves out those a pull
+request can't break. Two more jobs, `Linux (fmt, clippy, deny, test)` and
+`Windows (clippy, test)`, are the ones a merge waits for: they pass only if every job of
+their system did. macOS is checked on our own machines. `scripts/xplat/` measures
 the app on a real computer and lists the checks a person has to do by hand
 ([README](../scripts/xplat/README.md)).
