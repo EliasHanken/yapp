@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
-use yapp_domain::Username;
+use yapp_domain::{Username, WorkspaceName};
 use yapp_official_bots::OfficialBot;
 use yapp_server::apps::developers::AppRegistration;
 use yapp_server::apps::official::OfficialBots;
@@ -310,14 +310,25 @@ enum AdminCommand {
         #[arg(long)]
         look_only: bool,
     },
-    /// List the workspaces whose icon, banner or name people reported; or take one's icon
-    /// and banner away, or let it choose them again.
+    /// List the workspaces whose icon, banner or name people reported, with what they
+    /// saw; or take one's icon and banner away, give it another name, or let it choose again.
     Looks {
         /// Take this workspace's icon and banner away, delete their pictures and keep it
         /// from choosing others: its id, or its name if no other workspace has it.
-        #[arg(long, value_name = "WORKSPACE", conflicts_with = "allow")]
+        #[arg(long, value_name = "WORKSPACE", conflicts_with_all = ["allow", "rename"])]
         take_away: Option<String>,
-        /// Let this workspace, whose look was taken away, choose one again.
+        /// Give this workspace the name --to and keep it from choosing another.
+        #[arg(
+            long,
+            value_name = "WORKSPACE",
+            conflicts_with = "allow",
+            requires = "to"
+        )]
+        rename: Option<String>,
+        /// The name for --rename.
+        #[arg(long, value_name = "NAME", requires = "rename")]
+        to: Option<String>,
+        /// Let this workspace, whose look or name was taken away, choose again.
         #[arg(long, value_name = "WORKSPACE")]
         allow: Option<String>,
         /// The server's own --data-dir, where the pictures are.
@@ -767,6 +778,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 AdminCommand::Looks {
                     take_away,
+                    rename,
+                    to,
                     allow,
                     data_dir,
                 },
@@ -778,41 +791,56 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let found = invites::workspace_for_operator(&pool, given).await;
                 found.map_err(anyhow::Error::msg)
             };
+            let objects = data_dir.join("objects");
+            let store = yapp_server::storage::ObjectStore::local(&objects);
             if let Some(given) = take_away {
-                let objects = data_dir.join("objects");
                 anyhow::ensure!(
                     objects.is_dir(),
                     "{} isn't there: is this the server's data folder?",
                     objects.display()
                 );
+                anyhow::ensure!(
+                    picture_notes::are_ours(&objects)?,
+                    "run this as the user the server runs as, who owns {}",
+                    objects.display()
+                );
                 let found = named(&given).await?;
-                let store = yapp_server::storage::ObjectStore::local(objects);
-                operator::take_away(&pool, &store, found.id).await?;
+                let left = operator::take_away(&pool, &store, found.id).await?;
                 println!(
                     "took the look of {:?} ({}) away; --allow lets it choose one again",
                     found.name, found.id
                 );
+                for picture in &left {
+                    println!(
+                        "couldn't delete {}",
+                        store.path(&picture.to_string()).display()
+                    );
+                }
+                anyhow::ensure!(
+                    left.is_empty(),
+                    "{} of its pictures are still on the disk: delete them yourself",
+                    left.len()
+                );
+            } else if let Some((given, to)) = rename.zip(to) {
+                let to = WorkspaceName::parse(&to)?;
+                let found = named(&given).await?;
+                operator::rename(&pool, found.id, &to).await?;
+                println!(
+                    "{:?} ({}) is called {:?} now; --allow lets it choose a name again",
+                    found.name,
+                    found.id,
+                    to.as_str()
+                );
             } else if let Some(given) = allow {
                 let found = named(&given).await?;
                 operator::allow(&pool, found.id).await?;
-                println!("{:?} ({}) may choose a look", found.name, found.id);
+                println!(
+                    "{:?} ({}) may choose a look and a name",
+                    found.name, found.id
+                );
             } else {
                 let waiting = operator::waiting(&pool).await?;
-                if waiting.is_empty() {
-                    println!("no look is reported");
-                }
-                for look in waiting {
-                    let since = if look.changed_since {
-                        ", changed since"
-                    } else {
-                        ""
-                    };
-                    let reasons = look.reasons.join(", ");
-                    println!("{:?} ({}): {reasons}{since}", look.name, look.workspace);
-                    for note in look.notes {
-                        println!("  {note:?}");
-                    }
-                }
+                print!("{}", operator::describe(&waiting, &store));
             }
             Ok(())
         }

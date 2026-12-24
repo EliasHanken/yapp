@@ -10,10 +10,10 @@ use uuid::Uuid;
 use yapp_domain::{ChannelId, Level, MessageId, Power, ReportId, UserId, WorkspaceId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::interactions::ComponentDto;
+use yapp_protocol::look::LookDto;
 use yapp_protocol::reports::{
     MAX_REPORT_NOTE_CHARS, MAX_REPORTS_PAGE, ReportEntryDto, ReportGroupDto, ReportReason,
     ReportRequest, ReportSnapshotDto, ReportStatus, ResolveAction, SnapshotFileDto,
-    WorkspaceLookDto,
 };
 
 use crate::apps::components;
@@ -162,14 +162,7 @@ pub async fn file(
             )
             .await?;
             if inserted {
-                sqlx::query(
-                    "UPDATE reports SET look_of = $2, look_version = \
-                     (SELECT look_version FROM workspaces WHERE id = $2) WHERE id = $1",
-                )
-                .bind(id.as_uuid())
-                .bind(subject)
-                .execute(&mut *tx)
-                .await?;
+                looks::reported::note_down(&mut tx, id, l.workspace_id).await?;
             }
             inserted.then_some(queue)
         }
@@ -428,7 +421,8 @@ struct EntryRow {
     created_at: OffsetDateTime,
     friend_request_sent_at: Option<OffsetDateTime>,
     look_of: Option<Uuid>,
-    look_version: Option<i32>,
+    look_name: Option<String>,
+    look: Option<sqlx::types::Json<LookDto>>,
 }
 
 #[derive(FromRow)]
@@ -475,7 +469,7 @@ pub async fn queue(
            u.display_name AS reporter_display_name, u.avatar_id AS reporter_avatar, \
            u.kind = 'bot' AS reporter_bot, \
            r.reason, r.note, r.status, r.created_at, r.friend_request_sent_at, \
-           r.look_of, r.look_version \
+           r.look_of, r.look_name, r.look \
          FROM reports r JOIN g ON r.subject = g.subject \
          LEFT JOIN users t ON t.id = r.target_user_id \
          LEFT JOIN users u ON u.id = r.reporter_id \
@@ -533,7 +527,7 @@ pub async fn queue(
         })
         .collect();
     let looks: Vec<Uuid> = rows.iter().filter_map(|r| r.look_of).collect();
-    let looks = looks::reported(&mut conn, &looks).await?;
+    let looks = looks::reported::now(&mut conn, &looks).await?;
     Ok(group(rows, queue, &mut snapshots, &looks))
 }
 
@@ -542,7 +536,7 @@ fn group(
     rows: Vec<EntryRow>,
     queue: Queue,
     snapshots: &mut HashMap<Uuid, ReportSnapshotDto>,
-    looks: &HashMap<Uuid, looks::Reported>,
+    looks: &HashMap<Uuid, looks::reported::Now>,
 ) -> Vec<ReportGroupDto> {
     let mut groups: Vec<ReportGroupDto> = Vec::new();
     let mut last_subject = None;
@@ -568,6 +562,7 @@ fn group(
             note: r.note,
             at: r.created_at,
             friend_request_sent_at: r.friend_request_sent_at,
+            seen: looks::reported::seen(r.look_name, r.look),
         };
         if !same {
             groups.push(ReportGroupDto {
@@ -589,7 +584,7 @@ fn group(
                 snapshot: r.message_id.and_then(|m| snapshots.remove(&m)),
                 look: r
                     .look_of
-                    .and_then(|ws| Some(reported_look(ws, looks.get(&ws)?, r.look_version))),
+                    .and_then(|ws| Some(looks.get(&ws)?.dto(ws, entry.seen.as_ref()))),
             });
         }
         if let Some(g) = groups.last_mut() {
@@ -599,17 +594,6 @@ fn group(
         }
     }
     groups
-}
-
-/// `workspace`'s look for whoever works the report, which was about its version `version`.
-fn reported_look(workspace: Uuid, now: &looks::Reported, version: Option<i32>) -> WorkspaceLookDto {
-    WorkspaceLookDto {
-        workspace_id: WorkspaceId::from_uuid(workspace),
-        name: now.name.clone(),
-        look: now.look.clone(),
-        changed_since: version != Some(now.version),
-        locked: now.locked,
-    }
 }
 
 fn parse_reason(stored: &str) -> ReportReason {

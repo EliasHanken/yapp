@@ -330,14 +330,21 @@ invites count against neither.
 
 Anyone may report how a workspace they're in looks: its icon, banner and name. Those reports
 come to you, not to whoever runs the workspace, and the app has no page for them yet. List
-them, and take a workspace's icon and banner away if you must; nobody there can choose new
-ones until you `--allow` it. Run it as the user the server runs as, so it can delete the
-pictures:
+them, and take a workspace's icon and banner away or give it another name if you must; nobody
+there can choose new ones until you `--allow` it. Run it as the server's own user, so it can
+delete the pictures:
 
 ```sh
-sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin looks'
-sudo sh -c 'set -a; . /etc/yapp/yapp.env; yapp-server admin looks --take-away <id or unique name>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks --take-away <id or unique name>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin looks --rename <id or unique name> --to "Workspace"'
 ```
+
+The list shows each workspace as it was when it was reported, as it is now, and the look that
+can be put back, with where the pictures are on the disk. They stay there while the report is
+open. Taking the look away or renaming closes the reports about that workspace, so if both the
+picture and the name have to go, do both. The running server notices within 10 seconds and
+tells everyone's app.
 
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people

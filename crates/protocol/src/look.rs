@@ -20,9 +20,9 @@
 //!   [`BANNER_WIDTH`] × [`BANNER_HEIGHT`] and at most [`MAX_BANNER_BYTES`]; hidden notes
 //!   are taken out.
 //!
-//! Changes are limited for each workspace, whoever makes them: `rate_limited` past
-//! [`MAX_LOOK_CHANGES_PER_HOUR`]. A look the server's admins took away ([`crate::reports`])
-//! can't be changed until one of them allows it again with
+//! Changes are limited for each person in a workspace: `rate_limited` past
+//! [`MAX_LOOK_CHANGES_PER_HOUR`]. A look the server's admins took away ([`crate::reports`]),
+//! or a name they chose, can't be changed until one of them allows it again with
 //! `DELETE /v1/admin/workspaces/{id}/look-lock` (`204`): `forbidden`, and
 //! [`LookPageDto::locked`] says so.
 //!
@@ -153,6 +153,9 @@ pub struct LookPageDto {
     /// The server's admins took its look away, and nobody here can change it now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// The same for the name, which the server's admins chose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_locked: bool,
 }
 
 /// The look before this one.

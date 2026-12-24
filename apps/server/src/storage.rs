@@ -120,6 +120,12 @@ impl ObjectStore {
         }
     }
 
+    /// Where the object's file is, for whoever runs the server.
+    pub fn path(&self, key: &str) -> PathBuf {
+        let ObjectStore::Local { root } = self;
+        object_path(root, key)
+    }
+
     /// Remove the object; removing one that isn't there is fine.
     pub async fn delete(&self, key: &str) -> io::Result<()> {
         let ObjectStore::Local { root } = self;

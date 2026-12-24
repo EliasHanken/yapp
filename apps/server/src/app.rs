@@ -98,6 +98,8 @@ pub struct Config {
     /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
     pub room_empty_for: Duration,
     pub rooms_every: Duration,
+    /// How often the server looks for looks and names `yapp-server admin looks` changed.
+    pub looks_every: Duration,
     /// Rooms one person may make or rename: each redraws everyone's channel list.
     pub rooms_per_user: (usize, Duration),
     /// Times one person may add the same other person to a room or take them out of one:
@@ -250,6 +252,7 @@ impl Default for Config {
             voice_grace: crate::voice::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
+            looks_every: crate::looks::operator::TOLD_EVERY,
             rooms_per_user: (10, Duration::from_secs(10 * 60)),
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
@@ -1527,6 +1530,7 @@ async fn spawn_inner(
     crate::attachments::spawn_sweeper(state.clone());
     crate::reports::spawn_sweeper(state.clone());
     crate::looks::spawn_sweeper(state.clone());
+    crate::looks::operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());

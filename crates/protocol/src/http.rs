@@ -1494,6 +1494,8 @@ pub enum AuditAction {
     LookAllowed,
     /// The workspace got a new name; `detail` is both ("Work to Projects").
     WorkspaceRenamed,
+    /// The server's admins gave it another name, which is `detail`. No actor either.
+    NameRemoved,
     /// A channel was moved to another section, or out of one ("#design to Work"). Only
     /// those who can read it see it.
     ChannelMoved,

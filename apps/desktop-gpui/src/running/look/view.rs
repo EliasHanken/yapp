@@ -68,10 +68,15 @@ impl Render for LookPage {
                 ]
             }
         };
-        let rename = self
-            .may
-            .name
-            .then(|| form::field("Name", &self.name, &t, window, cx).into_any_element());
+        let rename = self.may.name.then(|| match self.is_name_locked() {
+            true => not_yet(
+                "The server's admins chose this workspace's name. Nobody here can change it \
+                 until they allow it.",
+                &t,
+            )
+            .into_any_element(),
+            false => form::field("Name", &self.name, &t, window, cx).into_any_element(),
+        });
         let low = f32::from(window.viewport_size().height) < LOW;
         let mut parts = look;
         // The name goes before the ways back, as it's changed with Save too.
@@ -230,7 +235,7 @@ impl LookPage {
         let on = match &icon.mark {
             Mark::Letters(letters) => format!("the letters {letters}"),
             Mark::Emoji(emoji) => {
-                let name = emojis::get(emoji).map_or(emoji.as_str(), |e| e.name());
+                let name = yapp_client_core::emoji::get(emoji).map_or(emoji.as_str(), |e| e.name());
                 format!("the emoji {name}")
             }
             Mark::Picture(_) => "a picture".to_owned(),

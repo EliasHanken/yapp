@@ -148,6 +148,17 @@ pub struct ReportEntryDto {
         with = "time::serde::rfc3339::option"
     )]
     pub friend_request_sent_at: Option<OffsetDateTime>,
+    /// A report of a workspace's look: what they saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<SeenLookDto>,
+}
+
+/// How a workspace looked and what it was called when someone reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenLookDto {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "LookDto::is_made_up")]
+    pub look: LookDto,
 }
 
 /// A reported file, by name and size only: its bytes are never kept for a report.
@@ -187,12 +198,17 @@ pub struct WorkspaceLookDto {
     pub name: String,
     #[serde(default, skip_serializing_if = "LookDto::is_made_up")]
     pub look: LookDto,
-    /// It was changed after the first of these reports.
+    /// The look before this one, which those who may change it can put back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LookDto>,
+    /// Its look or its name isn't what the first of these reports was about.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed_since: bool,
-    /// Nobody there can change it until an admin of the server allows it.
+    /// Nobody there can change the look, or the name, until an admin of the server allows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub name_locked: bool,
 }
 
 /// Every open report on one message, on one person, or on one workspace's look: they're
