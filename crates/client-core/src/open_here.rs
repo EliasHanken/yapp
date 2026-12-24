@@ -15,14 +15,20 @@ const FILE: &str = "client.lock";
 #[derive(Debug)]
 pub(crate) struct OpenHere(#[allow(dead_code, reason = "held, not read")] File);
 
-/// For a client on the server that `folder` belongs to. Waits for a delete to end.
-pub(crate) fn beside_others(folder: &Path) -> Result<OpenHere> {
-    let file = file(folder)?;
-    file.lock_shared()?;
-    Ok(OpenHere(file))
+/// For a client on the server that `folder` belongs to. Waits for a delete to end. Where
+/// there can be no lock the client opens without: only deleting needs one.
+pub(crate) fn beside_others(folder: &Path) -> Option<OpenHere> {
+    let locked = file(folder).and_then(|file| {
+        file.lock_shared()?;
+        Ok(OpenHere(file))
+    });
+    locked
+        .inspect_err(|e| tracing::warn!(error = %e, "opening without the client lock"))
+        .ok()
 }
 
-/// For deleting what's in `folder`: refused while a client is open there.
+/// For deleting what's in `folder`: refused while a client is open there, or if that can't
+/// be told.
 pub(crate) fn alone(folder: &Path) -> Result<OpenHere> {
     let file = file(folder)?;
     match file.try_lock() {

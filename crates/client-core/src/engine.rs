@@ -46,6 +46,8 @@ pub(crate) struct Shared {
     /// Held until this client is closed ([`crate::open_here`]); none for a cache opened
     /// without its server.
     pub(crate) open_here: std::sync::Mutex<Option<crate::open_here::OpenHere>>,
+    /// The cache is older than this client: from an earlier session of the same account.
+    pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
     pub(crate) api: Api,
