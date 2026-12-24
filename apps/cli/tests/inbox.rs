@@ -26,12 +26,18 @@ struct Ran {
 
 impl Cli<'_> {
     async fn run(&self, user: &str, args: &[&str]) -> Ran {
+        self.run_logging(None, user, args).await
+    }
+
+    /// With `RUST_LOG` as `log`.
+    async fn run_logging(&self, log: Option<&str>, user: &str, args: &[&str]) -> Ran {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_yapp-cli"))
             .args(["--server", self.base, "--wait-s", "5", "--data-dir"])
             .arg(self.data.join(user))
             .args(args)
             .env("YAPP_PASSWORD", PW)
             .env_remove("RUST_LOG")
+            .envs(log.map(|log| ("RUST_LOG", log)))
             .kill_on_drop(true)
             .output()
             .await
@@ -113,4 +119,29 @@ async fn activity_is_listed_finished_and_put_back(pool: PgPool) {
     assert!(done.err.contains("saved"), "{}", done.err);
     let shown = cli.run("alice", &["inbox"]).await;
     assert_eq!(shown.out, "Nothing needs you.\n");
+}
+
+/// Everything asked for, by the longest names, and still no token: at `trace` the WebSocket
+/// library writes out what it sends.
+#[sqlx::test(migrations = "../server/migrations")]
+async fn no_log_level_writes_what_goes_over_the_web_socket(pool: PgPool) {
+    seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
+    let state = AppState::new(server_pool(&pool));
+    let server = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let base = format!("http://{}", server.addr);
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Cli {
+        base: &base,
+        data: dir.path(),
+    };
+    cli.ok("alice", &["login", "alice"]).await;
+    let all = "trace,tungstenite::handshake::client=trace,tungstenite::protocol::frame=trace";
+    let ran = cli.run_logging(Some(all), "alice", &["inbox"]).await;
+    assert_eq!(ran.code, Some(0), "{}", ran.out);
+    // Compared without printing any of it: a failure here would write out the token.
+    let lines = || ran.err.lines().filter(|line| line.contains("TRACE"));
+    assert!(lines().count() > 0, "nothing is logged at trace");
+    let of_it = lines().filter(|line| line.contains("tungstenite")).count();
+    assert_eq!(of_it, 0, "lines of the WebSocket library");
+    server.shutdown().await.unwrap();
 }

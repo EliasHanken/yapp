@@ -879,6 +879,10 @@ impl ClientHandle {
         );
         if let Some(call_engine) = config.call_engine.clone() {
             let commands = shared.calls.set_engine(call_engine.clone());
+            tasks.push(tokio::spawn(crate::call::ready::when_calm(
+                shared.clone(),
+                call_engine.clone(),
+            )));
             tasks.push(tokio::spawn(crate::call::run(
                 shared.clone(),
                 call_engine,
@@ -2364,6 +2368,7 @@ impl ClientHandle {
     /// Your call ends when this is called, not once the server has answered: with it go
     /// your microphone, camera and share, and a preview of your camera.
     pub fn logout(self) -> impl Future<Output = Result<LeftHere>> + Send {
+        crate::call::ready::leaving(&self.shared);
         self.shared.calls_end.cancel();
         self.sign_out()
     }
@@ -2430,7 +2435,10 @@ impl ClientHandle {
         }
     }
 
+    /// Ends every task and waits for it, so each of them has to end once `cancel` is
+    /// cancelled, whatever it's in the middle of (tests/closing.rs).
     async fn stop(&self) {
+        crate::call::ready::leaving(&self.shared);
         self.shared.cancel.cancel();
         let tasks: Vec<_> =
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|p| p.into_inner()));

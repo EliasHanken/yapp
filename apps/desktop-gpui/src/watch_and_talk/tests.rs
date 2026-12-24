@@ -2,6 +2,7 @@
 
 use gpui::{TestAppContext, px, size};
 use yapp_client_core::HeldBack;
+use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
@@ -139,6 +140,20 @@ fn a_picture_alone_still_says_if_your_microphone_is_on(cx: &mut TestAppContext) 
     assert!(!shows(&mut o, "your-microphone"), "the bar has it");
     o.cx.simulate_keystrokes("cmd-shift-f");
     says(&mut o, "Your microphone is on");
+    for (state, what) in [
+        (
+            CallState::Connecting,
+            "Nobody hears you yet: the call is connecting",
+        ),
+        (CallState::Reconnecting, "The call is reconnecting"),
+        (CallState::Connected, "Your microphone is on"),
+    ] {
+        o.shell(|s, _, cx| {
+            s.client.pretend_call_state(state);
+            cx.notify();
+        });
+        says(&mut o, what);
+    }
     let sign =
         o.cx.debug_bounds("your-microphone")
             .expect("on the picture");
