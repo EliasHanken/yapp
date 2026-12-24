@@ -72,7 +72,20 @@ pub struct VoiceChoice {
     pub self_deaf: bool,
 }
 
+/// Who is in voice, as heard since a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceHeard {
+    /// Which snapshot: people new in another one may have been there all along.
+    pub snapshot: u64,
+    pub seats: Vec<VoiceStateDto>,
+}
+
 impl ClientHandle {
+    /// Who is in voice in all rooms you can see; `None` while that isn't known.
+    pub fn voice_heard(&self) -> Option<VoiceHeard> {
+        self.shared.voice.heard()
+    }
+
     /// Who is in `channel`'s voice room, ordered by user id; empty when unknown. For a
     /// direct or group conversation, who is in its call.
     pub fn voice_in(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
@@ -84,6 +97,24 @@ impl ClientHandle {
     #[cfg(feature = "testing")]
     pub fn pretend_voice(&self, seats: Vec<VoiceStateDto>) {
         self.shared.voice.replace(self.shared.user.id, seats);
+    }
+
+    /// Pretend the server said that `seat`'s person came, or changed, since the snapshot.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice_joined(&self, seat: VoiceStateDto) {
+        self.shared.voice.joined(self.shared.user.id, seat);
+    }
+
+    /// Pretend the server said that `user` left `channel`.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice_left(&self, user: UserId, channel: ChannelId) {
+        self.shared.voice.left_channel(user, channel);
+    }
+
+    /// Pretend the connection dropped, as far as who is in voice goes.
+    #[cfg(feature = "testing")]
+    pub fn pretend_voice_unknown(&self) {
+        self.shared.voice.forget();
     }
 
     /// Pretend you're in `channel`'s call on this device, connected, with those in
@@ -683,6 +714,8 @@ struct State {
     /// `seats` came from a snapshot and has been kept up to date since; off while
     /// disconnected and until the next connection's snapshot.
     seats_known: bool,
+    /// Counts the snapshots.
+    snapshots: u64,
     /// The room this device is leaving: the server's words on your seat there are from
     /// before the leave, until it echoes the leave (or the leave fails).
     leaving: Option<ChannelId>,
@@ -1154,6 +1187,14 @@ impl Voices {
         state.pass.take()
     }
 
+    fn heard(&self) -> Option<VoiceHeard> {
+        let state = self.lock();
+        state.seats_known.then(|| VoiceHeard {
+            snapshot: state.snapshots,
+            seats: state.seats.values().map(|s| state.shown(*s)).collect(),
+        })
+    }
+
     pub(crate) fn in_channel(&self, channel: ChannelId) -> Vec<VoiceStateDto> {
         let state = self.lock();
         let mut states: Vec<_> = (state.seats.values())
@@ -1196,6 +1237,7 @@ impl Voices {
         let held = state.seats.get(&me).copied();
         state.seats = states.into_iter().map(|s| (s.user_id, s)).collect();
         state.seats_known = true;
+        state.snapshots += 1;
         let joined_since_ready = state.joining.is_some() && state.joining_on == state.connections;
         if state.snapshot_due && (state.joined_before_snapshot || joined_since_ready) {
             state.mine.me = Some(me);
@@ -2613,8 +2655,10 @@ mod tests {
         voices.forget();
         assert!(!voices.seats_known(), "forgotten while disconnected");
         voices.connected();
+        assert_eq!(voices.heard(), None);
         voices.replace(me, Vec::new());
         assert!(voices.seats_known(), "the reconnect's snapshot");
+        assert_eq!(voices.heard().map(|heard| heard.snapshot), Some(2));
     }
 
     /// Undeafening while the deafen's echo is still on its way: the echo lands before the

@@ -9,6 +9,7 @@ use yapp_domain::{ChannelId, ChannelMedium};
 
 use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Seat, channel_menu};
 use crate::confirm::{Confirmation, asks};
+use crate::errors;
 use crate::sections::Part;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
@@ -97,6 +98,7 @@ impl Shell {
             timed_mute: self.client.server_has_timed_mute(),
             seat,
             may_join: self.client.may_use(ch.id, yapp_domain::ChannelUse::Join),
+            bell: self.client.has_room_bell(ch.id),
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
             kept_out: self.sees_kept_out(ch.id),
@@ -128,6 +130,7 @@ impl Shell {
             ChannelAction::JoinVoice => self.join_voice(channel, cx),
             ChannelAction::JoinMuted => self.join_voice_muted(channel, cx),
             ChannelAction::LeaveVoice => self.leave_call(cx),
+            ChannelAction::RoomBell => self.put_room_bell(channel, !facts.bell),
             // Only where the server mutes on and off: otherwise Mute has a submenu.
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
             ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
@@ -151,6 +154,13 @@ impl Shell {
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
             // They have submenus.
             ChannelAction::NotifyAbout | ChannelAction::Move => {}
+        }
+    }
+
+    /// Put a bell on the voice room `channel`, or take it off.
+    fn put_room_bell(&mut self, channel: ChannelId, on: bool) {
+        if let Err(e) = self.client.set_room_bell(channel, on) {
+            self.show_problem(errors::user_message(&e, "this device"));
         }
     }
 
