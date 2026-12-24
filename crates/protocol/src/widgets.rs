@@ -8,9 +8,11 @@
 //! an app names only who and what its own reader may see (`message_cards.v1`).
 //!
 //! Newer servers may add node kinds and fields: a client shows what it knows and skips
-//! the rest (`Unknown`).
+//! the rest (`Unknown`). A known field never changes its type, and a needed one stays
+//! needed; should a server break that, an app loses the block, not the page (`as_shown`).
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 
@@ -66,9 +68,10 @@ pub enum WidgetNode {
     /// People, things or tasks one under another, in columns the app lines up. Only on
     /// panels ([`crate::panels`]): an app from before them would leave a hole in a card.
     Rows { rows: Vec<PanelRow> },
-    /// A kind a newer server knows, as it came: not shown. A bot may never send it.
+    /// A kind a newer server knows, or one an app can't read (`as_shown`), as it came: not
+    /// shown. A bot may never send it.
     #[serde(skip)]
-    Unknown(serde_json::Value),
+    Unknown(Value),
 }
 
 impl WidgetNode {
@@ -103,6 +106,53 @@ impl Serialize for WidgetNode {
     }
 }
 
+/// Read what a server gives an app to show, for as much of it as this app can read: the rest
+/// stays as it came, in [`WidgetNode::Unknown`]. What's sent to a server is read strictly.
+pub(crate) fn as_shown<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<WidgetNode>, D::Error> {
+    Ok(all_shown(Vec::deserialize(from)?))
+}
+
+fn all_shown(blocks: Vec<Value>) -> Vec<WidgetNode> {
+    blocks.into_iter().flat_map(shown).collect()
+}
+
+/// `block`, in several where only some of its rows can be read.
+fn shown(block: Value) -> Vec<WidgetNode> {
+    if let Ok(node) = serde_json::from_value(block.clone()) {
+        return vec![node];
+    }
+    let kind = block.get("type").and_then(Value::as_str);
+    match (kind, block.get("items"), block.get("rows")) {
+        (Some("list"), Some(Value::Array(items)), _) => vec![WidgetNode::List {
+            items: all_shown(items.clone()),
+        }],
+        (Some("rows"), _, Some(Value::Array(rows))) => rows_shown(rows.clone()),
+        _ => vec![WidgetNode::Unknown(block)],
+    }
+}
+
+/// `rows` in their order, those that can't be read in blocks of their own.
+fn rows_shown(rows: Vec<Value>) -> Vec<WidgetNode> {
+    let mut blocks = Vec::new();
+    for row in rows {
+        match (serde_json::from_value(row.clone()), blocks.last_mut()) {
+            (Ok(row), Some(WidgetNode::Rows { rows })) => rows.push(row),
+            (Ok(row), _) => blocks.push(WidgetNode::Rows { rows: vec![row] }),
+            (Err(_), Some(WidgetNode::Unknown(block))) => {
+                if let Some(rows) = block["rows"].as_array_mut() {
+                    rows.push(row);
+                }
+            }
+            (Err(_), _) => {
+                blocks.push(WidgetNode::Unknown(
+                    json!({ "type": "rows", "rows": [row] }),
+                ));
+            }
+        }
+    }
+    blocks
+}
+
 /// A row of a key–value node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyValueRow {
@@ -127,6 +177,7 @@ pub struct WidgetDto {
     pub title: String,
     /// The bot that sets it.
     pub bot: UserDto,
+    #[serde(deserialize_with = "as_shown")]
     pub content: Vec<WidgetNode>,
     /// Goes up by one each time it's set.
     pub rev: u64,

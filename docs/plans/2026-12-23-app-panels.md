@@ -99,9 +99,10 @@ money, star. Ten are new files in `assets/icons`, from the set we have. Both lis
 know would fail the whole page (`kinds.rs` reads a known block strictly). So `RowIcon` and `RowTone` end in
 `#[serde(other)] Unknown`, as `ButtonStyle` does: drawn as no icon and no tone, and refused from bots.
 
-The app lines up the columns, marks the reader's own row ("You"), and moves a row that changed place, unless motion is
+The app lines up the columns, marks the reader's own row, and moves a row that changed place, unless motion is
 reduced. It never sorts or counts. A person the reader can't see is "Someone else", with no picture, by the rule `people`
-follows today (`cards::Reader`).
+follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
+"You" in `lead` or `title`, so the word alone says nothing.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
@@ -177,8 +178,9 @@ in `ErrorDetail`, at most 20:
 
 **Words are mended, not refused.** One invisible character in a player's name must not turn off a page about the whole
 game. In a page's texts we take out what nobody can see, make a line break in a one-line text a space, and cut what's too
-long with "…". An optional text with nothing left is left out. The answer lists each in `mended`, in the same shape as
-`problems`. Names the bot gives (`id`, `custom_id`), kinds, numbers and the page's limits are still refused.
+long with "…". An optional text with nothing left is left out. A heading, a key, a value or a row's only name with nothing
+in it becomes "–". The answer lists each in `mended`, in the same shape as `problems`. A missing field, an empty paragraph
+or button, names the bot gives (`id`, `custom_id`), kinds, numbers and the page's limits are still refused.
 
 **One place knows the blocks:** a new crate, `crates/app-content`, for the server, `yapp-cli` and the tests. In two
 layers:
@@ -188,6 +190,9 @@ layers:
   and still ignore unknown fields.
 - **A front for panels only** reads the raw JSON before it: unknown blocks and fields, wrong types, "did you mean", and
   the mending. Blocks that read well go on to the core.
+
+The crate is AGPL, so what's Apache or MIT can't use it: not `yapp-bot`, not our examples. Its own tests check the
+examples' pages.
 
 One table holds each block, its fields, limits, one line on what it's for, and an example. The front, the JSON Schema and
 the page for AIs (section 7) come from it, and a test fails when a `WidgetNode` kind is missing.
@@ -201,7 +206,8 @@ its name).
 | New app, old server | No tabs, no Add a panel |
 | New bot, old server | The manifest is refused with the field's name. The SDK asks `features` before it sets a page |
 | New field on a known block | An old app drops it silently. So a field that would mislead by its absence is a new block |
-| New word in a list (icon, tone, state, why) | Every such list has `Unknown` |
+| A known field | **Never changes its type, and never becomes needed or stops being it.** A change is a new field or block. Should we break that, an app shows "needs a newer YAPP" for that block or row, not for the page. What bots send stays strict |
+| New word in a list (icon, tone, state, why) | Every such list has `Unknown`. A panel in an unknown state isn't shown |
 
 ## 4. The server
 
@@ -520,6 +526,10 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **3d** | App: Who may do what | Admins set rules | M | As owner, admin, helper |
 | **3e** | App: the card, Activity, by keyboard | **A bot can ask for a yes** | L | A seeded support inbox with the exact text |
 | **3f** | What happened, Stop everything, `ask` in the SDK and the contract | Step 3 is whole | M | Stop everything while asks are open |
+
+**1d:** the mark on the reader's own row is the app's own shape, not only a word (section 2). **1f:** `yapp-bot` and Game
+night can't use `crates/app-content` (section 3). `Panel` and `Row` only build JSON, what's wrong comes from the server's
+answer, and a test in `crates/app-content` checks the pages they make.
 
 1c can start against the golden files once 1a is in, and runs against a server from 1b-1: without frames it asks every 60
 seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.

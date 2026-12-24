@@ -29,10 +29,22 @@ pub struct Field {
     pub name: &'static str,
     pub required: bool,
     pub holds: Holds,
+    pub empty: Empty,
     /// What it's for, in one line.
     pub says: &'static str,
     /// What people call it elsewhere.
     pub also: &'static [&'static str],
+}
+
+/// What becomes of a field whose words have nothing in them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Empty {
+    /// It's left out if it may be, and refused if it's needed.
+    Gone,
+    /// A dash is shown.
+    Dash,
+    /// A dash is shown unless this other field is there.
+    DashWithout(&'static str),
 }
 
 /// What a field may hold.
@@ -70,6 +82,7 @@ impl Field {
             name,
             required: true,
             holds,
+            empty: Empty::Gone,
             says,
             also: &[],
         }
@@ -80,6 +93,10 @@ impl Field {
             required: false,
             ..Field::needed(name, holds, says)
         }
+    }
+
+    const fn or(self, empty: Empty) -> Self {
+        Field { empty, ..self }
     }
 
     const fn also(self, also: &'static [&'static str]) -> Self {
@@ -162,6 +179,7 @@ const ROW: &[Field] = &[
         Holds::Line(SHORT_CHARS),
         "What the row is about. A row needs this or a person.",
     )
+    .or(Empty::DashWithout("person"))
     .also(&["name", "label", "text", "heading"]),
     Field::optional("note", Holds::Line(NOTE_CHARS), "Smaller, under the title.").also(&[
         "subtitle",
@@ -207,8 +225,12 @@ const ROW: &[Field] = &[
 ];
 
 const KEY_AND_VALUE: &[Field] = &[
-    Field::needed("key", Holds::Line(SHORT_CHARS), "What it is.").also(&["label", "name"]),
-    Field::needed("value", Holds::Line(VALUE_CHARS), "What it's like now.").also(&["text"]),
+    Field::needed("key", Holds::Line(SHORT_CHARS), "What it is.")
+        .or(Empty::Dash)
+        .also(&["label", "name"]),
+    Field::needed("value", Holds::Line(VALUE_CHARS), "What it's like now.")
+        .or(Empty::Dash)
+        .also(&["text"]),
 ];
 
 /// Every block, in the order a guide tells them.
@@ -217,7 +239,9 @@ pub const BLOCKS: &[Block] = &[
         kind: "heading",
         says: "A short title for what follows.",
         fields: &[
-            Field::needed("text", Holds::Line(SHORT_CHARS), "The title.").also(&["title", "label"]),
+            Field::needed("text", Holds::Line(SHORT_CHARS), "The title.")
+                .or(Empty::Dash)
+                .also(&["title", "label"]),
         ],
         example: r#"{"type": "heading", "text": "Thursday"}"#,
         also: &["title", "header", "h1"],

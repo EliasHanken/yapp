@@ -12,8 +12,8 @@ use yapp_domain::{ChannelId, UserId, closest};
 use yapp_protocol::panels::PageProblem;
 use yapp_protocol::widgets::WidgetNode;
 
-use crate::blocks::{self, BLOCKS, Block, Field, Holds};
-use crate::text::{Mended, mend_line, mend_paragraph};
+use crate::blocks::{self, BLOCKS, Block, Empty, Field, Holds};
+use crate::text::{DASH, Mended, mend_line, mend_paragraph};
 use crate::tree::{MAX_PROBLEMS, page_problems};
 
 /// The most a page may weigh, as compact JSON: that's how it's stored.
@@ -100,8 +100,8 @@ fn problem(at: impl Into<String>, what: impl Into<String>, fix: impl Into<String
 /// What became of a value.
 enum Read {
     Fine(Value),
-    /// It's as if it wasn't there.
-    LeftOut,
+    /// Words with nothing in them.
+    Nothing,
     /// Told of.
     Wrong,
 }
@@ -214,11 +214,25 @@ impl Front {
                 }
                 continue;
             };
-            match self.value(value, field, &inside(at, field.name)) {
+            let at = inside(at, field.name);
+            match self.value(value, field, &at) {
                 Read::Fine(value) => {
                     read.insert(field.name.into(), value);
                 }
-                Read::LeftOut => {}
+                Read::Nothing => {
+                    let dash = match field.empty {
+                        Empty::Gone => false,
+                        Empty::Dash => true,
+                        Empty::DashWithout(other) => from.get(other).is_none_or(Value::is_null),
+                    };
+                    if dash {
+                        self.mended(&at, Mended::Empty);
+                        read.insert(field.name.into(), DASH.into());
+                    } else if field.required {
+                        // The core refuses it.
+                        read.insert(field.name.into(), "".into());
+                    }
+                }
                 Read::Wrong => fine = false,
             }
         }
@@ -227,8 +241,8 @@ impl Front {
 
     fn value(&mut self, value: &Value, field: &'static Field, at: &str) -> Read {
         match field.holds {
-            Holds::Line(max) => self.words(value, field, at, |text| mend_line(text, max)),
-            Holds::Paragraph => self.words(value, field, at, mend_paragraph),
+            Holds::Line(max) => self.words(value, at, |text| mend_line(text, max)),
+            Holds::Paragraph => self.words(value, at, mend_paragraph),
             Holds::Name => match value {
                 Value::String(_) => Read::Fine(value.clone()),
                 _ => self.not_text(at),
@@ -271,7 +285,8 @@ impl Front {
                 matches!(front.person(id, at), Read::Fine(_)).then(|| id.clone())
             }),
             Holds::Each(fields) => self.each(value, at, |front, one, at| {
-                front.object(one, fields, at).map(Value::Object)
+                let read = front.object(one, fields, at);
+                Some(Value::Object(read.unwrap_or_else(|| stand_in(fields, at))))
             }),
             Holds::Blocks => self.each(value, at, |front, block, at| Some(front.block(block, at))),
             Holds::One(fields) => match self.object(value, fields, at) {
@@ -281,11 +296,10 @@ impl Front {
         }
     }
 
-    /// Words, mended by `mend`. Optional ones with nothing in them are left out.
+    /// Words, mended by `mend`.
     fn words(
         &mut self,
         value: &Value,
-        field: &Field,
         at: &str,
         mend: impl Fn(&str) -> (String, Vec<Mended>),
     ) -> Read {
@@ -294,14 +308,18 @@ impl Front {
         };
         let (text, done) = mend(text);
         for mended in done {
-            if self.mended.len() < MAX_PROBLEMS {
-                let (what, fix) = mended.said();
-                self.mended.push(problem(at, what, fix));
-            }
+            self.mended(at, mended);
         }
-        match text.is_empty() && !field.required {
-            true => Read::LeftOut,
+        match text.is_empty() {
+            true => Read::Nothing,
             false => Read::Fine(text.into()),
+        }
+    }
+
+    fn mended(&mut self, at: &str, mended: Mended) {
+        if self.mended.len() < MAX_PROBLEMS {
+            let (what, fix) = mended.said();
+            self.mended.push(problem(at, what, fix));
         }
     }
 
@@ -383,6 +401,20 @@ impl Front {
         };
         self.fields(from, fields, at)
     }
+}
+
+/// Something with these `fields` that the core finds nothing wrong with, for one that can't
+/// be read: the others keep their numbers, and are checked too. The page is refused by then.
+fn stand_in(fields: &[Field], at: &str) -> Map<String, Value> {
+    let mut one = Map::new();
+    for field in fields {
+        if matches!(field.holds, Holds::Name) {
+            one.insert(field.name.into(), at.into());
+        } else if field.empty != Empty::Gone {
+            one.insert(field.name.into(), DASH.into());
+        }
+    }
+    one
 }
 
 /// The name `typed` was meant to be: what people call it elsewhere, or a typo away.

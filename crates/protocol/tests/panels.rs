@@ -20,7 +20,7 @@ use yapp_protocol::interactions::{
     BotAnswerRequest, ButtonStyle, InteractRequest, InteractionAction, InteractionData,
 };
 use yapp_protocol::panels::*;
-use yapp_protocol::widgets::WidgetNode;
+use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 fn uid(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
@@ -101,12 +101,7 @@ fn content() -> Vec<WidgetNode> {
                 PanelRow {
                     title: Some("Pitch".into()),
                     tone: Some(RowTone::Unsure),
-                    button: Some(RowButton {
-                        custom_id: "ask".into(),
-                        label: "Ask".into(),
-                        style: ButtonStyle::Secondary,
-                        on: Vec::new(),
-                    }),
+                    button: Some(RowButton::new("ask", "Ask")),
                     ..PanelRow::new("pitch")
                 },
             ],
@@ -393,6 +388,74 @@ fn a_newer_servers_words_dont_close_the_page() {
     assert_eq!(state, PanelState::Unknown);
     let why: PanelGone = serde_json::from_value(json!("eaten")).unwrap();
     assert_eq!(why, PanelGone::Unknown);
+}
+
+/// A later server that changes a known field, against its own rule, costs an app that block
+/// or row, not the page.
+#[test]
+fn a_block_or_row_that_cant_be_read_doesnt_close_the_page() {
+    let row = |id: &str| json!({ "id": id, "title": "Pitch" });
+    let half = json!({ "id": "b", "title": "Lift", "bar": 7.5 });
+    let no_id = json!({ "title": "Lift" });
+    let heading = json!({ "type": "heading", "text": ["Thursday"] });
+    let content = json!([
+        heading,
+        { "type": "list", "items": [{ "type": "divider" }, { "type": "text" }] },
+        { "type": "rows", "rows": [row("a"), half, no_id, row("c")] },
+        { "type": "rows", "rows": "many" },
+        "later",
+        { "type": "divider" }
+    ]);
+    let rows = |id: &str| WidgetNode::Rows {
+        rows: vec![PanelRow {
+            title: Some("Pitch".into()),
+            ..PanelRow::new(id)
+        }],
+    };
+    let expected = vec![
+        WidgetNode::Unknown(heading.clone()),
+        WidgetNode::List {
+            items: vec![
+                WidgetNode::Divider,
+                WidgetNode::Unknown(json!({ "type": "text" })),
+            ],
+        },
+        rows("a"),
+        WidgetNode::Unknown(json!({ "type": "rows", "rows": [half, no_id] })),
+        rows("c"),
+        WidgetNode::Unknown(json!({ "type": "rows", "rows": "many" })),
+        WidgetNode::Unknown(json!("later")),
+        WidgetNode::Divider,
+    ];
+    let page = json!({
+        "type": "page", "rev": 1, "content": content,
+        "changed_at": "2026-12-24T20:40:00Z", "sent_at": "2026-12-24T20:41:00Z"
+    });
+    let PanelAnswer::Page { content: read, .. } = serde_json::from_value(page).unwrap() else {
+        panic!("still a page")
+    };
+    assert_eq!(read, expected);
+    let widget = json!({
+        "installation_id": installation(), "widget_id": "poll", "title": "Poll", "bot": bot(),
+        "content": content, "rev": 1, "updated_at": "2026-12-24T20:41:00Z"
+    });
+    let widget: WidgetDto = serde_json::from_value(widget).unwrap();
+    assert_eq!(widget.content, expected);
+}
+
+/// What's sent to the server is still read strictly, in the words it always had.
+#[test]
+fn a_block_that_cant_be_read_is_refused_from_a_bot() {
+    let content = json!([{ "type": "heading", "text": 7 }]);
+    let why = "invalid type: integer `7`, expected a string";
+    let sent = json!({ "content": content });
+    let widget = serde_json::from_value::<SetWidgetRequest>(sent.clone()).unwrap_err();
+    assert_eq!(widget.to_string(), why);
+    let panel = serde_json::from_value::<SetPanelRequest>(sent).unwrap_err();
+    assert_eq!(panel.to_string(), why);
+    let card = json!({ "body": "Hi", "components": [{ "type": "card", "content": content }] });
+    let card = serde_json::from_value::<BotAnswerRequest>(card).unwrap_err();
+    assert_eq!(card.to_string(), why);
 }
 
 #[test]

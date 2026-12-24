@@ -1,5 +1,6 @@
 //! What bots may show in YAPP: the blocks ([`WidgetNode`]) of widgets, cards and panels,
-//! checked the same way by the server, `yapp-cli` and our examples.
+//! checked the same way by the server and `yapp-cli`. `yapp-bot` and our examples are Apache
+//! or MIT, and this isn't, so they can't use it.
 //!
 //! Two layers:
 //!

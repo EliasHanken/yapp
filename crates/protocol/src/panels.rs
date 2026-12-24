@@ -85,6 +85,18 @@ pub struct RowButton {
     pub on: Vec<UserId>,
 }
 
+impl RowButton {
+    /// A plain button, on for nobody.
+    pub fn new(custom_id: impl Into<String>, label: impl Into<String>) -> Self {
+        RowButton {
+            custom_id: custom_id.into(),
+            label: label.into(),
+            style: ButtonStyle::default(),
+            on: Vec::new(),
+        }
+    }
+}
+
 /// How the thing on a row is doing: the bot chooses a meaning, the app its shape and colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -150,7 +162,8 @@ pub enum PanelState {
     Shown,
     /// Only the person who added it sees its page.
     Trying,
-    /// A state a newer server knows. Never sent, and refused in requests.
+    /// A state a newer server knows: an app shows no tab for it, since it may be one not
+    /// everyone should see. Never sent, and refused in requests.
     #[serde(other)]
     Unknown,
 }
@@ -262,6 +275,7 @@ pub struct PanelDto {
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what someone who manages the channel may add.
+/// Those that are in the channel already, a trial too, aren't among them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AvailablePanelsResponse {
     pub panels: Vec<AvailablePanelDto>,
@@ -287,6 +301,7 @@ pub struct AvailablePanelDto {
 pub enum PanelAnswer {
     Page {
         rev: u64,
+        #[serde(deserialize_with = "crate::widgets::as_shown")]
         content: Vec<WidgetNode>,
         #[serde(with = "time::serde::rfc3339")]
         changed_at: OffsetDateTime,
@@ -314,7 +329,7 @@ pub enum PanelAnswer {
     },
     /// The bot has sent nothing yet, or took its page back.
     Nothing { rev: u64 },
-    /// An answer a newer server gives.
+    /// An answer a newer server gives: the app says that this panel needs a newer YAPP.
     #[serde(other)]
     Unknown,
 }

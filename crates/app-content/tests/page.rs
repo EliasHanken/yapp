@@ -281,6 +281,35 @@ fn all_thats_wrong_is_told_at_once_with_its_place() {
     assert!(told.iter().all(|p| !p.what.is_empty() && !p.fix.is_empty()));
 }
 
+/// What can't be read of one row or block says nothing about the others.
+#[test]
+fn a_bad_row_doesnt_hide_whats_wrong_with_the_others() {
+    let told = problems(json!([
+        { "type": "rows", "rows": [
+            { "id": "a", "title": "A", "bar": "full" },
+            { "id": "b" },
+            "c",
+            { "title": "D" },
+            { "id": "e e", "title": "E" }
+        ] },
+        { "type": "key_value", "rows": [{ "key": 1, "value": "x" }, { "key": "K" }] },
+        { "type": "progress", "value": 2, "max": 1 }
+    ]));
+    assert_eq!(
+        places(&told),
+        [
+            "content[0].rows[0].bar",
+            "content[0].rows[1]",
+            "content[0].rows[2]",
+            "content[0].rows[3]",
+            "content[0].rows[4].id",
+            "content[1].rows[0].key",
+            "content[1].rows[1]",
+            "content[2]",
+        ]
+    );
+}
+
 #[test]
 fn at_most_twenty_problems_are_told() {
     let bad = vec![json!({ "type": "chart" }); 60];
@@ -370,18 +399,56 @@ fn words_are_mended_and_told() {
     assert_eq!(page.content[0], heading);
 }
 
+/// One empty name never turns off the page about everyone else.
 #[test]
-fn needed_words_with_nothing_left_are_refused() {
-    for text in ["", "  ", "\u{200b}"] {
-        let told = problem(json!([{ "type": "heading", "text": text }]));
+fn an_empty_heading_key_value_or_only_name_becomes_a_dash() {
+    for empty in ["", "  ", "\u{200b}"] {
+        let page = fine(json!([
+            { "type": "heading", "text": empty },
+            { "type": "key_value", "rows": [{ "key": empty, "value": empty }] },
+            { "type": "rows", "rows": [
+                { "id": "a", "title": empty },
+                { "id": "b", "title": empty, "person": person(1) }
+            ] }
+        ]));
+        let shown = serde_json::to_value(&page.content).unwrap();
         assert_eq!(
-            (told.at.as_str(), told.what.as_str()),
-            ("content[0].text", "This is empty.")
+            shown,
+            json!([
+                { "type": "heading", "text": "–" },
+                { "type": "key_value", "rows": [{ "key": "–", "value": "–" }] },
+                { "type": "rows", "rows": [
+                    { "id": "a", "title": "–" },
+                    { "id": "b", "person": person(1) }
+                ] }
+            ])
+        );
+        let dashes: Vec<&str> = (page.mended.iter())
+            .filter(|m| m.what == "This was empty.")
+            .map(|m| m.at.as_str())
+            .collect();
+        assert_eq!(
+            dashes,
+            [
+                "content[0].text",
+                "content[1].rows[0].key",
+                "content[1].rows[0].value",
+                "content[2].rows[0].title"
+            ]
         );
     }
-    // An optional one that goes may leave a row with nothing to say.
-    let told = problem(rows(vec![json!({ "id": "a", "title": "\u{200b}" })]));
-    assert_eq!(told.at, "content[0].rows[0]");
+}
+
+/// A dash there would say less than nothing: a paragraph, or a button.
+#[test]
+fn other_needed_words_with_nothing_left_are_refused() {
+    let told = problem(json!([{ "type": "text", "text": "\u{200b}" }]));
+    assert_eq!(
+        (told.at.as_str(), told.what.as_str()),
+        ("content[0].text", "This is empty.")
+    );
+    let told = problem(json!([{ "type": "button", "custom_id": "in", "label": "" }]));
+    assert_eq!(told.at, "content[0].label");
 }
 
 #[test]
@@ -585,10 +652,14 @@ proptest! {
         }
     }
 
-    /// Whatever the words, a page is never refused for them unless nothing is left.
+    /// Whatever the words, a page is never refused for them unless nothing is left of a
+    /// paragraph or a button.
     #[test]
     fn no_words_cost_a_page(words in any::<String>()) {
         let content = json!([
+            { "type": "heading", "text": words },
+            { "type": "key_value", "rows": [{ "key": words, "value": words }] },
+            { "type": "rows", "rows": [{ "id": "b", "title": words }] },
             { "type": "text", "text": format!("a{words}") },
             { "type": "heading", "text": format!("a{words}") },
             { "type": "button", "custom_id": "in", "label": format!("a{words}") },

@@ -142,10 +142,14 @@ fn hidden(rule: &str) -> Wrong {
     )
 }
 
+/// What stands where a needed word had nothing in it.
+pub(crate) const DASH: &str = "–";
+
 /// What was done to a text so that it can be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mended {
     Hidden,
+    Empty,
     OneLine,
     TooLong,
     TooManyLines,
@@ -156,6 +160,7 @@ impl Mended {
     pub(crate) fn said(self) -> (&'static str, &'static str) {
         match self {
             Mended::Hidden => ("This held characters nobody can see.", "We took them out."),
+            Mended::Empty => ("This was empty.", "We put a – there."),
             Mended::OneLine => ("This wasn't one line.", "We put it on one line."),
             Mended::TooLong => ("This was too long.", "We cut it."),
             Mended::TooManyLines => ("This had too many lines.", "We left out the last ones."),
@@ -168,8 +173,9 @@ impl Mended {
 pub(crate) fn mend_line(text: &str, max: usize) -> (String, Vec<Mended>) {
     let mut done = Vec::new();
     let mut line = text.trim().to_owned();
-    if line.chars().any(char::is_control) {
-        line = line.replace("\r\n", " ").replace(char::is_control, " ");
+    let breaks = |c: char| c.is_control() || breaks_a_line(c);
+    if line.chars().any(breaks) {
+        line = line.replace("\r\n", " ").replace(breaks, " ");
         line = line.trim().to_owned();
         done.push(Mended::OneLine);
     }
@@ -183,7 +189,7 @@ pub(crate) fn mend_line(text: &str, max: usize) -> (String, Vec<Mended>) {
 pub(crate) fn mend_paragraph(text: &str) -> (String, Vec<Mended>) {
     let mut done = Vec::new();
     let mut lines: Vec<String> = (text.trim().replace("\r\n", "\n").split('\n'))
-        .map(|line| line.replace('\t', " "))
+        .map(|line| line.replace(breaks_a_line, " "))
         .collect();
     for line in &mut lines {
         take_out_hidden(line, &mut done);
@@ -195,6 +201,11 @@ pub(crate) fn mend_paragraph(text: &str) -> (String, Vec<Mended>) {
     let mut text = lines.join("\n").trim().to_owned();
     cut(&mut text, TEXT_CHARS, &mut done);
     (text, done)
+}
+
+/// Hidden, and between words: gone without a space, it would join them.
+fn breaks_a_line(c: char) -> bool {
+    c.is_whitespace() && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 fn take_out_hidden(text: &mut String, done: &mut Vec<Mended>) {
@@ -233,6 +244,18 @@ mod tests {
         assert_eq!((line.as_str(), done), ("abc…", vec![Mended::TooLong]));
         assert_eq!(mend_line("fine", 4), ("fine".to_owned(), Vec::new()));
         assert_eq!(mend_line("\u{feff}", 4).0, "");
+    }
+
+    /// Whatever breaks a line for whoever wrote it leaves a space, so words don't join.
+    #[test]
+    fn other_line_breaks_keep_words_apart() {
+        for odd in ['\u{2028}', '\u{2029}', '\r', '\u{85}', '\u{b}', '\t'] {
+            let (line, done) = mend_line(&format!("one{odd}two"), 24);
+            assert_eq!((line.as_str(), done), ("one two", vec![Mended::OneLine]));
+            let (text, done) = mend_paragraph(&format!("one{odd}two"));
+            assert_eq!((text.as_str(), done), ("one two", Vec::new()), "{odd:?}");
+        }
+        assert_eq!(mend_paragraph("one\r\ntwo\r").0, "one\ntwo");
     }
 
     #[test]
