@@ -117,6 +117,8 @@ pub(crate) struct Shared {
     pub(crate) declines: crate::declines::Declines,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
+    /// Your time alone in it, after which you leave.
+    pub(crate) alone: crate::alone::Alone,
     /// Workspaces' custom emoji, as fetched.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// Sounds in your call.

@@ -52,6 +52,11 @@ pub fn source_from_env() -> Result<Source, String> {
     let servers = Servers::new(told, data_dir()?)
         .keeping_sessions_in(token_store())
         .calling_with(Arc::new(engine));
+    #[cfg(debug_assertions)]
+    let servers = {
+        let alone = std::env::var(crate::dev_alone::VAR).ok();
+        servers.staying_alone_for(crate::dev_alone::times(alone.as_deref())?)
+    };
     Ok(Source::Live { servers })
 }
 

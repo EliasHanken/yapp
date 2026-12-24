@@ -1,6 +1,7 @@
 //! Voice settings for this device, in sections: Input (the microphone, its meter and
 //! "Test my mic"), Output (the speakers), Noise suppression, Mode (open mic or
-//! push-to-talk and its key) and Advanced (input sensitivity), folded away at first.
+//! push-to-talk and its key), Calls (leaving one you're alone in) and Advanced (input
+//! sensitivity), folded away at first.
 //!
 //! The microphone is opened for the meter while this page is open, and closed as it
 //! closes ([`VoicePage::closed`]); the page says so, as the system may show it in use.
@@ -29,7 +30,7 @@ use crate::errors;
 use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
-use crate::settings::find::{Findable as _, available};
+use crate::settings::find::{Findable as _, LEAVE_WHEN_ALONE, available};
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
@@ -149,6 +150,10 @@ fn talk_key_row(capturing: bool, key: Option<&str>) -> (String, bool) {
 /// system may show it in use.
 const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this page is open, \
      so your system may show it in use.";
+
+/// Under Calls: when you leave one by yourself.
+const ALONE: &str = "Two minutes after the others have left, or after ten if nobody came. \
+                     The call tells you half a minute before, so you can stay.";
 
 /// Under Output: what making everyone equally loud does, and what it leaves alone.
 const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \
@@ -483,6 +488,34 @@ impl SettingsPanel {
         )
     }
 
+    /// Whether you leave a call by yourself once you're alone in it.
+    fn render_alone(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.client.leaves_when_alone();
+        let leaves = self.check_row(
+            Check {
+                id: "voice-leave-when-alone",
+                label: LEAVE_WHEN_ALONE,
+                detail: ALONE,
+                checked: on,
+                enabled: true,
+            },
+            |this, on, cx| {
+                let client = this.client.clone();
+                let job = (this.rt).spawn(async move { client.set_leaves_when_alone(on).await });
+                this.after_voice_change(job, voice_error, cx);
+            },
+            cx,
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(3))
+            .child(section_label("Calls", &t))
+            .child(leaves)
+            .into_any_element()
+    }
+
     /// Open mic or push to talk, with the key for the latter.
     fn render_mode(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
@@ -564,6 +597,7 @@ impl SettingsPanel {
         sections.extend([
             self.render_noise(cx),
             self.render_mode(cx),
+            self.render_alone(cx),
             self.render_advanced(cx),
         ]);
         div()

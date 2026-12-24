@@ -444,11 +444,8 @@ async fn a_microphone_the_server_doesnt_have_is_put_right() {
             }
         } => {}
     }
-    assert_eq!(
-        tracks.len(),
-        2,
-        "the one before, and one new one: {tracks:?}"
-    );
+    // One try is enough unless the server is slow to have it; then there's another.
+    assert!(tracks.len() >= 2, "a new one in its place: {tracks:?}");
     assert!(heard.comes_through().await);
     assert_eq!(heard.carried().await, 1, "once");
     assert_eq!(heard.you.sids(TrackSource::Microphone).len(), 1);

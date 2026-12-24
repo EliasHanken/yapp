@@ -283,21 +283,7 @@ impl ClientHandle {
     /// seat it goes on reporting here doesn't bring the call back; others may see you
     /// in the room until a leave gets through, so the app should offer to try again.
     pub async fn leave_voice(&self) -> Result<(), ClientError> {
-        let me = self.shared.user.id;
-        // Not even in this same call, should you be back in it soon.
-        self.shared.calls.take_back_camera();
-        self.shared.voice.leave_here(me);
-        self.voice_changed();
-        let _turn = self.shared.voice.turn().lock().await;
-        if let Err(e) = self.shared.api.leave_voice().await {
-            self.shared.voice.leave_failed();
-            self.voice_changed();
-            return Err(e.into());
-        }
-        // A frame sent before the server took the leave may have shown us again.
-        self.shared.voice.left(me);
-        self.voice_changed();
-        Ok(())
+        leave(&self.shared).await
     }
 
     /// Unmuting is refused, with the reason, while [`Self::microphone_held_back`].
@@ -379,6 +365,25 @@ impl ClientHandle {
     fn voice_changed(&self) {
         voice_changed(&self.shared);
     }
+}
+
+/// See [`ClientHandle::leave_voice`].
+pub(crate) async fn leave(sh: &Shared) -> Result<(), ClientError> {
+    let me = sh.user.id;
+    // Not even in this same call, should you be back in it soon.
+    sh.calls.take_back_camera();
+    sh.voice.leave_here(me);
+    voice_changed(sh);
+    let _turn = sh.voice.turn().lock().await;
+    if let Err(e) = sh.api.leave_voice().await {
+        sh.voice.leave_failed();
+        voice_changed(sh);
+        return Err(e.into());
+    }
+    // A frame sent before the server took the leave may have shown us again.
+    sh.voice.left(me);
+    voice_changed(sh);
+    Ok(())
 }
 
 pub(crate) fn voice_changed(sh: &Shared) {
@@ -966,6 +971,18 @@ impl Voices {
 
     pub(crate) fn here(&self) -> Option<ChannelId> {
         self.lock().here
+    }
+
+    /// The room this device's seat is in, and whether anyone but you (`me`) has a seat
+    /// there: `None` for that while seats aren't known, or you're on your way elsewhere.
+    pub(crate) fn company(&self, me: UserId) -> (Option<ChannelId>, Option<bool>) {
+        let state = self.lock();
+        let Some(room) = state.here else {
+            return (None, None);
+        };
+        let known = state.seats_known && state.joining.is_none();
+        let anyone = || (state.seats.values()).any(|s| s.channel_id == room && s.user_id != me);
+        (Some(room), known.then(anyone))
     }
 
     /// Where this device's seat is while the server's word on seats is missing.

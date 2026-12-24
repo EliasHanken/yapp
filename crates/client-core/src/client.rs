@@ -24,6 +24,7 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::roles::WentRoleDto;
 
+use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
 use crate::cache::{
     Cache, DirectView, MessageView, SearchHit, Timeline, TimelineView, WorkspaceView,
@@ -63,6 +64,8 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// How long you stay in a call alone before you leave it by yourself.
+    pub alone: AloneTimes,
 }
 
 impl ClientConfig {
@@ -76,6 +79,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            alone: AloneTimes::default(),
         }
     }
 }
@@ -854,6 +858,7 @@ impl ClientHandle {
         (shared.cache_was_here).store(cache_was_here, std::sync::atomic::Ordering::Release);
         // Listening before anything can happen, so nothing is missed.
         let inbox_events = shared.events.subscribe();
+        let voice_events = shared.events.subscribe();
         let mut tasks = vec![
             tokio::spawn(engine::gateway_loop(shared.clone())),
             tokio::spawn(engine::outbox_loop(shared.clone())),
@@ -863,6 +868,11 @@ impl ClientHandle {
             tokio::spawn(crate::inbox::run(shared.clone())),
             tokio::spawn(crate::channel_events::run(shared.clone())),
             tokio::spawn(crate::profile_extras::local_time_loop(shared.clone())),
+            tokio::spawn(crate::alone::run(
+                shared.clone(),
+                config.alone,
+                voice_events,
+            )),
         ];
         shared.recovery_codes_unsaved.store(
             saved.recovery_codes_unsaved,
@@ -945,6 +955,7 @@ impl ClientHandle {
             rings: Default::default(),
             declines: Default::default(),
             calls: Default::default(),
+            alone: Default::default(),
             custom_emoji: Default::default(),
             soundboard: Default::default(),
             upload_limit: Default::default(),
