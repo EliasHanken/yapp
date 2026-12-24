@@ -60,6 +60,7 @@ Somegame 1234: 3 people so far, best 3/6.
 | The same puzzle again | Within 10 minutes it replaces the first, and the card says "changed". Later the first stays |
 | Yesterday's | It counts. Older doesn't |
 | A number far from everyone else's | It doesn't count, until more than half of those who pasted in the last 7 days have it |
+| A game whose card a moderator deleted | It doesn't count in that channel for 31 days, and a private line says so |
 
 Why it works so, and its weak spots: [Games in YAPP](2026-12-23-games.md#a-scores-for-daily-puzzles-built).
 
@@ -101,7 +102,8 @@ keeps others from playing, or the scores tell what happens in a private channel.
 - **Daily results** are kept a game and channel: points by week and month, and the last three puzzles one by one. A
   result is kept first and shown then; if the card can't change at once, it does soon. 50 people a game, 8 games a
   channel and 48 a workspace, of which one person starts at most 4 and 12. When it's full, a game only one person ever
-  played makes room after 3 days, and one that several played after 31, so a made-up one never pushes out one people play.
+  played makes room after 3 days, and one that several played after 31, so a made-up one never pushes out one people play. Once a day
+  and at the start the bot deletes what's older than last month, people who left, and games with nothing left.
 - **Limits.** 2 duels and a quiz at once in a channel, 6 games in a workspace, and one of a kind open a
   person. A person starts 8 at once and then one every 2 minutes; everyone together 60 and then one every
   17 minutes. Daily results: a person pastes 10 and then one an hour, also those that don't count; everyone
@@ -124,6 +126,7 @@ As in the [official bots' plan](2026-12-22-official-bots.md#walking-through-it),
 5. Stop the bots' process in the middle of a duel and start it again: the buttons work.
 6. Delete the message of a duel: you can start another right away.
    For `/daily`: paste a result with its squares, then one from the second account: the same card changes. Paste
-   something else and read the private line. Send `/daily` alone.
+   something else and read the private line. Send `/daily` alone. Delete the card and paste again: a private line
+   says the game is off here for a month.
 7. With VoiceOver, move through a duel and a question. Narrow the window. Look at the board in light
    and dark, and on Windows, where the emoji differ.

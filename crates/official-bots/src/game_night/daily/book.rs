@@ -5,7 +5,8 @@
 //! the numbers are from the calendar ([`Count`]) is what more than half of those who pasted
 //! in the last week say, so one person can't move everyone's day. One more or one less than
 //! today's number counts too: the day begins at another time elsewhere, and yesterday's
-//! result may come late.
+//! result may come late. But within one day nobody gets further than one ahead, or someone
+//! alone would play a month in an evening.
 //!
 //! Only the days that may still change are kept one by one; what's before is added up.
 
@@ -88,6 +89,12 @@ pub struct Book {
     channel: ChannelId,
     name: String,
     count: Count,
+    /// What it was before it last changed by more than a day.
+    before: Option<Count>,
+    /// What it was when the day began: a day, and [`Count`]'s number.
+    began: (Day, i32),
+    /// The week someone alone last moved it up.
+    rose: i32,
     rows: Vec<Row>,
     cards: Vec<Posted>,
     /// Puzzles up to this number are added up: they can't count again.
@@ -118,6 +125,9 @@ impl Book {
             channel,
             name: name.to_owned(),
             count: Count::default(),
+            before: None,
+            began: (0, 0),
+            rose: 0,
             rows: Vec::new(),
             cards: Vec::new(),
             closed: 0,
@@ -149,7 +159,8 @@ impl Book {
         let at = self.row(who, today)?;
         self.hear(at, Count(number - today, pasted.score.of), today);
         let behind = today + self.count.0 - number;
-        if pasted.score.of != self.count.1 || !(-1..=SAYS_FOR).contains(&behind) {
+        let furthest = today + self.count.0.min(self.began.1) + 1;
+        if pasted.score.of != self.count.1 || number > furthest || behind > SAYS_FOR {
             return Err(Refused::AnotherDay);
         }
         if behind > 1 || number <= self.closed {
@@ -178,12 +189,6 @@ impl Book {
             return Ok(at);
         }
         if self.rows.len() >= MOST {
-            self.rows.retain(|r| {
-                let has_points = !(r.open.is_empty() && r.weeks.is_empty() && r.months.is_empty());
-                has_points || today - r.says.1 < SAYS_FOR
-            });
-        }
-        if self.rows.len() >= MOST {
             return Err(Refused::Full);
         }
         self.rows.push(Row {
@@ -200,11 +205,16 @@ impl Book {
     /// The person in row `at` has a number that says `count`. If more than half of those
     /// who pasted lately say so, that's how it is.
     fn hear(&mut self, at: usize, count: Count, today: Day) {
+        if self.began.0 != today {
+            self.began = (today, self.count.0);
+        }
         let (said, on) = self.rows[at].says;
         let lately = |on: Day| today - on < SAYS_FOR;
         // Someone who was right before and pastes an old one doesn't mean it's that day.
+        // Unless that's how it was: then what came between was the slip.
         let old = count.1 == self.count.1 && count.0 < self.count.0 - 1;
-        if old && lately(on) && said.is_near(self.count) {
+        let back = self.before.is_some_and(|before| count.is_near(before));
+        if old && !back && lately(on) && said.is_near(self.count) {
             return;
         }
         // Yesterday's and today's on one day: today's says it.
@@ -225,18 +235,35 @@ impl Book {
         if agree * 2 <= all {
             return;
         }
-        self.count = count;
-        if !near {
-            // What was pasted under the wrong numbers never happened.
-            let number = today + count.0;
-            let is_near = |n: i32| (number - n).abs() <= 1;
-            self.rows
-                .iter_mut()
-                .for_each(|r| r.open.retain(|r| is_near(r.0)));
-            self.cards.retain(|c| is_near(c.number));
-            self.closed = number - 2;
-            self.first = None;
+        if near {
+            // Up by one a day at most, and someone alone once a week: enough to be right
+            // again after a late one, and too little to run ahead.
+            let up = count.0 > self.count.0;
+            let alone = agree == 1;
+            if up && (count.0 > self.began.1 + 1 || (alone && self.rose == week(today))) {
+                return;
+            }
+            if up && alone {
+                self.rose = week(today);
+            }
+            self.count = count;
+            return;
         }
+        // What was pasted under the wrong numbers never happened.
+        self.before = Some(self.count);
+        self.count = count;
+        self.began = (today, count.0);
+        self.rows.iter_mut().for_each(|r| r.open.clear());
+        self.cards.clear();
+        self.closed = today + count.0 - 2;
+        self.first = None;
+    }
+
+    /// Whether `pasted` is about a puzzle people here are on.
+    pub fn is_on(&self, pasted: &Pasted, now: OffsetDateTime) -> bool {
+        let today = day(now);
+        i32::try_from(pasted.number)
+            .is_ok_and(|number| Count(number - today, pasted.score.of).is_near(self.count))
     }
 
     /// Let time pass until `now`: add up the days that can't change any more, and forget
@@ -256,6 +283,20 @@ impl Book {
             row.months.retain(|(m, _)| *m >= month(today).before());
         }
         self.cards.retain(|c| c.number > closed);
+        // Nothing left of someone but what they said about the day, long ago.
+        self.rows.retain(|r| {
+            let nothing = r.open.is_empty() && r.weeks.is_empty() && r.months.is_empty();
+            !nothing || today - r.says.1 < SAYS_FOR
+        });
+    }
+
+    /// Forget everyone but `there`: the others left the channel.
+    pub fn keep_only(&mut self, there: &[UserId]) {
+        self.rows.retain(|r| there.contains(&r.who));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
     }
 
     /// Everyone with a result, to ask who can still see the channel.
@@ -268,6 +309,18 @@ impl Book {
         let recent = |c: &&Posted| now.unix_timestamp() - c.at < CARD_FOR.as_secs() as i64;
         let mut cards = self.cards.iter().filter(recent);
         cards.find(|c| c.number == number).map(|c| c.message)
+    }
+
+    /// The card with puzzle `number`, however far up.
+    pub fn any_card(&self, number: i32) -> Option<MessageId> {
+        let mut cards = self.cards.iter();
+        cards.find(|c| c.number == number).map(|c| c.message)
+    }
+
+    /// The card posted last, of the puzzles that may still change, and its number.
+    pub fn last_card(&self) -> Option<(i32, MessageId)> {
+        let last = self.cards.iter().max_by_key(|c| c.at);
+        last.map(|c| (c.number, c.message))
     }
 
     /// Puzzle `number` is on `message` now, or on none.
@@ -584,6 +637,103 @@ mod tests {
         // still change is gone.
         assert_eq!(book.paste(who[0], &result(5000, 1), next), Ok(()));
         assert_eq!(book.this_week(&who, next)[0].1, 6);
+    }
+
+    /// A slip of someone alone: the next right one puts it right.
+    #[test]
+    fn alone_one_slip_is_put_right_at_once() {
+        let [ada] = some();
+        let mut book = book();
+        book.paste(ada, &result(100, 4), NOW).unwrap();
+        assert_eq!(book.paste(ada, &result(5000, 4), NOW), Ok(()));
+        assert_eq!(book.paste(ada, &result(100, 4), NOW), Ok(()));
+        assert_eq!(book.paste(ada, &result(101, 4), NOW + DAY), Ok(()));
+        assert_eq!(book.this_week(&[ada], NOW + DAY), [(1, 6, vec![ada])]);
+        // An old one still isn't today's.
+        let old = book.paste(ada, &result(90, 1), NOW + DAY);
+        assert_eq!(old, Err(Refused::AnotherDay));
+        assert_eq!(book.count.0, 100 - day(NOW));
+    }
+
+    /// Someone alone can't play a month in an evening, and at most one day ahead in all.
+    #[test]
+    fn alone_nobody_gets_more_than_a_day_ahead() {
+        let [ada] = some();
+        let mut greedy = book();
+        for number in 100..130 {
+            let _ = greedy.paste(ada, &result(number, 1), NOW);
+        }
+        assert!(greedy.this_month(&[ada], NOW)[0].1 <= 2 * 6);
+        let mut book = book();
+        for n in 0..6 {
+            for number in [100 + n, 101 + n] {
+                let _ = book.paste(ada, &result(number, 1), NOW + DAY * n);
+            }
+        }
+        let now = NOW + DAY * 5;
+        assert_eq!(book.this_month(&[ada], now), [(1, 7 * 6, vec![ada])]);
+    }
+
+    /// Late once, and right again after: the week doesn't stay a day off.
+    #[test]
+    fn alone_a_late_one_doesnt_move_the_day_for_good() {
+        let [ada] = some();
+        let mut book = book();
+        book.paste(ada, &result(100, 4), NOW).unwrap();
+        // Yesterday's, a day later, and then the right one.
+        let _ = book.paste(ada, &result(100, 4), NOW + DAY);
+        assert_eq!(book.count.0, 99 - day(NOW));
+        book.paste(ada, &result(102, 4), NOW + DAY * 2).unwrap();
+        assert_eq!(book.count.0, 100 - day(NOW));
+    }
+
+    /// Two who help each other get one ahead a day too, not a month in an evening.
+    #[test]
+    fn two_together_get_one_ahead_a_day() {
+        let [ada, bo] = some();
+        let mut book = book();
+        for number in 100..110 {
+            for who in [ada, bo] {
+                let _ = book.paste(who, &result(number, 1), NOW);
+            }
+        }
+        let first = &book.this_month(&[ada, bo], NOW)[0];
+        assert!(first.1 <= 2 * 6, "{first:?}");
+    }
+
+    /// What was said out of twenty isn't a score out of six.
+    #[test]
+    fn when_the_tries_change_what_counted_so_goes() {
+        let [ada, bo, cy] = some();
+        let mut book = book();
+        let mut twenty = result(100, 20);
+        twenty.score.of = MOST_TRIES;
+        book.paste(ada, &twenty, NOW).unwrap();
+        let _ = book.paste(bo, &result(100, 4), NOW);
+        assert_eq!(book.paste(cy, &result(100, 4), NOW), Ok(()));
+        let shown = groups(&book.message(100, &[ada, bo, cy]));
+        assert_eq!(shown, [("4/6, 3 points".to_owned(), vec![cy])]);
+        assert_eq!(book.this_week(&[ada], NOW), []);
+    }
+
+    #[test]
+    fn who_left_and_who_has_nothing_any_more_is_forgotten() {
+        let [ada, bo, cy] = some();
+        let mut book = book();
+        for who in [ada, bo] {
+            book.paste(who, &result(100, 4), NOW).unwrap();
+        }
+        let _ = book.paste(cy, &result(7000, 4), NOW);
+        assert_eq!(book.people(), [ada, bo, cy]);
+        book.turn(NOW + DAY * 7);
+        assert_eq!(book.people(), [ada, bo], "a week without a result");
+        book.keep_only(&[bo]);
+        assert_eq!(book.people(), [bo]);
+        // January is over, and December with it.
+        book.turn(datetime!(2027-01-31 12:00 UTC));
+        assert!(!book.is_empty());
+        book.turn(datetime!(2027-02-01 12:00 UTC));
+        assert!(book.is_empty());
     }
 
     #[test]

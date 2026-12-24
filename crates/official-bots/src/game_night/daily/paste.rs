@@ -49,6 +49,14 @@ pub struct Pasted {
     pub score: Score,
 }
 
+/// A result, and how else it can be read: in `Game 2 100 3/6` it's puzzle 2100 of `Game`,
+/// or 100 of `Game 2`. Which one is right only shows from what's played.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub pasted: Pasted,
+    pub or: Option<Pasted>,
+}
+
 /// Why there's no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
@@ -59,7 +67,7 @@ pub enum Unread {
 
 /// The one result in `text`. The other lines (squares, a link, "look at this") are left
 /// out.
-pub fn read(text: &str) -> Result<Pasted, Unread> {
+pub fn read(text: &str) -> Result<Found, Unread> {
     let mut found = text.lines().filter_map(line);
     let first = found.next().ok_or(Unread::None)?;
     match found.next() {
@@ -69,7 +77,7 @@ pub fn read(text: &str) -> Result<Pasted, Unread> {
 }
 
 /// The result in one line.
-fn line(line: &str) -> Option<Pasted> {
+fn line(line: &str) -> Option<Found> {
     let mut scores =
         (line.match_indices('/')).filter_map(|(at, _)| score(&line[..at], &line[at + 1..]));
     let (before, score) = scores.next()?;
@@ -77,11 +85,18 @@ fn line(line: &str) -> Option<Pasted> {
         return None;
     }
     let before = before.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let (named, number) = number(before)?;
-    Some(Pasted {
-        name: name(named)?,
-        number,
-        score,
+    let (reading, or) = number(before)?;
+    let pasted = |(named, number): (&str, u32)| {
+        let name = name(named)?;
+        Some(Pasted {
+            name,
+            number,
+            score,
+        })
+    };
+    Some(Found {
+        pasted: pasted(reading)?,
+        or: or.and_then(pasted),
     })
 }
 
@@ -116,12 +131,17 @@ fn small(digits: &str) -> Option<u8> {
     plain.then(|| digits.parse().ok())?
 }
 
+/// What's before a number, and the number.
+type Reading<'a> = (&'a str, u32);
+
 /// The number `text` ends with, however its thousands are set apart, and what's before it.
-fn number(text: &str) -> Option<(&str, u32)> {
+/// If a plain space sets them apart, also what it is when that space is only a space.
+fn number(text: &str) -> Option<(Reading<'_>, Option<Reading<'_>>)> {
     let (mut before, last) = split_digits(text);
     let mut digits = last.to_owned();
     let mut group = last;
     let mut between = None;
+    let mut or = None;
     while group.len() == 3
         && let Some(mark) = before.chars().next_back()
         && THOUSANDS.contains(&mark)
@@ -131,6 +151,7 @@ fn number(text: &str) -> Option<(&str, u32)> {
         if !(1..=3).contains(&more.len()) || rest.ends_with(char::is_alphanumeric) {
             break;
         }
+        or = (mark == ' ').then(|| (before, digits.parse().ok()));
         digits.insert_str(0, more);
         (before, group, between) = (rest, more, Some(mark));
     }
@@ -144,7 +165,8 @@ fn number(text: &str) -> Option<(&str, u32)> {
     if cut || digits.is_empty() || digits.len() > NUMBER_DIGITS {
         return None;
     }
-    Some((before, digits.parse().ok()?))
+    let or = or.and_then(|(before, number)| Some((before, number?)));
+    Some(((before, digits.parse().ok()?), or))
 }
 
 /// `text` without the digits it ends with, and those.
@@ -181,6 +203,11 @@ const LOOKS_EMPTY: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first reading.
+    fn read(text: &str) -> Result<Pasted, Unread> {
+        super::read(text).map(|found| found.pasted)
+    }
 
     fn pasted(name: &str, number: u32, tries: impl Into<Option<u8>>, of: u8) -> Pasted {
         Pasted {
@@ -237,6 +264,16 @@ mod tests {
             Ok(pasted("Year 2026", 123, 1, 5)),
             "2026 123 isn't one number"
         );
+    }
+
+    #[test]
+    fn a_plain_space_can_be_read_two_ways() {
+        let or = |text| super::read(text).ok().and_then(|found| found.or);
+        assert_eq!(or("Game 2 100 3/6"), Some(pasted("Game 2", 100, 3, 6)));
+        assert_eq!(or("Game 2 1 234 3/6"), Some(pasted("Game 2 1", 234, 3, 6)));
+        for one_way in ["Game 1,234 3/6", "Game 1\u{202f}234 3/6", "Game 2 45 3/6"] {
+            assert_eq!(or(one_way), None, "{one_way}");
+        }
     }
 
     #[test]
