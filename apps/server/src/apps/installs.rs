@@ -24,6 +24,7 @@ use yapp_protocol::http::AuditAction;
 
 use crate::apps::live::app_live;
 use crate::apps::outbox;
+use crate::apps::panels::{self, Placed};
 use crate::apps::registry::{manifest_value, may_see, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
@@ -459,12 +460,13 @@ pub async fn set_enabled(
 /// Replace `installation`'s bot token. The old one stops working at once. Whatever the
 /// bot's scopes are: a token outlives an upgrade that adds to them, and one that only
 /// writes would still post where `actor` can't. Refused for an official app: its token is
-/// the bots' process's alone.
+/// the bots' process's alone. Returns the workspace too if the token has another holder
+/// now: the bot may be in other channels there.
 pub async fn rotate_token(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<WorkspaceId>), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     if row.official {
@@ -477,11 +479,16 @@ pub async fn rotate_token(
     ensure_reads_as(&mut tx, actor, bot, workspace).await?;
     let token = set_token(&mut tx, installation).await?;
     // The bot is kept out of what they are from now on (`bot_keepers`).
-    sqlx::query("UPDATE app_installations SET token_holder = $2 WHERE id = $1")
-        .bind(installation.as_uuid())
-        .bind(actor.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    let another = sqlx::query(
+        "UPDATE app_installations SET token_holder = $2 \
+         WHERE id = $1 AND token_holder IS DISTINCT FROM $2",
+    )
+    .bind(installation.as_uuid())
+    .bind(actor.as_uuid())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
     let name = row.audit_name();
     moderation::record(
         &mut tx,
@@ -493,16 +500,17 @@ pub async fn rotate_token(
     )
     .await?;
     tx.commit().await?;
-    Ok(token)
+    Ok((token, another.then_some(workspace)))
 }
 
 /// Uninstall: the installation and its token go, its bot leaves the workspace and its
-/// channels. The bot's user stays, so its messages keep an author. Returns the bot.
+/// channels. The bot's user stays, so its messages keep an author. Returns the bot, and the
+/// panels it had.
 pub async fn uninstall(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
-) -> Result<(WorkspaceId, UserId), AppError> {
+) -> Result<(WorkspaceId, UserId, Vec<Placed>), AppError> {
     let mut tx = pool.begin().await?;
     let row = managed(&mut tx, actor, installation).await?;
     let (workspace, bot) = (
@@ -510,6 +518,7 @@ pub async fn uninstall(
         UserId::from_uuid(row.bot_id),
     );
     outbox::app_uninstalled(&mut tx, installation).await?;
+    let panels = panels::of_installation(&mut tx, installation).await?;
     sqlx::query("DELETE FROM app_installations WHERE id = $1")
         .bind(installation.as_uuid())
         .execute(&mut *tx)
@@ -526,7 +535,7 @@ pub async fn uninstall(
     )
     .await?;
     tx.commit().await?;
-    Ok((workspace, bot))
+    Ok((workspace, bot, panels))
 }
 
 /// The installations in `workspace`, for `actor`, an owner or admin.

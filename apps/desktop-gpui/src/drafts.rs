@@ -33,7 +33,7 @@ enum Save {
 }
 
 impl DraftStore {
-    pub(crate) fn new(rt: &tokio::runtime::Handle, client: ClientHandle) -> Self {
+    pub(crate) fn new(rt: &crate::job::Jobs, client: ClientHandle) -> Self {
         let (saves, mut queue) = mpsc::unbounded_channel::<Save>();
         rt.spawn(async move {
             while let Some(save) = queue.recv().await {
@@ -334,7 +334,7 @@ mod tests {
         rt.block_on(cache_with(&cache, id));
 
         let client = rt.block_on(ClientHandle::open_offline(&cache, me)).unwrap();
-        let mut drafts = DraftStore::new(rt.handle(), client);
+        let mut drafts = DraftStore::new(&crate::job::Jobs::on(rt.handle()), client);
         drafts.put(channel, "half a thought".to_owned());
         // "Restart to update" waits for this before quitting.
         rt.block_on(drafts.flush()).unwrap();

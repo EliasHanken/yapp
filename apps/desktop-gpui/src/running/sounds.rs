@@ -70,7 +70,7 @@ struct RowKeys {
 
 pub(super) struct SoundsPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     workspace_name: String,
@@ -100,7 +100,7 @@ pub(super) struct SoundsPage {
 impl SoundsPage {
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         (workspace, workspace_name): (WorkspaceId, String),

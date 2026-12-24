@@ -213,7 +213,7 @@ pub(super) async fn run(sh: Arc<Shared>) {
             (Ask::Said(_), None) => {}
             (Ask::Offered(terminal), Some(_)) => refuse(terminal, Why::AlreadySharing),
             (Ask::Offered(terminal), None) => match Share::of(&sh, terminal) {
-                Ok((share, said)) => current = Some((said, tokio::spawn(share.run()))),
+                Ok((share, said)) => current = Some((said, crate::spawning::spawn(share.run()))),
                 Err((terminal, why)) => refuse(terminal, why),
             },
         }

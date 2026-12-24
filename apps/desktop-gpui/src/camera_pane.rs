@@ -47,7 +47,7 @@ enum Stage {
 
 pub(crate) struct CameraPane {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     stage: Stage,
     /// The camera, while it's open or opening: letting go of it closes it.
@@ -63,7 +63,7 @@ pub(crate) struct CameraPane {
 
 impl CameraPane {
     /// With no camera open.
-    pub(crate) fn new(rt: tokio::runtime::Handle, client: ClientHandle, theme: Theme) -> Self {
+    pub(crate) fn new(rt: crate::job::Jobs, client: ClientHandle, theme: Theme) -> Self {
         CameraPane {
             theme,
             rt,
@@ -301,7 +301,7 @@ mod tests {
         tempfile::TempDir,
     ) {
         let (rt, client, dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (pane, cx) =
             cx.add_window_view(move |_, _| CameraPane::new(handle, client, Theme::load(true)));
         (pane, cx, rt, dir)

@@ -19,7 +19,8 @@ Each run:
    it runs in Git Bash;
 3. runs `cargo test --workspace` (with Postgres in Docker when Docker is available;
    otherwise `yapp-server` is excluded and the summary says so);
-4. builds `yapp-gpui`, `yapp-bench` and `yapp-cli` in release;
+4. builds `yapp-gpui`, `yapp-bench` and `yapp-cli` in release (all for speed; what ships is
+   `yapp-desktop`, built smaller with `--profile dist`);
 5. builds the frozen benchmark fixture (`yapp-cli fixture build`) and prints its SHA-256;
 6. runs `yapp-bench` on the desktop app: launch ×11, scroll ×5, switch ×5;
 7. writes `docs/benchmarks/raw/<machine>/xplat-<stamp>.json` (step results), the

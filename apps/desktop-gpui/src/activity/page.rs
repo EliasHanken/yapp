@@ -76,7 +76,7 @@ impl EventEmitter<ActivityEvent> for ActivityPage {}
 
 pub(crate) struct ActivityPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// Client-core has put the list together.
@@ -98,7 +98,7 @@ pub(crate) struct ActivityPage {
 
 impl ActivityPage {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,

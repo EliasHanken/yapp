@@ -82,7 +82,7 @@ fn page(
     let client = rt
         .block_on(ClientHandle::open_offline(&db, UserId::new()))
         .unwrap();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     cx.update(crate::keys::bind_keys);
     let (view, cx) = cx.add_window_view(move |_, _| {
         let friends = (WorkspaceId::new(), "Friends".into());
@@ -271,7 +271,7 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
         .unwrap();
     let installed = poll();
     let page = {
-        let (rt, installed) = (rt.handle().clone(), installed.clone());
+        let (rt, installed) = (crate::job::Jobs::on(rt.handle()), installed.clone());
         move |_: &mut gpui::Window, _: &mut gpui::Context<AppsPage>| {
             let mut p = AppsPage::new(
                 rt,

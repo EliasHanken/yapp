@@ -26,7 +26,7 @@ pub(super) struct SavedOnPress<T> {
 impl<T: Copy + PartialEq + Send + 'static> SavedOnPress<T> {
     /// Ask what the server holds. `setting` is where the view keeps it.
     pub(super) fn read<V: 'static>(
-        rt: &tokio::runtime::Handle,
+        rt: &crate::job::Jobs,
         ask: impl Future<Output = Result<T, ClientError>> + Send + 'static,
         setting: fn(&mut V) -> &mut Self,
         cx: &mut Context<V>,
@@ -57,7 +57,7 @@ impl<T: Copy + PartialEq + Send + 'static> SavedOnPress<T> {
     pub(super) fn save<V: 'static>(
         &mut self,
         new: T,
-        rt: &tokio::runtime::Handle,
+        rt: &crate::job::Jobs,
         ask: impl Future<Output = Result<T, ClientError>> + Send + 'static,
         setting: fn(&mut V) -> &mut Self,
         cx: &mut Context<V>,

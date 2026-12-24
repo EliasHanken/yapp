@@ -49,7 +49,7 @@ pub(super) enum PanelEvent {
 }
 
 pub(super) struct SoundPanel {
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     theme: Theme,
     /// Whether you may add sounds here.
@@ -108,7 +108,7 @@ fn found(sounds: &[SoundDto], query: &str) -> Vec<SoundDto> {
 
 impl SoundPanel {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         adds: bool,

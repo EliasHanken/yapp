@@ -133,7 +133,7 @@ impl EventEmitter<PersonRolesEvent> for PersonRoles {}
 
 pub(crate) struct PersonRoles {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     standing: Standing,
@@ -150,7 +150,7 @@ pub(crate) struct PersonRoles {
 
 impl PersonRoles {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         (workspace, standing): (WorkspaceId, Standing),
@@ -398,7 +398,7 @@ mod tests {
         let helper = Standing::said(Role::Member, Level::Staff, has);
         let mut roles = built_ins();
         roles.extend(own);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (roles, cx) = cx.add_window_view(|_, _| {
             let place = (WorkspaceId::new(), helper);
             PersonRoles::new(handle, client, Theme::load(false), place, member, roles)

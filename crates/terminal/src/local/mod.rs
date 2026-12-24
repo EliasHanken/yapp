@@ -326,6 +326,13 @@ impl Terminal {
     }
 }
 
+#[cfg(unix)]
+impl std::os::fd::AsFd for Terminal {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
+}
+
 /// `yapp-term`'s end of the channel.
 #[derive(Debug)]
 pub struct App {

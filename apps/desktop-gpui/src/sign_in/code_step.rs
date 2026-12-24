@@ -155,7 +155,7 @@ mod tests {
         // Nothing listens there: this form asks nobody.
         let nobody: url::Url = "http://127.0.0.1:9".parse().unwrap();
         let servers = Servers::new(Some(nobody.clone()), dir.path().into());
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (form, cx) =
             cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
         let ask = |cx: &mut gpui::VisualTestContext| {

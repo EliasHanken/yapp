@@ -1,18 +1,23 @@
-//! Telling a whole workspace to fetch something again, a few people at a time: every
+//! Telling a whole workspace, or a crowd in a channel, to fetch something again, a few people at a time: every
 //! app asks the server the moment it hears, so all at once would be a rush.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use yapp_domain::UserId;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::gateway::ServerFrame;
 
-use super::Hub;
+use super::{Audience, Hub};
 
 /// How many people are told at once, and how long the next ones wait. A small workspace
 /// hears at once; of a thousand people online, the last after twenty seconds. Each asks
 /// for who is in the open channel too, which in a big workspace is the costly part.
 const AT_ONCE: usize = 25;
 const PAUSE: Duration = Duration::from_millis(500);
+
+/// The same for who's in one channel, when each only asks for a short list.
+const THERE_AT_ONCE: usize = 100;
 
 /// Call `tell` with `people`, `at_once` of them at a time and `pause` between.
 async fn in_turns(people: &[UserId], at_once: usize, pause: Duration, tell: impl Fn(&[UserId])) {
@@ -40,6 +45,37 @@ impl Hub {
             users.into_iter().filter(online).collect()
         };
         in_turns(&online, AT_ONCE, PAUSE, |turn| self.directory_changed(turn)).await;
+    }
+
+    /// Those subscribed to `channel` whom `audience` admits.
+    fn people_in(&self, channel: ChannelId, audience: Audience) -> BTreeSet<UserId> {
+        let inner = self.read();
+        let conns = inner.by_channel.get(&channel).into_iter().flatten();
+        conns
+            .filter(|(_, conn)| audience.admits(conn))
+            .filter_map(|(id, _)| Some(inner.conns.get(id)?.user))
+            .collect()
+    }
+
+    /// Whether [`Self::publish_in_turns`] takes more than one.
+    pub fn is_crowd(&self, channel: ChannelId, audience: Audience) -> bool {
+        let conns = (self.read().by_channel.get(&channel)).map_or(0, |conns| conns.len());
+        conns > THERE_AT_ONCE && self.people_in(channel, audience).len() > THERE_AT_ONCE
+    }
+
+    /// [`Hub::publish_to`] with a `frame` that has everyone ask the server something: a few
+    /// people at a time. Whoever lost the channel by their turn hears nothing.
+    pub async fn publish_in_turns(
+        &self,
+        channel: ChannelId,
+        frame: &ServerFrame,
+        audience: Audience,
+    ) {
+        let people: Vec<UserId> = self.people_in(channel, audience).into_iter().collect();
+        in_turns(&people, THERE_AT_ONCE, PAUSE, |turn| {
+            self.publish_to_people(channel, turn, frame, audience);
+        })
+        .await;
     }
 }
 

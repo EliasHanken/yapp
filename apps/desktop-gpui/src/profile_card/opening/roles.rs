@@ -119,7 +119,7 @@ mod tests {
         cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = crate::form::testing::offline_client();
         client.pretend_roles();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx): (Entity<Shell>, _) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });
