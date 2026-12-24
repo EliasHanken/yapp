@@ -80,8 +80,8 @@ pub(crate) struct Terminals {
 /// Follow the call with both parts, from the client's start to its end.
 pub(crate) fn start(sh: &Arc<Shared>) -> Vec<JoinHandle<()>> {
     vec![
-        tokio::spawn(watching::run(sh.clone())),
-        tokio::spawn(sharing::run(sh.clone())),
+        crate::spawning::spawn(watching::run(sh.clone())),
+        crate::spawning::spawn(sharing::run(sh.clone())),
     ]
 }
 

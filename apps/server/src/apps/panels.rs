@@ -10,8 +10,10 @@
 //! - **Who may send a page**: the bot, where a person added the panel and its bot reads the
 //!   channel. It needn't be allowed to post there: a panel says nothing to anyone.
 //!
-//! A page's `rev` is from one sequence for all panels, so none comes back, also when a page is
-//! cleared or its panel is added again.
+//! A page's `rev` is the time it changed, or one more than before ([`next_rev`]), so none comes
+//! back, also when a page is cleared or its panel is added again.
+
+use std::collections::{BTreeSet, HashMap};
 
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
@@ -40,6 +42,7 @@ use crate::apps::outbox::{self, Interacted};
 use crate::apps::registry;
 use crate::authz::{self, readable_predicate};
 use crate::channel_settings;
+use crate::db;
 use crate::error::AppError;
 use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
@@ -57,12 +60,21 @@ macro_rules! runs {
     };
 }
 
-/// The panels `p` in channels, each with its app and bot, and how they are doing there.
+/// A changed panel's `rev`: the time in milliseconds, which is a whole number in JavaScript
+/// too, unless the panel is ahead of it.
+macro_rules! next_rev {
+    () => {
+        "greatest(rev + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)"
+    };
+}
+
+/// The panels `p` in channels, each with its app and bot, and how they are doing there. Not
+/// with the app's manifest, up to 64 KB, which [`placed`] reads once for all of them.
 macro_rules! placed {
     ($which:literal) => {
         concat!(
             "SELECT p.panel_id, p.channel_id, p.added_by, p.trying, p.rev, \
-             i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, v.manifest, ",
+             i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, v.id AS version, ",
             runs!(),
             " AS runs, ",
             readable_predicate!("i.bot_id"),
@@ -91,7 +103,7 @@ struct Row {
     installation: Uuid,
     app: Uuid,
     workspace: Uuid,
-    manifest: String,
+    version: Uuid,
     runs: bool,
     bot_reads: bool,
     bot_id: Uuid,
@@ -114,13 +126,9 @@ struct Placed {
     why: Option<PanelGone>,
 }
 
-impl From<Row> for Placed {
-    fn from(row: Row) -> Placed {
-        // An app whose manifest doesn't read isn't running, and can still be taken out.
-        let title = registry::shown(&row.manifest)
-            .inspect_err(|e| tracing::warn!(error = %e, "a panel's app can't be read"))
-            .ok()
-            .and_then(|manifest| title_of(&manifest, &row.panel_id));
+impl Placed {
+    /// `row`, with the title its app's manifest gives it, if it still does.
+    fn new(title: Option<String>, row: Row) -> Placed {
         let why = match (row.runs && title.is_some(), row.bot_reads) {
             (false, _) => Some(PanelGone::Stopped),
             (true, false) => Some(PanelGone::BotLeft),
@@ -148,22 +156,24 @@ impl From<Row> for Placed {
             why,
         }
     }
-}
 
-impl Placed {
     async fn one(
         conn: &mut PgConnection,
         channel: ChannelId,
         installation: InstallationId,
         panel: &str,
     ) -> Result<Option<Placed>, AppError> {
-        let row: Option<Row> = sqlx::query_as(ONE)
+        // Whatever a path or a press says: the database takes no NUL.
+        if !yapp_app_manifest::is_name(panel) {
+            return Ok(None);
+        }
+        let rows: Vec<Row> = sqlx::query_as(ONE)
             .bind(channel.as_uuid())
             .bind(installation.as_uuid())
             .bind(panel)
-            .fetch_optional(conn)
+            .fetch_all(&mut *conn)
             .await?;
-        Ok(row.map(Placed::from))
+        Ok(placed(conn, rows).await?.pop())
     }
 
     fn tried_by(&self, person: UserId) -> bool {
@@ -242,9 +252,32 @@ fn unsigned(rev: i64) -> u64 {
 async fn in_channel(conn: &mut PgConnection, channel: ChannelId) -> Result<Vec<Placed>, AppError> {
     let rows: Vec<Row> = sqlx::query_as(IN_CHANNEL)
         .bind(channel.as_uuid())
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
-    Ok(rows.into_iter().map(Placed::from).collect())
+    placed(conn, rows).await
+}
+
+/// `rows` as panels. Each app's manifest is read once, however many of its panels there are.
+async fn placed(conn: &mut PgConnection, rows: Vec<Row>) -> Result<Vec<Placed>, AppError> {
+    let versions: BTreeSet<Uuid> = rows.iter().map(|row| row.version).collect();
+    if versions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stored: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, manifest FROM app_versions WHERE id = ANY($1)")
+            .bind(Vec::from_iter(versions))
+            .fetch_all(conn)
+            .await?;
+    // An app whose manifest doesn't read isn't running, and can still be taken out.
+    let manifests: HashMap<Uuid, Manifest> =
+        registry::readable(stored, |(id, json)| Ok((id, registry::shown(&json)?)))
+            .into_iter()
+            .collect();
+    let title = |row: &Row| title_of(manifests.get(&row.version)?, &row.panel_id);
+    Ok(rows
+        .into_iter()
+        .map(|row| Placed::new(title(&row), row))
+        .collect())
 }
 
 // ---- People ----
@@ -280,6 +313,8 @@ pub async fn page(
     #[derive(FromRow)]
     struct Page {
         rev: i64,
+        filled: bool,
+        /// Left out if the reader has it: it's up to 24 KB.
         content: Option<Json<Vec<WidgetNode>>>,
         changed_at: Option<OffsetDateTime>,
         sent_at: Option<OffsetDateTime>,
@@ -287,29 +322,30 @@ pub async fn page(
     let mut conn = state.pool.acquire().await?;
     open(&mut conn, person, channel, installation, panel).await?;
     let page: Option<Page> = sqlx::query_as(
-        "SELECT rev, content, changed_at, sent_at FROM app_panels \
-         WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
+        "SELECT rev, content IS NOT NULL AS filled, \
+         CASE WHEN rev IS DISTINCT FROM $4 THEN content END AS content, changed_at, sent_at \
+         FROM app_panels WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     )
     .bind(channel.as_uuid())
     .bind(installation.as_uuid())
     .bind(panel)
+    .bind(rev.and_then(|rev| i64::try_from(rev).ok()))
     .fetch_optional(&mut *conn)
     .await?;
     let page = page.ok_or(AppError::NotFound)?;
-    let now = unsigned(page.rev);
-    let (Some(content), Some(changed_at), Some(sent_at)) =
-        (page.content, page.changed_at, page.sent_at)
+    let rev = unsigned(page.rev);
+    let (true, Some(changed_at), Some(sent_at)) = (page.filled, page.changed_at, page.sent_at)
     else {
-        return Ok(PanelAnswer::Nothing { rev: now });
+        return Ok(PanelAnswer::Nothing { rev });
     };
-    Ok(match rev == Some(now) {
-        true => PanelAnswer::Unchanged {
-            rev: now,
+    Ok(match page.content {
+        None => PanelAnswer::Unchanged {
+            rev,
             sent_at,
             quiet_since: None,
         },
-        false => PanelAnswer::Page {
-            rev: now,
+        Some(content) => PanelAnswer::Page {
+            rev,
             content: content.0,
             changed_at,
             sent_at,
@@ -327,7 +363,7 @@ pub async fn available(
     let mut conn = state.pool.acquire().await?;
     managed(&mut conn, person, channel).await?;
     let there = in_channel(&mut conn, channel).await?;
-    let mut panels = offers(&mut conn, channel).await?;
+    let mut panels = offers(&mut conn, channel, None).await?;
     panels.retain(|offer| {
         let same =
             |p: &Placed| p.to.installation == offer.installation_id && p.panel_id == offer.panel_id;
@@ -340,11 +376,12 @@ pub async fn available(
     })
 }
 
-/// Every panel of the apps that run in `channel`'s workspace, by bot name, then as each
-/// manifest lists them.
+/// Every panel of the apps that run in `channel`'s workspace, or of `only` one of them, by bot
+/// name, then as each manifest lists them.
 async fn offers(
     conn: &mut PgConnection,
     channel: ChannelId,
+    only: Option<InstallationId>,
 ) -> Result<Vec<AvailablePanelDto>, AppError> {
     #[derive(FromRow)]
     struct App {
@@ -364,9 +401,10 @@ async fn offers(
          JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
          JOIN users u ON u.id = i.bot_id WHERE c.id = $1 AND ",
         runs!(),
-        " ORDER BY lower(u.display_name), i.id"
+        " AND ($2::uuid IS NULL OR i.id = $2) ORDER BY lower(u.display_name), i.id"
     ))
     .bind(channel.as_uuid())
+    .bind(only.map(|installation| installation.as_uuid()))
     .fetch_all(conn)
     .await?;
     let read = registry::readable(apps, |app| Ok((registry::shown(&app.manifest)?, app)));
@@ -411,6 +449,7 @@ pub async fn add(
         ));
     }
     let (installation, panel) = (req.installation_id, req.panel_id.as_str());
+    outbox::hold_app(&mut tx, installation).await?;
     let there = in_channel(&mut tx, channel).await?;
     if (there.iter()).any(|p| p.to.installation == installation && p.panel_id == panel) {
         return Err(AppError::Conflict("this panel is in the channel already"));
@@ -420,9 +459,9 @@ pub async fn add(
             "there are 5 panels in this channel, and that's the most: remove one first",
         ));
     }
-    let offers = offers(&mut tx, channel).await?;
+    let offers = offers(&mut tx, channel, Some(installation)).await?;
     let offer = (offers.iter())
-        .find(|o| o.installation_id == installation && o.panel_id == panel)
+        .find(|o| o.panel_id == panel)
         .ok_or(AppError::NotFound)?;
     if !offer.bot_reads {
         return Err(AppError::Conflict(
@@ -439,7 +478,8 @@ pub async fn add(
     .bind(actor.as_uuid())
     .bind(req.state == PanelState::Trying)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(db::not_found_if_gone)?;
     let placed = Placed::one(&mut tx, channel, installation, panel).await?;
     let placed = placed.ok_or(AppError::NotFound)?;
     placed
@@ -502,21 +542,12 @@ pub async fn remove(
     (installation, panel): (InstallationId, &str),
 ) -> Result<(), AppError> {
     let mut tx = state.pool.begin().await?;
-    ensure_reads(&mut tx, actor, channel).await?;
-    let found = Placed::one(&mut tx, channel, installation, panel).await?;
-    let workspace = found.ok_or(AppError::NotFound)?.to.workspace;
-    lock_bans(&mut tx, workspace, BanLock::Change).await?;
-    // Read again: the panel, and what they may do, may have changed meanwhile.
-    ensure_reads(&mut tx, actor, channel).await?;
-    let found = Placed::one(&mut tx, channel, installation, panel).await?;
-    let placed = found.ok_or(AppError::NotFound)?;
-    if !placed.tried_by(actor) {
-        let manages = manages(&mut tx, actor, workspace).await?;
-        if !placed.known_to(actor, manages) {
-            return Err(AppError::NotFound);
-        }
-        managed(&mut tx, actor, channel).await?;
-    }
+    let place = (installation, panel);
+    // First without waiting, and once it's their turn, as in [`turn`].
+    let placed = removable(&mut tx, actor, channel, place).await?;
+    lock_bans(&mut tx, placed.to.workspace, BanLock::Change).await?;
+    let placed = removable(&mut tx, actor, channel, place).await?;
+    outbox::hold_app(&mut tx, installation).await?;
     sqlx::query(
         "DELETE FROM app_panels WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     )
@@ -534,7 +565,34 @@ pub async fn remove(
     Ok(())
 }
 
-/// The app that `person`'s press goes to: button `custom_id` is on the panel's newest page,
+/// The panel, if `actor` may take it out now.
+async fn removable(
+    conn: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    (installation, panel): (InstallationId, &str),
+) -> Result<Placed, AppError> {
+    ensure_reads(conn, actor, channel).await?;
+    let found = Placed::one(conn, channel, installation, panel).await?;
+    let placed = found.ok_or(AppError::NotFound)?;
+    if !placed.tried_by(actor) {
+        let manages = manages(conn, actor, placed.to.workspace).await?;
+        if !placed.known_to(actor, manages) {
+            return Err(AppError::NotFound);
+        }
+        managed(conn, actor, channel).await?;
+    }
+    Ok(placed)
+}
+
+/// A press on a panel.
+pub struct Pressed {
+    pub to: Interacted,
+    /// Whoever pressed is trying the panel: nobody else sees it.
+    pub trying: bool,
+}
+
+/// `person`'s press, and the app it goes to: button `custom_id` is on the panel's newest page,
 /// on `row` if one is named, and the page is open to them. `None` if any of that isn't so.
 pub async fn pressable(
     conn: &mut PgConnection,
@@ -543,7 +601,7 @@ pub async fn pressable(
     (installation, panel): (InstallationId, &str),
     custom_id: &str,
     row: Option<&str>,
-) -> Result<Option<Interacted>, AppError> {
+) -> Result<Option<Pressed>, AppError> {
     let placed = match open(conn, person, channel, installation, panel).await {
         Err(AppError::NotFound) => return Ok(None),
         placed => placed?,
@@ -561,7 +619,10 @@ pub async fn pressable(
         Some(row) => has_row_button(&content.0, row, custom_id),
         None => has_button(&content.0, custom_id),
     });
-    Ok(there.then_some(placed.to))
+    Ok(there.then_some(Pressed {
+        to: placed.to,
+        trying: placed.trying,
+    }))
 }
 
 /// The panel, if `person` sees its page.
@@ -627,13 +688,15 @@ async fn turn(tx: &mut PgConnection, actor: UserId, channel: ChannelId) -> Resul
 pub async fn of_bot(state: &AppState, bot: &BotPrincipal) -> Result<BotPanelsResponse, AppError> {
     count(state, bot, Use::Read)?;
     require(bot, Scope::Widgets)?;
+    let mut conn = state.pool.acquire().await?;
     let rows: Vec<Row> = sqlx::query_as(OF_BOT)
         .bind(bot.installation.as_uuid())
-        .fetch_all(&state.pool)
+        .fetch_all(&mut *conn)
         .await?;
-    let placed = rows.into_iter().map(Placed::from);
     Ok(BotPanelsResponse {
-        panels: placed
+        panels: placed(&mut conn, rows)
+            .await?
+            .into_iter()
             .filter(|p| p.why.is_none())
             .map(|p| BotPanelDto {
                 state: p.state(),
@@ -725,11 +788,13 @@ pub async fn set(
     let changed = kept.content_hash.as_ref() != Some(&hash);
     let rev = if changed {
         kept.may_change(state, bot, content.len())?;
-        sqlx::query_scalar(
+        sqlx::query_scalar(concat!(
             "UPDATE app_panels SET content = $4::jsonb, content_hash = $5, fresh_for_s = $6, \
-             rev = nextval('app_panel_revs'), changed_at = now(), sent_at = now() \
+             rev = ",
+            next_rev!(),
+            ", changed_at = now(), sent_at = now() \
              WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 RETURNING rev",
-        )
+        ))
         .bind(channel.as_uuid())
         .bind(bot.installation.as_uuid())
         .bind(panel)
@@ -739,7 +804,12 @@ pub async fn set(
         .fetch_one(&mut *tx)
         .await?
     } else {
-        if !kept.noted || kept.fresh_for_s != fresh_for {
+        // Noted at once, so it counts as a change: a bot could send another each time.
+        let holds_for_another_time = kept.fresh_for_s != fresh_for;
+        if holds_for_another_time {
+            count(state, bot, Use::PanelChange(0))?;
+        }
+        if holds_for_another_time || !kept.noted {
             sqlx::query(
                 "UPDATE app_panels SET sent_at = now(), fresh_for_s = $4 \
                  WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
@@ -778,11 +848,12 @@ pub async fn clear(
         });
     }
     kept.may_change(state, bot, 0)?;
-    let rev: i64 = sqlx::query_scalar(
-        "UPDATE app_panels SET content = NULL, content_hash = NULL, fresh_for_s = NULL, \
-         rev = nextval('app_panel_revs'), changed_at = now(), sent_at = now() \
+    let rev: i64 = sqlx::query_scalar(concat!(
+        "UPDATE app_panels SET content = NULL, content_hash = NULL, fresh_for_s = NULL, rev = ",
+        next_rev!(),
+        ", changed_at = now(), sent_at = now() \
          WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3 RETURNING rev",
-    )
+    ))
     .bind(channel.as_uuid())
     .bind(bot.installation.as_uuid())
     .bind(panel)

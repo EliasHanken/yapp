@@ -71,7 +71,7 @@ pub(crate) fn offered(client: &ClientHandle, cx: &App) -> bool {
 
 /// Delete what games kept for accounts that aren't here any more: when the app starts, and
 /// when one signed out.
-pub(crate) fn forget_lost(rt: &tokio::runtime::Handle, cx: &App) {
+pub(crate) fn forget_lost(rt: &crate::job::Jobs, cx: &App) {
     let Some(Games(window)) = cx.try_global::<Games>() else {
         return;
     };
@@ -181,7 +181,7 @@ struct Dismiss;
 /// The server's games.
 struct GamesDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     window: GameWindow,
     /// The game Play was pressed for here: once it's open the list has done its work.
@@ -195,7 +195,7 @@ impl EventEmitter<Dismiss> for GamesDialog {}
 
 impl GamesDialog {
     fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         window: GameWindow,

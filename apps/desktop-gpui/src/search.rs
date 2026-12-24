@@ -331,7 +331,7 @@ enum ServerSearch {
 pub struct SearchOverlay {
     input: Entity<TextInput>,
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     server: ServerSearch,
     /// Bumped on every change of the query, so a late answer to an old one is dropped.
     generation: u64,
@@ -377,7 +377,7 @@ impl Focusable for SearchOverlay {
 impl SearchOverlay {
     pub fn new(
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         channels: Vec<ChannelEntry>,
         here: Here,
         theme: Theme,

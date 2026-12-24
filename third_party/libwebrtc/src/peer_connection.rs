@@ -347,6 +347,7 @@ mod tests {
             ice_transport_type: IceTransportsType::All,
             enable_sctp_snap: false,
             audio_jitter_buffer_fast_accelerate: false,
+            max_bundle: false,
         };
 
         let bob = factory.create_peer_connection(config.clone()).unwrap();

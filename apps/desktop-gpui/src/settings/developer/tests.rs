@@ -138,7 +138,7 @@ fn page(
 ) -> Page<'_> {
     cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (host, cx) = cx.add_window_view(move |_, cx| {
         let page = cx.new(|cx| {
             let mut p = DeveloperPage::new(handle, client, Theme::load(false), cx);

@@ -3,6 +3,7 @@
 //! connection.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,11 +21,22 @@ pub(crate) fn fetch_until_held<F>(
     what: &'static str,
     fetch: impl Fn(Arc<Shared>) -> F + Send + 'static,
 ) where
-    F: Future<Output = Result<()>> + Send,
+    F: Future<Output = Result<()>> + Send + 'static,
 {
+    keep_at(sh, what, Box::new(move |sh| Box::pin(fetch(sh))));
+}
+
+type Fetching = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+
+/// [`fetch_until_held`], once for all that's fetched.
+fn keep_at(
+    sh: &Arc<Shared>,
+    what: &'static str,
+    fetch: Box<dyn Fn(Arc<Shared>) -> Fetching + Send>,
+) {
     let sh = sh.clone();
     let mut state = sh.state.subscribe();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         let mut wait = FIRST_RETRY;
         while let Err(e) = fetch(sh.clone()).await {
             tracing::debug!(error = %e, what, "fetching failed; will retry");

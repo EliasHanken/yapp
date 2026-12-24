@@ -55,7 +55,7 @@ enum Screen {
 }
 
 pub struct Root {
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     bench: Option<bench::Mode>,
     /// How to sign in; `None` for a fixture, which has no server.
     servers: Option<Servers>,
@@ -82,7 +82,7 @@ pub struct Root {
 
 impl Root {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         source: Source,
         bench: Option<bench::Mode>,
         mut links: tokio::sync::mpsc::UnboundedReceiver<Arrival>,

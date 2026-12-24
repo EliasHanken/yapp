@@ -13,6 +13,7 @@ use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, relative,
 };
 
+use super::owner::Action;
 use crate::icons::{Icon, icon};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
@@ -108,27 +109,40 @@ impl<A> MenuSlider<A> {
         self
     }
 
-    /// What Enter does.
-    pub(super) fn entered(&self) -> A
+    /// The same, with its actions as the menu keeps them.
+    pub(super) fn plain(self) -> MenuSlider<Action>
     where
-        A: Clone,
+        A: PartialEq + 'static,
     {
+        let action = self.action;
+        MenuSlider {
+            label: self.label,
+            glyph: self.glyph,
+            scale: self.scale,
+            at: self.at,
+            said: self.said,
+            action: Rc::new(move |at| Action::of(action(at))),
+            enter: self.enter.map(Action::of),
+        }
+    }
+}
+
+impl MenuSlider<Action> {
+    /// What Enter does.
+    pub(super) fn entered(&self) -> Action {
         let enter = self.enter.clone();
         enter.unwrap_or_else(|| (self.action)(self.scale.usual))
     }
 
     /// What it becomes when moved from where it is.
-    pub(super) fn mover(&self) -> Mover<A>
-    where
-        A: 'static,
-    {
+    pub(super) fn mover(&self) -> Mover {
         let (scale, at, action) = (self.scale, self.at, self.action.clone());
         Rc::new(move |to| action(scale.moved(at, to)))
     }
 }
 
 /// What a slider becomes when moved.
-pub(super) type Mover<A> = Rc<dyn Fn(Move) -> A>;
+pub(super) type Mover = Rc<dyn Fn(Move) -> Action>;
 
 /// The slider with this id is being dragged.
 struct Dragged(SharedString);
@@ -142,17 +156,16 @@ impl Render for NoPreview {
     }
 }
 
-/// Tells the owner `V` what a slider was set to.
-pub(super) type Set<V, A> = Rc<dyn Fn(&mut V, A, &mut Window, &mut Context<V>)>;
+/// Tells the owner what a slider was set to.
+pub(super) type Set = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
 /// The slider's row; `set` tells the owner.
-pub(super) fn row<V: 'static, A: 'static>(
-    slider: MenuSlider<A>,
+pub(super) fn row(
+    slider: MenuSlider<Action>,
     id: SharedString,
     lit: bool,
-    set: Set<V, A>,
+    set: Set,
     t: &Theme,
-    cx: &mut Context<V>,
 ) -> Stateful<gpui::Div> {
     let c = t.colors;
     let MenuSlider {
@@ -164,20 +177,13 @@ pub(super) fn row<V: 'static, A: 'static>(
         action,
         enter: _,
     } = slider;
-    let to = {
-        let (set, action) = (set.clone(), action.clone());
-        Rc::new(
-            move |this: &mut V, percent: u8, window: &mut Window, cx: &mut Context<V>| {
-                set(this, action(percent), window, cx)
-            },
-        )
-    };
+    let to = Rc::new(move |percent: u8, window: &mut Window, cx: &mut App| {
+        set(action(percent), window, cx)
+    });
     // A screen reader's own keys for a slider.
     let step = |by: Move| {
-        let (owner, to) = (cx.weak_entity(), to.clone());
-        move |window: &mut Window, cx: &mut App| {
-            let _ = owner.update(cx, |this, cx| to(this, scale.moved(at, by), window, cx));
-        }
+        let to = to.clone();
+        move |window: &mut Window, cx: &mut App| to(scale.moved(at, by), window, cx)
     };
     let (more, less) = (step(Move::More), step(Move::Less));
     let back = (at != scale.usual).then(|| {
@@ -187,7 +193,7 @@ pub(super) fn row<V: 'static, A: 'static>(
         IconButton::new(SharedString::from(id.clone()), Icon::PutBack, label)
             .build(t)
             .debug_selector(move || id)
-            .on_click(cx.listener(move |this, _, window, cx| to(this, scale.usual, window, cx)))
+            .on_click(move |_, window, cx| to(scale.usual, window, cx))
     });
     let words = div()
         .h(px(WORDS_HEIGHT))
@@ -232,17 +238,16 @@ pub(super) fn row<V: 'static, A: 'static>(
         .rounded(px(t.radius.sm))
         .text_size(px(t.size.body))
         .child(words)
-        .child(track(scale, at, id, to, t, cx))
+        .child(track(scale, at, id, to, t))
 }
 
 /// The line with the usual marked on it, filled up to the knob.
-fn track<V: 'static>(
+fn track(
     scale: Scale,
     at: u8,
     id: SharedString,
-    to: Rc<impl Fn(&mut V, u8, &mut Window, &mut Context<V>) + 'static>,
+    to: Rc<impl Fn(u8, &mut Window, &mut App) + 'static>,
     t: &Theme,
-    cx: &mut Context<V>,
 ) -> Stateful<gpui::Div> {
     let c = t.colors;
     // Where it was drawn, for a press on it: only a drag is told that.
@@ -252,19 +257,17 @@ fn track<V: 'static>(
     };
     let pressed = {
         let (to, drawn) = (to.clone(), drawn.clone());
-        cx.listener(move |this, press: &MouseDownEvent, window, cx| {
-            let at = scale.at(along(press.position.x, drawn.get()));
-            to(this, at, window, cx)
-        })
+        move |press: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+            to(scale.at(along(press.position.x, drawn.get())), window, cx)
+        }
     };
     let dragged = {
         let id = id.clone();
-        cx.listener(move |this, e: &DragMoveEvent<Dragged>, window, cx| {
+        move |e: &DragMoveEvent<Dragged>, window: &mut Window, cx: &mut App| {
             if e.drag(cx).0 == id {
-                let at = scale.at(along(e.event.position.x, e.bounds));
-                to(this, at, window, cx)
+                to(scale.at(along(e.event.position.x, e.bounds)), window, cx)
             }
-        })
+        }
     };
     let line = || {
         div()

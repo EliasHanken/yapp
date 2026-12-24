@@ -66,7 +66,7 @@ fn open_after<'a>(
         told.map(|t| t.parse().expect("an address")),
         dir.path().into(),
     );
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (form, cx) =
         cx.add_window_view(|window, cx| SignIn::new(handle, servers, None, None, window, cx));
     // Only a window in front hears of a field being left.

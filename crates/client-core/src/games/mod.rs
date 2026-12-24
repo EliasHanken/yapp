@@ -146,7 +146,7 @@ fn games_dir(cache_path: &Path, user: UserId) -> PathBuf {
 /// Ask for the list again: it may have changed while we weren't connected.
 pub(crate) fn look_again(sh: &Arc<Shared>) {
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         if let Err(e) = fetch_list(&sh).await {
             tracing::debug!(error = %e, "fetching the games failed");
         }
@@ -299,7 +299,7 @@ impl ClientHandle {
         let (asks, asked) = mpsc::unbounded_channel();
         let id = game.id;
         // The lock is held until the task is written down: it can't end before that.
-        let task = tokio::spawn(async move {
+        let task = crate::spawning::spawn(async move {
             let end = tokio::select! {
                 end = play(&sh, &window, &game, asked) => end,
                 // Dropped, the window's process is ended.

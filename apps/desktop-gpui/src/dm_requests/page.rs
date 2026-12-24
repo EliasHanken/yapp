@@ -115,7 +115,7 @@ struct Reading {
 
 pub struct RequestsPage {
     pub(super) theme: Theme,
-    pub(super) rt: tokio::runtime::Handle,
+    pub(super) rt: crate::job::Jobs,
     pub(super) client: ClientHandle,
     pub(super) tz: TimeZone,
     /// As client-core last held them, newest first.
@@ -146,7 +146,7 @@ pub struct RequestsPage {
 
 impl RequestsPage {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -940,7 +940,7 @@ mod tests {
         (rt, client, dir): (tokio::runtime::Runtime, ClientHandle, tempfile::TempDir),
     ) -> Opened<'_> {
         cx.update(crate::keys::bind_keys);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (mut me, mira) = (person("Me"), person("Mira"));
         me.id = client.user_id();
         let req = request(&me, &[&mira], "are you coming tonight?");

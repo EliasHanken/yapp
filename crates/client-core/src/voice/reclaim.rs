@@ -15,7 +15,10 @@ use yapp_protocol::http::ReclaimVoiceRequest;
 #[cfg(feature = "testing")]
 use yapp_protocol::http::VoiceStateDto;
 
-use super::{JoinTicket, Joining, Voices, expire_echoes_later, learn_unknown, tell, voice_changed};
+use super::{
+    JoinTicket, Joining, Voices, expire_echoes_later, give_up_seat, learn_unknown, tell,
+    voice_changed,
+};
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
@@ -68,7 +71,7 @@ impl Voices {
         let restarted = run.is_some() && run != state.run;
         state.run = run;
         if restarted {
-            state.asked_back = None;
+            state.seat_may_come = None;
         }
         let Some(here) = state.here else {
             state.reclaiming = None;
@@ -98,9 +101,7 @@ impl Voices {
         if state.snapshot_due {
             return Ask::SeatsFirst;
         }
-        let ticket = state.begin_join(channel, false);
-        state.asked_back = Some(channel);
-        Ask::Now(ticket)
+        Ask::Now(state.begin_join(channel, false))
     }
 
     /// Your seat, on any device, once the seats have come on `connection`; `None` until
@@ -124,17 +125,6 @@ impl Voices {
         }
         state.call_lost(channel);
         Some(channel)
-    }
-
-    /// The server gave a seat in `channel` back to this device after it was done there: to
-    /// be given up now.
-    fn left_meanwhile(&self, channel: ChannelId) -> bool {
-        let mut state = self.lock();
-        let left = state.here.is_none() && state.left == Some(channel);
-        if left {
-            state.unwanted = None;
-        }
-        left
     }
 
     #[cfg(feature = "testing")]
@@ -177,13 +167,13 @@ pub(crate) fn ready(sh: &Arc<Shared>, run: Option<&str>) {
         AfterReady::AsBefore => {}
         AfterReady::Over(channel) => {
             voice_changed(sh);
-            tokio::spawn(say_lost(sh.clone(), channel, connection));
+            crate::spawning::spawn(say_lost(sh.clone(), channel, connection));
         }
         AfterReady::AskBack(channel) => {
-            tokio::spawn(ask_back(sh.clone(), channel, connection));
+            crate::spawning::spawn(ask_back(sh.clone(), channel, connection));
             // What waits for everyone to be back looks again then.
             let sh = sh.clone();
-            tokio::spawn(async move {
+            crate::spawning::spawn(async move {
                 tokio::time::sleep(OTHERS_BACK_WITHIN).await;
                 voice_changed(&sh);
             });
@@ -195,7 +185,7 @@ pub(crate) fn ready(sh: &Arc<Shared>, run: Option<&str>) {
 pub(crate) fn call_stopped(sh: &Arc<Shared>) {
     if let Some(channel) = sh.voice.not_reclaimed() {
         voice_changed(sh);
-        tokio::spawn(say_lost(sh.clone(), channel, sh.voice.connection()));
+        crate::spawning::spawn(say_lost(sh.clone(), channel, sh.voice.connection()));
     }
 }
 
@@ -245,12 +235,10 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
                 drop(joining);
                 expire_echoes_later(&sh);
                 voice_changed(&sh);
-                let told = match sh.voice.left_meanwhile(channel) {
-                    true => sh.api.leave_voice().await.map_err(Into::into),
-                    // Changed while asking.
-                    false => tell(&sh).await,
-                };
-                if let Err(e) = told {
+                // Left while asking, with the gateway's word on the seat here already.
+                give_up_seat(&sh);
+                // Changed while asking.
+                if let Err(e) = tell(&sh).await {
                     tracing::warn!(error = %e, "telling the server a change made while taking a seat back failed");
                 }
                 return;

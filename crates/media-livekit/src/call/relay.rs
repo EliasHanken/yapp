@@ -56,7 +56,7 @@ impl Relay {
             late.clone(),
             cuts.clone(),
         );
-        tokio::spawn(all);
+        yapp_client_core::spawning::spawn(all);
         Some(Relay {
             url,
             answers,
@@ -102,13 +102,13 @@ async fn relay(
         let answers = answers.clone();
         let late = late.clone();
         let (mut cut, mut cut_too) = (cuts.subscribe(), cuts.subscribe());
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             tokio::select! {
                 _ = say(from_call, to_server, &late) => {}
                 _ = cut.changed() => {}
             }
         });
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             tokio::select! {
                 _ = pass_on(from_server, to_call, &answers) => {}
                 _ = cut_too.changed() => {}
@@ -183,7 +183,7 @@ async fn pass_on(
         let mut held = answers.held.subscribe();
         if is_answer && *held.borrow() {
             let to = to.clone();
-            tokio::spawn(async move {
+            yapp_client_core::spawning::spawn(async move {
                 let _ = held.wait_for(|held| !held).await;
                 to.lock().await.write_all(&frame).await
             });

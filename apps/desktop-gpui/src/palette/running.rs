@@ -42,7 +42,7 @@ impl Shell {
     fn say_if_it_fails(
         &mut self,
         what: &'static str,
-        job: tokio::task::JoinHandle<Result<(), yapp_client_core::ClientError>>,
+        job: crate::job::Answer<Result<(), yapp_client_core::ClientError>>,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {

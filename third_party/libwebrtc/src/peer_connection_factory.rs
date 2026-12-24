@@ -64,6 +64,11 @@ pub struct RtcConfiguration {
     /// far over its target, so it drains faster after a spike of jitter
     /// (`audio_jitter_buffer_fast_accelerate`). Audio only; off by default, as upstream.
     pub audio_jitter_buffer_fast_accelerate: bool,
+    /// YAPP patch: one transport for all of an offer's sections from the start, instead of
+    /// one for each until the other side answers that it bundles them (`bundle_policy`,
+    /// max-bundle). For a server that always bundles. Off by default, as upstream; the same
+    /// at creation and in every set_configuration.
+    pub max_bundle: bool,
 }
 
 impl Default for RtcConfiguration {
@@ -74,6 +79,7 @@ impl Default for RtcConfiguration {
             ice_transport_type: IceTransportsType::All,
             enable_sctp_snap: false,
             audio_jitter_buffer_fast_accelerate: false,
+            max_bundle: false,
         }
     }
 }

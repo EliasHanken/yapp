@@ -107,6 +107,10 @@ pub mod ffi {
         // YAPP patch: NetEq may time-stretch received audio harder when its buffer is
         // far over target (RTCConfiguration::audio_jitter_buffer_fast_accelerate).
         pub audio_jitter_buffer_fast_accelerate: bool,
+        // YAPP patch: one transport for all sections from the first offer on
+        // (RTCConfiguration::bundle_policy, kBundlePolicyMaxBundle). It can't be changed
+        // later, so it must be the same in create and set_configuration.
+        pub max_bundle: bool,
     }
 
     extern "C++" {

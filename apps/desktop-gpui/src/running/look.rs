@@ -70,7 +70,7 @@ struct Boxes {
 
 pub(crate) struct LookPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     may: May,
@@ -117,7 +117,7 @@ impl Focusable for LookPage {
 
 impl LookPage {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         (workspace, name): (WorkspaceId, String),

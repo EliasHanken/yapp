@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, Pixels,
+    App, ClickEvent, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, Pixels,
     Point, Window,
 };
 
 use super::aim::{self, Side};
 use super::lit::{Lit, Rows};
 use super::model::MenuModel;
+use super::owner::{Owner, Reach};
 use super::slider::Move;
 use super::state::{Level, MenuState, Wait, Why};
 use super::{BACK_ENTRIES, MenuEvent};
@@ -34,17 +35,12 @@ impl Why {
     }
 }
 
-/// Finds the menu's state in its owner.
-type Slot<V> = Box<dyn Fn(&mut V) -> &mut MenuState>;
-/// Tells the owner.
-type On<V, A> = Box<dyn Fn(&mut V, MenuEvent<A>, &mut Window, &mut Context<V>)>;
-
 /// The menu as it was drawn last, for what the pointer and the keys do to it.
-pub(super) struct Hands<V, A> {
-    pub(super) slot: Slot<V>,
-    pub(super) on: On<V, A>,
+pub(super) struct Hands {
+    /// The view that owns it.
+    pub(super) reach: Reach,
     /// The rows of each open menu, the first one's first.
-    pub(super) levels: Vec<Rows<A>>,
+    pub(super) levels: Vec<Rows>,
     /// Which of them are on screen: not those with a submenu in their place.
     pub(super) drawn: Vec<usize>,
     /// The one the keys are in.
@@ -53,10 +49,20 @@ pub(super) struct Hands<V, A> {
     pub(super) turn: u64,
 }
 
-impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
+impl Hands {
+    /// Something happened to the menu: `does` it to the owner.
+    pub(super) fn act(
+        self: &Rc<Self>,
+        mut does: impl FnMut(&Rc<Self>, &mut dyn Owner, &mut Window),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        (self.reach)(&mut |owner, window| does(self, owner, window), window, cx)
+    }
+
     /// The state, without submenus whose item has gone.
-    fn state<'a>(&self, this: &'a mut V) -> &'a mut MenuState {
-        let state = (self.slot)(this);
+    fn state<'a>(&self, owner: &'a mut dyn Owner) -> &'a mut MenuState {
+        let state = owner.state();
         if state.turn == self.turn {
             // Not drawn, though none opened since.
             state.levels.truncate(self.levels.len());
@@ -65,127 +71,120 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
     }
 
     /// Whether menu `depth` is still open: the pointer can be faster than the next draw.
-    fn has(&self, this: &mut V, depth: usize) -> bool {
-        depth < self.state(this).levels.len()
+    fn has(&self, owner: &mut dyn Owner, depth: usize) -> bool {
+        depth < self.state(owner).levels.len()
     }
 
     /// The same for the keys: the pointer waits for nothing any more.
-    fn by_keys<'a>(&self, this: &'a mut V) -> &'a mut MenuState {
-        let state = self.state(this);
+    fn by_keys<'a>(&self, owner: &'a mut dyn Owner) -> &'a mut MenuState {
+        let state = self.state(owner);
         state.pointer.wait = None;
         state
     }
 
     /// The rows the keys are among.
-    fn rows(&self) -> &Rows<A> {
+    fn rows(&self) -> &Rows {
         self.levels.last().expect("never empty")
     }
 
-    fn lit(&self, this: &mut V) -> Option<usize> {
-        self.by_keys(this).last().lit_among(self.rows())
+    fn lit(&self, owner: &mut dyn Owner) -> Option<usize> {
+        self.by_keys(owner).last().lit_among(self.rows())
     }
 
     /// ↓ (`1`) or ↑ (`-1`).
-    pub(super) fn step(&self, this: &mut V, by: isize, cx: &mut Context<V>) {
+    pub(super) fn step(&self, owner: &mut dyn Owner, by: isize) {
         let rows = self.rows();
-        let level = self.by_keys(this).last();
+        let level = self.by_keys(owner).last();
         level.move_to(rows, |model| match model.highlighted() {
             None if by > 0 && rows.inside => model.first_from(BACK_ENTRIES, &rows.choosable),
             _ => model.step(by, &rows.choosable),
         });
-        cx.notify();
+        owner.notify();
     }
 
     /// Home, or End (`last`): of a slider, if one is lit.
-    pub(super) fn end(&self, this: &mut V, last: bool, window: &mut Window, cx: &mut Context<V>) {
+    pub(super) fn end(&self, owner: &mut dyn Owner, last: bool, window: &mut Window) {
         let to = if last { Move::Most } else { Move::Least };
-        if self.slide(this, to, window, cx) {
+        if self.slide(owner, to, window) {
             return;
         }
         let rows = self.rows();
-        let level = self.by_keys(this).last();
+        let level = self.by_keys(owner).last();
         level.move_to(rows, |model| match last {
             true => model.last(&rows.choosable),
             false => model.first(&rows.choosable),
         });
-        cx.notify();
+        owner.notify();
     }
 
     /// Whether the keys are on a slider, which then goes to `to`.
-    fn slide(&self, this: &mut V, to: Move, window: &mut Window, cx: &mut Context<V>) -> bool {
-        let lit = self.lit(this);
+    fn slide(&self, owner: &mut dyn Owner, to: Move, window: &mut Window) -> bool {
+        let lit = self.lit(owner);
         let slider = lit.and_then(|i| self.rows().sliders.get(i)?.clone());
         if let Some(moved) = &slider {
-            (self.on)(this, MenuEvent::Chose(moved(to)), window, cx);
+            owner.tell(MenuEvent::Chose(moved(to)), window);
         }
         slider.is_some()
     }
 
     /// Enter: what's lit, or a submenu's first choice if the pointer opened it.
-    pub(super) fn choose(&self, this: &mut V, window: &mut Window, cx: &mut Context<V>) {
-        let lit = self.lit(this);
+    pub(super) fn choose(&self, owner: &mut dyn Owner, window: &mut Window) {
+        let lit = self.lit(owner);
         if lit.is_none() && self.levels.len() > 1 {
-            return self.step(this, 1, cx);
+            return self.step(owner, 1);
         }
         let rows = self.rows();
         if let Some(i) = MenuModel::on(lit).choose(&rows.choosable) {
             match rows.opens[i].is_some() {
-                true => self.open_by_keys(this, i, window, cx),
-                false => self.press(this, self.levels.len() - 1, i, window, cx),
+                true => self.open_by_keys(owner, i, window),
+                false => self.press(owner, self.levels.len() - 1, i, window),
             }
         }
     }
 
     /// →: a slider's next step, or into the submenu.
-    pub(super) fn more(&self, this: &mut V, window: &mut Window, cx: &mut Context<V>) {
-        if self.slide(this, Move::More, window, cx) {
+    pub(super) fn more(&self, owner: &mut dyn Owner, window: &mut Window) {
+        if self.slide(owner, Move::More, window) {
             return;
         }
-        match self.lit(this) {
-            None if self.levels.len() > 1 => self.step(this, 1, cx),
-            Some(i) if self.rows().opens[i].is_some() => self.open_by_keys(this, i, window, cx),
+        match self.lit(owner) {
+            None if self.levels.len() > 1 => self.step(owner, 1),
+            Some(i) if self.rows().opens[i].is_some() => self.open_by_keys(owner, i, window),
             _ => {}
         }
     }
 
     /// ←: a slider's step back, or out of the submenu.
-    pub(super) fn less(&self, this: &mut V, window: &mut Window, cx: &mut Context<V>) {
-        if !self.slide(this, Move::Less, window, cx) {
-            self.step_back(this, cx);
+    pub(super) fn less(&self, owner: &mut dyn Owner, window: &mut Window) {
+        if !self.slide(owner, Move::Less, window) {
+            self.step_back(owner);
         }
     }
 
     /// Out of the submenu; whether it was in one.
-    fn step_back(&self, this: &mut V, cx: &mut Context<V>) -> bool {
-        cx.notify();
-        self.by_keys(this).step_back()
+    fn step_back(&self, owner: &mut dyn Owner) -> bool {
+        owner.notify();
+        self.by_keys(owner).step_back()
     }
 
     /// Escape, or the back key: out of the submenu, or of the menu.
-    pub(super) fn leave(&self, this: &mut V, window: &mut Window, cx: &mut Context<V>) {
-        if !self.step_back(this, cx) {
-            (self.on)(this, MenuEvent::Dismissed, window, cx);
+    pub(super) fn leave(&self, owner: &mut dyn Owner, window: &mut Window) {
+        if !self.step_back(owner) {
+            owner.tell(MenuEvent::Dismissed, window);
         }
     }
 
     /// Row `i` of menu `depth` was clicked.
-    fn press(
-        &self,
-        this: &mut V,
-        depth: usize,
-        i: usize,
-        window: &mut Window,
-        cx: &mut Context<V>,
-    ) {
+    fn press(&self, owner: &mut dyn Owner, depth: usize, i: usize, window: &mut Window) {
         let rows = &self.levels[depth];
         let Some(action) = rows.actions[i].clone() else {
-            self.step_back(this, cx);
+            self.step_back(owner);
             return;
         };
         match rows.opens[i].is_some() {
-            true if self.open_row(depth) == Some(i) => self.state(this).pointer.wait = None,
-            true => self.open(this, depth, i, window, cx),
-            false => (self.on)(this, MenuEvent::Chose(action), window, cx),
+            true if self.open_row(depth) == Some(i) => self.state(owner).pointer.wait = None,
+            true => self.open(owner, depth, i, window),
+            false => owner.tell(MenuEvent::Chose(action), window),
         }
     }
 
@@ -194,33 +193,33 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
         self.levels.get(depth + 1)?.opener
     }
 
-    fn open_by_keys(&self, this: &mut V, i: usize, window: &mut Window, cx: &mut Context<V>) {
+    fn open_by_keys(&self, owner: &mut dyn Owner, i: usize, window: &mut Window) {
         let depth = self.levels.len() - 1;
-        self.open(this, depth, i, window, cx);
+        self.open(owner, depth, i, window);
         let first = self.levels[depth].opens[i].as_ref();
         let first = first.and_then(|submenu| submenu.first.clone());
-        let state = (self.slot)(this);
+        let state = owner.state();
         if state.levels.len() > depth + 1 {
             state.last().set_lit(first);
         }
     }
 
     /// The side of menu `depth` with room for row `i`'s submenu.
-    fn side(&self, this: &mut V, depth: usize, i: usize, window: &Window) -> Option<Side> {
+    fn side(&self, owner: &mut dyn Owner, depth: usize, i: usize, window: &Window) -> Option<Side> {
         let width = self.levels[depth].opens[i].as_ref()?.width;
-        let menu = self.state(this).levels.get(depth)?;
+        let menu = self.state(owner).levels.get(depth)?;
         let room = window.viewport_size().width;
         aim::side_with_room(menu.scroll.bounds(), width, room, menu.side.get())
     }
 
     /// Open row `i`'s submenu, beside menu `depth` or else in its place.
-    fn open(&self, this: &mut V, depth: usize, i: usize, window: &mut Window, cx: &mut Context<V>) {
-        if !self.has(this, depth) {
+    fn open(&self, owner: &mut dyn Owner, depth: usize, i: usize, window: &mut Window) {
+        if !self.has(owner, depth) {
             return;
         }
         let rows = &self.levels[depth];
-        let side = self.side(this, depth, i, window);
-        let state = self.state(this);
+        let side = self.side(owner, depth, i, window);
+        let state = self.state(owner);
         state.keep(depth + 1);
         state.pointer.wait = None;
         state.pointer.from = state.pointer.at;
@@ -234,26 +233,25 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
         submenu.side.set(side.or(menu.side.get()));
         state.push(submenu);
         if let Some(action) = rows.actions[i].clone() {
-            (self.on)(this, MenuEvent::Opened(action), window, cx);
+            owner.tell(MenuEvent::Opened(action), window);
         }
-        cx.notify();
+        owner.notify();
     }
 
     /// The pointer moved over row `i` of menu `depth`.
     pub(super) fn moved(
         self: &Rc<Self>,
-        this: &mut V,
+        owner: &mut dyn Owner,
         (depth, i): (usize, usize),
         e: &MouseMoveEvent,
         window: &mut Window,
-        cx: &mut Context<V>,
     ) {
         // Dragging a slider past its row isn't being on another.
-        if e.pressed_button.is_some() || self.state(this).turn != self.turn {
+        if e.pressed_button.is_some() || self.state(owner).turn != self.turn {
             return;
         }
         let now = e.position;
-        let pointer = &mut self.state(this).pointer;
+        let pointer = &mut self.state(owner).pointer;
         let last = pointer.at.replace(now);
         if last == Some(now) {
             return;
@@ -268,35 +266,35 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
                 pointer.wait = None;
                 return;
             }
-            Some(_) => match self.heads_on(this, depth, last.unwrap_or(now), now) {
+            Some(_) => match self.heads_on(owner, depth, last.unwrap_or(now), now) {
                 true => Why::Stopped,
                 false if waits == Some(Why::Turned) => return,
                 false => Why::Turned,
             },
             None => {
-                self.light(this, depth, i, cx);
-                let opens = self.side(this, depth, i, window).is_some();
+                self.light(owner, depth, i);
+                let opens = self.side(owner, depth, i, window).is_some();
                 match opens {
                     true if waits.is_some() => return,
                     true => Why::Rest,
-                    false => return self.state(this).pointer.wait = None,
+                    false => return self.state(owner).pointer.wait = None,
                 }
             }
         };
-        self.wait(this, (depth, i), why, window, cx);
+        self.wait(owner, (depth, i), why, window);
     }
 
     /// Whether the pointer, going from `last` to `now` over menu `depth`, is on its way to
     /// the submenu open beside it.
     fn heads_on(
         &self,
-        this: &mut V,
+        owner: &mut dyn Owner,
         depth: usize,
         last: Point<Pixels>,
         now: Point<Pixels>,
     ) -> bool {
         let shown = self.drawn.iter().find(|&&d| d > depth);
-        let state = self.state(this);
+        let state = self.state(owner);
         let submenu = shown.and_then(|&i| state.levels.get(i));
         let side = state.levels.get(depth + 1).and_then(|s| s.side.get());
         let (Some(submenu), Some(side), Some(from)) = (submenu, side, state.pointer.from) else {
@@ -306,32 +304,34 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
     }
 
     /// Light row `i` of menu `depth`, which has no submenu open.
-    fn light(&self, this: &mut V, depth: usize, i: usize, cx: &mut Context<V>) {
+    fn light(&self, owner: &mut dyn Owner, depth: usize, i: usize) {
         let rows = &self.levels[depth];
-        let level = &mut self.state(this).levels[depth];
+        let level = &mut self.state(owner).levels[depth];
         if level.lit_among(rows) != Some(i) {
             level.light(rows, |model| model.hover(i, &rows.choosable));
-            cx.notify();
+            owner.notify();
         }
     }
 
     /// Row `i` of menu `depth` gets its way, unless the pointer does something else first.
     fn wait(
         self: &Rc<Self>,
-        this: &mut V,
+        owner: &mut dyn Owner,
         (depth, row): (usize, usize),
         why: Why,
         window: &mut Window,
-        cx: &mut Context<V>,
     ) {
         let hands = self.clone();
-        let ends = cx.spawn_in(window, async move |this, cx| {
+        let ends = window.spawn(owner.app(), async move |cx| {
             cx.background_executor().timer(why.lasts()).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                hands.rested(this, depth, row, window, cx)
+            let _ = cx.update(|window, cx| {
+                let rested = |hands: &Rc<Self>, owner: &mut dyn Owner, window: &mut Window| {
+                    hands.rested(owner, depth, row, window)
+                };
+                hands.act(rested, window, cx)
             });
         });
-        self.state(this).pointer.wait = Some(Wait {
+        self.state(owner).pointer.wait = Some(Wait {
             depth,
             row,
             why,
@@ -341,35 +341,28 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
 
     /// The pointer stayed on row `i` of menu `depth`: another row's submenu closes, and its
     /// own opens.
-    fn rested(
-        &self,
-        this: &mut V,
-        depth: usize,
-        i: usize,
-        window: &mut Window,
-        cx: &mut Context<V>,
-    ) {
-        if !self.has(this, depth) {
+    fn rested(&self, owner: &mut dyn Owner, depth: usize, i: usize, window: &mut Window) {
+        if !self.has(owner, depth) {
             return;
         }
-        let state = self.state(this);
+        let state = self.state(owner);
         state.pointer.wait = None;
         if state.levels.len() > depth + 1 {
             state.keep(depth + 1);
             state.last().set_lit(None);
         }
-        self.light(this, depth, i, cx);
+        self.light(owner, depth, i);
         // One that has to take the menu's place waits for a click: nothing turns the page
         // under a pointer that only passes.
-        if self.side(this, depth, i, window).is_some() {
-            self.open(this, depth, i, window, cx);
+        if self.side(owner, depth, i, window).is_some() {
+            self.open(owner, depth, i, window);
         }
-        cx.notify();
+        owner.notify();
     }
 
     /// The pointer left row `i` of menu `depth`.
-    pub(super) fn left(&self, this: &mut V, depth: usize, i: usize) {
-        let wait = &mut self.state(this).pointer.wait;
+    pub(super) fn left(&self, owner: &mut dyn Owner, depth: usize, i: usize) {
+        let wait = &mut self.state(owner).pointer.wait;
         if wait
             .as_ref()
             .is_some_and(|w| (w.depth, w.row) == (depth, i))
@@ -379,8 +372,8 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
     }
 
     /// The mouse went down on row `i` of menu `depth`.
-    pub(super) fn pressed(&self, this: &mut V, depth: usize, i: usize, at: Point<Pixels>) {
-        let pointer = &mut self.state(this).pointer;
+    pub(super) fn pressed(&self, owner: &mut dyn Owner, depth: usize, i: usize, at: Point<Pixels>) {
+        let pointer = &mut self.state(owner).pointer;
         pointer.at = Some(at);
         pointer.pressed = Some((depth, Lit::new(i, &self.levels[depth])));
     }
@@ -389,17 +382,16 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
     /// came or went meanwhile may have moved.
     pub(super) fn clicked(
         &self,
-        this: &mut V,
+        owner: &mut dyn Owner,
         (depth, i): (usize, usize),
         click: &ClickEvent,
         window: &mut Window,
-        cx: &mut Context<V>,
     ) {
-        if !self.has(this, depth) {
+        if !self.has(owner, depth) {
             return;
         }
         let rows = &self.levels[depth];
-        let i = match (click, self.state(this).pointer.pressed.take()) {
+        let i = match (click, self.state(owner).pointer.pressed.take()) {
             // The second of a double click on the row that opened this in the menu's place.
             (ClickEvent::Mouse(_), _) if rows.inside && click.click_count() > 1 => return,
             (ClickEvent::Mouse(_), Some((at, item))) if at == depth => {
@@ -408,37 +400,35 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
             _ => Some(i),
         };
         if let Some(i) = i {
-            self.press(this, depth, i, window, cx);
+            self.press(owner, depth, i, window);
         }
     }
 
     /// The mouse went down on one of the menus.
     pub(super) fn pressed_inside(
         &self,
-        this: &mut V,
+        owner: &mut dyn Owner,
         press: &MouseDownEvent,
         window: &mut Window,
-        cx: &mut Context<V>,
     ) {
         match press.button {
-            MouseButton::Navigate(NavigationDirection::Back) => self.leave(this, window, cx),
+            MouseButton::Navigate(NavigationDirection::Back) => self.leave(owner, window),
             // On an item it does nothing, nor on what's under the menu.
             MouseButton::Right => {}
             _ => return,
         }
-        cx.stop_propagation();
+        owner.app().stop_propagation();
     }
 
     /// The mouse went down outside the first menu: maybe on one of the others. A mouse's back
     /// button is the menu's while it's open, wherever the pointer is.
     pub(super) fn pressed_outside(
         &self,
-        this: &mut V,
+        owner: &mut dyn Owner,
         press: &MouseDownEvent,
         window: &mut Window,
-        cx: &mut Context<V>,
     ) {
-        let state = self.state(this);
+        let state = self.state(owner);
         let shown = self.drawn.iter().filter_map(|&i| state.levels.get(i));
         let mut shown = shown.map(|menu| menu.scroll.bounds());
         if shown.any(|menu| menu.contains(&press.position)) {
@@ -446,10 +436,10 @@ impl<V: 'static, A: Clone + PartialEq + 'static> Hands<V, A> {
         }
         match press.button {
             MouseButton::Navigate(NavigationDirection::Back) => {
-                self.leave(this, window, cx);
-                cx.stop_propagation();
+                self.leave(owner, window);
+                owner.app().stop_propagation();
             }
-            _ => (self.on)(this, MenuEvent::PressedOutside(press.position), window, cx),
+            _ => owner.tell(MenuEvent::PressedOutside(press.position), window),
         }
     }
 }

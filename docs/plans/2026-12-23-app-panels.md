@@ -157,12 +157,14 @@ interaction.answered    today's, and "take_there": the id of the message to open
 - **An answer** (`POST /v1/bot/interactions/{id}/answer`) may say `take_there: true` with a message in the channel: the
   one who pressed goes to it, if still on the panel. `later: true` comes in step 2.
   The server keeps with each press whether it was on a panel (`app_interactions.from_panel`), and refuses `take_there` for
-  any other.
+  any other. **In a trial every answer comes to the one who pressed alone** (`from_trial`), as private answers do: its
+  words, without buttons, not kept, and `take_there` goes nowhere. The bot's `message` is left out of what it gets back.
 - **Events** `panel.added` and `panel.removed` carry channel and panel, and need no subscription. `queue::take` drops a
   kind it doesn't know, so they get their own case beside `app.ping`, with the check that the bot may read the channel.
   They are a hint: the list is the truth.
-- **`rev` never comes back:** it's from a database sequence, also when the bot clears its page or a panel is added again.
-  After a reconnect the app asks without `rev`, since a restored backup may count again.
+- **`rev` never comes back,** also when the bot clears its page or a panel is added again: it's the time of the change in
+  milliseconds, or one more than before. Of its own panel alone, so it tells a bot nothing of others. After a reconnect the
+  app asks without `rev`, since a restored backup may count again.
 - `PUT` needs: the bot may read the channel, a person added the panel there, and the approved manifest has it. It doesn't
   need the right to post: a panel in an announcement channel is fine. Answering in the channel still does.
 - **The same page again is no change:** the server compares a SHA-256 and notes only the time. Most bots do that mostly.
@@ -213,7 +215,6 @@ its name).
 ## 4. The server
 
 ```sql
-CREATE SEQUENCE app_panel_revs;
 CREATE TABLE app_panels (
     installation_id uuid NOT NULL REFERENCES app_installations (id) ON DELETE CASCADE,
     panel_id        text NOT NULL,                    -- its id in the manifest
@@ -223,7 +224,7 @@ CREATE TABLE app_panels (
     trying          boolean NOT NULL DEFAULT false,   -- only added_by sees what's in it
     content         jsonb,                            -- NULL: nothing sent yet
     content_hash    bytea,
-    rev             bigint NOT NULL DEFAULT nextval('app_panel_revs'),
+    rev             bigint NOT NULL DEFAULT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
     fresh_for_s     integer,
     changed_at      timestamptz,
     sent_at         timestamptz,                      -- the last accepted PUT, to 10 seconds
@@ -234,8 +235,8 @@ ALTER TABLE app_installations ADD COLUMN heard_at timestamptz;
 ```
 
 A new file after 0085, whatever number is next. The same file gives the `audit_log` CHECK `panel_added`, `panel_shown` and
-`panel_removed`, or the first Add fails. An older server runs on it after a rollback, and reads a stored manifest without
-the entry it doesn't know (`skip_unread` in `read.rs`). Widgets aren't moved: Details stays as it is.
+`panel_removed`, or the first Add fails. An older server refuses a database with this migration, so going back takes
+`rollback.sh --restore`, which loses everything since the deploy. Widgets aren't moved: Details stays as it is.
 
 | Route for people | Who | What |
 |---|---|---|

@@ -1,5 +1,5 @@
 //! A picture picked on this computer, tried before it can be saved. The server takes
-//! larger pictures than the app draws ([`rendition`]), and one nobody would see is
+//! larger pictures than the app draws ([`yapp_rendition`]), and one nobody would see is
 //! better refused where it's picked.
 
 use std::path::PathBuf;
@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use image::ImageError;
 use yapp_client_core::ProfileImage;
 use yapp_picture_size::{MAX_PIXELS, NotShown, shown};
+use yapp_rendition::{MAX_SOURCE_PIXELS, MAX_SOURCE_SIDE, RenditionError};
 
 use super::DECODES;
-use super::rendition::{self, MAX_SOURCE_PIXELS, MAX_SOURCE_SIDE, RenditionError};
 
 /// The side a picked profile picture is tried at: any will do.
 const TRIED_SIDE: u32 = 64;
@@ -22,8 +22,8 @@ pub async fn refusal(path: PathBuf, which: ProfileImage) -> Option<String> {
     let tried = tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("That file can't be read: {e}"))?;
         let made = match which {
-            ProfileImage::Avatar => rendition::rendition(&bytes, TRIED_SIDE).map(drop),
-            ProfileImage::Banner => rendition::upright(&bytes).map(drop),
+            ProfileImage::Avatar => yapp_rendition::rendition(&bytes, TRIED_SIDE).map(drop),
+            ProfileImage::Banner => yapp_rendition::upright(&bytes).map(drop),
         };
         made.map_err(|e| in_words(&e))?;
         // The editor shows the file itself, every frame of it.
@@ -79,8 +79,8 @@ fn why_not_whole(why: NotShown) -> String {
 #[cfg(test)]
 mod tests {
     use yapp_picture_notes::{Kind, samples::cut_off};
+    use yapp_rendition::samples::{png, png_claiming};
 
-    use super::super::rendition::tests::{png, png_claiming};
     use super::*;
 
     const BOTH: [ProfileImage; 2] = [ProfileImage::Avatar, ProfileImage::Banner];
