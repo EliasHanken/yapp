@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod a11y_tree;
 mod activity;
+mod alone;
 mod app_card;
 mod app_commands;
 mod app_components;
@@ -62,6 +63,8 @@ mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_alone;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]

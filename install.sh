@@ -100,6 +100,24 @@ ENTRY
 # The bundle id of the app at $1.
 bundle_of() { plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null; }
 
+# 0.0.5 and older can't make the folder an update inside the app is downloaded to, so
+# version $1 gets it here, private like all of the app's data. Without it only that update
+# fails, so nothing here stops the install.
+# shellcheck disable=SC3067 # a Mac's sh has -O
+make_update_folder() {
+    case "$1" in 0.0.[1-5]) ;; *) return 0 ;; esac
+    data="$HOME/Library/Application Support/yapp"
+    # Only in your own: with sudo it would be root's, and the app couldn't use it.
+    [ -O "$HOME" ] || return 0
+    if [ -e "$data" ]; then [ -O "$data" ] || return 0; else first=1; fi
+    (
+        umask 077
+        mkdir -p "$data/updates/downloads"
+        # What the app notes at a first start, which it tells by an empty folder.
+        [ -z "${first:-}" ] || printf '%s' "$1" >"$data/whats-new-seen"
+    ) 2>/dev/null || true
+}
+
 mac() {
     [ "$(uname -m)" = arm64 ] || stop "there's only a build for Macs with Apple silicon so far."
     needs curl awk shasum mktemp hdiutil ditto codesign plutil
@@ -128,6 +146,8 @@ mac() {
         [ ! -e "$work/old.app" ] || mv "$work/old.app" "$app"
         stop "couldn't put YAPP in $apps."
     }
+    version=${url##*/YAPP-}
+    make_update_folder "${version%%-*}"
     say "YAPP is installed in $apps. Open it from there or with Spotlight. If it was open, quit it first."
 }
 
