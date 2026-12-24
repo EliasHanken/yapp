@@ -28,6 +28,53 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - On macOS the app runs from `target/debug/YAPP Dev.app` (`scripts/dev-app.sh`), so it's a
   real app to macOS: Claude's tools can find it, and you can grant it permissions.
 
+## The test lab
+
+The sandbox is small and tidy: three people and a few messages. The **lab** is a throwaway
+YAPP that looks lived in, with a machine to watch over that you can break on purpose. Use
+it for what only shows with many people and much history, and for bots.
+
+```sh
+scripts/lab.sh up                # build and start all of it; the first time, seed
+scripts/lab.sh app               # open the app as mira, the owner (or: app tamsin)
+scripts/lab.sh status            # what's running, and how the machine is
+scripts/lab.sh break crash       # the game server dies (or: hang, disk)
+scripts/lab.sh mend              # and is well again
+scripts/lab.sh down              # stop; the next up goes on from there
+scripts/lab.sh reset             # stop, and delete its database and files
+```
+
+- **The people.** The Tin Kettle Club has ten: mira (owner), tamsin (admin), ines
+  (moderator), bram and lumi (with a role of their own, Event crew), kofi, pavel, rosa,
+  silas and wren. Passwords are `password-<name>-dev`. All of them are made up.
+- **The place.** Three sections with open and private channels, a voice room, a forum, and
+  two weeks of messages with replies, threads, reactions, a poll and an event. Mira has a
+  few unread messages. It's the same every time, counted back from today, and is written
+  down in `crates/lab/story.toml`: add a line there when you need something to look at.
+- **YAPP's own bots** are added and running.
+- **The machine** is a small Linux container, `yapp-lab-machine`, that runs a pretend game
+  server called Mossgate: players come and go, it uses memory, saves its world and writes a
+  log. `break` does it for real: `crash` kills the program, `hang` freezes it, `disk` fills
+  its 32 MB. It can use 256 MB of memory and one processor, has no rights, sees nothing of
+  your computer but a copy of its own script, and is gone when it stops.
+- **#control-room** has a bot, [Server watch](../examples/server-watch), that shows how the
+  machine is in one message and keeps it true. Break the machine and look there; a change
+  takes up to ten seconds. Mira is named while it's broken, so it shows in her Activity.
+- Beside the game, a pretend greenhouse answers on `http://127.0.0.1:7296`: something to
+  watch that isn't a game.
+- It's isolated like the sandbox: port 7295, database `yapp_lab`, files in
+  `target/yapp_lab/`. Both can run at once. It downloads nothing: the machine runs on the
+  image your dev database has.
+
+The seeder (`crates/lab`) does everything through the public API, as the people themselves,
+so it also shows when a route breaks. Two things the API can't do: make the very first
+account (`yapp-server admin create-user` does), and say that a message was written last
+week (a few lines of SQL do, in `crates/lab/src/backdate.rs`). `scripts/check-lab.sh` runs
+the whole lab under other names, breaks and mends it, and says PASS or FAIL.
+
+A container isn't a whole machine: it has no systemd and can't really reboot. What needs
+those is tested on a virtual machine; `scripts/lab/machine/mossgate` says which parts.
+
 ## Letting Claude test it (macOS)
 
 **Once:**

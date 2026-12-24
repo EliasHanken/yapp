@@ -1,0 +1,15 @@
+# Server watch's manifest. Install it with `yapp-cli app install "<workspace>"` from this
+# folder; see README.md.
+manifest = 1
+id = "dev.yapp.server-watch"
+name = "Server watch"
+version = "0.1.0"
+description = "One message that always shows how your server is."
+host_api = "^1"
+scopes = ["commands", "messages:write"]
+events = []
+
+[[commands]]
+name = "watch"
+description = "Show here how something is, and keep it up to date"
+options = [{ name = "what", kind = "text", hint = "such as mossgate" }]

@@ -47,7 +47,7 @@ A slow extension, upload or game must never degrade chat or calls.
 | The database | a new file in `apps/server/migrations/`, never a change to an old one |
 | **What the app and the server say to each other** | `crates/protocol/`; read [ADR-0007](adr/0007-wire-protocol.md) first |
 | A bot of ours | `crates/official-bots/` |
-| The kit people build bots with | `crates/yapp-bot/`, `examples/demo-bot/`, and the [guide](guides/first-bot.md) |
+| The kit people build bots with | `crates/yapp-bot/`, `examples/`, and the [guide](guides/first-bot.md) |
 | `yapp-cli` and the MCP server | `apps/cli/` |
 | Web games | `apps/game-window/` is the window and its walls, `crates/web-game/` what it and the app say to each other |
 | Installers and updates | `packaging/`, `crates/updater/`, [ops/releasing.md](ops/releasing.md) |
@@ -79,7 +79,9 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
+| `crates/lab` | the repository's | Seeds the test lab (`scripts/lab.sh`) through the public API | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
+| `examples/server-watch` | Apache-2.0 OR MIT | A bot to copy from: one message that shows how a server is | yapp-bot |
 | `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
 | `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
 | `crates/crash` | AGPL-3.0-only | Crash reports, cleaned of anything personal | protocol |

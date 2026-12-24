@@ -1,0 +1,180 @@
+//! The lab's community seeded on the real server, then looked at as its people see it.
+//! When a route the seed uses changes, this fails before the lab does.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use sqlx::PgPool;
+use time::macros::offset;
+use time::{Duration, OffsetDateTime};
+use yapp_domain::{ChannelMedium, Role};
+use yapp_lab::api::{Api, Session};
+use yapp_lab::seed::{Outcome, channel_named, community, password, seed};
+use yapp_lab::story::{Now, Story};
+use yapp_protocol::channel_events::EventsResponse;
+use yapp_protocol::forum::ForumPageResponse;
+use yapp_protocol::http::{HistoryResponse, ListMembersResponse, MessageDto, WorkspaceDto};
+use yapp_protocol::inbox::InboxResponse;
+use yapp_server::app::{AppState, Config, RunningServer, spawn};
+use yapp_server::testing::server_pool;
+
+struct Lab {
+    _server: RunningServer,
+    address: String,
+    story: Story,
+    now: Now,
+}
+
+/// A server seeded as scripts/lab.sh does it, but for the limits: the test needn't wait.
+async fn lab(pool: &PgPool) -> Lab {
+    let story = Story::shipped().unwrap();
+    let owner = story.owner();
+    let hash = yapp_server::auth::hash_password(&password(&owner.name)).unwrap();
+    yapp_server::seed::insert_user(pool, &owner.name, &owner.name, &hash)
+        .await
+        .unwrap();
+    let name = yapp_domain::Username::parse(&owner.name).unwrap();
+    assert!(
+        yapp_server::invites::set_instance_admin(pool, &name, true)
+            .await
+            .unwrap()
+    );
+    let config = Config {
+        sends_per_user: (10_000, std::time::Duration::from_secs(10)),
+        ..Config::default()
+    };
+    let state = AppState::with_config(server_pool(pool), config);
+    let server = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let address = format!("http://{}", server.addr);
+    let now = Now::at(offset!(+1));
+    let done = seed(&address, pool, &story, now).await.unwrap();
+    assert!(matches!(done, Outcome::Seeded(150..)), "{done:?}");
+    Lab {
+        _server: server,
+        address,
+        story,
+        now,
+    }
+}
+
+impl Lab {
+    async fn as_person(&self, name: &str) -> (Session, WorkspaceDto) {
+        let api = Api::new(&self.address).unwrap();
+        let me = api.login(name, &password(name)).await.unwrap();
+        let place = community(&me, &self.story).await.unwrap().unwrap();
+        (me, place)
+    }
+
+    /// All of `channel`'s messages, oldest first.
+    async fn history(&self, me: &Session, channel: &str) -> Vec<MessageDto> {
+        let id = channel_named(me, &self.story, channel).await.unwrap();
+        let path = ["v1", "channels", &id.to_string(), "messages"];
+        let page: HistoryResponse = me.get(&path).await.unwrap();
+        page.messages
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_community_looks_lived_in_to_its_people(pool: PgPool) {
+    let lab = lab(&pool).await;
+    let (mira, place) = lab.as_person("mira").await;
+
+    let path = ["v1", "workspaces", &place.id.to_string(), "members"];
+    let members: ListMembersResponse = mira.get(&path).await.unwrap();
+    assert_eq!(members.members.len(), 10);
+    let role = |name: &str| {
+        let member = members.members.iter().find(|m| m.user.username == name);
+        member.map(|m| (m.role, m.roles.len())).unwrap()
+    };
+    assert_eq!(role("mira"), (Role::Owner, 0));
+    assert_eq!(role("tamsin"), (Role::Admin, 0));
+    assert_eq!(role("ines"), (Role::Moderator, 0));
+    assert_eq!(role("bram"), (Role::Member, 1));
+
+    let medium = |m| place.channels.iter().filter(|c| c.medium == m).count();
+    assert_eq!(medium(ChannelMedium::Voice), 1);
+    assert_eq!(medium(ChannelMedium::Forum), 1);
+    // A private channel stays its people's, the owner included.
+    assert!(!place.channels.iter().any(|c| c.name == "surprise"));
+    let (_, seen) = lab.as_person("kofi").await;
+    let hidden = ["staff", "control-room", "surprise"];
+    assert!(
+        !seen
+            .channels
+            .iter()
+            .any(|c| hidden.contains(&c.name.as_str()))
+    );
+
+    let sections: Vec<(&str, usize)> = (place.sections.iter())
+        .map(|s| (s.name.as_str(), s.channels.len()))
+        .collect();
+    let expected = [("Hangout", 3), ("Mossgate", 3), ("Behind the scenes", 2)];
+    assert_eq!(sections, expected);
+
+    let mossgate = lab.history(&mira, "mossgate").await;
+    let poll = mossgate.iter().find_map(|m| m.poll.as_ref()).unwrap();
+    assert_eq!(poll.voters, 10);
+    assert!(mossgate.iter().any(|m| m.reply_to.is_some()));
+    let thread = mossgate.iter().find_map(|m| m.thread.as_ref()).unwrap();
+    assert_eq!(thread.reply_count, 6);
+    let coming: EventsResponse = mira.get(&["v1", "events"]).await.unwrap();
+    assert_eq!(coming.events.len(), 1);
+    assert_eq!(coming.events[0].dates[0].going_count, 4);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn two_weeks_went_by_and_only_the_last_hour_is_new(pool: PgPool) {
+    let lab = lab(&pool).await;
+    let (mira, place) = lab.as_person("mira").await;
+    let now = lab.now.0;
+
+    for channel in ["general", "mossgate", "kitchen", "staff"] {
+        let said = lab.history(&mira, channel).await;
+        let times: Vec<OffsetDateTime> = said.iter().map(|m| m.created_at).collect();
+        assert!(times.is_sorted(), "#{channel} reads in order");
+        assert!(times.iter().all(|at| *at < now), "#{channel}");
+    }
+    let general = lab.history(&mira, "general").await;
+    let first = general.first().unwrap().created_at;
+    assert_eq!(
+        (now.date() - first.to_offset(now.offset()).date()).whole_days(),
+        14
+    );
+
+    // The place is older than its first message.
+    let made: OffsetDateTime = sqlx::query_scalar("SELECT min(created_at) FROM memberships")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(made < first && made > first - Duration::DAY);
+
+    // The forum goes by its last replies, not by when they were seeded.
+    let ideas = channel_named(&mira, &lab.story, "ideas").await.unwrap();
+    let path = ["v1", "channels", &ideas.to_string(), "posts"];
+    let forum: ForumPageResponse = mira.get(&path).await.unwrap();
+    let last = |post: &MessageDto| post.forum_post.as_ref().unwrap().last_activity_at;
+    assert!(forum.posts.iter().all(|p| last(p) < now - Duration::DAY));
+    assert!(forum.posts.is_sorted_by_key(|p| std::cmp::Reverse(last(p))));
+
+    // What's unread was said in the last hour, and one of those names her.
+    let unread = place
+        .channels
+        .iter()
+        .map(|c| c.latest_seq.get() - c.last_read_seq.get());
+    assert_eq!(unread.sum::<i64>(), 4);
+    let inbox: InboxResponse = mira.get(&["v1", "inbox"]).await.unwrap();
+    assert_eq!(inbox.items.len(), 2, "{:?}", inbox.items);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn seeding_again_changes_nothing(pool: PgPool) {
+    let lab = lab(&pool).await;
+    let count = || async {
+        let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages");
+        count.fetch_one(&pool).await.unwrap()
+    };
+    let before = count().await;
+    let again = seed(&lab.address, &pool, &lab.story, lab.now)
+        .await
+        .unwrap();
+    assert_eq!(again, Outcome::AlreadyThere);
+    assert_eq!(count().await, before);
+}

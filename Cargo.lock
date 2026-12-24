@@ -12640,6 +12640,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-lab"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "sqlx",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "yapp-domain",
+ "yapp-protocol",
+ "yapp-server",
+]
+
+[[package]]
 name = "yapp-load"
 version = "0.0.1"
 dependencies = [
@@ -12838,6 +12857,28 @@ dependencies = [
  "yapp-server",
  "yapp-web-game",
  "zip",
+]
+
+[[package]]
+name = "yapp-server-watch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-app-manifest",
+ "yapp-bot",
+ "yapp-domain",
+ "yapp-protocol",
+ "yapp-server",
 ]
 
 [[package]]
