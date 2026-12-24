@@ -111,6 +111,12 @@ pub fn moving_webp_with_notes() -> Vec<u8> {
     ])
 }
 
+/// The plain picture of `kind`, cut off before its end.
+pub fn cut_off(kind: Kind) -> Vec<u8> {
+    let plain = plain(kind);
+    plain[..plain.len() - 10].to_vec()
+}
+
 fn heic() -> Vec<u8> {
     let head = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
     [&head[..], PLACE.as_bytes()].concat()

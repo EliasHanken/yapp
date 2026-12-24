@@ -20,6 +20,7 @@ use crate::camera::{
     previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
+use crate::ended_unseen::Shown;
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
@@ -266,6 +267,12 @@ impl Shell {
         cx.notify();
     }
 
+    /// Your camera got further, or stopped.
+    pub(crate) fn your_camera_changed(&mut self) {
+        let now = self.client.camera();
+        self.your_camera.changed(now, &mut self.ended_unseen);
+    }
+
     /// The app went `away` from your sight: turn your camera off, and say so when you're
     /// back. A preview closes too; it says so itself.
     pub(crate) fn camera_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
@@ -275,9 +282,10 @@ impl Shell {
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
         }
-        let now = self.client.camera();
-        if matches!(now, YourCamera::On | YourCamera::Starting) {
-            self.your_camera.put_away(away, now);
+        if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
+            // The news of it may not have been here yet.
+            self.your_camera_changed();
+            self.ended_unseen.ending(Shown::Camera, away);
         }
         // Whatever shows: this also takes back what is on its way.
         self.stop_camera(cx);

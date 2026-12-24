@@ -1646,6 +1646,8 @@ pub enum RateLimitKind {
     Sounds,
     /// Changing roles, and giving and taking them (`roles.v1`), all together.
     Roles,
+    /// Not a limit of theirs: the server has as much to do at once as it takes on.
+    ServerBusy,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,

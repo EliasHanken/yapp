@@ -23,7 +23,7 @@ use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::{ClientError, Toward};
 use yapp_protocol::http::AttachmentDto;
 
-use crate::attachments::LocalFile;
+use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
 use crate::errors;
 use crate::form::{step_focus_within, trap_focus};
 use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
@@ -397,7 +397,9 @@ impl Shell {
             Note::Failed(line) => outcome(Err(line.clone()), &t),
         });
         let path = self.local_file(&file, cx);
-        let failed = matches!(self.local_files.get(&file.id), Some(LocalFile::Failed));
+        let local = self.local_files.get(&file.id);
+        let damaged = matches!(local, Some(LocalFile::Damaged));
+        let failed = matches!(local, Some(LocalFile::Failed));
         let (left, top, w, h) = frame.map_or((0.0, 0.0, 1.0, 1.0), |f| f.placed(zoom));
         let switch = zoom_switch(frame, zoom);
         let percent = frame
@@ -489,7 +491,7 @@ impl Shell {
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .with_loading(|| div().child("Loading…").into_any_element())
-                    .with_fallback(|| div().child("Couldn't show this image").into_any_element()),
+                    .with_fallback(move || damaged_in_place(&t)),
             ),
             (None, true) => picture_box
                 .flex_col()
@@ -505,6 +507,13 @@ impl Shell {
                         }),
                     ),
                 ),
+            (None, false) if damaged => picture_box.child(
+                div()
+                    .id("viewer-damaged")
+                    .role(Role::Status)
+                    .aria_label(DAMAGED)
+                    .child(DAMAGED),
+            ),
             (None, false) => picture_box.child("Loading…"),
         };
         let arrow = |id: &'static str, glyph, label: &'static str, keys, toward| {

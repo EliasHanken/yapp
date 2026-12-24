@@ -7,7 +7,7 @@
 //! recording, and how long, is read from its bytes. The server has no codec, so what the
 //! packets sound like, or that they sound at all, it can't know.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use yapp_protocol::voice_messages::{LONGEST, VoiceDto, Waveform};
 
@@ -16,8 +16,12 @@ use crate::error::AppError;
 use crate::opus_files::length_ms;
 
 /// Look at the bytes: a voice message drawn as `waveform`, or a refusal.
-pub(crate) fn screen(path: &Path, size: u64, waveform: Waveform) -> Result<Screened, AppError> {
-    let duration_ms = length_ms(path, LONGEST, "that can't be sent as a voice message")?;
+pub(crate) async fn screen(
+    path: PathBuf,
+    size: u64,
+    waveform: Waveform,
+) -> Result<Screened, AppError> {
+    let duration_ms = length_ms(path, LONGEST, "that can't be sent as a voice message").await?;
     Ok(Screened {
         size,
         content_type: OCTET_STREAM,

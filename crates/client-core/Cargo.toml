@@ -18,6 +18,7 @@ base64 = "0.23"
 yapp-protocol = { path = "../protocol" }
 yapp-crash = { path = "../crash" }
 yapp-picture-notes = { path = "../picture-notes" }
+yapp-picture-size = { path = "../picture-size" }
 # Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.
 yapp-terminal = { path = "../terminal" }
 yapp-updater = { path = "../updater" }

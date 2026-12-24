@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use futures_util::StreamExt as _;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
@@ -153,6 +153,51 @@ async fn anything_but_a_real_image_downloads_as_a_file(pool: PgPool) {
         "attachment; filename=\"_vil.png\"; filename*=UTF-8''%C3%A9vil.png"
     );
     assert!(header(&r, "content-security-policy").contains("sandbox"));
+}
+
+/// Pictures are measured in one place for all the ways in.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_damaged_picture_is_only_a_file(pool: PgPool) {
+    use yapp_picture_notes::Kind;
+    use yapp_picture_notes::samples::{cut_off, moving_webp_with_notes, plain};
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let (ws, ch) = (c.s.ws_a, c.s.a_general);
+    for bad in [Kind::WebP, Kind::Gif].map(cut_off) {
+        let file = c.uploaded(&alice, ch, "a.webp", &bad).await;
+        assert_eq!(file.content_type, "application/octet-stream");
+        assert_eq!(file.image, None);
+    }
+    let gif = c.uploaded(&alice, ch, "a.gif", plain(Kind::Gif)).await;
+    assert_eq!(gif.content_type, "image/gif");
+    for good in [plain(Kind::WebP), &moving_webp_with_notes()] {
+        let photo = c.uploaded(&alice, ch, "a.webp", good).await;
+        assert_eq!(photo.content_type, "image/webp");
+        assert_eq!(photo.image.map(|i| (i.width, i.height)), Some((6, 4)));
+    }
+    for (method, path) in [
+        (Method::PUT, "/v1/account/avatar".to_owned()),
+        (Method::PUT, "/v1/account/banner".to_owned()),
+        (Method::POST, "/v1/account/stickers?name=Odd".to_owned()),
+        (Method::PUT, format!("/v1/workspaces/{ws}/emoji/odd")),
+    ] {
+        let sent = |bytes: Vec<u8>| {
+            let request = c.http.request(method.clone(), c.url(&path));
+            request.bearer_auth(&alice).body(bytes).send()
+        };
+        for bad in [Kind::WebP, Kind::Gif].map(cut_off) {
+            let refused = sent(bad).await.unwrap();
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{path}");
+            let said = refused.text().await.unwrap();
+            assert!(said.contains("this one is damaged"), "{path}: {said}");
+        }
+        let taken = sent(plain(Kind::WebP).to_vec()).await.unwrap();
+        assert!(taken.status().is_success(), "{path}: {}", taken.status());
+    }
+    let request = c.http.put(c.url("/v1/account/avatar")).bearer_auth(&alice);
+    let other = request.body("<svg xmlns='http://www.w3.org/2000/svg'/>");
+    let said = other.send().await.unwrap().text().await.unwrap();
+    assert!(said.contains("must be a PNG, JPEG, GIF or WebP"), "{said}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

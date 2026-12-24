@@ -140,3 +140,15 @@ fn capitalize(s: &str) -> String {
         None => String::new(),
     }
 }
+
+/// Take `user`'s turn to have a picture looked at, until what this returns is dropped.
+pub async fn hold_picture_turn(user: UserId) -> std::sync::mpsc::Sender<()> {
+    let (finish, may_finish) = std::sync::mpsc::channel::<()>();
+    let (started, has_started) = tokio::sync::oneshot::channel();
+    tokio::spawn(crate::picture_turns::run(user, move || {
+        let _ = started.send(());
+        let _ = may_finish.recv();
+    }));
+    let _ = has_started.await;
+    finish
+}

@@ -1,5 +1,4 @@
-//! The switch in the "You're sharing" bar, pressed; and what happens to the sound while
-//! nobody is at the computer.
+//! The switch in the "You're sharing" bar, pressed.
 
 use gpui::{Modifiers, TestAppContext, px, size};
 use yapp_client_core::ClientEvent;
@@ -9,7 +8,6 @@ use yapp_client_core::call::{
 use yapp_domain::{ChannelMedium, Role};
 
 use crate::a11y_tree::tree;
-use crate::lifecycle::PutAway;
 use crate::shell_fixture::{Opened, open, workspace};
 
 const SWITCH: &str = "Sound of Films";
@@ -47,11 +45,6 @@ fn sound_is(o: &mut Opened<'_>, state: ShareSoundState) {
         s.client.pretend_share_sound_is(state);
         s.on_event(Some(ClientEvent::ShareChanged), cx);
     });
-}
-
-fn goes(o: &mut Opened<'_>, away: PutAway) {
-    o.cx.update(|_, cx| cx.set_global(away));
-    o.cx.run_until_parked();
 }
 
 /// What a screen reader says of the switch besides its name.
@@ -92,52 +85,4 @@ fn what_goes_along_is_said_before_the_sound_is_on(cx: &mut TestAppContext) {
     let shown = shown.with_role("Status");
     let shown = shown.iter().filter_map(|n| n.label.as_deref());
     assert_eq!(shown.filter(|label| label.starts_with(note)).count(), 1);
-}
-
-/// You don't hear then what others do. The picture is not for this to end.
-#[gpui::test]
-fn the_sound_is_off_after_a_lock_until_you_turn_it_on_and_you_read_why(cx: &mut TestAppContext) {
-    let (mut o, mut asked) = sharing(cx);
-    for (away, why) in [
-        (PutAway::ScreenLocked, "when the screen locked"),
-        (PutAway::Asleep, "went to sleep"),
-        (PutAway::SwitchedUser, "when you switched users"),
-    ] {
-        for on in [
-            ShareSoundState::Starting,
-            ShareSoundState::On,
-            // It would come back by itself.
-            ShareSoundState::NotAllowed,
-        ] {
-            sound_is(&mut o, on);
-            goes(&mut o, away);
-            assert_eq!(asked.next_ask(), Some(false), "{away:?}");
-            assert_eq!(asked.next_ask(), None, "{away:?}");
-            sound_is(&mut o, ShareSoundState::Off);
-            assert!(said(&mut o).contains(why), "{away:?}: {}", said(&mut o));
-        }
-        o.tab_to(SWITCH);
-        o.press("enter");
-        assert_eq!(asked.next_ask(), Some(true));
-        assert!(!said(&mut o).contains(why), "read and done with");
-    }
-}
-
-#[gpui::test]
-fn a_closed_window_leaves_the_sound_on_and_a_lock_says_nothing_of_one_that_was_off(
-    cx: &mut TestAppContext,
-) {
-    let (mut o, mut asked) = sharing(cx);
-    sound_is(&mut o, ShareSoundState::On);
-    goes(&mut o, PutAway::WindowClosed);
-    assert_eq!(asked.next_ask(), None, "what you share is still before you");
-    sound_is(&mut o, ShareSoundState::Off);
-    goes(&mut o, PutAway::ScreenLocked);
-    assert!(said(&mut o).starts_with("With it on"));
-
-    // Why is about the share it was of.
-    sound_is(&mut o, ShareSoundState::On);
-    goes(&mut o, PutAway::ScreenLocked);
-    shares(&mut o, 8);
-    assert!(said(&mut o).starts_with("With it on"), "{}", said(&mut o));
 }

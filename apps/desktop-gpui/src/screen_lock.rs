@@ -1,9 +1,9 @@
-//! Knowing when nobody at the computer can see that the camera is on or a terminal is
-//! shared: the screen locked, the computer or its screens went to sleep, or another user's
-//! session took over. Both end then ([`PutAway`]), and don't come back by themselves. A lock
-//! alone isn't enough to go by: whether sleep locks is the person's own setting. macOS and
-//! Windows tell apps, and on Linux logind does, mostly. Where a lock could go unnoticed
-//! ([`TellsOfLocks`]), whoever shares a terminal is told so.
+//! Knowing when nobody at the computer can see that the camera is on, or that a screen or a
+//! terminal is shared: the screen locked, the computer or its screens went to sleep, or
+//! another user's session took over. All end then ([`PutAway`]), and don't come back by
+//! themselves. A lock alone isn't enough to go by: whether sleep locks is the person's own
+//! setting. macOS and Windows tell apps, and on Linux logind does, mostly. Where a lock could
+//! go unnoticed ([`TellsOfLocks`]), whoever shares a terminal is told so.
 
 #[cfg(target_os = "macos")]
 #[path = "screen_lock/mac.rs"]
