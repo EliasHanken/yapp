@@ -38,7 +38,7 @@ const UNKNOWN: Paint = Paint {
 };
 
 /// What's drawn for `shape`, on a square of 36.
-fn drawing(shape: IconShape) -> &'static str {
+pub(crate) fn drawing(shape: IconShape) -> &'static str {
     match shape {
         IconShape::Slope => r#"<path d="M0 36 36 0v36z"/>"#,
         IconShape::Moon => r#"<circle cx="29" cy="30" r="19"/>"#,
@@ -110,7 +110,7 @@ impl WorkspaceIcon {
     }
 
     /// Its colour, dark enough for white letters, and its shape's.
-    fn fills(&self) -> (Hsla, Hsla) {
+    pub(crate) fn fills(&self) -> (Hsla, Hsla) {
         let paint = Paint::chosen(Some(self.colour)).unwrap_or(UNKNOWN);
         let fill = darkened_under(white(), paint.fill(), Need::Words);
         let deep = Hsla {

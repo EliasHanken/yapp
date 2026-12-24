@@ -18,6 +18,7 @@ pub(super) const WELCOME_PAGE: &str = "Welcome page";
 pub(super) const TONE: &str = "Tone here";
 pub(super) const LOOK_ICON: &str = "Icon";
 pub(super) const LOOK_COLOUR: &str = "Colour";
+pub(super) const LOOK_BANNER: &str = "Banner";
 pub(super) const LOOK_NAME: &str = "Name";
 pub(super) const SOUNDBOARD: &str = "Soundboard";
 
@@ -116,7 +117,7 @@ impl RunPage {
             EVENTS => me.may(Power::ManageSettings) && client.server_has_events(),
             WELCOME_PAGE => me.may(Power::ManageSettings) && client.server_has_welcome(),
             TONE => me.may(Power::ManageSettings) && client.server_has_tones(),
-            LOOK_ICON | LOOK_COLOUR => me.may(Power::ChangeLook),
+            LOOK_ICON | LOOK_COLOUR | LOOK_BANNER => me.may(Power::ChangeLook),
             LOOK_NAME => me.may(Power::ManageSettings),
             SOUNDBOARD => me.may(Power::ManageSettings) && client.server_has_soundboard(),
             _ => true,
@@ -240,6 +241,7 @@ impl Tab for RunPage {
                     "picture image logo photo emoji letters initials shape avatar tile",
                 ),
                 (LOOK_COLOUR, "color theme"),
+                (LOOK_BANNER, "picture header cover image under the name"),
                 (LOOK_NAME, "rename title call"),
             ],
             RunPage::Welcome => &[

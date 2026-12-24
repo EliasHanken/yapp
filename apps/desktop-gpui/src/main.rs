@@ -228,6 +228,7 @@ mod welcome;
 mod welcome_page;
 mod whats_new;
 mod workspace_apps;
+mod workspace_banner;
 mod workspace_icon;
 mod workspace_menu;
 

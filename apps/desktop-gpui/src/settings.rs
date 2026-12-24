@@ -1469,6 +1469,41 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Each by itself, off and on again.
+    #[gpui::test]
+    fn how_workspaces_look_can_be_turned_off(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Appearance);
+        let hidden = || {
+            let shown = client.looks_shown();
+            (shown.hides_banners, shown.hides_colours)
+        };
+        assert_eq!(hidden(), (false, false));
+        for (label, then) in [
+            (appearance::SHOW_BANNERS, (true, false)),
+            (appearance::SHOW_COLOURS, (true, true)),
+            (appearance::SHOW_BANNERS, (false, true)),
+            (appearance::SHOW_COLOURS, (false, false)),
+        ] {
+            cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+            let is_on = |cx: &mut VisualTestContext| {
+                let tree = a11y_tree::tree(cx);
+                let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+                on.and_then(|n| n.label.as_deref())
+                    .is_some_and(|said| said.starts_with(label))
+            };
+            for _ in 0..80 {
+                cx.update(|window, cx| window.focus_next(cx));
+                if is_on(cx) {
+                    break;
+                }
+            }
+            assert!(is_on(cx), "Tab never reached {label}");
+            crate::reach_tests::press(cx, "enter");
+            cx.run_until_parked();
+            assert_eq!(hidden(), then, "{label}");
+        }
+    }
+
     #[gpui::test]
     fn appearance_shows_a_preview_and_its_themes_as_tiles(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Appearance);

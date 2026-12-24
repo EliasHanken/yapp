@@ -4,7 +4,7 @@
 //! gives it its role, accessible name and `.on_click`.
 
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 
@@ -19,6 +19,7 @@ pub struct Row {
     after_label: Vec<AnyElement>,
     end: Vec<AnyElement>,
     selected: bool,
+    chosen_on: Option<Hsla>,
     strong: bool,
     faded: bool,
 }
@@ -32,6 +33,7 @@ impl Row {
             after_label: Vec::new(),
             end: Vec::new(),
             selected: false,
+            chosen_on: None,
             strong: false,
             faded: false,
         }
@@ -58,6 +60,12 @@ impl Row {
     /// The chosen one (the open channel).
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// What the chosen one is filled with, if not the usual.
+    pub fn chosen_on(mut self, fill: Option<Hsla>) -> Self {
+        self.chosen_on = fill;
         self
     }
 
@@ -90,7 +98,9 @@ impl Row {
             .text_size(px(t.size.body))
             .text_color(if lit { c.text } else { c.soft })
             .when(lit, |d| d.font_weight(FontWeight::MEDIUM))
-            .when(self.selected, |d| d.bg(c.selected))
+            .when(self.selected, |d| {
+                d.bg(self.chosen_on.unwrap_or(c.selected))
+            })
             .when(self.faded && !self.selected, |d| d.opacity(0.6))
             .hover(|s| s.bg(c.hover))
             .focus_visible(|s| s.border_color(c.focus_ring))

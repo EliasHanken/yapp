@@ -9,6 +9,7 @@ use gpui::App;
 use yapp_client_core::ClientHandle;
 
 use super::SettingsTab;
+use super::appearance::{SHOW_BANNERS, SHOW_COLOURS};
 use crate::paged::Tab;
 use crate::paged::find::Setting;
 pub(crate) use crate::paged::find::{Findable, fit};
@@ -72,6 +73,8 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "Tone",
                 "focus play mixed calm lively fun gif gifs autoplay animation stickers emoji",
             ),
+            (SHOW_BANNERS, "picture under the name workspace look hide"),
+            (SHOW_COLOURS, "colors tint workspace look open channel hide"),
         ],
         SettingsTab::Messages => &[(
             "Undo Send",
