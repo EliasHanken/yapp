@@ -144,27 +144,32 @@ fn sent(effects: &mut Effects, n: u32, now: Instant) -> (I420, I420) {
     (frame, out)
 }
 
-/// Until the mask asked for is there, however slow the machine.
-fn wait_for_a_mask(effects: &Effects) {
+/// Until the mask thread is as `far` says, however slow the machine.
+fn wait_until(effects: &Effects, far: impl Fn(&MaskThread) -> bool) {
     let from = Instant::now();
-    while !effects.masks.as_ref().is_some_and(MaskThread::has_mask) {
-        assert!(from.elapsed() < Duration::from_secs(20), "no mask");
+    while !effects.masks.as_ref().is_some_and(&far) {
+        assert!(from.elapsed() < Duration::from_secs(20), "it never was");
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+fn wait_for_a_mask(effects: &Effects) {
+    wait_until(effects, MaskThread::has_mask);
 }
 
 /// For a segmenter that never gives a usable mask: 12 s of frames at 30 a second (past
 /// giving up), each fully blurred, never the frame. Returns what was told.
 fn always_fully_blurred(fake: Fake) -> Vec<Option<CameraEffectFallback>> {
+    let ends = matches!(fake, Fake::Panics | Fake::Errs | Fake::NoLoad);
     let (mut effects, _, told) = effects(strong(), fake);
     let start = Instant::now();
     let background = Background::Blur { radius: STRONG };
     for n in 0..360 {
         let (frame, out) = sent(&mut effects, n, start + FRAME * n);
         assert_eq!(out, fully(&frame, &background), "frame {n}");
-        if n < 5 {
-            // Time for the thread to fail, if it's going to.
-            thread::sleep(Duration::from_millis(5));
+        if n == 0 && ends {
+            // The frames' clock is made up: it mustn't run ahead of the thread.
+            wait_until(&effects, |masks| masks.broken().is_some());
         }
     }
     told.lock().unwrap().clone()
@@ -201,7 +206,10 @@ fn a_late_mask_gives_a_fully_blurred_frame_never_the_raw_one() {
     let (mut effects, _, _) = effects(strong(), Fake::Slow(Duration::from_millis(150)));
     let background = Background::Blur { radius: STRONG };
     let (mut kept, mut blurred) = (0, 0);
-    for n in 0..120 {
+    // The thread may take a while to start.
+    sent(&mut effects, 0, Instant::now());
+    wait_for_a_mask(&effects);
+    for n in 1..=120 {
         let (frame, out) = sent(&mut effects, n, Instant::now());
         if out == fully(&frame, &background) {
             blurred += 1;
