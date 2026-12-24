@@ -13,9 +13,11 @@
 //! //! made from different addresses. Bodies are capped, and a check that fails returns at
 //! once or at its timeout; when to try again is [`yapp_updater::Schedule`]'s.
 
+mod disk;
 mod service;
 pub mod swap;
 
+pub use disk::DiskTrouble;
 pub use service::{
     Failure, ManualWhy, Pause, UpdateStatus, Updater, UpdaterConfig, build_source, default_channel,
     this_build_source,
@@ -207,7 +209,7 @@ pub enum DownloadFailure {
     #[error(transparent)]
     Check(#[from] DownloadError),
     #[error("the update can't be saved: {0}")]
-    Disk(String),
+    Disk(#[from] DiskTrouble),
 }
 
 impl UpdateCheck {
@@ -223,7 +225,7 @@ impl UpdateCheck {
             return Err(DownloadFailure::OffSource);
         }
         let _one_at_a_time = self.downloading.lock().await;
-        let disk = |e: std::io::Error| DownloadFailure::Disk(e.to_string());
+        let disk = |e: std::io::Error| DownloadFailure::Disk(e.into());
         remove_stale_parts(dir).await;
         // Removed on drop: a failed or cancelled download leaves nothing.
         let part = tempfile::Builder::new()
@@ -239,7 +241,7 @@ impl UpdateCheck {
     }
 
     async fn download_to(&self, update: &Update, part: &Path) -> Result<(), DownloadFailure> {
-        let disk = |e: std::io::Error| DownloadFailure::Disk(e.to_string());
+        let disk = |e: std::io::Error| DownloadFailure::Disk(e.into());
         let unreachable = |e: reqwest::Error| DownloadFailure::Unreachable(e.to_string());
         let mut resp = self
             .client
@@ -290,11 +292,39 @@ async fn remove_stale_parts(dir: &Path) {
     }
 }
 
+/// How long a finished download is left alone: far longer than putting one in place takes,
+/// which another copy of the app may be doing with it.
+const IN_USE: Duration = Duration::from_secs(60 * 60);
+
+/// Remove finished downloads that never got put in place (the app quit in between).
+async fn remove_left_downloads(dir: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let ours = (name.to_str())
+            .and_then(|n| n.strip_prefix("update-")?.strip_suffix(".download"))
+            .is_some_and(|version| Version::parse(version).is_ok());
+        let age = async {
+            entry
+                .metadata()
+                .await?
+                .modified()?
+                .elapsed()
+                .map_err(std::io::Error::other)
+        };
+        if ours && age.await.is_ok_and(|age| age > IN_USE) {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
 /// Why the stored serials can't be read or written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
     #[error("the update serials can't be read or written: {0}")]
-    Disk(String),
+    Disk(DiskTrouble),
     /// Not read as a fresh start: that would let a replayed manifest in. The caller
     /// pauses updates and says so.
     #[error("the update serials file is damaged: {0}")]
@@ -342,7 +372,7 @@ impl SerialStore {
                 serde_json::from_slice(&bytes).map_err(|e| StoreError::Damaged(e.to_string()))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Serials::default()),
-            Err(e) => Err(StoreError::Disk(e.to_string())),
+            Err(e) => Err(StoreError::Disk(e.into())),
         }
     }
 
@@ -356,8 +386,8 @@ impl SerialStore {
         let _turn = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let disk = |e: std::io::Error| StoreError::Disk(e.to_string());
-        let json = serde_json::to_vec(serials).map_err(|e| StoreError::Disk(e.to_string()))?;
+        let disk = |e: std::io::Error| StoreError::Disk(e.into());
+        let json = serde_json::to_vec(serials).map_err(|e| disk(e.into()))?;
         let dir = self
             .path
             .parent()

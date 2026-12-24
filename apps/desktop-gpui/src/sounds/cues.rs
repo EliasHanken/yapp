@@ -33,6 +33,9 @@ pub struct Moment {
     /// Someone moved you to that seat: a sound of its own says so
     /// ([`super::Sounds::moved`]).
     pub moved: bool,
+    /// You left by yourself, alone in the call, with the window behind others: nobody is
+    /// to look up for that.
+    pub left_unseen: bool,
     /// Your mute and deafen choice.
     pub choice: VoiceChoice,
 }
@@ -161,7 +164,9 @@ impl Cues {
             }
             None => {
                 self.seated_at = None;
-                cues.push(Cue::Play(Sound::LeaveSelf));
+                if !now.left_unseen {
+                    cues.push(Cue::Play(Sound::LeaveSelf));
+                }
             }
         }
     }
@@ -424,6 +429,17 @@ mod tests {
         let mut s = Script::new(room(1, &[2]));
         assert_eq!(s.after(10, room(9, &[2])), vec![Play(Sound::JoinSelf)]);
         assert_eq!(s.after(10, Moment::default()), vec![Play(Sound::LeaveSelf)]);
+    }
+
+    #[test]
+    fn leaving_by_yourself_unseen_is_silent() {
+        let mut s = Script::new(room(1, &[]));
+        let left = Moment {
+            left_unseen: true,
+            ..Moment::default()
+        };
+        assert_eq!(s.after(10, left), vec![]);
+        assert_eq!(s.after(10, room(1, &[])), vec![Play(Sound::JoinSelf)]);
     }
 
     #[test]
