@@ -12,14 +12,12 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, SessionId, UserId};
 use yapp_protocol::gateway::{RingEnd, ServerFrame};
-use yapp_protocol::http::{
-    CallRecordDto, JoinVoiceRequest, MessageDto, RateLimitKind, VoiceStateDto,
-};
+use yapp_protocol::http::{CallRecordDto, MessageDto, RateLimitKind, VoiceStateDto};
 
 use crate::app::AppState;
 use crate::blocks;
 use crate::error::AppError;
-use crate::hub::{CallEnded, JoinRefused};
+use crate::hub::{Arrival, CallEnded, JoinRefused};
 use crate::messaging::{MessageRow, select_messages};
 use crate::voice;
 
@@ -60,7 +58,7 @@ pub(crate) async fn join(
     user: UserId,
     session: SessionId,
     channel: ChannelId,
-    req: JoinVoiceRequest,
+    arrival: Arrival,
 ) -> Result<Vec<VoiceStateDto>, AppError> {
     let mut conn = state.pool.acquire().await?;
     if blocks::blocks_direct(&mut conn, user, channel).await? {
@@ -79,10 +77,9 @@ pub(crate) async fn join(
         }
         Err(_) => Err(JoinRefused::Limited { retry_after_s: 1 }),
     };
-    let flags = (req.self_mute, req.self_deaf);
     let (states, rang) = state
         .hub
-        .join_call(user, session, channel, flags, &ring, may_start)
+        .join_call(user, session, channel, arrival, &ring, may_start)
         .map_err(voice::refused)?;
     // A block may have landed since the checks above, with the blocking side's cleanup
     // ([`blocked`]) running before the hub had this join. Looking again closes that gap,
