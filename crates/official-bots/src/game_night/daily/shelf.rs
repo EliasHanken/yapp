@@ -1,5 +1,5 @@
 //! Which daily games each channel of a workspace has, and where each one's results are
-//! kept: a bot can't list its keys. And which ones a moderator took away.
+//! kept: a bot can't list its keys.
 
 use serde::{Deserialize, Serialize};
 use time::Date;
@@ -20,10 +20,8 @@ const STARTED: usize = 12;
 const LEFT_ALONE: i32 = 3;
 const LEFT_BY_ALL: i32 = 31;
 
-/// Where the games that were taken away are kept.
-pub const REMOVED: &str = "daily:removed";
-/// How long one that was taken away stays away, in days.
-const AWAY: i32 = 31;
+/// How many days a game is hidden once its card was deleted.
+const HIDDEN: i32 = 7;
 
 /// A game in a channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,10 +31,13 @@ pub struct Entry {
     place: usize,
     /// The day someone last played it, in days since long ago.
     last: i32,
-    /// Who played it first, while they're in the channel.
+    /// Who played it first, while there are results of theirs.
     by: Option<UserId>,
     /// Someone else did too.
     shared: bool,
+    /// Its card was deleted: it can't be played before this day, and shows again once
+    /// someone plays it.
+    hidden: Option<i32>,
 }
 
 /// Why a game can't start.
@@ -58,6 +59,17 @@ impl Entry {
         self.by
     }
 
+    /// Its card was deleted, and nobody played it since it may be again.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden.is_some()
+    }
+
+    /// The day it can be played again, if it can't on `today`.
+    pub fn hidden_until(&self, today: Date) -> Option<Date> {
+        let until = self.hidden.filter(|until| *until > today.to_julian_day())?;
+        Date::from_julian_day(until).ok()
+    }
+
     fn is(&self, channel: ChannelId, name: &str) -> bool {
         self.channel == channel && self.name.to_lowercase() == name.to_lowercase()
     }
@@ -67,33 +79,29 @@ impl Entry {
 pub struct Shelf(Vec<Entry>);
 
 impl Shelf {
-    /// `who` plays `name` in `channel` on `today`. Games of theirs that were taken away
-    /// count as started.
+    /// `who` plays `name` in `channel` on `today`, when it isn't hidden.
     pub fn take(
         &mut self,
         channel: ChannelId,
         name: &str,
         who: UserId,
         today: Date,
-        removed: &Removed,
     ) -> Result<Entry, NoRoom> {
         let day = today.to_julian_day();
         if let Some(entry) = self.0.iter_mut().find(|e| e.is(channel, name)) {
             entry.last = day;
             entry.shared |= entry.by != Some(who);
+            entry.hidden = None;
             return Ok(entry.clone());
         }
         // Like every score, none older than last month.
         let since = When::on(today).before();
-        (self.0).retain(|e| Date::from_julian_day(e.last).is_ok_and(|d| When::on(d) >= since));
+        self.0.retain(|e| {
+            let last = Date::from_julian_day(e.last);
+            last.is_ok_and(|d| When::on(d) >= since) || e.hidden_until(today).is_some()
+        });
         let own = self.0.iter().filter(|e| e.by == Some(who));
-        let away = removed
-            .0
-            .iter()
-            .filter(|r| r.by == Some(who) && r.is_away(today));
-        let started: Vec<ChannelId> = (own.map(|e| e.channel))
-            .chain(away.map(|r| r.channel))
-            .collect();
+        let started: Vec<ChannelId> = own.map(|e| e.channel).collect();
         let started_here = started.iter().filter(|c| **c == channel).count();
         if started_here >= STARTED_HERE || started.len() >= STARTED {
             return Err(NoRoom::ForYou);
@@ -112,6 +120,7 @@ impl Shelf {
             last: day,
             by: Some(who),
             shared: false,
+            hidden: None,
         };
         self.0.push(entry.clone());
         Ok(entry)
@@ -122,7 +131,7 @@ impl Shelf {
     fn make_room(&mut self, day: i32, those: impl Fn(&Entry) -> bool) -> Result<(), NoRoom> {
         let is_left = |e: &Entry| {
             let after = if e.shared { LEFT_BY_ALL } else { LEFT_ALONE };
-            day - e.last >= after
+            day - e.last >= after && e.hidden.is_none_or(|until| until <= day)
         };
         let among = self.0.iter().enumerate();
         let left = among.filter(|(_, e)| those(e) && is_left(e));
@@ -156,8 +165,14 @@ impl Shelf {
         self.0.retain(|e| e.place != game.place);
     }
 
-    /// Who first played `game` left the channel.
-    pub fn starter_left(&mut self, game: &Entry) {
+    /// Hide `game`, whose card was found deleted on `today`.
+    pub fn hide(&mut self, game: &Entry, today: Date) {
+        let same = self.0.iter_mut().filter(|e| e.place == game.place);
+        same.for_each(|e| e.hidden = Some(today.to_julian_day() + HIDDEN));
+    }
+
+    /// Nothing is left of who first played `game`.
+    pub fn forget_starter(&mut self, game: &Entry) {
         let same = self.0.iter_mut().filter(|e| e.place == game.place);
         same.for_each(|e| e.by = None);
     }
@@ -172,51 +187,6 @@ impl Shelf {
     }
 }
 
-/// A game a moderator took away, by deleting its card.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Removal {
-    channel: ChannelId,
-    name: String,
-    by: Option<UserId>,
-    on: i32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Removed(Vec<Removal>);
-
-impl Removed {
-    pub fn add(&mut self, game: &Entry, today: Date) {
-        self.turn(today);
-        self.0.push(Removal {
-            channel: game.channel,
-            name: game.name.to_lowercase(),
-            by: game.by,
-            on: today.to_julian_day(),
-        });
-        // The oldest go if there are more than fit.
-        let more = self.0.len().saturating_sub(ALL);
-        self.0.drain(..more);
-    }
-
-    /// Whether `name` stays away from `channel` on `today`.
-    pub fn has(&self, channel: ChannelId, name: &str, today: Date) -> bool {
-        let name = name.to_lowercase();
-        let mut away = self.0.iter().filter(|r| r.is_away(today));
-        away.any(|r| r.channel == channel && r.name == name)
-    }
-
-    /// Forget those that may come back.
-    pub fn turn(&mut self, today: Date) {
-        self.0.retain(|r| r.is_away(today));
-    }
-}
-
-impl Removal {
-    fn is_away(&self, today: Date) -> bool {
-        today.to_julian_day() - self.on < AWAY
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -227,26 +197,13 @@ mod tests {
 
     const TODAY: Date = date!(2026 - 12 - 23);
 
-    impl Shelf {
-        /// [`Shelf::take`], with nothing taken away.
-        fn play(
-            &mut self,
-            channel: ChannelId,
-            name: &str,
-            who: UserId,
-            today: Date,
-        ) -> Result<Entry, NoRoom> {
-            self.take(channel, name, who, today, &Removed::default())
-        }
-    }
-
     #[test]
     fn a_game_is_the_same_however_its_name_is_written_but_only_in_its_channel() {
         let (one, two, ada) = (ChannelId::new(), ChannelId::new(), UserId::new());
         let mut shelf = Shelf::default();
-        let first = shelf.play(one, "Somegame", ada, TODAY).unwrap();
-        assert_eq!(shelf.play(one, "SOMEGAME", ada, TODAY), Ok(first.clone()));
-        let other = shelf.play(two, "Somegame", ada, TODAY).unwrap();
+        let first = shelf.take(one, "Somegame", ada, TODAY).unwrap();
+        assert_eq!(shelf.take(one, "SOMEGAME", ada, TODAY), Ok(first.clone()));
+        let other = shelf.take(two, "Somegame", ada, TODAY).unwrap();
         assert_ne!(first.key(), other.key());
         assert_eq!(shelf.here(one), [&first]);
     }
@@ -259,27 +216,27 @@ mod tests {
         let mut shelf = Shelf::default();
         for name in ["one", "two"] {
             for _ in 0..2 {
-                shelf.play(here, name, UserId::new(), TODAY).unwrap();
+                shelf.take(here, name, UserId::new(), TODAY).unwrap();
             }
         }
         for day in 0..30 {
             let today = TODAY + time::Duration::days(day);
             for n in 0..10 {
-                let _ = shelf.play(here, &format!("g{day}-{n}"), joker, today);
+                let _ = shelf.take(here, &format!("g{day}-{n}"), joker, today);
             }
             let names: Vec<&str> = shelf.here(here).iter().map(|e| e.name.as_str()).collect();
             assert!(names.contains(&"one") && names.contains(&"two"), "{day}");
             assert_eq!(names.len(), 2 + STARTED_HERE, "{day}");
         }
         let today = TODAY + time::Duration::days(30);
-        assert!(shelf.play(here, "real", UserId::new(), today).is_ok());
+        assert!(shelf.take(here, "real", UserId::new(), today).is_ok());
     }
 
     #[test]
     fn one_person_starts_only_so_many_in_a_workspace() {
         let joker = UserId::new();
         let mut shelf = Shelf::default();
-        let mut start = |who| shelf.play(ChannelId::new(), "Somegame", who, TODAY);
+        let mut start = |who| shelf.take(ChannelId::new(), "Somegame", who, TODAY);
         for _ in 0..STARTED {
             assert!(start(joker).is_ok());
         }
@@ -295,7 +252,7 @@ mod tests {
         let mut shelf = Shelf::default();
         for n in 0..HERE {
             let name = format!("g{n}");
-            shelf.play(here, &name, UserId::new(), TODAY).unwrap();
+            shelf.take(here, &name, UserId::new(), TODAY).unwrap();
             // The first ones are played by two, and the longest ago.
             let day = TODAY + time::Duration::days(i64::from(n >= 2));
             if n != 3 {
@@ -304,12 +261,12 @@ mod tests {
                 } else {
                     shelf.0[n].by.unwrap()
                 };
-                shelf.play(here, &name, who, day).unwrap();
+                shelf.take(here, &name, who, day).unwrap();
             }
         }
         let mut more = |day| {
             let today = TODAY + time::Duration::days(day);
-            let taken = shelf.play(here, &format!("more{day}"), UserId::new(), today);
+            let taken = shelf.take(here, &format!("more{day}"), UserId::new(), today);
             let left: Vec<String> = shelf.here(here).iter().map(|e| e.name.clone()).collect();
             (taken.is_ok(), left)
         };
@@ -330,12 +287,12 @@ mod tests {
         for n in 0..HERE {
             for _ in 0..2 {
                 let name = format!("g{n}");
-                shelf.play(here, &name, UserId::new(), TODAY).unwrap();
+                shelf.take(here, &name, UserId::new(), TODAY).unwrap();
             }
         }
         let mut more = |day| {
             let today = TODAY + time::Duration::days(day);
-            shelf.play(here, "more", UserId::new(), today).map(|_| ())
+            shelf.take(here, "more", UserId::new(), today).map(|_| ())
         };
         assert_eq!(more(30), Err(NoRoom::ForMore));
         assert_eq!(more(31), Ok(()));
@@ -345,38 +302,48 @@ mod tests {
     fn what_nobody_played_since_last_month_is_forgotten() {
         let (here, ada) = (ChannelId::new(), UserId::new());
         let mut shelf = Shelf::default();
-        let old = shelf.play(here, "old", ada, TODAY).unwrap();
+        let old = shelf.take(here, "old", ada, TODAY).unwrap();
         let before = shelf.clone();
         let january = date!(2027 - 01 - 31);
-        shelf.play(ChannelId::new(), "new", ada, january).unwrap();
+        shelf.take(ChannelId::new(), "new", ada, january).unwrap();
         assert_eq!(shelf.here(here).len(), 1);
         assert!(shelf.left_since(&before).is_empty());
         let february = date!(2027 - 02 - 01);
-        let newer = shelf.play(ChannelId::new(), "newer", ada, february);
+        let newer = shelf.take(ChannelId::new(), "newer", ada, february);
         assert!(shelf.here(here).is_empty());
         // Its place went to the new one, whose results take the old ones' place.
         assert_eq!(newer.unwrap().key(), old.key());
     }
 
+    /// Nobody gets a hidden name free early by filling the shelf, or by its age.
     #[test]
-    fn a_game_taken_away_stays_away_for_a_month_and_counts_as_started() {
+    fn a_hidden_game_keeps_its_place_until_it_may_be_played() {
         let (here, joker) = (ChannelId::new(), UserId::new());
-        let (mut shelf, mut removed) = (Shelf::default(), Removed::default());
-        for n in 0..STARTED_HERE {
-            let game = shelf.take(here, &format!("Rude{n}"), joker, TODAY, &removed);
-            let game = game.unwrap();
-            shelf.remove(&game);
-            removed.add(&game, TODAY);
+        let mut shelf = Shelf::default();
+        let rude = shelf.take(here, "Rude", joker, TODAY).unwrap();
+        for n in 1..HERE {
+            let name = format!("g{n}");
+            shelf.take(here, &name, UserId::new(), TODAY).unwrap();
         }
-        assert!(removed.has(here, "RUDE0", TODAY) && !removed.has(here, "other", TODAY));
-        assert!(!removed.has(ChannelId::new(), "Rude0", TODAY));
-        let more = shelf.take(here, "Rude9", joker, TODAY, &removed);
-        assert_eq!(more, Err(NoRoom::ForYou));
-        let later = TODAY + time::Duration::days(i64::from(AWAY));
-        assert!(!removed.has(here, "Rude0", later));
-        assert!(shelf.take(here, "Rude9", joker, later, &removed).is_ok());
-        removed.turn(later);
-        assert_eq!(removed, Removed::default());
+        let on = |days: i32| TODAY + time::Duration::days(i64::from(days));
+        let found = 60;
+        shelf.hide(&rude, on(found));
+        let until = found + HIDDEN;
+        // The others of December are forgotten by then.
+        for n in 0..5 {
+            shelf
+                .take(here, "new", UserId::new(), on(found + n))
+                .unwrap();
+        }
+        let game = shelf.find(here, "RUDE").unwrap();
+        assert_eq!(game.hidden_until(on(until - 1)), Some(on(until)));
+        assert_eq!(game.hidden_until(on(until)), None);
+        assert!(game.is_hidden());
+        let mut full = shelf.clone();
+        for n in 0..2 * HERE {
+            let _ = full.take(here, &format!("m{n}"), UserId::new(), on(until - 1));
+        }
+        assert!(full.find(here, "rude").is_some());
     }
 
     #[test]
@@ -386,19 +353,14 @@ mod tests {
         for n in 0..ALL + 5 {
             // The largest letters there are, of four bytes.
             let name = format!("{}{n:02}", "𠀀".repeat(NAME_CHARS - 2));
-            let new = shelf.play(ChannelId::new(), &name, UserId::new(), TODAY);
+            let new = shelf.take(ChannelId::new(), &name, UserId::new(), TODAY);
             taken += usize::from(new.is_ok());
         }
         assert_eq!(taken, ALL);
-        let mut removed = Removed::default();
-        for game in shelf.all().iter().chain(shelf.all()) {
-            removed.add(game, TODAY);
+        for game in shelf.0.clone() {
+            shelf.hide(&game, TODAY);
         }
-        for kept in [
-            serde_json::to_string(&shelf).unwrap(),
-            serde_json::to_string(&removed).unwrap(),
-        ] {
-            assert!(kept.len() < 16 * 1024, "{}", kept.len());
-        }
+        let kept = serde_json::to_string(&shelf).unwrap();
+        assert!(kept.len() < 16 * 1024, "{}", kept.len());
     }
 }

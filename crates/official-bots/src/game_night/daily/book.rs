@@ -97,6 +97,8 @@ pub struct Book {
     rose: i32,
     rows: Vec<Row>,
     cards: Vec<Posted>,
+    /// The card posted last, however long ago: if it was deleted, the game is hidden.
+    last: Option<MessageId>,
     /// Puzzles up to this number are added up: they can't count again.
     closed: i32,
     /// The first puzzle played this week, whose card says who won the last.
@@ -130,6 +132,7 @@ impl Book {
             rose: 0,
             rows: Vec::new(),
             cards: Vec::new(),
+            last: None,
             closed: 0,
             first: None,
         }
@@ -290,11 +293,6 @@ impl Book {
         });
     }
 
-    /// Forget everyone but `there`: the others left the channel.
-    pub fn keep_only(&mut self, there: &[UserId]) {
-        self.rows.retain(|r| there.contains(&r.who));
-    }
-
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -317,20 +315,26 @@ impl Book {
         cards.find(|c| c.number == number).map(|c| c.message)
     }
 
-    /// The card posted last, of the puzzles that may still change, and its number.
-    pub fn last_card(&self) -> Option<(i32, MessageId)> {
-        let last = self.cards.iter().max_by_key(|c| c.at);
-        last.map(|c| (c.number, c.message))
+    /// The card posted last, however old its puzzle is.
+    pub fn last_card(&self) -> Option<MessageId> {
+        self.last
     }
 
-    /// Puzzle `number` is on `message` now, or on none.
-    pub fn set_card(&mut self, number: i32, message: Option<MessageId>, now: OffsetDateTime) {
+    /// Puzzle `number` is on `message` now.
+    pub fn set_card(&mut self, number: i32, message: MessageId, now: OffsetDateTime) {
         self.cards.retain(|c| c.number != number);
-        self.cards.extend(message.map(|message| Posted {
+        self.cards.push(Posted {
             number,
             message,
             at: now.unix_timestamp(),
-        }));
+        });
+        self.last = Some(message);
+    }
+
+    /// Its cards don't change any more: the next result gets a new one.
+    pub fn forget_cards(&mut self) {
+        self.cards.clear();
+        self.last = None;
     }
 
     /// The last puzzle someone of `there` has a result of that may still change.
@@ -717,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn who_left_and_who_has_nothing_any_more_is_forgotten() {
+    fn who_has_nothing_any_more_is_forgotten() {
         let [ada, bo, cy] = some();
         let mut book = book();
         for who in [ada, bo] {
@@ -727,8 +731,6 @@ mod tests {
         assert_eq!(book.people(), [ada, bo, cy]);
         book.turn(NOW + DAY * 7);
         assert_eq!(book.people(), [ada, bo], "a week without a result");
-        book.keep_only(&[bo]);
-        assert_eq!(book.people(), [bo]);
         // January is over, and December with it.
         book.turn(datetime!(2027-01-31 12:00 UTC));
         assert!(!book.is_empty());
@@ -839,12 +841,12 @@ mod tests {
         let mut book = book();
         book.paste(UserId::new(), &result(100, 2), NOW).unwrap();
         let card = MessageId::new();
-        book.set_card(100, Some(card), NOW);
+        book.set_card(100, card, NOW);
         assert_eq!(book.card(100, NOW + 179 * MINUTE), Some(card));
         assert_eq!(book.card(100, NOW + 180 * MINUTE), None);
         assert_eq!(book.card(101, NOW), None);
-        book.set_card(100, None, NOW);
-        assert_eq!(book.card(100, NOW), None);
+        book.forget_cards();
+        assert_eq!((book.card(100, NOW), book.last_card()), (None, None));
     }
 
     #[test]
@@ -870,11 +872,7 @@ mod tests {
             let extra = book.paste(UserId::new(), &result(first + n, 1), now);
             assert_eq!(extra, Err(Refused::Full));
             for number in 0..3 {
-                book.set_card(
-                    first as i32 + n as i32 - number,
-                    Some(MessageId::new()),
-                    now,
-                );
+                book.set_card(first as i32 + n as i32 - number, MessageId::new(), now);
             }
             let kept = serde_json::to_string(&book).unwrap();
             assert!(kept.len() < 16 * 1024, "{}", kept.len());

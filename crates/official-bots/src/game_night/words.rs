@@ -1,5 +1,6 @@
 //! What people are told privately, and what the buttons are called.
 
+use time::Date;
 use yapp_bot::Interaction;
 
 use super::game::Press;
@@ -43,8 +44,6 @@ pub const FIRST_STAYS: &str =
 pub const TOO_OLD: &str = "That puzzle is too old to count: only today's and yesterday's do.";
 pub const ANOTHER_DAY: &str = "That isn't the puzzle people here are on, so it doesn't count yet. If it's today's, paste it again once someone else has it too.";
 pub const PASTED_A_LOT: &str = "You've pasted a lot of results. Try again in an hour.";
-pub const TAKEN_AWAY: &str =
-    "This game's card was deleted here, so its results don't count in this channel for a month.";
 pub const MANY_RESULTS: &str = "A lot of results came in just now. Try again in a few minutes.";
 pub const STARTED_ENOUGH: &str = "You've started as many daily games as one person can. If someone else pastes this one first, you can join in.";
 pub const NOT_KEPT: &str = "I couldn't keep that just now. Try again in a moment.";
@@ -54,6 +53,12 @@ pub const NO_ROOM_FOR_A_GAME: &str =
     "There are too many daily games here already. One that nobody plays any more makes room later.";
 pub const NO_DAILY: &str =
     "No daily results here yet. Finish a puzzle, then send /daily and paste your result.";
+
+/// A game that's hidden in a channel.
+pub fn hidden(until: Date) -> String {
+    let (day, month) = (until.day(), until.month());
+    format!("This game's card was deleted here, so it's off in this channel until {day} {month}.")
+}
 
 /// The press `i` is, on `route`; none if its button is from another version.
 pub fn press(route: &str, i: &Interaction) -> Option<Press> {

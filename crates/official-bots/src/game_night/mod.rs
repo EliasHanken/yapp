@@ -25,6 +25,7 @@ mod share;
 mod tests;
 mod words;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
@@ -111,10 +112,10 @@ async fn show_scores(open: Arc<Open>, i: Interaction) -> Result<()> {
 /// `/daily`, with a result or with nothing.
 async fn daily_result(open: Arc<Open>, i: Interaction) -> Result<()> {
     let (who, here) = (i.user().id, i.channel_id());
-    let why = match i.text().trim() {
+    let why: Cow<'static, str> = match i.text().trim() {
         "" => match open.daily.standings(who, here).await {
             Ok(message) => return i.reply(message).await.map(drop),
-            Err(why) => why,
+            Err(why) => why.into(),
         },
         text => match open.daily.paste(who, here, text).await {
             Ok(Taken::Post(post)) => {
@@ -122,7 +123,7 @@ async fn daily_result(open: Arc<Open>, i: Interaction) -> Result<()> {
                 post.posted(posted.id).await;
                 return Ok(());
             }
-            Ok(Taken::OnCard) => words::ON_THE_CARD,
+            Ok(Taken::OnCard) => words::ON_THE_CARD.into(),
             Err(why) => why,
         },
     };
@@ -140,7 +141,7 @@ async fn pressed(open: Arc<Open>, i: Interaction, route: &'static str) -> Result
 }
 
 /// Tell the person `why`, only them; without it, that it arrived.
-async fn answer(i: Interaction, why: Option<&'static str>) -> Result<()> {
+async fn answer(i: Interaction, why: Option<impl Into<String>>) -> Result<()> {
     match why {
         Some(why) => i.reply_private(why).await,
         None => i.ack().await,

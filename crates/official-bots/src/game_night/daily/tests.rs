@@ -1,9 +1,11 @@
 //! `/daily` against a server in memory, in made-up time.
 #![allow(clippy::unwrap_used)]
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
+use time::macros::date;
 use tokio::task::JoinHandle;
 use yapp_bot::Message;
 use yapp_bot::types::{ChannelId, ComponentDto, MessageId, UserId, WidgetNode};
@@ -12,6 +14,7 @@ use super::super::share::Shares;
 use super::super::words;
 use super::{Daily, Taken};
 use crate::kit::fake::{Fake, HOUR, MINUTE};
+use crate::kit::server::Server;
 
 const SECOND: Duration = Duration::from_secs(1);
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -64,7 +67,7 @@ impl Running {
         who: UserId,
         channel: ChannelId,
         text: &str,
-    ) -> Result<Seen, &'static str> {
+    ) -> Result<Seen, Cow<'static, str>> {
         match self.daily.paste(who, channel, text).await? {
             Taken::OnCard => Ok(Seen::OnCard),
             Taken::Post(post) => {
@@ -216,7 +219,7 @@ async fn killed_before_the_card_changed_pasting_again_changes_it() {
     assert_eq!(server.card(card), None);
     let bot = run(&server);
     let again = bot.paste(bo, here, "Somegame 1234 3/6").await;
-    assert_eq!(again, Err(words::SAME_RESULT));
+    assert_eq!(again, Err(words::SAME_RESULT.into()));
     let message = server.card(card).unwrap();
     assert_eq!(lines(&message), [line("3/6, 4 points", &[ada, bo])]);
 }
@@ -239,30 +242,122 @@ fn all_kept(server: &Fake) -> String {
     serde_json::to_string(&server.state().kept).unwrap()
 }
 
+/// `Rude 10` is pasted, and its card deleted after `wait`.
+async fn rude(bot: &Running, who: UserId, here: ChannelId, wait: Duration) {
+    let first = bot.paste(who, here, "Rude 10 3/6").await;
+    let (card, _) = first.unwrap().posted();
+    tokio::time::sleep(wait).await;
+    bot.server.state().deleted.insert(card);
+}
+
 /// A moderator deletes the card of a rude name: it doesn't come back with the next result,
-/// of this puzzle or the next one, for a month. Elsewhere it's a game like any other.
+/// of this puzzle or a later one, however old the card is. Elsewhere it's a game like any
+/// other.
 #[tokio::test(start_paused = true)]
-async fn a_game_whose_card_is_deleted_stays_away_for_a_month() {
-    let bot = run(&Fake::new());
-    let (ada, bo) = (UserId::new(), UserId::new());
-    for (wait, next) in [(2 * SECOND, "RUDE 1234 3/6"), (DAY, "Rude 1235 3/6")] {
-        let here = ChannelId::new();
-        let first = bot.paste(ada, here, "Rude 1234 3/6").await;
-        let (card, _) = first.unwrap().posted();
-        bot.server.state().deleted.insert(card);
-        tokio::time::sleep(wait).await;
+async fn a_deleted_card_is_noticed_however_old_it_is() {
+    for (wait, next) in [
+        (2 * SECOND, "RUDE 10 3/6"),
+        (DAY, "Rude 11 3/6"),
+        (2 * DAY, "Rude 12 3/6"),
+        (20 * DAY, "Rude 30 3/6"),
+    ] {
+        let bot = run(&Fake::new());
+        let (ada, bo, here) = (UserId::new(), UserId::new(), ChannelId::new());
+        rude(&bot, ada, here, wait).await;
+        let until = bot.server.now().date() + 7 * DAY;
         for who in [bo, ada] {
             let more = bot.paste(who, here, next).await;
-            assert_eq!(more, Err(words::TAKEN_AWAY));
+            assert_eq!(more, Err(words::hidden(until).into()), "{next}");
         }
         assert_eq!(bot.standings(here).await, Err(words::NO_DAILY));
-        let there = bot.paste(bo, ChannelId::new(), next).await;
-        assert!(there.is_ok(), "{there:?}");
-        tokio::time::sleep(29 * DAY).await;
-        assert_eq!(bot.paste(bo, here, next).await, Err(words::TAKEN_AWAY));
-        tokio::time::sleep(3 * DAY).await;
-        assert!(bot.paste(bo, here, next).await.is_ok());
+        assert!(bot.paste(bo, ChannelId::new(), next).await.is_ok());
     }
+}
+
+/// Then it's hidden for a week, and until someone plays it again. The results stay.
+#[tokio::test(start_paused = true)]
+async fn a_game_whose_card_is_deleted_is_hidden_for_a_week() {
+    let bot = run(&Fake::new());
+    let (ada, bo, here) = (UserId::new(), UserId::new(), ChannelId::new());
+    rude(&bot, ada, here, 2 * SECOND).await;
+    let hidden = words::hidden(bot.server.now().date() + 7 * DAY);
+    for days in [0, 6] {
+        tokio::time::sleep(days * DAY).await;
+        let more = bot.paste(bo, here, "Rude 10 3/6").await;
+        assert_eq!(more, Err(hidden.clone().into()));
+    }
+    tokio::time::sleep(DAY).await;
+    assert_eq!(bot.standings(here).await, Err(words::NO_DAILY));
+    let back = bot.paste(bo, here, "Rude 17 2/6").await;
+    back.unwrap().posted();
+    let shown = lines(&bot.standings(here).await.unwrap());
+    // What bo pasted meanwhile doesn't count.
+    assert!(shown.contains(&line("December: 1. 5 points", &[bo])));
+    assert!(shown.contains(&line("December: 2. 4 points", &[ada])));
+}
+
+#[test]
+fn whats_hidden_says_until_when() {
+    let says = "This game's card was deleted here, so it's off in this channel until 2 January.";
+    assert_eq!(words::hidden(date!(2027 - 01 - 02)), says);
+}
+
+/// Ada and bo have 4 points each on the first day; what December's list says days later,
+/// after `meanwhile` and once bo has 4 more.
+async fn december(bot: &Running, meanwhile: impl AsyncFn([UserId; 2], ChannelId)) -> [bool; 2] {
+    let (ada, bo, here) = (UserId::new(), UserId::new(), ChannelId::new());
+    for who in [ada, bo] {
+        bot.paste(who, here, "Somegame 100 3/6").await.unwrap();
+        tokio::time::sleep(2 * SECOND).await;
+    }
+    meanwhile([ada, bo], here).await;
+    bot.paste(bo, here, "Somegame 103 3/6").await.unwrap();
+    let shown = lines(&bot.standings(here).await.unwrap());
+    [
+        line("December: 1. 8 points", &[bo]),
+        line("December: 2. 4 points", &[ada]),
+    ]
+    .map(|says| shown.contains(&says))
+}
+
+/// The bot can't see the channel for days: nothing is lost or hidden.
+#[tokio::test(start_paused = true)]
+async fn the_bot_losing_the_channel_for_a_while_costs_nothing() {
+    let bot = run(&Fake::new());
+    let kept = december(&bot, async |_, here| {
+        bot.server.state().locked.insert(here);
+        tokio::time::sleep(3 * DAY).await;
+        bot.server.state().locked.clear();
+    });
+    assert_eq!(kept.await, [true, true]);
+}
+
+/// Someone can't for days: they aren't named meanwhile, and lose nothing.
+#[tokio::test(start_paused = true)]
+async fn losing_access_for_a_while_costs_nothing() {
+    let bot = run(&Fake::new());
+    let kept = december(&bot, async |[ada, _], here| {
+        bot.server.state().gone.insert(ada);
+        tokio::time::sleep(3 * DAY).await;
+        let shown = lines(&bot.standings(here).await.unwrap());
+        assert!(shown.iter().all(|(_, who)| !who.contains(&ada)));
+        bot.server.state().gone.clear();
+        tokio::time::sleep(2 * MINUTE).await;
+    });
+    assert_eq!(kept.await, [true, true]);
+}
+
+/// Looking whether a card is there doesn't change it.
+#[tokio::test(start_paused = true)]
+async fn a_card_nobody_adds_to_isnt_edited() {
+    let bot = run(&Fake::new());
+    let (ada, here) = (UserId::new(), ChannelId::new());
+    bot.paste(ada, here, "Somegame 100 3/6").await.unwrap();
+    tokio::time::sleep(MINUTE).await;
+    bot.standings(here).await.unwrap();
+    tokio::time::sleep(5 * DAY).await;
+    bot.paste(ada, here, "Somegame 105 3/6").await.unwrap();
+    assert!(bot.server.state().edits.is_empty());
 }
 
 /// Nobody pastes after the card was deleted: the list drops it, and so does the next day.
@@ -283,7 +378,7 @@ async fn a_deleted_card_is_noticed_without_a_result() {
     assert_eq!(bot.standings(quiet).await, Err(words::NO_DAILY));
 }
 
-/// The game is taken away even if storage fails just then.
+/// The game is hidden even if storage fails just then.
 #[tokio::test(start_paused = true)]
 async fn a_deleted_card_is_tried_again_when_storage_fails() {
     let bot = run(&Fake::new());
@@ -358,7 +453,7 @@ async fn one_person_cant_move_the_day() {
         for number in [9_999_999, 5000, 104 + day] {
             let far = format!("Somegame {number} 1/6");
             let far = bot.paste(who[0], here, &far).await;
-            assert_eq!(far, Err(words::ANOTHER_DAY));
+            assert_eq!(far, Err(words::ANOTHER_DAY.into()));
         }
         for ada in &who[1..] {
             let right = format!("Somegame {} 4/6", 100 + day);
@@ -485,9 +580,15 @@ async fn refused_pastes_leave_room_for_everyone_else() {
         let ada = UserId::new();
         assert!(bot.paste(ada, here, text).await.is_ok());
         for _ in 0..9 {
-            assert_eq!(bot.paste(ada, here, text).await, Err(words::SAME_RESULT));
+            assert_eq!(
+                bot.paste(ada, here, text).await,
+                Err(words::SAME_RESULT.into())
+            );
         }
-        assert_eq!(bot.paste(ada, here, text).await, Err(words::PASTED_A_LOT));
+        assert_eq!(
+            bot.paste(ada, here, text).await,
+            Err(words::PASTED_A_LOT.into())
+        );
     }
     assert!(bot.paste(UserId::new(), here, text).await.is_ok());
 }
@@ -507,7 +608,7 @@ async fn made_up_games_leave_the_real_one_alone() {
         assert!(bot.paste(joker, here, &text).await.is_ok());
     }
     let more = bot.paste(joker, here, "ge 100 3/6").await;
-    assert_eq!(more, Err(words::STARTED_ENOUGH));
+    assert_eq!(more, Err(words::STARTED_ENOUGH.into()));
     assert!(bot.paste(joker, here, "Somegame 100 3/6").await.is_ok());
 }
 
@@ -517,10 +618,16 @@ async fn when_storage_fails_nothing_shows_and_it_can_be_pasted_again() {
     let (ada, here) = (UserId::new(), ChannelId::new());
     bot.server.state().full = true;
     let text = "Somegame 100 3/6";
-    assert_eq!(bot.paste(ada, here, text).await, Err(words::NOT_KEPT));
+    assert_eq!(
+        bot.paste(ada, here, text).await,
+        Err(words::NOT_KEPT.into())
+    );
     bot.server.state().full = false;
     bot.server.state().down = true;
-    assert_eq!(bot.paste(ada, here, text).await, Err(words::NOT_KEPT));
+    assert_eq!(
+        bot.paste(ada, here, text).await,
+        Err(words::NOT_KEPT.into())
+    );
     bot.server.state().down = false;
     assert!(bot.paste(ada, here, text).await.is_ok());
 }
@@ -565,17 +672,18 @@ async fn old_results_are_deleted_at_the_start() {
     assert!(!kept.contains(&who.to_string()), "{kept}");
 }
 
-/// Who left the channel, or deleted their account, is gone from storage a day later.
+/// Who doesn't play any more goes with their last results, though others play on.
 #[tokio::test(start_paused = true)]
-async fn who_left_is_forgotten() {
+async fn who_stopped_playing_is_forgotten_with_their_results() {
     let bot = run(&Fake::new());
     let (ada, bo, here) = (UserId::new(), UserId::new(), ChannelId::new());
-    for who in [ada, bo] {
-        bot.paste(who, here, "Somegame 100 3/6").await.unwrap();
-        tokio::time::sleep(2 * SECOND).await;
+    bot.paste(ada, here, "Somegame 100 3/6").await.unwrap();
+    for number in 101..145 {
+        tokio::time::sleep(DAY).await;
+        let text = format!("Somegame {number} 3/6");
+        bot.paste(bo, here, &text).await.unwrap();
     }
-    bot.server.state().gone.insert(ada);
-    tokio::time::sleep(DAY + HOUR).await;
+    tokio::time::sleep(DAY).await;
     let kept = all_kept(&bot.server);
     assert!(!kept.contains(&ada.to_string()), "{kept}");
     assert!(kept.contains(&bo.to_string()), "{kept}");

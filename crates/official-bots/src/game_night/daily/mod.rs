@@ -7,10 +7,11 @@
 //!
 //! Nothing is remembered between two pastes but what's in the bot's storage, so a restart
 //! loses nothing. A result is kept first and shown then. If the card can't change just now,
-//! [`Daily::keep`] does it soon. It also forgets, once a day, what's too old and who left.
+//! [`Daily::keep`] does it soon. It also forgets, once a day, what's too old. Who can't read
+//! the channel now is only left out: they may be back tomorrow, and so may the bot.
 //!
-//! A moderator takes a game away by deleting its card: a rude name would come back with the
-//! next result otherwise.
+//! A moderator hides a game for a week by deleting its card: a rude name would come back
+//! with the next result otherwise. The results stay.
 
 mod book;
 mod paste;
@@ -18,11 +19,14 @@ mod shelf;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use time::Date;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use yapp_bot::types::{ChannelId, MessageId, UserId};
 use yapp_bot::{Card, Message};
 
@@ -33,7 +37,7 @@ use super::words;
 use crate::kit::server::{Server, Trouble};
 use book::{Book, Refused, Standing, won_last_week};
 use paste::{Found, Pasted, Unread};
-use shelf::{NoRoom, REMOVED, Removed, SHELF, Shelf};
+use shelf::{Entry, NoRoom, SHELF, Shelf};
 
 /// How long a change of the card may take before the person is answered without it: they
 /// must be within three seconds.
@@ -61,13 +65,21 @@ pub struct Daily<S> {
     added: Notify,
 }
 
-/// A card that doesn't show the last results yet.
+/// Something to do about a card, soon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Due {
     channel: ChannelId,
     /// Where its game is kept.
     key: String,
-    number: i32,
+    what: What,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    /// The card of this puzzle doesn't show the last results yet.
+    Show(i32),
+    /// See whether this card is still there.
+    Look(MessageId),
 }
 
 /// What came of a result that counts.
@@ -94,7 +106,7 @@ impl<S: Server> Post<'_, S> {
     pub async fn posted(mut self, message: MessageId) {
         let server = &self.daily.server;
         self.daily.shares.count_post();
-        self.book.set_card(self.number, Some(message), server.now());
+        self.book.set_card(self.number, message, server.now());
         if server.store(&self.key, &self.book).await.is_err() {
             // The next result gets a card of its own then.
             tracing::debug!("game night: can't keep where a daily card is");
@@ -119,13 +131,13 @@ impl<S: Server> Daily<S> {
         who: UserId,
         channel: ChannelId,
         text: &str,
-    ) -> Result<Taken<'_, S>, &'static str> {
+    ) -> Result<Taken<'_, S>, Cow<'static, str>> {
         let found = paste::read(text).map_err(|why| match why {
             Unread::None => words::NO_RESULT,
             Unread::Several => words::ONE_AT_A_TIME,
         })?;
         if !self.shares.paste(who) {
-            return Err(words::PASTED_A_LOT);
+            return Err(words::PASTED_A_LOT.into());
         }
         let hold = self.books.lock().await;
         let now = self.server.now();
@@ -133,18 +145,18 @@ impl<S: Server> Daily<S> {
         let before = before.unwrap_or_default();
         let pasted = (self.which(found, channel, &before).await).map_err(not_kept)?;
         let number = i32::try_from(pasted.number).map_err(|_| words::NO_RESULT)?;
-        let removed: Option<Removed> = read(&self.server, REMOVED).await.map_err(not_kept)?;
-        let removed = removed.unwrap_or_default();
-        if removed.has(channel, &pasted.name, now.date()) {
-            return Err(words::TAKEN_AWAY);
+        let known = before.find(channel, &pasted.name);
+        if let Some(until) = known.and_then(|game| game.hidden_until(now.date())) {
+            return Err(words::hidden(until).into());
         }
         let mut shelf = before.clone();
-        let entry = shelf
-            .take(channel, &pasted.name, who, now.date(), &removed)
-            .map_err(|why| match why {
-                NoRoom::ForYou => words::STARTED_ENOUGH,
-                NoRoom::ForMore => words::NO_ROOM_FOR_A_GAME,
-            })?;
+        let entry =
+            shelf
+                .take(channel, &pasted.name, who, now.date())
+                .map_err(|why| match why {
+                    NoRoom::ForYou => words::STARTED_ENOUGH,
+                    NoRoom::ForMore => words::NO_ROOM_FOR_A_GAME,
+                })?;
         let key = entry.key();
         let kept: Option<Book> = read(&self.server, &key).await.map_err(not_kept)?;
         let kept = kept.filter(|b| b.is_of(channel, &entry.name));
@@ -161,7 +173,7 @@ impl<S: Server> Daily<S> {
                 {
                     tracing::debug!("game night: can't keep what day someone says it is");
                 }
-                return Err(said(why));
+                return Err(said(why).into());
             }
         };
         let card = book.card(number, now);
@@ -169,12 +181,11 @@ impl<S: Server> Daily<S> {
         // from it meanwhile: the books are held.
         let counts = new || card.is_none();
         if counts && !self.shares.has_room_for_a_result() {
-            return Err(words::MANY_RESULTS);
+            return Err(words::MANY_RESULTS.into());
         }
         // Asked first: once a result is kept, it's shown.
         let there = self.readers(channel, book.people()).await;
         let there = there.map_err(not_kept)?;
-        book.keep_only(&there);
         if shelf != before {
             for old in shelf.left_since(&before) {
                 self.server.forget(&old).await.map_err(not_kept)?;
@@ -188,38 +199,35 @@ impl<S: Server> Daily<S> {
             self.shares.count_result();
         }
 
-        // A new card brings the name back, so look whether the last one was deleted: that
-        // only shows by changing it, to what it says already.
-        let last = match (card, kept) {
-            (Some(card), _) => Some((number, card, book.message(number, &there))),
-            (None, Some(mut kept)) => {
-                kept.turn(now);
-                let last = kept.last_card();
-                last.map(|(n, card)| (n, card, kept.message(n, &there)))
-            }
-            (None, None) => None,
+        // A new card brings the name back, so look whether the last one was deleted.
+        let due = |what| Due {
+            channel,
+            key: key.clone(),
+            what,
         };
-        let changed = match last {
-            Some((number, card, message)) => {
-                let due = Due {
-                    channel,
-                    key: key.clone(),
-                    number,
-                };
-                self.change_now(due, card, message).await
+        let changed = match (card, book.last_card()) {
+            (Some(card), _) => {
+                let change = self.change(channel, card, book.message(number, &there));
+                self.at_once(due(What::Show(number)), change).await
             }
-            None => Changed::Never,
+            (None, Some(last)) => {
+                let look = self.is_there_soon(channel, last);
+                self.at_once(due(What::Look(last)), look).await
+            }
+            (None, None) => Changed::Never,
         };
         match (changed, card) {
             (Changed::Gone(due), _) => {
-                if self.take_away(&key).await.is_err() {
+                let hidden = self.hide(channel, &key, kept.as_ref()).await;
+                if hidden.is_err() {
                     // Its card is still gone when the keeper tries it.
                     self.owe(due);
                 }
-                Err(words::TAKEN_AWAY)
+                let until = hidden.ok().flatten();
+                Err(until.map_or(words::NOT_KEPT.into(), |until| words::hidden(until).into()))
             }
             (Changed::Done | Changed::Soon, Some(_)) if new => Ok(Taken::OnCard),
-            (Changed::Done | Changed::Soon, Some(_)) => Err(words::SAME_RESULT),
+            (Changed::Done | Changed::Soon, Some(_)) => Err(words::SAME_RESULT.into()),
             // No card, one too far up, or one that can't be changed.
             _ => Ok(Taken::Post(Box::new(Post {
                 message: book.message(number, &there),
@@ -256,13 +264,16 @@ impl<S: Server> Daily<S> {
         Ok(found.pasted)
     }
 
-    /// Change a card now if there's room for it and the server is quick, or soon.
-    async fn change_now(&self, due: Due, card: MessageId, new: Message) -> Changed {
-        let change = self.change(due.channel, card, new);
-        match tokio::time::timeout(AT_ONCE, change).await {
-            Ok(Ok(())) => Changed::Done,
-            Ok(Err(Trouble::Gone)) => Changed::Gone(due),
-            Ok(Err(Trouble::Never)) => Changed::Never,
+    /// What came of `trying` a card, if the server is quick; otherwise it's `due` soon.
+    async fn at_once(
+        &self,
+        due: Due,
+        trying: impl Future<Output = Result<bool, Trouble>>,
+    ) -> Changed {
+        match tokio::time::timeout(AT_ONCE, trying).await {
+            Ok(Ok(true)) => Changed::Done,
+            Ok(Ok(false)) => Changed::Gone(due),
+            Ok(Err(Trouble::Gone | Trouble::Never)) => Changed::Never,
             Ok(Err(Trouble::Later(_))) | Err(_) => {
                 self.owe(due);
                 Changed::Soon
@@ -279,7 +290,8 @@ impl<S: Server> Daily<S> {
         let now = self.server.now();
         let shelf: Option<Shelf> = read(&self.server, SHELF).await.map_err(not_read)?;
         let shelf = shelf.unwrap_or_default();
-        let entries = shelf.here(channel);
+        let mut entries = shelf.here(channel);
+        entries.retain(|e| !e.is_hidden());
         let mut books = Vec::new();
         for entry in entries.iter().take(LISTED) {
             let book: Option<Book> = read(&self.server, &entry.key()).await.map_err(not_read)?;
@@ -318,15 +330,51 @@ impl<S: Server> Daily<S> {
         Ok(there)
     }
 
-    /// Change a card, if there's room for it now. Games that are being played go first.
+    /// Change a card, if there's room for it now, and say whether it's there. Games that are
+    /// being played go first.
     async fn change(
         &self,
         channel: ChannelId,
         card: MessageId,
         new: Message,
-    ) -> Result<(), Trouble> {
+    ) -> Result<bool, Trouble> {
         (self.shares.change(channel, false)).map_err(Trouble::Later)?;
-        Ok(self.server.edit(channel, card, new).await?)
+        match self
+            .server
+            .edit(channel, card, new)
+            .await
+            .map_err(Trouble::from)
+        {
+            Err(Trouble::Gone) => self.lost_only_the_card(channel).await,
+            changed => changed.map(|()| true),
+        }
+    }
+
+    /// Whether `card` is there, without changing it.
+    async fn is_there(&self, channel: ChannelId, card: MessageId) -> Result<bool, Trouble> {
+        (self.shares.change(channel, false)).map_err(Trouble::Later)?;
+        match self.server.is_there(channel, card).await? {
+            true => Ok(true),
+            false => self.lost_only_the_card(channel).await,
+        }
+    }
+
+    /// The same, waiting for its turn: the bot may have changed something in `channel` less
+    /// than a second ago, and a new card can't be taken back.
+    async fn is_there_soon(&self, channel: ChannelId, card: MessageId) -> Result<bool, Trouble> {
+        loop {
+            match self.is_there(channel, card).await {
+                Err(Trouble::Later(wait)) if wait < AT_ONCE => tokio::time::sleep(wait).await,
+                looked => return looked,
+            }
+        }
+    }
+
+    /// A card wasn't found: it isn't there, unless the bot can't see `channel` at all. That
+    /// says nothing about the card.
+    async fn lost_only_the_card(&self, channel: ChannelId) -> Result<bool, Trouble> {
+        self.server.readers(channel, &[]).await?;
+        Ok(false)
     }
 
     // ---- cards that couldn't change at once ------------------------------------------
@@ -363,23 +411,68 @@ impl<S: Server> Daily<S> {
         }
     }
 
-    /// Show on `card` what's kept.
-    async fn catch_up(&self, card: &Due) -> Result<(), Trouble> {
+    /// Do what's `due`. A card that isn't there any more hides its game.
+    async fn catch_up(&self, due: &Due) -> Result<(), Trouble> {
         let _hold = self.books.lock().await;
-        let now = self.server.now();
-        let Some(mut book) = read::<_, Book>(&self.server, &card.key).await? else {
-            return Ok(());
+        let there = match due.what {
+            What::Look(card) => self.is_there(due.channel, card).await?,
+            What::Show(number) => {
+                let Some(mut book) = read::<_, Book>(&self.server, &due.key).await? else {
+                    return Ok(());
+                };
+                book.turn(self.server.now());
+                let Some(card) = book.any_card(number) else {
+                    return Ok(());
+                };
+                let there = self.readers(due.channel, book.people()).await?;
+                let new = book.message(number, &there);
+                self.change(due.channel, card, new).await?
+            }
         };
-        book.turn(now);
-        let Some(message) = book.any_card(card.number) else {
-            return Ok(());
-        };
-        let there = self.readers(card.channel, book.people()).await?;
-        let new = book.message(card.number, &there);
-        match self.change(card.channel, message, new).await {
-            Err(Trouble::Gone) => self.take_away(&card.key).await,
-            other => other,
+        if !there {
+            self.hide(due.channel, &due.key, None).await?;
         }
+        Ok(())
+    }
+
+    /// See soon whether the last card of `book`, kept under `key`, is still there.
+    fn look_at_card(&self, channel: ChannelId, key: &str, book: &Book) {
+        if let Some(card) = book.last_card() {
+            self.owe(Due {
+                channel,
+                key: key.to_owned(),
+                what: What::Look(card),
+            });
+        }
+    }
+
+    /// Hide the game of `channel` under `key`, whose card was deleted, and say until when.
+    /// Its results stay: as in `before`, if one just pasted doesn't count. The books are held.
+    async fn hide(
+        &self,
+        channel: ChannelId,
+        key: &str,
+        before: Option<&Book>,
+    ) -> Result<Option<Date>, Trouble> {
+        let today = self.server.now().date();
+        let mut shelf: Shelf = read(&self.server, SHELF).await?.unwrap_or_default();
+        let Some(game) = shelf.at(key).filter(|g| g.channel == channel).cloned() else {
+            return Ok(None);
+        };
+        // Once, also when what follows failed the last time.
+        if !game.is_hidden() {
+            shelf.hide(&game, today);
+            self.server.store(SHELF, &shelf).await?;
+        }
+        let book = match before {
+            Some(book) => Some(book.clone()),
+            None => read(&self.server, key).await?,
+        };
+        if let Some(mut book) = book {
+            book.forget_cards();
+            self.server.store(key, &book).await?;
+        }
+        Ok(shelf.at(key).and_then(|g| g.hidden_until(today)))
     }
 
     // ---- what goes by itself ---------------------------------------------------------
@@ -387,57 +480,44 @@ impl<S: Server> Daily<S> {
     /// Tidy up at the start and once a day, whether or not anyone plays.
     async fn keep_tidy(&self) {
         loop {
-            let wait = match self.tidy().await {
-                Err(Trouble::Later(wait)) => wait.min(TRY_AGAIN),
-                _ => A_DAY,
-            };
-            tokio::time::sleep(wait).await;
+            let next = Instant::now() + A_DAY;
+            // What can't be done all day is tried again the next.
+            let _ = tokio::time::timeout_at(next, self.tidy()).await;
+            tokio::time::sleep_until(next).await;
         }
     }
 
-    /// Forget what's too old, who left, and games with nothing left of them.
-    async fn tidy(&self) -> Result<(), Trouble> {
-        let shelf: Shelf = read(&self.server, SHELF).await?.unwrap_or_default();
-        // One that fails doesn't keep the others from their turn.
-        let mut failed = Ok(());
-        for game in shelf.all() {
-            if let Err(why @ Trouble::Later(_)) = self.tidy_game(&game.key()).await {
-                failed = Err(why);
+    /// Forget what's too old, and games with nothing left of them. Those that fail are tried
+    /// again until they don't.
+    async fn tidy(&self) {
+        let shelf: Shelf = loop {
+            match read(&self.server, SHELF).await {
+                Ok(shelf) => break shelf.unwrap_or_default(),
+                Err(_) => tokio::time::sleep(TRY_AGAIN).await,
+            }
+        };
+        let mut games: VecDeque<String> = shelf.all().iter().map(Entry::key).collect();
+        while let Some(key) = games.pop_front() {
+            if let Err(Trouble::Later(wait)) = self.tidy_game(&key).await {
+                games.push_back(key);
+                tokio::time::sleep(wait.min(TRY_AGAIN)).await;
             }
             tokio::time::sleep(BETWEEN).await;
         }
-        let _hold = self.books.lock().await;
-        let kept: Removed = read(&self.server, REMOVED).await?.unwrap_or_default();
-        let mut removed = kept.clone();
-        removed.turn(self.server.now().date());
-        if removed != kept {
-            self.server.store(REMOVED, &removed).await?;
-        }
-        failed
     }
 
     async fn tidy_game(&self, key: &str) -> Result<(), Trouble> {
         let _hold = self.books.lock().await;
         let now = self.server.now();
-        let before: Shelf = read(&self.server, SHELF).await?.unwrap_or_default();
-        let Some(game) = before.at(key).cloned() else {
+        let mut shelf: Shelf = read(&self.server, SHELF).await?.unwrap_or_default();
+        let Some(game) = shelf.at(key).cloned() else {
             return Ok(());
         };
         let kept: Option<Book> = read(&self.server, key).await?;
         let kept = kept.filter(|b| b.is_of(game.channel, &game.name));
         let mut book = (kept.clone()).unwrap_or_else(|| Book::new(game.channel, &game.name));
         book.turn(now);
-        let mut asked = book.people();
-        asked.extend(game.starter().filter(|who| !asked.contains(who)));
-        let there = match self.readers(game.channel, asked.clone()).await {
-            // The channel is gone, or the bot can't see it any more.
-            Err(Trouble::Gone) => Vec::new(),
-            Err(Trouble::Never) => asked,
-            there => there?,
-        };
-        book.keep_only(&there);
-        let mut shelf = before.clone();
-        if book.is_empty() {
+        if book.is_empty() && game.hidden_until(now.date()).is_none() {
             // The results first: a game without any is found again.
             self.server.forget(key).await?;
             shelf.remove(&game);
@@ -446,41 +526,12 @@ impl<S: Server> Daily<S> {
         if kept.as_ref() != Some(&book) {
             self.server.store(key, &book).await?;
         }
-        if game.starter().is_some_and(|who| !there.contains(&who)) {
-            shelf.starter_left(&game);
+        if (game.starter()).is_some_and(|who| !book.people().contains(&who)) {
+            shelf.forget_starter(&game);
             self.server.store(SHELF, &shelf).await?;
         }
-        // Whether its card is still there only shows by changing it.
         self.look_at_card(game.channel, key, &book);
         Ok(())
-    }
-
-    /// Have [`Self::keep`] change the last card of `book`, kept under `key`: if it was
-    /// deleted, the game goes.
-    fn look_at_card(&self, channel: ChannelId, key: &str, book: &Book) {
-        if let Some((number, _)) = book.last_card() {
-            self.owe(Due {
-                channel,
-                key: key.to_owned(),
-                number,
-            });
-        }
-    }
-
-    /// Take the game under `key` away: a moderator deleted its card, so its name doesn't
-    /// come back there for a while. The books are held.
-    async fn take_away(&self, key: &str) -> Result<(), Trouble> {
-        let mut shelf: Shelf = read(&self.server, SHELF).await?.unwrap_or_default();
-        let Some(game) = shelf.at(key).cloned() else {
-            return Ok(());
-        };
-        let removed: Option<Removed> = read(&self.server, REMOVED).await?;
-        let mut removed = removed.unwrap_or_default();
-        removed.add(&game, self.server.now().date());
-        self.server.store(REMOVED, &removed).await?;
-        self.server.forget(key).await?;
-        shelf.remove(&game);
-        Ok(self.server.store(SHELF, &shelf).await?)
     }
 }
 

@@ -956,6 +956,22 @@ async fn daily_results_share_a_card_through_a_restart_and_ping_nobody(pool: PgPo
     for token in [&alice, &bob] {
         assert!(c.needed_by(token).await.is_empty(), "nobody is pinged");
     }
+
+    // A moderator deletes the card: the next puzzle doesn't bring the game back.
+    let ch = c.s.a_general;
+    let url = c.url(&format!("/v1/channels/{ch}/messages/{card}"));
+    let r = c.http.delete(url).bearer_auth(&alice).send().await.unwrap();
+    assert!(r.status().is_success());
+    let next = daily("@bob Somegame 1235 3/6");
+    c.interact_until_there(&bob, &next, async || {
+        let shelf: String = sqlx::query_scalar("SELECT value FROM bot_storage WHERE key = 'daily'")
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+        (!shelf.contains("\"hidden\":null")).then_some(())
+    })
+    .await;
+    assert_eq!(c.said("bob Somegame 1235").await, None);
     process.abort();
 }
 
