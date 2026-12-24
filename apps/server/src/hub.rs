@@ -14,6 +14,7 @@
 //! conversations ring whom ([`calls`]), and between which two devices a one-to-one
 //! call's signals travel ([`direct`]).
 
+mod asides;
 mod blocks;
 mod calls;
 mod direct;
@@ -44,6 +45,7 @@ pub type ConnId = u64;
 /// A frame serialized once and shared by every recipient.
 pub type EncodedFrame = Utf8Bytes;
 
+pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
 pub use sounds::{SoundPlayed, SoundRefused};
@@ -146,6 +148,8 @@ struct Conn {
     soundboard: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
+    /// Negotiated `voice.aside.v1`: plays what is said aside to it, and nothing that isn't.
+    asides: bool,
 }
 
 /// Which of a channel's connections a frame may reach.
@@ -249,6 +253,7 @@ pub struct Registration {
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
     pub wants_terminals: bool,
+    pub wants_asides: bool,
     pub wants_passkeys: bool,
     pub wants_events: bool,
 }
@@ -472,6 +477,8 @@ pub struct Hub {
     next_rights_turn: AtomicU64,
     /// See [`Hub::terminal_turn`].
     next_terminal_turn: AtomicU64,
+    /// See [`Hub::aside_turn`].
+    next_aside_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
     seat_changes: std::sync::Mutex<Option<SeatChanges>>,
     /// Told of every call in a conversation that ends, when someone listens.
@@ -486,6 +493,7 @@ impl Hub {
             inner: RwLock::new(Inner::default()),
             next_rights_turn: AtomicU64::new(1),
             next_terminal_turn: AtomicU64::new(1),
+            next_aside_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
         }
@@ -533,6 +541,7 @@ impl Hub {
             wants_voice_host,
             wants_soundboard,
             wants_terminals,
+            wants_asides,
             wants_passkeys,
             wants_events,
         } = r;
@@ -559,6 +568,7 @@ impl Hub {
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
             terminals: wants_terminals,
+            asides: wants_asides,
             passkeys: wants_passkeys,
             events: wants_events,
         };
@@ -590,7 +600,7 @@ impl Hub {
             .or_default()
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
-        inner.voice_reconnected(user, session, &mut out);
+        inner.voice_reconnected(user, session, self.aside_turn(), &mut out);
         inner.conns.insert(
             conn,
             ConnEntry {
@@ -601,6 +611,8 @@ impl Hub {
                 _tx: tx,
             },
         );
+        // Someone's device may be back with an app that doesn't know side talk.
+        inner.hold_asides(&mut out);
         drop(inner);
         self.finish_voice(out);
     }
@@ -631,7 +643,7 @@ impl Hub {
             }
             // A device that can't be told who watches its terminal doesn't share one, and
             // one that can't be told it's over doesn't watch.
-            inner.hold_terminals(&mut out);
+            inner.hold_company(&mut out);
         }
         drop(inner);
         self.finish_voice(out);

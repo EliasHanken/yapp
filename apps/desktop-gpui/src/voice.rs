@@ -907,6 +907,7 @@ mod tests {
             camera: false,
             muted_by_staff: true,
             terminal: None,
+            aside: None,
         };
         assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
         assert_eq!(
@@ -1116,6 +1117,7 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

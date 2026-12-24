@@ -215,6 +215,7 @@ fn in_call_with(cx: &mut TestAppContext, cameras: usize, yours: YourCamera) -> I
         camera: true,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     };
     client.pretend_in_call(room, cameras.iter().map(seat).collect(), yours);
     let camera = OneCamera::default();
@@ -644,6 +645,7 @@ impl InCall<'_> {
                     camera: false,
                     muted_by_staff: false,
                     terminal: None,
+                    aside: None,
                 };
                 client.pretend_in_call(seat.channel_id, vec![seat], client.camera());
                 self.act(|s, _, cx| s.camera_dialog_follows_call(cx));

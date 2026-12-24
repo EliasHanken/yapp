@@ -16,6 +16,7 @@ mod app_directory;
 mod apps;
 mod apps_dev;
 mod apps_developers;
+mod aside;
 mod attachments;
 mod auth;
 mod blocking;

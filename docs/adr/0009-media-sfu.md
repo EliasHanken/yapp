@@ -34,6 +34,14 @@
   `UpdateParticipant`, always with the full set: LiveKit switches off what is left out.
   It counts as shared only once LiveKit has said yes. The sharer addresses each message to
   those the app server lists, and LiveKit hands it to nobody else.
+- Side talk (`voice.aside.v1`, T99) is a second microphone track, closed by LiveKit's track
+  permissions to all but a few. Only the speaker's app sets that list, and LiveKit's API
+  doesn't show it, so the app server can't check it. The server says who may be on it and
+  tells everyone in the call who is, and whoever publishes such a track without the server
+  being told is taken out. A listener's app is to play one only if the server names its person;
+  until the app's part is built it plays any. A changed app can also keep its usual microphone
+  to a few, now as before, and nothing here notices.
+  The rights are LiveKit's for microphones: taken away, both tracks go.
 - The app opens signalling's connection itself and hands it to the SDK
   (`livekit_net::set_ws_client`, `media-livekit/src/signalling.rs`): it checks certificates
   as the rest of the app does (ADR-0006), and it can be opened on the click, while the seat
