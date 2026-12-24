@@ -162,8 +162,11 @@ bool PlayoutMixer::SetOwnSource(std::unique_ptr<Source> source) {
     return false;
   }
   before = TakeOwnSource();
+  if (!mixer_->AddSource(source.get())) {
+    return false;
+  }
   own_source_ = std::move(source);
-  return mixer_->AddSource(own_source_.get());
+  return true;
 }
 
 void PlayoutMixer::ClearOwnSource() {

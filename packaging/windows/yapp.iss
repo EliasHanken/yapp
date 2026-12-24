@@ -43,6 +43,10 @@ Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "YAPP.exe"; Flags: ignorever
 ; Shares a terminal; the app looks for it beside itself.
 Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"; Flags: ignoreversion
 
+; What the app's own updates bring later isn't in this list, so uninstalling names it.
+[UninstallDelete]
+Type: files; Name: "{app}\yapp-game.exe"
+
 [Icons]
 Name: "{autoprograms}\YAPP"; Filename: "{app}\YAPP.exe"
 

@@ -74,6 +74,7 @@ fn config(origin: Url, dir: &tempfile::TempDir, extra_root: Option<Vec<u8>>) -> 
         extra_root_certs: extra_root.into_iter().collect(),
         call_engine: None,
         features: yapp_protocol::version::app_features(),
+        alone: Default::default(),
     }
 }
 

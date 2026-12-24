@@ -12,6 +12,8 @@ use yapp_protocol::version::{CALLS_DIRECT, FEATURES};
 
 use super::*;
 
+mod restart;
+
 /// What an engine was asked of direct connections. A text it gave out says which call and
 /// try it was for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +175,7 @@ struct Two {
     low: Side,
     high: Side,
     room: ChannelId,
+    media: Arc<FakeMediaServer>,
     env: Env,
 }
 
@@ -186,7 +189,7 @@ impl Two {
     }
 
     async fn speaking(pool: PgPool, features: &[&'static str]) -> Two {
-        let (env, _) = env_with_media(pool).await;
+        let (env, media) = env_with_media(pool).await;
         // Whatever the default is.
         sqlx::query("UPDATE users SET direct_connections = 'talk'")
             .execute(&env.pool)
@@ -213,6 +216,7 @@ impl Two {
             low,
             high,
             room,
+            media,
             env,
         }
     }

@@ -287,6 +287,88 @@ A path cut without a warning was noticed after 62–79 ms (four readings). Cut i
 of a word, that word and the four after it were each heard, none broken in two by a
 silence of 100 ms.
 
+### Joining, from the click
+
+How long joining a voice room takes for the person who clicks, before and after Fast voice
+slice 5 (2026-12-24). `tests/instant_join.rs` has bob's whole client and call engine in a
+process of its own, YAPP's server, a real LiveKit, and alice in the room, talking, with the
+test camera on. A relay on loopback holds everything back, both ways and to both servers,
+for the round trip named. In ms after the click: the median, and in brackets the least and
+the most.
+
+| Way | Join | Build | In the call | Others hear you | You hear them | Their camera |
+|---|---|---|---|---|---|---|
+| `ws://`, 0 ms | first | before | 437 (254–603) | 475 (290–645) | 486 (285–655) | 576 (356–758) |
+| `ws://`, 0 ms | first | after | 48 (43–84) | 92 (80–127) | 98 (78–149) | 216 (153–260) |
+| `ws://`, 0 ms | later | before | 52 (37–169) | 103 (73–219) | 96 (73–210) | 110 (75–265) |
+| `ws://`, 0 ms | later | after | 48 (38–259) | 96 (76–305) | 88 (75–314) | 106 (76–306) |
+| `ws://`, 40 ms | first | before | 602 (490–848) | 770 (652–1030) | 728 (619–987) | 1180 (689–1834) |
+| `ws://`, 40 ms | first | after | 258 (252–277) | 426 (419–468) | 388 (378–424) | 482 (453–1257) |
+| `ws://`, 40 ms | later | before | 253 (245–338) | 424 (407–520) | 378 (363–475) | 420 (370–1227) |
+| `ws://`, 40 ms | later | after | 217 (181–323) | 390 (348–543) | 356 (328–494) | 388 (315–1212) |
+| `ws://`, 120 ms | first | before | 850 (777–1144) | 1194 (1119–1547) | 1142 (1070–1439) | 1956 (1620–2036) |
+| `ws://`, 120 ms | first | after | 508 (498–679) | 876 (845–1074) | 804 (775–980) | 1676 (1632–1847) |
+| `ws://`, 120 ms | later | before | 502 (495–761) | 850 (842–1184) | 792 (774–1058) | 1567 (835–1776) |
+| `ws://`, 120 ms | later | after | 382 (370–602) | 739 (715–959) | 676 (655–949) | 1436 (699–1487) |
+| `wss://`, 0 ms | first | before | 607 (484–782) | 648 (528–826) | 654 (524–836) | 746 (640–946) |
+| `wss://`, 0 ms | first | after | 88 (44–163) | 148 (95–236) | 138 (91–232) | 272 (148–1045) |
+| `wss://`, 0 ms | later | before | 245 (209–443) | 292 (245–483) | 302 (244–508) | 305 (253–502) |
+| `wss://`, 0 ms | later | after | 48 (37–95) | 104 (75–157) | 92 (74–175) | 112 (75–170) |
+| `wss://`, 40 ms | first | before | 893 (637–1328) | 1060 (802–1473) | 1008 (758–1473) | 1358 (1093–1781) |
+| `wss://`, 40 ms | first | after | 314 (292–383) | 482 (460–584) | 441 (411–530) | 569 (475–1380) |
+| `wss://`, 40 ms | later | before | 475 (431–653) | 646 (600–890) | 598 (553–871) | 664 (564–1603) |
+| `wss://`, 40 ms | later | after | 236 (228–285) | 406 (389–499) | 364 (346–428) | 434 (351–1171) |
+| `wss://`, 120 ms | first | before | 1147 (950–1474) | 1497 (1298–1871) | 1431 (1235–1851) | 1551 (1306–2057) |
+| `wss://`, 120 ms | first | after | 630 (623–814) | 984 (968–1183) | 916 (894–1112) | 1782 (1754–2019) |
+| `wss://`, 120 ms | later | before | 851 (731–1138) | 1196 (1079–1539) | 1134 (1021–1428) | 1834 (1065–2265) |
+| `wss://`, 120 ms | later | after | 487 (481–639) | 836 (826–989) | 776 (753–938) | 1549 (781–1667) |
+
+Raw: [raw/mac-m5pro/2026-12-24-voice-join.txt](raw/mac-m5pro/2026-12-24-voice-join.txt).
+
+- **First**: the first join of an app that was opened 8 s ago and has never been in a call,
+  so it doesn't know yet where the media server is. 6 readings a row.
+- **Later**: the three joins after it, 18 readings a row. An app that is opened again still
+  knows the address, so its first join is somewhere between the two.
+- `wss://` is what people have; `ws://` is a server at home. YAPP's own server is reached
+  without TLS in every row.
+- **Conditions**: `mac-m5pro` as above, release builds of the same commit without and with
+  the change, six pairs in turn. Others were building on the Mac: load averages of 7 to 17,
+  noted per run in the raw file. Noise suppression is off, so Strong's own delay comes on
+  top (above).
+- **The `wss://` rows before the change** use a copy of the SDK's opener (livekit-net 0.2.0)
+  in the test, step for step, that also trusts the test's certificate: the SDK's own can't
+  be told to.
+
+Where the time went before, each measured by itself in a process of its own:
+
+| What | First time in a run | After that |
+|---|---|---|
+| libwebrtc's factory | 111–132 ms | 1 ms |
+| The SDK's client for web requests, made with its first connection and not used by it | 137–164 ms | 0 |
+| Reading the system's 159 certificate authorities, for each `wss://` connection | 132–182 ms | the same |
+
+And the connection was opened after the seat was given: a round trip for TCP, and one more
+for TLS. Now the first row is done 5 s after you're online, the second not at all, the third
+once, and the connection is opened beside asking for the seat, from the second join on.
+
+**What being ready costs**, in a process that does nothing else (3 runs): 100–184 ms on a
+thread of its own, once, and 4.8 MB more physical footprint (3.6 to 8.4 MB). 22 MB more are
+resident, most of which should be libwebrtc's code read in from disk. An app without calls
+does none of it.
+
+**The camera's picture** comes about with the sound in some joins and 600 to 900 ms after it
+in others: at 40 ms in 17 of 48 joins before and 15 after, at 120 ms in 29 and 35. Nothing
+was changed about it. LiveKit's own log of five other joins over 120 ms shows part of why. The
+app tells the size it draws only once the track is there. LiveKit starts with the largest
+layer, applies the small one about 250 ms later, and then waits for a key frame of that
+layer, which came some 870 ms after the track was set up. In two of the five it had the size
+from the start, and a key frame of the small layer went out at once; the picture was timed in
+one of them, and came with the sound. Not known: why the largest layer's own key frame, sent 40 ms after the track was
+set up, isn't shown over a long way.
+
+**What this can't tell**: opening a real microphone, a real server, a network that loses
+packets, Windows and Linux.
+
 ### Muting and unmuting (loopback, 2026-12-23)
 
 `call/mute_tests.rs`, headless calls that hand over 10 ms at a time as a microphone does, noise
@@ -350,6 +432,9 @@ Settings for the rig:
   repository root.
 - **`YAPP_TEST_NETEM_CONTAINER`** also runs Strong over ±30 ms of jitter and over 5% loss
   on what LiveKit sends. It needs the netem helper from `tests/impaired.rs`'s header.
+
+**Joining, from the click** needs a LiveKit whose media port isn't the one it gives out: see
+the top of `crates/media-livekit/tests/instant_join.rs`.
 
 **In CI**, the job `Linux tests (media)` runs the rig and the join timeline after its
 tests, as it already holds LiveKit and the netem helper. That adds about a minute. Look

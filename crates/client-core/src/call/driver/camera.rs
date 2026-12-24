@@ -234,7 +234,7 @@ impl Driver {
         let sh = self.sh.clone();
         self.camera_announcing = Some(Box::pin(async move {
             let said = if on {
-                sh.api.start_camera().await
+                sh.api.camera_is_on().await
             } else {
                 sh.api.stop_camera().await
             };

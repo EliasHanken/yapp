@@ -5,6 +5,7 @@
 //! wire protocol or storage directly.
 
 pub mod ai_tokens;
+mod alone;
 mod api;
 mod appearance;
 mod apps;
@@ -48,6 +49,7 @@ pub mod known_servers;
 mod landing;
 mod left_at;
 pub mod link_cards;
+mod logging;
 mod look;
 mod moderation;
 mod notification_prefs;
@@ -99,6 +101,7 @@ pub mod webhooks;
 mod welcome;
 mod word_filter;
 
+pub use alone::{AloneBecause, AloneTimes, LeftAlone};
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
@@ -112,6 +115,7 @@ pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use left_at::LeftAt;
+pub use logging::may_log;
 pub use look::{LookPlace, LooksShown, OwnLook};
 pub use notification_prefs::NotificationPrefs;
 pub use picture_notes::{name_of, names_of};

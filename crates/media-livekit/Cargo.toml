@@ -18,8 +18,17 @@ yapp-ogg-opus = { path = "../ogg-opus" }
 # (docs/research/livekit-spike.md). It links LiveKit's prebuilt libwebrtc; see
 # scripts/libwebrtc.sh for how that is fetched and checked.
 livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
+# Signalling's connection (src/signalling.rs): the SDK's way to be handed one, pinned with
+# it, and what client-core's own WebSocket is made of.
+livekit-net = "=0.2.0"
+async-trait = "0.1"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+tokio-rustls = { version = "0.26", default-features = false }
+# And its web requests, as client-core has them.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+url = "2"
 tracing = "0.1"
 # ML noise suppression (src/noise/, docs/research/noise-suppression.md).
 # DeepFilterNet3 through tract: libDF, vendored, trimmed, on tract 0.22 (third_party/README.md);
@@ -35,6 +44,10 @@ tract-onnx = "0.22"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 # Wait-free rings between the audio thread and DFN3's own thread.
 rtrb = "0.3"
+# MP3 and Ogg Vorbis files that a sound is made of (src/soundboard/elsewhere/): the two
+# decoders and the reader of MP3 frames, no other containers. Its reader of tags is compiled
+# in with them, but we step over tags ourselves (MPL-2.0, unchanged).
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "vorbis"] }
 # DFN3's thread runs above normal priority, so busy cores don't make it miss its 10 ms.
 thread-priority = "3.1"
 thiserror = "2"
@@ -71,8 +84,9 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
 windows = { version = "0.62", default-features = false, features = ["std", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
-# For the app's tests: hooks (`Recorder::pretend_recorded`), and nothing that could look at
-# or ask for the real microphone's permission. Never in a build people get.
+# For the app's tests: hooks (`Recorder::pretend_recorded`, and `trust` for a test's own
+# media server), and nothing that could look at or ask for the real microphone's permission.
+# Never in a build people get.
 testing = []
 
 [dev-dependencies]
@@ -89,14 +103,14 @@ hound = "3.5"
 # For the server's own test helpers (apps/server/tests/support), as the server has them.
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false }
+# Certificates for signalling's tests, as client-core's tests make theirs.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 serde_json = "1"
-tokio-tungstenite = "0.30"
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 tempfile = "3"
 time = "0.3"
 tokio = { version = "1", features = ["full", "test-util"] }
-url = "2"
 
 # tests/capture_mac.rs opens a window of its own to capture.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

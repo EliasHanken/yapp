@@ -103,6 +103,7 @@ impl Env {
             extra_root_certs: Vec::new(),
             call_engine: None,
             features: yapp_protocol::version::app_features(),
+            alone: Default::default(),
         }
     }
 
@@ -131,7 +132,11 @@ impl Env {
     }
 
     pub async fn start_server(&mut self) {
-        let state = AppState::with_config(self.pool.clone(), server_config());
+        self.start_server_with(server_config()).await;
+    }
+
+    pub async fn start_server_with(&mut self, config: Config) {
+        let state = AppState::with_config(self.pool.clone(), config);
         self.hub = state.hub.clone();
         self.state = state.clone();
         let srv = spawn(state, self.addr).await.unwrap();

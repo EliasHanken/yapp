@@ -1,17 +1,18 @@
-//! HTTP handlers for hosting voice (`voice.host.v1`). An app that doesn't name the
-//! feature is answered as on an unknown route.
+//! HTTP handlers for hosting voice (`voice.host.v1`) and for taking a seat back after a
+//! restart (`voice.reclaim.v1`). An app that doesn't name the feature is answered as on an
+//! unknown route.
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use yapp_domain::{ChannelId, UserId, WorkspaceId};
-use yapp_protocol::http::RateLimitKind;
+use yapp_protocol::http::{JoinVoiceResponse, RateLimitKind, ReclaimVoiceRequest};
 use yapp_protocol::voice_host::{
     MovePeopleRequest, MovePeopleResponse, VoiceMuteRequest, VoiceSettingsRequest,
 };
 
-use super::{host, mutes};
+use super::{host, mutes, restart};
 use crate::app::AppState;
 use crate::auth::AuthedSession;
 use crate::error::AppError;
@@ -25,6 +26,27 @@ fn known_to(features: ClientFeatures) -> Result<(), AppError> {
         true => Ok(()),
         false => Err(AppError::UnknownEndpoint),
     }
+}
+
+/// `PUT /v1/channels/{id}/voice/reclaim` (`voice.reclaim.v1`).
+pub async fn reclaim(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(channel): Path<String>,
+    body: Result<Json<ReclaimVoiceRequest>, JsonRejection>,
+) -> Result<Json<JoinVoiceResponse>, AppError> {
+    if !features.voice_reclaim {
+        return Err(AppError::UnknownEndpoint);
+    }
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    to_the_end(async move {
+        let (user, device) = (session.user.id, session.session_id);
+        let back = restart::reclaim(&state, user, device, channel, req, features).await?;
+        Ok(Json(back))
+    })
+    .await
 }
 
 /// `POST /v1/channels/{from}/voice/move`.

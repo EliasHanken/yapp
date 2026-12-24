@@ -280,6 +280,8 @@ pub struct SettingsPanel {
     notifications_result: Option<String>,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
+    /// About's "What's new", which has the keys again once the notes are closed.
+    whats_new: FocusHandle,
     /// Crash reports on this device (beta slice 8).
     privacy: privacy::PrivacyPage,
     /// Why the last Undo Send choice didn't save.
@@ -479,6 +481,7 @@ impl SettingsPanel {
             recovery,
             your_data,
             delete_account,
+            whats_new: cx.focus_handle().tab_stop(true),
             voice,
             capture: capture::CaptureSection::new(cx),
             video,

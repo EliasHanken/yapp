@@ -2,11 +2,13 @@
 //! extras (status sentence, local time, colour) are in [`crate::profile_extras`].
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use yapp_domain::{Bio, DisplayName, ProfileImageId, UserId};
-use yapp_protocol::http::{ProfileDto, UpdateProfileRequest};
+use yapp_protocol::http::{ProfileDto, UpdateProfileRequest, UserDto};
 
 use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
 use crate::error::ClientError;
 use crate::paths::attachments_dir;
 use crate::picture_notes::read_picture;
@@ -25,6 +27,27 @@ impl ProfileImage {
         match self {
             ProfileImage::Avatar => "avatar",
             ProfileImage::Banner => "banner",
+        }
+    }
+}
+
+impl Shared {
+    /// Keep `people` as the server just listed them (asked at `asked`): some may have changed
+    /// their name or picture while this device was away. Everyone is shown from the cache,
+    /// so they change everywhere at once.
+    pub(crate) async fn learn_people<'a>(
+        &self,
+        people: impl IntoIterator<Item = &'a UserDto>,
+        asked: Instant,
+    ) {
+        let people = people.into_iter().cloned().collect();
+        match self.cache.learn_users(people, asked).await {
+            Ok(changed) => {
+                for user_id in changed {
+                    let _ = self.events.send(ClientEvent::UserChanged { user_id });
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "storing people failed"),
         }
     }
 }

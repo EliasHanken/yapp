@@ -5,7 +5,8 @@
 //! under them (`call_controls.rs`); before you join, who's in it and Join. It folds down
 //! to a strip of faces. In your call, others' screen shares come first as tiles of their
 //! own (`watching.rs`), and a person with their camera on has it in their tile in place
-//! of their face (`camera_view.rs`). The voice bar by your card stays as the small marker for when
+//! of their face (`camera_view.rs`). Where there's room, a tile says how long that person's
+//! voice takes to reach you (`call_delay.rs`). The voice bar by your card stays as the small marker for when
 //! you're looking elsewhere.
 
 use gpui::{
@@ -16,10 +17,13 @@ use gpui::{
 };
 use std::time::Instant;
 
+use yapp_client_core::ConnectionState;
+use yapp_client_core::call::CallState;
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
+use crate::call_delay::{Drawn, render_figure};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -57,6 +61,17 @@ pub(crate) fn stage_mode(voice_room: bool, here: bool, going: bool) -> Option<St
         (true, _) => Some(StageMode::Live),
         (false, true) => Some(StageMode::Preview),
         (false, false) => None,
+    }
+}
+
+/// Who's in a call isn't known: the server is away, or (`online`) only just back. `call`
+/// is how the call itself is doing, if you're in it.
+fn unknown_line(online: bool, call: Option<CallState>) -> &'static str {
+    match (online, call) {
+        (true, _) => "Seeing who's here…",
+        (false, Some(CallState::Connected)) => "The server is away. Your call goes on.",
+        (false, Some(_)) => "Reconnecting…",
+        (false, None) => "Can't see who's here right now",
     }
 }
 
@@ -108,6 +123,8 @@ struct Tile {
     ghost: bool,
     /// It's you, and you aren't heard: the line says so in red, with this mark.
     cut_off: Option<Icon>,
+    /// How long their voice takes, or your round trip (`call_delay.rs`), if it's measured.
+    delay: Option<Drawn>,
 }
 
 /// The status line under a name in the call: deafened, else muted, else sharing,
@@ -201,8 +218,11 @@ impl Shell {
             .id("stage")
             .role(Role::Region)
             .aria_label(SharedString::from(format!(
-                "{place}, {} in it",
-                people.len()
+                "{place}, {}",
+                match people.len() {
+                    0 => self.nobody_shown(channel).to_owned(),
+                    n => format!("{n} in it"),
+                }
             )))
             .flex_none()
             .flex()
@@ -231,7 +251,7 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .gap(Theme::space(3))
-                .child(self.render_stage_strip(&people, cx))
+                .child(self.render_stage_strip(channel, &people, cx))
                 .children(declined)
                 .flex_wrap()
                 .when(mode == StageMode::Preview, |d| d.child(div().flex_1()))
@@ -297,7 +317,14 @@ impl Shell {
                 )
                 .p(Theme::space(4))
                 .gap(Theme::space(3))
-                .child(self.render_stage_tiles(people.clone(), shares, terminals, ghosts, cx))
+                .child(self.render_stage_tiles(
+                    channel,
+                    people.clone(),
+                    shares,
+                    terminals,
+                    ghosts,
+                    cx,
+                ))
                 .children(declined.map(|line| div().flex().justify_center().child(line)))
                 .child(div().flex().justify_center().child(
                     self.render_call_controls(mode, bar_place, voice_room, people.is_empty(), cx),
@@ -367,6 +394,7 @@ impl Shell {
     /// terminals, then who's in the call, then who isn't yet (`ghosts`). An empty room says so.
     fn render_stage_tiles(
         &mut self,
+        channel: ChannelId,
         people: Vec<VoiceStateDto>,
         shares: Vec<ShareTile>,
         terminals: Vec<UserId>,
@@ -380,7 +408,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .text_color(self.theme.colors.muted)
-                .child("Nobody's here yet")
+                .child(self.nobody_shown(channel))
                 .into_any_element();
         }
         let cameras = self.drawn_cameras();
@@ -414,9 +442,9 @@ impl Shell {
             .min_h_0()
             .children(taking_room)
             .child(
-                container_query(
-                    cx.processor(move |this, room, _, cx| this.stage_tiles_in(room, &tiles, cx)),
-                )
+                container_query(cx.processor(move |this, room, window, cx| {
+                    this.stage_tiles_in(room, &tiles, window, cx)
+                }))
                 .absolute()
                 .inset_0(),
             )
@@ -427,12 +455,30 @@ impl Shell {
         &mut self,
         room: Size<Pixels>,
         on: &StageTiles,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let cameras = self.drawn_cameras();
         let face = tile_face(on.people.len() + on.ghosts.len());
         let fitting = TileSize::fitting(room, &on.holds, face);
         let size = fitting.unwrap_or(TileSize::smallest(face));
+        // In your call, where the server passes round trips. The line is there before a
+        // figure is, so that none moves the tiles as it comes.
+        let figures = self.call_figures.stage.clone();
+        let size = match figures.is_some() {
+            true => size.with_delay_line(room, &on.holds),
+            false => size,
+        };
+        let has_place = |user: &UserId| match cameras.contains(user) {
+            true => size.camera_says_delay(),
+            false => size.has_delay_line(),
+        };
+        // A screen reader says each one's, also where none is drawn.
+        let said = window.is_a11y_active();
+        self.figures_on_screen = (on.people.iter())
+            .map(|state| state.user_id)
+            .filter(|user| said || has_place(user))
+            .collect();
         let shares = on.shares.iter();
         let mut tiles: Vec<AnyElement> = shares
             .map(|tile| self.render_share_tile(*tile, size, cx))
@@ -444,9 +490,13 @@ impl Shell {
             let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             let caption = tile_caption(state, level.is_some());
-            let label = self.describe_in_voice(&person.display_name, state, level.is_some());
+            let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
+            let delay = figures.as_ref().and_then(|f| f.of(state.user_id));
+            if let Some(delay) = delay {
+                label.push_str(&format!(", {}", delay.figure.words()));
+            }
             if cameras.contains(&state.user_id) {
-                tiles.push(self.render_camera_tile(person, state, level, label, size, cx));
+                tiles.push(self.render_camera_tile(person, state, level, label, delay, size, cx));
                 continue;
             }
             let tile = Tile {
@@ -459,6 +509,7 @@ impl Shell {
                 cut_off: (state.user_id == self.client.user_id())
                     .then(|| self.mark_in_call(state))
                     .flatten(),
+                delay,
             };
             let who = tile.person.id;
             let tile = self.render_stage_tile(tile, size, cx);
@@ -477,6 +528,7 @@ impl Shell {
                 label,
                 ghost: true,
                 cut_off: None,
+                delay: None,
             };
             tiles.push(self.render_stage_tile(tile, size, cx));
         }
@@ -535,6 +587,14 @@ impl Shell {
             .flatten();
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let who = tile.person.id;
+        let delay_line = size.has_delay_line().then(|| {
+            div()
+                .max_w_full()
+                .min_w_0()
+                .h(px(tile_size::CAPTION_LINE))
+                .line_height(px(tile_size::CAPTION_LINE))
+                .children((tile.delay).map(|drawn| render_figure(who, drawn, &t)))
+        });
         let element = div()
             .id(SharedString::from(format!("stage-{}", tile.person.id)))
             .on_mouse_down(
@@ -600,14 +660,27 @@ impl Shell {
                             (tile.caption).map(|says| div().min_w_0().truncate().child(says)),
                         ),
                     }),
-            );
+            )
+            .children(delay_line);
         self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
+    }
+
+    /// Why no one is shown in `channel`.
+    pub(crate) fn nobody_shown(&self, channel: ChannelId) -> &'static str {
+        let client = &self.client;
+        if client.voice_known() {
+            return "Nobody's here yet";
+        }
+        let online = client.connection() == ConnectionState::Online;
+        let here = client.voice_here() == Some(channel);
+        unknown_line(online, here.then(|| client.call_state()))
     }
 
     /// The folded stage: a row of small faces, each ringed while they speak.
     pub(crate) fn render_stage_strip(
         &mut self,
+        channel: ChannelId,
         people: &[VoiceStateDto],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -649,7 +722,7 @@ impl Shell {
             })
             .collect();
         let count = match people.len() {
-            0 => "Nobody's here yet".to_owned(),
+            0 => self.nobody_shown(channel).to_owned(),
             1 => "1 in the call".to_owned(),
             n => format!("{n} in the call"),
         };
@@ -671,6 +744,18 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Nobody's here yet" is only for a call known to be empty.
+    #[test]
+    fn a_call_you_cant_see_into_says_so() {
+        let away = |call| unknown_line(false, call);
+        let on = "The server is away. Your call goes on.";
+        assert_eq!(away(Some(CallState::Connected)), on);
+        assert_eq!(away(Some(CallState::Reconnecting)), "Reconnecting…");
+        assert_eq!(away(None), "Can't see who's here right now");
+        let back = unknown_line(true, Some(CallState::Connected));
+        assert_eq!(back, "Seeing who's here…");
+    }
 
     fn in_voice(mute: bool, deaf: bool, sharing: bool) -> VoiceStateDto {
         VoiceStateDto {

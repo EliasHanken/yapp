@@ -24,6 +24,7 @@ pub(crate) type Found = crate::paged::find::Found<SettingsTab>;
 
 /// Under Voice's Advanced, which opens for it.
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
+pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 /// Whether YAPP stays by the clock, where it can.
@@ -100,6 +101,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "background cancelling reduction keyboard fan krisp",
             ),
             ("Mode", "push to talk ptt open mic key hotkey shortcut"),
+            (
+                LEAVE_WHEN_ALONE,
+                "call empty room hang up disconnect automatic idle afk forgotten nobody stay",
+            ),
             (
                 SENSITIVITY,
                 "threshold gate cut off automatic manual activity mic",

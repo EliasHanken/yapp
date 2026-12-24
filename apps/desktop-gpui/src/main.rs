@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod a11y_tree;
 mod activity;
+mod alone;
 mod app_card;
 mod app_commands;
 mod app_components;
@@ -26,7 +27,9 @@ mod bridge;
 mod call_bar;
 mod call_button;
 mod call_controls;
+mod call_delay;
 mod call_details;
+mod call_lost;
 mod call_menu;
 mod call_refusals;
 mod calls;
@@ -55,12 +58,15 @@ mod composer_rest;
 mod composer_tools;
 mod confirm;
 mod confirming;
+mod connecting;
 mod connection;
 mod crash;
 mod crash_offer;
 mod crash_sheet;
 mod custom_emoji;
 mod details;
+#[cfg(debug_assertions)]
+mod dev_alone;
 #[cfg(debug_assertions)]
 mod dev_camera;
 #[cfg(debug_assertions)]
@@ -129,6 +135,7 @@ mod moved;
 mod muting;
 mod new_direct;
 mod new_item;
+mod notice;
 mod notifications;
 mod offline_banner;
 mod one_at_a_time;

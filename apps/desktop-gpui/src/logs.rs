@@ -7,6 +7,7 @@ use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt;
+use yapp_client_core::may_log;
 
 /// What libwebrtc's own log comes as.
 const LIBWEBRTC: &str = "libwebrtc";
@@ -16,7 +17,7 @@ pub fn start() {
     writing(std::io::stderr, said).init();
 }
 
-/// Writes what is `said` to be written. Of libwebrtc's log that's warnings and errors at most,
+/// Writes what is `said` to be written, as far as an app may ([`may_log`]). Of libwebrtc's log that's warnings and errors at most,
 /// even when more is asked for: below that it writes down the addresses it connects to, which
 /// in a direct call are the other person's.
 fn writing<W>(to: W, said: EnvFilter) -> impl SubscriberInitExt
@@ -25,7 +26,7 @@ where
 {
     let log = tracing_subscriber::fmt().with_writer(to);
     let log = log.with_env_filter(said).finish();
-    log.with(filter_fn(|line| {
+    log.with(filter_fn(may_log)).with(filter_fn(|line| {
         line.target() != LIBWEBRTC || *line.level() <= LevelFilter::WARN
     }))
 }
@@ -61,6 +62,8 @@ mod tests {
         log::info!(target: LIBWEBRTC, "told 192.0.2.7");
         log::warn!(target: LIBWEBRTC, "warned");
         log::debug!("ours");
+        log::trace!(target: "tungstenite::protocol", "a pass");
+        log::debug!(target: "tungstenite::protocol", "a pong");
         let all = all.0.lock().unwrap();
         String::from_utf8(all.clone()).unwrap()
     }
@@ -73,5 +76,12 @@ mod tests {
             assert!(log.contains("warned") && log.contains("ours"), "{said}");
         }
         assert!(!written("error").contains("warned"), "it adds nothing");
+    }
+
+    #[test]
+    fn what_no_app_may_log_isnt_written_either() {
+        let log = written("trace");
+        assert!(!log.contains("a pass"), "{log}");
+        assert!(log.contains("a pong"), "{log}");
     }
 }

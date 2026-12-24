@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::cache::WorkspaceView;
@@ -30,6 +30,7 @@ use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
+use crate::ui::scroll_keys;
 use crate::ui::way_back::{self, GoBack, back_to};
 use crate::workspace_banner::{self, Room, WorkspaceBanner};
 use crate::workspace_icon::{WorkspaceIcon, picture_of};
@@ -37,11 +38,6 @@ use crate::workspace_icon::{WorkspaceIcon, picture_of};
 #[cfg(test)]
 mod tests;
 mod things;
-
-actions!(yapp, [LineUp, LineDown, ScreenUp, ScreenDown]);
-
-/// Where the keys that move through the page work.
-pub(crate) const KEY_CONTEXT: &str = "WelcomePage";
 
 /// The workspace's icon at the top, and the round place for a tick.
 const ICON: f32 = 44.0;
@@ -55,10 +51,6 @@ const BANNER_FROM: f32 = 640.0;
 /// The highest the words get, and what's around them in the sheet.
 const WORDS_HIGH: f32 = 420.0;
 const AROUND: f32 = 170.0;
-
-/// How far an arrow key moves them, and how much of what's shown Page Up and Down do.
-const A_LINE: f32 = 40.0;
-const A_SCREEN: f32 = 0.85;
 
 /// What the sheet asks of the shell.
 pub(crate) enum WelcomeEvent {
@@ -238,18 +230,6 @@ impl WelcomeSheet {
             true => self.read_rules(false, window, cx),
             false => cx.propagate(),
         }
-    }
-
-    /// Move the words `by` pixels up, as far as they go.
-    fn read_on(&mut self, by: f32, cx: &mut Context<Self>) {
-        let mut at = self.scroll.offset();
-        at.y = (at.y - px(by)).clamp(-self.scroll.max_offset().y, px(0.0));
-        self.scroll.set_offset(at);
-        cx.notify();
-    }
-
-    fn a_screen(&self) -> f32 {
-        f32::from(self.scroll.bounds().size.height) * A_SCREEN
     }
 
     #[cfg(test)]
@@ -526,13 +506,10 @@ impl Render for WelcomeSheet {
             .as_ref()
             .map_or(0.0, |_| workspace_banner::height(WIDE));
         let room = window.viewport_size().height - px(MODAL_TOP + AROUND + over);
-        form::trap_focus(div().id("welcome-page"), &self.focus)
-            .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
+        let sheet = form::trap_focus(div().id("welcome-page"), &self.focus);
+        scroll_keys::scrolls(sheet, &self.scroll)
+            .key_context(format!("{} {}", form::KEY_CONTEXT, scroll_keys::KEY_CONTEXT).as_str())
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
-            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.read_on(-A_LINE, cx)))
-            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.read_on(A_LINE, cx)))
-            .on_action(cx.listener(|this, _: &ScreenUp, _, cx| this.read_on(-this.a_screen(), cx)))
-            .on_action(cx.listener(|this, _: &ScreenDown, _, cx| this.read_on(this.a_screen(), cx)))
             .role(Role::Dialog)
             .aria_label(SharedString::from(title))
             .w(px(WIDE))

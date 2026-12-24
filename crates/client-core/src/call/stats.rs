@@ -218,6 +218,15 @@ pub enum CallQuality {
     Poor,
 }
 
+impl CallQuality {
+    /// How a delay reads on the round trip's lines (`ROUND_TRIP`): a round trip, or how
+    /// long someone's voice takes to reach you ([`super::PersonDelay::delay`]). For the
+    /// second the lines are G.114's own, which are about one-way delay.
+    pub fn of_delay(delay: Duration) -> CallQuality {
+        rate(delay, ROUND_TRIP)
+    }
+}
+
 impl CallStats {
     /// The worst of what round trip, loss and jitter say (the lines are drawn and
     /// sourced in this module's `ROUND_TRIP`, `LOSS` and `JITTER`); `None` while none of
@@ -405,6 +414,17 @@ mod tests {
         assert_eq!(quality(ms(151), None, None), Some(CallQuality::Fair));
         assert_eq!(quality(ms(400), None, None), Some(CallQuality::Fair));
         assert_eq!(quality(ms(401), None, None), Some(CallQuality::Poor));
+        let of = |v| CallQuality::of_delay(Duration::from_millis(v));
+        assert_eq!(
+            [of(150), of(151), of(400), of(401)],
+            [
+                CallQuality::Good,
+                CallQuality::Fair,
+                CallQuality::Fair,
+                CallQuality::Poor
+            ],
+            "a delay reads on the same lines"
+        );
     }
 
     #[test]

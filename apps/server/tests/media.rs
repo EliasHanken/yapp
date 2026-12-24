@@ -103,6 +103,8 @@ impl MediaBackend for Recording {
 fn with_backend(backend: &Arc<Recording>) -> Config {
     Config {
         media: Some(backend.clone()),
+        // Nobody is in a call from before: rooms are checked from the start.
+        voice_reclaim: Duration::ZERO,
         ..Config::default()
     }
 }

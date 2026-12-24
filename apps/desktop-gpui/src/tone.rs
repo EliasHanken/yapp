@@ -18,12 +18,12 @@ pub(crate) fn words(tone: Tone) -> (&'static str, &'static str) {
         ),
         Tone::Mixed | Tone::Unknown => (
             "Mixed",
-            "GIFs play once, then rest. Stickers and GIFs are in the + menu.",
+            "GIFs play, and stickers and GIFs are in the + menu.",
         ),
         Tone::Play => (
             "Play",
-            "GIFs keep playing, stickers and GIFs are beside the message box, a lone emoji is \
-             big, and a poll's winner gets a cheer.",
+            "GIFs play, stickers and GIFs are beside the message box, a lone emoji is big, and \
+             a poll's winner gets a cheer.",
         ),
     }
 }

@@ -9,13 +9,18 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`, and
-//! going direct `calls/direct.rs`.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`,
+//! leaving by yourself once you're alone `calls/alone.rs`, and going direct
+//! `calls/direct.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod alone;
 mod direct;
+mod expecting;
+mod fresh_start;
 mod hosted;
 mod person_volume;
+mod restart;
 mod sounds;
 #[path = "support/mod.rs"]
 mod support;
@@ -53,7 +58,13 @@ const MEDIA_URL: &str = "wss://media.example.test";
 struct FakeMediaServer {
     minted: AtomicU32,
     /// Where the passes point; [`MEDIA_URL`] unless set.
-    url: Option<&'static str>,
+    url: Mutex<Option<&'static str>>,
+    /// Those it gave a pass to and hasn't taken out: in their rooms, as it sees it.
+    present: Mutex<Vec<Occupant>>,
+    /// While true, who is in a room isn't answered.
+    slow: AtomicBool,
+    /// Those questions waiting.
+    waiting: AtomicU32,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -61,10 +72,14 @@ impl MediaBackend for FakeMediaServer {
         MediaEngine::LiveKit
     }
 
-    fn admit(&self, _: &Pass) -> Credential {
+    fn admit(&self, pass: &Pass) -> Credential {
+        let who = Occupant::of(pass.user, pass.channel);
+        let mut present = self.present.lock().unwrap();
+        present.retain(|p| *p != who);
+        present.push(who);
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
-            url: self.url.unwrap_or(MEDIA_URL).into(),
+            url: self.url.lock().unwrap().unwrap_or(MEDIA_URL).into(),
             token: format!("pass-{n}"),
         }
     }
@@ -72,7 +87,22 @@ impl MediaBackend for FakeMediaServer {
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let present = self.present.lock().unwrap().clone();
+        let present = present.into_iter().map(|who| yapp_server::media::Present {
+            connection: yapp_server::media::Connection(who.identity.clone()),
+            who,
+            may_send: None,
+            sends: Vec::new(),
+        });
+        let present = present.collect();
+        Box::pin(async {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            Ok(present)
+        })
     }
 
     fn restrict<'a>(
@@ -86,8 +116,9 @@ impl MediaBackend for FakeMediaServer {
 
     fn evict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        self.present.lock().unwrap().retain(|p| p != who);
         Box::pin(async { Ok(()) })
     }
 }
@@ -157,6 +188,8 @@ struct FakeEngine {
     slow_direct: Arc<AtomicBool>,
     /// Whether the other person is on their way into the room still.
     on_their_way: direct::OnTheirWay,
+    /// Where it was told a call would be, and `None` for no call after all.
+    expected: Mutex<Vec<Option<String>>>,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -204,6 +237,11 @@ impl CallEngine for FakeEngine {
             }
             Ok(plugged)
         })
+    }
+
+    fn expect_call(&self, url: Option<&str>) {
+        let mut expected = self.expected.lock().unwrap();
+        expected.push(url.map(str::to_owned));
     }
 
     fn connect(
@@ -2355,7 +2393,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     // A media server's address can carry an IP address, the room and the pass.
     const SECRET_URL: &str = "wss://203.0.113.7:7880/rtc?room=lounge-room&access_token=tok-in-url";
     let media = FakeMediaServer {
-        url: Some(SECRET_URL),
+        url: Mutex::new(Some(SECRET_URL)),
         ..FakeMediaServer::default()
     };
     let (env, _) = env_with(pool, media).await;
@@ -2704,6 +2742,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         delay: Some(ms(80)),
         their_round_trip: Some(ms(60)),
         jitter_buffer: Some(ms(30)),
+        mostly: None,
     };
     assert!(
         eventually(T, || async {
@@ -2731,7 +2770,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         "and the other way: 40 / 2 + 60 / 2 + 20"
     );
 
-    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds.
+    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds a while.
     *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
     let samples = alice_engine.stats.samples.load(Ordering::SeqCst);
     assert!(
@@ -2898,6 +2937,7 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             delay: None,
             their_round_trip: None,
             jitter_buffer: None,
+            mostly: None,
         }),
         "a rejoiner starts without figures"
     );

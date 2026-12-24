@@ -1,0 +1,171 @@
+//! The server restarts under a call that is direct (ADR-0013, `calls/restart.rs`): what
+//! brings their voices goes on while it's away. Nobody can say meanwhile whether it still
+//! may, so each side ends it as its seat comes back, or doesn't, and makes it anew once the
+//! server says so.
+
+use yapp_server::app::Config;
+
+use super::*;
+
+/// Time to take a seat back on a slow machine.
+const LONG: Duration = Duration::from_secs(60);
+/// Longer than the wait before another try.
+const ANOTHER_TRY: Duration = Duration::from_secs(6);
+
+impl Two {
+    /// The server stops, `meanwhile` happens to the one with the higher id, and nothing
+    /// comes of that for either while it's away.
+    async fn server_goes(&mut self, meanwhile: &str) {
+        let before = [self.low.asked(0), self.high.asked(0)];
+        self.env.stop_server().await;
+        support::gone_offline(&[&self.low.app, &self.high.app]).await;
+        if !meanwhile.is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(meanwhile))
+                .bind(self.high.id.as_uuid())
+                .execute(&self.env.pool)
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(ms(500)).await;
+        assert_eq!([self.low.asked(0), self.high.asked(0)], before);
+    }
+
+    /// It starts, with seats to take back for `moment`.
+    async fn server_comes(&mut self, moment: Duration) {
+        let config = Config {
+            media: Some(self.media.clone()),
+            voice_reclaim: moment,
+            ..support::server_config()
+        };
+        self.env.start_server_with(config).await;
+    }
+
+    /// `side` has its seat again, in the same call.
+    async fn is_back(&self, side: &Side) {
+        let back = || async {
+            side.app.voice_known() && self.env.hub.voice_channel_of(side.id) == Some(self.room)
+        };
+        let debug = || side.app.voice_debug();
+        assert!(eventually(BACK_ONLINE, back).await, "{}", debug());
+        let call = side.engine.call(0).unwrap();
+        assert!(side.engine.placed() == 1 && !call.2, "the call goes on");
+    }
+
+    /// Neither tells the other anything any more, for longer than a try waits.
+    async fn nothing_begins(&self) {
+        let made = |side: &Side| {
+            let asked = side.asked(0);
+            let makes = |a: &&Asked| matches!(a, Asked::Offer(..) | Asked::Answer(..));
+            asked.iter().filter(makes).count()
+        };
+        let before = [made(&self.low), made(&self.high)];
+        tokio::time::sleep(ANOTHER_TRY).await;
+        assert_eq!([made(&self.low), made(&self.high)], before);
+        assert_eq!([self.sent_by(&self.low), self.sent_by(&self.high)], [0, 0]);
+    }
+
+    /// They hear each other directly in the call from before the restart, by a new try.
+    async fn directly_again(&self) {
+        let low = || async {
+            let asked = self.low.asked(0);
+            matches!(asked[..], [.., Asked::Offer(..), Asked::Accept(..)])
+        };
+        assert!(eventually(T * 3, low).await, "{:?}", self.low.asked(0));
+        let (low, high) = (self.low.asked(0), self.high.asked(0));
+        let Some(Asked::Accept(of, answer)) = low.last() else {
+            unreachable!()
+        };
+        let Some(Asked::Answer(theirs, _, offer)) = high.last() else {
+            panic!("{high:?}");
+        };
+        assert_eq!(offer, &format!("offer 0/{}", of.0), "the new one");
+        assert_eq!(answer, &format!("answer 0/{}", theirs.0));
+        for (side, of) in [(&self.low, of), (&self.high, theirs)] {
+            side.says(0, *of, DirectNews::Works);
+            let listens = || async { side.asked(0).last() == Some(&Asked::Listen(*of, true)) };
+            assert!(eventually(T * 2, listens).await, "{:?}", side.asked(0));
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_direct_call_goes_on_while_the_server_is_away_and_is_made_anew(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    two.server_goes("").await;
+    two.server_comes(LONG).await;
+    two.is_back(&two.low).await;
+    two.is_back(&two.high).await;
+    two.directly_again().await;
+    two.env.stop_server().await;
+}
+
+/// Whichever it is, its seat says who else is there: nobody yet. The other's app knows
+/// nothing of it, and the engine tells it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_is_back_first_ends_it_until_the_other_is(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    two.high.proxy.set_accepting(false);
+    two.server_goes("").await;
+    two.server_comes(LONG).await;
+    two.is_back(&two.low).await;
+    two.low.closes(0).await;
+    let theirs = two.high.asked(0);
+    assert_eq!(theirs.last(), Some(&Asked::Listen(FIRST, true)), "offline");
+    two.high.says(0, FIRST, DirectNews::Over);
+    two.nothing_begins().await;
+
+    two.high.proxy.set_accepting(true);
+    two.is_back(&two.high).await;
+    two.directly_again().await;
+    two.env.stop_server().await;
+}
+
+/// Without an answer in time nobody has a seat, so there's no call to be direct in.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn too_late_it_ends_with_the_call(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    two.server_goes("").await;
+    two.server_comes(Duration::ZERO).await;
+    for side in [&two.low, &two.high] {
+        let hung_up = || async { side.engine.call(0).unwrap().2 };
+        assert!(eventually(BACK_ONLINE, hung_up).await);
+        assert_eq!(side.app.voice_here(), None);
+    }
+    two.nothing_begins().await;
+    two.env.stop_server().await;
+}
+
+/// Signed out, they take no seat back: whoever is there hears them directly no more, even if
+/// their app holds on to its end.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn someone_signed_out_meanwhile_isnt_heard_directly_any_more(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    let signed_out = "UPDATE sessions SET revoked_at = now() WHERE user_id = $1";
+    two.server_goes(signed_out).await;
+    two.server_comes(LONG).await;
+    two.is_back(&two.low).await;
+    two.low.closes(0).await;
+    assert_eq!(two.env.hub.voice_channel_of(two.high.id), None);
+    two.nothing_begins().await;
+    two.env.stop_server().await;
+}
+
+/// The call goes on, through the media server: neither may be offered it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_never_chosen_meanwhile_ends_it_on_both_sides(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    let never = "UPDATE users SET direct_connections = 'never' WHERE id = $1";
+    two.server_goes(never).await;
+    two.server_comes(LONG).await;
+    for side in [&two.low, &two.high] {
+        two.is_back(side).await;
+        side.closes(0).await;
+    }
+    two.nothing_begins().await;
+    two.env.stop_server().await;
+}

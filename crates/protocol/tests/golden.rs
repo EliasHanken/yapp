@@ -361,6 +361,7 @@ fn golden_gateway_frames() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -374,6 +375,7 @@ fn golden_gateway_frames() {
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: None,
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -387,6 +389,7 @@ fn golden_gateway_frames() {
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: Some("https://chat.example.org".into()),
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -400,6 +403,21 @@ fn golden_gateway_frames() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: Some("0.0.1".into()),
+            run: None,
+        }),
+    );
+    check(
+        "frame_ready_with_run",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["voice.reclaim.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
+            max_attachment_bytes: None,
+            public_origin: None,
+            server_version: None,
+            run: Some("4f1c8a52-7d0e-4a39-9b1e-2f6d5c3a8e70".into()),
         }),
     );
     check(
@@ -496,7 +514,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::SOUNDBOARD),
+        Some(&yapp_protocol::version::VOICE_RECLAIM),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -1135,6 +1153,7 @@ fn presence_types() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -1495,6 +1514,17 @@ fn voice_types() {
             self_deaf: false,
         },
     );
+    check(
+        "reclaim_voice_request",
+        &ReclaimVoiceRequest {
+            self_mute: true,
+            self_deaf: false,
+            sharing: Some(yapp_protocol::share::ShareDto {
+                kind: Some(yapp_protocol::share::ShareKind::Window),
+                since: datetime!(2026-12-22 18:00:00 UTC),
+            }),
+        },
+    );
     let muted = VoiceStateDto {
         user_id: alice,
         channel_id: lounge,
@@ -1838,6 +1868,9 @@ fn voice_host_types() {
         app_features().contains(&VOICE_HOST),
         "the app says who moved you before your microphone opens"
     );
+    use yapp_protocol::version::VOICE_RECLAIM;
+    assert_eq!(VOICE_RECLAIM, "voice.reclaim.v1");
+    assert!(FEATURES.contains(&VOICE_RECLAIM) && app_features().contains(&VOICE_RECLAIM));
 }
 
 // Terminals shared in calls (`terminal.v1`).
@@ -2685,6 +2718,7 @@ fn an_older_servers_ready_has_no_version() {
         panic!("expected ready");
     };
     assert_eq!(ready.server_version, None);
+    assert_eq!(ready.run, None);
 }
 
 #[test]

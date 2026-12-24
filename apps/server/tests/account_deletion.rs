@@ -598,6 +598,7 @@ const EMPTIED: &[(&str, &str)] = &[
     ("member_timeouts", "user_id"),
     ("voice_mutes", "user_id"),
     ("channel_bans", "user_id"),
+    ("calls_kept", "caller_id"),
     ("slow_mode_posts", "user_id"),
     ("account_exports", "user_id"),
     // Two-step sign-in's sealed secret, and passkeys.
@@ -689,6 +690,8 @@ async fn an_emptied_account_leaves_nothing_personal_in_any_table(pool: sqlx::PgP
          SELECT $1, 'register' WHERE $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
         "INSERT INTO inbox_items (user_id, message_id, kind) \
          SELECT $1, id, 'mention' FROM messages WHERE channel_id = $2 AND $3::uuid IS NOT NULL",
+        "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \
+         SELECT $2, $1, now(), now() WHERE $3::uuid IS NOT NULL",
     ] {
         sqlx::query(seed)
             .bind(c.s.bob.as_uuid())
