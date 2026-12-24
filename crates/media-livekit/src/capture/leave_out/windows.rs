@@ -8,12 +8,13 @@ use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY,
+    EnumWindows, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOW_DISPLAY_AFFINITY,
 };
 use windows::core::BOOL;
 
-use super::{LeftOut, OurWindow, OurWindows, Shares};
+use super::{CaptureError, LeftOut, OurWindow, OurWindows, Shares};
 
 /// Windows 10 2004, the first that leaves a window out. Before it the same call paints the
 /// window black in every capture instead, hiding what is behind it.
@@ -42,15 +43,17 @@ pub(in crate::capture) fn leave_out() -> Option<LeftOut<'static, ThisProcess>> {
 pub(in crate::capture) struct ThisProcess;
 
 impl OurWindows for ThisProcess {
-    fn all(&self) -> Vec<OurWindow> {
+    fn all(&self) -> Result<Vec<OurWindow>, CaptureError> {
         let mut ours: Vec<OurWindow> = Vec::new();
         // SAFETY: `note` takes the parameter as the list it is, which outlives the call;
         // Windows calls it on this thread, before returning.
-        let listed = unsafe { EnumWindows(Some(note), LPARAM(&raw mut ours as isize)) };
-        if let Err(e) = listed {
-            tracing::warn!(error = %e, "couldn't list this app's windows");
-        }
-        ours
+        unsafe { EnumWindows(Some(note), LPARAM(&raw mut ours as isize)) }
+            .map_err(|e| CaptureError::Failed(e.to_string()))?;
+        Ok(ours)
+    }
+
+    fn is_left_out(&self, id: isize) -> bool {
+        affinity(id).is_ok_and(|now| now == WDA_EXCLUDEFROMCAPTURE)
     }
 
     fn leave_out(&self, id: isize) -> bool {
@@ -64,6 +67,13 @@ impl OurWindows for ThisProcess {
         // It may have closed since.
         let _ = set(id, WDA_NONE);
     }
+}
+
+fn affinity(id: isize) -> windows::core::Result<WINDOW_DISPLAY_AFFINITY> {
+    let mut affinity = 0;
+    // SAFETY: Windows checks the handle; a number of ours to write to.
+    unsafe { GetWindowDisplayAffinity(HWND(id as *mut c_void), &mut affinity) }?;
+    Ok(WINDOW_DISPLAY_AFFINITY(affinity))
 }
 
 fn set(id: isize, affinity: WINDOW_DISPLAY_AFFINITY) -> windows::core::Result<()> {
@@ -107,18 +117,15 @@ fn on_screen(window: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, GetWindowDisplayAffinity, MSG, PM_REMOVE,
-        PeekMessageW, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
     use super::*;
 
     fn affinity(window: HWND) -> WINDOW_DISPLAY_AFFINITY {
-        let mut affinity = 0;
-        // SAFETY: a window of this test, and a number of ours to write to.
-        unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.expect("the window is open");
-        WINDOW_DISPLAY_AFFINITY(affinity)
+        super::affinity(window.0 as isize).expect("the window is open")
     }
 
     /// Run `work` on another thread, as a share does, while this one answers its window's
@@ -167,7 +174,7 @@ mod tests {
     fn a_window_of_no_size_isnt_on_screen_even_if_windows_calls_it_visible() {
         let (window, empty) = (shown(64), shown(0));
         let on_screen = |window: HWND| {
-            let ours = ThisProcess.all();
+            let ours = ThisProcess.all().expect("they are listed");
             let found = ours.iter().find(|w| w.id == window.0 as isize);
             found.expect("it is listed").visible
         };

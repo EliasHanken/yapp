@@ -269,6 +269,25 @@ fn the_author_menu_of_a_message_that_is_deleted_closes(cx: &mut TestAppContext) 
     }
 }
 
+/// Out of sight it would still take what you type.
+#[gpui::test]
+fn the_author_menu_of_a_message_scrolled_out_of_sight_closes(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Member, &["general"]);
+    let general = home.channels[0].id;
+    let mira = person("Mira");
+    let messages = (1..=200).map(|n| message(general, n, &mira, "hello"));
+    let mut o = open(cx, vec![home], messages.collect());
+    open_author_menu(&mut o);
+    o.shell(|s, _, cx| {
+        let list = s.list.as_ref().expect("the channel's");
+        list.state.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| s.person_menu.target().is_none()));
+    assert_eq!(focused(&mut o).as_deref(), Some("Messages"));
+}
+
 #[gpui::test]
 fn the_author_menu_of_a_thread_that_closes_does_too(cx: &mut TestAppContext) {
     let (mut o, ..) = with_mira(cx, Role::Member);

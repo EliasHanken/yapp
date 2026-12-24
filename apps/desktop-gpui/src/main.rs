@@ -94,6 +94,7 @@ mod image_viewer;
 mod image_zoom;
 mod in_browser;
 mod invite_offer;
+mod job;
 mod keeping_out;
 mod keys;
 mod leaving;
