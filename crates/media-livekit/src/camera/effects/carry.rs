@@ -1,11 +1,13 @@
 //! The mask carried along with the person. A mask is made ten times a second, from a
-//! frame that's one to four frames old when it's used; someone who moves has left it by
+//! frame that's one to six frames old when it's used; someone who moves has left it by
 //! then. So each frame finds where the picture near the mask's edge was in the mask's own
 //! frame, and moves the mask by as much.
 //!
-//! Blocks of [`BLOCK`]² pixels are looked for by their detail (light less the light round
-//! about), so a room getting brighter isn't taken for movement. All at the size of
-//! [`Small`](super::scale::Small), into which a new mask is scaled once.
+//! Blocks of [`BLOCK`]² pixels near the mask's edge are looked for by their [`likeness`],
+//! which a room getting brighter doesn't change. Those not found again (what's behind
+//! someone who moved on wasn't to be seen before) and those away from the edge go along
+//! with their neighbours. All at the size of [`Small`](super::scale::Small), into which a
+//! new mask is scaled once.
 
 use super::model::{MASK_H, MASK_W};
 use super::scale::{Taps, around, step};
@@ -17,9 +19,12 @@ const COMPARED: usize = 2 * BLOCK;
 /// people up to about 960 pixels a second at 720p.
 const REACH: i32 = 8;
 /// The farthest a mask is carried.
-const FARTHEST: i32 = 40;
+const FARTHEST: i32 = 64;
 /// A block this alike in place (the sum of its differences) hasn't moved: sensor noise.
 const ALIKE: u32 = (COMPARED * COMPARED) as u32;
+/// A block that differs by more than this everywhere wasn't in the mask's frame. From 8 to
+/// 16 times [`ALIKE`] `edge_check` hardly tells the difference.
+const FOUND: u32 = 12 * ALIKE;
 /// How much better than staying, or than the last place, another must be.
 const STAYS: u32 = 128;
 const FARTHER: u32 = 2;
@@ -57,18 +62,23 @@ pub(super) struct Carrier {
     mask: Vec<f32>,
     cols: Taps,
     rows: Taps,
-    /// The detail of the frame last handed to the model, of the mask's, and of this one.
+    /// The likeness of the frame last handed to the model, of the mask's, and of this one.
     asked: Vec<u8>,
     /// Asked, and no new mask since.
     waiting: bool,
     from: Vec<u8>,
     now: Vec<u8>,
     sums: Vec<u32>,
-    /// Where each block of this frame was in the mask's, and what that was a frame ago.
+    /// Where each block of this frame was in the mask's, and what that was when the model
+    /// was last handed a frame, so many frames ago.
     moved: Vec<Vector>,
-    moved_before: Vec<Vector>,
-    /// As found, before neighbours agree.
-    found: Vec<Vector>,
+    moved_asked: Vec<Vector>,
+    frames_since: i32,
+    /// Where each block of this frame was in the one before.
+    step: Vec<Vector>,
+    /// `moved` as it is being worked out; `None` where it isn't known (yet).
+    found: Vec<Option<Vector>>,
+    agreed: Vec<Option<Vector>>,
     /// The smoothed mask, in place for this frame, and the one before.
     smooth: Vec<f32>,
     smooth_before: Vec<f32>,
@@ -98,8 +108,11 @@ impl Carrier {
             now: vec![0; w * h],
             sums: vec![0; w],
             moved: vec![(0, 0); across * down],
-            moved_before: vec![(0, 0); across * down],
-            found: vec![(0, 0); across * down],
+            moved_asked: vec![(0, 0); across * down],
+            frames_since: 0,
+            step: vec![(0, 0); across * down],
+            found: vec![None; across * down],
+            agreed: vec![None; across * down],
             smooth: vec![0.0; w * h],
             smooth_before: vec![0.0; w * h],
             blocks: vec![Block::Edge; across * down],
@@ -108,9 +121,11 @@ impl Carrier {
         }
     }
 
-    /// The model was handed the frame with this light: the next new mask is of it.
+    /// The model was handed the last frame, with this light: the next new mask is of it.
     pub(super) fn asked(&mut self, light: &[u8]) {
-        detail(light, self.w, self.h, &mut self.sums, &mut self.asked);
+        likeness(light, self.w, self.h, &mut self.sums, &mut self.asked);
+        self.moved_asked.copy_from_slice(&self.moved);
+        self.frames_since = 0;
         self.waiting = true;
     }
 
@@ -123,13 +138,20 @@ impl Carrier {
     /// The smoothed mask for the frame with this light, `mask` being the newest, and what
     /// it says block by block.
     pub(super) fn carry(&mut self, light: &[u8], mask: &[u8]) -> (&[f32], &[Block]) {
-        detail(light, self.w, self.h, &mut self.sums, &mut self.now);
+        likeness(light, self.w, self.h, &mut self.sums, &mut self.now);
+        self.frames_since += 1;
         if self.given != mask {
+            // Places are counted from another frame now: the last step is what this one's
+            // is taken to be, as people go on as they were going.
             self.take(mask);
+            self.track();
         } else {
-            self.moved_before.copy_from_slice(&self.moved);
+            self.step.copy_from_slice(&self.moved);
+            self.track();
+            for (step, now) in self.step.iter_mut().zip(&self.moved) {
+                *step = (now.0 - step.0, now.1 - step.1);
+            }
         }
-        self.track();
         self.mix();
         self.first = false;
         self.sort_blocks();
@@ -161,33 +183,60 @@ impl Carrier {
         let of = if self.waiting { &self.asked } else { &self.now };
         self.from.copy_from_slice(of);
         self.waiting = false;
-        // It's a frame old, most often: people go on as they were going.
-        for (moved, before) in self.moved.iter_mut().zip(&mut self.moved_before) {
-            *moved = (moved.0 - before.0, moved.1 - before.1);
-            *before = (0, 0);
+        for i in 0..self.moved.len() {
+            self.moved[i] = self.since_asked(i);
         }
         if self.first {
+            self.step.fill((0, 0));
             self.moved.fill((0, 0));
             self.blocks.fill(Block::Edge);
         }
     }
 
-    /// Finds where each block with an edge near it was in the mask's frame.
+    /// Where a block of this frame ought to have been when the model was last handed one:
+    /// as far back as its steps go, corrected by what was seen since.
+    fn since_asked(&self, i: usize) -> Vector {
+        let (step, frames) = (self.step[i], self.frames_since - 1);
+        let guess = (step.0 * frames, step.1 * frames);
+        let then = |at: usize, back: i32, blocks: usize| {
+            let back = (back as f32 / BLOCK as f32).round() as i32;
+            (at as i32 + back).clamp(0, blocks as i32 - 1) as usize
+        };
+        let was = then(i / self.across, guess.1, self.down) * self.across
+            + then(i % self.across, guess.0, self.across);
+        let (now, then) = (self.moved[i], self.moved_asked[was]);
+        let seen = (now.0 - then.0, now.1 - then.1);
+        let agrees = (seen.0 - guess.0).abs().max((seen.1 - guess.1).abs()) <= REACH;
+        let since = if agrees { seen } else { guess };
+        (since.0 + step.0, since.1 + step.1)
+    }
+
+    /// Finds where each block was in the mask's frame.
     fn track(&mut self) {
         for i in 0..self.blocks.len() {
             self.found[i] = match self.blocks[i] {
                 Block::Edge => self.find(i % self.across, i / self.across, self.moved[i]),
-                _ => (0, 0),
+                Block::Room | Block::Person => None,
             };
         }
         for i in 0..self.blocks.len() {
-            self.moved[i] = self.agreed(i % self.across, i / self.across);
+            self.agreed[i] = self.found[i].map(|own| self.outvoted(i, own));
+        }
+        // Outwards from the blocks found, as far as a mask is carried.
+        for _ in 0..FARTHEST as usize / BLOCK {
+            self.found.copy_from_slice(&self.agreed);
+            for i in 0..self.blocks.len() {
+                self.agreed[i] = self.found[i].or_else(|| self.beside(i));
+            }
+        }
+        for (moved, agreed) in self.moved.iter_mut().zip(&self.agreed) {
+            *moved = agreed.unwrap_or((0, 0));
         }
     }
 
-    fn find(&self, bx: usize, by: usize, expected: Vector) -> Vector {
+    fn find(&self, bx: usize, by: usize, expected: Vector) -> Option<Vector> {
         if self.w < COMPARED || self.h < COMPARED {
-            return (0, 0);
+            return None;
         }
         let corner =
             |b: usize, len: usize| (b * BLOCK).saturating_sub(BLOCK / 2).min(len - COMPARED) as i32;
@@ -203,7 +252,7 @@ impl Carrier {
         };
         let stayed = difference(here, &self.from[at(x, y)..], self.w);
         if stayed <= ALIKE {
-            return (0, 0);
+            return Some((0, 0));
         }
         let mut best = (stayed.saturating_sub(STAYS), (0, 0));
         // Every other place first, then those right beside the best.
@@ -223,25 +272,36 @@ impl Carrier {
             best.1
         };
         let near = look(expected, REACH, 2);
-        look(near, 1, 1)
+        look(near, 1, 1);
+        (best.0 <= FOUND).then_some(best.1)
     }
 
-    /// Each block moves as the middle one of its neighbours with an edge does: one that
-    /// was mistaken is outvoted, and blocks beside the edge go along with it.
-    fn agreed(&self, bx: usize, by: usize) -> Vector {
-        let (mut xs, mut ys, mut n) = ([0; 9], [0; 9], 0);
-        for near in self.around(bx, by) {
-            if self.blocks[near] == Block::Edge {
-                (xs[n], ys[n]) = self.found[near];
+    /// A block's `own` move if two neighbours moved alike, or else the middle one of all
+    /// of theirs: alone, it was mistaken.
+    fn outvoted(&self, i: usize, own: Vector) -> Vector {
+        let (mut xs, mut ys, mut n, mut alike) = ([0; 9], [0; 9], 0, 0);
+        for near in self.around(i % self.across, i / self.across) {
+            if let Some((x, y)) = self.found[near] {
+                (xs[n], ys[n]) = (x, y);
                 n += 1;
+                alike += u32::from((x - own.0).abs() <= 2 && (y - own.1).abs() <= 2);
             }
         }
-        if n == 0 {
-            return (0, 0);
+        // Itself, and two more.
+        if alike >= 3 {
+            return own;
         }
         xs[..n].sort_unstable();
         ys[..n].sort_unstable();
         (xs[n / 2], ys[n / 2])
+    }
+
+    /// The farthest move of a block's neighbours: what isn't found was hidden by, or is
+    /// part of, the one who moves, not the room that stays.
+    fn beside(&self, i: usize) -> Option<Vector> {
+        self.around(i % self.across, i / self.across)
+            .filter_map(|near| self.found[near])
+            .max_by_key(|v| v.0.abs() + v.1.abs())
     }
 
     /// Mixes the mask, moved to where the person is now, into the smoothed one, moved on
@@ -252,23 +312,17 @@ impl Carrier {
             for bx in 0..self.across {
                 let still = self
                     .around(bx, by)
-                    .all(|i| self.moved[i] == (0, 0) && self.moved_before[i] == (0, 0));
+                    .all(|i| self.moved[i] == (0, 0) && self.step[i] == (0, 0));
                 for y in by * BLOCK..((by + 1) * BLOCK).min(self.h) {
                     for x in bx * BLOCK..((bx + 1) * BLOCK).min(self.w) {
                         let i = y * self.w + x;
                         let (new, old) = if still {
                             (self.mask[i], self.smooth_before[i])
                         } else {
-                            let [mx, my, before_x, before_y] = self.moved_at(x, y);
+                            let [mx, my, step_x, step_y] = self.moved_at(x, y);
                             (
                                 self.sample(&self.mask, x, y, mx, my),
-                                self.sample(
-                                    &self.smooth_before,
-                                    x,
-                                    y,
-                                    mx - before_x,
-                                    my - before_y,
-                                ),
+                                self.sample(&self.smooth_before, x, y, step_x, step_y),
                             )
                         };
                         self.smooth[i] = if self.first {
@@ -283,7 +337,7 @@ impl Carrier {
         }
     }
 
-    /// How far the picture at `x`, `y` moved since the mask's frame, and had a frame ago:
+    /// How far the picture at `x`, `y` moved since the mask's frame, and since the last one:
     /// between the four blocks nearest.
     fn moved_at(&self, x: usize, y: usize) -> [f32; 4] {
         let place = |at: usize, blocks: usize| {
@@ -295,7 +349,7 @@ impl Carrier {
         let (y0, y1, down) = place(y, self.down);
         let of = |bx: usize, by: usize| {
             let i = by * self.across + bx;
-            let (a, b) = (self.moved[i], self.moved_before[i]);
+            let (a, b) = (self.moved[i], self.step[i]);
             [a.0, a.1, b.0, b.1].map(|v| v as f32)
         };
         let (a, b, c, d) = (of(x0, y0), of(x1, y0), of(x0, y1), of(x1, y1));
@@ -372,9 +426,13 @@ fn difference(a: &[u8], b: &[u8], w: usize) -> u32 {
     sum
 }
 
-/// Light less the mean light round about, 128 being none.
-fn detail(light: &[u8], w: usize, h: usize, sums: &mut [u32], out: &mut [u8]) {
+/// What a block is known again by, 128 being nothing special: its detail, which is light
+/// less the mean light round about, and a quarter of how it differs from the whole frame,
+/// which tells one flat thing from another.
+fn likeness(light: &[u8], w: usize, h: usize, sums: &mut [u32], out: &mut [u8]) {
     let row = |y: usize| &light[y * w..][..w];
+    let whole: u32 = light.iter().map(|&v| u32::from(v)).sum();
+    let whole = whole as i32 / light.len() as i32;
     sums.fill(0);
     for y in around(0, ROUND, h) {
         for (s, &v) in sums.iter_mut().zip(row(y)) {
@@ -385,7 +443,8 @@ fn detail(light: &[u8], w: usize, h: usize, sums: &mut [u32], out: &mut [u8]) {
     for (y, out) in out.chunks_exact_mut(w).enumerate() {
         let mut sum: u32 = around(0, ROUND, w).map(|x| sums[x]).sum();
         for (x, (o, &v)) in out.iter_mut().zip(row(y)).enumerate() {
-            *o = (i32::from(v) - (sum as i32 + N / 2) / N + 128).clamp(0, 255) as u8;
+            let (v, near) = (i32::from(v), (sum as i32 + N / 2) / N);
+            *o = (128 + v - near + (v - whole) / 4).clamp(0, 255) as u8;
             let (more, less) = step(x, ROUND, w);
             sum = sum + sums[more] - sums[less];
         }
@@ -449,6 +508,28 @@ mod tests {
             let at = begins(carrier.carry(&light(left, 0), &mask(40)).0);
             assert!(at.abs_diff(left) <= 1, "at {at}, the box at {left}");
         }
+    }
+
+    /// Someone moving on steadily at 6 pixels a frame: a second mask, three frames old, is
+    /// 18 behind, more than is looked for from where things were.
+    #[test]
+    fn a_mask_that_took_several_frames_is_still_put_where_the_person_is() {
+        let mut carrier = Carrier::new(W, H);
+        let at = |n: usize| 10 + 6 * n;
+        carrier.carry(&light(at(0), 0), &mask(at(0)));
+        for n in 1..=3 {
+            carrier.carry(&light(at(n), 0), &mask(at(0)));
+        }
+        carrier.asked(&light(at(3), 0));
+        for n in 4..=5 {
+            carrier.carry(&light(at(n), 0), &mask(at(0)));
+        }
+        let begins = begins(carrier.carry(&light(at(6), 0), &mask(at(3))).0);
+        assert!(
+            begins.abs_diff(at(6)) <= 1,
+            "at {begins}, the box at {}",
+            at(6)
+        );
     }
 
     #[test]

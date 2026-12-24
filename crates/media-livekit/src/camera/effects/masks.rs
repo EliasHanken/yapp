@@ -25,16 +25,25 @@ pub(crate) trait Segmenter: Send {
 /// Makes a segmenter, on the mask thread.
 pub(crate) type MakeSegmenter = Arc<dyn Fn() -> Result<Box<dyn Segmenter>, String> + Send + Sync>;
 
-/// A mask, and when the frame it was made from was captured.
+/// The frame a mask is made from.
+#[derive(Clone, Copy)]
+pub(crate) struct Of {
+    /// When it was captured.
+    pub(crate) at: Instant,
+    /// Which framing it has: a mask fits no frame of another one.
+    pub(crate) framing: u64,
+}
+
+/// A mask, and the frame it was made from.
 pub(crate) struct Mask {
     pub(crate) pixels: Vec<u8>,
-    pub(crate) of: Instant,
+    pub(crate) of: Of,
 }
 
 #[derive(Default)]
 struct Slots {
-    /// The newest picture handed over and not yet taken, and its frame's time.
-    input: Option<(Vec<f32>, Instant)>,
+    /// The newest picture handed over and not yet taken, and its frame.
+    input: Option<(Vec<f32>, Of)>,
     /// The thread is making a mask.
     busy: bool,
     /// The newest mask, not yet taken.
@@ -82,8 +91,8 @@ impl MaskThread {
         !slots.busy && slots.input.is_none() && slots.broken.is_none()
     }
 
-    /// Hand over a picture, from a frame captured `of`; it replaces one not yet taken.
-    pub(crate) fn offer(&self, input: Vec<f32>, of: Instant) {
+    /// Hand over a picture, made from the frame `of`; it replaces one not yet taken.
+    pub(crate) fn offer(&self, input: Vec<f32>, of: Of) {
         self.shared.lock().input = Some((input, of));
         self.shared.wake.notify_one();
     }

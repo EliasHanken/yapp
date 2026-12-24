@@ -18,8 +18,11 @@ use scene::{H, Scene, Shot, W, scenes};
 
 /// Frames of each scene, 30 a second.
 const FRAMES: usize = 40;
-/// A mask is made from every third frame (10 a second) and used from the next one.
+/// A mask is made from every third frame (10 a second).
 const EVERY: usize = 3;
+/// How many frames later it's there: one where a mask takes less than 33 ms, as on the
+/// reference Mac when it isn't busy; more where it takes longer.
+const LATER: [usize; 3] = [1, 2, 3];
 /// Frames before scoring starts: the mask settles.
 const SETTLE: usize = 6;
 /// The frame pictures are drawn of.
@@ -56,19 +59,22 @@ fn measure_camera_edges() {
     let pictures = std::env::var_os("YAPP_EDGE_PICTURES").map(PathBuf::from);
     let mut model = Selfie::load().expect("the model loads");
     println!(
-        "{:<16}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
+        "{:<17}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
         "", "off", "jagged", "shown", "lost", "halo", "fringe", "flicker", "ms"
     );
     for scene in scenes() {
         let take = Take::new(&scene, &mut model);
-        let (score, ms) = scored(&take, pictures.as_deref());
-        let numbers: String = score.values().iter().map(|v| format!("{v:>8.2}")).collect();
-        println!("{:<16}{numbers}{ms:>8.2}", take.name);
+        for later in LATER {
+            let (score, ms) = scored(&take, later, pictures.as_deref());
+            let numbers: String = score.values().iter().map(|v| format!("{v:>8.2}")).collect();
+            println!("{:<16}{later}{numbers}{ms:>8.2}", take.name);
+        }
     }
 }
 
-/// The mean score over a take, and the median time for a blurred frame.
-fn scored(take: &Take, pictures: Option<&Path>) -> (Score, f64) {
+/// The mean score over a take with masks there `later`, in frames, and the median time for
+/// a blurred frame.
+fn scored(take: &Take, later: usize, pictures: Option<&Path>) -> (Score, f64) {
     let (black, white, image) = (flat(16), flat(235), backdrop());
     let blur = || Background::Blur { radius: STRONG };
     let looks = [
@@ -84,21 +90,25 @@ fn scored(take: &Take, pictures: Option<&Path>) -> (Score, f64) {
     let mut before: Option<Vec<f32>> = None;
     let (mut total, mut times) = (Score::default(), Vec::new());
     for (n, shot) in take.shots.iter().enumerate() {
+        let mask = n.checked_sub(later).map(|n| &take.masks[n / EVERY]);
         for ((compositor, look), out) in compositors.iter_mut().zip(&looks).zip(&mut outs) {
-            if let Some(last) = n.checked_sub(1) {
-                let from = Instant::now();
-                compositor.composite(&shot.frame, &take.masks[last / EVERY], look, out);
-                if matches!(look, Background::Blur { .. }) {
-                    times.push(from.elapsed().as_secs_f64() * 1e3);
+            match mask {
+                Some(mask) => {
+                    let from = Instant::now();
+                    compositor.composite(&shot.frame, mask, look, out);
+                    if matches!(look, Background::Blur { .. }) {
+                        times.push(from.elapsed().as_secs_f64() * 1e3);
+                    }
                 }
+                None => compositor.fully(&shot.frame, look, out),
             }
             if n.is_multiple_of(EVERY) {
-                compositor.asked(&shot.frame);
+                compositor.asked();
             }
         }
-        if n == 0 {
+        let Some(mask) = mask else {
             continue;
-        }
+        };
         let made = Made {
             matte: matte_of(&outs[0], &outs[1]),
             blurred: &outs[2],
@@ -109,9 +119,9 @@ fn scored(take: &Take, pictures: Option<&Path>) -> (Score, f64) {
             total.add(score(shot, &made, &room, &image, past));
         }
         if let (Some(folder), DRAWN) = (pictures, n) {
-            let file = |kind| folder.join(format!("{}-{kind}.bmp", take.name));
+            let file = |kind| folder.join(format!("{}-{later}-{kind}.bmp", take.name));
             save(&file("camera"), &shot.frame);
-            save_mask(&file("mask"), &take.masks[(n - 1) / EVERY]);
+            save_mask(&file("mask"), mask);
             save(&file("blur"), made.blurred);
             save(&file("image"), made.pictured);
         }

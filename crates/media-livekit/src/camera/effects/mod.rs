@@ -12,10 +12,11 @@
 //! **Never unblurred.** Only [`CameraLook::None`], chosen by the person, sends frames
 //! as captured. Otherwise a frame goes out composited with a mask made from a frame at
 //! most [`ladder::FRESH`] (250 ms) older, or else *fully* blurred (an image background:
-//! the image alone): before the first mask, when masks come late, when the segmenter is
-//! stuck, failed or panicked, after giving up, and right after switching from None. So
-//! the room is never sent without the effect, whatever the mask thread does; the tests
-//! in `tests.rs` check that against slow, stuck, panicking and silent segmenters.
+//! the image alone): before the first mask, after the frame's size changed, when masks
+//! come late, when the segmenter is stuck, failed or panicked, after giving up, and right
+//! after switching from None. So the room is never sent without the effect, whatever the
+//! mask thread does; the tests in `tests.rs` check that against slow, stuck, panicking
+//! and silent segmenters.
 
 mod blur;
 mod carry;
@@ -32,7 +33,7 @@ mod scale;
 mod tests;
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use livekit::webrtc::prelude::VideoBuffer;
 use yapp_client_core::call::{BackgroundPicture, BlurStrength, CameraEffectFallback, CameraLook};
@@ -40,7 +41,7 @@ use yapp_client_core::call::{BackgroundPicture, BlurStrength, CameraEffectFallba
 use compositor::{Background, Compositor, LIGHT, STRONG, model_input};
 pub(crate) use frame::I420;
 use ladder::{FRESH, Ladder, STEPS};
-use masks::{MakeSegmenter, Mask, MaskThread};
+use masks::{MakeSegmenter, Mask, MaskThread, Of};
 use model::{MASK_H, MASK_W, Selfie};
 
 /// The look for a camera's frames, shared by the call (which sets it) and each camera's
@@ -100,9 +101,15 @@ pub(crate) struct Effects {
     masks: Option<MaskThread>,
     /// The newest mask taken from the thread.
     mask: Option<Mask>,
+    /// The size frames are captured and worked on at, and how often that changed: what a
+    /// mask must have been made of to be used.
+    sizes: [(usize, usize); 2],
+    framing: u64,
     /// When the mask thread may next be handed a picture.
     next_input: Option<Instant>,
     ladder: Ladder,
+    /// How long it is since a moment: tests say so themselves.
+    took: fn(Instant) -> Duration,
     compositor: Option<Compositor>,
     /// The background picture at the frame's size.
     image: Option<I420>,
@@ -122,7 +129,10 @@ impl Effects {
             make,
             masks: None,
             mask: None,
+            sizes: [(0, 0); 2],
+            framing: 0,
             next_input: None,
+            took: |from| from.elapsed(),
             ladder: Ladder::default(),
             compositor: None,
             image: None,
@@ -163,10 +173,11 @@ impl Effects {
         }
         let step = self.ladder.step();
         let max = step.unwrap_or(STEPS[STEPS.len() - 1]).max;
+        let began = Instant::now();
         if !self.frame.copy_from(buffer, max) {
             return Applied::Nothing;
         }
-        self.fit();
+        self.fit((buffer.width() as usize, buffer.height() as usize));
         let mut asked = false;
         if let Some(step) = step {
             let make = &self.make;
@@ -175,19 +186,22 @@ impl Effects {
                 .get_or_insert_with(|| MaskThread::start(make.clone()));
             let idle = masks.idle();
             // Taken before the next one is asked for, so none is lost or mixed up.
-            if let Some(mask) = masks.take() {
+            if let Some(mask) = masks.take()
+                && mask.of.framing == self.framing
+            {
                 self.mask = Some(mask);
             }
             if idle && self.next_input.is_none_or(|due| now >= due) {
                 let mut input = vec![0.0; MASK_W * MASK_H * 3];
                 model_input(&self.frame, &mut input);
-                masks.offer(input, now);
+                let framing = self.framing;
+                masks.offer(input, Of { at: now, framing });
                 self.next_input = Some(now + step.every);
                 asked = true;
             }
         }
         let fresh = match (&self.mask, step) {
-            (Some(mask), Some(_)) => now.saturating_duration_since(mask.of) <= FRESH,
+            (Some(mask), Some(_)) => now.saturating_duration_since(mask.of.at) <= FRESH,
             _ => false,
         };
         self.ladder.note(now, !fresh);
@@ -212,8 +226,9 @@ impl Effects {
         }
         if asked {
             // After the mask in hand was used, which is of the frame asked about before.
-            compositor.asked(&self.frame);
+            compositor.asked();
         }
+        self.ladder.spent((self.took)(began));
         Applied::Made(&self.out)
     }
 
@@ -235,9 +250,17 @@ impl Effects {
         self.next_input = None;
     }
 
-    /// The compositor and the background picture at the frame's size.
-    fn fit(&mut self) {
+    /// The compositor and the background picture at the size of the frame, which was
+    /// `captured` at another perhaps. Once either changes, no mask made before is used:
+    /// its outline would lie elsewhere on the new picture and let the room through.
+    fn fit(&mut self, captured: (usize, usize)) {
         let size = (self.frame.width, self.frame.height);
+        if self.sizes != [captured, size] {
+            self.sizes = [captured, size];
+            self.framing += 1;
+            self.mask = None;
+            self.next_input = None;
+        }
         if self.compositor.as_ref().map(Compositor::size) != Some(size) {
             self.compositor = Some(Compositor::new(size.0, size.1));
             self.out = I420::new(size.0, size.1);

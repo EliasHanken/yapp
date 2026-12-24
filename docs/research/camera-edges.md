@@ -19,7 +19,7 @@ open: "edges not good enough (add the bilateral filter, then try PP-HumanSeg)".
 
 | Step | How | Where |
 |---|---|---|
-| The mask goes along with the person | Blocks near the edge are looked for in the frame the mask was made of, by their detail and not their brightness; the mask is moved by as much | `carry.rs` |
+| The mask goes along with the person | Blocks near the edge are looked for in the frame the mask was made of, by their detail and how they differ from the whole picture, not their brightness; the mask is moved by as much. Where a block isn't found again, its neighbours' movement counts | `carry.rs` |
 | Steady when still, quick when not | The newest mask is mixed in by 25% a frame where it hardly differs, up to 62% where it does | `carry.rs` |
 | The edge follows the picture | A guided filter on light and both colours, at a quarter of the frame's size, its fits scaled up and applied to the frame's own pixels | `matte.rs` |
 | When in doubt, room | The soft edge's middle moved from 128 to 140 of 255; blocks without an edge near them are never fitted, so nothing in the room can show through | `matte.rs` |
@@ -43,26 +43,58 @@ takes these drawings for people. 34 frames a scene count, with a sensor's noise.
 
 ## Numbers
 
-Before / after, `mac-m5pro`, release, the same frames and masks for both:
+Before / after, `mac-m5pro`, release, the same frames and masks for both. **These are the
+best case**: each mask is there one frame after the one it was made of, which takes a mask
+in under 33 ms.
 
 | Scene | off | jagged | shown | lost | halo | fringe | flicker |
 |---|---|---|---|---|---|---|---|
 | dim, still | 5.9 / **1.6** | 2.5 / **1.7** | 1.32 / **0.02** | 0.15 / 0.18 | 7.7 / **1.1** | 4.2 / **1.7** | 0.7 / 1.5 |
 | light, still | 10.8 / **7.9** | 1.8 / **0.7** | 0.54 / **0.12** | 4.3 / 4.2 | 22.2 / **2.7** | 6.1 / **4.9** | 0.3 / 0.4 |
 | alike, still | 6.5 / **0.9** | 2.9 / **0.8** | 1.18 / **0.36** | 0.27 / 0.03 | 5.4 / **1.2** | 4.4 / **2.0** | 0.5 / 0.9 |
-| dim, swaying | 8.8 / **1.4** | 2.2 / **1.2** | 3.31 / **0.07** | 1.57 / 0.12 | 7.0 / **1.1** | 8.0 / **1.7** | 23.5 / **5.9** |
-| light, swaying | 12.2 / **7.2** | 2.5 / **1.0** | 2.21 / **0.30** | 3.7 / 2.8 | 21.3 / **2.5** | 9.4 / **5.0** | 25.4 / **9.6** |
-| light, leaning | 17.1 / **1.6** | 2.3 / **0.8** | 11.85 / **0.60** | 11.0 / 0.5 | 23.3 / **2.7** | 10.8 / **2.0** | 74.0 / **8.7** |
+| dim, swaying | 8.8 / **1.4** | 2.2 / **1.3** | 3.31 / **0.05** | 1.57 / 0.13 | 7.0 / **1.1** | 8.0 / **1.7** | 23.5 / **5.7** |
+| light, swaying | 12.2 / **7.2** | 2.5 / **0.9** | 2.21 / **0.30** | 3.7 / 2.8 | 21.3 / **2.5** | 9.4 / **5.0** | 25.4 / **9.6** |
+| light, leaning | 17.1 / **1.0** | 2.3 / **0.7** | 11.85 / **0.27** | 11.0 / 0.03 | 23.3 / **2.3** | 10.8 / **1.7** | 74.0 / **5.7** |
+
+### A mask that takes longer
+
+On a busy or slower computer a mask takes 40 to 100 ms and is two or three frames late.
+Still pictures hardly change with it (0.01 in any column after, 0.05 before). For those who
+move, before / after:
+
+| Scene | Frames late | off | shown | lost | halo | flicker |
+|---|---|---|---|---|---|---|
+| dim, swaying | 1 | 8.8 / **1.4** | 3.31 / **0.05** | 1.57 / 0.13 | 7.0 / **1.1** | 23.5 / **5.7** |
+| | 2 | 10.8 / **1.5** | 4.37 / **0.05** | 2.58 / 0.14 | 6.8 / **1.1** | 24.2 / **5.7** |
+| | 3 | 12.8 / **1.4** | 5.43 / **0.06** | 3.60 / 0.13 | 6.6 / **1.1** | 24.2 / **5.7** |
+| light, swaying | 1 | 12.2 / **7.2** | 2.21 / **0.30** | 3.73 / 2.81 | 21.3 / **2.5** | 25.4 / **9.6** |
+| | 2 | 13.8 / **7.2** | 3.02 / **0.31** | 4.56 / 2.78 | 20.8 / **2.5** | 25.7 / **9.7** |
+| | 3 | 15.3 / **7.2** | 3.81 / **0.29** | 5.39 / 2.85 | 20.4 / **2.6** | 25.4 / **9.7** |
+| light, leaning | 1 | 17.1 / **1.0** | 11.85 / **0.27** | 10.95 / 0.03 | 23.3 / **2.3** | 74.0 / **5.7** |
+| | 2 | 19.2 / **1.0** | 16.71 / **0.25** | 15.77 / 0.03 | 22.4 / **2.3** | 72.2 / **5.7** |
+| | 3 | 20.4 / **1.2** | 21.31 / **0.27** | 20.34 / 0.27 | 21.9 / **2.4** | 72.8 / **7.7** |
+
+The first version of the carrying expected one frame of movement whatever a mask took.
+Leaning over, that was off by 1.6, 3.1 and 9.1 pixels at one, two and three frames, and
+showed 0.6, 1.5 and 8.6 of the room. Three things changed:
+- The movement expected is what was seen since the mask's frame, however many frames.
+- A block that isn't found again takes its neighbours' movement instead of none. That is
+  the wall behind someone who has just moved off it.
+- A block is also known by how light it is against the whole picture, so a plain jumper
+  isn't taken for a plain wall.
 
 Read with care:
 - In "light" most of what's off is the raised hand, which the model doesn't see. No
   filter can give back what the mask never had.
 - Flicker rises a little in still pictures (about one level of 255): the edge now follows
   the frame's own pixels, and their noise with them.
+- How alike a block must be to count as found was chosen on these same scenes (2, 4, 6, 8, 12
+  and 16 levels a pixel were tried, and no limit; 8 to 16 hardly differ, 12 is used). Other
+  pictures may do less well.
 
 ### Step by step
 
-The prototype, one step after another (off / shown / halo):
+The first prototype, one step after another, masks one frame late (off / shown / halo):
 
 | Scene | before | guided by light | and by colour | blur weighed | mask carried |
 |---|---|---|---|---|---|
@@ -81,25 +113,25 @@ window. Cleaning the edge pixels' own colour wasn't needed after the edge moved 
 
 ## Time
 
-One 720p frame with strong blur and a person in it, one thread, release, on `mac-m5pro`
-while other builds ran (load average 14 to 19). Before and after took turns on the same
-frames:
+One 720p frame with strong blur and a person in it, one thread, release, on `mac-m5pro`.
+Before and after took turns on the same frames, at a calmer moment:
 
 | | before | after | the plan's target |
 |---|---|---|---|
-| still, median | 2.0–2.4 ms | 2.9–3.5 ms | ≤ 4 ms |
-| leaning over, median | 2.3 ms | 3.9 ms | ≤ 4 ms |
+| still, median (p99) | 2.0 ms (2.4) | 3.0 ms (3.6) | ≤ 4 ms |
+| leaning over, median (p99) | 2.0 ms (2.4) | 3.7 ms (4.2) | ≤ 4 ms |
 
-The six scenes one by one took 3.6 to 4.3 ms in the busiest run, so on a loaded Mac it's at
-the target, not well inside it. Through the real stage, with generated frames that have no
-person in them (`bench_camera_effects`): strong blur 3.2 ms, light 3.1, a picture 1.6; the
-whole effect at 30 frames and 10 masks a second takes 25% of a core (27% on 2026-12-21, on
-a quieter Mac; the plan allows 35%).
+**With other builds running it's over the target:** the six scenes one by one took 4.7 to
+6.2 ms (load average about 19). Through the real stage in that same run, with generated
+frames that have no person in them (`bench_camera_effects`): strong blur 4.1 ms, light 4.2,
+a picture 2.1, and a mask 25 ms (one in a hundred 64). The whole effect at 30 frames and
+10 masks a second took 23% of a core; the plan allows 35%.
 
-**A slower PC, guessed:** two to three times as long, so 8 to 12 ms a frame, where the plan
-wants at most 8 on Windows and calls 12 a failure. That needs measuring on one. The ladder
-steps down when *masks* are late, to 640×360 at last, which makes a frame about four times
-cheaper; it doesn't watch the compositor's own time, as it didn't before.
+**A slower PC, guessed:** two to three times as long as in that table, so 6 to 11 ms a
+frame, where the plan wants at most 8 on Windows and calls 12 a failure. That needs
+measuring on one. The ladder now watches this too: when more than one frame in ten over
+three seconds takes longer than 8 ms, the picture goes to 640×360, about four times cheaper,
+and stays there. An unoptimised build is slower still, so expect that step in one.
 
 ## Vision on macOS, looked into and not built
 
@@ -130,3 +162,4 @@ Swift program on this Mac, on 1280×720 NV12 frames, one at a time, while other 
   The drawings have none of these.
 - Windows and slower machines, for time.
 - The smaller picture (640×360) by score; only that it works.
+- The step to it on a computer that really is too slow; the test makes the time up.

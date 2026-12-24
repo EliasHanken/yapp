@@ -4,6 +4,9 @@
 //! A frame is late when the newest mask is older than [`FRESH`]: it goes out fully
 //! blurred. Frames are counted in windows of [`WINDOW`]; a window with more than one
 //! late frame in [`LATE_SHARE`] steps down: masks less often, then a smaller picture.
+//! A frame is slow when working on it took longer than [`BUDGET`]; a window with as many
+//! slow frames goes straight to the smaller picture, as fewer masks don't make a frame
+//! cheaper. Slow at that size too changes nothing more: the picture is as good as it gets.
 //! Past the last step the effect gives up: every frame fully blurred, the app told why,
 //! and another try after a cool-down of 30 s, doubling each time up to five minutes. A
 //! segmenter that fails or panics gives up at once, the same way. None of this ever
@@ -19,6 +22,8 @@ pub(crate) const FRESH: Duration = Duration::from_millis(250);
 pub(crate) const WINDOW: Duration = Duration::from_secs(3);
 /// A window with more late frames than one in this many steps down.
 const LATE_SHARE: u32 = 10;
+/// The longest a frame may take on the camera's thread, by the plan's target for Windows.
+pub(crate) const BUDGET: Duration = Duration::from_millis(8);
 /// The first cool-down after giving up, and the longest.
 pub(crate) const COOL_DOWN: Duration = Duration::from_secs(30);
 pub(crate) const COOL_DOWN_MAX: Duration = Duration::from_secs(300);
@@ -56,10 +61,11 @@ pub(crate) struct Ladder {
     gave_up: Option<CameraEffectFallback>,
     retry_at: Option<Instant>,
     cool_down: Duration,
-    /// The window being counted: when it began, frames in it, late ones.
+    /// The window being counted: when it began, frames in it, late ones, slow ones.
     window: Option<Instant>,
     seen: u32,
     late: u32,
+    slow: u32,
 }
 
 impl Default for Ladder {
@@ -72,6 +78,7 @@ impl Default for Ladder {
             window: None,
             seen: 0,
             late: 0,
+            slow: 0,
         }
     }
 }
@@ -99,19 +106,32 @@ impl Ladder {
         }
         let start = *self.window.get_or_insert(now);
         if now.duration_since(start) >= WINDOW {
-            let too_late = self.late * LATE_SHARE > self.seen;
+            let too_many = |frames: u32| frames * LATE_SHARE > self.seen;
+            let (late, slow) = (too_many(self.late), too_many(self.slow));
             self.window = Some(now);
-            (self.seen, self.late) = (0, 0);
-            if too_late {
-                self.step += 1;
-                if self.step == STEPS.len() {
-                    self.give_up(now, CameraEffectFallback::TooSlow);
-                    return;
-                }
+            (self.seen, self.late, self.slow) = (0, 0, 0);
+            self.step += usize::from(late);
+            if let (true, Some(smaller)) = (slow, self.smaller_picture()) {
+                self.step = smaller;
+            }
+            if self.step == STEPS.len() {
+                self.give_up(now, CameraEffectFallback::TooSlow);
+                return;
             }
         }
         self.seen += 1;
         self.late += u32::from(late);
+    }
+
+    /// Working on the frame last noted took `time`.
+    pub(crate) fn spent(&mut self, time: Duration) {
+        self.slow += u32::from(time > BUDGET);
+    }
+
+    /// The first step from here with a smaller picture.
+    fn smaller_picture(&self) -> Option<usize> {
+        let now = STEPS.get(self.step)?.max;
+        STEPS.iter().position(|step| step.max.0 < now.0)
     }
 
     /// The segmenter failed or panicked at `now`.
@@ -205,6 +225,42 @@ mod tests {
         for _ in 0..6 {
             ladder.failed(at);
             assert!(ladder.retry_due(at + COOL_DOWN_MAX));
+        }
+    }
+
+    /// Frames at 30 a second for `long`, every `slow_every`th over the budget (0: none).
+    fn slow_frames(ladder: &mut Ladder, at: &mut Instant, long: Duration, slow_every: u32) {
+        let end = *at + long;
+        let mut n = 0;
+        while *at < end {
+            n += 1;
+            ladder.note(*at, false);
+            let slow = slow_every > 0 && n % slow_every == 0;
+            ladder.spent(if slow { BUDGET * 3 / 2 } else { BUDGET / 2 });
+            *at += FRAME;
+        }
+    }
+
+    #[test]
+    fn a_slow_frame_now_and_then_changes_nothing() {
+        let (mut ladder, mut at) = (Ladder::default(), Instant::now());
+        slow_frames(&mut ladder, &mut at, Duration::from_secs(60), 12);
+        assert_eq!(ladder.step(), Some(STEPS[0]));
+    }
+
+    #[test]
+    fn frames_too_slow_for_a_window_make_the_picture_smaller_for_good() {
+        let (mut ladder, mut at) = (Ladder::default(), Instant::now());
+        slow_frames(&mut ladder, &mut at, WINDOW - FRAME, 1);
+        assert_eq!(ladder.step(), Some(STEPS[0]), "not before a whole window");
+        slow_frames(&mut ladder, &mut at, 3 * FRAME, 1);
+        // Fewer masks wouldn't make a frame any cheaper: straight to fewer pixels.
+        assert_eq!(ladder.step(), Some(STEPS[2]));
+        assert_eq!(ladder.fallback(), Some(CameraEffectFallback::Reduced));
+        // Fast enough now, or still not: it stays, neither back up nor given up.
+        for slow_every in [0, 1] {
+            slow_frames(&mut ladder, &mut at, 3 * WINDOW, slow_every);
+            assert_eq!(ladder.step(), Some(STEPS[2]));
         }
     }
 

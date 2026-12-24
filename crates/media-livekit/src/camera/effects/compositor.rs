@@ -43,6 +43,7 @@ fn scaled(radius: usize, lines: usize) -> usize {
 pub(crate) struct Compositor {
     w: usize,
     h: usize,
+    /// The frame being worked on, or the last one.
     small: Small,
     carrier: Carrier,
     matte: Matte,
@@ -89,9 +90,8 @@ impl Compositor {
         (self.w, self.h)
     }
 
-    /// The model was just handed `frame`: the next new mask is of it.
-    pub(crate) fn asked(&mut self, frame: &I420) {
-        self.small.copy_from(frame);
+    /// The model was handed the frame just worked on: the next new mask is of it.
+    pub(crate) fn asked(&mut self) {
         self.carrier.asked(&self.small.y);
     }
 
@@ -152,6 +152,7 @@ impl Compositor {
         assert_eq!((frame.width, frame.height), (self.w, self.h));
         assert_eq!((out.width, out.height), (self.w, self.h));
         self.carrier.start_over();
+        self.small.copy_from(frame);
         match *background {
             Background::Image(image) => {
                 out.y.copy_from_slice(&image.y);
@@ -159,7 +160,6 @@ impl Compositor {
                 out.v.copy_from_slice(&image.v);
             }
             Background::Blur { radius } => {
-                self.small.copy_from(frame);
                 self.room.blur(&self.small, scaled(radius, self.h), |_| 0);
                 self.room_rows.iter_mut().for_each(RowCache::reset);
                 for (p, width) in [(0, self.w), (1, self.w / 2), (2, self.w / 2)] {
@@ -423,10 +423,10 @@ mod tests {
             let frame = noisy(w, h, 1);
             let mut out = I420::new(w, h);
             let mut c = Compositor::new(w, h);
-            c.asked(&frame);
             for edge in [100, 200] {
                 let look = Background::Blur { radius: STRONG };
                 c.composite(&frame, &toothed(edge), &look, &mut out);
+                c.asked();
             }
         }
     }
