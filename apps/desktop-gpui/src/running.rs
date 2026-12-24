@@ -143,11 +143,13 @@ pub struct RunPanel {
     client: ClientHandle,
     me: UserId,
     target: RunTarget,
+    /// Counts the times everything here was asked for ([`Self::load`]), so an older answer
+    /// never replaces a newer one. Those below that end in `asks` count what's also asked for
+    /// by itself, likewise.
+    loads: u64,
     members: Remote<Vec<MemberDto>>,
     channel_members: Option<Remote<Vec<UserDto>>>,
-    /// Counts the times they were asked for, so an older answer never replaces a newer one.
     channel_asks: u64,
-    /// Counts what was asked for `members`, likewise.
     people_asks: u64,
     /// The workspace's roles, on a server that has custom ones.
     roles: Vec<RoleDto>,
@@ -171,8 +173,11 @@ pub struct RunPanel {
     bans: Option<Remote<Vec<BanDto>>>,
     log: Option<Remote<AuditLogResponse>>,
     log_kinds: moderation::LogKinds,
+    log_asks: u64,
     /// The open reports shown to you, for those who work them.
     reports: Option<Remote<Vec<ReportGroupDto>>>,
+    /// Bans, the log and reports together.
+    moderation_asks: u64,
     /// Time-outs, the lockdown, held messages and the word filter (beta slice 5b).
     peace: peace::PeaceState,
     /// The workspace's custom emoji, for the owner and admins.
@@ -288,7 +293,9 @@ impl RunPanel {
             bans: None,
             log: None,
             log_kinds: moderation::LogKinds::default(),
+            log_asks: 0,
             reports: None,
+            moderation_asks: 0,
             peace,
             emoji: None,
             emoji_name,
@@ -298,6 +305,7 @@ impl RunPanel {
             setup: setup::Setup::default(),
             tz: TimeZone::system(),
             target,
+            loads: 0,
             members: Remote::Loading,
             roles: Vec::new(),
             looks: HashMap::new(),
@@ -495,9 +503,11 @@ impl RunPanel {
         let client = self.client.clone();
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
+        self.loads += 1;
         self.channel_asks += 1;
         self.people_asks += 1;
-        let (this_ask, people_ask) = (self.channel_asks, self.people_asks);
+        let (this_load, channel_ask, people_ask) =
+            (self.loads, self.channel_asks, self.people_asks);
         let (invites, emoji) = (
             self.target.standing.may(Power::ManageInvites),
             self.target.standing.may(Power::ManageEmoji),
@@ -540,12 +550,15 @@ impl RunPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if this_load != this.loads {
+                    return;
+                }
                 match result {
                     Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
                         if people_ask == this.people_asks {
                             this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         }
-                        if this_ask == this.channel_asks {
+                        if channel_ask == this.channel_asks {
                             this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         }
                         this.invite_form.set_allowed(sign_up);
