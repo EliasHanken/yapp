@@ -7,8 +7,10 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::types::Uuid;
+use sqlx::{PgPool, PgTransaction};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use yapp_domain::{ChannelId, Seq};
@@ -20,6 +22,22 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 
 pub const PW: &str = "pw-test-123";
+
+/// How long a test waits for what should happen before it says it didn't: far longer than it
+/// takes, on a busy machine too. Nothing that goes well takes this long.
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Whether `check` comes true within [`PATIENCE`].
+pub async fn comes_true(mut check: impl AsyncFnMut() -> bool) -> bool {
+    let give_up = Instant::now() + PATIENCE;
+    while !check().await {
+        if Instant::now() > give_up {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    true
+}
 
 /// An HTTP client for tests. reqwest is built with rustls and no default crypto provider
 /// (slice 10), so every client is given its TLS configuration explicitly.
@@ -120,6 +138,75 @@ impl Ctx {
             .send()
             .await
             .unwrap()
+    }
+}
+
+/// Two requests at once, met where the test wants them to: it holds a row both need, and lets
+/// go once they wait. By chance they'd nearly always miss each other, and the test would say
+/// nothing about what keeps them apart.
+impl Ctx {
+    /// The rows `sql` locks for `ids`, as a change in flight holds them.
+    pub async fn hold(&self, sql: &'static str, ids: &[Uuid]) -> PgTransaction<'static> {
+        let mut held = self.pool.begin().await.unwrap();
+        let rows = sqlx::query(sql).bind(ids).fetch_all(&mut *held).await;
+        assert!(!rows.unwrap().is_empty(), "nothing to hold: {sql}");
+        held
+    }
+
+    /// Wait until a query waits for a row another holds.
+    pub async fn someone_waits(&self) {
+        self.so_many_wait(1).await;
+    }
+
+    /// [`Self::someone_waits`], for `many` queries at once.
+    pub async fn so_many_wait(&self, many: i64) {
+        let waiting = async || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+        };
+        let enough = comes_true(async || waiting().await >= many).await;
+        assert!(enough, "too few wait for a row");
+    }
+
+    /// `first`, then `second`, which starts while `first` waits for what's `held` and ends up
+    /// waiting too. Whoever takes the row for themselves gets it in that order.
+    pub async fn one_behind_the_other<A, B>(
+        &self,
+        held: PgTransaction<'static>,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        let second = async {
+            self.someone_waits().await;
+            second.await
+        };
+        let let_go = async {
+            self.so_many_wait(2).await;
+            held.commit().await.unwrap();
+        };
+        let (first, second, ()) = tokio::join!(first, second, let_go);
+        (first, second)
+    }
+
+    /// `slow` gets stuck on what's `held`, and all of `meanwhile` happens before it goes on.
+    pub async fn overtaken<A, B>(
+        &self,
+        held: PgTransaction<'static>,
+        slow: impl Future<Output = A>,
+        meanwhile: impl Future<Output = B>,
+    ) -> (A, B) {
+        let overtaking = async {
+            self.someone_waits().await;
+            let done = meanwhile.await;
+            held.commit().await.unwrap();
+            done
+        };
+        tokio::join!(slow, overtaking)
     }
 }
 

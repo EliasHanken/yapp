@@ -706,19 +706,7 @@ async fn a_session_ended_meanwhile_adds_nothing(pool: PgPool) {
         .unwrap();
     let sign_out = async {
         // Until the finish is past its own look at the session, waiting for the account.
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&c.pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        c.someone_waits().await;
         sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1")
             .bind(c.s.bob.as_uuid())
             .execute(&mut *tx)

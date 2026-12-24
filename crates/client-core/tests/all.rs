@@ -55,6 +55,7 @@ mod reactions;
 mod reading;
 mod recovery;
 mod reminders;
+mod renewing;
 mod replies;
 mod reports;
 mod role_rules;

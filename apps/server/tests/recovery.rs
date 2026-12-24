@@ -508,19 +508,7 @@ async fn a_code_used_during_a_password_change_finds_itself_ended(pool: PgPool) {
     let recovering = c.recover("dana", &dana.codes[0], NEW_PW);
     let ending = async {
         // The recovery has reached the account and waits for it.
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
-                 WHERE NOT l.granted AND a.datname = current_database()",
-            )
-            .fetch_one(&c.pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        c.someone_waits().await;
         sqlx::query("DELETE FROM recovery_codes WHERE used_at IS NULL")
             .execute(&mut *change)
             .await

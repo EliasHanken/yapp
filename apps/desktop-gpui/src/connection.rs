@@ -3,12 +3,71 @@
 //! listened, or among events that were dropped, never comes: then it asks the client
 //! ([`Shell::follow_connection`]). Either way a change goes through here, and once.
 
-use gpui::Context;
+use std::time::Duration;
+
+use gpui::{Context, Task};
 use yapp_client_core::ConnectionState;
+use yapp_domain::Status;
 
 use crate::shell::Shell;
 
+/// How long the connection may be gone before that's shown: it's often back by then.
+pub(crate) const SHORT_DROP: Duration = Duration::from_secs(2);
+
+/// The connection was lost only just.
+pub(crate) struct ShortDrop {
+    /// What it was, which is shown still.
+    before: ConnectionState,
+    _over: Task<()>,
+}
+
 impl Shell {
+    /// The connection as the banner and your bar tell of it: one that was lost shows after
+    /// a moment.
+    pub(crate) fn shown_connection(&self) -> &ConnectionState {
+        match (&self.connection, &self.short_drop) {
+            (ConnectionState::Offline { .. }, Some(drop)) => &drop.before,
+            (now, _) => now,
+        }
+    }
+
+    /// Your status by [`Self::shown_connection`].
+    pub(crate) fn shown_status(&self) -> Status {
+        (self.client).my_status_when(*self.shown_connection() == ConnectionState::Online)
+    }
+
+    /// The connection goes from what it was to `state`.
+    fn mind_a_short_drop(&mut self, state: &ConnectionState, cx: &mut Context<Self>) {
+        let offline = |s: &ConnectionState| matches!(s, ConnectionState::Offline { .. });
+        match (offline(&self.connection), offline(state)) {
+            (false, true) => {
+                let over = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SHORT_DROP).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.short_drop = None;
+                        cx.notify();
+                    });
+                });
+                self.short_drop = Some(ShortDrop {
+                    before: self.connection.clone(),
+                    _over: over,
+                });
+            }
+            (true, true) => {}
+            (_, false) => self.short_drop = None,
+        }
+    }
+
+    /// The server had us connect afresh, and nobody noticed: as on coming online, what it
+    /// catches up on is no news, and what isn't told live is fetched.
+    pub(crate) fn connection_renewed(&mut self, cx: &mut Context<Self>) {
+        self.came_online(cx);
+        self.notifications_connection(&ConnectionState::Online);
+        self.requests_changed(cx);
+        self.friends_changed(cx);
+        self.activity_changed(cx);
+    }
+
     /// Take the connection as the client has it, for where its event may have been missed.
     pub(crate) fn follow_connection(&mut self, cx: &mut Context<Self>) {
         self.connection_is(self.client.connection(), cx);
@@ -19,6 +78,7 @@ impl Shell {
         if state == self.connection {
             return;
         }
+        self.mind_a_short_drop(&state, cx);
         self.connection = state.clone();
         if state == ConnectionState::AuthExpired {
             self.session_ended(cx);
@@ -63,6 +123,8 @@ mod tests {
     use gpui::{App, Global, TestAppContext};
 
     use super::*;
+    use yapp_client_core::ClientEvent;
+
     use crate::form::testing::offline_client;
     use crate::shell_fixture;
 
@@ -115,5 +177,43 @@ mod tests {
             o.shell(|s, _, _| s.client.pretend_connection(state));
         }
         assert_eq!(o.shell(|_, _, cx| times_online(cx)), 2);
+    }
+
+    /// What the banner says, and your bar's words when it isn't your status.
+    fn says(o: &mut shell_fixture::Opened<'_>) -> Option<&'static str> {
+        o.shell(|s, _, _| crate::offline_banner::text(false, s.shown_connection()))
+    }
+
+    #[gpui::test]
+    fn a_connection_thats_soon_back_was_never_shown_as_gone(cx: &mut TestAppContext) {
+        let mut o = shell_fixture::open(cx, vec![], vec![]);
+        let offline = |ms| ConnectionState::Offline { retry_in_ms: ms };
+        o.shell(|s, _, cx| s.connection_is(ConnectionState::Online, cx));
+        o.shell(|s, _, cx| s.connection_is(offline(300), cx));
+        assert_eq!(says(&mut o), None);
+        o.shell(|s, _, _| assert_eq!(*s.shown_connection(), ConnectionState::Online));
+        o.shell(|s, _, cx| s.connection_is(ConnectionState::Online, cx));
+        o.cx.executor().advance_clock(SHORT_DROP);
+        o.cx.run_until_parked();
+        assert_eq!(says(&mut o), None);
+
+        // The next one has its own moment, and trying again meanwhile doesn't lengthen it.
+        o.shell(|s, _, cx| s.connection_is(offline(300), cx));
+        o.cx.executor().advance_clock(SHORT_DROP / 2);
+        o.shell(|s, _, cx| s.connection_is(offline(700), cx));
+        assert_eq!(says(&mut o), None);
+        o.cx.executor().advance_clock(SHORT_DROP / 2);
+        o.cx.run_until_parked();
+        assert!(says(&mut o).is_some_and(|s| s.contains("Can't reach the server")));
+        o.shell(|s, _, _| assert_eq!(*s.shown_connection(), offline(700)));
+    }
+
+    #[gpui::test]
+    fn a_renewed_connection_fetches_again_and_shows_nothing(cx: &mut TestAppContext) {
+        let mut o = shell_fixture::open(cx, vec![], vec![]);
+        o.shell(|s, _, cx| s.connection_is(ConnectionState::Online, cx));
+        o.shell(|s, _, cx| s.on_event(Some(ClientEvent::Renewed), cx));
+        assert_eq!(o.shell(|_, _, cx| times_online(cx)), 2);
+        o.shell(|s, _, _| assert_eq!(s.connection, ConnectionState::Online));
     }
 }

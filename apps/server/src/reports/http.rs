@@ -115,7 +115,10 @@ pub async fn resolve_report(
             Done::Deleted(channel, deleted) => {
                 chat::publish_delete(&state, channel, *deleted).await;
             }
-            Done::AccessChanged(user) => state.access_changed(&[user]).await,
+            Done::TakenOut(workspace, user) => {
+                state.access_changed(&[user]).await;
+                state.members_changed(workspace);
+            }
             Done::LookTakenAway(workspace, pictures) => {
                 looks::delete_files(&state.objects, &pictures).await;
                 looks::http::tell_members(&state, workspace).await;
@@ -131,7 +134,7 @@ pub async fn resolve_report(
 enum Done {
     Nothing,
     Deleted(ChannelId, Box<Deleted>),
-    AccessChanged(UserId),
+    TakenOut(WorkspaceId, UserId),
     /// These pictures of its look are nobody's now.
     LookTakenAway(WorkspaceId, Vec<LookPictureId>),
 }
@@ -176,13 +179,13 @@ async fn act(
         }
         ResolveAction::Remove => {
             let target = report.target.ok_or_else(gone)?;
-            Done::AccessChanged(workspaces::remove_member_in(tx, actor, workspace, target).await?)
+            let out = workspaces::remove_member_in(tx, actor, workspace, target).await?;
+            Done::TakenOut(workspace, out)
         }
         ResolveAction::Ban => {
             let target = report.target.ok_or_else(gone)?;
-            Done::AccessChanged(
-                moderation::ban_in(tx, actor, workspace, target, &req.reason).await?,
-            )
+            let out = moderation::ban_in(tx, actor, workspace, target, &req.reason).await?;
+            Done::TakenOut(workspace, out)
         }
         // Done above, or refused when decoding.
         ResolveAction::Dismiss | ResolveAction::TakeLookAway | ResolveAction::Unknown => {
