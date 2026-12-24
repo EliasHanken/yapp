@@ -10,7 +10,7 @@ Each vendor fact is either cited or marked *to verify*.
 | Platform | Built by | What ships | Signed |
 |---|---|---|---|
 | macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
-| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip` holding `YAPP.exe` | **No, not yet** (see "Windows signing") |
+| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe` and `yapp-term.exe`, which shares a terminal | **No, not yet** (see "Windows signing") |
 | Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
@@ -165,7 +165,9 @@ Each vendor fact is either cited or marked *to verify*.
    stays marked as a pre-release during the beta.
 6. **[Founder] Publish the updates**, once per platform, from the release's assets:
    - The macOS DMG.
-   - The Windows zip (*to verify: whether the swap unpacks the zip as shipped*).
+   - The Windows zip (*to verify: whether the swap unpacks the zip as shipped*). 0.0.4 and
+     before take only `YAPP.exe` out of it: whoever updates from those inside the app needs
+     the installer once to share a terminal.
    - The Linux AppImage.
 
    Take the private key from your password manager straight into the script:
@@ -223,7 +225,7 @@ is missing*).
 
 ## Windows signing (not chosen: a hook is waiting)
 
-The Windows build ships **unsigned** until this is decided, so SmartScreen warns people.
+The Windows build (`YAPP.exe` and `yapp-term.exe`) ships **unsigned** until this is decided, so SmartScreen warns people.
 The workflow has a step marked `HOOK: Windows signing`. It is off unless the repository
 variable `YAPP_WINDOWS_SIGNING` is `on`. If it is switched on before a signing command is
 written, the build fails rather than ship unsigned by surprise.

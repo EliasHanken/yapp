@@ -197,13 +197,14 @@ impl OwnSound {
         }
     }
 
-    /// A reconnect is over: put it back if it was left out of `room`.
+    /// A reconnect is over: put it back if it was left out of `room`, and take it out if it
+    /// came back but isn't to be there.
     pub(crate) async fn reconnected(&self, room: &Arc<Room>) {
         if self.sent.is_lost(room) {
             self.sent.forget();
         }
-        let may = allowed(&room.local_participant(), self.sent.source());
-        self.rights_changed(room, may).await;
+        self.follow_rights(room);
+        self.sent.tidy(room).await;
     }
 
     /// Nothing of it goes into the room until you may send it again.

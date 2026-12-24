@@ -11561,6 +11561,7 @@ name = "yapp-media-livekit"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "block2 0.6.2",
  "deep_filter",
  "dispatch2",
@@ -11730,6 +11731,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "unicode-width",
+ "windows-sys 0.61.2",
  "yapp-terminal",
 ]
 
@@ -11743,6 +11745,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-width",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -327,6 +327,7 @@ mod tests {
             let listener = Listener::bind(data.path()).unwrap();
             let helper = App::connect(data.path()).unwrap();
             // Less than a packet, as Linux would take a whole update otherwise.
+            #[cfg(unix)]
             rustix::net::sockopt::set_socket_send_buffer_size(&helper, 4_096).unwrap();
             let app = listener.accept().unwrap();
             let queue = Arc::new(Queue::default());

@@ -136,7 +136,7 @@ impl ScreenSource for ScreenCaptureKit {
         let display = may_be_a_display(unsafe { filter.style() });
         let ours = window.is_some_and(is_ours);
         let shows_this_app = shows_us(display, left_out, ours);
-        let sound = (self.sound).then(|| sound_of(display, ours, || app_of(&filter)));
+        let sound = (self.sound).then(|| sound_of(display, window, ours, || app_of(&filter)));
         Ok(Box::new(Opened {
             filter,
             size,
@@ -312,13 +312,20 @@ fn picked_window(filter: &SCContentFilter) -> Option<u32> {
     }
 }
 
-/// What the sound of a `display`, or else of a window that is `ours` or that of an `app`, is
-/// of. Our own window has none: it would be the call itself.
-fn sound_of(display: bool, ours: bool, app: impl FnOnce() -> Option<String>) -> Option<SoundOf> {
-    match (display, ours) {
+/// What the sound of a `display`, or else of `window`, which is `ours` or that of an `app`,
+/// is of. Our own window has none: it would be the call itself. Nor has one that macOS
+/// doesn't name ([`picked_window`]): nothing would notice it close, and its app would be
+/// heard on.
+fn sound_of(
+    display: bool,
+    window: Option<u32>,
+    ours: bool,
+    app: impl FnOnce() -> Option<String>,
+) -> Option<SoundOf> {
+    match (display, window) {
         (true, _) => Some(SoundOf::Computer),
-        (false, true) => None,
-        (false, false) => Some(SoundOf::App(app())),
+        (false, Some(_)) if !ours => Some(SoundOf::App(app())),
+        (false, _) => None,
     }
 }
 
@@ -935,10 +942,17 @@ mod tests {
 
     #[test]
     fn our_own_window_has_no_sound_to_share() {
-        let of = |display, ours| sound_of(display, ours, || Some("Films".into()));
-        assert_eq!(of(true, false), Some(SoundOf::Computer));
-        assert_eq!(of(false, false), Some(SoundOf::App(Some("Films".into()))));
-        assert_eq!(of(false, true), None);
+        let of = |display, window, ours| sound_of(display, window, ours, || Some("Films".into()));
+        let films = Some(SoundOf::App(Some("Films".into())));
+        assert_eq!(of(false, Some(7), false), films);
+        assert_eq!(of(false, Some(7), true), None);
+    }
+
+    #[test]
+    fn a_window_macos_doesnt_name_has_no_sound_to_share_but_a_screen_has() {
+        let of = |display| sound_of(display, None, false, || None);
+        assert_eq!(of(false), None, "nobody would notice it close");
+        assert_eq!(of(true), Some(SoundOf::Computer));
     }
 
     #[test]

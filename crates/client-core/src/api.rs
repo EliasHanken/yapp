@@ -908,9 +908,7 @@ impl Api {
         self.send(Method::DELETE, "/v1/voice/share").await
     }
 
-    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
-    /// yet: `yapp-term` isn't there.
-    #[cfg(unix)]
+    /// You share a terminal in the call this device holds (`terminal.v1`).
     pub(crate) async fn share_terminal(
         &self,
     ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
@@ -919,7 +917,6 @@ impl Api {
     }
 
     /// You go on with your share `id`, on a new connection to the call. Never begins one.
-    #[cfg(unix)]
     pub(crate) async fn go_on_with_terminal(
         &self,
         id: yapp_domain::TerminalId,
@@ -928,7 +925,6 @@ impl Api {
         self.send(Method::PUT, &path).await
     }
 
-    #[cfg(unix)]
     pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
         self.send(Method::DELETE, "/v1/voice/terminal").await
     }

@@ -38,7 +38,7 @@ fn starts(bundle: &tempfile::TempDir, how: How) -> TerminalStart {
 /// gets the helper going by `how`.
 fn in_call(cx: &mut TestAppContext, how: Option<How>) -> Call<'_> {
     let bundle = tempfile::tempdir().expect("a bundle");
-    std::fs::write(bundle.path().join("yapp-term"), "").expect("a helper");
+    std::fs::write(bundle.path().join(HELPER), "").expect("a helper");
     if let Some(how) = how {
         cx.update(|cx| cx.set_global(starts(&bundle, how)));
     }
@@ -160,7 +160,7 @@ fn a_key_press_opens_the_helper_beside_the_app_and_shares_nothing(cx: &mut TestA
     let mut call = in_call(cx, Some(how));
     assert!(call.offers());
     call.share_from_more();
-    assert_eq!(*asked.borrow(), [call.bundle.path().join("yapp-term")]);
+    assert_eq!(*asked.borrow(), [call.bundle.path().join(HELPER)]);
     let yours = call.app.shell(|s, _, _| s.client.your_terminal());
     assert_eq!(yours, YourTerminal::Off, "the helper asks, not the button");
     assert!(!call.dialog_is_open());
@@ -208,7 +208,7 @@ fn while_trying_out_a_role_nothing_is_opened_and_you_read_why(cx: &mut TestAppCo
 fn a_missing_helper_is_said_and_nothing_is_opened(cx: &mut TestAppContext) {
     let (asked, how) = opens(true);
     let mut call = in_call(cx, Some(how));
-    let helper = call.bundle.path().join("yapp-term");
+    let helper = call.bundle.path().join(HELPER);
     std::fs::remove_file(&helper).expect("gone");
     call.share_from_more();
     assert!(call.says("yapp-term, which belongs beside the app, is missing"));
@@ -233,11 +233,11 @@ fn if_the_system_wont_open_it_you_read_what_to_run(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn not_offered_by_a_server_without_terminals_nor_on_a_system_without_the_helper(
+fn not_offered_by_a_server_without_terminals_nor_before_the_app_can_start_one(
     cx: &mut TestAppContext,
 ) {
     let mut call = in_call(cx, None);
-    assert!(!call.offers(), "as on Windows");
+    assert!(!call.offers());
     let start = starts(&call.bundle, opens(true).1);
     call.app.cx.update(|_, cx| cx.set_global(start));
     (call.app).shell(|s, _, cx| {
@@ -312,8 +312,7 @@ fn before_the_call_is_connected_its_in_more_and_cant_be_chosen(cx: &mut TestAppC
 #[gpui::test]
 fn where_it_cant_be_opened_the_line_to_run_is_there_to_copy(cx: &mut TestAppContext) {
     let mut call = in_call(cx, Some(How::Told));
-    let line = call.bundle.path().join("yapp-term");
-    let line = quoted(&line.to_string_lossy());
+    let line = starts(&call.bundle, How::Told).command(&call.bundle.path().join(HELPER));
     call.share_from_more();
     assert!(call.dialog_is_open());
     assert!(tree(call.app.cx).labelled(&line).role == "Code");
@@ -342,8 +341,8 @@ fn the_line_makes_room_for_the_question(cx: &mut TestAppContext) {
 fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
     let mut call = in_call(cx, Some(How::Told));
     call.yours_is(YourTerminal::On { watchers: vec![] });
-    let narrow = px(crate::NARROWEST_WINDOW);
-    call.app.cx.simulate_resize(size(narrow, px(400.0)));
+    let (narrow, low) = (px(crate::NARROWEST_WINDOW), px(400.0));
+    call.app.cx.simulate_resize(size(narrow, low));
     call.app.cx.run_until_parked();
     let bar = call.app.cx.debug_bounds("call-controls").expect("the bar");
     let dock = call.app.cx.debug_bounds("call-dock").expect("the dock");
@@ -359,17 +358,35 @@ fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
     assert!(fold.right() <= bar.right() && bar.right() <= narrow);
     call.yours_is(YourTerminal::Off);
 
-    // As long as a path gets, without a space to break at.
-    call.app.cx.update(|_, cx| {
-        cx.global_mut::<TerminalStart>().appimage = Some(format!("/{}", "a".repeat(180)).into())
-    });
+    // An ordinary line leaves the whole dialog in view.
     (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
-    let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
     let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
-    assert!(command.left() >= px(0.0) && command.right() <= narrow);
-    assert!(
-        command.size.height > px(60.0),
-        "it goes on below: {command:?}"
-    );
-    assert!(copy.right() <= narrow && copy.bottom() <= px(400.0));
+    assert!(copy.right() <= narrow && copy.bottom() <= low, "{copy:?}");
+    call.app.cx.simulate_keystrokes("escape");
+    call.app.cx.run_until_parked();
+    assert!(!call.dialog_is_open());
+
+    // One with a long path, without a space to break at, goes on below, and the keys reach
+    // Copy where it can be seen. How many rows it takes differs between systems, by their
+    // letters and folders: the longest is too much for this window on all of them.
+    for (letters, too_long) in [(100, false), (200, false), (400, true)] {
+        call.app.cx.update(|_, cx| {
+            let path = format!("/{}", "a".repeat(letters));
+            cx.global_mut::<TerminalStart>().data = Some(path.into())
+        });
+        (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
+        let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
+        let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+        assert!(command.left() >= px(0.0) && command.right() <= narrow);
+        assert!(command.bottom() <= copy.top(), "{command:?} {copy:?}");
+        assert!(copy.bottom() > low || !too_long, "{copy:?}");
+        call.app.tab_to("Copy");
+        call.app.cx.run_until_parked();
+        let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+        assert!(copy.top() >= px(0.0) && copy.bottom() <= low, "{copy:?}");
+        assert!(copy.left() >= px(0.0) && copy.right() <= narrow, "{copy:?}");
+        call.app.cx.simulate_keystrokes("escape");
+        call.app.cx.run_until_parked();
+        assert!(!call.dialog_is_open());
+    }
 }
