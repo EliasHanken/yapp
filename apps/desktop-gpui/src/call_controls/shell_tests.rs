@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{TestAppContext, px, size};
-#[cfg(unix)]
-use yapp_client_core::call::YourTerminal;
-use yapp_client_core::call::{CallState, MicrophoneState, YourCamera};
+use yapp_client_core::call::{CallState, MicrophoneState, YourCamera, YourTerminal};
 use yapp_client_core::{HeldBack, VoiceChoice};
 use yapp_domain::{ChannelMedium, ChannelUse, Role};
 use yapp_protocol::http::VoiceStateDto;
@@ -14,7 +12,6 @@ use yapp_protocol::voice_host::HeldBackBy;
 use super::{Gaps, gaps};
 use crate::a11y_tree::{A11yTree, tree};
 use crate::call_bar::Room;
-#[cfg(unix)]
 use crate::call_menu::shell_tests::with_devices;
 use crate::camera::CameraAction;
 use crate::camera_view::shell_tests::OneCamera;
@@ -294,7 +291,6 @@ fn a_camera_that_is_on_says_so_in_both_bars(cx: &mut TestAppContext) {
     }
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_shared_terminal_keeps_its_button_and_a_press_stops_it(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::Off);
@@ -340,7 +336,6 @@ pub(crate) fn to_the_bar(o: &mut Opened<'_>) {
     o.cx.simulate_keystrokes("shift-tab");
 }
 
-#[cfg(unix)]
 pub(crate) fn terminal_is(o: &mut Opened<'_>, state: YourTerminal) {
     o.shell(|s, _, cx| {
         s.client.pretend_your_terminal(state);
@@ -349,7 +344,6 @@ pub(crate) fn terminal_is(o: &mut Opened<'_>, state: YourTerminal) {
     });
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
@@ -380,7 +374,6 @@ fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
     assert_eq!(focused(&mut o), "More", "back where they were");
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_terminal_that_starts_moves_nothing_and_stopping_it_lands_in_the_bar(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
@@ -421,7 +414,6 @@ fn unmuting_while_you_join_still_counts(cx: &mut TestAppContext) {
     assert_eq!(asked, Some(VoiceChoice::default()));
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn everything_at_once_fits_the_narrowest_window_and_folding_waits_in_more(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);

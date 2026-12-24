@@ -8,12 +8,10 @@
 //!   which carries its updates into the call. This user only.
 //! - [`opened`]: how a `yapp-term` that the app opened finds that app.
 
-#[cfg(unix)]
 pub mod local;
 #[cfg(unix)]
 pub mod opened;
 mod view;
-#[cfg(unix)]
 mod viewers;
 pub mod wire;
 

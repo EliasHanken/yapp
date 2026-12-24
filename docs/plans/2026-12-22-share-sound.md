@@ -115,6 +115,12 @@ For Bo there's no problem: the share plays through YAPP, so Bo's echo canceller 
 - **It arrives in one channel**, at 96 kbit/s at most. Both sides are captured and sent in, and mixed:
   LiveKit's SDK (0.13) can't tell the media server that a track is stereo, and changing that means a
   third patched crate. Look again at the next SDK, or when somebody misses it.
+- **A window's sound needs macOS 15.2.** Before that macOS doesn't say which window was picked, so nothing
+  notices it close, and its app would be heard on. A whole screen has its sound from 14.4.
+- **It ends when nobody is there:** locking, sleep and switching user turn it off, and it stays off until
+  you turn it on again. The picture goes on, and so does the sound when only YAPP's window is closed.
+- **It ends with the picture,** also when a reconnect can't bring that back.
+- **What goes along is said before it's on,** under the bar's line and with the switch.
 - **No release sends yet, 0.0.6 neither.** Listening is new in 0.0.6 (0.0.5 went out without it), so
   0.0.7 is the first that may send. Until then only debug builds can, with `YAPP_SHARE_SOUND=1`: what
   reads that isn't compiled into a release, which offers no switch. Apps up to 0.0.3 play any sound in a
@@ -163,7 +169,9 @@ what a watcher would. So these run anywhere, with no microphone, speakers or cap
 
 What no test here can show: that macOS really leaves YAPP out. That's a **ten-minute check by the
 founder** with a call, a game and headphones, before slice 3 merges. The rule "no loop" isn't called
-done until then.
+done until then. **Close every other copy of YAPP on that Mac first,** a released one beside the dev copy
+too: macOS leaves out only the copy that shares, so another's call would go along with a whole screen,
+and round again. Whoever listens does so on another computer.
 
 ## Slices
 

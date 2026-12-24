@@ -2,6 +2,9 @@
 //! have it on for that one. Capturing and sending it is the engine's
 //! ([`super::Call::share_sound`]), which also says how that goes.
 
+#[cfg(feature = "testing")]
+use tokio::sync::mpsc;
+
 use super::{CallCommand, Calls};
 use crate::client::ClientHandle;
 
@@ -64,5 +67,38 @@ impl ClientHandle {
     /// starts without.
     pub fn send_share_sound(&self, on: bool) {
         self.shared.calls.command(CallCommand::ShareSound(on));
+    }
+}
+
+/// What was asked of the sound of your share, for an app's tests.
+#[cfg(feature = "testing")]
+#[derive(Debug)]
+pub struct PretendShareSound(mpsc::UnboundedReceiver<CallCommand>);
+
+#[cfg(feature = "testing")]
+impl PretendShareSound {
+    /// The next ask: on, or off.
+    pub fn next_ask(&mut self) -> Option<bool> {
+        loop {
+            if let CallCommand::ShareSound(on) = self.0.try_recv().ok()? {
+                return Some(on);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl ClientHandle {
+    /// Hears what is asked of the sound of your share from now on, without a call.
+    pub fn pretend_share_sound(&self) -> PretendShareSound {
+        let (asks, asked) = mpsc::unbounded_channel();
+        let _ = self.shared.calls.commands.set(asks);
+        PretendShareSound(asked)
+    }
+
+    /// The sound of the share you have on is `state` now.
+    pub fn pretend_share_sound_is(&self, state: ShareSoundState) {
+        self.shared.calls.set_own_share_sound(state);
+        let _ = self.shared.events.send(crate::ClientEvent::ShareChanged);
     }
 }

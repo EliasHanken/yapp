@@ -99,7 +99,7 @@ jobs:
     # Drafts are checked locally (`scripts/check.sh`); marking one ready runs this.
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: 75 # only stops a hung job
     services:
       postgres:
         image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -181,7 +181,7 @@ jobs:
         run: cargo test --workspace --lib -- --ignored --exact db::tests::new_databases_start_out_migrated
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
-        timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
+        timeout-minutes: 40 # far more than they take: a job stopped at its own limit leaves no log
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
       # `cargo build -p yapp-gpui` would compile most dependencies again, as it resolves
@@ -234,7 +234,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event.pull_request.draft != true
     runs-on: windows-2025
-    timeout-minutes: 60 # only stops a hung job
+    timeout-minutes: 75 # only stops a hung job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,7 +288,7 @@ jobs:
         run: cargo test --workspace --lib -- --ignored --exact db::tests::new_databases_start_out_migrated
       # Run every test binary, so one failure does not hide the others.
       - name: Run the tests
-        timeout-minutes: 25 # far more than they take: a job stopped at its own limit leaves no log
+        timeout-minutes: 40 # far more than they take: a job stopped at its own limit leaves no log
         shell: bash
         run: cargo test --workspace --no-fail-fast $TESTS
 

@@ -1,7 +1,8 @@
 ; YAPP for Windows (beta slice 4): a per-user install, no admin prompt, that registers
 ; yapp:// links. Built in .github/workflows/desktop-release.yml by Inno Setup's ISCC,
 ; which the windows-2025 runner image has preinstalled (docs/plans/2026-12-17-beta-slice4.md):
-;   ISCC /DAppVersion=<version> /DSourceExe=<path to YAPP.exe> /O<output dir> yapp.iss
+;   ISCC /DAppVersion=<version> /DSourceExe=<path to YAPP.exe>
+;        /DTermExe=<path to yapp-term.exe> /O<output dir> yapp.iss
 ;
 ; PrivilegesRequired=lowest, {autopf} (the per-user Programs folder) and HKA (here
 ; HKEY_CURRENT_USER) follow Inno's docs on non-administrative installs, cited in the
@@ -14,6 +15,9 @@
 #endif
 #ifndef SourceExe
   #error Pass /DSourceExe=<path to YAPP.exe>
+#endif
+#ifndef TermExe
+  #error Pass /DTermExe=<path to yapp-term.exe>
 #endif
 
 [Setup]
@@ -36,6 +40,8 @@ WizardStyle=modern
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "YAPP.exe"; Flags: ignoreversion
+; Shares a terminal; the app looks for it beside itself.
+Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\YAPP"; Filename: "{app}\YAPP.exe"

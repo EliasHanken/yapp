@@ -18,6 +18,10 @@ function Install-Yapp {
     if (Get-Process -Name 'YAPP' -ErrorAction SilentlyContinue) {
         throw 'YAPP is open. Quit it, then run this again.'
     }
+    # The installer would close it, and the shell in it.
+    if (Get-Process -Name 'yapp-term' -ErrorAction SilentlyContinue) {
+        throw 'You have a terminal open that was shared with YAPP. Leave it with "exit", then run this again.'
+    }
 
     $releases = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=100"
     $newest = $releases | ForEach-Object {

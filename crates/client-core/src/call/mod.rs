@@ -84,6 +84,8 @@ pub use effects::{
 };
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
+#[cfg(feature = "testing")]
+pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
 use person_volume::Choices;
 pub use person_volume::{PersonVolume, PersonVolumes};
@@ -99,7 +101,7 @@ pub use stats::{
     CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
     Reception, ShareRecovery, ShareStats, ShareVideo,
 };
-#[cfg(all(feature = "testing", unix))]
+#[cfg(feature = "testing")]
 pub use terminals::PretendAnswers;
 pub use terminals::{PacketLine, TerminalStop, TerminalWatch, YourTerminal};
 
