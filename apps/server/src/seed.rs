@@ -131,8 +131,8 @@ pub async fn seed_demo(pool: &PgPool) -> anyhow::Result<SeedOutcome> {
 
 /// Load profile: `users` accounts `load00000…` in workspace "Load" with 100 private
 /// channels of `users/100` members each (user i in channel i % 100) and one public
-/// `hot` channel; `load00000` is friends with everyone else (the `presence_friends`
-/// scenario). Writes one session token per line (user order) to `tokens_out` with mode
+/// `hot` channel; `load00000` owns the workspace (the `panel` scenario) and is friends with
+/// everyone else (`presence_friends`). Writes one session token per line (user order) to `tokens_out` with mode
 /// 0600. Accounts have unusable passwords. Dev only.
 pub async fn seed_load(
     pool: &PgPool,
@@ -154,7 +154,8 @@ pub async fn seed_load(
         let name = format!("load{i:05}");
         let id = insert_user(pool, &name, &name, "!").await?;
         ids.push(id.as_uuid());
-        add_member(pool, ws, id, "member").await?;
+        let role = if i == 0 { "owner" } else { "member" };
+        add_member(pool, ws, id, role).await?;
         add_channel_member(pool, channels[i % 100], id).await?;
         let (token, _) = auth::create_session(pool, id, Some("seed"))
             .await

@@ -586,17 +586,18 @@ pub async fn delete(pool: &PgPool, developer: UserId, app: AppId) -> Result<(), 
 }
 
 /// The kill switch: switch `app` off on every workspace, or back on, as instance admin
-/// `admin` (the caller checked). Recorded in every workspace that has it, when it changes.
+/// `admin` (the caller checked). Recorded in every workspace that has it, when it changes;
+/// whether it did.
 pub async fn set_killed(
     pool: &PgPool,
     admin: UserId,
     app: AppId,
     killed: bool,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let mut tx = pool.begin().await?;
-    kill_in(&mut tx, Some(admin), app, killed).await?;
+    let changed = kill_in(&mut tx, Some(admin), app, killed).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(changed)
 }
 
 /// [`set_killed`] on `db`, by `admin`, or by the operator (`None`: the audit entries

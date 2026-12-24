@@ -276,10 +276,12 @@ For a page that changes every few seconds that's wasteful, and wakes people's la
 
 The list of tabs is told to everyone in the channel with `panels.changed`: when one is added, removed or shown, when an
 app is stopped, paused, killed, started, upgraded or removed, and when **its bot gains or loses the channel** (below).
-Widgets have none of the last two today. A trial tells it without `went`.
+Widgets have none of the last two today. Of a trial only the one trying it hears, with `went` too: another manager may
+have taken it out.
 
 **Not every change of a bot's channels goes through `AppState::access_changed` and `access_grew`,** checked in 1b-1. So
-1b-2 can't only listen there:
+since 1b-2 the server listens in the hub, where the first four meet, and the others call by themselves
+(`apps/panels/telling.rs`):
 
 | A bot | Told by |
 |---|---|
@@ -287,13 +289,13 @@ Widgets have none of the last two today. A trial tells it without `went`.
 | is taken out by name, uninstalled, or its role was lowered | `access_changed` |
 | loses it by the channel's access or a role | `hub.channels_lost` (`channel_access/reach.rs`) |
 | is kept out itself | `hub.channel_lost` (`channel_bans/mod.rs`) |
-| is kept out, or let back in, because its token's holder or its developer is (`bot_keepers`) | **Nobody.** The ban tells only the person |
-| gets a new token from someone else (`rotate_token`), which may change what it's kept out of | **Nobody** |
-| gets back in as a banned holder's account is deleted (`account/deletion.rs`) | **Nobody** |
+| is kept out, or let back in, because its token's holder or its developer is (`bot_keepers`) | `lost` and `regained` in `channel_bans/mod.rs` |
+| gets a new token from someone else (`rotate_token`), which may change what it's kept out of | `rotate_token` in `apps/http.rs`, and the member lists too |
+| gets back in as a banned holder's account is deleted (`account/deletion.rs`) | `account/deletion.rs` |
 
-The first four meet in the hub, where 1b-2 can listen once. The last three need a call of their own. Until then they
-heal at the next ask, as each one checks everything. Stopping isn't about channels: disable and enable tell only the
-member list, and kill, pause and a new version tell nobody.
+Stopping isn't about channels: disable, enable, kill, pause, a new version and uninstalling each tell by themselves.
+What the server's operator does with `yapp-server` on the command line runs beside the server and tells nobody. That
+heals at the next ask, as each one checks everything.
 
 **Limits.** Pages don't use the 30 writes a minute and 5,000 a day. **Every `PUT` and `DELETE` counts first, before we
 read it:** 60 a minute for each installation, also unchanged and refused ones. Then, for changed pages: 20 a minute, one
@@ -306,7 +308,7 @@ a delivered webhook, at most one write a minute.
 - With `fresh_for`: quiet when `sent_at` is older than that and 10 seconds. The page itself is what counts, not the bot.
 - Without: quiet when the bot hasn't been heard from for an hour. A webhook bot has no reason to call, so for it only when
   the latest delivery also failed (`last_delivery_error`).
-- One function on the server decides, and sends `quiet_since`. Apps don't compare clocks.
+- One function on the server decides (`apps/panels/quiet.rs`), and sends `quiet_since`. A stopped panel has none. Apps don't compare clocks.
 - Gone for good? The age is always shown, and an admin removes it. We don't delete by ourselves.
 
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules

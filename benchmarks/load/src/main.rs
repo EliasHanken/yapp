@@ -20,6 +20,8 @@
 //! replay overlaps live delivery (the server registers for live messages before
 //! replaying, ADR-0004) and clients dedupe by seq, so it is reported, not failed.
 
+mod panel;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,6 +69,9 @@ enum Scenario {
     /// ack (which reads the watcher list) and change → `presence.updated` on every other
     /// socket, and fails if a change misses anyone.
     PresenceFriends,
+    /// Everyone looks at one panel whose bot changes its 24 KB page every 3 seconds
+    /// (`panel.rs`). No messages. Run it with `--connections 200`.
+    Panel,
 }
 
 #[derive(Parser)]
@@ -220,6 +225,9 @@ async fn main() -> Result<()> {
         .pool_max_idle_per_host(256)
         .timeout(Duration::from_secs(15))
         .build()?;
+    if args.scenario == Scenario::Panel {
+        return panel::run(&args, http, base, tokens).await;
+    }
 
     eprintln!("setup: {} users", tokens.len());
     let users = Arc::new(setup_users(&http, &base, tokens).await?);

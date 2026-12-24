@@ -29,6 +29,7 @@ use yapp_protocol::channel_bans::{
 use yapp_protocol::http::AuditAction;
 
 use crate::app::AppState;
+use crate::apps::panels::{self, Whose};
 use crate::authz;
 use crate::channel_access::reach::Moved;
 use crate::error::AppError;
@@ -306,6 +307,7 @@ fn length(minutes: u32) -> String {
 }
 
 /// `user` can't read `channel` any more: their open apps lose it now, and the call in it.
+/// The bots kept out with them lose it too, and their panels stop there.
 async fn lost(state: &AppState, user: UserId, channel: ChannelId) {
     state.hub.channel_lost(user, channel);
     // For one who was joining its call meanwhile.
@@ -313,16 +315,19 @@ async fn lost(state: &AppState, user: UserId, channel: ChannelId) {
     inbox::announce(state, &[user]);
     let moved = Moved::in_one(channel, Vec::new(), vec![user]);
     moved.for_the_others(state).await;
+    panels::tell_of(state, Whose::Keeper(user, Some(channel))).await;
 }
 
 /// Nothing keeps `user` out of `channel` any more, as of `as_of` (taken before the
-/// change): their open apps get it back, if they can read it.
+/// change): their open apps get it back, if they can read it. So do the bots kept out with
+/// them, whether they can or not.
 async fn regained(
     state: &AppState,
     user: UserId,
     channel: ChannelId,
     as_of: Instant,
 ) -> Result<(), AppError> {
+    panels::tell_of(state, Whose::Keeper(user, Some(channel))).await;
     let mut conn = state.pool.acquire().await?;
     let readable = authz::can_read(&mut conn, user, channel).await?;
     drop(conn);

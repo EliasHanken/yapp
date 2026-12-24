@@ -517,6 +517,7 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_asides: false,
         wants_passkeys: false,
         wants_events: false,
+        wants_panels: false,
     });
     hub.join_voice(user, session, room, false, false).unwrap();
     let max_age = Duration::from_secs(15);

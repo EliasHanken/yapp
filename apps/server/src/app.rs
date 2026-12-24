@@ -181,6 +181,8 @@ pub struct Config {
     /// What each app installation may do through the bot API (ADR-0016 section 6); an
     /// app's manifest may ask for less.
     pub bot_limits: crate::apps::limits::Budget,
+    /// How often at most those who look at a panel are told that it has a new page.
+    pub panel_told_every: Duration,
     /// How events reach bots (ADR-0016 section 6).
     pub delivery: crate::apps::delivery::DeliveryConfig,
     /// How often scheduled messages that are due go out (#165), and reminders come due
@@ -301,6 +303,7 @@ impl Default for Config {
             trusted_proxies: Default::default(),
             per_address_ipv6: Default::default(),
             bot_limits: Default::default(),
+            panel_told_every: crate::apps::panels::TOLD_EVERY,
             delivery: Default::default(),
             scheduled_every: crate::scheduled::SEND_EVERY,
             account_every: crate::account::deletion::EVERY,
@@ -384,6 +387,8 @@ pub struct AppState {
     pub bot_events: Arc<tokio::sync::watch::Sender<u64>>,
     /// The bot gateway's connections, one per installation.
     pub bot_gateways: Arc<crate::apps::gateway::BotGateways>,
+    /// Who looks at which panel.
+    pub panel_lookers: Arc<crate::apps::panels::Lookers>,
     /// The process that runs YAPP's own bots, if this start let one in.
     pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
@@ -582,6 +587,7 @@ impl AppState {
             events_waiting: Arc::default(),
             bot_events: Arc::new(tokio::sync::watch::Sender::new(0)),
             bot_gateways: Arc::default(),
+            panel_lookers: Arc::default(),
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
@@ -1666,6 +1672,7 @@ async fn spawn_inner(
     crate::channel_bans::spawn_sweeper(state.clone());
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
+    crate::apps::panels::spawn_listener(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());
