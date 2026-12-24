@@ -14,6 +14,9 @@ use tokio::sync::Semaphore;
 
 use crate::error::AppError;
 
+#[cfg(feature = "testing")]
+pub mod waiting;
+
 /// How long a request waits for a slot: well under the app's own timeout, and long enough
 /// for dozens of checks to go first.
 pub const WAIT: Duration = Duration::from_secs(2);
@@ -42,7 +45,18 @@ pub fn slots() -> Arc<Semaphore> {
 pub(crate) async fn run<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, AppError> {
-    run_in(&SLOTS, WAIT, work).await
+    #[cfg(feature = "testing")]
+    let _asked = waiting::Asked::now();
+    run_in(&SLOTS, how_long(), work).await
+}
+
+/// [`WAIT`], unless a test has everyone be patient.
+fn how_long() -> Duration {
+    #[cfg(feature = "testing")]
+    if waiting::is_patient() {
+        return Duration::MAX;
+    }
+    WAIT
 }
 
 async fn run_in<T: Send + 'static>(
