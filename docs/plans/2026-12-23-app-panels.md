@@ -122,11 +122,10 @@ readers.
 ## 3. What a bot sends and gets
 
 **Manifest.** A panel is a `[[widgets]]` entry with `slot = "channel.panel"`, under the `widgets` scope we have. It's
-refused today (`read.rs`: "must be `channel.details`"). `HOST_API` goes from 1.0.0 to 1.1.0. `^1` still fits, as in every
-template and official bot, and stays what we tell people to write: after a rollback, an app that says `^1.1` offers
-nothing at all. **Check the live database first** for a range that stops at 1.0, for the same reason. A title may not be
-one of our own tab names (Chat, Panels, Details) or hold a word that app names can't (`reserved_word_in`; titles aren't
-checked for it today).
+refused before 1b-1. `HOST_API` goes from 1.0.0 to 1.1.0. `^1` still fits, as in every template and official bot, and
+stays what we tell people to write: after a rollback, an app that says `^1.1` offers nothing at all. Checked 24 December
+2026: every range in use is `^1`. A title may not be one of our own tab names (Chat, Panels, Details). Nor may it hold a
+word that app names can't (`reserved_word_in`), unless a server admin made the app.
 
 **The wire, all of it built in 1a** (`crates/protocol/src/panels.rs`, a golden file for each), so server and app are built
 against the same thing. `quiet_since`, `added_by`, `why`, `went`, `take_there` and `mended` may be left out.
@@ -157,11 +156,15 @@ interaction.answered    today's, and "take_there": the id of the message to open
   in one. No new kind, so today's SDKs understand it.
 - **An answer** (`POST /v1/bot/interactions/{id}/answer`) may say `take_there: true` with a message in the channel: the
   one who pressed goes to it, if still on the panel. `later: true` comes in step 2.
+  The server keeps with each press whether it was on a panel (`app_interactions.from_panel`), and refuses `take_there` for
+  any other. **In a trial every answer comes to the one who pressed alone** (`from_trial`), as private answers do: its
+  words, without buttons, not kept, and `take_there` goes nowhere. The bot's `message` is left out of what it gets back.
 - **Events** `panel.added` and `panel.removed` carry channel and panel, and need no subscription. `queue::take` drops a
   kind it doesn't know, so they get their own case beside `app.ping`, with the check that the bot may read the channel.
   They are a hint: the list is the truth.
-- **`rev` never comes back:** it's from a database sequence, also when the bot clears its page or a panel is added again.
-  After a reconnect the app asks without `rev`, since a restored backup may count again.
+- **`rev` never comes back,** also when the bot clears its page or a panel is added again: it's the time of the change in
+  milliseconds, or one more than before. Of its own panel alone, so it tells a bot nothing of others. After a reconnect the
+  app asks without `rev`, since a restored backup may count again.
 - `PUT` needs: the bot may read the channel, a person added the panel there, and the approved manifest has it. It doesn't
   need the right to post: a panel in an announcement channel is fine. Answering in the channel still does.
 - **The same page again is no change:** the server compares a SHA-256 and notes only the time. Most bots do that mostly.
@@ -212,7 +215,6 @@ its name).
 ## 4. The server
 
 ```sql
-CREATE SEQUENCE app_panel_revs;
 CREATE TABLE app_panels (
     installation_id uuid NOT NULL REFERENCES app_installations (id) ON DELETE CASCADE,
     panel_id        text NOT NULL,                    -- its id in the manifest
@@ -222,7 +224,7 @@ CREATE TABLE app_panels (
     trying          boolean NOT NULL DEFAULT false,   -- only added_by sees what's in it
     content         jsonb,                            -- NULL: nothing sent yet
     content_hash    bytea,
-    rev             bigint NOT NULL DEFAULT nextval('app_panel_revs'),
+    rev             bigint NOT NULL DEFAULT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
     fresh_for_s     integer,
     changed_at      timestamptz,
     sent_at         timestamptz,                      -- the last accepted PUT, to 10 seconds
@@ -233,16 +235,16 @@ ALTER TABLE app_installations ADD COLUMN heard_at timestamptz;
 ```
 
 A new file after 0085, whatever number is next. The same file gives the `audit_log` CHECK `panel_added`, `panel_shown` and
-`panel_removed`, or the first Add fails. An older server runs on it after a rollback, and reads a stored manifest without
-the entry it doesn't know (`skip_unread` in `read.rs`). Widgets aren't moved: Details stays as it is.
+`panel_removed`, or the first Add fails. An older server refuses a database with this migration, so going back takes
+`rollback.sh --restore`, which loses everything since the deploy. Widgets aren't moved: Details stays as it is.
 
 | Route for people | Who | What |
 |---|---|---|
 | `GET` the list | Whoever reads the channel | The shown ones. Your own trials. With `Power::ManageChannels` also others' trials and stopped ones, by name |
 | `GET` one | The same, but a trial only for the one trying | The page |
 | `GET /v1/channels/{id}/panels/available` | `Power::ManageChannels` | What could be added, and whether its bot reads the channel |
-| `POST /v1/channels/{id}/panels` | `Power::ManageChannels` | `{installation_id, panel_id, state}`: shown or trying. Sixth: `409`, in plain words |
-| `PATCH` one, `{"state": "shown"}` | The one trying it, **with `ManageChannels` at that moment** | Show it to everyone |
+| `POST /v1/channels/{id}/panels` | `Power::ManageChannels` | `{installation_id, panel_id, state}`: shown or trying. `201` with the panel as in the list. Only in text channels. Sixth, there already, or its bot can't read the channel: `409`, in plain words |
+| `PATCH` one, `{"state": "shown"}` | The one trying it, **with `ManageChannels` at that moment** | Show it to everyone. The answer is the panel. Shown already: the same answer |
 | `DELETE` one | `Power::ManageChannels`, or the one trying it | Gone, with its page. Also when the app is stopped or its bot lost the channel |
 
 **A trial and other managers:** Details › Panels says "Ada is trying Thursday", with Remove, and doesn't show the page. If
@@ -273,10 +275,25 @@ For a page that changes every few seconds that's wasteful, and wakes people's la
    asks at once when it's back.
 
 The list of tabs is told to everyone in the channel with `panels.changed`: when one is added, removed or shown, when an
-app is stopped, paused, killed, started, upgraded or removed, and when **its bot gains or loses the channel**
-(`AppState::access_changed` and `access_grew`, when the user is a bot). Widgets have none of the last two today. A trial
-tells it without `went`. A bot kept out because its token's holder was (`bot_keepers`) isn't named there, so that heals at
-the next ask, as each one checks everything.
+app is stopped, paused, killed, started, upgraded or removed, and when **its bot gains or loses the channel** (below).
+Widgets have none of the last two today. A trial tells it without `went`.
+
+**Not every change of a bot's channels goes through `AppState::access_changed` and `access_grew`,** checked in 1b-1. So
+1b-2 can't only listen there:
+
+| A bot | Told by |
+|---|---|
+| gains a channel: added by name, a role, a changed access, a ban that ended | `access_grew` |
+| is taken out by name, uninstalled, or its role was lowered | `access_changed` |
+| loses it by the channel's access or a role | `hub.channels_lost` (`channel_access/reach.rs`) |
+| is kept out itself | `hub.channel_lost` (`channel_bans/mod.rs`) |
+| is kept out, or let back in, because its token's holder or its developer is (`bot_keepers`) | **Nobody.** The ban tells only the person |
+| gets a new token from someone else (`rotate_token`), which may change what it's kept out of | **Nobody** |
+| gets back in as a banned holder's account is deleted (`account/deletion.rs`) | **Nobody** |
+
+The first four meet in the hub, where 1b-2 can listen once. The last three need a call of their own. Until then they
+heal at the next ask, as each one checks everything. Stopping isn't about channels: disable and enable tell only the
+member list, and kill, pause and a new version tell nobody.
 
 **Limits.** Pages don't use the 30 writes a minute and 5,000 a day. **Every `PUT` and `DELETE` counts first, before we
 read it:** 60 a minute for each installation, also unchanged and refused ones. Then, for changed pages: 20 a minute, one

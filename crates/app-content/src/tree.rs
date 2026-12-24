@@ -236,6 +236,16 @@ pub fn has_button(content: &[WidgetNode], custom_id: &str) -> bool {
     })
 }
 
+/// Whether row `row` has a button `custom_id`.
+pub fn has_row_button(content: &[WidgetNode], row: &str, custom_id: &str) -> bool {
+    content.iter().any(|node| match node {
+        WidgetNode::Rows { rows } => rows
+            .iter()
+            .any(|r| r.id == row && r.button.as_ref().is_some_and(|b| b.custom_id == custom_id)),
+        _ => false,
+    })
+}
+
 /// Something wrong, and where.
 struct Problem {
     at: String,

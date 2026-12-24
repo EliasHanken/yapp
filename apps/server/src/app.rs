@@ -1074,6 +1074,20 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/installations/{id}/test-event", post(apps::test_event))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
+        .route(
+            "/v1/channels/{id}/panels",
+            get(apps::channel_panels).post(apps::add_panel),
+        )
+        .route(
+            "/v1/channels/{id}/panels/available",
+            get(apps::available_panels),
+        )
+        .route(
+            "/v1/channels/{id}/panels/{installation}/{panel_id}",
+            get(apps::panel_page)
+                .patch(apps::change_panel)
+                .delete(apps::remove_panel),
+        )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
         .route(
@@ -1470,6 +1484,11 @@ fn bot_api(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/bot/channels/{id}/widgets/{widget_id}",
             put(apps::bot_set_widget).delete(apps::bot_clear_widget),
+        )
+        .route("/v1/bot/panels", get(apps::bot_panels))
+        .route(
+            "/v1/bot/channels/{id}/panels/{panel_id}",
+            put(apps::bot_set_panel).delete(apps::bot_clear_panel),
         )
         .route(
             "/v1/bot/storage/{key}",

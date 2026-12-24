@@ -504,6 +504,16 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} changed who can use {}", entry.detail)
         }
         AuditAction::ChannelClosed => format!("{actor} closed {}", entry.detail),
+        // Panels: the target is the bot, the detail "Scores in #games", maybe "…, to try".
+        AuditAction::PanelAdded => {
+            format!("{actor} added {target}'s panel {}", entry.detail)
+        }
+        AuditAction::PanelShown => {
+            format!("{actor} showed everyone {target}'s panel {}", entry.detail)
+        }
+        AuditAction::PanelRemoved => {
+            format!("{actor} removed {target}'s panel {}", entry.detail)
+        }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
