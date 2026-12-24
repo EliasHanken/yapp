@@ -61,19 +61,29 @@ impl Cache {
         Ok(rows)
     }
 
-    /// The last message held after the one at `from` before one that isn't: where the
-    /// stretch it's in ends.
-    pub fn stretch_end(&self, timeline: Timeline, from: Seq) -> Result<Option<Seq>> {
+    /// Where the stretch held without a gap around the message at `from`, which is held,
+    /// ends `toward` older or newer.
+    pub fn stretch_edge(
+        &self,
+        timeline: Timeline,
+        toward: Toward,
+        from: Seq,
+    ) -> Result<Option<Seq>> {
         let (scope, place, id) = columns(timeline);
+        let (nearest, beyond, next) = match toward {
+            Toward::Older => ("MAX", "<=", "-"),
+            Toward::Newer => ("MIN", ">=", "+"),
+        };
         let sql = format!(
-            "SELECT MIN(m.{place}) FROM messages m WHERE m.{scope} = ?1 AND m.{place} >= ?2 \
+            "SELECT {nearest}(m.{place}) FROM messages m \
+             WHERE m.{scope} = ?1 AND m.{place} {beyond} ?2 \
              AND NOT EXISTS (SELECT 1 FROM messages n \
-                 WHERE n.{scope} = m.{scope} AND n.{place} = m.{place} + 1)"
+                 WHERE n.{scope} = m.{scope} AND n.{place} = m.{place} {next} 1)"
         );
-        let end: Option<i64> = self.inner.reads.with(|conn| {
+        let edge: Option<i64> = self.inner.reads.with(|conn| {
             let mut stmt = conn.prepare_cached(&sql)?;
             Ok(stmt.query_row(params![id, from.get()], |r| r.get(0))?)
         })?;
-        end.map(seq).transpose()
+        edge.map(seq).transpose()
     }
 }

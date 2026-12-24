@@ -291,6 +291,27 @@ pub(crate) fn microphone_line(
     Some(CallLine::new("Others can't hear you", detail, tone))
 }
 
+/// Why nobody hears you though you're in the call, whatever your mute, as a sentence for the
+/// microphone's button. `None` while your microphone is there, and while the call is on its
+/// way, which the button leaves to the voice bar.
+pub(crate) fn no_microphone(call: CallState, microphone: MicrophoneState) -> Option<&'static str> {
+    match (call, microphone) {
+        (CallState::NoDevices, _) => Some("Your microphone is unavailable."),
+        (CallState::Unavailable, _) => Some("This server has no voice service."),
+        (CallState::Connected, MicrophoneState::GettingBack) => {
+            Some("Your microphone is coming back.")
+        }
+        (CallState::Connected, MicrophoneState::Lost) => {
+            Some("Your microphone dropped out of the call.")
+        }
+        (CallState::Connected, MicrophoneState::NotAllowed) => {
+            Some("You can't speak here right now.")
+        }
+        (CallState::Connected, MicrophoneState::InTheCall)
+        | (CallState::Idle | CallState::Connecting | CallState::Reconnecting, _) => None,
+    }
+}
+
 /// A channel named in running text: `#name` for a text channel, the bare name for a
 /// voice channel, whose speaker icon stands in for the hash everywhere else.
 pub(crate) fn prose_name(ch: &ChannelSummary) -> String {
@@ -612,12 +633,10 @@ impl Shell {
                 here.then(|| self.render_call_rules_note(channel, cx))
                     .flatten(),
             );
-        let controls = (self
-            .render_mic_and_ears("voice-bar", Some(c.danger), cx)
-            .into_iter())
-        .chain(self.render_voice_bar_camera(cx))
-        .chain(self.render_share("voice-bar-share", cx))
-        .map(|button| button.w_auto().flex_1());
+        let controls = (self.render_mic_and_ears("voice-bar", cx).into_iter())
+            .chain(self.render_voice_bar_camera(cx))
+            .chain(self.render_share("voice-bar-share", cx))
+            .map(|button| button.w_auto().flex_1());
         let controls: Vec<_> = controls.collect();
         Some(
             div()
@@ -672,8 +691,10 @@ impl Shell {
                     .pb(px(8.0))
                     .rounded(px(t.radius.sm))
                     .cursor_pointer()
-                    .when(open, |d| d.bg(c.hover))
-                    .hover(|st| st.bg(c.hover))
+                    .map(|d| match open {
+                        true => d.bg(c.accent_pill),
+                        false => d.hover(|st| st.bg(c.hover)),
+                    })
                     .focus_visible(|st| st.bg(c.hover))
                     .on_click(cx.listener(|this, click, _, cx| {
                         this.call_details.clicked(popover::pressed_at(click));
@@ -792,13 +813,21 @@ impl Shell {
     }
 
     /// Run a voice change on the client's runtime; a failure shows where the composer's
-    /// errors do. The change itself arrives as [`yapp_client_core::ClientEvent::VoiceChanged`].
+    /// errors do, or in a toast while a page covers it. The change itself arrives as
+    /// [`yapp_client_core::ClientEvent::VoiceChanged`].
     pub(crate) fn voice_job(
         &mut self,
         job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.voice_job_or(job, |this, e, cx| this.show_failure(None, e, cx), cx)
+        let failed = |this: &mut Self, e: &ClientError, cx: &mut Context<Self>| {
+            if this.page_open() {
+                this.show_toast(crate::errors::user_message(e, "the server"), None, cx);
+            } else {
+                this.show_failure(None, e, cx);
+            }
+        };
+        self.voice_job_or(job, failed, cx)
     }
 
     /// [`Self::voice_job`], where `failed` says it in its own words.

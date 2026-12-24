@@ -599,7 +599,8 @@ impl Shell {
                 s.submit_with(target, silent, approved.clone(), window, cx);
             }
         });
-        self.ask(confirmation.cancel_first(), window, cx);
+        // An Enter meant for the composer must not say yes.
+        self.ask(confirmation.or_stay("Cancel"), window, cx);
     }
 
     /// The draft just sent from `timeline` goes: its files, its GIF and the reply (each

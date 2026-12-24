@@ -7,6 +7,7 @@ use yapp_domain::{Switch, Switches};
 use super::*;
 use crate::a11y_tree::{self, A11yNode};
 use crate::form::testing::offline_client;
+use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
@@ -227,6 +228,18 @@ fn cmd_s_saves_the_role_being_changed(cx: &mut TestAppContext) {
     assert!(saving(p.cx));
 }
 
+/// Its save bar comes under the switch you turn.
+#[gpui::test]
+fn a_roles_switch_stays_in_sight_as_you_turn_it(cx: &mut TestAppContext) {
+    let p = page(cx, Standing::built_in(Role::Owner), RunPage::Roles);
+    let roles = p.view.read_with(p.cx, |p, _| p.setup.roles.clone());
+    let roles = roles.expect("theirs");
+    roles.update(p.cx, roles::tests::open_a_role);
+    p.cx.run_until_parked();
+    let inner = p.view.read_with(p.cx, |p, _| p.frame.inner.scroll.clone());
+    AtTheEdge::new(inner, p.cx).turns_in_sight("role-switch-time_out");
+}
+
 #[gpui::test]
 fn all_of_it_is_in_the_narrowest_window(cx: &mut TestAppContext) {
     let p = page(cx, Standing::built_in(Role::Owner), RunPage::Reports);
@@ -384,6 +397,7 @@ fn trying_out_a_role_shows_only_its_pages(cx: &mut TestAppContext) {
         let trial = crate::trying_out::Trial {
             workspace: s.workspaces[0].id,
             standing: only(&[Switch::ReadAuditLog]),
+            roles: Vec::new(),
             who: "a Clerk".into(),
         };
         s.try_out(trial, window, cx);

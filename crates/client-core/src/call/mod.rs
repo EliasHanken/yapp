@@ -83,7 +83,7 @@ pub use effects::{
 pub use microphone::MicrophoneState;
 pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 use person_volume::Choices;
-pub use person_volume::PersonVolume;
+pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
@@ -165,8 +165,9 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
     }
 
     /// Join the room `pass` lets you into, publish the microphone, and play what others
-    /// send. `controls` and `devices` hold from the first moment: a muted join never
-    /// sends a sound, and a picked microphone is the first one opened. A device that
+    /// send. `controls`, `people` and `devices` hold from the first moment: a muted join
+    /// never sends a sound, someone muted for you is never heard, and a picked microphone
+    /// is the first one opened. `people` has whoever isn't as loud as usual. A device that
     /// can't be used doesn't fail the call: [`Connected`] says which, and the call uses
     /// what it can (a picked device that is gone gives way to the system default). What
     /// happens to the call afterwards arrives on `events` until it ends; that includes
@@ -177,6 +178,7 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         &self,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>>;

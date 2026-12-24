@@ -84,13 +84,6 @@ impl Confirmation {
         }
     }
 
-    /// For a question that opens by itself: an Enter meant for what was there before must
-    /// not say yes.
-    pub fn cancel_first(mut self) -> Self {
-        self.stay = true;
-        self
-    }
-
     /// Offer `label` too, which runs `other`: something that can be undone.
     pub fn or<V: 'static>(
         mut self,
@@ -172,6 +165,11 @@ impl ConfirmDialog {
     pub fn or_not(mut self, no: &'static str, stay: bool) -> Self {
         (self.no, self.stay) = (no, stay);
         self
+    }
+
+    /// Cancel's button: with the keys there from the start, Enter changes nothing.
+    pub fn cancel_button(&self) -> FocusHandle {
+        self.cancel.clone()
     }
 
     /// What Enter answers: the button that has focus, and with none of them the action,
@@ -389,7 +387,7 @@ mod tests {
     /// The question came while something else had the keys: what was typed for that is no
     /// yes, wherever the keys are but on the action.
     #[gpui::test]
-    fn with_cancel_first_enter_says_no_until_you_tab_to_the_action(cx: &mut TestAppContext) {
+    fn staying_first_enter_says_no_until_you_tab_to_the_action(cx: &mut TestAppContext) {
         cx.update(crate::keys::bind_keys);
         let (dialog, cx) = cx.add_window_view(|_, cx| {
             ConfirmDialog::new(ask(), Theme::load(false), cx).or_not(CANCEL, true)

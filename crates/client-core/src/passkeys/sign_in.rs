@@ -87,6 +87,8 @@ impl ClientHandle {
                 api::post(client, server, "/v1/passkeys/finish", &req).await
             })
             .await?;
-        Self::signed_in(config, http, signed_in, false).await
+        let client = Self::signed_in(config, http, signed_in, false).await?;
+        client.shared.passkey_here(true);
+        Ok(client)
     }
 }

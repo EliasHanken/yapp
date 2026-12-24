@@ -18,8 +18,7 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{
-    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Rules, Switch, Switches, Template,
-    UserId, WorkspaceId,
+    ChannelId, Description, MAX_SUGGESTED_CHANNELS, Power, Rules, Template, UserId, WorkspaceId,
 };
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::welcome::{

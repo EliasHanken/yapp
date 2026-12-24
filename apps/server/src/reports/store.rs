@@ -589,7 +589,7 @@ fn group(
                 snapshot: r.message_id.and_then(|m| snapshots.remove(&m)),
                 look: r
                     .look_of
-                    .and_then(|ws| reported_look(ws, looks.get(&ws)?, r.look_version)),
+                    .and_then(|ws| Some(reported_look(ws, looks.get(&ws)?, r.look_version))),
             });
         }
         if let Some(g) = groups.last_mut() {

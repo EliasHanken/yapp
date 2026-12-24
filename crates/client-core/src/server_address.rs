@@ -34,6 +34,20 @@ pub fn read_with_path(typed: &str) -> Result<Url, NotAnAddress> {
         .ok_or_else(|| NotAnAddress(typed.to_owned()))
 }
 
+/// The server `typed` names if it reads as whole, for asking it something before the
+/// person says they're done: a name with an ending (`chat.example.org`, not `chat.e`), all
+/// four numbers of an address (`192.168.1` would be read as another computer's), or this
+/// computer.
+pub fn read_whole(typed: &str) -> Option<Url> {
+    let url = read(typed).ok()?;
+    let ends = match url.host()? {
+        Host::Domain(name) => (name.rsplit_once('.')).is_some_and(|(_, end)| end.len() > 1),
+        Host::Ipv4(_) | Host::Ipv6(_) => true,
+    };
+    let as_typed = typed.to_lowercase().contains(url.host_str()?);
+    (as_typed && (ends || is_this_computer(&url))).then_some(url)
+}
+
 /// Whether `url` names the computer it's used on, where nothing crosses a network.
 pub fn is_this_computer(url: &Url) -> bool {
     match url.host() {
@@ -116,6 +130,35 @@ mod tests {
         }
         let why = read(" my server ").unwrap_err().to_string();
         assert_eq!(why, "“my server” is not a server address.");
+    }
+
+    #[test]
+    fn half_an_address_isnt_whole() {
+        for typed in [
+            "chat.example.org",
+            "Chat.Example.org:8443",
+            "https://chat.example.org/",
+            "localhost:7171",
+            "127.0.0.1",
+            "192.168.1.5:7171",
+            "[::1]:7171",
+        ] {
+            assert_eq!(read_whole(typed), read(typed).ok(), "{typed}");
+        }
+        for typed in [
+            "",
+            "https://",
+            "chat",
+            "chat.",
+            "chat.e",
+            "localhos",
+            "10",
+            "192.168",
+            "192.168.1",
+            "my server",
+        ] {
+            assert_eq!(read_whole(typed), None, "{typed}");
+        }
     }
 
     #[test]

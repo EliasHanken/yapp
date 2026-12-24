@@ -18,6 +18,17 @@ use crate::shell::Shell;
 /// Draws a section of the shell.
 type Draw = fn(&mut Shell, &mut Window, &mut Context<Shell>) -> AnyElement;
 
+/// What draws a part of the window: one of the sections, or the shell itself, which is
+/// drawn with every picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Shell,
+    Rail,
+    Sidebar,
+    Messages,
+    Side,
+}
+
 /// The shell's sections, for as long as it lives.
 #[derive(Clone)]
 pub(crate) struct Sections {
@@ -32,15 +43,18 @@ impl Sections {
     pub(crate) fn new(cx: &mut Context<Shell>) -> Self {
         Sections {
             rail: Section::new(
+                Part::Rail,
                 |shell, window, cx| shell.render_rail(window, cx).into_any_element(),
                 cx,
             ),
             sidebar: Section::new(
+                Part::Sidebar,
                 |shell, window, cx| shell.render_sidebar(window, cx).into_any_element(),
                 cx,
             ),
-            messages: Section::new(|shell, _, cx| shell.render_body(cx), cx),
+            messages: Section::new(Part::Messages, |shell, _, cx| shell.render_body(cx), cx),
             side: Section::new(
+                Part::Side,
                 |shell, window, cx| match shell.render_thread_panel(window, cx) {
                     Some(thread) => thread,
                     None => shell.render_details(cx),
@@ -53,6 +67,7 @@ impl Sections {
 
 pub(crate) struct Section {
     shell: WeakEntity<Shell>,
+    part: Part,
     draw: Draw,
     _shell_changes: Subscription,
     /// How often it was drawn, for tests.
@@ -61,10 +76,11 @@ pub(crate) struct Section {
 }
 
 impl Section {
-    fn new(draw: Draw, cx: &mut Context<Shell>) -> Entity<Self> {
+    fn new(part: Part, draw: Draw, cx: &mut Context<Shell>) -> Entity<Self> {
         let shell = cx.entity();
         cx.new(|cx| Section {
             shell: shell.downgrade(),
+            part,
             draw,
             _shell_changes: cx.observe(&shell, |_, _, cx| cx.notify()),
             #[cfg(test)]
@@ -79,8 +95,11 @@ impl Render for Section {
         {
             self.drawn += 1;
         }
-        let draw = self.draw;
-        let drawn = (self.shell).update(cx, |shell, cx| draw(shell, window, cx));
+        let (part, draw) = (self.part, self.draw);
+        let drawn = (self.shell).update(cx, |shell, cx| {
+            shell.close_person_menu_unless_drawn(part, window, cx);
+            draw(shell, window, cx)
+        });
         div().size_full().flex().flex_col().children(drawn.ok())
     }
 }

@@ -19,6 +19,7 @@ use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
 use crate::person_volume::volume_actions;
 use crate::profile_card::Opener;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::ui::menu::{Edge, MenuEvent};
 use crate::voice_host::{VoiceAction, voice_actions};
@@ -38,6 +39,21 @@ pub(crate) enum MenuPlace {
     ThreadAuthor,
     /// Their tile or face on a call's stage.
     Stage(UserId),
+}
+
+impl MenuPlace {
+    /// What draws the row it hangs from, if it hangs from one.
+    fn part(self) -> Option<Part> {
+        match self {
+            MenuPlace::Window => None,
+            MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
+            MenuPlace::Author(ComposeTarget::Channel, _) => Some(Part::Messages),
+            MenuPlace::Author(ComposeTarget::Thread, _) | MenuPlace::ThreadAuthor => {
+                Some(Part::Side)
+            }
+            MenuPlace::Stage(_) => Some(Part::Shell),
+        }
+    }
 }
 
 /// Whose menu is open, and where.
@@ -326,6 +342,27 @@ impl Shell {
                 !rooms.any(|c| Some(c.id) == room)
             }
         }
+    }
+
+    /// Call as `part` is about to be drawn: a menu that hangs from a row there closes after
+    /// it if the row wasn't drawn (it scrolled out of sight). Not as the window is: a
+    /// section that didn't change isn't drawn again, and neither is a menu in it.
+    pub(crate) fn close_person_menu_unless_drawn(
+        &mut self,
+        part: Part,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = self.person_menu.target().map(|target| target.place);
+        if place.and_then(MenuPlace::part) != Some(part) {
+            return;
+        }
+        self.person_menu.to_be_drawn();
+        cx.defer_in(window, |this, window, cx| {
+            if this.person_menu.close_unseen(window, cx) {
+                cx.notify();
+            }
+        });
     }
 
     /// Whether `pane` still has the message `local_id`, and says who wrote it: a deleted one
