@@ -28,6 +28,8 @@ pub(crate) const SENSITIVITY: &str = "Input sensitivity";
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
 /// On Sounds, where the server has one.
 pub(super) const SOUNDBOARD: &str = "Soundboard";
+/// On Notifications, while you have any.
+pub(super) const ROOM_BELLS: &str = "Bells on voice rooms";
 
 /// The settings pages there are for you before Settings opens and asks the server, for
 /// ⌘K. The rest (invites, rate limits, AI tools) are found once it's open.
@@ -144,6 +146,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "preview hide content private",
             ),
             ("Calls", "ring ringing incoming notifications alerts"),
+            (
+                ROOM_BELLS,
+                "tell me when someone's here is in channel joins empty turn off",
+            ),
         ],
         SettingsTab::Privacy => &[
             (
@@ -187,6 +193,9 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
         (SettingsTab::Sounds, SOUNDBOARD) => client.server_has_soundboard(),
+        (SettingsTab::Notifications, ROOM_BELLS) => {
+            !super::notifications::room_bells(client).is_empty()
+        }
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         _ => true,

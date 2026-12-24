@@ -377,6 +377,7 @@ impl Driver {
                         | ClientEvent::BlocksChanged
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::SoundboardPrefsChanged
+                        | ClientEvent::RoomBellsChanged
                         // Sounds may have been turned on or off in the call's workspace.
                         | ClientEvent::ChannelsChanged
                         | ClientEvent::PersonVolumesChanged,

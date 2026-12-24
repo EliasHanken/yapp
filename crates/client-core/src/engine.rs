@@ -118,6 +118,7 @@ pub(crate) struct Shared {
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
     /// Sounds in your call.
     pub(crate) soundboard: crate::soundboard::Soundboard,
+    pub(crate) room_bells: crate::room_bells::RoomBells,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.

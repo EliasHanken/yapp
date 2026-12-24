@@ -1050,6 +1050,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
+                self.ring_room_bells(cx);
             }
             // The Members button's count is read while rendering; Reports fetches them
             // again, if it's there.
@@ -1093,6 +1094,7 @@ impl Shell {
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
                 self.friends_moved(cx);
+                self.ring_room_bells(cx);
                 // Where you are says whether there's still a way into an event's channel.
                 self.show_events(cx);
                 self.redraw_activity(cx);
@@ -1139,6 +1141,11 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // The room's row reads it while rendering; Settings lists them.
+            Some(ClientEvent::RoomBellsChanged) => {
+                self.ring_room_bells(cx);
+                self.redraw_modal(cx);
+            }
             // Settings' Sounds page, the call's sounds and a person's menu read it while
             // rendering.
             Some(ClientEvent::SoundboardPrefsChanged) => {
@@ -1240,6 +1247,7 @@ impl Shell {
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
+                self.ring_room_bells(cx);
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
                     self.channel_widgets.clear();
@@ -2593,6 +2601,7 @@ impl Shell {
                         unread: ch.unread,
                         mentions: ch.mentions,
                         muted: ch.muted,
+                        bell: self.client.has_room_bell(ch.id),
                         // A voice room lists who's in it instead.
                         in_call: false,
                         locked: voice::needs_lock(ch),
@@ -2680,6 +2689,7 @@ impl Shell {
                         // Everything in a conversation is to you already.
                         mentions: 0,
                         muted: d.muted,
+                        bell: false,
                         in_call: !self.client.voice_in(d.id).is_empty(),
                         locked: false,
                         person: match d.others.as_slice() {
@@ -2889,6 +2899,7 @@ impl Shell {
             unread,
             mentions,
             muted,
+            bell,
             in_call,
             locked,
             person,
@@ -2916,6 +2927,10 @@ impl Shell {
             format!("{aria}, muted")
         } else {
             aria
+        };
+        let aria = match bell {
+            true => format!("{aria}, tells you when someone's here"),
+            false => aria,
         };
         // Mentions of you show instead of the plain count, in the danger colour.
         let badge = match unread::row_badge(unread, mentions, muted) {
@@ -2949,6 +2964,9 @@ impl Shell {
         }
         if muted {
             row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
+        }
+        if bell {
+            row = row.after_label(icon(Icon::Bell, 12.0, c.muted));
         }
         if let Some(badge) = badge {
             row = row.end(badge);
@@ -3668,6 +3686,8 @@ struct SidebarItem {
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
+    /// A voice room you have a bell on: a small bell after its name.
+    bell: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
     /// A private channel whose icon doesn't say so: a small lock after its name.

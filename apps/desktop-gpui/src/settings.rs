@@ -1427,8 +1427,8 @@ mod tests {
         }
     }
 
-    /// Settings open at `tab` in a window, with an offline client, and the runtime
-    /// its jobs run on (never driven: nothing reaches a server).
+    /// Settings open at `tab` in a window, with an offline client in a workspace with one
+    /// voice room, and the runtime its jobs run on (never driven: nothing reaches a server).
     pub(super) fn panel(
         cx: &mut TestAppContext,
         tab: SettingsTab,
@@ -1449,6 +1449,12 @@ mod tests {
                 &dir.path().join("c.sqlite3"),
                 yapp_domain::UserId::new(),
             ))
+            .unwrap();
+        let mut home =
+            crate::shell_fixture::workspace("Home", yapp_domain::Role::Member, &["hangout"]);
+        home.channels[0].medium = yapp_domain::ChannelMedium::Voice;
+        let cache = client.cache_for_tests();
+        rt.block_on(cache.upsert_directory(vec![home], Vec::new()))
             .unwrap();
         let (handle, panel_client) = (rt.handle().clone(), client.clone());
         let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -1755,6 +1761,12 @@ mod tests {
         keys
     }
 
+    /// The voice room you can see has a bell on it, or not.
+    fn pretend_room_bell(client: &ClientHandle, on: bool) {
+        let room = client.workspaces().unwrap()[0].channels[0].id;
+        client.set_room_bell(room, on).unwrap();
+    }
+
     /// Your profile loaded, and what `has` says on the server and this computer.
     pub(super) fn server_has(
         view: &Entity<SettingsPanel>,
@@ -1769,6 +1781,7 @@ mod tests {
         client.pretend_server_has_profile_extras(has.profile_extras);
         client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
+        pretend_room_bell(client, has.room_bell);
         has.pretend_camera(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),

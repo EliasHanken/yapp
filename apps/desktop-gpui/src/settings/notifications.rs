@@ -3,14 +3,18 @@
 //! top shows what one would say, worded as the real ones are.
 
 use gpui::{
-    Context, Div, FontWeight, IntoElement, ParentElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    px,
 };
-use yapp_client_core::NotificationPrefs;
+use yapp_client_core::{ClientHandle, NotificationPrefs};
+use yapp_domain::ChannelId;
 
 use super::check::Check;
-use super::{SettingsPanel, choice_card, preview_frame};
+use super::find::ROOM_BELLS;
+use super::{SettingsPanel, choice_card, helper_text, preview_frame, section};
 use crate::errors;
+use crate::form;
 use crate::notifications::text;
 use crate::theme::Theme;
 use crate::ui::problem::problem;
@@ -49,6 +53,32 @@ fn sample_alert(prefs: NotificationPrefs) -> Option<(String, String)> {
 /// The sample call notification with `prefs`: none while notifications or calls are off.
 fn sample_call(prefs: NotificationPrefs) -> Option<(String, String)> {
     (prefs.on && prefs.calls).then(|| text::ring("Mira", None))
+}
+
+/// A voice room you have a bell on.
+pub(super) struct BelledRoom {
+    id: ChannelId,
+    name: String,
+    workspace: String,
+}
+
+/// The rooms you have a bell on and can see, in the order of your lists.
+pub(super) fn room_bells(client: &ClientHandle) -> Vec<BelledRoom> {
+    let bells = client.room_bells();
+    if bells.is_empty() {
+        return Vec::new();
+    }
+    let workspaces = client.workspaces().unwrap_or_default().into_iter();
+    let rooms = workspaces.flat_map(|w| {
+        let there = (w.channels.into_iter()).filter(|c| bells.contains(&c.id));
+        let rooms = there.map(|c| BelledRoom {
+            id: c.id,
+            name: c.name,
+            workspace: w.name.clone(),
+        });
+        rooms.collect::<Vec<_>>()
+    });
+    rooms.collect()
 }
 
 /// One sample notification, drawn as a small card like the system's.
@@ -129,6 +159,57 @@ impl SettingsPanel {
         )
     }
 
+    fn take_bell_off(&mut self, room: ChannelId, cx: &mut Context<Self>) {
+        let done = self.client.set_room_bell(room, false);
+        self.notifications_result = done.err().map(|e| errors::user_message(&e, "this device"));
+        cx.notify();
+    }
+
+    /// The voice rooms you have a bell on, each with a way to turn it off; nothing while
+    /// there are none.
+    fn render_room_bells(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let bells = room_bells(&self.client);
+        if bells.is_empty() {
+            return None;
+        }
+        let t = self.theme;
+        let c = t.colors;
+        let rows = bells.into_iter().map(|bell| {
+            let (room, name) = (bell.id, bell.name);
+            let off = form::link(
+                SharedString::from(format!("bell-off-{room}")),
+                "Turn off",
+                c.accent_text,
+                &t,
+            )
+            .debug_selector(|| format!("bell-off-{name}"))
+            .aria_label(format!("Turn off the bell on {name}, {}", bell.workspace))
+            .on_click(cx.listener(move |this, _, _, cx| this.take_bell_off(room, cx)));
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(Theme::space(3))
+                .text_size(px(t.size.small))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .gap(Theme::space(2))
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(div().truncate().text_color(c.muted).child(bell.workspace)),
+                )
+                .child(off.flex_none())
+        });
+        let what = "You're told when someone comes into one of these while it's empty. \
+                    That's kept on this computer, and nobody else can see it.";
+        Some(
+            section(&t, ROOM_BELLS)
+                .children(rows)
+                .child(helper_text(what, &t)),
+        )
+    }
+
     pub(super) fn render_notifications(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
@@ -195,6 +276,7 @@ impl SettingsPanel {
                     .child(previews)
                     .child(calls),
             )
+            .children(self.render_room_bells(cx))
             .child(
                 div()
                     .text_size(px(t.size.small))
