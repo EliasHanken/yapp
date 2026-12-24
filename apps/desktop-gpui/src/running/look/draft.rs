@@ -393,7 +393,7 @@ pub(super) mod tests {
             banner: BannerDto::Drawn,
             ..with_letters("OK")
         };
-        let mut draft = Draft::of(&teal);
+        let mut draft = Draft::at(&page_of(teal.clone()));
         draft.colour = Some(ProfileColour::Rose);
         follow(&mut draft, &theirs);
         let mine = LookDto {
@@ -411,7 +411,7 @@ pub(super) mod tests {
         assert!(draft.changes().is_empty(), "they chose the same");
         assert!(draft.changed_too().is_empty());
 
-        let mut picked = Draft::of(&teal);
+        let mut picked = Draft::at(&page_of(teal));
         picked.picked(a_cut());
         follow(&mut picked, &theirs);
         assert_eq!(
