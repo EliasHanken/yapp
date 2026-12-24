@@ -21,8 +21,11 @@ use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 use yapp_app_manifest::ManifestId;
 use yapp_client_core::cache::{DeliveryState, MessageView};
+use yapp_client_core::paths::instance_dir;
 use yapp_client_core::server_address::read_with_path;
-use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{
+    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, LeftHere,
+};
 use yapp_domain::ChannelId;
 
 #[derive(Parser)]
@@ -32,7 +35,8 @@ struct Cli {
     /// and http:// only for a server on this computer.
     #[arg(long, env = "YAPP_SERVER", default_value = "http://127.0.0.1:7171", value_parser = read_with_path)]
     server: Url,
-    /// Where accounts' caches and sessions live (default: the platform data directory).
+    /// Where accounts' caches and sessions live (default: `yapp-cli` in the platform's data
+    /// directory).
     #[arg(long, env = "YAPP_DATA_DIR")]
     data_dir: Option<PathBuf>,
     /// How long to wait for the server before giving up or using cached data.
@@ -132,12 +136,18 @@ fn state_name(s: &DeliveryState) -> &'static str {
     }
 }
 
+/// Beside the app's folder and not in it: signed in apart, neither ever takes what the
+/// other keeps.
+const OWN_FOLDER: &str = "yapp-cli";
+/// The app's, where older versions of this program kept their sign-in too.
+const APPS_FOLDER: &str = "yapp";
+
 fn config(cli: &Cli) -> Result<ClientConfig> {
     let data_dir = match &cli.data_dir {
         Some(d) => d.clone(),
         None => dirs::data_dir()
             .context("no platform data directory; pass --data-dir")?
-            .join("yapp"),
+            .join(OWN_FOLDER),
     };
     let mut c = ClientConfig::new(cli.server.clone(), data_dir);
     c.request_timeout = Duration::from_secs(cli.wait_s.clamp(1, 60));
@@ -145,8 +155,42 @@ fn config(cli: &Cli) -> Result<ClientConfig> {
     Ok(c)
 }
 
+/// `server` for people and logs: without a name, password or anything after its path.
+fn shown(server: &Url) -> String {
+    let path = server.path().trim_end_matches('/');
+    server.origin().ascii_serialization() + path
+}
+
+/// Until the first login on this server, if a sign-in is saved for it in the app's folder:
+/// that may be this program's from before, or the app's own. So it's left alone.
+fn say_if_moved(cli: &Cli) {
+    let platform = dirs::data_dir().filter(|_| cli.data_dir.is_none());
+    let Some(platform) = platform else { return };
+    let at = |folder| instance_dir(&platform.join(folder), &cli.server);
+    if at(OWN_FOLDER).exists() || !at(APPS_FOLDER).join("session.token").exists() {
+        return;
+    }
+    eprintln!(
+        "note: yapp-cli is signed in apart from the app now. If you were logged in, log in \
+         once more, and sign the old \"YAPP CLI\" out in the app under Settings › Devices. \
+         If the app isn't signed in to that account: \
+         `yapp-cli --server {} --data-dir \"{}\" logout`",
+        shown(&cli.server),
+        platform.join(APPS_FOLDER).display()
+    );
+}
+
+/// The account this CLI is logged in as, if any.
+async fn logged_in(cli: &Cli) -> Result<Option<ClientHandle>> {
+    let found = ClientHandle::restore(config(cli)?).await?;
+    if found.is_none() {
+        say_if_moved(cli);
+    }
+    Ok(found)
+}
+
 async fn restore(cli: &Cli) -> Result<ClientHandle> {
-    ClientHandle::restore(config(cli)?)
+    logged_in(cli)
         .await?
         .ok_or_else(|| anyhow!("not logged in; run `yapp-cli login <username>`"))
 }
@@ -154,7 +198,7 @@ async fn restore(cli: &Cli) -> Result<ClientHandle> {
 /// The username of the account this CLI is logged in as, read from the saved session
 /// (no network needed): a new bot's id starts with it.
 async fn signed_in_username(cli: &Cli) -> Result<String> {
-    let Some(c) = ClientHandle::restore(config(cli)?).await? else {
+    let Some(c) = logged_in(cli).await? else {
         bail!(
             "a bot's id starts with your username: log in first (`yapp-cli login \
              <username>`), or pass --id"
@@ -292,6 +336,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 Ok(p) => p,
                 Err(_) => rpassword::prompt_password("password: ")?,
             };
+            say_if_moved(&cli);
             let c = login(&cli, username, &password).await?;
             let synced = wait_synced(&c, wait).await?;
             println!("logged in as {}", c.user().username);
@@ -484,13 +529,25 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
         Cmd::Mcp => return mcp::run(&cli.server).await,
-        Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
-            Some(c) => {
-                c.logout().await?;
-                println!("logged out; local data deleted");
-            }
-            None => println!("not logged in"),
-        },
+        Cmd::Logout => {
+            let left = match logged_in(&cli).await? {
+                Some(c) => c.logout().await.map(Some),
+                None => ClientHandle::logout_ended(config(&cli)?).await,
+            };
+            let said = match left.context("logging out left something here")? {
+                Some(LeftHere::Nothing) => "logged out; local data deleted",
+                Some(LeftHere::SignedInSince) => {
+                    "logged out; local data stays: another copy of YAPP signed in to this \
+                     account since"
+                }
+                Some(LeftHere::ForAnotherClient) => {
+                    "logged out; local data stays: this account is open in another copy of \
+                     YAPP; sign out there too to delete it"
+                }
+                None => "not logged in",
+            };
+            println!("{said}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -534,7 +591,10 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         app::AppCmd::Install { workspace, dir } => {
             let c = restore(cli).await?;
             if !wait_synced(&c, wait).await? {
-                bail!("couldn't reach {}; is the server running?", cli.server);
+                bail!(
+                    "couldn't reach {}; is the server running?",
+                    shown(&cli.server)
+                );
             }
             let done = app::install::install(&c, dir, workspace).await;
             c.shutdown().await;

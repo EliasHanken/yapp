@@ -30,6 +30,9 @@ use yapp_protocol::http::MediaGrantDto;
 use yapp_server::app::Config;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 
+/// A server takes out whoever has no seat with it, the other test's people too.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const APP: &[&str] = &["voice.v1", "moderation.v1", "terminal.v1"];
 const TERMINAL: &str = "/v1/voice/terminal";
 /// Longer than any packet takes here.
@@ -163,6 +166,7 @@ async fn watch(c: &Ctx, who: &Person, whose: &Person) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_terminal_reaches_those_listed_while_its_shared(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let c = server(pool, &lk).await;
     let (alice, ws) = (c.login("alice").await, c.s.ws_a);
     let lounge = c.room(&alice, ws, "lounge", "public").await;
@@ -235,6 +239,7 @@ async fn a_terminal_reaches_those_listed_while_its_shared(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_token_from_during_a_share_is_good_until_the_next_check(pool: PgPool) {
     let Some(lk) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
     let c = server(pool, &lk).await;
     let alice = c.login("alice").await;
     let lounge = c.room(&alice, c.s.ws_a, "lounge", "public").await;

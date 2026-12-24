@@ -102,6 +102,8 @@ struct Placed {
     stops: u32,
     /// Each time its sound was asked for, or stopped.
     sounds: Vec<bool>,
+    /// Each time it was told that you may not speak in it, or that you may again.
+    held_back: Vec<bool>,
     /// The shares it receives now, by identity.
     watching: HashMap<String, ShareFrames>,
     /// Each volume set for a sharer, in percent, and whether before their share was
@@ -271,6 +273,10 @@ impl Call for FakeCall {
 
     fn share_sound(&self, on: bool) {
         self.with(|c| c.sounds.push(on));
+    }
+
+    fn hold_back(&self, held: bool) {
+        self.with(|c| c.held_back.push(held));
     }
 
     fn watch(&self, identity: &str, frames: ShareFrames) {
@@ -677,6 +683,71 @@ async fn a_dropped_call_ends_the_share_and_it_isnt_started_again(pool: PgPool) {
         shows(&alice, lounge, env.s.alice, None).await,
         "and not shown"
     );
+}
+
+/// The sound of a share doesn't come back either, on whatever pass the new call has.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_dropped_call_doesnt_bring_the_sound_of_your_share_back(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.sound_of.lock().unwrap() = Some(SoundOf::Computer);
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    alice.send_share_sound(true);
+    let asked = || async { engine.sounds() == [true] };
+    assert!(eventually(T, asked).await);
+    engine.report(0, CallEvent::ShareSound(ShareSoundState::On));
+
+    engine.report(0, CallEvent::Ended(CallEnd::Lost));
+    let again = || async { engine.placed() == 2 && alice.call_state() == CallState::Connected };
+    assert!(eventually(T, again).await, "the call is back");
+    assert_eq!(alice.your_share_sound(), None);
+    alice.share_screen(WINDOW).await.unwrap();
+    let state = alice.your_share_sound().map(|sound| sound.state);
+    assert_eq!(state, Some(ShareSoundState::Off), "nor with the next share");
+    engine.with(1, |c| assert!(c.sounds.is_empty()));
+}
+
+/// Muted for everyone, the call is told, for the sound of your share; also while the app's
+/// own connection is away.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_mute_for_everyone_holds_the_sound_of_your_share_back(pool: PgPool) {
+    let env = env(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let via_proxy = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    let alice = env.client("alice").await;
+    let bob = device(&env, via_proxy, "bob", "bob", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    join(&bob, lounge).await;
+    let told = async |all: &[bool]| {
+        let same = || async { engine.with(0, |c| c.held_back == all) };
+        assert!(
+            eventually(T, same).await,
+            "{:?}",
+            engine.with(0, |c| c.held_back.clone())
+        );
+    };
+    told(&[]).await;
+    // Your own mute is your microphone's.
+    bob.set_self_mute(true).await.unwrap();
+    let ws = env.s.ws_a;
+    alice.mute_in_voice(ws, env.s.bob, 15).await.unwrap();
+    told(&[true]).await;
+    proxy.cut_all().await;
+    let away = || async { bob.connection() != ConnectionState::Online };
+    assert!(eventually(T, away).await);
+    let back = || async {
+        bob.connection() == ConnectionState::Online && bob.microphone_held_back().is_some()
+    };
+    assert!(eventually(T, back).await);
+    alice.unmute_in_voice(ws, env.s.bob).await.unwrap();
+    let free = || async { bob.microphone_held_back().is_none() };
+    assert!(eventually(T, free).await);
+    let over = || async { engine.with(0, |c| c.held_back.last() == Some(&false)) };
+    assert!(eventually(T, over).await, "until it's over");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

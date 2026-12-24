@@ -4,6 +4,7 @@
 //! modified app can't store a secret in plain text through it.
 
 pub mod dump;
+pub mod last_step;
 pub mod native;
 pub mod panic_hook;
 pub mod paths;
