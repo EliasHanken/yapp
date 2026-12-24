@@ -1,7 +1,7 @@
 [package]
 name = "yapp-rendition"
 version = "0.0.1"
-description = "Someone's PNG, JPEG, GIF or WebP, decoded under limits and made the size it's drawn."
+description = "Work over every pixel of a picture: someone's, decoded under limits and made the size it's drawn, or a part of a display."
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

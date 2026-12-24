@@ -11,11 +11,20 @@
 //! bounded total for an animation's frames ([`MAX_ANIMATION_PIXELS`], [`MAX_FRAMES`],
 //! [`MAX_ANIMATION_TIME`]), so one picture can't take unbounded memory or time.
 //!
-//! A crate of its own because a release builds the app's windows for size, and this goes
-//! over every pixel (`docs/research/app-size.md`).
+//! A crate of its own because a release builds the app's windows for size
+//! (`docs/research/app-size.md`): what goes over every pixel of a large picture belongs here,
+//! where it stays fast. So a part of a display is cut out here too ([`cut_out`]), and a
+//! picture made a file.
 
+mod clear;
+mod file;
 #[cfg(feature = "samples")]
 pub mod samples;
+mod screen;
+
+pub use clear::{centre_weighed, clear_pixels};
+pub use file::{jpeg, png, quick_png};
+pub use screen::{cut_out, small_bgra};
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};

@@ -77,7 +77,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
-| `crates/rendition` | AGPL-3.0-only | Decodes someone's picture under limits and makes it the size it's drawn | picture-size |
+| `crates/rendition` | AGPL-3.0-only | Work over every pixel of a picture: decodes someone's under limits and makes it the size it's drawn, cuts out a part of a display, makes the file | picture-size |
 | `crates/video-file` | Apache-2.0 OR MIT | Takes the hidden notes out of MP4 and MOV videos, without encoding them again | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |

@@ -74,8 +74,9 @@ pub fn run(fixture: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A profile picture straight from a camera, read and made as small as it's drawn: the most
-/// this crate itself does to pixels. Off the drawing thread, once for each.
+/// A profile picture straight from a camera, read and made as small as it's drawn. That's
+/// `yapp-rendition`'s work, as all that goes over a large picture's pixels is: here to show
+/// that it stays fast when the app's windows are built for size.
 fn pictures_made_small() -> Result<Vec<Duration>, String> {
     let drawn = image::RgbImage::from_fn(1500, 1500, |x, y| {
         image::Rgb([(x / 7) as u8, (y / 5) as u8, (x * y / 900) as u8])

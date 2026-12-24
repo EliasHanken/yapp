@@ -2,13 +2,12 @@
 //! at, as a new small file. Whatever else was in the picked one (where and when it was
 //! taken, more frames, what's outside the middle) stays on this computer.
 
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, Frame, ImageError, ImageFormat, Rgba, RgbaImage};
+use image::{DynamicImage, Frame, ImageError, Rgba, RgbaImage};
 use yapp_domain::{
     BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, MAX_BANNER_BYTES, MAX_ICON_BYTES, ProfileColour,
 };
@@ -147,18 +146,12 @@ pub(super) fn middle(whole: (u32, u32), size: (u32, u32)) -> (u32, u32) {
 /// `picture` as a PNG, or as a JPEG if that's smaller and nothing in it is see-through.
 fn as_file(picture: &RgbaImage) -> Result<Vec<u8>, ImageError> {
     let whole = DynamicImage::ImageRgba8(picture.clone());
-    let png = |picture: &DynamicImage| {
-        let mut file = Cursor::new(Vec::new());
-        picture.write_to(&mut file, ImageFormat::Png)?;
-        Ok(file.into_inner())
-    };
     if picture.pixels().any(|p| p.0[3] < u8::MAX) {
-        return png(&whole);
+        return yapp_rendition::png(&whole);
     }
     let solid = DynamicImage::ImageRgb8(whole.into_rgb8());
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY).encode_image(&solid)?;
-    let png = png(&solid)?;
+    let jpeg = yapp_rendition::jpeg(&solid, JPEG_QUALITY)?;
+    let png = yapp_rendition::png(&solid)?;
     Ok(if jpeg.len() < png.len() { jpeg } else { png })
 }
 
@@ -204,6 +197,9 @@ fn vote(pixel: &Rgba<u8>) -> (usize, f32) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::io::Cursor;
+
+    use image::ImageFormat;
     use yapp_picture_notes::samples::with_notes;
     use yapp_picture_notes::{Kind, without_notes};
     use yapp_rendition::samples::{png, png_claiming};

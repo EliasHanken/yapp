@@ -209,7 +209,7 @@ async fn make(client: ClientHandle, file: BannerFile, room: Pixels) -> Option<Ba
 
 /// `bytes` (a PNG, JPEG, GIF or WebP) made for `room`, and how it sits there.
 fn fitted(bytes: &[u8], room: Pixels) -> Result<(RgbaImage, Fit), RenditionError> {
-    let mut picture = yapp_rendition::upright(bytes)?;
+    let picture = yapp_rendition::upright(bytes)?;
     let whole = picture.dimensions();
     if whole.0 == 0 || whole.1 == 0 {
         return Err(RenditionError::Empty);
@@ -219,17 +219,13 @@ fn fitted(bytes: &[u8], room: Pixels) -> Result<(RgbaImage, Fit), RenditionError
         Fit::Whole => (whole, largest_in(room.inside, whole)),
         Fit::Filled => (largest_in(whole, room.all), room.all),
     };
-    // Clear pixels have a colour too, often black. Weighed by how solid they are, they
-    // leave no dark edge round a logo when it's made smaller.
-    weigh(&mut picture);
-    let mut made = yapp_rendition::centre(&picture, part, size);
-    unweigh(&mut made);
+    let made = yapp_rendition::centre_weighed(picture, part, size);
     Ok((made, fit))
 }
 
 fn fit_of(picture: &RgbaImage) -> Fit {
     let all = u64::from(picture.width()) * u64::from(picture.height());
-    let clear = picture.pixels().filter(|p| p.0[3] < SOLID).count() as u64;
+    let clear = yapp_rendition::clear_pixels(picture, SOLID);
     match clear * 100 > all * SEE_THROUGH_PERCENT {
         true => Fit::Whole,
         false => Fit::Filled,
@@ -243,28 +239,6 @@ fn largest_in(room: (u32, u32), shape: (u32, u32)) -> (u32, u32) {
     let scale = (f64::from(room.0) / width).min(f64::from(room.1) / height);
     let side = |length: f64, most: u32| ((length * scale).round() as u32).clamp(1, most.max(1));
     (side(width, room.0), side(height, room.1))
-}
-
-/// Multiply each pixel's colour by how solid it is.
-fn weigh(picture: &mut RgbaImage) {
-    for pixel in picture.pixels_mut() {
-        let [red, green, blue, solid] = pixel.0;
-        if solid < u8::MAX {
-            let part = |c: u8| ((u16::from(c) * u16::from(solid) + 127) / 255) as u8;
-            pixel.0 = [part(red), part(green), part(blue), solid];
-        }
-    }
-}
-
-/// Undo [`weigh`].
-fn unweigh(picture: &mut RgbaImage) {
-    for pixel in picture.pixels_mut() {
-        let [red, green, blue, solid] = pixel.0;
-        if solid > 0 && solid < u8::MAX {
-            let full = |c: u8| (u16::from(c) * 255 / u16::from(solid)).min(255) as u8;
-            pixel.0 = [full(red), full(green), full(blue), solid];
-        }
-    }
 }
 
 #[cfg(test)]

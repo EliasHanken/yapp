@@ -44,8 +44,10 @@ as big, 7.7 MB for 15.4 with the cut above. Two things had to move for it to be 
   program is built in decides how hard the compiler works on everything when it links with
   LTO. With the program in `yapp-gpui`, "for size" would have reached GPUI, calls and the
   neural networks too.
-- **Making pictures small is a crate of its own**, `crates/rendition`, still built for speed.
-  With the windows, a profile picture took 14.6 ms where it was 11.9. This gives back 0.5 MB.
+- **What goes over every pixel of a large picture is a crate of its own**, `crates/rendition`,
+  still built for speed: making pictures small, cutting out a part of a display (14.7 million
+  pixels at 5K) and making files of them. With the windows, a profile picture took 14.6 ms where
+  it was 11.9. The profile pictures alone gave back 0.5 MB; the rest came after the numbers here.
 
 ### What it costs
 
@@ -196,7 +198,7 @@ Nearly all of it is code: 25 MB more.
 ## How each was measured
 
 - **Builds.** `cargo build --profile dist --locked -p yapp-gpui -p yapp-term`, the
-  release's own command, on an M-series Mac with Rust 1.100, shaders compiled at launch.
+  release's own command until 0.0.7 (now `-p yapp-desktop`), on an M-series Mac with Rust 1.100, shaders compiled at launch.
   A wrapper around the linker kept its map and inputs.
 
   | Build | `yapp-gpui` | With `yapp-term` |
