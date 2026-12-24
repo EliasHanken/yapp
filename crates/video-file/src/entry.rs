@@ -2,6 +2,7 @@
 //! and nothing else. The names of the camera and of the program that encoded it go here.
 
 use crate::Error;
+use crate::about::Codec;
 use crate::parts::{Fields, Name, Put, find, need, part, parts};
 use crate::track::Role;
 
@@ -10,9 +11,17 @@ const MAX_ENTRIES: u32 = 16;
 /// The most a codec needs to be told beforehand, in one part.
 const MAX_SETUP: usize = 4096;
 
-/// The descriptions of `role`'s track, from the bytes of its `stsd`, written anew. `whole`
-/// says of each data reference whether it's this very file.
-pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Vec<u8>, Error> {
+/// A track's descriptions, written anew.
+pub(crate) struct Entries {
+    pub(crate) written: Vec<u8>,
+    pub(crate) count: u32,
+    /// Of the first: its codec, and the width and height of its pictures.
+    pub(crate) picture: Option<(Codec, u16, u16)>,
+}
+
+/// The descriptions of `role`'s track, from the bytes of its `stsd`. `whole` says of each
+/// data reference whether it's this very file.
+pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Entries, Error> {
     let mut fields = Fields::new(stsd);
     let version = fields.version()?.0;
     let count = fields.u32()?;
@@ -22,6 +31,7 @@ pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Vec<u8>
     let mut out = Vec::new();
     out.put_u32(u32::from(version) << 24);
     out.put_u32(count);
+    let mut first = None;
     let mut entries = parts(fields.rest());
     for _ in 0..count {
         let (codec, body) = entries.next().ok_or(Error::Damaged)??;
@@ -35,7 +45,12 @@ pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Vec<u8>
             None => return Err(Error::Damaged),
         }
         let written = match role {
-            Role::Picture => picture(&codec, fields)?,
+            Role::Picture => {
+                let (kind, written) = picture(&codec, fields.clone())?;
+                fields.take(16)?;
+                first = first.or(Some((kind, fields.u16()?, fields.u16()?)));
+                written
+            }
             Role::Sound => sound(&codec, fields, version)?,
         };
         part(&mut out, &codec, |out| {
@@ -44,10 +59,14 @@ pub(crate) fn rewrite(stsd: &[u8], role: Role, whole: &[bool]) -> Result<Vec<u8>
             out.put(&written);
         });
     }
-    Ok(out)
+    Ok(Entries {
+        written: out,
+        count,
+        picture: first,
+    })
 }
 
-fn picture(codec: &Name, mut fields: Fields) -> Result<Vec<u8>, Error> {
+fn picture(codec: &Name, mut fields: Fields) -> Result<(Codec, Vec<u8>), Error> {
     let mut out = Vec::new();
     // Version and revision, who made the encoder, and qualities from 1991.
     fields.take(16)?;
@@ -61,12 +80,21 @@ fn picture(codec: &Name, mut fields: Fields) -> Result<Vec<u8>, Error> {
     out.put(fields.take(4)?);
     let rest = fields.rest();
     let setup = |name| need(rest, name);
-    match codec {
-        b"avc1" | b"avc3" => avc(&mut out, setup(b"avcC")?)?,
-        b"hvc1" | b"hev1" => hevc(&mut out, setup(b"hvcC")?)?,
-        b"av01" => av1(&mut out, setup(b"av1C")?)?,
+    let kind = match codec {
+        b"avc1" | b"avc3" => {
+            avc(&mut out, setup(b"avcC")?)?;
+            Codec::H264
+        }
+        b"hvc1" | b"hev1" => {
+            hevc(&mut out, setup(b"hvcC")?)?;
+            Codec::Hevc
+        }
+        b"av01" => {
+            av1(&mut out, setup(b"av1C")?)?;
+            Codec::Av1
+        }
         _ => return Err(Error::OtherKind),
-    }
+    };
     for look in parts(rest) {
         let (name, body) = look?;
         let known = |(n, sizes): &(&Name, &[usize])| **n == name && sizes.contains(&body.len());
@@ -74,7 +102,7 @@ fn picture(codec: &Name, mut fields: Fields) -> Result<Vec<u8>, Error> {
             part(&mut out, &name, |out| out.put(body));
         }
     }
-    Ok(out)
+    Ok((kind, out))
 }
 
 /// What says how the decoded pictures are to look, each with the sizes it can have: all of

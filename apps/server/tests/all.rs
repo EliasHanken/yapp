@@ -97,6 +97,7 @@ mod tone;
 mod topics;
 mod trusted_proxy;
 mod typing;
+mod videos;
 mod voice;
 mod voice_host;
 mod voice_messages;

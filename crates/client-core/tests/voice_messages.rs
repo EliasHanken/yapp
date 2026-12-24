@@ -106,6 +106,7 @@ async fn one_that_is_too_large_is_not_fetched() {
         image: None,
         sticker: false,
         voice: None,
+        video: None,
     };
     let refused = client.voice_recording(&file).await;
     assert!(

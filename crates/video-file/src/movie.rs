@@ -4,6 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crate::Error;
+use crate::about::About;
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::Places;
 use crate::track::{Role, Seen, Track};
@@ -24,6 +25,8 @@ pub struct Video {
     /// What follows from the old file, in this order.
     samples: Vec<Range<u64>>,
     length: u64,
+    about: About,
+    mov: bool,
 }
 
 impl Video {
@@ -37,6 +40,18 @@ impl Video {
             e => e,
         })?;
         movie.arrange(&outside.data, outside.mov)
+    }
+
+    /// What a name of the new file ends in, with its dot.
+    pub fn ending(&self) -> &'static str {
+        match self.mov {
+            true => ".mov",
+            false => ".mp4",
+        }
+    }
+
+    pub fn about(&self) -> About {
+        self.about
     }
 
     /// How long the new file is, in bytes.
@@ -153,6 +168,7 @@ struct Movie<'a> {
     matrix: [u8; 36],
     /// The picture, then the sound if there is one.
     tracks: Vec<Track<'a>>,
+    about: About,
 }
 
 impl<'a> Movie<'a> {
@@ -188,7 +204,18 @@ impl<'a> Movie<'a> {
             return Err(without_pictures(moov, &seen));
         };
         let sound = choose(&seen, Role::Sound)?;
+        let (codec, width, height) = picture.picture().ok_or(Error::NotAVideo)?;
+        let lengths = [Some(&picture), sound.as_ref()].into_iter().flatten();
+        let about = About {
+            length: (lengths.map(|t| t.plays_for(timescale)).max()).unwrap_or_default(),
+            width,
+            height,
+            codec,
+            pictures: picture.samples(),
+            sound: sound.is_some(),
+        };
         Ok(Movie {
+            about,
             timescale,
             playing,
             matrix,
@@ -255,6 +282,8 @@ impl<'a> Movie<'a> {
             head: self.head(&places, long, mov),
             samples,
             length: from + long,
+            about: self.about,
+            mov,
         })
     }
 

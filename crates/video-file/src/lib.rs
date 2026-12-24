@@ -9,6 +9,7 @@
 //! No length in a file is believed: what it says is checked against what's there, and
 //! nothing but [`MAX_INDEX`] is held in memory.
 
+mod about;
 mod entry;
 mod kind;
 mod movie;
@@ -18,6 +19,7 @@ pub mod samples;
 mod tables;
 mod track;
 
+pub use about::{About, Codec, LONG_SIDE, LONGEST, MOST_A_SECOND, SHORT_SIDE};
 pub use kind::{Kind, LOOK_AT};
 pub use movie::{MAX_INDEX, Video};
 

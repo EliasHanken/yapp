@@ -646,6 +646,11 @@ fn row_label(row: &MessageView, name: &str, time: &str, collapsed: bool, officia
                 voice: Some(voice), ..
             },
         ] => Some(crate::voice_message::spoken(*voice)),
+        [
+            AttachmentDto {
+                video: Some(video), ..
+            },
+        ] => Some(crate::video_message::spoken(*video)),
         files => files_said(files),
     };
     let files = files.map_or_else(String::new, |said| format!(" ({said})"));

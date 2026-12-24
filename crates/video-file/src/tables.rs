@@ -155,7 +155,9 @@ pub(crate) struct Tables<'a> {
     run_up: Option<RunUp<'a>>,
     chunks: Table<'a>,
     sizes: Sizes<'a>,
-    samples: u32,
+    pub(crate) samples: u32,
+    /// How long all of them take, as its track counts.
+    pub(crate) length: u64,
     /// Where each chunk of samples is in the old file.
     pub(crate) places: Vec<Range<u64>>,
 }
@@ -203,7 +205,9 @@ impl<'a> Tables<'a> {
             Some(1) => r.len() == 44,
             _ => false,
         });
+        let length = |[count, each]: [u32; 2]| u64::from(count) * u64::from(each);
         let mut tables = Tables {
+            length: times.rows().map(length).fold(0, u64::saturating_add),
             times,
             delays,
             delay_range,

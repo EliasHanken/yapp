@@ -288,7 +288,7 @@ pub(super) fn bars_played(at: Duration, length: Duration) -> usize {
 }
 
 /// Where `key` moves to from `at`; `None` for other keys.
-pub(super) fn keyed_place(at: Duration, length: Duration, key: &str) -> Option<Duration> {
+pub(crate) fn keyed_place(at: Duration, length: Duration, key: &str) -> Option<Duration> {
     Some(match key {
         "right" => (at + STEP).min(length),
         "left" => at.saturating_sub(STEP),
@@ -329,6 +329,7 @@ impl Shell {
         let file = recorded.file.clone();
         let listener = &mut self.voice_messages.listener;
         if !listener.stop_draft() {
+            self.video_player.pause();
             let devices = Devices::chosen(&self.client);
             let playing = Playing::start(devices, file, Duration::ZERO, 1.0);
             listener.begin(What::Draft, State::Playing(playing));
@@ -382,6 +383,7 @@ impl Shell {
         if self.is_recording() {
             return self.show_toast("Stop recording first, then listen", None, cx);
         }
+        self.pause_video(cx);
         let file = heard.file.clone();
         if self.voice_messages.listener.damaged.contains(&file.id) {
             return;
@@ -471,8 +473,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Stop whatever plays, keeping where you were.
-    pub(super) fn stop_listening(&mut self, cx: &mut Context<Self>) {
+    /// Stop whatever voice message plays, keeping where you were.
+    pub(crate) fn stop_listening(&mut self, cx: &mut Context<Self>) {
         if self.voice_messages.listener.stop() {
             self.keep_call_quiet(cx);
             cx.notify();
@@ -491,24 +493,37 @@ impl Shell {
         self.voice_messages.listener.drawn.in_pane(pane).set(false);
     }
 
-    /// Messages changed: one that's gone, or whose author you blocked, plays no more.
+    /// Messages changed: a voice message or video that's gone, or whose author you
+    /// blocked, plays no more.
     pub(crate) fn mind_what_is_heard(&mut self, cx: &mut Context<Self>) {
+        self.mind_what_is_watched(cx);
         let Some(heard) = self.voice_messages.listener.heard() else {
             return;
         };
-        let row = match heard.id {
-            Some(id) => self.client.message(id),
-            None => self.client.message_at(heard.local_id),
-        };
-        let is_there = row.ok().flatten().is_some_and(|row| {
-            let has_it = row.attachments.iter().any(|file| file.id == heard.file.id);
-            has_it && !row.deleted && !self.is_collapsed(&row)
-        });
-        let still_yours = self.workspace_of(heard.channel).is_some()
-            || self.directs.iter().any(|direct| direct.id == heard.channel);
-        if !is_there || !still_yours {
+        if !self.file_is_there(heard.channel, heard.id, heard.local_id, heard.file.id) {
             self.stop_listening(cx);
         }
+    }
+
+    /// Whether `file` is still in the message it was in, for you to see.
+    pub(crate) fn file_is_there(
+        &self,
+        channel: ChannelId,
+        id: Option<MessageId>,
+        local_id: i64,
+        file: AttachmentId,
+    ) -> bool {
+        let row = match id {
+            Some(id) => self.client.message(id),
+            None => self.client.message_at(local_id),
+        };
+        let is_there = row.ok().flatten().is_some_and(|row| {
+            let has_it = row.attachments.iter().any(|f| f.id == file);
+            has_it && !row.deleted && !self.is_collapsed(&row)
+        });
+        let still_yours = self.workspace_of(channel).is_some()
+            || self.directs.iter().any(|direct| direct.id == channel);
+        is_there && still_yours
     }
 
     /// Look at what plays: whether it can be seen, has sounded, or has ended.

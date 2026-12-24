@@ -333,7 +333,7 @@ impl Shell {
         }
     }
 
-    /// Space: play the row's voice message, or stop it.
+    /// Space: play the row's voice message or video, or stop it.
     fn play_cursor_row(
         &mut self,
         pane: ComposeTarget,
@@ -341,7 +341,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let row = self.key_target_row(pane, window);
-        if !row.is_some_and(|row| self.play_row(&row, pane, window, cx)) {
+        let played = row.is_some_and(|row| {
+            self.play_row(&row, pane, window, cx) || self.play_video_row(&row, pane, window, cx)
+        });
+        if !played {
             cx.propagate();
         }
     }

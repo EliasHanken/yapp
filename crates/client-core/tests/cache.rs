@@ -1897,6 +1897,7 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
         image: None,
         sticker: false,
         voice,
+        video: None,
     };
     let known = VoiceDto {
         duration_ms: 2_000,

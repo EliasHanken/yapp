@@ -94,6 +94,7 @@ pub mod tone;
 pub mod two_factor;
 pub mod typing;
 pub mod version;
+mod videos;
 pub mod voice;
 pub mod voice_messages;
 pub mod webhooks;

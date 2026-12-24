@@ -9,7 +9,8 @@ To add one: copy `icons/<name>.svg` from the `lucide-static` package here and li
 
 `gif.svg` is our own (Lucide has no GIF icon): the letters GIF, drawn as strokes. Drawn on Lucide's grid: 24 units, stroke 2, round caps and joins.
 `terminal-window.svg` is our own too, drawn the same way.
-`play.svg` and `square.svg` (stop) are our own too, on the same grid: a triangle and a square.
+`play.svg`, `pause.svg` and `square.svg` (stop) are our own too, on the same grid: a triangle, two
+bars and a square.
 `video-solid.svg`, `screen-share-solid.svg` and `terminal-window-solid.svg` are ours, made from the
 icons without `-solid`: filled, for what you're sending now.
 

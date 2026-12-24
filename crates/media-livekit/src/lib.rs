@@ -94,6 +94,7 @@ mod share;
 pub mod soundboard;
 mod stats;
 mod taking_out;
+pub mod videos;
 
 use std::fmt;
 use std::sync::Arc;

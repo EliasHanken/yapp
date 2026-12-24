@@ -500,8 +500,8 @@ impl Shell {
     }
 
     /// A message's files: images inline at their fitted size (click opens them in the
-    /// image viewer, `image_viewer.rs`), voice messages to play (`voice_message/`), other
-    /// files as a name, size and "Save…".
+    /// image viewer, `image_viewer.rs`), voice messages and videos to play
+    /// (`voice_message/`, `video_message/`), other files as a name, size and "Save…".
     pub(crate) fn render_attachments(
         &mut self,
         row: &MessageView,
@@ -513,6 +513,7 @@ impl Shell {
             .map(|f| {
                 f.voice
                     .and_then(|voice| self.render_voice_message(row, pane, f, voice, cx))
+                    .or_else(|| self.render_video_message(row, pane, f, cx))
                     .unwrap_or_else(|| self.render_attachment(f, &t, cx))
             })
             .collect();

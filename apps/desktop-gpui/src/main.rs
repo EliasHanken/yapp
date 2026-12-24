@@ -221,6 +221,7 @@ mod unsent;
 mod update_notice;
 mod updates;
 mod user_card;
+mod video_message;
 mod views;
 mod voice;
 mod voice_host;

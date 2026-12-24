@@ -1,7 +1,10 @@
 //! One track: its pictures or its sound, when they play and which way up they are.
 
+use std::time::Duration;
+
 use crate::Error;
-use crate::entry;
+use crate::about::Codec;
+use crate::entry::{self, Entries};
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::{Places, Tables};
 
@@ -24,7 +27,7 @@ pub(crate) struct Track<'a> {
     edits: Option<&'a [u8]>,
     timescale: u32,
     media_length: u64,
-    entries: Vec<u8>,
+    entries: Entries,
     pub(crate) tables: Tables<'a>,
 }
 
@@ -81,8 +84,7 @@ impl<'a> Seen<'a> {
         let whole = references(minf)?;
         let stbl = need(minf, b"stbl")?;
         let entries = entry::rewrite(need(stbl, b"stsd")?, role, &whole)?;
-        let count = Fields::new(&entries[4..]).u32()?;
-        let Some(tables) = Tables::read(stbl, count)? else {
+        let Some(tables) = Tables::read(stbl, entries.count)? else {
             return Ok(None);
         };
         let edits = match find(self.trak, b"edts")? {
@@ -115,6 +117,14 @@ fn references(minf: &[u8]) -> Result<Vec<bool>, Error> {
     parts(fields.rest()).map(own).collect()
 }
 
+/// How long each of an edit list's stretches is.
+fn edit_lengths(elst: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    let long = elst.first() == Some(&1);
+    let rows = elst.get(8..).unwrap_or_default();
+    rows.chunks_exact(if long { 20 } else { 12 })
+        .map(move |row| Fields::new(row).time(long).unwrap_or(0))
+}
+
 /// The edit list, up to the end of what it says it holds.
 fn edits(elst: &[u8]) -> Result<&[u8], Error> {
     let mut fields = Fields::new(elst);
@@ -127,6 +137,45 @@ fn edits(elst: &[u8]) -> Result<&[u8], Error> {
 }
 
 impl Track<'_> {
+    /// How long it plays, in a movie that counts `movie` to a second: its edits, or else
+    /// all of its samples.
+    pub(crate) fn plays_for(&self, movie: u32) -> Duration {
+        let edited: u64 = match self.edits {
+            Some(elst) => edit_lengths(elst).fold(0, u64::saturating_add),
+            None => 0,
+        };
+        let (count, scale) = match edited {
+            0 => (self.tables.length, self.timescale),
+            some => (some, movie),
+        };
+        Duration::try_from_secs_f64(count as f64 / f64::from(scale.max(1))).unwrap_or(Duration::MAX)
+    }
+
+    pub(crate) fn samples(&self) -> u32 {
+        self.tables.samples
+    }
+
+    /// Its codec, and the size its pictures are shown at.
+    pub(crate) fn picture(&self) -> Option<(Codec, u32, u32)> {
+        let (codec, width, height) = self.entries.picture?;
+        let number = |at: usize| {
+            let four = self.shape[at..].first_chunk();
+            u32::from_be_bytes(four.copied().unwrap_or_default())
+        };
+        // As the track says, or else as its codec does: pixels needn't be square.
+        let or = |said: u32, coded: u16| match said >> 16 {
+            0 => coded.into(),
+            said => said,
+        };
+        let (width, height) = (or(number(36), width), or(number(40), height));
+        // A quarter turn has nothing on the matrix's diagonal.
+        let on_its_side = number(0) == 0 && number(16) == 0 && number(4) != 0;
+        Some(match on_its_side {
+            true => (codec, height, width),
+            false => (codec, width, height),
+        })
+    }
+
     /// Writes it as track `id`, with its chunks of samples at `places`.
     pub(crate) fn write(&self, out: &mut Vec<u8>, id: u32, places: &Places, mov: bool) {
         part(out, b"trak", |out| {
@@ -155,7 +204,7 @@ impl Track<'_> {
                         });
                     });
                     part(out, b"stbl", |out| {
-                        part(out, b"stsd", |out| out.put(&self.entries));
+                        part(out, b"stsd", |out| out.put(&self.entries.written));
                         self.tables.write(out, places);
                     });
                 });

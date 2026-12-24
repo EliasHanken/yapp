@@ -5,10 +5,11 @@
 mod support;
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::time::Duration;
 
 use support::{at, cleaned, holds, number, role, samples, tracks};
 use yapp_video_file::samples::{CAMERA, HDR, LIGHT, MADE, PLACE, Recipe, TURNED};
-use yapp_video_file::{Error, Kind, Video};
+use yapp_video_file::{Codec, Error, Kind, Video};
 
 fn recipes() -> Vec<Recipe> {
     let mut all = Vec::new();
@@ -99,6 +100,22 @@ fn it_looks_and_plays_as_before() {
         let picture = at(tracks(&clean)[0], "mdia/minf/stbl/stsd").unwrap();
         assert!(holds(picture, HDR) && holds(picture, &LIGHT));
         assert_eq!(number(at(&clean, "moov/mvhd").unwrap(), 12), 600);
+    }
+}
+
+/// 1920 by 1080 and turned a quarter; the edit list plays 1200 parts of which the movie has
+/// 600 in a second.
+#[test]
+fn it_says_what_it_is() {
+    for recipe in recipes() {
+        let about = Video::read(&mut Cursor::new(recipe.video()))
+            .unwrap()
+            .about();
+        assert_eq!((about.width, about.height), (1080, 1920));
+        assert_eq!(about.length, Duration::from_secs(2));
+        assert_eq!((about.pictures, about.sound), (12, true));
+        assert_eq!(about.codec == Codec::Hevc, recipe.codec == *b"hvc1");
+        assert!(about.plays());
     }
 }
 

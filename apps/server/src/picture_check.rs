@@ -65,7 +65,7 @@ fn open(path: &Path) -> io::Result<BufReader<File>> {
 }
 
 /// [`at_the_file`], for work that takes time or memory: when it's `user`'s turn.
-async fn in_turn<T: Send + 'static>(
+pub(crate) async fn in_turn<T: Send + 'static>(
     user: UserId,
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> Result<T, AppError> {

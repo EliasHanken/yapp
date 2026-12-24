@@ -10,7 +10,7 @@ use super::super::{DIDNT_CLOSE, LAST_SOUND};
 use super::*;
 
 /// You, in a call.
-pub(super) fn join(o: &mut Opened<'_>) {
+pub(crate) fn join(o: &mut Opened<'_>) {
     let room = ChannelId::new();
     let you = VoiceStateDto {
         user_id: o.client.user_id(),

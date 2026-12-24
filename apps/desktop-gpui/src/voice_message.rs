@@ -26,7 +26,7 @@ pub(crate) mod pretend;
 mod recording;
 mod sending;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -47,6 +47,9 @@ use crate::escape::Layer;
 use crate::mic_test::streams;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
+
+pub(crate) use bar::{clock, in_words, total};
+pub(crate) use listening::keyed_place;
 
 use devices::Devices;
 use listening::Listener;
@@ -374,7 +377,9 @@ impl Shell {
     /// The microphone, open or about to be, and what goes with it.
     fn open_microphone(&mut self, pressed: Option<Instant>) -> Stage {
         // What played isn't to be recorded either.
-        let sounded = self.voice_messages.listener.stop();
+        let video_sounded = self.video_player.sounds();
+        self.video_player.pause();
+        let sounded = self.voice_messages.listener.stop() || video_sounded;
         let wait = match self.client.my_voice_channel() {
             None if !sounded => Duration::ZERO,
             _ => CALL_FADES,
@@ -641,10 +646,11 @@ impl Shell {
         }
     }
 
-    /// Have any call as quiet as the voice message needs. What you choose there yourself
+    /// Have any call as quiet as the voice message, or the video, needs. What you choose there yourself
     /// (muting, another room) is left alone, and acts once this is over.
-    fn keep_call_quiet(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.voice_messages.call_quiet();
+    pub(crate) fn keep_call_quiet(&mut self, cx: &mut Context<Self>) {
+        let video = (self.video_player.sounds()).then_some(CallQuiet::Microphone);
+        let wanted = self.voice_messages.call_quiet().or(video);
         let has = self.voice_messages.quiet.as_ref().map(QuietCall::what);
         if has == Some(CallQuiet::Microphone) && wanted.is_none() {
             if self.voice_messages.fading.is_none() {

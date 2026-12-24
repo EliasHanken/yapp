@@ -241,7 +241,7 @@ const ON_A_MESSAGE: &[Key] = &[
     on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow)),
     COPY_MESSAGE,
     DELETE,
-    on_message(&["space"], "Play a voice message", || {
+    on_message(&["space"], "Play a voice message or video", || {
         Box::new(message_row::PlayRow)
     }),
     on_message(&["m"], "More", || Box::new(message_row::RowMore)).on_sheet(Sheet::Messages, 8),
@@ -427,6 +427,8 @@ pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");
 pub const CATCH_UP_LATER: Key = Key::heard(&["l"], "Later, catching up");
 pub const CATCH_UP_MUTE: Key = Key::heard(&["m"], "Mute it, catching up");
 
+pub const VIDEO_SOUND: Key = Key::heard(&["m"], "Sound off or on, in a video");
+
 pub const PICTURE_BEFORE: Key = Key::heard(&["left"], "The picture before");
 pub const PICTURE_AFTER: Key = Key::heard(&["right"], "The picture after");
 pub const PICTURE_LARGER: Key = Key::heard(&["+", "="], "A picture larger");
@@ -467,6 +469,7 @@ const READING: &[Key] = &[
     CATCH_UP_REPLY,
     CATCH_UP_LATER,
     CATCH_UP_MUTE,
+    VIDEO_SOUND,
     Key::new(
         &["space", "pagedown"],
         "Read on, catching up",

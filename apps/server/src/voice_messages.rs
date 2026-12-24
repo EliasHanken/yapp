@@ -31,5 +31,6 @@ pub(crate) async fn screen(
             duration_ms,
             waveform,
         }),
+        video: None,
     })
 }
