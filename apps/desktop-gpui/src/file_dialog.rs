@@ -22,7 +22,7 @@ pub(crate) fn several(
 }
 
 /// Where to save something, beginning in `dir` with `name`.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods, reason = "the one place that may")]
 pub(crate) fn save_as(
     dir: &Path,
     name: &str,
@@ -37,7 +37,7 @@ pub(crate) fn save_as(
     }
 }
 
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods, reason = "the one place that may")]
 fn ask(
     prompt: &'static str,
     multiple: bool,
