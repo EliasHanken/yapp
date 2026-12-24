@@ -350,6 +350,8 @@ pub struct Shell {
     pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
+    /// Which of the drafts' files are pictures that can be shown.
+    pub(crate) draft_pictures: crate::draft_pictures::DraftPictures,
     /// The channel composer's drafts in the channels you're not in (#165).
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
@@ -734,6 +736,7 @@ impl Shell {
             actions: None,
             actions_closed_at: None,
             pasted: HashMap::new(),
+            draft_pictures: Default::default(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
