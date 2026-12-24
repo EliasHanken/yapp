@@ -2647,6 +2647,8 @@ async fn a_level_that_cant_be_read_takes_no_other_with_it_and_one_forgotten_is(p
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     alice.refresh_audio_devices().await;
     assert_eq!(alice.voice_level(), Some(level));
+    let up = || async { alice.connection() == ConnectionState::Online };
+    assert!(eventually(T, up).await);
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
     assert!(state_becomes(&alice, CallState::Connected).await);

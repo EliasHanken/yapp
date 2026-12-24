@@ -30,6 +30,12 @@ impl A11yNode {
     pub fn accepts(&self, action: &str) -> bool {
         self.actions.iter().any(|a| a == action)
     }
+
+    /// Whether it's a slider that goes where a screen reader asks, not only says where it is.
+    pub fn is_moved_by_a_screen_reader(&self) -> bool {
+        let all = ["Increment", "Decrement", "SetValue"];
+        self.role == "Slider" && all.iter().all(|action| self.accepts(action))
+    }
 }
 
 /// The window's accessibility tree, and which node it reports as focused.

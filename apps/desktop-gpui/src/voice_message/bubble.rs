@@ -8,7 +8,8 @@ use std::time::Duration;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, InteractiveElement as _,
     IntoElement as _, KeyDownEvent, ParentElement as _, Pixels, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, canvas, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
+    px,
 };
 use yapp_client_core::VoiceSpeed;
 use yapp_client_core::cache::MessageView;
@@ -16,13 +17,14 @@ use yapp_protocol::http::AttachmentDto;
 use yapp_protocol::voice_messages::{VoiceDto, Waveform};
 
 use super::bar::{BAR_HEIGHT, CALL_CANT_HEAR, bar, clock, in_words, place_or_total, time, total};
-use super::listening::{Heard, Standing, bars_played, keyed_place};
+use super::listening::{Heard, STEP, Standing, asked_place, bars_played, keyed_place};
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
+use crate::ui::slides::slides;
 
 /// The drawing's width, where there's room for it.
 const WIDTH: f32 = 254.0;
@@ -212,8 +214,14 @@ impl Shell {
         let plays = listener.is_at(heard.file.id);
         let seen = plays.then(|| listener.drawn.in_pane(pane).clone());
         let (clicked_at, clicked, keyed) = (drawn_at.clone(), heard.clone(), heard.clone());
-        div()
-            .id("voice-place")
+        let slid = heard.clone();
+        let go = move |this: &mut Self, to, window: &mut Window, cx: &mut Context<Self>| {
+            // From where it is by now.
+            let listener = &this.voice_messages.listener;
+            let at = listener.position(slid.file.id).unwrap_or_default();
+            this.go_to_place(&slid, asked_place(at, slid.length(), to), false, window, cx);
+        };
+        slides(div().id("voice-place"), go, cx)
             .role(Role::Slider)
             .aria_label("Place in the voice message")
             .aria_value(SharedString::from(format!(
@@ -222,6 +230,7 @@ impl Shell {
                 total(length)
             )))
             .aria_numeric_value(at.as_secs() as f64)
+            .aria_numeric_value_step(STEP.as_secs_f64())
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(length.as_secs().max(1) as f64)
             .debug_selector(|| "voice-place".into())
@@ -350,11 +359,22 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::slides::Slide;
 
     #[test]
     fn the_keys_move_five_seconds_and_stay_inside() {
         let s = Duration::from_secs;
         let go = |at, key| keyed_place(s(at), s(12), key);
+        let asked = |at, to| asked_place(s(at), s(12), to);
+        assert_eq!(
+            asked(2, Slide::More),
+            s(7),
+            "a screen reader's step is the arrows'"
+        );
+        assert_eq!(asked(2, Slide::Less), s(0));
+        assert_eq!(asked(2, Slide::To(9.0)), s(9));
+        assert_eq!(asked(2, Slide::To(-1.0)), s(0));
+        assert_eq!(asked(2, Slide::To(1e300)), s(12));
         assert_eq!(go(3, "right"), Some(s(8)));
         assert_eq!(go(10, "right"), Some(s(12)));
         assert_eq!(go(8, "left"), Some(s(3)));

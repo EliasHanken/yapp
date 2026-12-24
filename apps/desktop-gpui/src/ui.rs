@@ -15,6 +15,7 @@
 //! - [`section_label`]: the small heading over a group of rows.
 //! - [`property_row`]: a key and its value, as in a call's details.
 //! - [`menu`]: a list of actions that opens from a button or (later) a right click.
+//! - `slides`: what a screen reader can do with a slider.
 //! - [`steady`]: a button that turns up under the pointer and must not be hit by accident.
 //! - [`toast`]: "Done. Undo" after a reversible action.
 //! - [`empty_state`]: what a page shows when it has nothing to show.
@@ -51,6 +52,7 @@ pub mod row;
 pub mod save_bar;
 pub mod section_label;
 pub mod shortcut;
+pub mod slides;
 pub mod steady;
 pub mod switch;
 pub mod tabs;

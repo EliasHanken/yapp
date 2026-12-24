@@ -22,13 +22,14 @@ use crate::job::Job;
 use crate::message_row::shown_name;
 use crate::search::{Reply, Target};
 use crate::shell::Shell;
+use crate::ui::slides::Slide;
 
 /// A download this long under way is worth saying.
 const SLOW: Duration = Duration::from_millis(300);
 /// Stopped this near its end, it starts over the next time.
 const NEAR_END: Duration = Duration::from_millis(500);
 /// What an arrow key moves by.
-const STEP: Duration = Duration::from_secs(5);
+pub(super) const STEP: Duration = Duration::from_secs(5);
 
 /// A voice message in a message: what's needed to play it, and to find it again.
 #[derive(Debug)]
@@ -296,6 +297,18 @@ pub(super) fn keyed_place(at: Duration, length: Duration, key: &str) -> Option<D
         "end" => length,
         _ => return None,
     })
+}
+
+/// Where a screen reader's move of the drawing goes from `at`: the arrows' steps, or a
+/// second of its own.
+pub(super) fn asked_place(at: Duration, length: Duration, to: Slide) -> Duration {
+    match to {
+        Slide::More => (at + STEP).min(length),
+        Slide::Less => at.saturating_sub(STEP),
+        Slide::To(seconds) => {
+            Duration::from_secs_f64(seconds.clamp(0.0, length.as_secs_f64())).min(length)
+        }
+    }
 }
 
 impl Shell {

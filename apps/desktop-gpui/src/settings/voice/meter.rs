@@ -18,6 +18,7 @@ use super::sensitivity::Sensitivity;
 use crate::mic_test::Levels;
 use crate::mic_test::level::{self, FLOOR_DB};
 use crate::theme::Theme;
+use crate::ui::slides::{Slide, slides};
 
 /// The meter's height: a band taller than its bar, so the line is easy to catch.
 pub(super) const METER_HEIGHT: Pixels = px(20.0);
@@ -127,11 +128,16 @@ impl Render for MicMeter {
         } else {
             c.text
         };
-        meter
+        let go = |this: &mut Self, to, _: &mut Window, cx: &mut Context<Self>| {
+            let db = this.sensitivity.read(cx).value().threshold_db;
+            this.set_threshold(asked_threshold(db, to), cx);
+        };
+        slides(meter, go, cx)
             .role(Role::Slider)
             .aria_label("Input sensitivity")
             .aria_value(SharedString::from(format!("{threshold} dB")))
             .aria_numeric_value(f64::from(threshold))
+            .aria_numeric_value_step(1.0)
             .aria_min_numeric_value(f64::from(THRESHOLD_MIN_DB))
             .aria_max_numeric_value(f64::from(THRESHOLD_MAX_DB))
             .track_focus(&self.focus)
@@ -179,9 +185,33 @@ pub(super) fn keyed_threshold(db: i8, key: &str) -> Option<i8> {
     Some(to.clamp(THRESHOLD_MIN_DB, THRESHOLD_MAX_DB))
 }
 
+/// The threshold when a screen reader moves the slider at `db`: the arrows' steps, or a
+/// number of its own.
+fn asked_threshold(db: i8, to: Slide) -> i8 {
+    let to = match to {
+        Slide::More => f64::from(db) + 1.0,
+        Slide::Less => f64::from(db) - 1.0,
+        Slide::To(number) => number.round(),
+    };
+    // Within an `i8` once it's within the ends.
+    to.clamp(f64::from(THRESHOLD_MIN_DB), f64::from(THRESHOLD_MAX_DB)) as i8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_reader_moves_the_threshold_as_the_arrows_do_or_to_a_number() {
+        assert_eq!(asked_threshold(-40, Slide::More), -39);
+        assert_eq!(asked_threshold(-40, Slide::Less), -41);
+        assert_eq!(asked_threshold(-40, Slide::To(-32.4)), -32);
+        assert_eq!(asked_threshold(-40, Slide::To(-1e9)), THRESHOLD_MIN_DB);
+        assert_eq!(
+            asked_threshold(THRESHOLD_MAX_DB, Slide::More),
+            THRESHOLD_MAX_DB
+        );
+    }
 
     #[test]
     fn the_arrows_move_the_threshold_by_a_decibel_and_pages_by_six() {

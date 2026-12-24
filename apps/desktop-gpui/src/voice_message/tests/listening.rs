@@ -547,5 +547,6 @@ fn half_a_second_is_shown_as_a_second(cx: &mut TestAppContext) {
     let tree = a11y_tree::tree(o.cx);
     let place = tree.labelled("Place in the voice message");
     assert_eq!(place.value.as_deref(), Some("0:00 of 0:01"));
+    assert!(place.is_moved_by_a_screen_reader());
     assert!(o.cx.debug_bounds("time 0:01").is_some());
 }

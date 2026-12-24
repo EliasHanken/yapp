@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{Global, Modifiers, TestAppContext, VisualTestContext, px};
+use gpui::{Global, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, px};
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError,
     CallEvents, Connected, DeviceConnection, DeviceSelection, MediaPass, NoiseSuppression,
@@ -402,6 +402,25 @@ fn what_was_found_has_the_keys(cx: &mut TestAppContext) {
     cx.simulate_click(row, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(keys_on(cx).as_deref(), Some("Automatic"), "by a click too");
+}
+
+/// The line on the input meter, once it's yours to set.
+#[gpui::test]
+fn a_screen_reader_can_move_the_line_on_the_input_meter(cx: &mut TestAppContext) {
+    let (view, cx, rt, client) = panel(cx, SettingsTab::About);
+    everything_on(&view, cx, &rt, &client);
+    type_in(&view, cx, "sensitivity");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert_eq!(keys_on(cx).as_deref(), Some("Manual"));
+    let tree = a11y_tree::tree(cx);
+    let line = tree.one("Slider");
+    assert_eq!(line.label.as_deref(), Some(SENSITIVITY));
+    assert!(line.is_moved_by_a_screen_reader(), "{line:?}");
 }
 
 /// A setting with only a button: Tab goes to it, and Enter at once does nothing.
