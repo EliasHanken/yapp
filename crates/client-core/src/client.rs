@@ -512,29 +512,26 @@ impl Shared {
             (since, marks.then(|| kept_here::mark(folder, me, &own)))
         };
         self.hold_open(None);
-        let noted = matches!(marked, Some(Ok(())));
-        let left = since.and_then(|since| {
-            if since {
-                return Ok(LeftHere::SignedInSince);
+        if since? {
+            return Ok(LeftHere::SignedInSince);
+        }
+        let Some(marked) = marked else {
+            let _alone = open_here::at_the_session(folder);
+            kept_here::delete_session(storage, &own)?;
+            return Ok(LeftHere::Nothing);
+        };
+        match kept_here::finish(folder, storage, me, &own, marked.is_ok()) {
+            Ok(true) => Ok(LeftHere::Nothing),
+            Ok(false) => marked.map(|()| LeftHere::ForAnotherClient),
+            // Only then does the next start know.
+            Err(e) if kept_here::is_marked(folder, me) => {
+                Err(ClientError::NotAllDeleted(e.to_string()))
             }
-            if !kept_too {
-                let _alone = open_here::at_the_session(folder);
-                kept_here::delete_session(storage, &own)?;
-                return Ok(LeftHere::Nothing);
-            }
-            match kept_here::finish(folder, storage, me, &own, noted)? {
-                true => Ok(LeftHere::Nothing),
-                false => (marked.unwrap_or(Ok(()))).map(|()| LeftHere::ForAnotherClient),
-            }
-        });
-        left.map_err(|e| match noted {
-            true => ClientError::NotAllDeleted(e.to_string()),
-            false => e,
-        })
+            Err(e) => Err(e),
+        }
     }
 
-    /// [`kept_here::settle`] this account's mark: not while its client is open, unless
-    /// that's still signed in.
+    /// [`kept_here::settle`] this account's mark, once this client is closed.
     fn settle_mark(&self) {
         if let Some(storage) = &self.storage
             && let Err(e) = kept_here::settle(self.folder(), storage, self.user.id)
@@ -719,7 +716,6 @@ impl ClientHandle {
         };
         let folder = instance_dir(&config.data_dir, &config.server_origin);
         let storage = session_storage(&config);
-        kept_here::make_room(&folder, &storage, saved.user.id)?;
         let handle = Self::start(&config, http.clone(), &saved)?;
         *handle
             .shared
@@ -743,19 +739,20 @@ impl ClientHandle {
         if passkeys_removed {
             handle.shared.passkey_here(false);
         }
+        let me = saved.user.id;
         let replaced = {
             let _alone = open_here::at_the_session(&folder);
-            let replaced = storage.load().ok().flatten();
-            storage.save(&saved).map(|()| {
-                if let Err(e) = kept_here::unmark(&folder, saved.user.id) {
-                    tracing::warn!(error = %e, "an old mark stays until the next start");
-                }
-                replaced
-            })
+            let last = storage.load();
+            let saved = storage.save(&saved);
+            saved.map(|()| (kept_here::takes_over(&folder, me, &last), last))
         };
         match replaced {
-            Ok(Some(replaced)) => handle.end_replaced(&config, http, replaced),
-            Ok(None) => {}
+            Ok((gave_way, last)) => {
+                kept_here::make_room(&folder, &storage, gave_way);
+                if let Ok(Some(last)) = last {
+                    handle.end_replaced(&config, http, last);
+                }
+            }
             Err(e) => {
                 // It would go on out of sight, and count as open.
                 tokio::spawn(async move {
@@ -2324,9 +2321,9 @@ impl ClientHandle {
 
     /// Revoke the session on the server (best effort), then delete all local data for
     /// this account: its cache, its files and the saved session. What another client still
-    /// uses stays for now, and the answer says so. On an error not all of it is gone; the
-    /// next start tries again. An offline handle (a fixture or benchmark cache) has no
-    /// session and owns no files: it only closes.
+    /// uses stays for now, and the answer says so. On an error not all of it is gone, and
+    /// after [`ClientError::NotAllDeleted`] the next start tries again. An offline handle
+    /// (a fixture or benchmark cache) has no session and owns no files: it only closes.
     ///
     /// Your call ends when this is called, not once the server has answered: with it go
     /// your microphone, camera and share, and a preview of your camera.
@@ -2395,13 +2392,6 @@ impl ClientHandle {
         if (tokio::task::spawn_blocking(move || sh.settle_mark()).await).is_err() {
             tracing::warn!("finishing an earlier sign-out stopped");
         }
-    }
-
-    /// The program is about to end, without [`Self::shutdown`]: if the command line signed
-    /// this account out meanwhile, say that this client is still signed in, so what's kept
-    /// is there at the next start.
-    pub fn before_quitting(&self) {
-        self.shared.settle_mark();
     }
 
     async fn stop(&self) {

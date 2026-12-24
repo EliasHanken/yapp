@@ -105,13 +105,6 @@ impl Root {
         when_painted(window, probe.clone(), Instant::now(), |at, _, _| {
             mark_at("first_frame", at)
         });
-        cx.on_app_quit(|this, _| {
-            if let Screen::Chat { client, .. } = &this.screen {
-                client.before_quitting();
-            }
-            async {}
-        })
-        .detach();
         Root {
             rt,
             bench,

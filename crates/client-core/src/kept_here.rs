@@ -4,8 +4,7 @@
 //! An account's goes by way of a mark beside it, which says which session signed out. So a
 //! sign-out that was cut off, that failed, or that had to leave things to a client that's
 //! still open is finished later: when that one closes, and at the next start ([`settle`]).
-//! The mark says nothing about other sessions of the account: one that's still signed in
-//! here, as the app is after `yapp-cli logout`, takes it away.
+//! The mark says nothing about a later session of the account: that takes it away.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -22,7 +21,7 @@ use crate::error::{ClientError, Result};
 use crate::known_servers::KnownServers;
 use crate::open_here;
 use crate::paths::{cache_path_in, instance_dir};
-use crate::session::{SessionStorage, save_file};
+use crate::session::{SavedSession, SessionStorage, save_file};
 
 impl ClientHandle {
     /// Delete the saved session for `config`'s server, and every account's cache and files
@@ -54,7 +53,7 @@ impl ClientHandle {
     }
 }
 
-/// The saved session's file, as `client.rs` names it.
+/// The saved session's file, as `client.rs` names it, and what a save leaves beside it.
 const SESSION: &str = "session.token";
 /// How the name of an account's mark ends, after its id.
 const MARK: &str = ".delete";
@@ -159,23 +158,17 @@ pub(crate) fn settle_all(config: &ClientConfig) {
 
 /// `user`'s mark in `folder`, if there is one: taken away if another session of theirs is
 /// still signed in here, else its sign-out is finished. An error leaves it.
-///
-/// `storage` is where this program keeps its session. The app can see the command line's
-/// too, but not the other way round: that would ask for the keychain.
 pub(crate) fn settle(folder: &Path, storage: &SessionStorage, user: UserId) -> Result<()> {
     let signed_out = {
         let _alone = open_here::at_the_session(folder);
         let Ok(signed_out) = std::fs::read_to_string(mark_of(folder, user)) else {
             return Ok(());
         };
-        let beside = SessionStorage::File(folder.join(SESSION));
-        let saved = [storage.load_unless_corrupt()?, beside.load().ok().flatten()];
-        if saved.into_iter().flatten().any(|saved| {
+        if storage.load_unless_corrupt()?.is_some_and(|saved| {
             saved.user.id == user
                 && saved.expires_at > OffsetDateTime::now_utc()
                 && hash_of(&saved.token) != signed_out
         }) {
-            delete_session(storage, &signed_out)?;
             return unmark(folder, user);
         }
         signed_out
@@ -184,8 +177,9 @@ pub(crate) fn settle(folder: &Path, storage: &SessionStorage, user: UserId) -> R
 }
 
 /// Finish signing `user` out: all they have in `folder` goes, then the saved session if
-/// it's still the one with the hash `signed_out`, then the mark, if it was `marked`.
-/// Answers whether it's gone: not while a client of theirs is open.
+/// it's still the one with the hash `signed_out`, then the mark. If it wasn't `marked`
+/// yet, it is once nobody has it open. Answers whether it's gone: not while a client of
+/// theirs is open.
 pub(crate) fn finish(
     folder: &Path,
     storage: &SessionStorage,
@@ -193,8 +187,16 @@ pub(crate) fn finish(
     signed_out: &str,
     marked: bool,
 ) -> Result<bool> {
-    // Signing in again may have taken the mark away meanwhile.
-    let gone = delete(folder, user, || !marked || is_marked(folder, user));
+    let gone = delete(folder, user, || {
+        if !marked {
+            if let Err(e) = mark(folder, user, signed_out) {
+                tracing::warn!(error = %e, "deleting without a mark");
+            }
+            return true;
+        }
+        // Signing in again may have taken it away meanwhile.
+        is_marked(folder, user)
+    });
     let _alone = open_here::at_the_session(folder);
     delete_session(storage, signed_out)?;
     let gone = gone?;
@@ -214,36 +216,59 @@ pub(crate) fn delete_session(storage: &SessionStorage, signed_out: &str) -> Resu
     }
 }
 
-/// `user` signs in, in place of the session in `storage`: if that was another account's,
-/// what that one left in `folder` goes (threat model T9). If it can't be read any more,
-/// all that others left does. Not what a client has open.
-pub(crate) fn make_room(folder: &Path, storage: &SessionStorage, user: UserId) -> Result<()> {
-    let (others, signed_out) = match storage.load() {
-        Ok(Some(last)) => (vec![last.user.id], hash_of(&last.token)),
-        Err(ClientError::Corrupt(_)) => {
-            let kept = kept(folder)?;
-            let all: BTreeSet<_> = kept.iter().filter_map(|path| whose(path)).collect();
-            (all.into_iter().collect(), String::new())
-        }
-        _ => return Ok(()),
+/// An account that gave way to another's sign-in.
+pub(crate) struct GaveWay {
+    user: UserId,
+    /// The hash of its session, or nothing if that can't be read any more.
+    signed_out: String,
+    marked: bool,
+}
+
+/// `user`'s new session is saved, in place of `last`: who gives way to it, for
+/// [`make_room`]. That's `last`'s account, marked here where no other sign-in can come
+/// between. If `last` can't be read, it's all others, unmarked: one that's open stays.
+/// For whoever is [`open_here::at_the_session`].
+pub(crate) fn takes_over(
+    folder: &Path,
+    user: UserId,
+    last: &Result<Option<SavedSession>>,
+) -> Vec<GaveWay> {
+    if let Err(e) = unmark(folder, user) {
+        tracing::warn!(error = %e, "an old mark stays until the next start");
+    }
+    let gave_way = |user, signed_out, marked| GaveWay {
+        user,
+        signed_out,
+        marked,
     };
-    for other in others.into_iter().filter(|other| *other != user) {
-        let marks = || {
-            if let Err(e) = mark(folder, other, &signed_out) {
-                tracing::warn!(error = %e, "deleting without a mark");
+    match last {
+        Ok(Some(last)) if last.user.id != user => {
+            let signed_out = hash_of(&last.token);
+            let marked = mark(folder, last.user.id, &signed_out);
+            if let Err(e) = &marked {
+                tracing::warn!(error = %e, "couldn't mark an account that gave way");
             }
-            true
-        };
-        match delete(folder, other, marks) {
-            Ok(true) => unmark(folder, other)?,
-            Ok(false) => {}
-            Err(e) if is_marked(folder, other) => {
-                tracing::warn!(error = %e, "couldn't delete what an account left here yet");
-            }
-            Err(e) => return Err(e),
+            vec![gave_way(last.user.id, signed_out, marked.is_ok())]
+        }
+        Err(ClientError::Corrupt(_)) => {
+            let kept = kept(folder).unwrap_or_default();
+            let all: BTreeSet<_> = kept.iter().filter_map(|path| whose(path)).collect();
+            let others = all.into_iter().filter(|other| *other != user);
+            others.map(|o| gave_way(o, String::new(), false)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Delete what those who `gave_way` left in `folder` (threat model T9), but for what a
+/// client has open.
+pub(crate) fn make_room(folder: &Path, storage: &SessionStorage, gave_way: Vec<GaveWay>) {
+    for other in gave_way {
+        let done = finish(folder, storage, other.user, &other.signed_out, other.marked);
+        if let Err(e) = done {
+            tracing::warn!(error = %e, "couldn't delete what an account left here yet");
         }
     }
-    Ok(())
 }
 
 /// Delete all that `user` has in `folder`, but for the mark, if it's `still` to go once

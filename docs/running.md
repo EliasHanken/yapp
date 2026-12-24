@@ -78,16 +78,13 @@ Signing out revokes the session and deletes this device's data, all but the serv
 address: the sign-in screen starts with the last server used and lists the others under
 the arrow in its field, where **Forget** removes one, with
 anything a session that ran out left here. While the same account is open in another copy
-of YAPP (or in the command line), messages, drafts and files stay until that one signs
-out too, and the sign-in screen says so. What couldn't be deleted, it says too, and
-the next start tries again. The app and the command line are signed in apart: signing out
-of one doesn't sign out the other, and deletes what's kept here if the other is closed,
-also what it hasn't sent yet. A device whose session is
+of YAPP, messages, drafts and files stay until that one signs out too, and the sign-in
+screen says so. What couldn't be deleted, it says too. A device whose session is
 revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
 elsewhere) and have a search box; ⌘K finds channels, people and actions.
 
 - `YAPP_SERVER`: the server to start with. Without it the app starts with the last one it signed in to, and asks for one the first time.
-- `YAPP_DATA_DIR`: as for the CLI below.
+- `YAPP_DATA_DIR`: where it keeps its data (default: `yapp` in the platform's data directory).
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_SOUNDS=off`: play no sounds (rings, joins, mute); handy on a machine that may be on a call. In a debug build the sound of a share you open isn't played either, but written to stderr (`share sound: about 330 Hz at 3 %`), whoever sends it; voices are.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.
@@ -164,9 +161,11 @@ Global options:
 
 - `--server URL`: default `http://127.0.0.1:7171`, or the `YAPP_SERVER` environment
   variable.
-- `--data-dir DIR`: default is the platform data directory plus `yapp`, or
-  `YAPP_DATA_DIR`. Each (server, user) pair gets its own cache file under
-  `DIR/instances/<hash of origin>/`.
+- `--data-dir DIR`, or `YAPP_DATA_DIR`: default is `yapp-cli` in the platform's data
+  directory, beside the app's `yapp`. Each (server, user) pair gets its own cache file under
+  `DIR/instances/<hash of origin>/`. Give it a folder of its own: in one shared with the
+  app the two are still signed in apart, and signing out of one deletes what the other
+  keeps for that account, also what wasn't sent yet, unless the other is open.
 - `--wait-s N`: how long to wait for the server.
 
 `send` exits with:
@@ -175,6 +174,12 @@ Global options:
 - `1` if the server rejects it;
 - `2` if it is still queued when `--wait-s` runs out. A queued message is delivered the
   next time this account runs.
+
+Up to December 2026 the CLI kept its sign-in in the app's folder. That one isn't used any
+more: log in once more, and sign the old "YAPP CLI" out in the app under **Settings** ›
+**Devices**, or it runs out by itself within a week. If you don't use the app,
+`yapp-cli --data-dir <the app's folder> logout` ends it and deletes what it kept. The CLI
+says so until you log in.
 
 `inbox` works offline too: it shows what was there last, and `done` and `back` exit with
 `2` when what they changed is saved but not sent yet. `inbox --json` is for scripts.
