@@ -96,6 +96,29 @@ fn the_call_comes_with_you_and_a_press_goes_back(cx: &mut TestAppContext) {
     assert!(!call.shows("live-call"), "the call itself is on screen");
 }
 
+/// The call goes on without the server: the card doesn't say it's empty.
+#[gpui::test]
+fn the_card_counts_nobody_while_they_arent_known(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_server_away();
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(call.o.cx);
+    assert!(tree.has("Button", "Back to the call in lounge"));
+    assert!(call.shows("live-call-nobody-shown"));
+    // Back, with Ada still on their way.
+    let lounge = call.lounge;
+    call.o.shell(|s, _, cx| {
+        let you = seat(lounge, s.client.user_id(), false);
+        s.client.pretend_server_restarted(vec![you]);
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(call.o.cx);
+    assert!(tree.has("Button", "Back to the call in lounge"));
+    assert!(!call.shows("live-call-nobody-shown"));
+}
+
 #[gpui::test]
 fn the_keyboard_goes_back_to_the_call(cx: &mut TestAppContext) {
     let mut call = in_call(cx);

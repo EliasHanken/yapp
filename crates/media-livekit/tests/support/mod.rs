@@ -11,6 +11,7 @@ pub mod tone;
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -205,13 +206,24 @@ pub async fn goes_quiet(ear: &Ear, who: UserId, since: Instant) -> bool {
     .await
 }
 
+async fn serve(pool: &PgPool, media: &Arc<LiveKit>, addr: SocketAddr) -> RunningServer {
+    let config = Config {
+        media: Some(media.clone()),
+        ..Config::default()
+    };
+    spawn(AppState::with_config(pool.clone(), config), addr)
+        .await
+        .unwrap()
+}
+
 /// YAPP's server with LiveKit as its media server, and workspace A to call in.
 pub struct Stack {
     pub media: Arc<LiveKit>,
     pub pool: PgPool,
     /// alice and bob are in workspace A.
     pub s: Seeded,
-    srv: RunningServer,
+    /// `None` while it's stopped.
+    srv: Option<RunningServer>,
     origin: Url,
     dir: tempfile::TempDir,
     password_hash: String,
@@ -243,25 +255,27 @@ impl Stack {
         );
         let password_hash = hash_password(PW).unwrap();
         let s = seed_basic_with_hash(&pool, &password_hash).await;
-        let config = Config {
-            media: Some(media.clone()),
-            ..Config::default()
-        };
-        let srv = spawn(
-            AppState::with_config(pool.clone(), config),
-            "127.0.0.1:0".parse().unwrap(),
-        )
-        .await
-        .unwrap();
+        let srv = serve(&pool, &media, "127.0.0.1:0".parse().unwrap()).await;
         Stack {
             media,
             pool,
             s,
             origin: Url::parse(&format!("http://{}", srv.addr)).unwrap(),
-            srv,
+            srv: Some(srv),
             dir: tempfile::tempdir().unwrap(),
             password_hash,
         }
+    }
+
+    /// The server stops, as on a deploy. LiveKit goes on.
+    pub async fn stop_server(&mut self) {
+        self.srv.take().unwrap().shutdown().await.unwrap();
+    }
+
+    /// The server starts again where it was.
+    pub async fn start_server(&mut self) {
+        let addr = self.origin.socket_addrs(|| None).unwrap()[0];
+        self.srv = Some(serve(&self.pool, &self.media, addr).await);
     }
 
     /// `name` in workspace A: alice and bob are seeded there, anyone else is added.
@@ -409,6 +423,8 @@ impl Stack {
             let _ = p.client.leave_voice().await;
             p.client.shutdown().await;
         }
-        self.srv.shutdown().await.unwrap();
+        if let Some(srv) = self.srv {
+            srv.shutdown().await.unwrap();
+        }
     }
 }

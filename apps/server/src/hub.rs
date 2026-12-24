@@ -49,8 +49,8 @@ pub use calls::CallEnded;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
 pub use voice::{
-    CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges, SeatMove,
-    SeatRights, VoiceUpdated,
+    Arrival, CameraRefused, JoinRefused, MoveRefused, PingReported, SeatChange, SeatChanges,
+    SeatMove, SeatRights, VoiceUpdated,
 };
 
 /// Why the hub cancelled a connection.

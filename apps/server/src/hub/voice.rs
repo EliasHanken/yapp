@@ -57,6 +57,9 @@ pub(super) struct Seat {
     /// What the person may send here, and the turn it was read in ([`Hub::rights_turn`]);
     /// `None` until first read, just after sitting down.
     rights: Option<(u64, MediaRights)>,
+    /// Taken back after a restart, and not held to what was read since: what the media
+    /// server lets them send, and what their app believes, may be anything.
+    taken_back: bool,
     /// The owning device's latest round trip to the media server, in milliseconds, as it
     /// told us (already clamped), and when it did.
     rtt_ms: Option<(u32, Instant)>,
@@ -93,6 +96,26 @@ impl Seat {
     }
 }
 
+/// How someone sits down: as muted and deafened as their app says, and with the share that
+/// went on while the server restarted, if any ([`Hub::reclaim_seat`]). Others are told all of
+/// it at once.
+#[derive(Debug, Clone, Copy)]
+pub struct Arrival {
+    pub self_mute: bool,
+    pub self_deaf: bool,
+    pub sharing: Option<ShareDto>,
+}
+
+impl From<(bool, bool)> for Arrival {
+    fn from((self_mute, self_deaf): (bool, bool)) -> Self {
+        Arrival {
+            self_mute,
+            self_deaf,
+            sharing: None,
+        }
+    }
+}
+
 /// Something about a seat that the media server must follow ([`Hub::on_seat_change`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeatChange {
@@ -102,6 +125,9 @@ pub enum SeatChange {
     Rights { before: Option<MediaRights> },
     /// Its person stopped sharing a terminal.
     Terminal,
+    /// It was taken back after a restart, and what its person may send is read: what the
+    /// media server lets them send isn't known here.
+    TakenBack,
 }
 
 /// What became of a change of mute or deafen ([`Hub::update_voice`]).
@@ -160,6 +186,8 @@ pub enum JoinRefused {
     Full,
     /// The join would start a call, and its starter has started too many lately.
     Limited { retry_after_s: u64 },
+    /// No seat to take back after a restart ([`Hub::reclaim_seat`]).
+    NothingToReclaim,
 }
 
 /// Why a camera wasn't turned on ([`Hub::start_camera`]).
@@ -204,6 +232,19 @@ impl Seats {
     /// Where `user` is.
     pub(super) fn channel_of(&self, user: UserId) -> Option<ChannelId> {
         self.by_user.get(&user).map(|s| s.channel)
+    }
+
+    /// Where `user` sits, and with which device.
+    pub(super) fn holder(&self, user: UserId) -> Option<(ChannelId, SessionId)> {
+        self.by_user.get(&user).map(|s| (s.channel, s.session))
+    }
+
+    /// `user` took their seat back after a restart: once what they may send is read, the
+    /// media server and their app are told, whatever that is ([`Hub::hold_to`]).
+    pub(super) fn taken_back(&mut self, user: UserId) {
+        if let Some(seat) = self.by_user.get_mut(&user) {
+            seat.taken_back = true;
+        }
     }
 
     /// Who is in `channel`.
@@ -407,7 +448,7 @@ impl Hub {
         self_deaf: bool,
     ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
         let flags = (self_mute, self_deaf);
-        let seated = self.take_seat(user, session, channel, flags, |_| Ok(()), |_, _| ());
+        let seated = self.take_seat(user, session, channel, flags.into(), |_| Ok(()), |_, _| ());
         seated.map(|(states, ())| states)
     }
 
@@ -418,7 +459,7 @@ impl Hub {
         user: UserId,
         session: SessionId,
         channel: ChannelId,
-        (self_mute, self_deaf): (bool, bool),
+        arrival: Arrival,
         allow: impl FnOnce(&Inner) -> Result<(), JoinRefused>,
         then: impl FnOnce(&mut Inner, &mut Outbox) -> R,
     ) -> Result<(Vec<VoiceStateDto>, R), JoinRefused> {
@@ -441,13 +482,14 @@ impl Hub {
             let seat = Seat {
                 channel,
                 session,
-                self_mute,
-                self_deaf,
-                sharing: None,
+                self_mute: arrival.self_mute,
+                self_deaf: arrival.self_deaf,
+                sharing: arrival.sharing,
                 camera: false,
                 terminal: None,
                 // Joining again where they are: what they may send is as it was.
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
+                taken_back: (held.filter(|s| s.channel == channel)).is_some_and(|s| s.taken_back),
                 rtt_ms: None,
                 dropped: None,
             };
@@ -530,6 +572,7 @@ impl Hub {
             }
             let before = seat.state(user);
             seat.rights = Some((turn, rights));
+            let taken_back = std::mem::take(&mut seat.taken_back);
             seat.silence();
             let now = seat.state(user);
             if now != before {
@@ -538,12 +581,15 @@ impl Hub {
             inner.hold_terminals(&mut out);
             let before = held.map(|(_, rights)| rights);
             // What's held back and why is said from the start; that nothing is, only when
-            // something was. A role may let them speak and still not share.
+            // something was, or may have been before a restart. A role may let them speak
+            // and still not share.
             let said = |rights: MediaRights| (crate::media::sources(rights), rights.reason());
-            if said(before.unwrap_or(MediaRights::ALL)) != said(rights) {
+            if taken_back || said(before.unwrap_or(MediaRights::ALL)) != said(rights) {
                 out.rights(&inner, user);
             }
-            if before != Some(rights) {
+            if taken_back {
+                out.changed.push((user, channel, SeatChange::TakenBack));
+            } else if before != Some(rights) {
                 let change = SeatChange::Rights { before };
                 out.changed.push((user, channel, change));
             }
@@ -610,6 +656,7 @@ impl Hub {
                 camera: false,
                 terminal: None,
                 rights: Some((to_do.turn, to_do.rights)),
+                taken_back: false,
                 rtt_ms: None,
                 ..held
             };
@@ -860,12 +907,7 @@ impl Hub {
 
     /// The channel and device of `user`'s seat.
     pub fn voice_seat_of(&self, user: UserId) -> Option<(ChannelId, SessionId)> {
-        let inner = self.read();
-        inner
-            .seats
-            .by_user
-            .get(&user)
-            .map(|s| (s.channel, s.session))
+        self.read().seats.holder(user)
     }
 
     /// After a change decided under the lock: send its frames, and report changed seats
