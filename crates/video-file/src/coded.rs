@@ -3,8 +3,11 @@
 
 use crate::Error;
 
+/// Width and height.
+pub(crate) type Size = (u32, u32);
+
 /// The size of the pictures an H.264 parameter set is for, before anything is cropped.
-pub(crate) fn h264(set: &[u8]) -> Result<(u32, u32), Error> {
+pub(crate) fn h264(set: &[u8]) -> Result<Size, Error> {
     let bytes = plain(set.get(1..).unwrap_or_default());
     let mut bits = Bits::new(&bytes);
     let profile = bits.take(8)?;
@@ -56,7 +59,7 @@ pub(crate) fn h264(set: &[u8]) -> Result<(u32, u32), Error> {
 }
 
 /// As [`h264`], for HEVC.
-pub(crate) fn hevc(set: &[u8]) -> Result<(u32, u32), Error> {
+pub(crate) fn hevc(set: &[u8]) -> Result<Size, Error> {
     let bytes = plain(set.get(2..).unwrap_or_default());
     let mut bits = Bits::new(&bytes);
     bits.take(4)?;
@@ -81,7 +84,7 @@ pub(crate) fn hevc(set: &[u8]) -> Result<(u32, u32), Error> {
 }
 
 /// As [`h264`], for the head of an AV1 sequence.
-pub(crate) fn av1(head: &[u8]) -> Result<(u32, u32), Error> {
+pub(crate) fn av1(head: &[u8]) -> Result<Size, Error> {
     let mut bits = Bits::new(head);
     bits.take(4)?;
     if bits.flag()? {
@@ -120,7 +123,7 @@ pub(crate) fn av1(head: &[u8]) -> Result<(u32, u32), Error> {
     size(width.checked_add(1), height.checked_add(1))
 }
 
-fn size(width: Option<u32>, height: Option<u32>) -> Result<(u32, u32), Error> {
+fn size(width: Option<u32>, height: Option<u32>) -> Result<Size, Error> {
     match (width, height) {
         (Some(width @ 1..), Some(height @ 1..)) => Ok((width, height)),
         _ => Err(Error::Damaged),

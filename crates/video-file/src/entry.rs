@@ -3,7 +3,7 @@
 
 use crate::Error;
 use crate::about::Codec;
-use crate::coded;
+use crate::coded::{self, Size};
 use crate::parts::{Fields, Name, Put, find, need, part, parts};
 use crate::track::Role;
 
@@ -26,7 +26,7 @@ pub(crate) struct Picture {
     /// The size of its pictures.
     pub(crate) size: (u16, u16),
     /// See [`crate::About::coded`].
-    pub(crate) coded: Option<(u32, u32)>,
+    pub(crate) coded: Option<Size>,
 }
 
 impl Picture {
@@ -40,7 +40,7 @@ impl Picture {
     }
 }
 
-fn larger((a, b): ((u32, u32), (u32, u32))) -> (u32, u32) {
+fn larger((a, b): (Size, Size)) -> Size {
     (a.0.max(b.0), a.1.max(b.1))
 }
 
@@ -48,9 +48,9 @@ fn larger((a, b): ((u32, u32), (u32, u32))) -> (u32, u32) {
 /// less than one block of the largest kind.
 fn coded_as(
     sets: &[&[u8]],
-    read: fn(&[u8]) -> Result<(u32, u32), Error>,
+    read: fn(&[u8]) -> Result<Size, Error>,
     size: (u16, u16),
-) -> Option<(u32, u32)> {
+) -> Option<Size> {
     let cropped = |coded: u32, shown: u16| matches!(coded.checked_sub(shown.into()), Some(0..64));
     let sizes = sets.iter().map(|set| {
         let coded = read(set).ok();
