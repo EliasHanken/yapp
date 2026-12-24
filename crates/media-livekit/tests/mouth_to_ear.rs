@@ -401,6 +401,7 @@ async fn run(rooms: &Rooms, preset: NoiseSuppression, network: &'static str) -> 
         // The talker needn't hear anyone.
         deafened: true,
         noise_suppression: preset,
+        silent_below: None,
         even_voices: true,
     };
     let started = Instant::now();
@@ -623,6 +624,7 @@ async fn join_once(rooms: &Rooms) -> Timeline {
         send: true,
         deafened: true,
         noise_suppression: NoiseSuppression::Off,
+        silent_below: None,
         even_voices: true,
     };
 

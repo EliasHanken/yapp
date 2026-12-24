@@ -1,17 +1,13 @@
 //! How loud your microphone must be before others hear you: decided automatically, or
-//! from a threshold you set, below which you'd send silence. Kept per device, like the
-//! microphone you pick.
-//!
-//! Only kept so far: calls don't apply the threshold yet. Today a call sends whatever
-//! the microphone hears, and whether you show as speaking is the media engine's own
-//! call (`yapp-media-livekit`'s meter, at -30 dBFS after its processing). A gate that
-//! sends silence needs a hook in the audio path, which the noise suppression work adds;
-//! the threshold goes there.
+//! from a line you set, below which you send silence. Kept per device, like the
+//! microphone you pick, and applied at once to a call that is up
+//! ([`crate::call::CallControls::silent_below`]). How the engine decides by itself is
+//! its own (`yapp-media-livekit`'s `noise::near`).
 
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
-use crate::client::ClientHandle;
+use crate::client::{ClientEvent, ClientHandle};
 use crate::error::ClientError;
 
 const KEY: &str = "voice.input_sensitivity";
@@ -28,7 +24,7 @@ pub const THRESHOLD_MAX_DB: i8 = 0;
 pub struct InputSensitivity {
     /// Decided for you. The threshold is kept meanwhile, for when you turn this off.
     pub automatic: bool,
-    /// Below this level, in dBFS, you'd send silence. Whole decibels, from
+    /// Below this level, in dBFS, you send silence. Whole decibels, from
     /// [`THRESHOLD_MIN_DB`] to [`THRESHOLD_MAX_DB`].
     pub threshold_db: i8,
 }
@@ -51,6 +47,11 @@ impl InputSensitivity {
         }
     }
 
+    /// The line in use, in dBFS: `None` while it's decided for you.
+    pub fn line(self) -> Option<i8> {
+        (!self.automatic).then_some(self.threshold_db)
+    }
+
     /// The setting as stored: anything unreadable is the default, and a threshold out
     /// of range is brought into it.
     fn parse(stored: Option<&str>) -> Self {
@@ -60,7 +61,7 @@ impl InputSensitivity {
         read.with_threshold(read.threshold_db)
     }
 
-    fn load(cache: &Cache) -> Self {
+    pub(crate) fn load(cache: &Cache) -> Self {
         let stored = cache.pref(KEY).ok().flatten();
         InputSensitivity::parse(stored.as_deref())
     }
@@ -77,11 +78,15 @@ impl ClientHandle {
         InputSensitivity::load(&self.shared.cache)
     }
 
+    /// Kept on this device, and applied at once to a call that is up.
+    /// [`ClientEvent::InputSensitivityChanged`] follows.
     pub async fn set_input_sensitivity(
         &self,
         sensitivity: InputSensitivity,
     ) -> Result<(), ClientError> {
-        sensitivity.save(&self.shared.cache).await
+        sensitivity.save(&self.shared.cache).await?;
+        let _ = (self.shared.events).send(ClientEvent::InputSensitivityChanged);
+        Ok(())
     }
 }
 

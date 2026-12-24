@@ -8,10 +8,11 @@
 //!   cancellation. It runs in our [`CaptureNoise`], which sits in libwebrtc's capture
 //!   post-processing hook (third_party/README.md).
 //!
-//! Then, for all three, the same [`gain::Gain`], also in [`CaptureNoise`]. The device
-//! module's own gain control stays off: it would run before the model and lift the noise
-//! that then has to be fought, it moves the system's microphone volume, and with one gain
-//! throughout, changing the preset doesn't change how loud you are.
+//! Then, for all three, the same steady volume ([`near`]), also in [`CaptureNoise`]; with
+//! Strong it turns the people around you down too. The device module's own gain control
+//! stays off: it would run before the model and lift the noise that then has to be fought,
+//! it moves the system's microphone volume, and with one volume throughout, changing the
+//! preset doesn't change how loud you are.
 //!
 //! Strong falls back to RNNoise ([`rnnoise`], a Standard-class suppressor) where DFN3
 //! can't run well: capture below 48 kHz (a Bluetooth headset in call mode), or frames that
@@ -31,7 +32,7 @@
 //! the highest priority a program gets without privileges (time-critical on Windows, as
 //! libwebrtc's audio threads; the top of the normal range on macOS; on Linux, normal):
 //! at normal priority, every core busy (a game) kept it from its frame. RNNoise, the
-//! resamplers and the gain run in place. Per frame, the capture thread doesn't allocate
+//! resamplers and the volume run in place. Per frame, the capture thread doesn't allocate
 //! (a test counts) and takes no lock of ours. What it does do, knowingly:
 //! - takes the hook's lock in libwebrtc's glue (`third_party/README.md`), which
 //!   elsewhere is only held to swap a processor in or out;
@@ -39,8 +40,7 @@
 //!   as it does between frames);
 //! - spins for at most 4 ms a frame, waiting for DFN3's result (about half a
 //!   millisecond as a rule: an estimated 5% of a core during a call);
-//! - allocates when the capture format changes (the resamplers, buffers, and in C++ the
-//!   gain's audio processing module).
+//! - allocates when the capture format changes (the resamplers and buffers).
 //!
 //! Off the audio thread, a preset change or a fallback sets libwebrtc's part of the
 //! chain with a short synchronous call into libwebrtc, under [`CallNoise`]'s lock, on
@@ -52,7 +52,7 @@
 //! A panic in the processor (a bug) is caught in it. In a suppressor: that frame goes on
 //! as captured, and from then on it reports that it gave up, so the call hands
 //! suppression back to libwebrtc (Standard) instead of sending the raw microphone as
-//! Strong. The gain goes on, unless it's the gain that panicked: then only it stops.
+//! Strong. The volume goes on, unless it's the volume that panicked: then only it stops.
 //!
 //! Headless calls (bots, tests) have no audio processing module: their audio goes
 //! through [`CaptureNoise`] directly, so Strong runs the same model there; Off and
@@ -67,10 +67,12 @@ pub(crate) mod clock;
 mod delay_tests;
 pub(crate) mod dfn3;
 mod frames;
-mod gain;
 #[cfg(test)]
 pub(crate) mod gain_tests;
 pub(crate) mod monitor;
+mod near;
+#[cfg(test)]
+mod near_tests;
 mod offload;
 mod processor;
 pub(crate) mod resample;
@@ -79,7 +81,7 @@ mod rnnoise;
 pub(crate) mod tests;
 
 pub(crate) use call::{CallNoise, SetChain};
-pub(crate) use gain::{IN_A_CALL, RECORDED};
+pub(crate) use near::{IN_A_CALL, RECORDED};
 pub(crate) use processor::{CaptureNoise, NoiseControl, Running};
 use yapp_client_core::call::NoiseSuppression;
 

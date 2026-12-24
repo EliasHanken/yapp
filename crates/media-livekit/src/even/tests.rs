@@ -151,7 +151,7 @@ fn noise_alone_is_left_exactly_as_it_is() {
 fn noise_after_someone_spoke_isnt_turned_up_further() {
     let mut leveller = Leveller::default();
     // They are still being turned up when they stop.
-    play(&mut leveller, true, &speech(4, -36.0, 1.0));
+    play(&mut leveller, true, &speech(8, -36.0, 1.0));
     let learned = leveller.gain_db();
     assert!((1.0..10.0).contains(&learned), "{learned:.1} dB");
     for (what, heard) in [
@@ -163,6 +163,34 @@ fn noise_after_someone_spoke_isnt_turned_up_further() {
         let moved = leveller.gain_db() - learned;
         assert!(moved.abs() < 0.5, "{what} moved it by {moved:.2} dB");
     }
+}
+
+/// Their own app turns the people around them down, but doesn't silence them.
+#[test]
+fn someone_further_off_in_the_pauses_isnt_turned_up() {
+    let mut leveller = knows(-28.0);
+    let theirs = leveller.gain_db();
+    play(&mut leveller, true, &speech(15, -42.0, 1.2));
+    assert!((leveller.gain_db() - theirs).abs() < 0.5);
+    // Nobody louder for some minutes: they talk like that now.
+    play(&mut leveller, true, &speech(600, -42.0, 1.0));
+    assert!(leveller.gain_db() > 11.0, "{} dB", leveller.gain_db());
+}
+
+/// The people around someone were heard before they were.
+#[test]
+fn whoever_turns_out_much_too_loud_is_turned_down_within_two_seconds() {
+    let mut leveller = knows(-40.0);
+    assert!(leveller.gain_db() > 11.0);
+    play(&mut leveller, true, &speech(4, -16.0, 1.0));
+    assert!(leveller.gain_db() < 1.0, "{} dB", leveller.gain_db());
+}
+
+#[test]
+fn a_very_quiet_speaker_is_still_turned_up_within_their_first_minute() {
+    let mut leveller = Leveller::default();
+    play(&mut leveller, true, &speech(60, -44.0, 1.0));
+    assert!(leveller.gain_db() > 11.0, "{} dB", leveller.gain_db());
 }
 
 #[test]

@@ -271,6 +271,8 @@ pub enum ClientEvent {
     /// fallback (see [`ClientHandle::noise_suppression`] and
     /// [`ClientHandle::noise_suppression_state`]).
     NoiseSuppressionChanged,
+    /// Your input sensitivity changed (see [`ClientHandle::input_sensitivity`]).
+    InputSensitivityChanged,
     /// Your choice to make everyone equally loud changed (see
     /// [`ClientHandle::even_voices`]).
     EvenVoicesChanged,

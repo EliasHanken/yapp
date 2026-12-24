@@ -88,6 +88,7 @@ impl Heard {
             send,
             deafened,
             noise_suppression: NoiseSuppression::Off,
+            silent_below: None,
             even_voices: false,
         });
     }

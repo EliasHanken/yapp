@@ -273,7 +273,7 @@ fn run(
     let mut made = None;
     let opened = devices.open_microphone(|rate| {
         #[cfg_attr(not(test), expect(unused_mut))]
-        let (mut recorder, mut feed) = recorder(devices.preset, rate)?;
+        let (mut recorder, mut feed) = recorder(devices.setup, rate)?;
         #[cfg(test)]
         if devices.pretend == Some(super::pretend::Pretend::NearlyFull) {
             let nearly = yapp_protocol::voice_messages::LONGEST - Duration::from_secs(1);
@@ -377,7 +377,7 @@ mod tests {
         Devices {
             input: None,
             output: None,
-            preset: NoiseSuppression::Off,
+            setup: NoiseSuppression::Off.into(),
             pretend: Some(pretend),
         }
     }

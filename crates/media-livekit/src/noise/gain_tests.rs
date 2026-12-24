@@ -8,7 +8,7 @@ use livekit::webrtc::native::capture_processing::CaptureProcessor as _;
 use yapp_client_core::call::NoiseSuppression::{self, Off, Standard, Strong};
 
 use super::clock::TestClock;
-use super::gain::Gain;
+use super::near::Near;
 use super::resample::Resampler;
 use super::tests::{PanicsAt, db, fixture, offloaded_dfn3, power};
 use super::{CaptureNoise, FRAME, IN_A_CALL, NoiseControl, RECORDED, Running, chain};
@@ -169,12 +169,13 @@ fn a_quiet_microphone_is_lifted_at_its_own_rate() {
 /// Nobody's levelling comes after a recording's.
 #[test]
 fn a_quiet_microphone_is_lifted_further_in_a_recording() {
-    let (voice, mut gain) = (sentence(QUIET), Gain::new(RECORDED));
-    gain.configure(48_000);
+    let voice = sentence(QUIET);
+    let (mut processor, _control) = CaptureNoise::with_clock(Some(RECORDED), TestClock::still());
     let mut out = voice.clone();
-    for _ in 0..10 {
+    for _ in 0..15 {
         out.copy_from_slice(&voice);
-        out.chunks_mut(FRAME).for_each(|f| gain.process(f));
+        out.chunks_mut(FRAME)
+            .for_each(|f| processor.process_frame(f));
     }
     let lifted = loudness(&out) - QUIET;
     assert!(lifted >= 14.0, "{lifted:.1} dB");
@@ -216,15 +217,15 @@ fn a_panic_in_the_suppressor_leaves_a_quiet_voice_lifted() {
 }
 
 #[test]
-fn a_panic_in_the_gain_stops_only_the_gain() {
+fn a_panic_in_the_volume_stops_only_the_volume() {
     let mut mic = Mic::new(Strong, false);
     let changes_nothing = Box::new(PanicsAt(usize::MAX));
     let processor = mic.processor.with_light(changes_nothing);
-    mic.processor = processor.with_gain(Gain::that_panics());
+    mic.processor = processor.with_near(Near::that_panics());
     for (n, said) in sentence(ORDINARY).chunks(FRAME).take(10).enumerate() {
         let mut frame = said.to_vec();
         mic.processor.process_frame(&mut frame);
-        assert_eq!(frame, said, "frame {n} passes as it was before the gain");
+        assert_eq!(frame, said, "frame {n} passes as it was before the volume");
         assert_eq!(mic.control.running(), Running::Rnnoise, "frame {n}");
     }
 }

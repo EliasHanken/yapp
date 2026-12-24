@@ -41,6 +41,25 @@ pub(crate) fn fixture(name: &str) -> Vec<f32> {
     samples[..samples.len() / FRAME * FRAME].to_vec()
 }
 
+/// `audio` as it is from across a room: every sound comes with its echoes, dying out over
+/// a fifth of a second, and hardly any of it straight.
+pub(crate) fn across_a_room(audio: &[f32], rate: u32) -> Vec<f32> {
+    let mut seed = 7_u32;
+    let echoes: Vec<f32> = (0..rate / 5)
+        .map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let random = (seed >> 16) as f32 / 32_768.0 - 1.0;
+            random * (-(i as f32) / (rate as f32 * 0.05)).exp()
+        })
+        .collect();
+    (0..audio.len())
+        .map(|i| {
+            let earlier = audio[..=i].iter().rev();
+            echoes.iter().zip(earlier).map(|(e, a)| e * a).sum()
+        })
+        .collect()
+}
+
 /// Where the fixture has noise alone: its first second (after the suppressors' first
 /// 300 ms, while they settle) and its last 0.4 s.
 pub(super) fn noise_only(len: usize) -> Vec<std::ops::Range<usize>> {
@@ -760,7 +779,7 @@ fn the_audio_threads_side_never_allocates() {
             .into_iter()
             .step_by(48_000 / rate)
             .collect();
-        // Warm up: the gain's module sets itself up on its first frame.
+        // Warm up: until DFN3 is there.
         frames(
             &mut processor,
             &mut noisy[..rate / 100 * 30].to_vec(),

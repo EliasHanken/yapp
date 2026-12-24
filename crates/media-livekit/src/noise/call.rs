@@ -7,6 +7,7 @@
 //! that changes. The log says so too, at info (no names, no devices), as it does each
 //! time the processor tries Strong again after a cool-down. Such a try is told only once
 //! it has held for [`HOLD`], so one that fails at once doesn't flash "Strong" in the app.
+//! It passes on how loud you turned out to be at this microphone, for the next call.
 //! The watch also sums up DFN3's late frames in the log while they happen.
 
 use std::sync::{Arc, Mutex};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
-use yapp_client_core::call::{CallEvent, CallEvents, NoiseFallback, NoiseSuppression};
+use yapp_client_core::call::{CallEvent, CallEvents, NoiseFallback, NoiseSuppression, VoiceLevel};
 
 use super::frames::{FrameCounts, LateLog};
 use super::{Chain, NoiseControl, active, chain, chain_running};
@@ -24,6 +25,9 @@ const EVERY: Duration = Duration::from_millis(100);
 /// How long Strong must run after the processor tried it again before the call hears
 /// it runs as chosen: a second, past the 100 frames a fallback is judged on.
 const HOLD: Duration = Duration::from_secs(1);
+
+/// The call hears of your level when it moved by this much, in dB: it wanders by less.
+const MOVED: u8 = 2;
 
 /// Sets libwebrtc's part of a chain.
 pub(crate) type SetChain = Box<dyn Fn(Chain) + Send + Sync>;
@@ -51,6 +55,8 @@ struct State {
     recovering_since: Option<Instant>,
     /// A preset was chosen since the call was last told: what follows is news at once.
     chosen_anew: bool,
+    /// How loud you are at this microphone, as the call knows it.
+    level: Option<VoiceLevel>,
     late_log: LateLog,
 }
 
@@ -74,6 +80,7 @@ impl CallNoise {
                 retries: 0,
                 recovering_since: None,
                 chosen_anew: true,
+                level: None,
                 late_log: LateLog::default(),
             }),
         }));
@@ -95,6 +102,18 @@ impl CallNoise {
             state.chosen_anew = true;
         }
         self.check();
+    }
+
+    /// Send silence under this, in dBFS, or decide by itself.
+    pub(crate) fn silent_below(&self, db: Option<i8>) {
+        self.0.control.silent_below(db);
+    }
+
+    /// Another microphone from now on, at which you're usually this loud, if known.
+    pub(crate) fn new_microphone(&self, level: Option<VoiceLevel>) {
+        let mut state = self.lock();
+        self.0.control.new_microphone(level);
+        state.level = level;
     }
 
     /// What became of the frames handed to DFN3 in this call so far.
@@ -123,6 +142,12 @@ impl CallNoise {
         let (running, why) = self.0.control.running_and_why();
         let retries = self.0.control.retries();
         let mut state = self.lock();
+        if let Some(level) = self.0.control.learned()
+            && (state.level).is_none_or(|known| known.db().abs_diff(level.db()) >= MOVED)
+        {
+            state.level = Some(level);
+            self.0.events.send(CallEvent::VoiceLevel(level));
+        }
         let wanted = chain_running(state.preset, running);
         if state.chain != Some(wanted) {
             (self.0.set_chain)(wanted);

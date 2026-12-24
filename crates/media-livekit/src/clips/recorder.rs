@@ -1,4 +1,4 @@
-//! Recording: the microphone as a call sends it (its noise suppression and gain), into
+//! Recording: the microphone as a call sends it (its noise suppression and volume), into
 //! an Ogg Opus file.
 //!
 //! Two sides. The [`MonitorFeed`] runs that chain on the microphone's audio thread, as it
@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use livekit::webrtc::native::opus::OpusEncoder;
-use yapp_client_core::call::NoiseSuppression;
+use yapp_client_core::call::VoiceSetup;
 use yapp_ogg_opus::{RATE, Writer};
 use yapp_protocol::voice_messages::{LONGEST, Waveform};
 
@@ -53,14 +53,14 @@ pub struct Recorded {
     pub waveform: Waveform,
 }
 
-/// A recording from a microphone at `mic_rate` through `preset`. Give the feed what the
+/// A recording from a microphone at `mic_rate` as `setup` says. Give the feed what the
 /// microphone hears, and [`Recorder::take`] what it leaves several times a second.
 /// Refused if the microphone's rate can't be turned into 48 kHz.
 pub fn recorder(
-    preset: NoiseSuppression,
+    setup: impl Into<VoiceSetup>,
     mic_rate: u32,
 ) -> Result<(Recorder, MonitorFeed), String> {
-    let (chain, feed, heard) = monitor_queue(preset, mic_rate, RATE)?;
+    let (chain, feed, heard) = monitor_queue(setup.into(), mic_rate, RATE)?;
     let mut encoder = OpusEncoder::new(BITRATE).map_err(|e| e.to_string())?;
     let delay = encoder.lookahead().map_err(|e| e.to_string())?;
     let recorder = Recorder {

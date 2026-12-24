@@ -97,7 +97,7 @@ pub(super) fn explain(level: NoiseSuppression) -> String {
         }
         NoiseSuppression::Strong => {
             "Strong: ML noise suppression removes keyboards and street noise. People talking \
-             around you are still heard."
+             further away than you are turned down, not silenced."
         }
     };
     let delay = level.added_delay().as_millis();

@@ -1,7 +1,7 @@
 //! The Advanced section, folded away until asked for: input sensitivity, automatic or
 //! a threshold set on the input meter.
 //!
-//! Echo cancellation and automatic gain aren't offered: calls always run both (see
+//! Echo cancellation and the steady volume aren't offered: calls always run both (see
 //! `yapp-media-livekit`'s `open_devices`), and turning them per device needs the call
 //! engine's audio options passed through client-core, next to the noise suppression
 //! preset that now goes that way (`CallControls`). They join this section next.
@@ -72,10 +72,10 @@ impl SettingsPanel {
             .as_ref()
             .is_none_or(|s| s.read(cx).value().automatic);
         let hint = if automatic {
-            "YAPP decides when you're speaking."
+            "Everything you say is sent, however softly you say it."
         } else {
-            "Set the line on the input meter above: drag it, or focus it and use the arrow \
-             keys."
+            "Others hear nothing while you're quieter than the line on the input meter above, \
+             in calls too. Drag it, or focus it and use the arrow keys."
         };
         div()
             .findable(SENSITIVITY)

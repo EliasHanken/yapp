@@ -1,5 +1,6 @@
 //! The capture processor: Strong's suppressor and its fallbacks, then every preset's
-//! gain, on each 10 ms frame the microphone captured (see the module above).
+//! steady volume and, with Strong, the people around you turned down ([`super::near`]),
+//! on each 10 ms frame the microphone captured (see the module above).
 //!
 //! [`CaptureNoise`] lives where the audio is (libwebrtc's capture thread, or a headless
 //! call's sender); [`NoiseControl`] is how the call steers it and reads what it does.
@@ -8,19 +9,19 @@
 //! never frees anything big (an unused model stays until the processor is dropped).
 
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use livekit::webrtc::native::capture_processing::CaptureProcessor;
-use yapp_client_core::call::NoiseFallback;
+use yapp_client_core::call::{NoiseFallback, VoiceLevel};
 
 use super::budget::Budget;
 use super::clock::{self, Clock, SharedClock};
 use super::dfn3::Dfn3;
 use super::frames::{Counters, FrameCounts};
-use super::gain::Gain;
+use super::near::{How, Near};
 use super::offload::{Offloaded, Timely};
 use super::resample::Resampler;
 use super::rnnoise::Rnnoise;
@@ -101,6 +102,26 @@ fn unpack(n: u8) -> (Running, Option<NoiseFallback>) {
     (Running::from_u8(n & 0x0f), why)
 }
 
+/// How loud you are at a microphone, as it goes between the two threads: which microphone
+/// it's about, counted, and the level if there's one. In one number, so that a level
+/// learned at the last microphone is never taken for this one's.
+fn pack_level(microphone: u32, level: Option<VoiceLevel>) -> u32 {
+    let level = level.map_or(NO_LEVEL, |l| u32::from(l.db().unsigned_abs()));
+    microphone << 8 | level
+}
+
+fn unpack_level(n: u32) -> (u32, Option<VoiceLevel>) {
+    let level = u8::try_from(n & 0xff)
+        .ok()
+        .and_then(|db| i8::try_from(db).ok());
+    (n >> 8, level.map(|db| VoiceLevel::new(-db)))
+}
+
+/// Past any level: they're 0 to -60 dBFS.
+const NO_LEVEL: u32 = 0xff;
+/// No line under which it's silent.
+const NO_LINE: i16 = i16::MIN;
+
 /// Between the call and its processor.
 struct Shared {
     /// Whether Strong's suppressor should run.
@@ -119,6 +140,12 @@ struct Shared {
     clock: SharedClock,
     /// What became of the frames handed to DFN3.
     frames: Counters,
+    /// The line you set yourself, in dBFS, or [`NO_LINE`].
+    silent_below: AtomicI16,
+    /// The microphone in use, and how loud you were known to be at it ([`pack_level`]).
+    microphone: AtomicU32,
+    /// How loud you turned out to be, and at which microphone.
+    learned: AtomicU32,
 }
 
 /// Where DFN3 is, for a processor.
@@ -197,6 +224,25 @@ impl NoiseControl {
         }
     }
 
+    /// Send silence under this, in dBFS, or decide by itself.
+    pub(crate) fn silent_below(&self, db: Option<i8>) {
+        let line = db.map_or(NO_LINE, i16::from);
+        self.0.silent_below.store(line, Ordering::SeqCst);
+    }
+
+    /// Another microphone from now on, at which you're usually this loud, if known.
+    pub(crate) fn new_microphone(&self, level: Option<VoiceLevel>) {
+        let next = |n| Some(pack_level(unpack_level(n).0.wrapping_add(1), level));
+        let _ = (self.0.microphone).try_update(Ordering::SeqCst, Ordering::SeqCst, next);
+    }
+
+    /// How loud you are at the microphone in use, once that was learned at it.
+    pub(crate) fn learned(&self) -> Option<VoiceLevel> {
+        let (microphone, level) = unpack_level(self.0.learned.load(Ordering::SeqCst));
+        let (now, _) = unpack_level(self.0.microphone.load(Ordering::SeqCst));
+        level.filter(|_| microphone == now)
+    }
+
     /// What runs. The call reads it with why ([`Self::running_and_why`]); tests alone.
     #[cfg(test)]
     pub(crate) fn running(&self) -> Running {
@@ -230,10 +276,12 @@ pub(crate) struct CaptureNoise {
     /// RNNoise, unless a test put another in.
     light: Box<dyn Suppressor + Send>,
     dfn3: Option<Offloaded>,
-    /// Gain control, last in every preset's chain (device calls; see the module above).
-    gain: Option<Gain>,
-    /// The gain panicked: off for good, whatever the suppressors do.
-    gain_broken: bool,
+    /// Last in every preset's chain (device calls; see the module above).
+    near: Option<Near>,
+    /// It panicked: off for good, whatever the suppressors do.
+    near_broken: bool,
+    /// [`Shared::microphone`] as last seen.
+    microphone: u32,
     dfn3_budget: Budget,
     rnnoise_budget: Budget,
     /// Too slow this time round; reset when Strong is asked for again, or tried again
@@ -268,17 +316,18 @@ pub(crate) struct CaptureNoise {
 }
 
 impl CaptureNoise {
-    /// A processor and its control. `gain`: level the audio, whatever the preset,
-    /// by at most this many dB. None for a headless call, which sends its audio as it is.
-    pub(crate) fn new(gain: Option<f32>) -> (CaptureNoise, NoiseControl) {
-        CaptureNoise::with_clock(gain, clock::system())
+    /// A processor and its control. `volume`: turn the voice up, whatever the preset, by
+    /// at most this many dB, and with Strong the people around it down. None for a
+    /// headless call, which sends its audio as it is.
+    pub(crate) fn new(volume: Option<f32>) -> (CaptureNoise, NoiseControl) {
+        CaptureNoise::with_clock(volume, clock::system())
     }
 
     /// [`Self::new`], timing frames by `clock`: whether one is over its budget, and a gap
     /// in capture. DFN3's hand-over goes by the same clock when the control loads it;
     /// one [offered](NoiseControl::offer_dfn3) should have been started with it too.
     pub(crate) fn with_clock(
-        gain: Option<f32>,
+        volume: Option<f32>,
         clock: SharedClock,
     ) -> (CaptureNoise, NoiseControl) {
         let shared = Arc::new(Shared {
@@ -290,13 +339,17 @@ impl CaptureNoise {
             model: AtomicU8::new(Model::NotLoaded as u8),
             clock,
             frames: Counters::default(),
+            silent_below: AtomicI16::new(NO_LINE),
+            microphone: AtomicU32::new(pack_level(0, None)),
+            learned: AtomicU32::new(pack_level(0, None)),
         });
         let mut processor = CaptureNoise {
             shared: shared.clone(),
             light: Box::new(Rnnoise::new()),
             dfn3: None,
-            gain: gain.map(Gain::new),
-            gain_broken: false,
+            near: volume.map(Near::new),
+            near_broken: false,
+            microphone: pack_level(0, None),
             dfn3_budget: Budget::default(),
             rnnoise_budget: Budget::default(),
             dfn3_too_slow: false,
@@ -336,17 +389,24 @@ impl CaptureNoise {
         self
     }
 
-    /// With `gain` in its gain's place.
+    /// With `near` in its own's place.
     #[cfg(test)]
-    pub(crate) fn with_gain(mut self, gain: Gain) -> CaptureNoise {
-        self.gain = Some(gain);
+    pub(crate) fn with_near(mut self, near: Near) -> CaptureNoise {
+        self.near = Some(near);
         self
+    }
+
+    /// The loudest of the last frame before the line you set, from 0 to 1, if there's a
+    /// volume here: what a meter with that line on it should show.
+    pub(crate) fn before_the_line(&self) -> Option<f32> {
+        let near = self.near.as_ref().filter(|_| !self.near_broken);
+        near.map(|near| near.before_the_line() / 32_768.0)
     }
 
     /// The capture is at `rate` from now on. Allocates: not per frame.
     fn configure(&mut self, rate: u32) {
         self.rate = rate;
-        self.run_gain(|gain| gain.configure(rate));
+        self.run_near(|near, _| near.configure(rate));
         self.resamplers = None;
         self.unsupported = false;
         if rate != RATE {
@@ -369,7 +429,7 @@ impl CaptureNoise {
     /// suppressor: the frame goes on as captured, and from then on the processor reports
     /// [`Running::GaveUp`], so the call hands noise suppression back to libwebrtc
     /// (Standard) rather than send the microphone unsuppressed while it says Strong. The
-    /// gain goes on, so a quiet voice stays as loud. In the gain: audio goes out without
+    /// volume goes on, so a quiet voice stays as loud. In [`Near`]: audio goes out without
     /// it from then on, and suppression goes on.
     pub(crate) fn process_frame(&mut self, samples: &mut [f32]) {
         let keep = self.captured.len() == samples.len();
@@ -384,9 +444,11 @@ impl CaptureNoise {
             }
             Running::GaveUp
         });
-        // The same gain on every preset's result: it keeps what it learned of a voice
-        // when the preset changes or falls back, so nothing jumps.
-        self.run_gain(|gain| gain.process(samples));
+        // The same on every preset's result: it keeps what it learned of a voice when the
+        // preset changes or falls back, so nothing jumps.
+        if keep {
+            self.near(samples);
+        }
         let why = self.why(running);
         self.shared
             .running
@@ -429,16 +491,42 @@ impl CaptureNoise {
         self.broken = true;
     }
 
-    /// Runs `with` on the gain, if there is one and it hasn't panicked.
-    fn run_gain(&mut self, with: impl FnOnce(&mut Gain)) {
-        if self.gain_broken {
+    /// The volume, and the people around you, on the frame `samples` became.
+    fn near(&mut self, samples: &mut [f32]) {
+        let microphone = self.shared.microphone.load(Ordering::SeqCst);
+        if microphone != self.microphone {
+            self.microphone = microphone;
+            let (_, level) = unpack_level(microphone);
+            self.run_near(|near, _| near.new_microphone(level));
+        }
+        let line = self.shared.silent_below.load(Ordering::SeqCst);
+        let how = How {
+            only_you: self.shared.wanted.load(Ordering::SeqCst),
+            silent_below: i8::try_from(line).ok(),
+            late: match self.used {
+                Used::Dfn3 => Some(super::dfn3::DELAY),
+                Used::Light if self.resamplers.is_none() => Some(self.light.delay()),
+                Used::Light | Used::Neither => None,
+            },
+        };
+        self.run_near(|near, heard| near.process(heard, samples, how));
+        let level = self.near.as_ref().and_then(Near::level);
+        let level = level.map(|db| VoiceLevel::new(db.round() as i8));
+        let learned = pack_level(unpack_level(microphone).0, level);
+        self.shared.learned.store(learned, Ordering::SeqCst);
+    }
+
+    /// Runs `with` on [`Near`] and the frame as captured, if there is one and it hasn't
+    /// panicked.
+    fn run_near(&mut self, with: impl FnOnce(&mut Near, &[f32])) {
+        if self.near_broken {
             return;
         }
-        if let Some(gain) = &mut self.gain
-            && panic::catch_unwind(AssertUnwindSafe(|| with(gain))).is_err()
+        if let Some(near) = &mut self.near
+            && panic::catch_unwind(AssertUnwindSafe(|| with(near, &self.captured))).is_err()
         {
-            tracing::error!("the gain panicked; the microphone goes out without it");
-            self.gain_broken = true;
+            tracing::error!("the volume panicked; the microphone goes out without it");
+            self.near_broken = true;
         }
     }
 

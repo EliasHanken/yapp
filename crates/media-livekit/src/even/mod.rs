@@ -41,6 +41,8 @@ use crate::arriving::witness::Witness;
 
 use leveller::Leveller;
 use own::Own;
+pub(crate) use speech::Hearing;
+pub(crate) use turn::Turn;
 
 /// Whether audio from `source` is someone's voice: heard by everyone, and evened out.
 pub(crate) fn is_voice(source: TrackSource) -> bool {

@@ -22,7 +22,7 @@ use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
     MeasuredStats, MediaPass, NoiseFrames, PacketLine, PersonVolume, PersonVolumes, PreviewSize,
-    SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, TileSize,
+    SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, TileSize, VoiceLevel,
 };
 
 use crate::arriving::{keep_claimed, silenced, silent_until_ours, wanted};
@@ -194,6 +194,7 @@ impl LiveKitCall {
             controls.noise_suppression,
             events.clone(),
         );
+        noise.silent_below(controls.silent_below);
         let mut options = room_options();
         if pass.microphone {
             options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
@@ -347,6 +348,7 @@ impl Call for LiveKitCall {
     fn apply(&self, controls: CallControls) {
         self.microphone.send(controls.send);
         self.noise.apply(controls.noise_suppression);
+        self.noise.silent_below(controls.silent_below);
         self.voices.set_on(controls.even_voices);
         self.own_volumes.deafen(&self.room, controls.deafened);
         self.share_sounds.deafen(&self.room, controls.deafened);
@@ -354,6 +356,10 @@ impl Call for LiveKitCall {
 
     fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
         self.own_volumes.set(&self.room, identity, volume);
+    }
+
+    fn new_microphone(&self, level: Option<VoiceLevel>) {
+        self.noise.new_microphone(level);
     }
 
     fn bring_microphone_back(&self) {

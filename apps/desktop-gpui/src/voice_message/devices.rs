@@ -2,7 +2,7 @@
 //! opened as "Test my mic" opens them, or in a debug build the pretend ones.
 
 use yapp_client_core::ClientHandle;
-use yapp_client_core::call::NoiseSuppression;
+use yapp_client_core::call::VoiceSetup;
 use yapp_media_livekit::capture::{Permission, microphone};
 
 #[cfg(any(test, debug_assertions))]
@@ -14,7 +14,7 @@ use crate::mic_test::streams::{self, Stream};
 pub(super) struct Devices {
     pub(super) input: Option<String>,
     pub(super) output: Option<String>,
-    pub(super) preset: NoiseSuppression,
+    pub(super) setup: VoiceSetup,
     /// Nothing real is opened: generated sound stands in.
     #[cfg(any(test, debug_assertions))]
     pub(super) pretend: Option<Pretend>,
@@ -63,7 +63,7 @@ impl Devices {
         Devices {
             input: crate::settings::device_to_open(&devices.input),
             output: crate::settings::device_to_open(&devices.output),
-            preset: client.noise_suppression(),
+            setup: client.voice_setup(),
             #[cfg(any(test, debug_assertions))]
             pretend: Pretend::wanted(),
         }

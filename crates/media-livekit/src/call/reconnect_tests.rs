@@ -119,6 +119,7 @@ pub(super) async fn placed_with(
             send: true,
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
+            silent_below: None,
             even_voices: false,
         },
         PersonVolumes::new(),

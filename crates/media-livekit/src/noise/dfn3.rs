@@ -14,6 +14,10 @@ use super::{FRAME, RATE, Suppressor};
 /// The model: DeepFilterNet3's ONNX export, as published (models/README.md).
 pub(crate) static MODEL: &[u8] = include_bytes!("../../models/DeepFilterNet3_onnx.tar.gz");
 
+/// How far behind its input its output is, in samples: libDF's (fft_size - hop) +
+/// lookahead * hop, 480 + 2 * 480.
+pub(super) const DELAY: usize = 3 * FRAME;
+
 /// Frames of silence that flush the model ([`Suppressor::reset`]): more than its
 /// look-ahead and deep-filter order (2 and 5) together.
 const RESET_FRAMES: usize = 10;
@@ -94,8 +98,7 @@ impl Suppressor for Dfn3 {
     }
 
     fn delay(&self) -> usize {
-        // libDF's (fft_size - hop) + lookahead * hop: 480 + 2 * 480.
-        3 * FRAME
+        DELAY
     }
 
     /// Silence through the whole network pushes out what its buffers held (the
