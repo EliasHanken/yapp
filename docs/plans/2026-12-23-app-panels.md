@@ -1,7 +1,8 @@
 # App panels, and making your own: the build spec
 
 **Status: approved by the founder** (panels 2026-12-23; the whole and its order 2026-12-24: "this is the plan"). Nothing
-is built. Building starts right after 0.0.7. Three choices are still open (section 14) and written here with a pick.
+is built. Building starts right after 0.0.7. Three choices are still open (section 14) and written here with a pick. A
+second reader's points, as a builder and as someone misusing it, are worked in (2026-12-24).
 
 **Two documents, one truth.** This one says **how** steps 1 to 3 are built. [Panels, asks and
 consoles](2026-12-24-panels-and-consoles.md) says **why**, the order of all steps, and steps 4 to 8. Where they differ on
@@ -36,7 +37,8 @@ server knows a certain bot.
   card. ⋯ has *Copy as text*, *About this app*, and for those who may: *Show to everyone*, *Remove from this channel*.
 - **Adding:** Details › Panels › **Add a panel**, the same in ⌘K and the channel's menu, and the + in the tab row. The
   sheet lists panels of installed apps, whose each is, and what its bot may do. A bot that can't see this private channel
-  is listed, switched off, with "Let Team sheet into this channel first". At most 5 in a channel, in the order added.
+  is listed, switched off, with "Let Team sheet into this channel first". At most 5 in a channel, in the order added;
+  trials and stopped ones count.
 - **Removing** asks first: "Remove Scores from #games? You can add it again."
 
 | State | What shows |
@@ -46,8 +48,8 @@ server knows a certain bot.
 | Nothing sent yet | "Team sheet hasn't put anything here yet." For the one who added it: "Is its program running?" |
 | Empty page (`[]`) | "Nothing here right now." |
 | Quiet | The last page, faded, under "Not heard from since 20:41. This is what was true then." Buttons still work, since the bot may be fine |
-| You're offline | The page you had, "You're offline", buttons off |
-| Removed, or the app was stopped, while you look | Chat opens, with one line that says why |
+| You're offline | The page you had, "You're offline", buttons off. Pages are held in memory only, and dropped with the channel |
+| It goes while you look | Chat opens, with one line: "Scores was removed", "Game night was stopped", "Game night can't see this channel any more", or if we don't know, "Scores isn't here any more" |
 | A part this app doesn't know | "This part needs a newer YAPP", once for each run of them. Today it's left out (`app_nodes.rs`) |
 
 ## 2. The parts of a page
@@ -67,9 +69,9 @@ cards use.
 ```rust
 Rows { rows: Vec<PanelRow> }                 // "type": "rows", 1 to 50
 pub struct PanelRow {
-    pub id: String,                          // the bot's own name for it, unique in the page, as a custom_id
+    pub id: String,                          // the bot's own name for it, unique in the page, written as a custom_id is
     pub lead: Option<String>,                // up to 4 characters: "1", "Fri"
-    pub icon: Option<RowIcon>,               // a closed list of ours, 16 to begin with
+    pub icon: Option<RowIcon>,               // one of ours, below
     pub person: Option<UserId>,              // draws the picture, and the name if there's no title
     pub title: Option<String>,               // up to 80. A person or a title is needed
     pub note: Option<String>,                // up to 120, under the title
@@ -78,17 +80,23 @@ pub struct PanelRow {
     pub at: Option<OffsetDateTime>,          // instead of value: a moment, in the reader's own zone
     pub tone: Option<Tone>,                  // good, busy, warning, bad, off: a shape and a colour on the value
     pub bar: Option<u8>,                     // 0 to 100. The bot decides what full means
-    pub button: Option<RowButton>,           // custom_id, label, style
+    pub button: Option<RowButton>,           // custom_id, label, style. A press names its row, so all may say "in"
 }
 ```
+
+**The 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
+money, star. Ten are new files in `assets/icons`, from the set we have. Both lists will grow, and one value an app doesn't
+know would fail the whole page (`kinds.rs` reads a known block strictly). So `RowIcon` and `Tone` end in `#[serde(other)]
+Unknown`, as `ButtonStyle` does: drawn as no icon and no tone, and refused from bots.
 
 The app lines up the columns, marks the reader's own row ("You"), and moves a row that changed place, unless motion is
 reduced. It never sorts or counts. A person the reader can't see is "Someone else", with no picture, by the rule `people`
 follows today (`cards::Reader`).
 
-**Limits for a page:** 24 KB of JSON (the bot API takes 32 KB, `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one),
-12,000 characters, 15 buttons besides one in each row, 100 people. Cards and widgets keep theirs, and **rows are refused
-in them**: an older app would leave a hole there.
+**Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
+`MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 100 people.
+Outside rows each `custom_id` is used once. Cards and widgets keep theirs, and **rows are refused in them**: an older app
+would leave a hole there.
 
 **Link:** `label` and an `https` address, at most 10. The real host is always written beside the label, and the app asks
 before the first visit, as `links.rs` does for misleading links. The app fetches nothing from it.
@@ -103,38 +111,72 @@ readers.
 
 **Manifest.** A panel is a `[[widgets]]` entry with `slot = "channel.panel"`, under the `widgets` scope we have. It's
 refused today (`read.rs`: "must be `channel.details`"). `HOST_API` goes from 1.0.0 to 1.1.0. `^1` still fits, as in every
-template and official bot. **Check the live database first** for a range that stops at 1.0: such an app would be offered
-nothing.
+template and official bot, and stays what we tell people to write: after a rollback, an app that says `^1.1` offers
+nothing at all. **Check the live database first** for a range that stops at 1.0, for the same reason. A title may not be
+one of our own tab names (Chat, Panels, Details) or hold a word that app names can't (`reserved_word_in`; titles aren't
+checked for it today).
 
-| Call or event | What |
-|---|---|
-| `GET /v1/bot/panels` | `{panels: [{channel_id, panel_id, trying, rev}]}`: where people added it |
-| `PUT /v1/bot/channels/{id}/panels/{panel_id}` | `{content, fresh_for?}` → `{rev, changed}`. `fresh_for` is 60 to 604,800 seconds |
-| `DELETE` the same | Back to "nothing here yet". The tab stays, since a person put it there |
-| Event `panel.added`, `panel.removed` | Channel and panel. To every app with panels, no subscription. A hint: the list is the truth |
-| Event `interaction`, `widget_button` | A press, as from a widget today, with the panel's id as `widget_id`. No new kind, so today's SDKs understand it |
-| `POST /v1/bot/interactions/{id}/answer` | As today, and **`take_there: true`** with a message in the channel: the one who pressed is taken to it if still on the panel. **`later: true`** (step 2): "working on it", then up to 2 minutes |
+**The wire, all of it built in 1a** (`crates/protocol/src/panels.rs`, a golden file for each), so server and app are built
+against the same thing. `quiet_since`, `added_by`, `why`, `went` and `take_there` may be left out.
 
+```
+GET /v1/bot/panels                                  where people added it
+    {"panels": [{"channel_id", "panel_id", "state": "shown", "rev": 41}]}
+PUT /v1/bot/channels/{id}/panels/{panel_id}         fresh_for: 60 to 604,800 seconds, may be left out
+    {"content": [...], "fresh_for": 180}  ->  {"rev": 42, "changed": true}
+DELETE the same                                     back to "nothing here yet"; the tab stays  ->  {"rev": 43}
+
+GET /v1/channels/{id}/panels                        state: shown, trying. why (it isn't running): stopped, bot_left
+    {"panels": [{"installation_id", "panel_id", "title", "bot": {...}, "state", "why", "rev", "added_by", "quiet_since"}]}
+GET /v1/channels/{id}/panels/available              left: how many more fit
+    {"panels": [{"installation_id", "panel_id", "title", "bot": {...}, "bot_reads": true}], "left": 3}
+GET /v1/channels/{id}/panels/{installation}/{panel}?rev=42
+    {"type": "page", "rev": 42, "content": [...], "changed_at", "sent_at", "quiet_since"}
+    {"type": "unchanged", "rev": 42, "sent_at", "quiet_since"}       you have it already
+    {"type": "nothing", "rev": 43}                                   nothing sent yet, or cleared
+
+panels.changed          {"channel_id", "went": [{"installation_id", "panel_id", "why"}]}
+                                                    why: removed, stopped, bot_left
+panel.changed           {"channel_id", "installation_id", "panel_id", "rev"}
+interaction.answered    today's, and "take_there": the id of the message to open
+```
+
+- **A press** is today's `widget_button`, both ways, with the panel's id as `widget_id` and a new `row` when the button is
+  in one. No new kind, so today's SDKs understand it.
+- **An answer** (`POST /v1/bot/interactions/{id}/answer`) may say `take_there: true` with a message in the channel: the
+  one who pressed goes to it, if still on the panel. `later: true` comes in step 2.
+- **Events** `panel.added` and `panel.removed` carry channel and panel, and need no subscription. `queue::take` drops a
+  kind it doesn't know, so they get their own case beside `app.ping`, with the check that the bot may read the channel.
+  They are a hint: the list is the truth.
+- **`rev` never comes back:** it's from a database sequence, also when the bot clears its page or a panel is added again.
+  After a reconnect the app asks without `rev`, since a restored backup may count again.
 - `PUT` needs: the bot may read the channel, a person added the panel there, and the approved manifest has it. It doesn't
   need the right to post: a panel in an announcement channel is fine. Answering in the channel still does.
-- **The same page again is free:** the server compares a SHA-256 and only notes the time. Most bots send the same page.
-- `WidgetSlot` has to be checked everywhere an id is looked up: `declaring()` in `apps/widgets.rs` finds a widget by id
-  alone, so `PUT …/widgets/…` would take a panel's id, and Details would show it.
+- **The same page again is no change:** the server compares a SHA-256 and notes only the time. Most bots do that mostly.
+- `WidgetSlot` is checked wherever an id is looked up. `declaring()` in `apps/widgets.rs` goes by id alone, so today's
+  `PUT …/widgets/…` would take a panel's id, and Details would show it.
 
 **Errors say what to change, all of them at once.** Today `widget_tree.rs` stops at the first problem, and a field it
-doesn't know is dropped without a word (ADR-0016 says so). For panels an unknown field is refused, and the answer is `400`
-`invalid_page` with `problems` in `ErrorDetail`, at most 20:
+doesn't know is dropped without a word (ADR-0016 says so). For panels the answer is `400` `invalid_page` with `problems`
+in `ErrorDetail`, at most 20:
 
 ```json
 {"at": "content[2].rows[0].colour", "what": "There is no field `colour` here.", "fix": "Did you mean `tone`?"}
 ```
 
-**One place knows the blocks.** The checks move from `apps/server/src/apps/widget_tree.rs` to a new crate,
-`crates/app-content`, that the server, `yapp-cli` and the tests use. It reads raw JSON, as `app-manifest` does, and holds
-one table: each block, its fields, limits, one line on what it's for, and an example. The checker, the JSON Schema and the
-page for AIs (section 7) all come from that table, and a test fails when a `WidgetNode` kind is missing in it.
+**One place knows the blocks:** a new crate, `crates/app-content`, for the server, `yapp-cli` and the tests. In two
+layers:
 
-**Older and newer.** The feature is `panels.v1`, in `ready` and `BotSelfDto.features`.
+- **The core** is today's checker on typed blocks, moved whole with `label`, `custom` and `calendar::in_utc`, for widgets,
+  cards and panels, each with its limits. It collects every problem in reading order. Widgets and cards report the first,
+  in today's words, and still ignore unknown fields.
+- **A front for panels only** reads the raw JSON before it: unknown blocks and fields, wrong types, "did you mean". Blocks
+  that read well go on to the core.
+
+One table holds each block, its fields, limits, one line on what it's for, and an example. The front, the JSON Schema and
+the page for AIs (section 7) come from it, and a test fails when a `WidgetNode` kind is missing.
+
+**Older and newer.** The feature is `panels.v1`, in `ready` and `BotSelfDto.features`, listed from 1b-1.
 
 | | |
 |---|---|
@@ -142,48 +184,54 @@ page for AIs (section 7) all come from that table, and a test fails when a `Widg
 | New app, old server | No tabs, no Add a panel |
 | New bot, old server | The manifest is refused with the field's name. The SDK asks `features` before it sets a page |
 | New field on a known block | An old app drops it silently. So a field that would mislead by its absence is a new block |
+| New word in a list (icon, tone, state, why) | Every such list has `Unknown` |
 
 ## 4. The server
 
 ```sql
+CREATE SEQUENCE app_panel_revs;
 CREATE TABLE app_panels (
     installation_id uuid NOT NULL REFERENCES app_installations (id) ON DELETE CASCADE,
     panel_id        text NOT NULL,                    -- its id in the manifest
     channel_id      uuid NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
     added_by        uuid REFERENCES users (id) ON DELETE SET NULL,
     added_at        timestamptz NOT NULL DEFAULT now(),
-    trying          boolean NOT NULL DEFAULT false,   -- only added_by sees it
+    trying          boolean NOT NULL DEFAULT false,   -- only added_by sees what's in it
     content         jsonb,                            -- NULL: nothing sent yet
     content_hash    bytea,
-    rev             bigint NOT NULL DEFAULT 0,
+    rev             bigint NOT NULL DEFAULT nextval('app_panel_revs'),
     fresh_for_s     integer,
     changed_at      timestamptz,
-    sent_at         timestamptz,                      -- the last accepted PUT, changed or not
+    sent_at         timestamptz,                      -- the last accepted PUT, to 10 seconds
     PRIMARY KEY (installation_id, panel_id, channel_id)
 );
 CREATE INDEX app_panels_by_channel ON app_panels (channel_id, added_at);
 ALTER TABLE app_installations ADD COLUMN heard_at timestamptz;
 ```
 
-A new file after 0085, whatever number is next. It only adds, so an older server runs on it after a rollback, and reads a
-stored manifest without the entry it doesn't know (`skip_unread` in `read.rs`). A panel whose `trying` person leaves is
-deleted. Widgets aren't moved: Details stays as it is.
+A new file after 0085, whatever number is next. The same file gives the `audit_log` CHECK `panel_added`, `panel_shown` and
+`panel_removed`, or the first Add fails. An older server runs on it after a rollback, and reads a stored manifest without
+the entry it doesn't know (`skip_unread` in `read.rs`). Widgets aren't moved: Details stays as it is.
 
 | Route for people | Who | What |
 |---|---|---|
-| `GET /v1/channels/{id}/panels` | Whoever reads the channel | Title, bot, `rev`, `trying`, `quiet_since`. No content |
-| `GET /v1/channels/{id}/panels/{installation}/{panel}?rev=` | The same | The page, or only the times if `rev` is still right |
-| `GET /v1/channels/{id}/panels/available` | `Power::ManageChannels` | What could be added |
-| `POST /v1/channels/{id}/panels` | `Power::ManageChannels` | `{installation_id, panel_id, trying}`. Sixth: `409`, in plain words |
-| `PATCH` one, `{trying: false}` | The one trying it | Show it to everyone |
-| `DELETE` one | `Power::ManageChannels` | Gone, with its page |
+| `GET` the list | Whoever reads the channel | The shown ones. Your own trials. With `Power::ManageChannels` also others' trials and stopped ones, by name |
+| `GET` one | The same, but a trial only for the one trying | The page |
+| `GET /v1/channels/{id}/panels/available` | `Power::ManageChannels` | What could be added, and whether its bot reads the channel |
+| `POST /v1/channels/{id}/panels` | `Power::ManageChannels` | `{installation_id, panel_id, state}`: shown or trying. Sixth: `409`, in plain words |
+| `PATCH` one, `{"state": "shown"}` | The one trying it, **with `ManageChannels` at that moment** | Show it to everyone |
+| `DELETE` one | `Power::ManageChannels`, or the one trying it | Gone, with its page. Also when the app is stopped or its bot lost the channel |
 
-Every query uses `installation_live!`, the `widgets` scope and `readable_predicate!`, for the reader and for the bot, as
-`commands::reachable` does. Someone kept out of the channel gets `404` for page and press alike. Adding, showing and
-removing go in the audit log, pages don't.
+**A trial and other managers:** Details › Panels says "Ada is trying Thursday", with Remove, and doesn't show the page. If
+Ada leaves, it stays there as "someone who left" until a manager removes it.
 
-**A press** takes today's road, `InteractRequest::WidgetButton`: `pressable()` looks in `app_panels` too, and in row
-buttons. The right to press is the right to see, plus `peace::ensure_may_act`. **In steps 1 and 2 there are no roles on
+Every page and press checks `installation_live!`, the `widgets` scope and `readable_predicate!`, for the reader and for
+the bot, as `commands::reachable` does. Someone kept out of the channel gets `404` for page and press alike. Adding,
+showing and removing go in the audit log with `record_in_channel` and `name_in_log`, so a private channel stays private
+there. Pages don't.
+
+**A press** takes today's road, `InteractRequest::WidgetButton`: `pressable()` looks in `app_panels` too, by row and
+button. The right to press is the right to see, plus `peace::ensure_may_act`. **In steps 1 and 2 there are no roles on
 buttons, and the guide says so: a plain button is for harmless things.** Step 3 brings roles. If the button is gone from
 the newest page, the app says "That just changed" and fetches.
 
@@ -192,26 +240,32 @@ the newest page, the app says "That just changed" and fetches.
 **The one new idea: only those who look are told.** Today `widgets.changed` goes to every app that may read the channel.
 For a page that changes every few seconds that's wasteful, and wakes people's laptops.
 
-1. Fetching a page means "I'm looking": the server remembers that person and panel for 90 seconds, in memory.
-2. When a page changes, `panel.changed` (channel, installation, panel, rev) goes to those people, at most every **3
-   seconds** for each panel. The last change is always told.
+1. Fetching a page means "I'm looking": the server remembers that session (a device) and panel for 90 seconds, in memory.
+2. When a page changes, `panel.changed` goes to the connections of those sessions that are still subscribed to the
+   channel, at most every **3 seconds** for each panel. So someone who loses the channel hears nothing more. The last
+   change is always told.
 3. The app waits a random 0 to 700 ms and fetches. After the reader's own press it doesn't wait.
 4. While a panel is on screen in an active window, the app asks again every 60 seconds with `?rev=`. That renews the 90
    seconds, brings new times, and heals anything missed, a server restart included. In the background it stops asking, and
    asks at once when it's back.
 
-The list of tabs is told to everyone with `panels.changed` (channel only): when one is added, removed or shown, and when
-an app is stopped, paused, killed, started, upgraded or removed. That last part is missing for widgets today.
+The list of tabs is told to everyone in the channel with `panels.changed`: when one is added, removed or shown, when an
+app is stopped, paused, killed, started, upgraded or removed, and when **its bot gains or loses the channel**
+(`AppState::access_changed` and `access_grew`, when the user is a bot). Widgets have none of the last two today. A trial
+tells it without `went`. A bot kept out because its token's holder was (`bot_keepers`) isn't named there, so that heals at
+the next ask, as each one checks everything.
 
-**Limits.** Changed pages don't use the 30 writes a minute and 5,000 a day. Each installation may send 20 changed pages a
-minute, one every 2 seconds to each panel, and **50 MB of changed pages a day**: a page of 2 KB may then change 25,000
-times, one of 24 KB 2,000. Bytes are what costs us. Over it: refused with when to try again, as today.
+**Limits.** Pages don't use the 30 writes a minute and 5,000 a day. **Every `PUT` and `DELETE` counts first, before we
+read it:** 60 a minute for each installation, also unchanged and refused ones. Then, for changed pages: 20 a minute, one
+every 2 seconds to each panel, and **50 MB a day**, so a page of 2 KB may change 25,000 times and one of 24 KB 2,000. An
+unchanged page writes only `sent_at`, at most every 10 seconds. Over it: refused with when to try again, as today.
 
-**Quiet.** We never say "online", only when we last heard. `heard_at` is any call with the bot's token, or an open
-gateway, at most one write a minute.
+**Quiet.** We never say "online", only when we last heard. `heard_at` is any call with the bot's token, an open gateway or
+a delivered webhook, at most one write a minute.
 
-- With `fresh_for`: quiet when `sent_at` is older than that. The page itself is what counts, not the bot.
-- Without: quiet when the bot hasn't been heard from for an hour.
+- With `fresh_for`: quiet when `sent_at` is older than that and 10 seconds. The page itself is what counts, not the bot.
+- Without: quiet when the bot hasn't been heard from for an hour. A webhook bot has no reason to call, so for it only when
+  the latest delivery also failed (`last_delivery_error`).
 - One function on the server decides, and sends `quiet_since`. Apps don't compare clocks.
 - Gone for good? The age is always shown, and an admin removes it. We don't delete by ourselves.
 
@@ -224,7 +278,7 @@ The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves 
 
 | Part | Keys | What a screen reader hears |
 |---|---|---|
-| Tabs | One Tab stop, ← → Home End (`ui/tabs.rs`). **Ctrl+Page Down** and **Ctrl+Page Up** go to the next and last tab from the message box, on Windows and Linux (Ctrl+Tab is taken: the last place you were). On a Mac, and everywhere: ⌘K finds a panel by its name. They go in `keys/table.rs` | "Scores, tab, 2 of 3". Chat adds "3 unread" |
+| Tabs | One Tab stop, ← → Home End (`ui/tabs.rs`). **Ctrl+Page Down** and **Ctrl+Page Up** go to the next and last tab from the message box, on Windows and Linux (Ctrl+Tab is taken: the last place you were). On a Mac, and everywhere: ⌘K finds the open channel's panels by name (only those, since we load no others). They go in `keys/table.rs` | "Scores, tab, 2 of 3". Chat adds "3 unread" |
 | Page | Tab from the tabs. Arrows, Page Up and Down, Home and End scroll (`ui/scroll_keys.rs`). Esc goes to Chat, with focus in the message box. A part of its own for F6, once F6 is built ([keyboard plan](2026-12-23-keyboard-and-accessibility.md)) | A region: "Scores, from Game night, a bot" |
 | Rows | **One Tab stop for the list,** ↑ ↓ to move, → to a row's button, ← back. 50 buttons aren't 50 stops | A list. "1, Ada, you, 14, 4 wins, 100 percent". The tone as a word: "Warning: 3.6 of 4 GB" |
 | Buttons | Tab, then Enter or Space | Label, then "waiting for Team sheet", then the answer |
@@ -250,10 +304,12 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
 3. **The AI makes a folder:** a program and a `panel.toml`.
 4. **One line to run it:** `yapp-cli app run --server https://… --link K7QM-4M2B`, copied from the page with the address
    in it. The code works once, for 10 minutes, and gives the helper this bot's token. `--link` again on another computer
-   moves it there.
+   moves it there. **It's `rotate_token` by another door, so it runs the same checks for Ada again when it's used:** still
+   managing apps, not an official bot, and reading every channel the bot reads. Then Ada is the token's holder, and it's
+   in the audit log.
 5. **Try it in private.** The panel is in the channel, but only Ada sees it (`trying`), with "Only you see this. **Show to
    everyone**". Ada can look at it as *Quiet*, *Empty*, *Long names* and *Narrow*: the app changes the page it has,
-   nothing is sent. Real buttons, real answers.
+   nothing is sent. Real buttons, real answers, but a `post` comes to Ada alone, marked, until it's shown.
 6. **Problems** in the panel's ⋯ shows the latest thing that went wrong, with **Copy for your AI**: the problem, the
    block's rules, and the page as sent. It's what the checker refused, or the last 4 KB the program printed as errors,
    which the helper sends with anything that looks like a key taken out. Only the maker sees it. It goes with the next
@@ -267,7 +323,7 @@ every = "1m"                      # 10 s to 1 day. Or stays = true: started once
 ```
 
 ```json
-{"why": "press", "button": "in", "by": {"id": "0193…", "name": "Mira"}, "channel": "0193…"}
+{"why": "press", "button": "in", "row": "lift-2", "by": {"id": "0193…", "name": "Mira"}, "pressed_at": "2026-12-24T18:02:11Z"}
 {"page": {"content": [], "fresh_for": 180}, "say": "See you Thursday!", "post": "Mira is in: 8 of 10."}
 ```
 
@@ -288,10 +344,13 @@ checked* on any of the three.
 
 **The program must run somewhere.** We don't host people's code. On a laptop it sleeps with the laptop, and the page goes
 quiet. So the page says when, and **a press can wait**: a button with `keep = true` says "Saved. Team sheet gets it when
-it's back", for up to a day. One for each person and button, the newest wins, 200 for each app. Never for an ask. It's
-sent through the gateway when the bot connects, after checking again that the person may still read the channel. An older
-app says "didn't answer", though the press is saved. The plan had this in step
-9. It moves here because the first example, a team's Thursday, doesn't work without it.
+it's back", for up to a day. One for each person, row and button, the newest wins, 200 for each app. Never for an ask.
+
+- It goes out when the bot connects. A webhook bot gets it at the times we retry events (`retry_after`), until one works.
+- **Then the whole press is checked again,** as if new: the person may read the channel and act there, and the button is
+  still on the page, still with `keep`. If not, it's dropped. Bot and program get `pressed_at`, so a late "in" can be told
+  from a new one.
+- An older app says "didn't answer", though the press is saved.
 
 **Examples to copy**, in `examples/panels/`, each checked in CI by the same checker: **Thursday** (first: who's coming,
 free seats; no server needed) and **My server** (who plays, memory). Each in Python on its standard library.
@@ -302,23 +361,20 @@ YAPP writes no such line today, so it's a message by the bot's user with a new f
 set. New apps draw it as "From YAPP", older ones as the bot's words, which are written to be true either way. The bot
 can't edit or delete it. After a server start nobody counts as quiet until their time has passed again.
 
-**What step 2 stores,** each in the slice that needs it: `app_link_codes` (only a hash of the code, who made it, until
-when), `app_kept_presses` (installation, channel, panel, person, button, when; one row for each person and button),
-`messages.notice`, and on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All
-go with the app.
+**What step 2 stores:** `app_link_codes` (only a hash, its maker, until when), `app_kept_presses`, `messages.notice`, and
+on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All go with the app.
 
-**New routes in step 2:** make an app and a link code (`Power::ManageApps`), trade a code for a token (nobody signed in,
-so limited by address like signing in), the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the
-helper.
+**New routes:** make an app and a link code (`Power::ManageApps`), trade a code for a token (limited by address, as
+signing in is), the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the helper.
 
 ## 8. Step 3, one level less deep: a bot's promise
 
 "Send this reply?" The bot asks, chosen people answer, once. **No machine yet:** the card says that the bot promises.
 
-- **An ask:** `POST /v1/bot/channels/{id}/asks` with an action's id, a title, the **exact thing** (text, up to 4,000
-  characters), `why`, whose words that is, and until when (7 days at most). The server freezes it. It's a message in the
-  channel with an `ask` field and a plain sentence for older apps, which can't answer. The bot may take it back, not
-  change it.
+- **An ask** belongs to an installation, an action and a channel, not to a panel, so removing a panel ends nothing: `POST
+  /v1/bot/channels/{id}/asks` with an action's id, a title, the **exact thing** (text, up to 4,000 characters), `why`,
+  whose words that is, and until when (7 days at most). The server freezes it. It's a message in the channel with an `ask`
+  field and a plain sentence for older apps, which can't answer. The bot may take it back, not change it.
 - **Actions** are declared once: `[[actions]]` with an id, a title, and fields with the kinds commands have, plus lowest,
   highest and unit. In `panel.toml` too: the helper proposes them with the bot's token, only for apps made in YAPP, as a
   new version. **Any change** to an action waits for an admin, sets its rules back to admins only and ends its open asks.
@@ -334,8 +390,9 @@ helper.
 - **Answers:** the first Yes or No recorded wins, in one transaction. With two people every yes is checked again when the
   last comes. No may carry a line back. The bot gets `ask.answered` with a fingerprint of the thing and compares it with
   its own.
-- **What happened:** a list on each panel, for all who see it: asks, answers, and what the bot reports. Kept as long as
-  the audit log.
+- **What happened:** asks, answers, and what the bot reports, kept for the installation and action with their channel. The
+  panel's ⋯ and the app's page open it, and each reader sees what's from channels they read. Kept as long as the audit
+  log.
 - **Stop everything:** any admin. All asks end, presses on actions stop, in the whole workspace, until an admin turns it
   on again with a password. Pages go on.
 - **The card** has the dashed edge. The solid one is only for a machine's signature, so nothing in step 3 may draw it.
@@ -358,17 +415,18 @@ helper.
 ## 10. What can go wrong
 
 New rows for [the threat model](../security/threat-model.md), with the next free numbers, in the slice that builds each.
-ADR-0016 gets one amendment before 1b, and one before step 3.
+ADR-0016 gets one amendment in 1b-1, and one before step 3.
 
 | Threat | What stops it | What's left |
 |---|---|---|
-| A panel passes for YAPP, or for another bot | Our line above it, closed blocks, titles checked as app names are, no block looks like our dialogs. The ask card can't be drawn from blocks | A title that sounds official |
+| A panel passes for YAPP, or for another bot | Our line above it, closed blocks, titles without our tab names or reserved words, no block looks like our dialogs. The ask card can't be drawn from blocks | A title that sounds official |
 | It asks for a password | No typing on a page. The guide and the app card say YAPP never asks there | Someone answers in chat |
-| It shows up where nobody wanted it | A person adds it, 5 at most, a trial is seen by one | An admin who adds everything |
-| Someone without access reads or presses | One rule (`authz.rs`), checked for page, list, press and kept press. A trial answers `404` to everyone else | A bot in two channels can carry words, as any member can |
+| It shows up where nobody wanted it | A person who may manage the channel adds it and shows it, also after a trial. 5 at most. Every manager sees trials by name, and can remove any, stopped or not | A manager who adds everything |
+| Someone without access reads or presses | One rule (`authz.rs`), checked for page, list, press, and again for a kept press. Frames only to connections subscribed to the channel. A trial's page is `404` to everyone else | A bot in two channels can carry words, as any member can |
 | It tells the bot who looks | It isn't told, nor how many. The app fetches nothing from outside | A press names who pressed |
-| It floods us | Same page is free, bytes a day, 3 seconds, only lookers | 200 people on a 24 KB page: tested in 1b |
-| A leaked link code | 10 minutes, once, few tries from one address, only who manages apps makes one, and using it ends the old token | Whoever gets it in time is the bot until the next link |
+| It floods us | Every `PUT` counts before it's read, bytes a day, 3 seconds, only lookers | 200 people on a 24 KB page: measured in 1b-2 |
+| A leaked link code | 10 minutes, once, few tries from one address, and using it ends the old token | Whoever gets it in time is the bot until the next link |
+| An admin links a bot to read channels they can't | The code runs `rotate_token`'s checks for its maker when it's used, not only when it's made (`ensure_reads_as`) | If the bot is let into more later, its holder reads along, as with every bot today |
 | A copied example or folder runs bad code | We don't open or run folders from the app. The guide says: only what your own AI or a friend made | A program does what its user may do. That's true of any program |
 | An AI is misled by the page it's shown | *Copy for your AI* marks the page as data. YAPP sends nothing to an AI by itself | The AI |
 | A false quiet message | Only the server sets `notice` | |
@@ -378,11 +436,15 @@ ADR-0016 gets one amendment before 1b, and one before step 3.
 GitHub runs the full suites, a slice runs what's near it.
 
 - **`crates/app-content`:** every limit at its edge, all problems at once, "did you mean", each example in the table
-  passes, random JSON never panics. Widgets' and cards' tests move unchanged: that's the proof that nothing else moved.
-- **Wire:** golden files for rows and each new frame. A page with a block from the future reads and writes back unchanged.
-- **Server** (`tests/panels.rs`, as `tests/widgets.rs`): someone who must be refused for every route; a trial seen by one;
-  the slot mix-up of section 3; the same page twice changes nothing; three changes in a second give two frames; a killed
-  app's tab goes at once; quiet with and without `fresh_for`; a manifest read after a rollback.
+  passes, random JSON never panics. Widgets' and cards' tests move unchanged, error words too: that's the proof that
+  nothing else moved.
+- **Wire:** golden files for everything in section 3. A page with a block from the future reads and writes back unchanged,
+  one with a new icon or tone still opens.
+- **Server** (`tests/panels.rs`, as `tests/widgets.rs`): someone who must be refused for every route; a trial seen by one,
+  and not shown by someone who lost the right; removing a stopped one; a `rev` never seen twice; the slot mix-up of
+  section 3; the same page twice changes nothing; three changes in a second give two frames; a killed app's tab goes at
+  once, and one whose bot leaves the channel; 61 refused pages in a minute; quiet with and without `fresh_for`, and for a
+  webhook bot; a manifest read after a rollback.
 - **App:** window tests for each state in section 1 at 560 and 1280 px, light and dark; focus on a row that moves, and one
   that goes; Tab reaches everything once; what's spoken for a row; messages stay unread on a panel.
 - **Helper:** a program that prints nonsense, nothing, 65 KB, or hangs; two presses at once; the token never in its
@@ -390,9 +452,8 @@ GitHub runs the full suites, a slice runs what's near it.
 - **By hand, on screen:** each slice with something to see, by keyboard only, and once with VoiceOver.
 
 **The lab** (the founder, 2026-12-24) is our own first place to try things: `scripts/lab.sh`, on its own branch. A seeded
-community on a test server, bots, and a pretend Linux machine in Docker with a game server that can be broken on command.
-It's being built now, so **this spec says what it needs to do for each slice** (the last column in section 12), not how
-it's called.
+community, bots, and a pretend Linux machine in Docker with a game server that can be broken on command. It's being built
+now, so section 12 says what it must do for each slice, not how it's called.
 
 **Step 4's runner is tested against that machine:** restart the game, read its log, set its memory; break the game between
 card and yes; stop the runner in the middle; a list changed by hand; two machines with one key; a bot that runs as the
@@ -416,19 +477,20 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 
 | | Slice | After it | Size | Tried in the lab |
 |---|---|---|---|---|
-| **1a** | `crates/app-content`: the checks move, the table, all problems at once, `rows` in the wire type | Nothing to see | M | The lab's bots, with their widgets and cards, work as before |
-| **1b** | Server: slot, `HOST_API` 1.1, table, routes, press, events, lookers, limits, `heard_at`, tabs told when an app stops, ADR and threat rows | Nothing to see: no app declares a panel | L | A bot sets a page by API. 200 pretend readers, 24 KB, a change every 3 seconds, ten minutes: numbers go in `docs/benchmarks` |
+| **1a** | The wire of section 3 with golden files, `rows`, and `crates/app-content`: the checks move, the front for panels, the table | Nothing to see | L | The lab's bots, with their widgets and cards, work as before |
+| **1b-1** | Server: ADR and threat rows, slot, `HOST_API` 1.1, table, routes with trials, press, events, limits, audit | Nothing to see: no app declares a panel | L | A bot sets a page by API, and someone tries what they may not |
+| **1b-2** | Server: lookers, both frames, `heard_at` and quiet, tabs told when an app stops or its bot leaves | Nothing to see | M | 200 pretend readers, 24 KB, a change every 3 seconds, ten minutes: numbers go in `docs/benchmarks` |
 | **1c** | App: tabs, the page with today's blocks, states, presses, private answers, `take_there`, unread, ⌘K and the tab keys | Nothing to see until one is added | L | Seeded panels, one in each state of section 1. Stop a bot, kill an app, stop the server |
 | **1d** | App: rows drawn, moving, spoken, by keyboard; buttons on a line; narrow | The same | M | A seeded page with 50 rows that change place, and long names |
 | **1e** | App: Add a panel (Details, ⌘K, menu, +), remove, words for the scope at install (`app_scopes.rs`) | An admin can add panels | M | As owner, as member, and with a bot that can't see a private channel |
 | **1f** | SDK `Panel` and `Row`; **Game night gets Scores** with its two buttons. Asks for `widgets`, so admins approve once | **Friends see who's ahead** | M | A seeded month of games. Then friends |
 | | *Look: do people open the tab?* | | | |
 | **2a** | `later`: an answer may take 2 minutes | Slow bots work, everywhere | S | A bot that answers after 1, 20 and 130 seconds |
-| **2b** | Trying in private, and looking at it as quiet, empty, long, narrow | Any maker can test on a real server | S to M | Two seeded people side by side: one sees it, one doesn't |
-| **2c** | Make your own: the page in Settings, the app made by the server, link codes | Hidden until 2e | M | A code used twice, late, and from another machine |
+| **2b** | App: trying in private (the server knows it since 1b-1), and looking at it as quiet, empty, long, narrow | Any maker can test on a real server | S to M | Two seeded people side by side: one sees it, one doesn't |
+| **2c** | Make your own: the page in Settings, the app made by the server, link codes with their threat row | Hidden until 2e | M | A code used twice, late, from another machine, and by an admin who lost the role or can't read one of the bot's channels |
 | **2d** | The helper: `app run`, `app check`, the contract | Works for those with the CLI | L | On the pretend machine: it shows the game, and the game is broken on command |
 | **2e** | The guide for AIs from the table, JSON Schema, Copy for your AI, Problems, the two examples | **Ada makes one** | M | Both examples run there. Whether an AI gets it right: by hand, then two people |
-| **2f** | A press can wait (`keep`) | Thursday works with a sleeping laptop | M | The machine is stopped, presses come, it starts again |
+| **2f** | A press can wait (`keep`) | Thursday works with a sleeping laptop | M | The machine is stopped, presses come, one person is removed from the channel, it starts again |
 | **2g** | `app keep` on three systems, from the `yapp-cli` download (step 0) | It survives a restart | M | No: section 11 says where |
 | **2h** | Quiet, said in the chat | A dead machine is noticed | M | The machine is stopped for longer than its time, and started. The server is restarted meanwhile |
 | **2i** | `link` | Maps and documents | S | A seeded page with a link that says one host and goes to another |
@@ -440,7 +502,8 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **3e** | App: the card, Activity, by keyboard | **A bot can ask for a yes** | L | A seeded support inbox with the exact text |
 | **3f** | What happened, Stop everything, `ask` in the SDK and the contract | Step 3 is whole | M | Stop everything while asks are open |
 
-1b and 1c can be built side by side once 1a is in, against the golden files. 2a, 2b and 2i wait for nothing but step 1.
+1c can start against the golden files once 1a is in, and runs against a server from 1b-1: without frames it asks every 60
+seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.
 
 **Step 0** is being built with the lab: its bot, Server watch from today's parts, watches the pretend machine. `yapp-cli`
 as a download is the other half of step 0, and 2g needs it. Our releases have none today. On Windows an unsigned program
@@ -449,8 +512,8 @@ gets a warning. *Not checked.*
 ## 13. What I cut, and why
 
 - **Undo after removing.** We ask first instead. Adding it again takes two presses, and the bot fills it.
-- **Keeping pages in memory and storing every 30 seconds.** "The same page is free" and bytes a day hold the cost down,
-  with nothing to lose in a crash.
+- **Keeping pages in memory and storing every 30 seconds.** The limits hold the cost down, with nothing to lose in a
+  crash.
 - **A preview without a server.** Trying in private is more honest: real buttons, real people's names, one way to draw.
   `app check` covers the rest without a server.
 - **A manifest for the AI to write.** The server makes it. Makers who want commands or events use `app new`, as today.

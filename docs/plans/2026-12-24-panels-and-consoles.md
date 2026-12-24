@@ -239,7 +239,7 @@ Each step is useful alone. Charts, forms and bots making events come from the pa
 | Step | What | Size | Go on if |
 |---|---|---|---|
 | **0** | **Our own lab**, with a pretend Linux machine and a game server to break, and **Server watch from today's parts**: a widget, "it's down" edited in place, "I'm on it". A `yapp-cli` download (releases have none today). Can start before panels | S, 2 or 3 PRs | It works in the lab. Then a friend runs it for two weeks, and would miss it |
-| **1** | Panels, with **Scores** ([spec](2026-12-23-app-panels.md#12-slices-one-pull-request-each), 1a to 1f) | L, 6 PRs | People open the tab |
+| **1** | Panels, with **Scores** ([spec](2026-12-23-app-panels.md#12-slices-one-pull-request-each), 1a to 1f) | L, 7 PRs | People open the tab |
 | **2** | **Make your own** (spec, 2a to 2i): try it in private, the helper on all three systems, the text for AIs, the checker, presses that wait, the quiet line | L, 9 PRs | Two people made one without us. If not, **stop here**: panels are worth it alone |
 | **3** | **A bot's promise** (spec, 3a to 3f). ADR and threat rows, read by someone who didn't write them. The ask, its card, the rules page, 24 hours, What happened, Stop everything | L, 6 PRs | Yes and No are both used. If each yes comes within a second, rethink |
 | **4** | **The machine's list, on Linux:** named machines, runner, three verbs, turning on, key file, restored backup. Its tests run against the lab's machine | L, 5 PRs, security review | Nothing ran twice, also with the plug pulled on a virtual machine (a container can't show that) |
