@@ -41,6 +41,12 @@ before event 10 commits, advance its cursor past 10, and lose it forever.
   **bounded queue of 256 frames**. If `try_send` fails because the queue is full, the
   connection is closed with `resync_required`. The client reconnects and resumes, so a
   slow consumer never blocks a writer or other readers.
+- `resync_required` is the server asking for a new connection, not an outage. The client
+  makes it at once, without the jitter that spreads clients after a restart, and stays
+  online meanwhile: calls, unsent messages and who is typing are kept. Only if the new
+  connection fails is it an outage like any other. After three in a row, each within 10 s
+  of the last, it waits as after failures, so a server that keeps asking gets no tight
+  loop.
 - Two commits in one channel can publish out of order (seq 6 can arrive before seq 5), so
   clients order by seq, not by arrival.
 

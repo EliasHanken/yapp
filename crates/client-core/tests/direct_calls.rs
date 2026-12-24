@@ -10,7 +10,7 @@ mod support;
 use std::time::Duration;
 
 use sqlx::PgPool;
-use support::{Env, PW, eventually};
+use support::{Env, PW, back_online, cut_off, eventually};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, IncomingCall, RingEnd};
 use yapp_domain::{ChannelId, UserId};
@@ -170,15 +170,13 @@ async fn a_reconnect_keeps_a_ring_going_without_a_flicker(pool: PgPool) {
     // The server closes bob's connection (his access changed); he reconnects.
     let server = env.srv.as_ref().unwrap().state();
     server.hub.access_changed(&[env.s.bob]);
-    let mut went_offline = false;
     let back = tokio::time::timeout(T, async {
         loop {
             match bob_events.recv().await.unwrap() {
                 ClientEvent::RingChanged { channel_id, ended } if channel_id == dm => {
                     panic!("the ring flickered: {ended:?}");
                 }
-                ClientEvent::Connection(ConnectionState::Online) if went_offline => break,
-                ClientEvent::Connection(_) => went_offline = true,
+                ClientEvent::Renewed => break,
                 _ => {}
             }
         }
@@ -329,9 +327,13 @@ async fn leaving_a_call_others_stay_in_forgets_who_declined_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
-async fn a_reconnect_forgets_who_declined(pool: PgPool) {
+async fn an_outage_forgets_who_declined_and_a_renewal_doesnt(pool: PgPool) {
     let mut env = Env::new(pool).await;
-    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    let proxy = support::proxy::FaultProxy::start(env.addr).await;
+    let (alice, bob) = (
+        env.client_via(&proxy, "alice").await,
+        env.client("bob").await,
+    );
     online(&[&alice, &bob]).await;
     let dm = conversation(&alice, &bob, env.s.bob).await;
     let mut alice_events = alice.events();
@@ -342,13 +344,20 @@ async fn a_reconnect_forgets_who_declined(pool: PgPool) {
     declines_event(&mut alice_events, dm).await;
     assert_eq!(alice.declined_in(dm), vec![env.s.bob]);
 
-    // The server closes alice's connection (her access changed); the server doesn't say
-    // again who declined, so what she held may be out of date: it goes.
+    // The server has alice connect afresh (her access changed): the call goes on as it was.
     let server = env.srv.as_ref().unwrap().state();
     server.hub.access_changed(&[env.s.alice]);
+    let renewed = async { while alice_events.recv().await.unwrap() != ClientEvent::Renewed {} };
+    tokio::time::timeout(T, renewed).await.expect("renewed");
+    assert_eq!(alice.declined_in(dm), vec![env.s.bob]);
+
+    // She loses the server. It doesn't say again who declined, so what she held may be out
+    // of date: it goes.
+    cut_off(&proxy, &alice).await;
     declines_event(&mut alice_events, dm).await;
     assert!(alice.declined_in(dm).is_empty());
-    online(&[&alice]).await;
+    proxy.set_accepting(true);
+    back_online(&[&alice]).await;
     assert_eq!(alice.voice_here(), Some(dm), "still in the call");
     env.stop_server().await;
 }

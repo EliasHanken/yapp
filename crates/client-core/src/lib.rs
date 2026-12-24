@@ -66,6 +66,7 @@ mod profiles;
 mod reads;
 mod recovery_codes;
 pub mod reminders;
+mod renewal;
 mod reports;
 mod rings;
 pub mod role_rules;
