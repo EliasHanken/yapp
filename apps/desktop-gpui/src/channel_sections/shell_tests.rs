@@ -96,6 +96,7 @@ fn seat(o: &mut Opened<'_>, user: UserId, channel: ChannelId) {
             sharing: None,
             camera: false,
             terminal: None,
+            aside: None,
             muted_by_staff: false,
         });
         cx.notify();

@@ -313,6 +313,7 @@ fn golden_error() {
                 code: ErrorCode::NotFound,
                 message: "not found".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -323,6 +324,7 @@ fn golden_error() {
                 code: ErrorCode::RateLimited,
                 message: "rate limited".into(),
                 limit: Some(RateLimitKind::Calls),
+                user_id: None,
             },
         },
     );
@@ -514,7 +516,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::VOICE_RECLAIM),
+        Some(&yapp_protocol::version::VOICE_ASIDE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -578,6 +580,7 @@ fn golden_sessions_and_password_change() {
                 code: ErrorCode::WrongPassword,
                 message: "current password is wrong".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -699,6 +702,7 @@ fn golden_invites_and_registration() {
                     code,
                     message: message.into(),
                     limit: None,
+                    user_id: None,
                 },
             },
         );
@@ -908,6 +912,7 @@ fn workspace_management_types() {
                 code: ErrorCode::NameTaken,
                 message: "a channel with that name exists".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -1534,6 +1539,7 @@ fn voice_types() {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     };
     check(
         "join_voice_response",
@@ -1645,6 +1651,7 @@ fn share_types() {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         }),
     );
     check(
@@ -1680,6 +1687,7 @@ fn camera_types() {
             camera: true,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         }),
     );
     check(
@@ -1705,6 +1713,7 @@ fn camera_types() {
                 code: ErrorCode::CamerasFull,
                 message: "12 cameras are on in this call: that's as many as a call may have".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -1726,6 +1735,7 @@ fn a_camera_that_is_off_is_left_out() {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1837,6 +1847,7 @@ fn voice_host_types() {
             camera: false,
             muted_by_staff: true,
             terminal: None,
+            aside: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
@@ -1848,6 +1859,7 @@ fn voice_host_types() {
                 code: ErrorCode::VoiceMuted,
                 message: "a moderator muted you here until 2026-12-22 15:40".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -1895,6 +1907,7 @@ fn terminal_types() {
         camera: false,
         muted_by_staff: false,
         terminal: Some(share),
+        aside: None,
     };
     check(
         "frame_voice_joined_terminal",
@@ -2610,6 +2623,7 @@ fn poll_types() {
                 code: ErrorCode::PollClosed,
                 message: "this poll has ended".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -2831,6 +2845,7 @@ fn report_types() {
                 code: ErrorCode::Conflict,
                 message: "this report was closed already".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -3301,6 +3316,7 @@ fn golden_welcome() {
                           can't see them)"
                     .into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -3533,6 +3549,7 @@ fn dm_safety_types_are_frozen() {
                 code: ErrorCode::DmClosed,
                 message: "Bob only takes messages from people they already talk to".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -3854,6 +3871,7 @@ fn friends_types_are_frozen() {
                     code,
                     message: message.into(),
                     limit: None,
+                    user_id: None,
                 },
             },
         );
@@ -3937,8 +3955,10 @@ fn direct_call_types() {
 
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    use yapp_protocol::version::{
+        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, VOICE_ASIDE]);
     let named = app_features();
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
@@ -4152,6 +4172,7 @@ fn golden_passkeys() {
                 code: ErrorCode::PasskeyRefused,
                 message: "that passkey didn't work: start again".into(),
                 limit: None,
+                user_id: None,
             },
         },
     );
@@ -4953,4 +4974,84 @@ fn golden_channel_events() {
     assert_eq!(EventDay::parse("2027-02-30"), None);
     let day = EventDay::parse("2027-01-08").unwrap();
     assert_eq!(day.to_string(), "2027-01-08");
+}
+
+// Side talk (`voice.aside.v1`).
+
+#[test]
+fn aside_types() {
+    use yapp_protocol::aside::*;
+    let (kim, mira, alex) = (
+        UserId::from_uuid(uid(1)),
+        UserId::from_uuid(uid(6)),
+        UserId::from_uuid(uid(7)),
+    );
+    check(
+        "aside_request",
+        &AsideRequest {
+            to: vec![mira, alex],
+        },
+    );
+    check("aside_talking_request", &AsideTalkingRequest { on: true });
+    check("aside_settings", &AsideSettingsDto { reachable: true });
+    check(
+        "update_aside_settings_request",
+        &UpdateAsideSettingsRequest { reachable: false },
+    );
+    let chosen = AsideDto {
+        to: [alex, mira, alex].into_iter().collect(),
+        talking: false,
+    };
+    let state = |aside| VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
+        aside,
+    };
+    check(
+        "frame_voice_joined_aside",
+        &ServerFrame::VoiceJoined(state(Some(chosen))),
+    );
+    check(
+        "frame_voice_joined_talking_aside",
+        &ServerFrame::VoiceJoined(state(Some(AsideDto {
+            talking: true,
+            ..chosen
+        }))),
+    );
+    let nobody = serde_json::to_string(&state(None)).unwrap();
+    assert!(!nobody.contains("aside"), "left out when not: {nobody}");
+    check("rate_limit_asides", &RateLimitKind::Asides);
+    check(
+        "error_aside_unreachable",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::AsideUnreachable,
+                message: "Mira can't be reached aside".into(),
+                limit: None,
+                user_id: Some(mira),
+            },
+        },
+    );
+}
+
+#[test]
+fn whom_someone_talks_aside_to_is_a_few_people_each_once() {
+    use yapp_protocol::aside::*;
+    let ids: Vec<UserId> = (1..=5).map(|n| UserId::from_uuid(uid(n))).collect();
+    let to: AsideTo = [ids[2], ids[0], ids[2]].into_iter().collect();
+    assert_eq!(to.people().collect::<Vec<_>>(), [ids[0], ids[2]]);
+    assert!(to.has(ids[0]) && !to.has(ids[1]) && !to.is_empty());
+    // From a server that allows more: whoever is cut hears nothing.
+    let list = serde_json::to_string(&ids).unwrap();
+    let cut: AsideTo = serde_json::from_str(&list).unwrap();
+    assert_eq!(cut.people().collect::<Vec<_>>(), ids[..MAX_ASIDE]);
+    let none: AsideTo = serde_json::from_str("[]").unwrap();
+    assert!(none.is_empty());
+    assert!(serde_json::from_str::<AsideRequest>(r#"{"to":[],"room":1}"#).is_err());
 }

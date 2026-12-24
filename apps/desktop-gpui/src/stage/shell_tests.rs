@@ -45,6 +45,7 @@ fn in_the_lounge(
             }),
             camera: false,
             muted_by_staff: false,
+            aside: None,
             terminal: (terminal && i + 1 == others).then(|| TerminalShareDto {
                 id: TerminalId::new(),
                 since,

@@ -162,6 +162,9 @@ pub struct Config {
     pub sounds_per_room: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
+    /// Times a user may choose people to talk aside to in a call, or begin talking to them
+    /// (`voice.aside.v1`): everyone who sees the call is told of each.
+    pub asides_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -289,6 +292,8 @@ impl Default for Config {
             sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
             sounds_per_room: (6, Duration::from_secs(60)),
             role_changes_per_user: (30, Duration::from_secs(60)),
+            // Someone tapping the key as fast as they can.
+            asides_per_user: (20, Duration::from_secs(10)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -361,6 +366,7 @@ pub struct AppState {
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
+    pub aside_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -518,6 +524,10 @@ impl AppState {
             role_limiter: Arc::new(LoginLimiter::new(
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
+            )),
+            aside_limiter: Arc::new(LoginLimiter::new(
+                config.asides_per_user.0,
+                config.asides_per_user.1,
             )),
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
@@ -696,6 +706,7 @@ impl AppState {
             RateLimitKind::Rooms => &self.room_limiter,
             RateLimitKind::Sounds => &self.sound_limiter,
             RateLimitKind::Roles => &self.role_limiter,
+            RateLimitKind::Asides => &self.aside_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -1277,6 +1288,19 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/voice/terminal/watchers/{user_id}",
             delete(crate::voice::terminals::http::remove_watcher),
+        )
+        .route(
+            "/v1/voice/aside",
+            axum::routing::put(crate::voice::asides::http::choose)
+                .delete(crate::voice::asides::http::end),
+        )
+        .route(
+            "/v1/voice/aside/talking",
+            axum::routing::put(crate::voice::asides::http::talking),
+        )
+        .route(
+            "/v1/account/aside-settings",
+            get(crate::voice::asides::http::settings).put(crate::voice::asides::http::set_settings),
         )
         .route(
             "/v1/voice/ping",

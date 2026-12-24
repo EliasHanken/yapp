@@ -252,6 +252,50 @@ async fn a_new_second() {
     tokio::time::sleep(Duration::from_millis(1000 - u64::from(into))).await;
 }
 
+/// Side talk (`voice.aside.v1`, T99) is a second microphone track. LiveKit lists it beside
+/// the first, so the server can see one it wasn't told of, and takes both down when their
+/// person may no longer speak.
+#[tokio::test]
+async fn a_second_microphone_is_listed_and_goes_with_the_right_to_speak() {
+    let Some(env) = livekit() else { return };
+    let _one = ONE_AT_A_TIME.lock().await;
+    let media = media(&env);
+    let (bob, lounge) = (UserId::new(), ChannelId::new());
+    let who = Occupant::of(bob, lounge);
+    let now = OffsetDateTime::now_utc();
+    let pass = media.admit(&Pass {
+        user: bob,
+        channel: lounge,
+        not_before: now - time::Duration::seconds(5),
+        expires_at: now + time::Duration::minutes(5),
+        sources: ALL.to_vec(),
+    });
+    let (room, _events) = Room::connect(&pass.url, &pass.token, RoomOptions::default())
+        .await
+        .unwrap();
+    let sends = async || {
+        let present = media.occupants().await.unwrap();
+        let bob = present.into_iter().find(|p| p.who == who);
+        bob.expect("there").sends
+    };
+    speak(&room).await.unwrap();
+    speak(&room).await.unwrap();
+    let both = [MediaSource::Microphone; 2];
+    assert!(
+        eventually(async || sends().await == both).await,
+        "{:?}",
+        sends().await
+    );
+
+    media.restrict(&who, &only(SHARE)).await.unwrap();
+    assert!(
+        eventually(async || sends().await.is_empty()).await,
+        "{:?}",
+        sends().await
+    );
+    room.close().await.ok();
+}
+
 /// The second `token` counts from.
 fn issued(token: &str) -> i64 {
     let claims = token.split('.').nth(1).expect("a token's claims");

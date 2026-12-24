@@ -228,6 +228,7 @@ mod tests {
             camera,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         }
     }
 
