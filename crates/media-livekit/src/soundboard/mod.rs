@@ -158,7 +158,7 @@ impl CallSounds {
         let Some(number) = self.put(Sounding::new(even, sound.volume, sound.stop)) else {
             return Ok(SoundRoute::Speakers);
         };
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             tokio::time::sleep(length + TAKEN_OUT_AFTER).await;
             self.take_out(number);
         });

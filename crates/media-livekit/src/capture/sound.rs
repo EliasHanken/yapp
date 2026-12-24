@@ -63,7 +63,7 @@ impl SoundOut {
         let options = AudioSourceOptions::default();
         let source = NativeAudioSource::new(options, SAMPLE_RATE, CHANNELS as u32, QUEUE_MS);
         let (to, pieces) = mpsc::channel(WAITING);
-        let feeding = tokio::spawn(feed(pieces, source.clone()));
+        let feeding = yapp_client_core::spawning::spawn(feed(pieces, source.clone()));
         let out = SoundOut {
             to,
             ended: Arc::new(ended),

@@ -74,7 +74,7 @@ pub(crate) fn seat_said(sh: &Arc<Shared>, here: Option<ChannelId>) {
         Seat::NotOurs => None,
         Seat::FromBefore(room) => {
             tracing::info!("giving back the seat in a call from before this start");
-            tokio::spawn(give_back(sh.clone(), room));
+            crate::spawning::spawn(give_back(sh.clone(), room));
             here
         }
     };

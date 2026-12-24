@@ -106,7 +106,7 @@ impl Sharer {
         // Numbered now, not once the lock is had: a stop (or another share) asked for
         // after this one, while it still waits behind an earlier one, calls it off.
         let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
-        let starting = tokio::spawn(async move {
+        let starting = yapp_client_core::spawning::spawn(async move {
             let mut now = now.lock().await;
             if now.take().is_some() {
                 sent.unpublish(&room).await;
@@ -165,7 +165,7 @@ impl Sharer {
         // Counted before waiting for the lock: a share still starting holds it (perhaps
         // with the system's picker open), and sees from this that it was called off.
         shares.fetch_add(1, Ordering::SeqCst);
-        let stopping = tokio::spawn(async move {
+        let stopping = yapp_client_core::spawning::spawn(async move {
             let mut now = now.lock().await;
             // Capturing stops first, then the track goes.
             if now.take().is_some() {

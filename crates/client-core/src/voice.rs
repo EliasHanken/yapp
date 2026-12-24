@@ -490,7 +490,7 @@ pub(crate) fn tell_kept(sh: &Arc<Shared>) {
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         let _turn = sh.voice.turn().lock().await;
         if let Err(e) = tell(&sh).await {
             tracing::debug!(error = %e, "telling the server a kept voice change failed");
@@ -506,7 +506,7 @@ pub(crate) fn give_up_seat(sh: &Arc<Shared>) {
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         let _turn = sh.voice.turn().lock().await;
         if sh.voice.take_unwanted()
             && let Err(e) = sh.api.leave_voice().await
@@ -519,7 +519,7 @@ pub(crate) fn give_up_seat(sh: &Arc<Shared>) {
 /// Stop waiting for the echoes of changes sent now, once [`ECHO_WITHIN`] has passed.
 fn expire_echoes_later(sh: &Arc<Shared>) {
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         tokio::time::sleep(ECHO_WITHIN).await;
         if sh.voice.expire(Instant::now()) {
             voice_changed(&sh);
@@ -613,7 +613,7 @@ pub(crate) fn learn_unknown(sh: &Arc<Shared>, users: impl IntoIterator<Item = Us
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         loop {
             let asked = std::time::Instant::now();
             match sh.api.people().await {

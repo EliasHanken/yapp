@@ -114,7 +114,7 @@ impl OwnSound {
             (source, now.turn)
         };
         let this = self.clone();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             let (ended_in, ended_for) = (room.clone(), this.clone());
             let runtime = Handle::current();
             let (out, audio, feeding) = SoundOut::new(move |why| {
@@ -155,7 +155,7 @@ impl OwnSound {
             self.say(&now, ShareSoundState::Off);
         }
         let sent = self.sent.clone();
-        tokio::spawn(async move { sent.tidy(&room).await });
+        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
     }
 
     /// The share is over, and its sound with it.
@@ -206,7 +206,7 @@ impl OwnSound {
         self.lock().held_back = held;
         self.follow_rights(&room);
         let sent = self.sent.clone();
-        tokio::spawn(async move { sent.tidy(&room).await });
+        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
     }
 
     /// A reconnect is over: put it back if it was left out of `room`, and take it out if it
@@ -254,7 +254,7 @@ impl OwnSound {
         };
         let (room, this) = (room.clone(), self.clone());
         // Not ended with the share: only when it's done is it known what to take out.
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             let published = this
                 .sent
                 .publish_expected(&room, track, publish_options())
