@@ -10,10 +10,10 @@ use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, CTRL_BREAK_EVENT, CTRL_C_EVENT,
     DISABLE_NEWLINE_AUTO_RETURN, ENABLE_EXTENDED_FLAGS, ENABLE_INSERT_MODE,
     ENABLE_PROCESSED_OUTPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, GetConsoleMode,
-    GetConsoleScreenBufferInfo, GetConsoleTitleW, INPUT_RECORD, KEY_EVENT, KEY_EVENT_RECORD,
-    LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW, SetConsoleCtrlHandler,
-    SetConsoleMode, SetConsoleTitleW, WriteConsoleW,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer,
+    GetConsoleMode, GetConsoleScreenBufferInfo, GetConsoleTitleW, INPUT_RECORD, KEY_EVENT,
+    KEY_EVENT_RECORD, LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED, ReadConsoleInputW,
+    SetConsoleCtrlHandler, SetConsoleMode, SetConsoleTitleW, WriteConsoleW,
 };
 use windows_sys::core::BOOL;
 
@@ -100,6 +100,12 @@ pub fn take_keys_raw() -> io::Result<()> {
         kept | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT,
     )?;
     set_mode(screen(), mode(screen())? | DISABLE_NEWLINE_AUTO_RETURN)
+}
+
+/// Drops the keys that nobody has read yet.
+pub fn forget_keys() -> io::Result<()> {
+    // SAFETY: it takes a handle, and refuses another than a console's.
+    worked(unsafe { FlushConsoleInputBuffer(keys()) })
 }
 
 /// Ctrl+C and Ctrl+Break, which are for the shell and never for this program. That the

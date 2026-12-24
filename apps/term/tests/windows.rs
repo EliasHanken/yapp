@@ -7,6 +7,7 @@
 mod common;
 
 use std::process::Command;
+use std::time::Duration;
 
 use common::{App, Home, Window, until};
 use yapp_terminal::State;
@@ -127,6 +128,28 @@ fn without_a_yes_nothing_starts() {
     window.types(b"\x03");
     window.wait_for("wasn't shared");
     until("the app hears", || app.is_over());
+}
+
+#[test]
+fn what_is_typed_while_yapp_asks_reaches_nobody() {
+    let home = Home::new();
+    let listener = Listener::bind(&home.data()).unwrap();
+    let window = Window::open(&home, &told(CMD));
+    let app = App::welcome(&listener);
+    window.wait_for("YAPP asks");
+    window.types(b"echo ea^rly\r");
+    // Nothing shows when the console has them.
+    std::thread::sleep(Duration::from_millis(500));
+    app.tell(Tell::Share);
+    app.wait_for("ok>");
+    window.types(b"echo la^ter\r");
+    app.wait_for("later");
+    let seen = [window.rows().concat(), app.rows().concat(), app.received(0)].concat();
+    for typed in ["ea^rly", "early"] {
+        assert!(!seen.contains(typed), "{:#?}", window.rows());
+    }
+    window.types(b"exit\r");
+    window.wait_for("CODE 0");
 }
 
 #[test]

@@ -96,6 +96,8 @@ pub fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> 
     // Before the shell starts: its console first asks the person's where the cursor is, and
     // the answer comes as keys do.
     console::take_keys_raw()?;
+    // What was typed so far was typed before there was a shell to type it to.
+    console::forget_keys()?;
     let (shell, input, output) = Shell::start(&programs, size).map_err(couldnt_start)?;
     // No memory of this process in a crash report. Not before the shell starts: it would
     // inherit that, and it isn't meant for it.
