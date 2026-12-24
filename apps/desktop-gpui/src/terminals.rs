@@ -149,7 +149,7 @@ pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<Str
 /// closed window leaves your terminal in front of you, so that doesn't end it.
 fn put_away_note(away: PutAway) -> Option<&'static str> {
     Some(match away {
-        PutAway::WindowClosed | PutAway::ByTheClock => return None,
+        PutAway::WindowClosed => return None,
         PutAway::ScreenLocked => {
             "Your terminal stopped being shared when the screen locked. To share it again, exit \
              it and run yapp-term."

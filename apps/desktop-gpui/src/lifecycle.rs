@@ -13,11 +13,8 @@ use gpui::{AnyWindowHandle, App, Bounds, DisplayId, Global, Pixels, Size, Window
 /// must not go on unseen (your camera, your terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PutAway {
-    /// Closing the window hid the app.
+    /// Closing the window hid the app, on Windows to its icon by the clock.
     WindowClosed,
-    /// Closing the window left YAPP as the icon by the clock, which says what's on: your
-    /// camera and what you share go on.
-    ByTheClock,
     /// The screen locked (`screen_lock.rs` hears of this and what's below).
     ScreenLocked,
     /// The computer is going to sleep, or its screens did. With no password asked for

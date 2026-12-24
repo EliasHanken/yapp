@@ -16,7 +16,6 @@ use std::rc::Rc;
 use gpui::{App, Entity, Global, Subscription, Task, WeakEntity, Window};
 use tokio::sync::mpsc;
 use yapp_client_core::StayPrefs;
-use yapp_client_core::call::YourCamera;
 
 use crate::call_button::{MicrophonePress, press_microphone};
 use crate::lifecycle::{self, PutAway};
@@ -24,7 +23,11 @@ use crate::notifications::deliver;
 use crate::notifications::rules::{Notice, Post, Tag};
 use crate::shell::Shell;
 
-/// Whether YAPP does this. Not yet: it comes with 0.0.7.
+/// Whether YAPP does this. Not yet: it comes with 0.0.7. Turning it on also needs, in
+/// `packaging/windows/yapp.iss`:
+/// - `CloseApplications=force`: Setup ends a YAPP that doesn't close when it's asked, as
+///   there may be no window to close it by;
+/// - the uninstaller closing a YAPP whose window is away, which it doesn't do by itself.
 const ON: bool = false;
 
 /// The taskbar's end of it, or a fake in tests.
@@ -65,13 +68,13 @@ pub(crate) struct Shows {
     pub call: Option<InCall>,
 }
 
-/// Your call, and what others get from you in it.
+/// Your call, and what others get from you in it while the window is away: not your camera,
+/// which turns off as the window goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InCall {
     pub microphone: Microphone,
     /// What a press on your microphone does now.
     pub press: MicrophonePress,
-    pub camera: bool,
     pub screen: bool,
     pub terminal: bool,
 }
@@ -107,7 +110,6 @@ impl InCall {
             Microphone::Off => "microphone off",
         };
         let also = [
-            (self.camera, "camera on"),
             (self.screen, "sharing your screen"),
             (self.terminal, "sharing your terminal"),
         ];
@@ -166,14 +168,11 @@ impl Shows {
     }
 }
 
-/// Said the first time the window goes, with your camera or share if one stays on.
+/// Said the first time the window goes, with your share if one goes on.
 fn still_here(call: Option<InCall>) -> Notice {
-    let (camera, sharing) = call.map_or((false, false), |c| (c.camera, c.screen || c.terminal));
-    let title = match (camera, sharing) {
-        (false, false) => "YAPP keeps running",
-        (true, false) => "YAPP keeps running, and your camera stays on",
-        (false, true) => "YAPP keeps running, and you're still sharing",
-        (true, true) => "YAPP keeps running: camera on, still sharing",
+    let title = match call.is_some_and(|c| c.screen || c.terminal) {
+        true => "YAPP keeps running, and you're still sharing",
+        false => "YAPP keeps running",
     };
     Notice {
         tag: Tag::StillHere,
@@ -344,7 +343,7 @@ pub(crate) fn put_away(window: &Window, cx: &mut App) -> bool {
         return false;
     };
     shell.update(cx, |shell, cx| shell.say_still_here(cx));
-    cx.set_global(PutAway::ByTheClock);
+    cx.set_global(PutAway::WindowClosed);
     taskbar.hide_window(window, cx);
     true
 }
@@ -381,12 +380,10 @@ impl Shell {
             (MicrophonePress::Mute, false) => Microphone::Open,
             _ => Microphone::Off,
         };
-        let [camera, screen, terminal] = self.sending();
+        let [_, screen, terminal] = self.sending();
         Some(InCall {
             microphone,
             press,
-            // One that's closing may still be on.
-            camera: camera || self.client.camera() == YourCamera::Stopping,
             screen,
             terminal,
         })

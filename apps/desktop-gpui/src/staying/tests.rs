@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use gpui::TestAppContext;
 use yapp_client_core::IncomingCall;
-use yapp_client_core::call::YourCamera;
+use yapp_client_core::call::{CameraStop, ShareStarted, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 
 use super::*;
@@ -114,7 +114,6 @@ fn at_home(cx: &mut TestAppContext) -> ByTheClock<'_> {
 const QUIET_CALL: InCall = InCall {
     microphone: Microphone::Off,
     press: MicrophonePress::Unmute,
-    camera: false,
     screen: false,
     terminal: false,
 };
@@ -125,11 +124,10 @@ fn the_tip_and_the_menus_first_line_say_whats_on() {
     let all = InCall {
         microphone: Microphone::Open,
         press: MicrophonePress::Mute,
-        camera: true,
         screen: true,
         terminal: true,
     };
-    let says = "In a call · microphone on, camera on, sharing your screen, sharing your terminal";
+    let says = "In a call · microphone on, sharing your screen, sharing your terminal";
     let shows = Shows {
         news: true,
         call: Some(all),
@@ -179,22 +177,19 @@ fn the_menu_has_the_microphone_and_leaving_only_in_a_call() {
 }
 
 #[test]
-fn the_first_time_it_says_what_stays_on() {
-    let says = |camera, screen, terminal| {
+fn the_first_time_it_says_what_goes_on() {
+    let says = |screen, terminal| {
         still_here(Some(InCall {
-            camera,
             screen,
             terminal,
             ..QUIET_CALL
         }))
         .title
     };
-    assert_eq!(still_here(None).title, says(false, false, false));
-    assert!(says(true, false, false).contains("camera stays on"));
-    for (screen, terminal) in [(true, false), (false, true)] {
-        assert!(says(false, screen, terminal).contains("still sharing"));
-        let both = says(true, screen, terminal);
-        assert!(both.contains("camera on") && both.contains("still sharing"));
+    assert_eq!(still_here(None).title, "YAPP keeps running");
+    assert_eq!(says(false, false), "YAPP keeps running");
+    for (screen, terminal) in [(true, false), (false, true), (true, true)] {
+        assert!(says(screen, terminal).contains("still sharing"));
     }
 }
 
@@ -285,16 +280,33 @@ fn mentions_messages_to_you_and_calls_are_news(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn your_call_goes_on_with_what_you_share_and_the_icon_says_so(cx: &mut TestAppContext) {
+fn your_call_and_share_go_on_and_your_camera_turns_off(cx: &mut TestAppContext) {
     let mut clock = staying(in_call(cx, YourCamera::On));
-    assert_eq!(clock.call().microphone, Microphone::Open);
-    assert!(clock.call().camera);
+    let client = clock.o.shell.read_with(clock.o.cx, |s, _| s.client.clone());
+    client.pretend_sharing(ShareTarget::Screen(1), ShareStarted::default());
     assert!(clock.closes());
+    clock.o.shell(|_, _, cx| cx.notify());
+    let goes_on = InCall {
+        microphone: Microphone::Open,
+        press: MicrophonePress::Mute,
+        screen: true,
+        terminal: false,
+    };
+    assert_eq!(clock.call(), goes_on);
+    assert!(client.screen_share().target().is_some());
+    assert!(clock.notified()[0].contains("still sharing"));
+
+    // The camera is closed now, and stays so.
+    let lounge = client.voice_here().expect("in the call");
+    let off = YourCamera::Stopped(CameraStop::You);
+    client.pretend_in_call(lounge, client.voice_in(lounge), off.clone());
+    clock.o.shell(|s, _, _| s.your_camera_changed());
+    clock.told(Told::Pressed(Press::Open));
     clock.o.run_jobs();
-    let camera = clock.o.shell(|s, _, _| s.client.camera());
-    assert_eq!(camera, YourCamera::On, "the camera stays on");
-    assert!(clock.call().camera && clock.shows().microphone_is_open());
-    assert!(clock.notified()[0].contains("camera stays on"));
+    assert_eq!(client.camera(), off);
+    let note = clock.o.shell(|s, _, _| s.ended_unseen.note());
+    let said = "Your camera turned off when you closed the window.";
+    assert_eq!(note.as_deref(), Some(said));
 }
 
 #[gpui::test]

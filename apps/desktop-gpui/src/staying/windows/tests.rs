@@ -81,7 +81,6 @@ fn in_call(press: MicrophonePress) -> Shows {
         call: Some(InCall {
             microphone: Microphone::Open,
             press,
-            camera: false,
             screen: false,
             terminal: false,
         }),

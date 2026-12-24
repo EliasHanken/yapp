@@ -37,9 +37,6 @@ UninstallDisplayIcon={app}\YAPP.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; YAPP may be running with only its icon by the clock: Setup asks it to close, and ends it
-; if it doesn't.
-CloseApplications=force
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "YAPP.exe"; Flags: ignoreversion
