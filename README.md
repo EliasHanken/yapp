@@ -92,7 +92,7 @@ The app opens, signed in as a demo person. On Windows, use Git Bash.
 
 | Path | What |
 |---|---|
-| [`apps/`](apps) | The server, the desktop app, `yapp-cli` and `yapp-term` |
+| [`apps/`](apps) | The server, the desktop app, `yapp-cli`, `yapp-term` and the window of web games |
 | [`crates/`](crates) | What they share: the protocol, the client core, calls, the bot kit |
 | [`examples/`](examples) | A bot to copy from |
 | [`scripts/`](scripts), [`packaging/`](packaging), [`deployment/`](deployment) | Checks and the sandbox, installers, servers |

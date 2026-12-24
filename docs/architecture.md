@@ -49,6 +49,7 @@ A slow extension, upload or game must never degrade chat or calls.
 | A bot of ours | `crates/official-bots/` |
 | The kit people build bots with | `crates/yapp-bot/`, `examples/demo-bot/`, and the [guide](guides/first-bot.md) |
 | `yapp-cli` and the MCP server | `apps/cli/` |
+| Web games | `apps/game-window/` is the window and its walls, `crates/web-game/` what it and the app say to each other |
 | Installers and updates | `packaging/`, `crates/updater/`, [ops/releasing.md](ops/releasing.md) |
 | The public server | `deployment/hetzner/` |
 | CI | `.github/workflows/` |
@@ -65,6 +66,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, single-instance, terminal |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
+| `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
 | `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game |

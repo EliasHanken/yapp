@@ -37,8 +37,8 @@ struct Games(GameWindow);
 
 impl Global for Games {}
 
-/// Whether the walls round a game were attacked on this system and held (the window's
-/// trial/run.py).
+/// Whether the walls round a game were attacked on this system and held
+/// (apps/game-window/trial).
 #[cfg(target_os = "macos")]
 fn walls_hold() -> bool {
     let system = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
@@ -56,19 +56,12 @@ pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
     if !walls_hold() {
         return;
     }
-    let beside = || Some(std::env::current_exe().ok()?.with_file_name(PROGRAM));
-    let Some(program) = being_built().or_else(beside).filter(|p| p.is_file()) else {
+    let app = std::env::current_exe().ok();
+    let program = app.map(|app| app.with_file_name(PROGRAM));
+    let Some(program) = program.filter(|p| p.is_file()) else {
         return;
     };
     cx.set_global(Games(GameWindow { program, data_dir }));
-}
-
-/// The window's program somewhere else, for trying one that's being built.
-fn being_built() -> Option<PathBuf> {
-    match cfg!(debug_assertions) {
-        true => std::env::var_os("YAPP_GAME_WINDOW").map(PathBuf::from),
-        false => None,
-    }
 }
 
 /// Whether there's a game to play.

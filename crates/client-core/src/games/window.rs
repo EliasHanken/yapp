@@ -14,10 +14,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
-use yapp_web_game::link::{Ask, End, LONGEST_TELL, Start, Tell};
+use yapp_web_game::link::{Ask, End, LONGEST_TELL, Start, TO_LEAVE, Tell};
 
-/// How long a window may take to close when asked, before it's ended.
-const TO_LEAVE: Duration = Duration::from_secs(3);
 /// How long forgetting one store may take.
 const TO_FORGET: Duration = Duration::from_secs(10);
 
@@ -59,14 +57,16 @@ impl GameWindow {
 /// What a window says, line by line. One that says something longer is ended.
 type Said = FramedRead<ChildStdout, LinesCodec>;
 
-fn started(program: &Path) -> io::Result<(Child, ChildStdin, Said)> {
+/// `ends_with_us`: at once, in the middle of whatever it does. Otherwise it closes by itself as
+/// the pipe does.
+fn started(program: &Path, ends_with_us: bool) -> io::Result<(Child, ChildStdin, Said)> {
     let kept = ENVIRONMENT.iter().copied();
     let mut child = Command::new(program)
         .env_clear()
         .envs(kept.filter_map(|name| Some((name, std::env::var_os(name)?))))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(ends_with_us)
         .spawn()?;
     let no_pipe = || io::Error::other("no pipe to the game window");
     let to = child.stdin.take().ok_or_else(no_pipe)?;
@@ -110,7 +110,7 @@ pub(super) async fn run(
     opened: impl Fn(),
 ) -> io::Result<End> {
     let line = start.to_line()?;
-    let (child, to, mut said) = started(program)?;
+    let (child, to, mut said) = started(program, false)?;
     let (ask, asked) = mpsc::unbounded_channel();
     // On its way while the window is heard: it may end before it has read everything.
     let mut telling = Box::pin(tell(to, line, package, asked));
@@ -152,7 +152,7 @@ pub(super) async fn run(
 pub(super) async fn forget(program: &Path, start: &Start) -> bool {
     let forgetting = async {
         let line = start.to_line()?;
-        let (child, mut to, mut said) = started(program)?;
+        let (child, mut to, mut said) = started(program, true)?;
         to.write_all(line.as_bytes()).await?;
         let said = next(&mut said).await?;
         drop(to);
@@ -273,6 +273,22 @@ mod tests {
         let end = ends("exec sleep 60", &[Ask::Leave]).await;
         assert_eq!(end.0, End::Closed);
         assert!(before.elapsed() < Duration::from_secs(20));
+    }
+
+    #[tokio::test]
+    async fn the_app_going_away_leaves_it_the_time_to_save() {
+        let script = "cat >/dev/null; sleep 0.3; echo all >\"$0.saved\"";
+        let (_dir, program) = program(&format!("read -r start; echo opened; {script}"));
+        let (_ask, asked) = mpsc::unbounded_channel();
+        let open = Cell::new(false);
+        let start = start();
+        let running = run(&program, &start, None, asked, || open.set(true));
+        // As when the app ends: nobody goes on with it from here.
+        assert!(timeout(Duration::from_secs(2), running).await.is_err());
+        assert!(open.get());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let saved = std::fs::read_to_string(program.with_extension("saved"));
+        assert_eq!(saved.unwrap(), "all\n");
     }
 
     #[tokio::test]

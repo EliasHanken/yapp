@@ -10,7 +10,7 @@ Each vendor fact is either cited or marked *to verify*.
 | Platform | Built by | What ships | Signed |
 |---|---|---|---|
 | macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
-| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe` and `yapp-term.exe`, which shares a terminal | **No, not yet** (see "Windows signing") |
+| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe`, `yapp-term.exe`, which shares a terminal, and `yapp-game.exe`, the window of web games | **No, not yet** (see "Windows signing") |
 | Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
@@ -140,11 +140,12 @@ Each vendor fact is either cited or marked *to verify*.
    - builds `--profile dist` with the precompiled shaders (never a binary handed to it:
      `YAPP_RELEASE_BINARY` is for `--dry-run` only);
    - bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is
-     `dev.yapp.desktop.dev`), with `yapp-term` beside the app's binary in `Contents/MacOS`;
+     `dev.yapp.desktop.dev`), with `yapp-term` and `yapp-game` beside the app's binary in `Contents/MacOS`,
+     and refuses a `yapp-game` built for its trial;
    - **fails over the size budget**;
    - signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the
      microphone only) and a secure timestamp, then runs
-     `codesign --verify --deep --strict`; `yapp-term` is signed first, without entitlements;
+     `codesign --verify --deep --strict`; `yapp-term` and `yapp-game` are signed first, without entitlements;
    - notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading
      the verdict from its JSON), staples it, and runs `stapler validate` and
      `spctl --assess -vv`;
@@ -225,7 +226,7 @@ is missing*).
 
 ## Windows signing (not chosen: a hook is waiting)
 
-The Windows build (`YAPP.exe` and `yapp-term.exe`) ships **unsigned** until this is decided, so SmartScreen warns people.
+The Windows build (`YAPP.exe`, `yapp-term.exe` and `yapp-game.exe`) ships **unsigned** until this is decided, so SmartScreen warns people.
 The workflow has a step marked `HOOK: Windows signing`. It is off unless the repository
 variable `YAPP_WINDOWS_SIGNING` is `on`. If it is switched on before a signing command is
 written, the build fails rather than ship unsigned by surprise.

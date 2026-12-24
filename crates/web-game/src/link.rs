@@ -9,6 +9,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +86,9 @@ pub const OLDEST_MACOS: isize = 15;
 
 /// The longest line the window reads.
 pub const LONGEST_START: u64 = 64 * 1024;
+/// How long a window may take to close once it's asked to, or once the app is gone, before it's
+/// ended.
+pub const TO_LEAVE: Duration = Duration::from_secs(3);
 /// The longest line the app reads: every [`Tell`] is far shorter.
 pub const LONGEST_TELL: usize = 64;
 
