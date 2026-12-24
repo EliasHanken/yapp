@@ -928,7 +928,11 @@ async fn members_are_told_even_if_it_fails_at_first(pool: PgPool) {
 /// The same person reports it again after it changed: the first look stays, and the newest.
 #[sqlx::test(migrations = "./migrations")]
 async fn reported_again_it_keeps_the_new_look_too(pool: PgPool) {
-    let c = Ctx::new(pool).await;
+    let config = Config {
+        reports_per_user: (100, std::time::Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
     let ws = c.s.ws_a;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let admin = c.admin("root").await;
