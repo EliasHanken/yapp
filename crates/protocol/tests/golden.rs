@@ -2713,7 +2713,7 @@ fn report_types() {
                     note: "worried".into(),
                     at: datetime!(2026-12-18 09:00:00 UTC),
                     friend_request_sent_at: None,
-                    seen: None,
+                    seen: Vec::new(),
                 }],
                 snapshot: Some(ReportSnapshotDto {
                     author: Some(user()),
@@ -4538,10 +4538,10 @@ fn golden_look() {
                 note: String::new(),
                 at: datetime!(2026-12-23 21:00:00 UTC),
                 friend_request_sent_at: None,
-                seen: Some(SeenLookDto {
+                seen: vec![SeenLookDto {
                     name: "Owls".into(),
                     look: pictures.clone(),
-                }),
+                }],
             }],
             snapshot: None,
             look: Some(WorkspaceLookDto {

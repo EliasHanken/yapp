@@ -30,9 +30,9 @@ const MAX_UNUSED: i64 = 20;
 macro_rules! wanted {
     () => {
         "(EXISTS (SELECT 1 FROM workspace_looks l WHERE p.id IN (l.icon_picture, l.banner_picture)) \
-         OR EXISTS (SELECT 1 FROM reports r WHERE r.look_of = p.workspace_id \
-             AND r.status = 'open' \
-             AND p.id::text IN (r.look #>> '{icon,picture}', r.look #>> '{banner,picture}')))"
+         OR EXISTS (SELECT 1 FROM reports r JOIN report_looks s ON s.report_id = r.id \
+             WHERE r.look_of = p.workspace_id AND r.status = 'open' \
+             AND p.id::text IN (s.look #>> '{icon,picture}', s.look #>> '{banner,picture}')))"
     };
 }
 

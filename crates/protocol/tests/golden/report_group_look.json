@@ -28,21 +28,23 @@
         "id": "01900000-0000-7000-8000-000000000001",
         "username": "alice"
       },
-      "seen": {
-        "look": {
-          "banner": {
-            "kind": "picture",
-            "picture": "01900000-0000-7000-8000-000000000008"
+      "seen": [
+        {
+          "look": {
+            "banner": {
+              "kind": "picture",
+              "picture": "01900000-0000-7000-8000-000000000008"
+            },
+            "colour": "teal",
+            "icon": {
+              "kind": "picture",
+              "picture": "01900000-0000-7000-8000-000000000007"
+            },
+            "shape": "moon"
           },
-          "colour": "teal",
-          "icon": {
-            "kind": "picture",
-            "picture": "01900000-0000-7000-8000-000000000007"
-          },
-          "shape": "moon"
-        },
-        "name": "Owls"
-      }
+          "name": "Owls"
+        }
+      ]
     }
   ],
   "status": "open"
