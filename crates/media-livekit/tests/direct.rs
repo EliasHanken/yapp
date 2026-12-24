@@ -167,7 +167,7 @@ impl Person {
         }
         // What was sent and what came tells where it got lost.
         let numbers = || async { (them.call.stats().await, self.call.stats().await) };
-        numbers().await;
+        let _since = numbers().await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (sent, came) = numbers().await;
         let made = them.made.lock().unwrap().len();

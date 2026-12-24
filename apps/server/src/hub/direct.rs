@@ -168,7 +168,7 @@ impl Hub {
             let inner = self.read();
             let Some((channel_id, stands)) = inner.seats.direct_word(user, session) else {
                 let seat = inner.seats.holder(user)?;
-                return Some(seat.0).filter(|_| seat.1 == session);
+                return (seat.1 == session).then_some(seat.0);
             };
             let direct = match stands {
                 true => DirectOffer::StillOffered,

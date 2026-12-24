@@ -339,7 +339,7 @@ impl Course {
     fn stage_due(&self) -> Option<Instant> {
         match self.now {
             Stage::Relay => None,
-            Stage::Waiting(at) => Some(at).filter(|_| !self.unsure),
+            Stage::Waiting(at) => (!self.unsure).then_some(at),
             Stage::Trying { until, .. } => Some(until),
             Stage::Made {
                 listen, listening, ..

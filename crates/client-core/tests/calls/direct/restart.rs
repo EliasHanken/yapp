@@ -170,8 +170,8 @@ async fn a_never_chosen_meanwhile_ends_it_on_both_sides(pool: PgPool) {
     two.env.stop_server().await;
 }
 
-/// Their second offer waits its turn as the server goes, and is due once the new one is there:
-/// that one has given nobody a seat yet, nor asked its rule.
+/// Their second offer waits its turn as the server goes, and is due while it's away. The new one
+/// has given nobody a seat yet, nor asked its rule.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_offer_from_before_the_restart_is_never_answered(pool: PgPool) {
     let mut two = Two::new(pool).await;
@@ -185,11 +185,14 @@ async fn an_offer_from_before_the_restart_is_never_answered(pool: PgPool) {
     two.high.app.pretend_server_says(before).await;
     two.media.slow.store(true, Ordering::SeqCst);
     two.server_goes("").await;
+    // Its turn comes with no server there to ask.
+    let there_is = [two.low.asked(0), two.high.asked(0)];
+    tokio::time::sleep(ANOTHER_TRY).await;
+    assert_eq!([two.low.asked(0), two.high.asked(0)], there_is);
     two.server_comes(LONG).await;
     // For both of them, and for the server, which looks by itself too.
     let asked = || async { two.media.waiting.load(Ordering::SeqCst) >= 3 };
     assert!(eventually(BACK_ONLINE, asked).await);
-    let there_is = [two.low.asked(0), two.high.asked(0)];
     tokio::time::sleep(ANOTHER_TRY).await;
     assert_eq!([two.low.asked(0), two.high.asked(0)], there_is);
 
