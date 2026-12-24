@@ -10,6 +10,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,17 +20,19 @@ use gpui::{
     PathPromptOptions, Pixels, Subscription, Task, Window, actions,
 };
 use yapp_client_core::{ClientError, ClientHandle, LookPlace};
-use yapp_domain::{IconLetters, IconShape, Power, ProfileColour, Standing, WorkspaceId};
+use yapp_domain::{
+    IconLetters, IconShape, Power, ProfileColour, Standing, UserId, WorkspaceId, WorkspaceName,
+};
 use yapp_protocol::look::{LookDto, LookPageDto};
 
-use crate::avatar::{Cut, CutFor, ProfileImages, cut, cut_file};
+use crate::avatar::{Cut, CutFor, ProfileImages, cut_file, cut_pasted};
 use crate::emoji_picker::{EmojiEvent, EmojiPicker, Kind, Offer};
 use crate::errors;
 use crate::remote::Remote;
 use crate::text_input::{Changed, PastedFile, TextInput, pasted_files};
 use crate::theme::Theme;
 use draft::{Draft, Shows};
-use left::{Left, Whose};
+use left::{Left, NewName, Whose};
 
 actions!(look_page, [PastePicture]);
 
@@ -52,6 +55,13 @@ impl May {
     }
 }
 
+/// What's in the two boxes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Boxes {
+    letters: String,
+    name: String,
+}
+
 pub(crate) struct LookPage {
     theme: Theme,
     rt: tokio::runtime::Handle,
@@ -61,9 +71,13 @@ pub(crate) struct LookPage {
     /// The look as the server last said.
     saved: Remote<LookPageDto>,
     saved_name: String,
+    /// Someone else gave it another name while a new one was typed here.
+    name_changed_too: bool,
     draft: Draft,
     letters: Entity<TextInput>,
     name: Entity<TextInput>,
+    /// What was last seen in those. The page fills them in too, which isn't typing.
+    seen: Boxes,
     /// Open while an emoji is being picked.
     picker: Option<(Entity<EmojiPicker>, Subscription)>,
     images: ProfileImages,
@@ -104,11 +118,7 @@ impl LookPage {
         cx.subscribe(&letters, typed).detach();
         cx.subscribe(&name_input, typed).detach();
         cx.on_release(|this, cx| {
-            let left = Left {
-                draft: this.draft.clone(),
-                name: this.renames(cx).then(|| this.new_name(cx)),
-            };
-            left.keep(this.whose(), cx);
+            this.unsaved_now(cx).keep(this.whose(), cx);
         })
         .detach();
         // Opened in place of another, this one is made before that one goes.
@@ -123,7 +133,12 @@ impl LookPage {
             workspace,
             may: May::of(standing),
             saved: Remote::Loading,
+            seen: Boxes {
+                name: name.clone(),
+                ..Boxes::default()
+            },
             saved_name: name,
+            name_changed_too: false,
             draft: Draft::default(),
             letters,
             name: name_input,
@@ -146,18 +161,38 @@ impl LookPage {
 
     /// Go on with what wasn't saved when the page last closed.
     fn take_up(&mut self, cx: &mut Context<Self>) {
-        let Some(Left { draft, name }) = Left::take(self.whose(), cx) else {
+        let whose = self.whose();
+        let Some(left) = Left::take(whose, cx) else {
             return;
         };
-        self.draft = draft;
+        self.draft = left.draft;
         if let Some(page) = self.saved.loaded() {
-            self.draft.follow(&page.look);
+            self.draft.follow(page, whose.0);
         }
         self.show_letters(cx);
-        if let Some(name) = name {
-            self.name.update(cx, |i, cx| i.set_text(name, cx));
+        if let Some(name) = left.name {
+            self.name_changed_too = name.changed_too || name.instead_of != self.saved_name;
+            self.show_name(name.typed, cx);
+        }
+        // The save it closed on isn't done yet: it tells this one how it went.
+        self.busy = left.saving;
+        if self.busy {
+            left::wait(whose, cx.weak_entity(), cx);
         }
         cx.notify();
+    }
+
+    /// What isn't saved.
+    fn unsaved_now(&self, cx: &App) -> Left {
+        Left {
+            draft: self.draft.clone(),
+            name: self.renames(cx).then(|| NewName {
+                typed: self.new_name(cx),
+                instead_of: self.saved_name.clone(),
+                changed_too: self.name_changed_too,
+            }),
+            saving: self.busy,
+        }
     }
 
     pub(super) fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
@@ -173,13 +208,19 @@ impl LookPage {
     /// how it looks, or where you stand and so which part of the page is yours.
     pub(super) fn follow(&mut self, name: &str, standing: Standing, cx: &mut Context<Self>) {
         let may = May::of(standing);
-        let seen = self.saved.loaded().map(|page| &page.look);
-        let stale = seen.is_some_and(|look| *look != self.client.look(self.workspace));
-        if (stale || self.may != may) && !self.busy {
-            self.may = may;
+        let changed = std::mem::replace(&mut self.may, may) != may;
+        if (changed || self.is_stale()) && !self.busy {
             self.reload(cx);
         }
         self.follow_name(name, cx);
+        // Who can't change the look sees the one it has.
+        cx.notify();
+    }
+
+    /// The workspace list says it looks different from what this page was told.
+    fn is_stale(&self) -> bool {
+        let told = self.saved.loaded().map(|page| &page.look);
+        told.is_some_and(|look| *look != self.client.look(self.workspace))
     }
 
     fn follow_name(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -188,11 +229,10 @@ impl LookPage {
         }
         let untouched = !self.renames(cx);
         self.saved_name = name.to_owned();
+        self.name_changed_too = !untouched;
         if untouched {
-            self.name
-                .update(cx, |i, cx| i.set_text(name.to_owned(), cx));
+            self.show_name(name.to_owned(), cx);
         }
-        cx.notify();
     }
 
     /// Ask how it looks now. What's changed here and not saved stays.
@@ -216,33 +256,34 @@ impl LookPage {
         }));
     }
 
-    /// The server says it looks like `page`.
+    /// The server says it looks like `page`: what isn't changed here follows. An answer that
+    /// was overtaken by a newer one says nothing.
     fn told(&mut self, page: LookPageDto, cx: &mut Context<Self>) {
-        self.follow_look(&page.look, cx);
-        self.saved = Remote::Loaded(page);
-        cx.notify();
-    }
-
-    /// It looks like `look` now: what isn't changed here follows.
-    fn follow_look(&mut self, look: &LookDto, cx: &mut Context<Self>) {
+        let held = self
+            .saved
+            .loaded()
+            .filter(|held| held.version > page.version);
+        let page = held.cloned().unwrap_or(page);
         let letters = self.draft.letters.clone();
-        self.draft.follow(look);
+        self.draft.follow(&page, self.client.user_id());
         if self.draft.letters != letters {
             self.show_letters(cx);
         }
-    }
-
-    /// Change `look` from here on.
-    fn start_from(&mut self, look: &LookDto, cx: &mut Context<Self>) {
-        self.picker = None;
-        self.draft = Draft::of(look);
-        self.show_letters(cx);
+        self.saved = Remote::Loaded(page);
+        cx.notify();
     }
 
     /// Have the box say the letters the icon has.
     fn show_letters(&mut self, cx: &mut Context<Self>) {
         let letters = self.draft.letters.clone().unwrap_or_default();
+        self.seen.letters.clone_from(&letters);
         self.letters.update(cx, |i, cx| i.set_text(letters, cx));
+    }
+
+    /// Have the box say it's called `name`.
+    fn show_name(&mut self, name: String, cx: &mut Context<Self>) {
+        self.seen.name.clone_from(&name);
+        self.name.update(cx, |i, cx| i.set_text(name, cx));
     }
 
     fn new_name(&self, cx: &App) -> String {
@@ -254,11 +295,16 @@ impl LookPage {
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
-        self.draft.type_letters(self.letters.read(cx).text());
-        // A box filled in with what was saved says nothing new.
-        if !self.unsaved(cx).is_empty() {
-            self.note = None;
+        let now = Boxes {
+            letters: self.letters.read(cx).text().to_owned(),
+            name: self.name.read(cx).text().to_owned(),
+        };
+        if now == self.seen {
+            return;
         }
+        self.draft.type_letters(&now.letters);
+        self.seen = now;
+        self.note = None;
         cx.notify();
     }
 
@@ -351,8 +397,7 @@ impl LookPage {
         match pasted.unwrap_or_default().into_iter().next() {
             Some(PastedFile::Path(path)) => self.take_file(Some(path), cx),
             Some(PastedFile::Image(image)) => {
-                let bytes = crate::attachments::web_ready(&image).1.into_owned();
-                self.take(cut(bytes, CutFor::ICON), cx);
+                self.take(cut_pasted(image, CutFor::ICON), cx);
             }
             None => {
                 self.note = Some(Err("There's no picture to paste. Copy one first.".into()));
@@ -403,10 +448,22 @@ impl LookPage {
         self.saved.loaded().is_some_and(|page| page.name_locked)
     }
 
+    /// The look can be changed here now.
+    fn changes_look(&self) -> bool {
+        self.saved.loaded().is_some() && self.may.look && !self.is_locked()
+    }
+
+    /// The look to draw: as it's being changed, or as it is where that can't be.
+    fn shown(&self) -> Cow<'_, Draft> {
+        match self.changes_look() {
+            true => Cow::Borrowed(&self.draft),
+            false => Cow::Owned(Draft::of(&self.client.look(self.workspace))),
+        }
+    }
+
     /// What's changed and not saved, in words.
     fn unsaved(&self, cx: &App) -> Vec<&'static str> {
-        let look = self.saved.loaded().is_some() && self.may.look && !self.is_locked();
-        let mut changes = match look {
+        let mut changes = match self.changes_look() {
             true => self.draft.changes(),
             false => Vec::new(),
         };
@@ -416,9 +473,23 @@ impl LookPage {
         changes
     }
 
+    /// What was changed meanwhile, elsewhere, of what's changed here: a save undoes that.
+    fn changed_too(&self, cx: &App) -> Option<String> {
+        let mut said = match self.changes_look() {
+            true => self.draft.changed_too(),
+            false => Vec::new(),
+        };
+        if self.name_changed_too && self.renames(cx) {
+            let name = &self.saved_name;
+            said.push(format!("Someone changed the name too, to {name}."));
+        }
+        (!said.is_empty()).then(|| format!("{} Saving uses yours.", said.join(" ")))
+    }
+
     /// What's wrong with the letters, if they're what's shown.
     fn letters_problem(&self) -> Option<String> {
-        let letters = (self.draft.letters.as_ref()).filter(|_| self.draft.shows == Shows::Letters);
+        let shown = self.changes_look() && self.draft.shows == Shows::Letters;
+        let letters = self.draft.letters.as_ref().filter(|_| shown);
         let wrong = letters.and_then(|letters| IconLetters::parse(letters).err());
         wrong.map(|e| errors::sentence(&e.to_string()))
     }
@@ -427,11 +498,13 @@ impl LookPage {
         if self.busy {
             return;
         }
-        if let Some(look) = self.saved.loaded().map(|page| page.look.clone()) {
-            self.start_from(&look, cx);
+        if let Some(page) = self.saved.loaded() {
+            self.draft = Draft::at(page);
+            self.picker = None;
+            self.show_letters(cx);
         }
-        let name = self.saved_name.clone();
-        self.name.update(cx, |i, cx| i.set_text(name, cx));
+        self.name_changed_too = false;
+        self.show_name(self.saved_name.clone(), cx);
         self.note = None;
         cx.notify();
     }
@@ -440,27 +513,34 @@ impl LookPage {
         if self.busy || self.cutting || self.unsaved(cx).is_empty() {
             return;
         }
-        if let Some(why) = self.letters_problem() {
+        // Both are looked at first, so it's all saved or nothing is.
+        let name = (self.renames(cx)).then(|| WorkspaceName::parse(&self.new_name(cx)));
+        let (name, name_problem) = match name.transpose() {
+            Ok(name) => (name, None),
+            Err(e) => (None, Some(errors::sentence(&e.to_string()))),
+        };
+        if let Some(why) = self.letters_problem().or(name_problem) {
             self.note = Some(Err(why));
             return cx.notify();
         }
         let look = (self.saved.loaded())
-            .filter(|_| self.may.look && !self.draft.changes().is_empty())
+            .filter(|_| self.changes_look() && !self.draft.changes().is_empty())
             .map(|page| (self.draft.clone(), page.version));
-        let name = self.renames(cx).then(|| self.new_name(cx));
+        let name = name.map(|name| name.as_str().to_owned());
         let (client, ws) = (self.client.clone(), self.workspace);
         self.run(async move { save_all(&client, ws, look, name).await }, cx);
     }
 
     /// Make the look before this one the look again.
     fn put_back(&mut self, cx: &mut Context<Self>) {
-        let Some(version) = self.saved.loaded().map(|page| page.version) else {
+        let page = self.saved.loaded();
+        let Some((version, last)) = page.and_then(|p| Some((p.version, p.last.clone()?))) else {
             return;
         };
         let (client, ws) = (self.client.clone(), self.workspace);
         let job = async move {
             let done = client.put_look_back(ws, version).await;
-            Went::with_look(&client, ws, version, done).await
+            Went::with_look(&client, ws, version, Some(&last.look), done).await
         };
         self.run(job, cx);
     }
@@ -470,6 +550,7 @@ impl LookPage {
         if self.busy {
             return;
         }
+        let sent = self.unsaved_now(cx);
         self.busy = true;
         self.note = None;
         let job = self.rt.spawn(job);
@@ -480,26 +561,35 @@ impl LookPage {
                 ..Went::default()
             });
             match this.upgrade() {
-                Some(this) => this.update(cx, |this, cx| this.went(went, cx)),
-                None => cx.update(|cx| left::saved_after_closing(whose, &went, cx)),
+                Some(this) => this.update(cx, |this, cx| this.went(went, &sent, cx)),
+                None => cx.update(|cx| left::saved_after_closing(whose, went, &sent, cx)),
             }
         })
         .detach();
         cx.notify();
     }
 
-    fn went(&mut self, went: Went, cx: &mut Context<Self>) {
+    /// What was `sent` came to its end. What's typed since then stays.
+    fn went(&mut self, went: Went, sent: &Left, cx: &mut Context<Self>) {
         self.busy = false;
         if let Some(page) = went.page {
-            match went.look_done {
-                true => self.start_from(&page.look, cx),
-                false => self.follow_look(&page.look, cx),
+            if went.look_done {
+                self.picker = None;
+                self.draft.saved(&sent.draft, &page);
+                self.show_letters(cx);
             }
-            self.saved = Remote::Loaded(page);
+            self.told(page, cx);
         }
         if let Some(name) = went.name {
-            self.name.update(cx, |i, cx| i.set_text(name.clone(), cx));
+            let typed = self.new_name(cx);
+            if sent.name.as_ref().is_some_and(|sent| sent.typed == typed) {
+                self.show_name(name.clone(), cx);
+            }
             self.saved_name = name;
+            self.name_changed_too = false;
+        }
+        if self.is_stale() {
+            self.reload(cx);
         }
         self.note = Some(match went.failed {
             Some(why) => Err(why),
@@ -522,37 +612,57 @@ struct Went {
 }
 
 impl Went {
-    /// What came of changing the look from `version`. When it failed the server is asked how
-    /// it looks now: someone else may have changed it first, or it may be locked.
+    /// What came of changing the look from `version` to `asked` (`None` if it didn't come to
+    /// asking). When it failed the server is asked how it looks now.
     async fn with_look(
         client: &ClientHandle,
         workspace: WorkspaceId,
         version: u32,
+        asked: Option<&LookDto>,
         done: Result<LookPageDto, ClientError>,
     ) -> Went {
-        let failed = match done {
-            Ok(page) => {
-                return Went {
-                    page: Some(page),
-                    look_done: true,
-                    ..Went::default()
-                };
-            }
+        let why = match done {
+            Ok(page) => return Went::done(page),
             Err(e) => errors::user_message(&e, "the server"),
         };
-        let page = client.look_page(workspace).await.ok();
-        let changed = page.as_ref().filter(|p| p.version != version && !p.locked);
-        let failed = changed.map_or(failed, |page| {
-            let who = (page.changed_by.as_ref())
-                .map_or("Someone", crate::blocking::shown_name)
-                .to_owned();
-            format!(
-                "{who} changed the look while you did, so yours isn't saved. Save again to use \
-                 yours."
-            )
-        });
+        let now = client.look_page(workspace).await.ok();
+        Went::refused(why, now, (version, asked), client.user_id())
+    }
+
+    fn done(page: LookPageDto) -> Went {
         Went {
-            page,
+            page: Some(page),
+            look_done: true,
+            ..Went::default()
+        }
+    }
+
+    /// `asked`, changed from `version`, failed for `why`, and it looks like `now`. Someone
+    /// else may have changed it first, or it may be locked. If it looks like what was asked
+    /// for, only the answer got lost.
+    fn refused(
+        why: String,
+        now: Option<LookPageDto>,
+        (version, asked): (u32, Option<&LookDto>),
+        you: UserId,
+    ) -> Went {
+        let changed = |page: &LookPageDto| page.version != version && !page.locked;
+        let failed = match now {
+            Some(page) if changed(&page) && asked == Some(&page.look) => return Went::done(page),
+            Some(ref page) if changed(page) => match &page.changed_by {
+                Some(who) if who.id == you => "You changed the look somewhere else meanwhile, so \
+                     this isn't saved. Save again to use this one."
+                    .to_owned(),
+                who => format!(
+                    "{} changed the look while you did, so yours isn't saved. Save again to use \
+                     yours.",
+                    who.as_ref().map_or("Someone", crate::blocking::shown_name)
+                ),
+            },
+            _ => why,
+        };
+        Went {
+            page: now,
             failed: Some(failed),
             ..Went::default()
         }
@@ -569,7 +679,7 @@ async fn save_all(
 ) -> Went {
     let mut went = Went::default();
     if let Some((draft, version)) = look {
-        let done = async {
+        let look = async {
             let sent = match draft.to_send() {
                 Some(cut) => {
                     let file = cut.file.clone();
@@ -577,9 +687,16 @@ async fn save_all(
                 }
                 None => None,
             };
-            client.set_look(workspace, draft.look(sent), version).await
+            Ok::<_, ClientError>(draft.look(sent))
         };
-        went = Went::with_look(client, workspace, version, done.await).await;
+        let (asked, done) = match look.await {
+            Ok(look) => {
+                let done = client.set_look(workspace, look.clone(), version).await;
+                (Some(look), done)
+            }
+            Err(e) => (None, Err(e)),
+        };
+        went = Went::with_look(client, workspace, version, asked.as_ref(), done).await;
         if went.failed.is_some() {
             return went;
         }

@@ -2,8 +2,8 @@
 //! at, as a new small file. Whatever else was in the picked one (where and when it was
 //! taken, more frames, what's outside the middle) stays on this computer.
 
-use std::io::Cursor;
-use std::path::PathBuf;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::RenderImage;
@@ -12,7 +12,9 @@ use image::{DynamicImage, Frame, ImageError, ImageFormat, Rgba, RgbaImage};
 use yapp_domain::{ICON_SIDE, MAX_ICON_BYTES, ProfileColour};
 
 use super::picked::in_words;
+use super::rendition::RenditionError;
 use super::{DECODES, Paint, render_image, rendition};
+use crate::attachments::not_for_the_web;
 use crate::role_look::COLOURS;
 
 /// The largest file taken.
@@ -54,34 +56,63 @@ pub struct Cut {
 
 /// The file at `path` cut for `what`, or why it can't be, in words. Off the UI thread.
 pub async fn cut_file(path: PathBuf, what: CutFor) -> Result<Cut, String> {
-    let too_large = || "That file is over 20 MB. Pick a smaller one.".to_owned();
-    let unread = |e: std::io::Error| format!("That file can't be read: {e}");
-    let size = tokio::fs::metadata(&path).await.map_err(unread)?.len();
-    if size > MAX_PICKED_BYTES {
-        return Err(too_large());
-    }
-    let bytes = tokio::fs::read(&path).await.map_err(unread)?;
-    cut(bytes, what).await
+    let read = tokio::task::spawn_blocking(move || picked(&path)).await;
+    let bytes = read.unwrap_or_else(|e| Err(format!("That file can't be read: {e}")))?;
+    cut(move || rendition::upright(&bytes), what).await
 }
 
-/// [`cut_file`], for a picture that's in memory.
-pub async fn cut(bytes: Vec<u8>, what: CutFor) -> Result<Cut, String> {
+/// [`cut_file`], for a pasted picture. Some apps put only formats there that aren't taken as
+/// a file.
+pub async fn cut_pasted(image: gpui::Image, what: CutFor) -> Result<Cut, String> {
+    let open = move || match not_for_the_web(image.format) {
+        Some(format) => rendition::upright_as(&image.bytes, format),
+        None => rendition::upright(&image.bytes),
+    };
+    cut(open, what).await
+}
+
+/// What's in the file at `path`, if it's one a picture could be in.
+fn picked(path: &Path) -> Result<Vec<u8>, String> {
+    let unread = |e: std::io::Error| format!("That file can't be read: {e}");
+    if !std::fs::metadata(path).map_err(unread)?.is_file() {
+        return Err("That isn't a file. Pick a PNG, JPEG, GIF or WebP picture.".to_owned());
+    }
+    let file = std::fs::File::open(path).map_err(unread)?;
+    let all = at_most(file, MAX_PICKED_BYTES).map_err(unread)?;
+    all.ok_or_else(|| "That file is over 20 MB. Pick a smaller one.".to_owned())
+}
+
+/// All there is to read, or `None` if that's over `most` bytes, of which no more than one
+/// too many is read.
+fn at_most(from: impl Read, most: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut all = Vec::new();
+    from.take(most + 1).read_to_end(&mut all)?;
+    Ok((all.len() as u64 <= most).then_some(all))
+}
+
+/// The picture `open` opens, cut for `what`. Off the UI thread.
+async fn cut(
+    open: impl FnOnce() -> Result<RgbaImage, RenditionError> + Send + 'static,
+    what: CutFor,
+) -> Result<Cut, String> {
     let gone = |e: String| format!("That picture can't be opened: {e}");
     // Held while decoding; the semaphore is never closed.
     let turn = DECODES.acquire().await;
     let _turn = turn.map_err(|e| gone(e.to_string()))?;
-    let made = tokio::task::spawn_blocking(move || made(&bytes, what));
+    let made = tokio::task::spawn_blocking(move || {
+        let picture = open().map_err(|e| in_words(&e))?;
+        made(&picture, what)
+    });
     made.await.unwrap_or_else(|e| Err(gone(e.to_string())))
 }
 
-fn made(bytes: &[u8], what: CutFor) -> Result<Cut, String> {
-    let picture = rendition::upright(bytes).map_err(|e| in_words(&e))?;
+fn made(picture: &RgbaImage, what: CutFor) -> Result<Cut, String> {
     let (width, height) = picture.dimensions();
     if width == 0 || height == 0 {
-        return Err(in_words(&rendition::RenditionError::Empty));
+        return Err(in_words(&RenditionError::Empty));
     }
     let size = (what.width, what.height);
-    let picture = rendition::centre(&picture, middle((width, height), size), size);
+    let picture = rendition::centre(picture, middle((width, height), size), size);
     let file = as_file(&picture).map_err(|e| format!("That picture can't be kept: {e}"))?;
     if file.len() as u64 > what.max_bytes {
         return Err("That picture has too much in it to be made small. Pick another.".to_owned());
@@ -178,7 +209,7 @@ pub(crate) mod tests {
     }
 
     fn icon(bytes: Vec<u8>) -> Result<Cut, String> {
-        block_on(cut(bytes, CutFor::ICON))
+        block_on(cut(move || rendition::upright(&bytes), CutFor::ICON))
     }
 
     /// A picture `width` by `height`: one colour, with stripes of another at both ends.
@@ -284,5 +315,44 @@ pub(crate) mod tests {
         assert!(said.contains("20 MB"), "{said}");
         let gone = block_on(cut_file(dir.path().join("gone.png"), CutFor::ICON));
         assert!(gone.expect_err("refused").contains("can't be read"));
+
+        let folder = block_on(cut_file(dir.path().to_owned(), CutFor::ICON));
+        assert!(folder.expect_err("refused").contains("isn't a file"));
+        #[cfg(unix)]
+        {
+            let device = block_on(cut_file("/dev/null".into(), CutFor::ICON));
+            assert!(device.expect_err("refused").contains("isn't a file"));
+        }
+    }
+
+    #[test]
+    fn a_file_that_grows_is_read_no_further_than_the_limit() {
+        let read = |most| at_most(std::io::repeat(7).take(10), most).expect("read");
+        assert_eq!(read(10).map(|all| all.len()), Some(10));
+        assert_eq!(read(9), None);
+        assert_eq!(at_most(std::io::repeat(7), 9).expect("ends"), None);
+    }
+
+    /// As Windows puts a copied picture on the clipboard.
+    #[test]
+    fn a_pasted_bitmap_is_taken_but_not_one_that_says_it_is_huge() {
+        let picture = RgbaImage::from_pixel(8, 8, Rgba([20, 90, 200, 255]));
+        let mut file = Cursor::new(Vec::new());
+        let solid = DynamicImage::ImageRgba8(picture).into_rgb8();
+        solid
+            .write_to(&mut file, ImageFormat::Bmp)
+            .expect("a bitmap");
+        let mut bitmap = file.into_inner();
+        let paste = |bytes: &[u8]| {
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bytes.to_vec());
+            block_on(cut_pasted(image, CutFor::ICON))
+        };
+        assert_eq!(paste(&bitmap).expect("cut").colour, ProfileColour::Blue);
+        // Its width and height, in the header.
+        for at in [18, 22] {
+            bitmap[at..at + 4].copy_from_slice(&6000_u32.to_le_bytes());
+        }
+        let said = paste(&bitmap).expect_err("refused");
+        assert!(said.contains("36 megapixels"), "{said}");
     }
 }

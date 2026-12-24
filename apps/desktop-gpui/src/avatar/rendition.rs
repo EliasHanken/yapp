@@ -135,12 +135,17 @@ pub(super) fn upright(bytes: &[u8]) -> Result<RgbaImage, RenditionError> {
     let format = image::guess_format(bytes).map_err(|_| RenditionError::Unsupported)?;
     match format {
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP => {
-            let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-            reader.limits(limits());
-            turned(reader.into_decoder()?)
+            upright_as(bytes, format)
         }
         _ => Err(RenditionError::Unsupported),
     }
+}
+
+/// [`upright`], for a picture that's known to be of this `format`.
+pub(super) fn upright_as(bytes: &[u8], format: ImageFormat) -> Result<RgbaImage, RenditionError> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits());
+    turned(reader.into_decoder()?)
 }
 
 /// One picture, made square.
