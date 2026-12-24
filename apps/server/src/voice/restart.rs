@@ -103,9 +103,9 @@ const NOT_THERE_YET: AppError = AppError::Unavailable("you aren't in that call's
 
 /// Give `user` back the seat in `channel` that `session` held when the server stopped, as
 /// muted and deafened as their app says, and sharing what it still shares. `NotFound` for
-/// good: the moment is over, they sit elsewhere now, the call is over, or they may not be
-/// there any more. While the media server doesn't have them in that room,
-/// [`NOT_THERE_YET`].
+/// good: the moment is over, they sit elsewhere now, the call is over, they left or asked
+/// again since, or they may not be there any more. While the media server doesn't have them
+/// in that room, [`NOT_THERE_YET`].
 pub async fn reclaim(
     state: &AppState,
     user: UserId,
@@ -113,6 +113,7 @@ pub async fn reclaim(
     channel: ChannelId,
     req: ReclaimVoiceRequest,
 ) -> Result<JoinVoiceResponse, AppError> {
+    let asked = state.hub.seat_turn();
     let _moment = (state.voice_restart.open().await).ok_or(AppError::NotFound)?;
     (state.voice_restart.asks)
         .check(&user.to_string())
@@ -130,7 +131,7 @@ pub async fn reclaim(
     let mut conn = state.pool.acquire().await?;
     let may = authz::media_rights(&mut conn, user, channel).await?;
     drop(conn);
-    if !may.join || !state.hub.may_reclaim(user, session, channel, call) {
+    if !may.join || !state.hub.may_reclaim(user, session, channel, asked, call) {
         return Err(AppError::NotFound);
     }
     let who = Occupant::of(user, channel);
@@ -151,7 +152,7 @@ pub async fn reclaim(
         }),
     };
     (state.hub)
-        .reclaim_seat(user, session, channel, arrival, call)
+        .reclaim_seat(user, session, channel, asked, arrival, call)
         .map_err(refused)?;
     state.hub.hold_to(user, channel, turn, may);
     // As when joining: something may have changed since, before there was a seat to hold

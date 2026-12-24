@@ -862,6 +862,12 @@ async fn a_gap_after_going_past_ones_rights_is_only_a_gap(pool: PgPool) {
         let method = if on { Method::PUT } else { Method::DELETE };
         let r = call.ask(&call.alice, method, &mute, json!({ "minutes": 60 }));
         assert_eq!(r.await.status(), StatusCode::NO_CONTENT);
+        // Carried out in the background: only what he sends after that is past his rights.
+        let told = || {
+            let may = call.media.may_send(call.bob.id, call.room);
+            may.is_some_and(|may| may.contains(&Microphone) != on)
+        };
+        assert!(eventually(told).await, "the media server is told");
     };
     muted(true).await;
     publishes(&[Microphone]);
