@@ -315,22 +315,27 @@ fn everything_fits_a_narrow_window(cx: &mut TestAppContext) {
     call.app.cx.run_until_parked();
     assert!(!call.dialog_is_open());
 
-    // One with a very long path, without a space to break at, goes on below, and the dialog
-    // scrolls to Copy with the keys.
-    call.app.cx.update(|_, cx| {
-        cx.global_mut::<TerminalStart>().data = Some(format!("/{}", "a".repeat(200)).into())
-    });
-    (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
-    let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
-    let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
-    assert!(command.left() >= px(0.0) && command.right() <= narrow);
-    assert!(
-        command.bottom() <= copy.top() && copy.bottom() > low,
-        "{command:?} {copy:?}"
-    );
-    call.app.tab_to("Copy");
-    call.app.cx.run_until_parked();
-    let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
-    assert!(copy.top() >= px(0.0) && copy.bottom() <= low, "{copy:?}");
-    assert!(copy.left() >= px(0.0) && copy.right() <= narrow, "{copy:?}");
+    // One with a long path, without a space to break at, goes on below, and the keys reach
+    // Copy where it can be seen. How many rows it takes differs between systems, by their
+    // letters and folders: the longest is too much for this window on all of them.
+    for (letters, too_long) in [(100, false), (200, false), (400, true)] {
+        call.app.cx.update(|_, cx| {
+            let path = format!("/{}", "a".repeat(letters));
+            cx.global_mut::<TerminalStart>().data = Some(path.into())
+        });
+        (call.app).shell(|s, window, cx| s.start_terminal(window, cx));
+        let command = (call.app.cx.debug_bounds("start-terminal-command")).expect("the line");
+        let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+        assert!(command.left() >= px(0.0) && command.right() <= narrow);
+        assert!(command.bottom() <= copy.top(), "{command:?} {copy:?}");
+        assert!(copy.bottom() > low || !too_long, "{copy:?}");
+        call.app.tab_to("Copy");
+        call.app.cx.run_until_parked();
+        let copy = (call.app.cx.debug_bounds("start-terminal-copy")).expect("Copy");
+        assert!(copy.top() >= px(0.0) && copy.bottom() <= low, "{copy:?}");
+        assert!(copy.left() >= px(0.0) && copy.right() <= narrow, "{copy:?}");
+        call.app.cx.simulate_keystrokes("escape");
+        call.app.cx.run_until_parked();
+        assert!(!call.dialog_is_open());
+    }
 }

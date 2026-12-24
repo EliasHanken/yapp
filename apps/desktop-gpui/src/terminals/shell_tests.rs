@@ -24,7 +24,12 @@ struct InCall<'a> {
 
 /// You, Mira and Ola in the open voice room "lounge"; Mira shares a terminal.
 fn in_call(cx: &mut TestAppContext) -> InCall<'_> {
-    let mut studio = workspace("Studio", Role::Owner, &["lounge"]);
+    in_call_in(cx, "lounge")
+}
+
+/// The same in a room called `room`.
+fn in_call_in<'a>(cx: &'a mut TestAppContext, room: &str) -> InCall<'a> {
+    let mut studio = workspace("Studio", Role::Owner, &[room]);
     studio.channels[0].medium = ChannelMedium::Voice;
     let room = studio.channels[0].id;
     let (mira, ola) = (person("Mira"), person("Ola"));
@@ -234,6 +239,41 @@ fn the_strip_says_when_a_lock_could_go_unnoticed(cx: &mut TestAppContext) {
         let said = strip.description.clone().unwrap();
         let warns = said.contains("YAPP can't tell when this screen is locked.");
         assert_eq!(warns, !tells, "{said}");
+    }
+}
+
+/// The buttons stay in sight, and the words have room, however long they are.
+#[gpui::test]
+fn the_strip_fits_the_smallest_window(cx: &mut TestAppContext) {
+    let (wide, high) = (px(crate::NARROWEST_WINDOW), px(400.0));
+    let long = "a".repeat(yapp_domain::MAX_CHANNEL_NAME_CHARS);
+    for room in ["lounge", &long] {
+        let mut call = in_call_in(cx, room);
+        let cx = &mut call.app.cx;
+        cx.simulate_resize(size(wide, high));
+        // Then it says more.
+        cx.update(|_, cx| cx.set_global(TellsOfLocks(false)));
+        let watchers = vec![call.mira.id; 100];
+        for (state, buttons) in [
+            (
+                YourTerminal::Asking,
+                &["terminal-stop", "terminal-share"][..],
+            ),
+            (YourTerminal::Starting, &["terminal-stop"]),
+            (YourTerminal::On { watchers }, &["terminal-stop"]),
+            (YourTerminal::Stopping, &[]),
+        ] {
+            call.yours_is(state.clone());
+            let cx = &mut call.app.cx;
+            cx.run_until_parked();
+            let strip = cx.debug_bounds("your-terminal").expect("the strip");
+            assert!(strip.right() <= wide && strip.bottom() <= high, "{strip:?}");
+            for name in buttons {
+                let button = cx.debug_bounds(name).expect("a button");
+                assert!(button.left() >= strip.left() && button.right() <= strip.right());
+                assert!(button.top() >= strip.top() && button.bottom() <= strip.bottom());
+            }
+        }
     }
 }
 
