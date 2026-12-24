@@ -389,6 +389,9 @@ async fn resume_foreign_channel_gets_unavailable(pool: PgPool) {
 async fn slow_consumer_is_disconnected_without_blocking_others(pool: PgPool) {
     let config = Config {
         gateway_queue: 8,
+        // None in its backlog: it would answer one after the server has hung up, and a
+        // reset then takes what it hasn't read, the reason for closing included.
+        ping_interval: Duration::from_secs(3600),
         ..test_config()
     };
     let c = Ctx::with_config(pool, config).await;
@@ -612,6 +615,7 @@ fn revoke_during_registration_window_is_honoured() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_terminals: false,
         wants_passkeys: false,
         wants_events: false,
@@ -658,6 +662,7 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             wants_direct_calls: false,
             wants_inbox: false,
             wants_voice_host: false,
+            wants_soundboard: false,
             wants_terminals: false,
             wants_passkeys: false,
             wants_events: false,
@@ -1157,6 +1162,7 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_terminals: false,
         wants_passkeys: false,
         wants_events: false,

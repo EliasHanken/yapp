@@ -18,11 +18,22 @@ const LONGEST: Duration = Duration::from_secs(5);
 fn holds(bytes: &[u8]) -> bool {
     let checked = check(bytes, LONGEST);
     let read = Recording::read(bytes, LONGEST);
+    let elsewhere = Recording::read_from_elsewhere(bytes, LONGEST);
+    if let Ok(whole) = &elsewhere {
+        is_sound(whole, bytes);
+    }
     let Ok(whole) = read else {
         assert_eq!(checked, Err(read.unwrap_err()));
         return false;
     };
     assert_eq!(checked, Ok(whole.length()));
+    assert_eq!(elsewhere.map(|w| w.samples()), Ok(whole.samples()));
+    is_sound(&whole, bytes);
+    true
+}
+
+/// What holds of anything read from `bytes`.
+fn is_sound(whole: &Recording, bytes: &[u8]) {
     assert!(whole.length() > Duration::ZERO && whole.length() <= LONGEST);
     let packets: Vec<&[u8]> = whole.packets().collect();
     assert!(packets.iter().all(|p| !p.is_empty()));
@@ -30,7 +41,6 @@ fn holds(bytes: &[u8]) -> bool {
     assert!(kept < bytes.len(), "no more kept than was sent");
     let most = (packets.len() * MAX_PACKET_SAMPLES) as u64;
     assert!(whole.samples() <= most.min(LONGEST.as_secs() * u64::from(RATE)));
-    true
 }
 
 #[test]

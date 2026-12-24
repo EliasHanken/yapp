@@ -1,8 +1,8 @@
 //! What a message author's menu lets you do about them in the workspace (#144), as the
-//! members panel does: give them a built-in role, time them out, remove or ban them.
+//! People page does: give them a built-in role, time them out, remove or ban them.
 //! Offered once how they stand there is known (`crate::member_roles`), and only what your
 //! standing allows; the server checks it all again. Remove and Ban ask first, Time out
-//! asks how long in the members panel, and a new role is said in a toast with Undo. The
+//! asks how long on the People page, and a new role is said in a toast with Undo. The
 //! workspace's own roles are given from their profile card.
 
 use std::rc::Rc;
@@ -16,6 +16,7 @@ use super::{PersonAction, moderation_actions};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::person_roles::named;
+use crate::running::RunPage;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
 
@@ -112,7 +113,7 @@ impl Shell {
         });
     }
 
-    /// Time out…: the members panel asks how long, and why.
+    /// Time out…: the People page asks how long, and why.
     fn ask_how_long_out(
         &mut self,
         user: UserDto,
@@ -123,9 +124,8 @@ impl Shell {
         let Some(ws) = self.workspaces.iter().position(|w| w.id == workspace) else {
             return;
         };
-        self.open_members_with(ws, None, None, window, cx);
-        if let Some(panel) = self.members_panel() {
-            panel.update(cx, |panel, cx| panel.start_time_out(user, cx));
+        if let Some(page) = self.open_run(ws, RunPage::People, window, cx) {
+            page.update(cx, |page, cx| page.start_time_out(user, true, cx));
         }
     }
 

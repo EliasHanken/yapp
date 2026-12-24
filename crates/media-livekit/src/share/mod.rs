@@ -1,11 +1,14 @@
 //! Screen sharing in a LiveKit call (M2b slice 2): your share published as a
 //! `screen_share` track ([`Sharer`]), and others' received only while watched
-//! ([`watch`]).
+//! ([`watch`]), with their sound ([`sound`]). Yours is sent without, unless you turn it on for
+//! that share ([`own_sound`]).
 //!
 //! How a share is encoded, and why: [`encoding`].
 
 mod encoding;
+mod own_sound;
 mod repairs;
+pub(crate) mod sound;
 mod stall;
 pub(crate) mod watch;
 
@@ -20,12 +23,14 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
 
+use crate::awake::DisplayAwake;
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
 };
 use crate::sent::Sent;
 pub(crate) use encoding::CODEC;
 use encoding::{ScreenEncoding, screen_encoding};
+pub(crate) use own_sound::OwnSound;
 #[cfg(target_os = "macos")]
 pub use watch::{PixelBuffer, pixel_buffer};
 
@@ -37,10 +42,24 @@ pub(crate) struct Sharer {
     now: Arc<Mutex<Option<Published>>>,
     /// Counts shares, so a late word from an old capture doesn't end the next one.
     shares: Arc<AtomicU64>,
-    /// The share's track, as it's in the room.
-    pub(crate) sent: Sent,
+    /// The share's tracks, as they're in the room.
+    pub(crate) sent: SentShare,
     /// Where your share is drawn for you, for each capture in this call.
     pub(crate) preview: Preview,
+}
+
+/// The tracks of your share.
+#[derive(Clone)]
+pub(crate) struct SentShare {
+    pub(crate) picture: Sent,
+    pub(crate) sound: OwnSound,
+}
+
+impl SentShare {
+    /// Take the share out of `room`.
+    async fn unpublish(&self, room: &Room) {
+        tokio::join!(self.picture.unpublish(room), self.sound.stop(room));
+    }
 }
 
 /// A share that is up.
@@ -50,16 +69,21 @@ struct Published {
     /// App Nap held off for as long as the share runs.
     #[cfg(target_os = "macos")]
     _awake: crate::capture::mac::KeepAwake,
+    /// Or the screen would go off while you only talk or watch, and that ends the share.
+    _display: DisplayAwake,
 }
 
 impl Sharer {
     pub(crate) fn new(screens: Arc<dyn ScreenSource>, events: CallEvents) -> Self {
         Sharer {
             screens,
+            sent: SentShare {
+                picture: Sent::new(TrackSource::Screenshare),
+                sound: OwnSound::new(events.clone()),
+            },
             events,
             now: Arc::default(),
             shares: Arc::default(),
-            sent: Sent::new(TrackSource::Screenshare),
             preview: Preview::default(),
         }
     }
@@ -153,9 +177,18 @@ impl Sharer {
         }
     }
 
+    /// Send the sound of the share that is on too, or stop that. The picture goes on.
+    pub(crate) fn share_sound(&self, room: Arc<Room>, on: bool) {
+        match on {
+            true => self.sent.sound.turn_on(room),
+            false => self.sent.sound.turn_off(room),
+        }
+    }
+
     /// Stop capturing at once, without telling the room (it is closing).
     pub(crate) fn drop_share(&self) {
         self.shares.fetch_add(1, Ordering::SeqCst);
+        self.sent.sound.fall_silent();
         if let Ok(mut now) = self.now.try_lock() {
             now.take();
         }
@@ -165,8 +198,8 @@ impl Sharer {
 /// Find `target`, publish its track, then start capturing into it, each frame offered
 /// to `preview` too.
 async fn publish(
-    room: &Room,
-    sent: &Sent,
+    room: &Arc<Room>,
+    sent: &SentShare,
     screens: Arc<dyn ScreenSource>,
     target: ShareTarget,
     preview: Preview,
@@ -188,9 +221,11 @@ async fn publish(
         return Err(capture_error(CaptureError::Cancelled));
     }
     let size = opened.size();
+    let sound = opened.sound();
     let started = ShareStarted {
         shows_this_app: opened.shows_this_app(),
         may_show_new_windows: opened.may_show_new_windows(),
+        sound: sound.as_ref().map(|sound| sound.of.clone()),
     };
     let encoding = screen_encoding(size.width, size.height);
     let resolution = VideoResolution {
@@ -201,7 +236,8 @@ async fn publish(
     let source = NativeVideoSource::new(resolution, true);
     let track =
         LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-    sent.publish(room, track, publish_options(encoding))
+    sent.picture
+        .publish(room, LocalTrack::Video(track), publish_options(encoding))
         .await
         .map_err(|e| CallError::Share(format!("couldn't send the share: {e}")))?;
     let out = FrameOut::new(
@@ -231,10 +267,12 @@ async fn publish(
         max_bitrate = encoding.max_bitrate,
         "sharing"
     );
+    sent.sound.offer(sound.map(|sound| sound.source));
     let published = Published {
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
+        _display: DisplayAwake::new("You're sharing your screen in a call"),
     };
     Ok((published, started))
 }

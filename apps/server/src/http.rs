@@ -37,6 +37,7 @@ use yapp_protocol::http::{
     SearchResponse, SendGifRequest, SetActivityRequest, SetPresenceRequest, SetRoleRequest,
     StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest,
 };
+use yapp_protocol::look::IconDto;
 use yapp_protocol::ping::VoicePingRequest;
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
@@ -474,26 +475,55 @@ pub async fn revoke_workspace_invite(
 
 /// What an invite is for, with or without a session, so the app can ask before joining.
 /// The invite page's rule and per-address limit; never uses the invite.
+async fn previewed(
+    state: &AppState,
+    client: &Client,
+    body: Result<Json<InvitePreviewRequest>, JsonRejection>,
+) -> Result<invites::Preview, AppError> {
+    let Json(req) = body.map_err(json_error)?;
+    state
+        .login_ip_limiter
+        .check(&crate::invite_page::limit_key(client))
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    invites::preview(&state.pool, &req.code, state.config.workspace_sign_up)
+        .await?
+        .ok_or(AppError::InvalidInvite)
+}
+
+/// `POST /v1/invites/preview`.
 pub async fn preview_invite(
     State(state): State<AppState>,
     client: Client,
     body: Result<Json<InvitePreviewRequest>, JsonRejection>,
 ) -> Result<Json<InvitePreviewResponse>, AppError> {
-    let Json(req) = body.map_err(json_error)?;
-    state
-        .login_ip_limiter
-        .check(&crate::invite_page::limit_key(&client))
-        .map_err(|r| AppError::RateLimited {
-            retry_after_s: r.0,
-            limit: None,
-        })?;
-    let preview = invites::preview(&state.pool, &req.code, state.config.workspace_sign_up)
-        .await?
-        .ok_or(AppError::InvalidInvite)?;
+    let preview = previewed(&state, &client, body).await?;
     Ok(Json(InvitePreviewResponse {
         workspace_name: preview.workspace_name,
         creates_accounts: preview.creates_accounts,
+        look: preview.look,
     }))
+}
+
+/// `POST /v1/invites/picture`: the picture on the icon of the workspace it joins, if it has
+/// one. Nothing on the way keeps it: the link may stop working any moment.
+pub async fn invite_picture(
+    State(state): State<AppState>,
+    client: Client,
+    body: Result<Json<InvitePreviewRequest>, JsonRejection>,
+) -> Result<(HeaderMap, Body), AppError> {
+    let icon = (previewed(&state, &client, body).await?.look).map(|look| look.icon);
+    let Some(IconDto::Picture { picture }) = icon else {
+        return Err(AppError::NotFound);
+    };
+    let (mut headers, file) = crate::looks::send_to_invited(&state, picture).await?;
+    headers.insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok((headers, file))
 }
 
 /// Join an invite's workspace with the signed-in account.
@@ -512,6 +542,9 @@ pub async fn join_workspace(
     )
     .await?;
     state.access_changed(&[session.user.id]).await;
+    if joined.newly {
+        state.members_changed(joined.workspace);
+    }
     crate::peace::suggest_after_join(&state, joined.workspace).await;
     Ok(Json(JoinWorkspaceResponse {
         workspace_id: joined.workspace,
@@ -563,6 +596,9 @@ pub async fn register(
         features.onboarding,
     )
     .await?;
+    if let Some(workspace) = registered.workspace {
+        state.members_changed(workspace);
+    }
     Ok(Json(LoginResponse {
         token: registered.token,
         expires_at: registered.session.expires_at,
@@ -693,6 +729,7 @@ pub async fn list_workspaces(
         sign_up: state.config.workspace_sign_up && features.onboarding,
         moderation: features.moderation,
         welcome: features.welcome,
+        welcome_waits: features.welcome_to_do,
         voice_host: features.voice_host,
         channel_bans: features.channel_bans,
         channel_access: features.channel_access,
@@ -805,14 +842,22 @@ pub async fn create_workspace(
     state.limit_change(session.user.id)?;
     let me = session.user.id;
     let template = req.template.unwrap_or_default().template();
-    let id = workspaces::create_workspace(&state.pool, me, &name, template).await?;
-    state.access_changed(&[me]).await;
+    // Taken before the change: the hub won't let it undo a loss of access after it.
+    let as_of = std::time::Instant::now();
+    let id = workspaces::create_workspace(&state.pool, me, &name, template, req.look).await?;
     // A new workspace may make no sign-up links until an instance admin allows it.
-    let workspace = messaging::list_workspaces(&state.pool, me, messaging::Listing::default())
-        .await?
-        .into_iter()
-        .find(|w| w.id == id)
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("new workspace not listed")))?;
+    let listed = messaging::list_workspaces(&state.pool, me, messaging::Listing::default()).await;
+    let new = listed.map(|all| all.into_iter().find(|w| w.id == id));
+    // Nobody and nothing is in it yet, so there's nothing to connect afresh for.
+    match &new {
+        Ok(Some(workspace)) => {
+            let channels: Vec<ChannelId> = workspace.channels.iter().map(|c| c.id).collect();
+            state.access_grew(&[me], &channels, as_of);
+        }
+        _ => state.access_changed(&[me]).await,
+    }
+    let workspace =
+        new?.ok_or_else(|| AppError::Internal(anyhow::anyhow!("new workspace not listed")))?;
     Ok(Json(CreateWorkspaceResponse { workspace }))
 }
 
@@ -914,6 +959,7 @@ pub async fn remove_member(
         let changed =
             workspaces::remove_member(&state.pool, session.user.id, workspace, target).await?;
         state.access_changed(&[changed]).await;
+        state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -932,6 +978,7 @@ pub async fn ban_member(
         let changed =
             moderation::ban(&state.pool, session.user.id, workspace, target, &req.reason).await?;
         state.access_changed(&[changed]).await;
+        state.members_changed(workspace);
         Ok(StatusCode::NO_CONTENT)
     })
     .await

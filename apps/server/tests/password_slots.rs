@@ -12,7 +12,11 @@ use sqlx::PgPool;
 use support::{Ctx, PW};
 use tokio::sync::{Mutex, MutexGuard, OwnedSemaphorePermit};
 use yapp_server::app::Config;
+use yapp_server::password_slots::waiting::{self, Patience};
 use yapp_server::{invites, password_slots};
+
+/// How long something may take before it counts as never.
+const NEVER: Duration = Duration::from_secs(20);
 
 static TURN: Mutex<()> = Mutex::const_new(());
 
@@ -185,6 +189,7 @@ async fn waiting_for_a_slot_holds_no_lock_and_no_connection(pool: PgPool) {
     let c = Ctx::on_pool(one, Config::default()).await;
     let token = c.login("alice").await;
     let held = full().await;
+    let _patience = Patience::begin();
     let change = tokio::spawn(
         c.http
             .post(c.url("/v1/account/password"))
@@ -192,13 +197,20 @@ async fn waiting_for_a_slot_holds_no_lock_and_no_connection(pool: PgPool) {
             .json(&json!({ "current_password": PW, "new_password": "a brand new long password" }))
             .send(),
     );
-    tokio::time::sleep(password_slots::WAIT / 4).await;
+    let waits = async {
+        while waiting::count() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(NEVER, waits)
+        .await
+        .expect("the change asks for a slot");
     // The server's only connection is free for others, and so is the account's row.
     let others = c.get(&token, "/v1/account");
-    let r = tokio::time::timeout(password_slots::WAIT / 4, others)
+    let r = tokio::time::timeout(NEVER, others)
         .await
         .expect("answered while the change waits");
-    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.status(), StatusCode::OK, "without waiting for the change");
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE NOWAIT")
         .bind(c.s.alice.as_uuid())
@@ -206,10 +218,8 @@ async fn waiting_for_a_slot_holds_no_lock_and_no_connection(pool: PgPool) {
         .await
         .expect("the row isn't locked");
     tx.rollback().await.unwrap();
-    assert!(!change.is_finished());
+    assert_eq!(waiting::count(), 1, "the change still waits");
     drop(held);
-    let r = tokio::time::timeout(Duration::from_secs(5), change)
-        .await
-        .unwrap();
+    let r = tokio::time::timeout(NEVER, change).await.unwrap();
     assert_eq!(r.unwrap().unwrap().status(), StatusCode::NO_CONTENT);
 }

@@ -9,6 +9,7 @@ use yapp_protocol::http::{ProfileDto, UpdateProfileRequest};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::error::ClientError;
 use crate::paths::attachments_dir;
+use crate::picture_notes::read_picture;
 
 type Result<T> = std::result::Result<T, ClientError>;
 
@@ -66,9 +67,10 @@ impl ClientHandle {
         Ok(profile)
     }
 
-    /// Set your picture or banner to the image at `path` (PNG, JPEG, GIF or WebP).
+    /// Set your picture or banner to the image at `path` (PNG, JPEG, GIF or WebP),
+    /// without its hidden notes.
     pub async fn set_profile_image(&self, which: ProfileImage, path: &Path) -> Result<ProfileDto> {
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = read_picture(path).await?;
         let profile = self
             .shared
             .api
@@ -93,12 +95,9 @@ impl ClientHandle {
     /// never changes under its id).
     pub async fn profile_image_file(&self, id: ProfileImageId) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("profile-{id}"));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let bytes = self.shared.api.download_profile_image(id).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.download_profile_image(id).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 
     /// Your change shows here at once, without waiting for the gateway's echo.

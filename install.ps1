@@ -18,6 +18,10 @@ function Install-Yapp {
     if (Get-Process -Name 'YAPP' -ErrorAction SilentlyContinue) {
         throw 'YAPP is open. Quit it, then run this again.'
     }
+    # The installer would close it, and the shell in it.
+    if (Get-Process -Name 'yapp-term' -ErrorAction SilentlyContinue) {
+        throw 'You have a terminal open that was shared with YAPP. Leave it with "exit", then run this again.'
+    }
 
     $releases = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=100"
     $newest = $releases | ForEach-Object {
@@ -48,6 +52,20 @@ function Install-Yapp {
         if ($setup.ExitCode -ne 0) { throw "The installer stopped with code $($setup.ExitCode)." }
     } finally {
         Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # 0.0.5 and older can't make the folder an update inside the app is downloaded to.
+    # Without it only that update fails, so nothing here stops the install.
+    if ($newest.Version -le [version]'0.0.5') {
+        try {
+            $data = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'yapp'
+            $first = -not (Test-Path $data)
+            New-Item -ItemType Directory -Force (Join-Path $data 'updates\downloads') | Out-Null
+            # What the app notes at a first start, which it tells by an empty folder.
+            if ($first) { [IO.File]::WriteAllText((Join-Path $data 'whats-new-seen'), "$($newest.Version)") }
+        } catch {
+            Write-Host "The folder for updates couldn't be made. If an update fails, run this again."
+        }
     }
 
     Write-Host "YAPP $($newest.Version) is installed. It's in your Start menu."

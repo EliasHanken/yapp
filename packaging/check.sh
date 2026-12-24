@@ -11,8 +11,9 @@ bash -n scripts/release-macos.sh
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
 bash -n scripts/linux-window-smoke.sh
+sh -n install.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
     say "shellcheck: ok"
 fi
 
@@ -132,6 +133,12 @@ assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
+# The app looks for yapp-term beside itself, whichever way it came.
+assert workflow.count("-p yapp-gpui -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
+assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
+assert "YAPP.exe yapp-term.exe)" in workflow, "the zip has yapp-term"
+assert "stat -c %s dist/windows/yapp-term.exe" in workflow, "yapp-term counts for the size"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
@@ -174,6 +181,34 @@ update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/
 update_env_check fail YAPP_UPDATE_KEY=$good_key
 update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key YAPP_UPDATE_NEXT_KEY=nope
 say "check-update-env.sh: ok"
+
+# The folder install.sh makes for an app that can't make it itself, in a home made here.
+homes=$(mktemp -d)
+update_folder() { # home, version
+    mkdir -p "$homes/$1"
+    HOME="$homes/$1" sh -euc "$(sed -n '/^make_update_folder() {$/,/^}$/p' install.sh); make_update_folder \"\$1\"" sh "$2"
+}
+app_data="Library/Application Support/yapp"
+update_folder new 0.0.5
+for made in "" /updates /updates/downloads; do
+    case $(ls -ld "$homes/new/$app_data$made") in
+        drwx------*) ;;
+        *) echo "install.sh: $app_data$made isn't there for this user only" >&2; exit 1 ;;
+    esac
+done
+[ "$(cat "$homes/new/$app_data/whats-new-seen")" = 0.0.5 ] ||
+    { echo "install.sh: a first install would be told what's new" >&2; exit 1; }
+mkdir -p "$homes/used/$app_data"
+update_folder used 0.0.4
+[ -d "$homes/used/$app_data/updates/downloads" ] && [ ! -e "$homes/used/$app_data/whats-new-seen" ] ||
+    { echo "install.sh: an app used before needs its folder and nothing else" >&2; exit 1; }
+update_folder later 0.0.6
+[ ! -e "$homes/later/Library" ] || { echo "install.sh: 0.0.6 makes its own folder" >&2; exit 1; }
+mkdir -p "$homes/odd/Library"
+touch "$homes/odd/Library/Application Support"
+update_folder odd 0.0.5 || { echo "install.sh: the folder failing stopped the install" >&2; exit 1; }
+rm -rf "$homes"
+say "install.sh's folder for updates: ok"
 
 if [ "$(uname)" = Darwin ]; then
     tmp=$(mktemp -d)

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use image::ImageError;
 use yapp_client_core::ProfileImage;
+use yapp_picture_size::{MAX_PIXELS, NotShown, shown};
 
 use super::DECODES;
 use super::rendition::{self, MAX_SOURCE_PIXELS, MAX_SOURCE_SIDE, RenditionError};
@@ -24,7 +25,10 @@ pub async fn refusal(path: PathBuf, which: ProfileImage) -> Option<String> {
             ProfileImage::Avatar => rendition::rendition(&bytes, TRIED_SIDE).map(drop),
             ProfileImage::Banner => rendition::upright(&bytes).map(drop),
         };
-        made.map_err(|e| in_words(&e))
+        made.map_err(|e| in_words(&e))?;
+        // The editor shows the file itself, every frame of it.
+        let whole = shown(std::io::Cursor::new(&bytes), MAX_PIXELS);
+        whole.map(drop).map_err(why_not_whole)
     });
     match tried.await {
         Ok(tried) => tried.err(),
@@ -33,7 +37,7 @@ pub async fn refusal(path: PathBuf, which: ProfileImage) -> Option<String> {
 }
 
 /// What's wrong with a picture and what to do about it.
-fn in_words(e: &RenditionError) -> String {
+pub(super) fn in_words(e: &RenditionError) -> String {
     const MEGA: u64 = 1_000_000;
     let most = MAX_SOURCE_PIXELS / MEGA;
     match e {
@@ -51,14 +55,31 @@ fn in_words(e: &RenditionError) -> String {
             "That picture is too large to show: {MAX_SOURCE_SIDE} pixels a side and {most} \
              megapixels are the most. Make it smaller, or pick another."
         ),
-        RenditionError::Decode(_) | RenditionError::Empty => {
-            "That picture can't be opened. It may be damaged: pick another.".to_owned()
+        RenditionError::Damaged | RenditionError::Decode(_) | RenditionError::Empty => {
+            DAMAGED.to_owned()
         }
     }
 }
 
+const DAMAGED: &str = "That picture can't be opened. It may be damaged: pick another.";
+
+/// What's wrong with a picture that can be made into a card's, and not shown whole.
+fn why_not_whole(why: NotShown) -> String {
+    match why {
+        NotShown::OtherKind | NotShown::Damaged => DAMAGED,
+        NotShown::TooLarge => {
+            "That picture moves for too long to show. Make it shorter or smaller, or pick another."
+        }
+        NotShown::OutOfTime => "That picture took too long to open. Try again, or pick another.",
+        NotShown::Unreadable(_) => "That picture couldn't be read. Try again, or pick another.",
+    }
+    .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
+    use yapp_picture_notes::{Kind, samples::cut_off};
+
     use super::super::rendition::tests::{png, png_claiming};
     use super::*;
 
@@ -73,6 +94,16 @@ mod tests {
             .build()
             .expect("a runtime");
         rt.block_on(refusal(path, which))
+    }
+
+    /// A small GIF of so many frames.
+    fn with_frames(frames: u16) -> Vec<u8> {
+        use image::codecs::gif::GifEncoder;
+        let mut gif = Vec::new();
+        let frames = (0..frames).map(|_| image::Frame::new(image::RgbaImage::new(2, 2)));
+        let written = GifEncoder::new(&mut gif).encode_frames(frames);
+        written.expect("a GIF");
+        gif
     }
 
     #[test]
@@ -101,6 +132,18 @@ mod tests {
             assert!(words.contains("PNG, JPEG, GIF or WebP"), "{words}");
             let broken = said(&png_claiming(300, 200), which).expect("refused");
             assert!(broken.contains("damaged"), "{broken}");
+            let broken = said(&cut_off(Kind::Gif), which).expect("refused");
+            assert!(broken.contains("damaged"), "{which:?}: {broken}");
+            let long = said(&with_frames(10_001), which).expect("refused");
+            assert!(long.contains("too long to show"), "{which:?}: {long}");
+            assert_eq!(said(&with_frames(150), which), None, "{which:?}");
+        }
+        for (why, words) in [
+            (NotShown::TooLarge, "too long to show"),
+            (NotShown::OutOfTime, "Try again"),
+            (NotShown::Unreadable(std::io::ErrorKind::Other), "Try again"),
+        ] {
+            assert!(why_not_whole(why).contains(words), "{why:?}");
         }
     }
 }

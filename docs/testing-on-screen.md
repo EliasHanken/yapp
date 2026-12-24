@@ -45,7 +45,7 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 > Start the sandbox on my second screen and test editing a message with a GIF: add text,
 > swap the GIF, remove it, save with Enter. Fix anything that's off.
 
-> Click through Settings and the members panel and tell me what looks wrong.
+> Click through Settings and a workspace's Run page and tell me what looks wrong.
 
 **The rules Claude follows here** (say them again if you set up your own):
 
@@ -70,6 +70,10 @@ anyone writing UI:
   instead, or type yourself:
   `target/debug/yapp-cli --server http://127.0.0.1:7292 --data-dir target/sandbox/bob send
   "Dev Collective/general" "hello"` (bob's folder exists once `sandbox.sh app bob` ran).
+- **The system's file dialogs** aren't part of the app, so the tools don't reach them. Start
+  the app with `YAPP_TEST_PICK=/path/a:/path/b` and it picks those files instead (all of them
+  for a message, else the next one each time); with `YAPP_TEST_SAVE=/folder` it saves there.
+  Debug builds only; see [running.md](running.md).
 - **Keys go to the app only while it has focus**; in the background some keys are lost.
 - **Two sandbox windows share the app's identity**, so tools may find only one. Test one
   account at a time, or capture a window by its process id (the pid files in

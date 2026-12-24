@@ -136,6 +136,7 @@ async fn fixture() -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -144,8 +145,10 @@ async fn fixture() -> Fx {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )

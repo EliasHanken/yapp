@@ -1,6 +1,6 @@
 [package]
 name = "yapp-server"
-version = "0.0.5"
+version = "0.0.7"
 description = "YAPP application server: HTTP API, realtime gateway, auth and persistence."
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,8 @@ yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-official-bots = { path = "../../crates/official-bots" }
 # Reads the recording in a voice message; no codec.
 yapp-ogg-opus = { path = "../../crates/ogg-opus" }
+yapp-picture-notes = { path = "../../crates/picture-notes" }
+yapp-picture-size = { path = "../../crates/picture-size" }
 anyhow = "1"
 argon2 = "0.6"
 base64 = "0.23"
@@ -43,7 +45,6 @@ tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 # Trusted reverse proxy ranges (`--trusted-proxy`); already in the tree through reqwest.
 ipnet = "2"
-imagesize = "0.14"
 tower-http = { version = "0.7", features = ["timeout"] }
 time = "0.3"
 tokio = { version = "1", features = ["full"] }
@@ -97,6 +98,10 @@ name = "mcp"
 path = "tests/mcp.rs"
 
 [[test]]
+name = "new_databases"
+path = "tests/new_databases.rs"
+
+[[test]]
 name = "passkeys"
 path = "tests/passkeys.rs"
 
@@ -117,6 +122,7 @@ name = "webhooks"
 path = "tests/webhooks.rs"
 
 [dev-dependencies]
+yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
 futures-util = "0.3"
 proptest = "1"
 tempfile = "3"

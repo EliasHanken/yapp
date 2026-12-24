@@ -17,12 +17,12 @@
 
 mod bar;
 mod bubble;
-mod devices;
+pub(crate) mod devices;
 mod listening;
-mod patience;
+pub(crate) mod patience;
 mod playing;
 #[cfg(any(test, debug_assertions))]
-mod pretend;
+pub(crate) mod pretend;
 mod recording;
 mod sending;
 #[cfg(test)]
@@ -76,7 +76,7 @@ const CALL_FADES: Duration = Duration::from_millis(150);
 
 /// What just stopped playing is in the air for this long yet, and in what the microphone
 /// is about to give.
-const LAST_SOUND: Duration = Duration::from_millis(300);
+pub(crate) const LAST_SOUND: Duration = Duration::from_millis(300);
 
 /// What to do about a microphone that gives nothing.
 const NOTHING_HEARD: &str = "No sound came from your microphone. Check that YAPP may use it in \
@@ -160,15 +160,6 @@ impl UnderWay {
     }
 }
 
-/// Work for the server, stopped when this is dropped, as signing out does.
-struct Job(tokio::task::AbortHandle);
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 impl VoiceMessages {
     pub(crate) fn new(client: &ClientHandle, main_button: FocusHandle) -> VoiceMessages {
         VoiceMessages {
@@ -222,6 +213,12 @@ impl VoiceMessages {
         let voice = self.now.as_ref().filter(|v| v.timeline == timeline)?;
         Some(&voice.stage)
     }
+}
+
+/// A voice message where a few words stand in for it.
+pub(crate) fn said(voice: VoiceDto) -> String {
+    let length = Duration::from_millis(voice.duration_ms.into());
+    format!("Voice message, {}", bar::total(length))
 }
 
 /// What a screen reader calls a voice message among other words.
@@ -678,9 +675,10 @@ impl Shell {
         }
     }
 
-    /// Why unmuting doesn't let the call hear you yet, if it doesn't.
+    /// Why unmuting doesn't let the call hear you yet, if it doesn't: a voice message, or a
+    /// sound you hear for yourself.
     pub(crate) fn unmuted_for_later(&self) -> Option<&'static str> {
-        Some(match self.voice_messages.call_quiet()? {
+        Some(match self.client.call_quiet()? {
             CallQuiet::Everything => "The call can't hear you until you stop recording",
             CallQuiet::Microphone => "The call can't hear you until you stop listening",
         })

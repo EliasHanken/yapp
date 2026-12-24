@@ -1,6 +1,7 @@
 //! Voice settings for this device, in sections: Input (the microphone, its meter and
 //! "Test my mic"), Output (the speakers), Noise suppression, Mode (open mic or
-//! push-to-talk and its key) and Advanced (input sensitivity), folded away at first.
+//! push-to-talk and its key), Calls (leaving one you're alone in) and Advanced (input
+//! sensitivity), folded away at first.
 //!
 //! The microphone is opened for the meter while this page is open, and closed as it
 //! closes ([`VoicePage::closed`]); the page says so, as the system may show it in use.
@@ -20,7 +21,7 @@ use gpui::{
     Styled as _, Subscription, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::VoiceInput;
-use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind};
+use yapp_client_core::call::{AudioDeviceId, DeviceChoice, DeviceKind, DulledHeadset};
 
 use super::check::Check;
 use super::{SettingsPanel, SettingsTab};
@@ -29,7 +30,7 @@ use crate::errors;
 use crate::form;
 use crate::push_to_talk::key_label;
 use crate::segmented::{segment, segmented};
-use crate::settings::find::{Findable as _, available};
+use crate::settings::find::{Findable as _, LEAVE_WHEN_ALONE, available};
 use crate::theme::Theme;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
@@ -109,7 +110,7 @@ const DROPDOWN_SUBS: usize = 2;
 
 /// Why picking a device didn't work: one that went away between listing and the click
 /// is named as a device, not as something you lost access to.
-fn device_error(e: &yapp_client_core::ClientError) -> String {
+pub(crate) fn device_error(e: &yapp_client_core::ClientError) -> String {
     match e {
         yapp_client_core::ClientError::NotFound => {
             "That device isn't connected now. Pick another.".into()
@@ -150,16 +151,9 @@ fn talk_key_row(capturing: bool, key: Option<&str>) -> (String, bool) {
 const MIC_IN_USE_NOTE: &str = "The meter listens to your microphone while this page is open, \
      so your system may show it in use.";
 
-/// Under Input, on macOS: why a Bluetooth headset sounds worse while its microphone is
-/// on. macOS switches it to its call mode, mono and lower quality, until the microphone
-/// is let go; nothing YAPP can change.
-pub(super) const BLUETOOTH_NOTE: &str = "Bluetooth headsets switch to call quality (mono) \
-     while their microphone is in use. That's macOS; use another microphone to keep stereo.";
-
-/// The Bluetooth note, on `macos` only.
-pub(super) fn bluetooth_note(macos: bool) -> Option<&'static str> {
-    macos.then_some(BLUETOOTH_NOTE)
-}
+/// Under Calls: when you leave one by yourself.
+const ALONE: &str = "Two minutes after the others have left, or after ten if nobody came. \
+                     The call tells you half a minute before, so you can stay.";
 
 /// Under Output: what making everyone equally loud does, and what it leaves alone.
 const EVEN_VOICES: &str = "Turns quiet people up and loud people down, only for you. Shared \
@@ -237,7 +231,7 @@ impl SettingsPanel {
 
     /// Open the meter and check on the devices picked now, unless they're already.
     fn sync_check(&mut self, cx: &mut Context<Self>) {
-        if self.tab != SettingsTab::Voice {
+        if self.frame.tab != SettingsTab::Voice {
             return;
         }
         let Some(sensitivity) = self.voice.sensitivity.clone() else {
@@ -423,14 +417,42 @@ impl SettingsPanel {
                     .clone()
                     .map(|check| div().pl(LABEL_WIDTH + Theme::space(3)).child(check)),
             )
-            .children(bluetooth_note(cfg!(target_os = "macos")).map(|note| {
-                caption(note, &t)
-                    .id("voice-bluetooth-note")
-                    .role(Role::Label)
-                    .aria_label(note)
-                    .when(listed, |d| d.pl(LABEL_WIDTH + Theme::space(3)))
-            }))
+            .children(
+                (devices.dulled_headset()).map(|dulled| self.render_dulled_headset(dulled, cx)),
+            )
             .into_any_element()
+    }
+
+    /// Why your Bluetooth headset sounds worse than it can, and the way out of it: the
+    /// computer's own microphone, if it has one.
+    fn render_dulled_headset(&self, dulled: DulledHeadset<'_>, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let note = devices::dulled_note(dulled.headset);
+        div()
+            .pl(LABEL_WIDTH + Theme::space(3))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.0))
+            .child(
+                caption(note.clone(), &t)
+                    .id("voice-dulled-headset")
+                    .role(Role::Label)
+                    .aria_label(note),
+            )
+            .children(dulled.instead.map(|microphone| {
+                let id = microphone.id.clone();
+                form::link(
+                    "voice-computer-microphone",
+                    format!("Use {}", microphone.name),
+                    t.colors.accent_text,
+                    &t,
+                )
+                .debug_selector(|| "voice-computer-microphone".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.choose_device(DeviceKind::Input, Some(id.clone()), cx)
+                }))
+            }))
     }
 
     fn render_output(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -464,6 +486,34 @@ impl SettingsPanel {
             },
             cx,
         )
+    }
+
+    /// Whether you leave a call by yourself once you're alone in it.
+    fn render_alone(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.client.leaves_when_alone();
+        let leaves = self.check_row(
+            Check {
+                id: "voice-leave-when-alone",
+                label: LEAVE_WHEN_ALONE,
+                detail: ALONE,
+                checked: on,
+                enabled: true,
+            },
+            |this, on, cx| {
+                let client = this.client.clone();
+                let job = (this.rt).spawn(async move { client.set_leaves_when_alone(on).await });
+                this.after_voice_change(job, voice_error, cx);
+            },
+            cx,
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(3))
+            .child(section_label("Calls", &t))
+            .child(leaves)
+            .into_any_element()
     }
 
     /// Open mic or push to talk, with the key for the latter.
@@ -547,6 +597,7 @@ impl SettingsPanel {
         sections.extend([
             self.render_noise(cx),
             self.render_mode(cx),
+            self.render_alone(cx),
             self.render_advanced(cx),
         ]);
         div()
@@ -576,12 +627,6 @@ mod tests {
             ("Press a key… (Escape cancels)".to_owned(), false),
             "while waiting for a key, only Escape backs out"
         );
-    }
-
-    #[test]
-    fn the_bluetooth_note_is_for_macos_only() {
-        assert_eq!(bluetooth_note(true), Some(BLUETOOTH_NOTE));
-        assert_eq!(bluetooth_note(false), None);
     }
 
     #[test]

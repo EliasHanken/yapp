@@ -14,6 +14,7 @@ mod forum;
 mod friends;
 mod ids;
 mod known;
+mod look;
 mod lookalike;
 mod mention;
 mod model;
@@ -27,6 +28,7 @@ mod role_look;
 mod rooms;
 mod scheduling;
 mod section;
+mod sound;
 mod standing;
 mod sticker;
 mod switch;
@@ -57,11 +59,16 @@ pub use friends::{
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
     DeliveryId, FriendRequestId, HeldMessageId, IdParseError, InstallationId, InteractionId,
-    InviteId, MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId, ReportId,
-    RoleId, ScheduledMessageId, SectionId, SessionId, StickerId, TerminalId, UserId, WebhookId,
-    WordFilterEntryId, WorkspaceId,
+    InviteId, LookPictureId, MessageId, PasskeyId, PollOptionId, ProfileImageId, RecoveryBatchId,
+    ReportId, RoleId, ScheduledMessageId, SectionId, SessionId, SoundId, StickerId, TerminalId,
+    UserId, WebhookId, WordFilterEntryId, WorkspaceId, spread,
 };
 pub use known::Known;
+pub use look::{
+    BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, IconEmoji, IconLetters, IconShape, IconTextError,
+    LAST_LOOK_DAYS, MAX_BANNER_BYTES, MAX_ICON_BYTES, MAX_ICON_LETTERS, MAX_LOOK_CHANGES_PER_HOUR,
+    MAX_NEW_NAMES_PER_DAY, made_up_look,
+};
 pub use mention::{
     MAX_MENTIONED, mention_at, mention_being_typed, mention_spans, mentioned_names, mentions,
 };
@@ -88,6 +95,7 @@ pub use scheduling::{
     MAX_REMINDERS, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PER_AUTHOR, SendAtError, check_send_at,
 };
 pub use section::{MAX_SECTION_NAME_CHARS, SectionName, SectionNameError};
+pub use sound::{MAX_SOUND_NAME_CHARS, MAX_SOUNDS_PER_WORKSPACE, SoundName, SoundNameError};
 pub use standing::{Level, MAX_CUSTOM_ROLES, MAX_ROLES_PER_PERSON, Standing};
 pub use sticker::{
     MAX_PERSONAL_STICKERS, MAX_STICKER_BYTES, MAX_STICKERS_PER_WORKSPACE, StickerName,
@@ -105,5 +113,5 @@ pub use text::{
 pub use tone::Tone;
 pub use welcome::{
     Description, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_LINES, MAX_RULES_CHARS, MAX_RULES_LINES,
-    MAX_SUGGESTED_CHANNELS, Rules, WelcomeTextError,
+    MAX_SUGGESTED_CHANNELS, MAX_TO_DO_CHARS, Rules, ToDo, WelcomeTextError,
 };

@@ -24,6 +24,7 @@ use yapp_client_core::call::{TerminalStop, YourTerminal};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
+use crate::ended_unseen::Shown;
 use crate::errors;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
@@ -107,6 +108,12 @@ pub(crate) fn strip(
     })
 }
 
+/// How wide the strip's words are before its buttons go below them.
+const WORDS_WIDE: f32 = 240.0;
+/// What of the window's height is left to the buttons and the chat at least, by words that
+/// scroll if there are more of them.
+const BESIDE_WORDS: f32 = 140.0;
+
 /// Everyone who watches, by name, however many: you should know who sees it.
 fn watched_by(names: &[String]) -> String {
     match names {
@@ -139,26 +146,6 @@ pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<Str
     })
 }
 
-/// Why your terminal isn't shared any more after the app went `away`, if it ends then. A
-/// closed window leaves your terminal in front of you, so that doesn't end it.
-fn put_away_note(away: PutAway) -> Option<&'static str> {
-    Some(match away {
-        PutAway::WindowClosed => return None,
-        PutAway::ScreenLocked => {
-            "Your terminal stopped being shared when the screen locked. To share it again, exit \
-             it and run yapp-term."
-        }
-        PutAway::Asleep => {
-            "Your terminal stopped being shared when the computer or its screen went to sleep. \
-             To share it again, exit it and run yapp-term."
-        }
-        PutAway::SwitchedUser => {
-            "Your terminal stopped being shared when you switched users or disconnected. To \
-             share it again, exit it and run yapp-term."
-        }
-    })
-}
-
 /// Everyone in `people`'s call who shares a terminal, but you: yours has the strip.
 fn sharers(people: &[VoiceStateDto], me: UserId) -> Vec<UserId> {
     let shares = |seat: &&VoiceStateDto| seat.terminal.is_some() && seat.user_id != me;
@@ -173,8 +160,6 @@ pub(crate) struct Terminals {
     /// Why yours isn't shared any more or couldn't be started, until you close it or share
     /// again.
     pub(crate) note: Option<String>,
-    /// Why you're about to read that it isn't, once it has ended ([`put_away_note`]).
-    put_away: Option<&'static str>,
     /// The strip's Share, which comes up by itself.
     share: Steady,
     /// Those you watch, by whose they are.
@@ -195,44 +180,50 @@ impl Shell {
         }
         let before = std::mem::replace(&mut self.terminals.yours, now);
         let now = &self.terminals.yours;
-        let away = match now {
-            YourTerminal::Stopped(_) => self.terminals.put_away.take(),
-            YourTerminal::Off | YourTerminal::Asking => {
-                self.terminals.put_away = None;
-                None
+        let unseen = &mut self.ended_unseen;
+        if matches!(now, YourTerminal::Off | YourTerminal::Asking) {
+            unseen.never_was(Shown::Terminal);
+        }
+        match now {
+            YourTerminal::Stopped(_) if unseen.ended(Shown::Terminal) => self.terminals.note = None,
+            YourTerminal::Stopped(_) | YourTerminal::Off => {
+                if let Some(note) = stop_note(&before, now) {
+                    self.terminals.note = Some(note);
+                }
             }
-            _ => None,
-        };
-        match away.map(str::to_owned).or_else(|| stop_note(&before, now)) {
-            Some(note) => self.terminals.note = Some(note),
-            None if !matches!(now, YourTerminal::Stopped(_) | YourTerminal::Off) => {
-                self.terminals.note = None
+            _ => {
+                self.terminals.note = None;
+                unseen.on_again(Shown::Terminal);
             }
-            None => {}
         }
     }
 
     /// The app went `away` from your sight: your terminal isn't shared any more, if it was,
-    /// and you read why when you're back. The question ends too: a yes just before may still
-    /// be on its way.
+    /// and you read why when you're back. A closed window leaves your terminal in front of
+    /// you, so that doesn't end it. The question ends too: a yes just before may still be on
+    /// its way.
     pub(crate) fn terminal_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
         let shared = matches!(
             self.client.your_terminal(),
             YourTerminal::Asking | YourTerminal::Starting | YourTerminal::On { .. }
         );
-        let Some(why) = put_away_note(away).filter(|_| shared) else {
+        if away == PutAway::WindowClosed || !shared {
             return;
-        };
+        }
         // The news of it may not have been here yet.
         self.your_terminal_changed();
-        self.terminals.put_away = Some(why);
+        self.ended_unseen.ending(Shown::Terminal, away);
         self.client.stop_terminal();
         cx.notify();
     }
 
     /// At the top of the main area, wherever you are: the question, or that your terminal
     /// is shared and with whom, or why it no longer is.
-    pub(crate) fn render_your_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_your_terminal(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = self.theme;
         let c = t.colors;
         let yours = self.client.your_terminal();
@@ -261,8 +252,13 @@ impl Shell {
             }));
         };
         let words = div()
-            .flex_1()
+            .id("your-terminal-words")
+            .flex_basis(px(WORDS_WIDE))
+            .flex_grow_1()
+            .flex_shrink_1()
             .min_w_0()
+            .max_h(window.viewport_size().height - px(BESIDE_WORDS))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
@@ -281,6 +277,7 @@ impl Shell {
                 true => secondary_button("terminal-stop", label, &t),
                 false => danger_button("terminal-stop", label, &t),
             };
+            let button = button.debug_selector(|| "terminal-stop".to_owned());
             button.flex_none().on_click(cx.listener(|this, _, _, cx| {
                 this.client.stop_terminal();
                 cx.notify();
@@ -321,9 +318,26 @@ impl Shell {
             .bg(c.accent_pill)
             .text_size(px(t.size.small))
             .child(icon(Icon::Terminal, 16.0, c.accent))
-            .child(words)
-            .children(stop)
-            .children(share);
+            .child(
+                // The buttons go below the words where there isn't room for both.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .child(words)
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(Theme::space(2))
+                            .ml_auto()
+                            .children(stop)
+                            .children(share),
+                    ),
+            );
         Some(bar.into_any_element())
     }
 

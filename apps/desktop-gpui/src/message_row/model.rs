@@ -4,6 +4,7 @@
 
 use crate::icons::Icon;
 use crate::keys;
+use crate::reminders::menu::RemindAction;
 
 /// Which hover actions a message row offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,8 +152,10 @@ pub enum MoreAction {
     MarkUnread,
     CopyText,
     Forward,
-    /// Opens the menu's Remind me page.
+    /// Opens the submenu of when to.
     RemindMe,
+    /// Something in that.
+    Remind(RemindAction),
     Report,
     /// Copy link to the message.
     CopyLink,
@@ -174,9 +177,10 @@ pub enum MoreGroup {
 impl MoreAction {
     pub fn group(self) -> MoreGroup {
         match self {
-            MoreAction::MarkUnread | MoreAction::Forward | MoreAction::RemindMe => {
-                MoreGroup::Everyday
-            }
+            MoreAction::MarkUnread
+            | MoreAction::Forward
+            | MoreAction::RemindMe
+            | MoreAction::Remind(_) => MoreGroup::Everyday,
             MoreAction::CopyText | MoreAction::CopyLink => MoreGroup::Copy,
             MoreAction::Edit | MoreAction::OnlyLinks => MoreGroup::Settings,
             MoreAction::Report | MoreAction::Delete => MoreGroup::Danger,

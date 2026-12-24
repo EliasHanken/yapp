@@ -60,7 +60,7 @@ impl CardAction {
 }
 
 /// The buttons at the end of `person`'s card, seen by `viewer`. Calls are offered only
-/// when `can_call` (connected, not the offline fixture); Add friend beside them when
+/// when `can_call` ([`crate::calls::offers_call`]); Add friend beside them when
 /// you aren't friends and neither has asked (`friend`, `None` where friends aren't
 /// offered). The card's friend line has the other states' action, and their voice room
 /// its own Join.

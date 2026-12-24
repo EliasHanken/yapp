@@ -1,9 +1,10 @@
 //! One call: a LiveKit room with our microphone track published, and a screen share
 //! ([`crate::share`]) and a camera ([`crate::camera`]) when asked. The room subscribes
-//! to nothing by itself: audio is subscribed as it's published, others' shares and
-//! cameras once watched (received only while watched, see `crate::share::watch`).
+//! to nothing by itself: voices are subscribed to as they're published, others' shares
+//! (their sound too) and cameras once watched (received only while watched, see
+//! `crate::share::watch`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -20,10 +21,12 @@ use tokio::task::JoinHandle;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallError, CallEvent, CallEvents,
     CameraLook, CameraSetup, CaptureEnd, ChosenDevice, DeviceKind, DeviceSelection, HeardSpeaker,
-    MeasuredStats, MediaPass, NoiseFrames, PacketLine, PersonVolume, PreviewSize, SelfView,
-    ShareFrames, ShareStarted, ShareTarget, TileSize,
+    MeasuredStats, MediaPass, NoiseFrames, PacketLine, PersonVolume, PersonVolumes, PreviewSize,
+    SelfView, ShareFrames, ShareStarted, ShareTarget, ShareVolume, SoundRoute, SoundToPlay,
+    TileSize,
 };
 
+use crate::arriving::{keep_claimed, silenced, silent_until_ours, wanted};
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::even::{EvenVoices, is_voice};
@@ -34,17 +37,22 @@ use crate::noise::{CallNoise, CaptureNoise, Chain, SetChain};
 use crate::own_volumes::OwnVolumes;
 use crate::packets::{self, Packets};
 use crate::playout::{self, DeviceSpeakers, Follower};
+use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
-use crate::share::Sharer;
-use crate::share::watch::{Watchers, ask_again, hear_everyone};
+use crate::share::sound::{ShareSounds, is_share_sound};
+use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::share::{OwnSound, Sharer};
+use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
 use crate::{Audio, LiveKitEngine};
 
 mod fresh_start;
+mod held_rights;
 mod leaving;
 mod microphone;
 
-use microphone::{InCall, Microphone, may_speak};
+use held_rights::{After, HeldRights, May};
+use microphone::{InCall, Microphone};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -63,6 +71,8 @@ pub(crate) struct LiveKitCall {
     follower: JoinHandle<()>,
     /// Brings the microphone back if a reconnect lost it.
     keeper: JoinHandle<()>,
+    /// Brings back a voice, or a share's sound, whose arrival we weren't told of.
+    claimer: JoinHandle<()>,
     /// Tells client-core whether you are speaking, measured here.
     meter: JoinHandle<()>,
     /// Headless only: sends what [`headless::Headless::say`] says, and hands what is
@@ -88,8 +98,12 @@ pub(crate) struct LiveKitCall {
     sharer: Sharer,
     /// Others' shares and cameras you watch.
     watchers: Arc<Watchers>,
+    /// The sound of the shares you watch.
+    share_sounds: Arc<ShareSounds>,
     /// Makes everyone equally loud.
     voices: Arc<EvenVoices>,
+    /// The soundboard's sounds in it.
+    sounds: CallSounds,
     /// Whom you hear, and how loud each is for you.
     own_volumes: Arc<OwnVolumes>,
     /// Your camera, if this engine has one.
@@ -115,6 +129,7 @@ impl LiveKitCall {
         engine: LiveKitEngine,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         selection: DeviceSelection,
         events: CallEvents,
     ) -> Result<(Self, DevicesAtStart), CallError> {
@@ -123,6 +138,9 @@ impl LiveKitCall {
             screens,
             cameras,
             voices,
+            share_ear,
+            #[cfg(test)]
+            share_witness,
         } = engine;
         voices.set_on(controls.even_voices);
         // For the log line once connected: where a join's time goes on this device.
@@ -188,6 +206,7 @@ impl LiveKitCall {
         if pass.microphone {
             options.publish_tracks = vec![(LocalTrack::Audio(track), microphone_publish_options())];
         }
+        silent_until_ours();
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
             .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
@@ -211,7 +230,11 @@ impl LiveKitCall {
         voices.enter(&room.name());
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
-        let own_volumes = Arc::new(OwnVolumes::new(controls.deafened));
+        let own_volumes = Arc::new(OwnVolumes::new(controls.deafened, people));
+        let share_sounds = ShareSounds::new(controls.deafened, share_ear);
+        #[cfg(test)]
+        let share_sounds = share_sounds.witnessed_by(share_witness);
+        let share_sounds = Arc::new(share_sounds);
         let ears = Arc::new(Mutex::new(Vec::new()));
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
@@ -240,10 +263,21 @@ impl LiveKitCall {
         let measured = microphone.0.clone();
         let meter = meter::watch(move || measured.track(), events.clone());
         let keeper = tokio::spawn(microphone.0.clone().keep(room.clone(), events.clone()));
+        let claimer = tokio::spawn({
+            let (room, share_sounds) = (room.clone(), share_sounds.clone());
+            let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
+                always_heard(track) || share_sounds.wants(track, by)
+            };
+            keep_claimed(move || wanted(&room, &is_wanted), silenced)
+        });
         let events_for_share = events.clone();
         let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
-        let sent = [Some(&sharer.sent), camera.as_ref().map(|c| &c.sent)];
+        let sent = [
+            Some(&sharer.sent.picture),
+            Some(sharer.sent.sound.sent()),
+            camera.as_ref().map(|c| &c.sent),
+        ];
         let follower = tokio::spawn(follow(
             room.clone(),
             room_events,
@@ -255,10 +289,14 @@ impl LiveKitCall {
                 }),
                 voices: voices.clone(),
                 own_volumes: own_volumes.clone(),
+                share_sounds: share_sounds.clone(),
             },
             watchers.clone(),
-            microphone.0.clone(),
-            sent.into_iter().flatten().cloned().collect(),
+            Sending {
+                microphone: microphone.0.clone(),
+                share_sound: sharer.sent.sound.clone(),
+                sent: sent.into_iter().flatten().cloned().collect(),
+            },
         ));
         let (platform, at_start) = match devices {
             Some(opened) => (Some(opened.platform), opened.at_start),
@@ -268,12 +306,19 @@ impl LiveKitCall {
             camera,
             sharer,
             watchers,
+            share_sounds,
             voices,
+            sounds: CallSounds::new({
+                // A sound that plays doesn't keep the room.
+                let room = Arc::downgrade(&room);
+                move || room.upgrade().is_some_and(|room| hears_someone(&room))
+            }),
             own_volumes,
             room,
             microphone,
             follower,
             keeper,
+            claimer,
             meter,
             mouth,
             ears,
@@ -289,13 +334,16 @@ impl LiveKitCall {
     }
 
     fn stop_tasks(&self) {
+        self.sounds.end();
         self.sharer.drop_share();
         if let Some(camera) = &self.camera {
             camera.drop_camera();
         }
         self.watchers.clear();
+        self.share_sounds.clear();
         self.follower.abort();
         self.keeper.abort();
+        self.claimer.abort();
         self.meter.abort();
         self.noise_watch.abort();
         for task in [&self.watcher, &self.playout].into_iter().flatten() {
@@ -318,10 +366,15 @@ impl Call for LiveKitCall {
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
         self.own_volumes.deafen(&self.room, controls.deafened);
+        self.share_sounds.deafen(&self.room, controls.deafened);
     }
 
     fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
         self.own_volumes.set(&self.room, identity, volume);
+    }
+
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        Box::pin(self.sounds.clone().play(sound))
     }
 
     fn bring_microphone_back(&self) {
@@ -390,7 +443,11 @@ impl Call for LiveKitCall {
                 .map_err(|e| CallError::Stats(e.to_string()))?;
             // Your camera's video isn't your share's: left out, as others' are (`owners`).
             let sent = without_camera(&room, session.publisher_stats);
-            let lists = [sent.as_slice(), session.subscriber_stats.as_slice()];
+            // How good the call is goes by voices: a game's sound is no part of that.
+            let sounds = share_sound_tracks(&room);
+            let lists =
+                [sent, session.subscriber_stats].map(|list| stats::without_sounds(list, &sounds));
+            let lists = lists.each_ref().map(Vec::as_slice);
             let mut totals = totals.lock().unwrap_or_else(|p| p.into_inner());
             let at = Instant::now();
             let (cameras, camera_totals) = stats::cameras(&lists, &camera_owners, &totals, at);
@@ -418,14 +475,28 @@ impl Call for LiveKitCall {
         Box::pin(stopping)
     }
 
+    fn share_sound(&self, on: bool) {
+        self.sharer.share_sound(self.room.clone(), on);
+    }
+
+    fn hold_back(&self, held: bool) {
+        self.sharer.sent.sound.hold_back(self.room.clone(), held);
+    }
+
     fn watch(&self, identity: &str, frames: ShareFrames) {
         self.watchers
             .watch(&self.room, identity, TrackSource::Screenshare, None, frames);
+        self.share_sounds.open(&self.room, identity, true);
     }
 
     fn unwatch(&self, identity: &str) {
+        self.share_sounds.open(&self.room, identity, false);
         self.watchers
             .unwatch(&self.room, identity, TrackSource::Screenshare);
+    }
+
+    fn set_share_volume(&self, identity: &str, volume: ShareVolume) {
+        self.share_sounds.set_volume(&self.room, identity, volume);
     }
 
     fn preview(&self, preview: Option<(PreviewSize, ShareFrames)>) {
@@ -510,13 +581,15 @@ impl Drop for LiveKitCall {
 /// Who sends each remote track, audio or video, by the track's id (what libwebrtc's
 /// stats call its `trackIdentifier`). Shares only while watched: an unwatched one stays
 /// subscribed, paused (`crate::share::watch`), and isn't one you receive. Cameras not
-/// at all: the stats measure shares, and don't tell a camera from one yet.
+/// at all: the stats measure shares, and don't tell a camera from one yet. Nor a share's
+/// sound: how well you hear someone is about their voice.
 fn owners(room: &Room, watchers: &Watchers) -> HashMap<String, String> {
     let mut owners = HashMap::new();
     for person in room.remote_participants().values() {
         for publication in person.track_publications().values() {
             let source = publication.source();
             if source == TrackSource::Camera
+                || is_share_sound(source)
                 || source == TrackSource::Screenshare
                     && !watchers.watches(person.identity().as_str(), source)
             {
@@ -567,6 +640,26 @@ fn without_camera(room: &Room, stats: Vec<RtcStats>) -> Vec<RtcStats> {
         .collect()
 }
 
+/// The sound of every share in `room`, yours too, by the track's id.
+fn share_sound_tracks(room: &Room) -> HashSet<String> {
+    let ours = room.local_participant().track_publications().into_values();
+    let ours = ours.filter(|p| is_share_sound(p.source()));
+    let ours = ours.filter_map(|p| p.track().map(|t| t.rtc_track().id()));
+    let people = room.remote_participants().into_values();
+    let theirs = people.flat_map(|person| person.track_publications().into_values());
+    let theirs = theirs.filter(|p| is_share_sound(p.source()));
+    let theirs = theirs.filter_map(|p| p.track().map(|t| t.rtc_track().id()));
+    ours.chain(theirs).collect()
+}
+
+/// Whether anyone's sound comes in from `room` now.
+fn hears_someone(room: &Room) -> bool {
+    let people = room.remote_participants().into_values();
+    people
+        .flat_map(|person| person.track_publications().into_values())
+        .any(|publication| matches!(publication.track(), Some(RemoteTrack::Audio(_))))
+}
+
 /// The others speaking now. Not the event's own list: LiveKit sends only the speakers
 /// whose level changed, and the SDK passes that on as if it were everyone (and the
 /// steadier voices drop out). It does keep each person's latest word on them, which is
@@ -587,6 +680,15 @@ struct Hearing {
     ears: Option<Ears>,
     voices: Arc<EvenVoices>,
     own_volumes: Arc<OwnVolumes>,
+    share_sounds: Arc<ShareSounds>,
+}
+
+/// What you send in the call.
+struct Sending {
+    microphone: Microphone,
+    share_sound: OwnSound,
+    /// Everything but the microphone.
+    sent: Vec<Sent>,
 }
 
 /// Headless only: hands what each person says to the call's `hear`.
@@ -613,15 +715,27 @@ async fn follow(
     events: CallEvents,
     hearing: Hearing,
     watchers: Arc<Watchers>,
-    microphone: Microphone,
-    sent: Vec<Sent>,
+    sending: Sending,
 ) {
+    let Sending {
+        microphone,
+        share_sound,
+        sent,
+    } = sending;
+    let me = room.local_participant();
+    let mut rights = HeldRights::new(May::by(|source| allowed(&me, source)), me.sid());
     while let Some(event) = room_events.recv().await {
         if let Some(packet) = packets::received(&event) {
             events.send(packet);
             continue;
         }
         match event {
+            RoomEvent::TrackPublished {
+                publication,
+                participant,
+            } if is_share_sound(publication.source()) => {
+                hearing.share_sounds.published(&publication, &participant);
+            }
             RoomEvent::TrackPublished {
                 publication,
                 participant,
@@ -635,6 +749,14 @@ async fn follow(
                 publication,
                 participant,
             } => watchers.unsubscribed(&publication, &participant),
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                participant,
+            } if is_share_sound(publication.source()) => {
+                let sounds = &hearing.share_sounds;
+                sounds.subscribed(&track, &publication, &participant);
+            }
             RoomEvent::TrackSubscribed {
                 track,
                 publication,
@@ -664,27 +786,52 @@ async fn follow(
                 participant: Participant::Local(_),
                 permission,
             } => {
-                let may = permission.is_none_or(|may| {
-                    let sources = may.can_publish_sources().map(TrackSource::from);
-                    may_speak(may.can_publish, sources)
-                });
-                microphone.rights_changed(&room, may).await;
+                let may = rights.said(May::by(|source| {
+                    permission.as_ref().is_none_or(|may| {
+                        let sources = may.can_publish_sources().map(TrackSource::from);
+                        may_send(source, may.can_publish, sources)
+                    })
+                }));
+                follow_rights(&room, may, &microphone, &share_sound).await;
             }
             RoomEvent::ActiveSpeakersChanged { .. } => {
                 events.send(CallEvent::Speakers(others_speaking(&room)));
             }
-            RoomEvent::Reconnecting => events.send(CallEvent::Reconnecting),
+            RoomEvent::Reconnecting => {
+                rights.reconnecting();
+                events.send(CallEvent::Reconnecting);
+            }
             RoomEvent::Reconnected => {
+                match rights.reconnected(me.sid()) {
+                    After::AsBefore => {}
+                    After::Now(may) => {
+                        follow_rights(&room, may, &microphone, &share_sound).await;
+                    }
+                    After::Doubtful => {
+                        tracing::info!("back with more rights than before: a fresh pass will say");
+                        microphone.end();
+                        share_sound.fall_silent();
+                        events.send(CallEvent::Ended(CallEnd::Lost));
+                        return;
+                    }
+                }
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
                 ask_again(&room);
                 events.send(CallEvent::Reconnected);
-                for sent in sent.iter().filter(|sent| sent.is_lost(&room)) {
+                let lost: Vec<_> = sent.iter().filter(|sent| sent.is_lost(&room)).collect();
+                if (lost.iter()).any(|sent| sent.source() == TrackSource::Screenshare) {
+                    // The share is over, and its sound with it: not once more until that's
+                    // been dealt with.
+                    share_sound.fall_silent();
+                }
+                for sent in lost {
                     tracing::warn!(source = ?sent.source(), "not in the room after a reconnect");
                     if let Some(ended) = ended_by_reconnect(sent.source()) {
                         events.send(ended);
                     }
                 }
+                share_sound.reconnected(&room).await;
             }
             RoomEvent::Disconnected { reason } => {
                 events.send(CallEvent::Ended(end_of(reason.into())));
@@ -696,7 +843,16 @@ async fn follow(
     events.send(CallEvent::Ended(CallEnd::Lost));
 }
 
-/// What to say of a video from `source` that a reconnect left out of the room.
+/// Send what you `may`, and nothing else.
+async fn follow_rights(room: &Arc<Room>, may: May, microphone: &Microphone, sound: &OwnSound) {
+    let may_speak = may.send(TrackSource::Microphone);
+    microphone.rights_changed(room, may_speak).await;
+    let may_share_sound = may.send(TrackSource::ScreenshareAudio);
+    sound.rights_changed(room, may_share_sound).await;
+}
+
+/// What to say of a track from `source` that a reconnect left out of the room. Nothing of
+/// a share's sound, which is put back ([`OwnSound::reconnected`]).
 fn ended_by_reconnect(source: TrackSource) -> Option<CallEvent> {
     let why = "it couldn't be sent again after the connection dropped";
     let end = CaptureEnd::Failed(why.into());
@@ -831,6 +987,8 @@ fn without(message: &str, secret: &str) -> String {
 #[cfg(test)]
 mod fresh_start_tests;
 #[cfg(test)]
+mod held_rights_tests;
+#[cfg(test)]
 mod microphone_tests;
 #[cfg(test)]
 mod mute_tests;
@@ -840,6 +998,10 @@ mod receiving_tests;
 mod reconnect_tests;
 #[cfg(test)]
 mod relay;
+#[cfg(test)]
+mod share_sound_tests;
+#[cfg(test)]
+mod sounds_tests;
 #[cfg(test)]
 mod voices_tests;
 

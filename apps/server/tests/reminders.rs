@@ -113,16 +113,9 @@ fn changed(f: ServerFrame) -> Option<()> {
     matches!(f, ServerFrame::RemindersChanged).then_some(())
 }
 
-/// Wait up to `secs` for `check` to hold.
-async fn eventually<F: std::future::Future<Output = bool>>(
-    secs: u64,
-    mut check: impl FnMut() -> F,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "not in time");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+/// Wait for `check` to hold.
+async fn eventually(check: impl AsyncFnMut() -> bool) {
+    assert!(support::comes_true(check).await, "not in time");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -261,7 +254,7 @@ async fn only_if_nobody_replies_reminds_only_after_silence(pool: PgPool) {
 
     c.time_comes(&[answered.id, threaded.id, silent.id, plain.id])
         .await;
-    eventually(3, || async {
+    eventually(async || {
         let now = c.reminders(&alice).await;
         now.len() == 2 && now.iter().all(|r| r.due_since.is_some())
     })

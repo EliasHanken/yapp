@@ -19,6 +19,7 @@ use yapp_protocol::http::{ProfileDto, UserDto};
 use super::model::{self, CardAction, Opener, Reopen};
 use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
 use crate::avatar::BannerFile;
+use crate::calls::offers_call;
 use crate::room_row::join_word;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
@@ -493,7 +494,7 @@ impl Shell {
                     &mut s.profile_images
                 })
         });
-        let can_call = self.can_call();
+        let can_call = offers_call(&self.client, &latest);
         let me = self.client.user_id();
         let there = self.voice_room_of(latest.id);
         let joins =
@@ -616,41 +617,11 @@ impl Shell {
                     self.select_channel(room, cx);
                 }
             }
-            CardAction::Call => self.call_person(user.id, cx),
+            CardAction::Call => self.call_person(&user, cx),
             CardAction::More => self.open_card_more(user, menu_point(click), window, cx),
             CardAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             CardAction::SetRoles => self.toggle_roles_on_card(user.id, window, cx),
             CardAction::ShowInCommon | CardAction::ExplainRole(_) => {}
         }
-    }
-
-    /// Whether calling someone is worth offering: connected, and not the offline fixture.
-    pub(crate) fn can_call(&self) -> bool {
-        !self.fixture && self.connection == ConnectionState::Online
-    }
-
-    /// Open the one-to-one conversation with `user` (starting it if there is none) and
-    /// start a call in it, which rings them.
-    pub(crate) fn call_person(&mut self, user: yapp_domain::UserId, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let job = self
-            .rt
-            .spawn(async move { client.open_direct(&[user]).await });
-        cx.spawn(async move |this, cx| {
-            let opened = job.await;
-            let _ = this.update(cx, |this, cx| {
-                match opened {
-                    Ok(Ok(channel)) => {
-                        this.reload_workspaces();
-                        this.select_channel(channel, cx);
-                        this.place_call(channel, cx);
-                    }
-                    Ok(Err(e)) => this.show_failure(None, &e, cx),
-                    Err(e) => this.show_problem(format!("Couldn't start the call: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }

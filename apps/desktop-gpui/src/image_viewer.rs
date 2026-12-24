@@ -23,7 +23,7 @@ use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::{ClientError, Toward};
 use yapp_protocol::http::AttachmentDto;
 
-use crate::attachments::LocalFile;
+use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
 use crate::errors;
 use crate::form::{step_focus_within, trap_focus};
 use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
@@ -107,7 +107,7 @@ impl Shell {
             None => (Gallery::single(file), Beyond::nothing()),
         };
         let focus = cx.focus_handle();
-        let restore = window.focused(cx);
+        let restore = self.keys_to_give_back(window, cx);
         window.focus(&focus, cx);
         self.image_viewer = Some(ImageViewer {
             gallery,
@@ -175,7 +175,7 @@ impl Shell {
 
     /// An arrow button's press.
     fn arrow_pressed(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_image(toward, window, cx);
+        self.step_image(toward, false, window, cx);
         self.keep_keys_from_arrow(toward, window, cx);
     }
 
@@ -199,8 +199,12 @@ impl Shell {
     fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let centre = (0.0, 0.0);
         match ev.keystroke.key.as_str() {
-            key if keys::PICTURE_BEFORE.is(key) => self.step_image(Toward::Older, window, cx),
-            key if keys::PICTURE_AFTER.is(key) => self.step_image(Toward::Newer, window, cx),
+            key if keys::PICTURE_BEFORE.is(key) => {
+                self.step_image(Toward::Older, ev.is_held, window, cx)
+            }
+            key if keys::PICTURE_AFTER.is(key) => {
+                self.step_image(Toward::Newer, ev.is_held, window, cx)
+            }
             key if keys::PICTURE_LARGER.is(key) => {
                 self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f))
             }
@@ -393,7 +397,9 @@ impl Shell {
             Note::Failed(line) => outcome(Err(line.clone()), &t),
         });
         let path = self.local_file(&file, cx);
-        let failed = matches!(self.local_files.get(&file.id), Some(LocalFile::Failed));
+        let local = self.local_files.get(&file.id);
+        let damaged = matches!(local, Some(LocalFile::Damaged));
+        let failed = matches!(local, Some(LocalFile::Failed));
         let (left, top, w, h) = frame.map_or((0.0, 0.0, 1.0, 1.0), |f| f.placed(zoom));
         let switch = zoom_switch(frame, zoom);
         let percent = frame
@@ -485,7 +491,7 @@ impl Shell {
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .with_loading(|| div().child("Loading…").into_any_element())
-                    .with_fallback(|| div().child("Couldn't show this image").into_any_element()),
+                    .with_fallback(move || damaged_in_place(&t)),
             ),
             (None, true) => picture_box
                 .flex_col()
@@ -501,6 +507,13 @@ impl Shell {
                         }),
                     ),
                 ),
+            (None, false) if damaged => picture_box.child(
+                div()
+                    .id("viewer-damaged")
+                    .role(Role::Status)
+                    .aria_label(DAMAGED)
+                    .child(DAMAGED),
+            ),
             (None, false) => picture_box.child("Loading…"),
         };
         let arrow = |id: &'static str, glyph, label: &'static str, keys, toward| {

@@ -12,8 +12,8 @@ what stops them are rows T76–T79 of the [threat model](../security/threat-mode
 
 1. **The server.** Whoever runs it starts it with `--mcp` (or `YAPP_MCP=1`). Without
    it, tokens can't be made and every MCP request is answered `503`.
-2. **The workspace.** An owner or admin turns on **Settings › This workspace › AI
-   tools**. That page lists members' live tokens (whose, the name, when it was made,
+2. **The workspace.** An owner or admin turns it on under **Run …** in the
+   workspace's menu, on **AI tools**. That page lists members' live tokens (whose, the name, when it was made,
    when it ends, when it was last used, private channels or not) and can revoke any of
    them. It never shows what anyone's AI tool read or searched for.
 3. **You.** You make a token for that workspace in **Settings › You › AI tools**.
@@ -156,8 +156,8 @@ apps/cli`), or put its full path in `command`.
 
 - **Yourself:** **Settings › You › AI tools**, then **Revoke** beside the token, or
   **Revoke all**. It stops working from your AI tool's next request.
-- **A workspace admin** can revoke any member's token on **Settings › This workspace ›
-  AI tools**. Turning that switch **off** ends every member's token for the workspace
+- **A workspace admin** can revoke any member's token on the workspace's
+  own **AI tools** page (its menu › Run …). Turning that switch **off** ends every member's token for the workspace
   at once, for good; turning it on again starts with none.
 - **On their own**, tokens end when they expire, when you change your password or use
   a recovery code, when you ask to delete your account, and when you leave the

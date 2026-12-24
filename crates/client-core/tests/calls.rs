@@ -9,11 +9,14 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`,
+//! and leaving by yourself once you're alone `calls/alone.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod alone;
 mod hosted;
 mod person_volume;
+mod sounds;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -29,9 +32,10 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceKind, DeviceSelection, HeardSpeaker, MeasuredPerson,
-    MeasuredStats, MediaPass, MicrophoneState, NoiseFrames, PersonDelay, PersonStats, PersonVolume,
-    Reception, Speaker, VoiceDelays,
+    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection,
+    HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
+    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, SoundRoute, SoundToPlay,
+    Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -99,9 +103,15 @@ struct Placed {
     /// Each switch asked for, whether it worked or not.
     switches: Vec<(DeviceKind, Option<String>)>,
     hung_up: bool,
+    /// A sound of its own wasn't stopped when it was hung up.
+    left_sounding: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
-    /// How loud it was told to play each person, in order.
+    /// The soundboard's sounds it was given.
+    sounds: Vec<SoundToPlay>,
+    /// How loud it was told to play whom before it heard anyone.
+    people: Vec<(String, PersonVolume)>,
+    /// The same, and each change.
     volumes: Vec<(String, PersonVolume)>,
     events: CallEvents,
 }
@@ -135,6 +145,10 @@ struct FakeEngine {
     /// While set, switches wait for [`FakeEngine::finish_switches`].
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    /// While set, nobody else is heard in calls.
+    alone: AtomicBool,
+    /// While set, a sound is still being read when its call is hung up.
+    slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
 }
@@ -190,6 +204,7 @@ impl CallEngine for FakeEngine {
         &self,
         pass: MediaPass,
         controls: CallControls,
+        people: PersonVolumes,
         devices: DeviceSelection,
         events: CallEvents,
     ) -> BoxFuture<'_, Result<Connected, CallError>> {
@@ -214,6 +229,10 @@ impl CallEngine for FakeEngine {
             if refused {
                 return Err(CallError::Connect("the fake refuses this one".into()));
             }
+            let people = people
+                .into_iter()
+                .map(|(user, volume)| (user.to_string(), volume));
+            let people: Vec<_> = people.collect();
             let mut calls = self.calls.lock().unwrap();
             calls.push(Placed {
                 pass,
@@ -221,8 +240,11 @@ impl CallEngine for FakeEngine {
                 devices: vec![ids_of(&devices)],
                 switches: Vec::new(),
                 hung_up: false,
+                left_sounding: false,
                 brought_back: 0,
-                volumes: Vec::new(),
+                sounds: Vec::new(),
+                volumes: people.clone(),
+                people,
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -233,6 +255,8 @@ impl CallEngine for FakeEngine {
                 stuck_speakers: self.stuck_speakers.clone(),
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
+                alone: self.alone.load(Ordering::SeqCst),
+                slow_sounds: self.slow_sounds.clone(),
                 stats: self.stats.clone(),
             });
             Ok(Connected {
@@ -252,6 +276,8 @@ struct FakeCall {
     stuck_speakers: Arc<AtomicBool>,
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    alone: bool,
+    slow_sounds: Arc<AtomicBool>,
     stats: Arc<Stats>,
 }
 
@@ -301,6 +327,22 @@ impl Call for FakeCall {
         })
     }
 
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        self.calls.lock().unwrap()[self.index].sounds.push(sound);
+        let route = match self.alone {
+            true => SoundRoute::Speakers,
+            false => SoundRoute::Call,
+        };
+        let slow = self.slow_sounds.load(Ordering::SeqCst);
+        let (calls, index) = (self.calls.clone(), self.index);
+        Box::pin(async move {
+            while slow && !calls.lock().unwrap()[index].hung_up {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(route)
+        })
+    }
+
     fn bring_microphone_back(&self) {
         self.calls.lock().unwrap()[self.index].brought_back += 1;
     }
@@ -321,7 +363,11 @@ impl Call for FakeCall {
     }
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
-        self.calls.lock().unwrap()[self.index].hung_up = true;
+        let mut calls = self.calls.lock().unwrap();
+        let placed = &mut calls[self.index];
+        placed.hung_up = true;
+        placed.left_sounding = placed.sounds.iter().any(|s| !s.stop.is_stopped());
+        drop(calls);
         let forever = self.hang_up_forever.load(Ordering::SeqCst);
         Box::pin(async move {
             if forever {
@@ -361,6 +407,12 @@ impl FakeEngine {
     }
 
     /// How loud call `i` was told to play each person, in order.
+    /// How loud call `i` was told to play whom before it heard anyone.
+    fn people(&self, i: usize) -> Vec<(String, PersonVolume)> {
+        let calls = self.calls.lock().unwrap();
+        calls.get(i).map(|c| c.people.clone()).unwrap_or_default()
+    }
+
     fn volumes(&self, i: usize) -> Vec<(String, PersonVolume)> {
         let calls = self.calls.lock().unwrap();
         calls.get(i).map(|c| c.volumes.clone()).unwrap_or_default()
@@ -399,6 +451,7 @@ fn audio_device(id: &str, name: &str, is_default: bool) -> AudioDevice {
         id: AudioDeviceId::new(id),
         name: name.into(),
         is_default,
+        connection: DeviceConnection::Other,
     }
 }
 
@@ -548,6 +601,18 @@ async fn mute_deafen_and_push_to_talk_act_on_the_call_without_reconnecting(pool:
     );
     alice.set_self_deaf(false).await.unwrap();
     assert!(eventually(T, now(MUTED)).await, "still muted by choice");
+    alice.set_self_mute(false).await.unwrap();
+    assert!(eventually(T, now(OPEN)).await);
+
+    alice.set_self_mute(true).await.unwrap();
+    alice.set_self_deaf(true).await.unwrap();
+    assert!(eventually(T, now(deaf)).await);
+    alice.unmute_and_undeafen().await.unwrap();
+    assert!(eventually(T, now(OPEN)).await, "both back at once");
+    alice.set_self_deaf(true).await.unwrap();
+    alice.undeafen_muted().await.unwrap();
+    assert!(eventually(T, now(MUTED)).await, "hearing again, and muted");
+    assert!(alice.voice_in(lounge)[0].self_mute, "for all to see");
     alice.set_self_mute(false).await.unwrap();
     assert!(eventually(T, now(OPEN)).await);
 
@@ -721,6 +786,45 @@ async fn a_dropped_call_comes_back_with_a_fresh_pass(pool: PgPool) {
     assert_eq!(media.minted.load(Ordering::SeqCst), 2);
     assert_eq!(controls, MUTED, "still muted");
     assert!(engine.call(0).unwrap().2, "the old call was let go");
+}
+
+/// Nothing that was closed is open in the call that comes back, not for a moment.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_that_comes_back_opens_nothing(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let comes_back = async |n: usize, as_before: CallControls| {
+        let was = || async { engine.call(n - 1).is_some_and(|(_, c, _)| c == as_before) };
+        assert!(eventually(T, was).await);
+        engine.report(n - 1, CallEvent::Ended(CallEnd::Lost));
+        let again =
+            || async { engine.placed() == n + 1 && alice.call_state() == CallState::Connected };
+        assert!(eventually(T, again).await, "connected again");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let all = engine.calls.lock().unwrap()[n].controls.clone();
+        assert!(all.iter().all(|c| *c == as_before), "{all:?}");
+    };
+
+    alice.set_self_deaf(true).await.unwrap();
+    let deaf = CallControls {
+        deafened: true,
+        ..MUTED
+    };
+    comes_back(1, deaf).await;
+    alice.unmute_and_undeafen().await.unwrap();
+
+    // Push-to-talk, let go of; and pressed no more by the time it's back.
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    comes_back(2, MUTED).await;
+    alice.set_talking(true);
+    let open = || async { engine.call(2).is_some_and(|(_, c, _)| c == OPEN) };
+    assert!(eventually(T, open).await);
+    alice.set_talking(false);
+    comes_back(3, MUTED).await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

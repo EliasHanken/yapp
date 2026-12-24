@@ -129,6 +129,14 @@ impl SessionStorage {
             .map_err(|_| ClientError::Corrupt("unreadable saved session".into()))
     }
 
+    /// The same, with a corrupt one as none: it's no use to anyone.
+    pub(crate) fn load_unless_corrupt(&self) -> Result<Option<SavedSession>> {
+        match self.load() {
+            Err(ClientError::Corrupt(_)) => Ok(None),
+            saved => saved,
+        }
+    }
+
     /// Forget the saved session. Missing is fine.
     pub(crate) fn delete(&self) -> Result<()> {
         match self {
@@ -147,19 +155,39 @@ impl SessionStorage {
 }
 
 /// Write atomically with user-only permissions (dir 0700, file 0600 on Unix).
-fn save_file(path: &Path, json: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            b.mode(0o700);
-        }
-        b.create(dir)?;
-    }
-    let tmp = path.with_extension("token.tmp");
+pub(crate) fn save_file(path: &Path, json: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
+    save_file_by_way_of(&tmp, path, json)
+}
+
+/// The same by way of `tmp`, a new file beside it. A save that fails leaves none.
+pub(crate) fn save_file_by_way_of(tmp: &Path, path: &Path, json: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        private_dir(dir)?;
+    }
+    let saved = write_new(tmp, json).and_then(|()| std::fs::rename(tmp, path));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    Ok(saved?)
+}
+
+/// Make `dir`, for this user only, unless it's there.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
+fn write_new(path: &Path, json: &[u8]) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -167,10 +195,7 @@ fn save_file(path: &Path, json: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         o.mode(0o600);
     }
-    let mut f = o.open(&tmp)?;
+    let mut f = o.open(path)?;
     f.write_all(json)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    f.sync_all()
 }

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use yapp_picture_size::NotShown;
 
 use super::effects::{BACKGROUND_SIZE, BackgroundPicture, BuiltinBackground};
 
@@ -44,8 +45,8 @@ pub(crate) fn yours_path(cache_path: &Path) -> PathBuf {
     cache_path.with_file_name(format!("{stem}-camera-background.png"))
 }
 
-/// Reads the picture at `from`, prepares it and keeps it at `to`.
-pub(crate) fn import(from: &Path, to: &Path) -> Result<(), BackgroundError> {
+/// The picture at `from`, made ready to [`keep`].
+pub(crate) fn import(from: &Path) -> Result<Vec<u8>, BackgroundError> {
     let unreadable = |e: std::io::Error| BackgroundError::Unreadable(e.to_string());
     let file = fs::File::open(from).map_err(unreadable)?;
     if file.metadata().map_err(unreadable)?.len() > MAX_BACKGROUND_BYTES {
@@ -61,7 +62,7 @@ pub(crate) fn import(from: &Path, to: &Path) -> Result<(), BackgroundError> {
     DynamicImage::ImageRgb8(picture)
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
         .map_err(|e| BackgroundError::NotKept(e.to_string()))?;
-    keep(to, &png).map_err(|e| BackgroundError::NotKept(e.to_string()))
+    Ok(png)
 }
 
 /// A file's bytes as a 1280×720 picture, cropped to fill.
@@ -80,6 +81,9 @@ fn prepare(bytes: &[u8]) -> Result<image::RgbImage, BackgroundError> {
         return Err(BackgroundError::TooManyPixels);
     }
     let mut reader = reader()?;
+    if yapp_picture_size::measure(bytes) == Err(NotShown::Damaged) {
+        return Err(BackgroundError::Unreadable("it's damaged".into()));
+    }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_BACKGROUND_SIDE);
     limits.max_image_height = Some(MAX_BACKGROUND_SIDE);
@@ -107,7 +111,7 @@ fn fill(picture: &DynamicImage, (w, h): (u32, u32)) -> DynamicImage {
 }
 
 /// Writes `bytes` to `path` whole or not at all.
-fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -341,7 +345,7 @@ mod tests {
         let (from, to) = (dir.path().join("me.png"), dir.path().join("kept.png"));
         // Square: the top and bottom are cropped.
         fs::write(&from, encoded(400, 400, ImageFormat::Png)).unwrap();
-        import(&from, &to).unwrap();
+        keep(&to, &import(&from).unwrap()).unwrap();
         let kept = load(&to).unwrap();
         assert_eq!((kept.width(), kept.height()), BACKGROUND_SIZE);
         let reread = image::load_from_memory_with_format(&fs::read(&to).unwrap(), ImageFormat::Png);
@@ -351,15 +355,25 @@ mod tests {
     #[test]
     fn a_file_over_20_mb_is_refused_before_it_is_read() {
         let dir = tempfile::tempdir().unwrap();
-        let (from, to) = (dir.path().join("big.png"), dir.path().join("kept.png"));
+        let from = dir.path().join("big.png");
         let file = fs::File::create(&from).unwrap();
         file.set_len(MAX_BACKGROUND_BYTES + 1).unwrap();
-        assert_eq!(import(&from, &to), Err(BackgroundError::TooBig));
-        assert!(!to.exists());
+        assert_eq!(import(&from), Err(BackgroundError::TooBig));
         assert_eq!(
             prepare(&vec![0; MAX_BACKGROUND_BYTES as usize + 1]),
             Err(BackgroundError::TooBig)
         );
+    }
+
+    #[test]
+    fn a_damaged_picture_is_refused() {
+        use yapp_picture_notes::Kind;
+        use yapp_picture_notes::samples::{cut_off, plain};
+        let damaged = BackgroundError::Unreadable("it's damaged".into());
+        for kind in [Kind::WebP, Kind::Gif] {
+            assert_eq!(prepare(&cut_off(kind)), Err(damaged.clone()));
+            assert!(prepare(plain(kind)).is_ok(), "{kind:?}");
+        }
     }
 
     #[test]
@@ -376,17 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn something_that_is_not_a_picture_is_refused_and_nothing_is_kept() {
+    fn something_that_is_not_a_picture_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let (from, to) = (dir.path().join("notes.txt"), dir.path().join("kept.png"));
+        let from = dir.path().join("notes.txt");
         fs::write(&from, b"not a picture at all").unwrap();
+        assert!(matches!(import(&from), Err(BackgroundError::Unreadable(_))));
         assert!(matches!(
-            import(&from, &to),
-            Err(BackgroundError::Unreadable(_))
-        ));
-        assert!(!to.exists());
-        assert!(matches!(
-            import(&dir.path().join("gone.png"), &to),
+            import(&dir.path().join("gone.png")),
             Err(BackgroundError::Unreadable(_))
         ));
     }

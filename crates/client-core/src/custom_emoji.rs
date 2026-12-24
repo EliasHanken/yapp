@@ -13,6 +13,7 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::ClientError;
 use crate::paths::attachments_dir;
+use crate::picture_notes::read_picture;
 
 type Result<T> = std::result::Result<T, ClientError>;
 
@@ -105,7 +106,7 @@ impl ClientHandle {
     ) -> Result<CustomEmojiDto> {
         let name =
             CustomEmojiName::parse(name).map_err(|e| ClientError::InvalidName(e.to_string()))?;
-        let bytes = tokio::fs::read(path).await?;
+        let bytes = read_picture(path).await?;
         let added = self
             .shared
             .api
@@ -144,12 +145,9 @@ impl ClientHandle {
     /// image never changes under its id).
     pub async fn custom_emoji_file(&self, emoji: &CustomEmojiDto) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("emoji-{}", emoji.id));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let bytes = self.shared.api.custom_emoji_image(emoji.id).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.custom_emoji_image(emoji.id).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 }
 

@@ -183,7 +183,9 @@ pub fn limit_name(kind: RateLimitKind) -> &'static str {
         RateLimitKind::VoiceHost => "voice hosting",
         RateLimitKind::Rooms => "voice room",
         RateLimitKind::Waves => "wave",
+        RateLimitKind::Sounds => "sound in a call",
         RateLimitKind::Roles => "role change",
+        RateLimitKind::ServerBusy => "busy server",
         RateLimitKind::Unknown => "other",
     }
 }

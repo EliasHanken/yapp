@@ -5,6 +5,7 @@
 //! wire protocol or storage directly.
 
 pub mod ai_tokens;
+mod alone;
 mod api;
 mod appearance;
 mod apps;
@@ -43,22 +44,30 @@ mod inbox;
 mod input_sensitivity;
 pub mod interactions;
 mod kept_files;
+mod kept_here;
+pub mod known_servers;
 mod landing;
 mod left_at;
 pub mod link_cards;
+mod look;
 mod moderation;
 mod notification_prefs;
+mod open_here;
 pub mod passkeys;
 pub mod paths;
 mod peace;
+mod picture_notes;
 mod pictures;
 pub mod polls;
 mod presence;
+#[cfg(feature = "testing")]
+mod pretend;
 pub mod profile_extras;
 mod profiles;
 mod reads;
 mod recovery_codes;
 pub mod reminders;
+mod renewal;
 mod reports;
 mod rings;
 pub mod role_rules;
@@ -70,7 +79,10 @@ mod sections;
 pub mod server_address;
 mod server_version;
 mod session;
+mod shown;
 mod sound_prefs;
+mod soundboard;
+mod stay_prefs;
 mod stickers;
 mod threads;
 mod tls;
@@ -88,12 +100,13 @@ pub mod webhooks;
 mod welcome;
 mod word_filter;
 
+pub use alone::{AloneBecause, AloneTimes, LeftAlone};
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
 pub use client::{
     ClientConfig, ClientEvent, ClientHandle, ConnectionState, CreatedInvite, JoinedWorkspace,
-    NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
+    LeftHere, NewAccount, Queued, SendOptions, SignedUp, WorkspaceInvite,
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
@@ -101,7 +114,9 @@ pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};
 pub use input_sensitivity::{InputSensitivity, THRESHOLD_MAX_DB, THRESHOLD_MIN_DB};
 pub use left_at::LeftAt;
+pub use look::{LookPlace, LooksShown, OwnLook};
 pub use notification_prefs::NotificationPrefs;
+pub use picture_notes::{name_of, names_of};
 pub use pictures::{Picture, PictureHold, PictureSent, PictureTo};
 pub use profiles::ProfileImage;
 pub use recovery_codes::RecoveryCodes;
@@ -110,6 +125,8 @@ pub use search::{MAX_REVEAL_PAGES, ParsedQuery, Revealed, SearchScope, Sent};
 pub use sections::{ChannelListPrefs, QUIET_AFTER_DAYS};
 pub use session::TokenStore;
 pub use sound_prefs::{SoundGroup, SoundPrefs};
+pub use soundboard::{CallSounds, KnownSounds, SoundList, SoundboardPrefs};
+pub use stay_prefs::StayPrefs;
 pub use stickers::Stickers;
 pub use tls::client_config as tls_client_config;
 pub use trying_out::REFUSAL as TRYING_OUT;

@@ -1,0 +1,521 @@
+//! The Apps page (M3 slice 8), for those who manage a workspace's apps: YAPP's own bots,
+//! added with one click ([`from_yapp`]); the apps installed here with their scopes, status
+//! and last delivery; installing one from a manifest they pick or paste, after reviewing
+//! its scopes; disabling, enabling, uninstalling, approving an upgrade and making a new bot
+//! token.
+//!
+//! Only instance admins register apps (ADR-0016): for an app the server doesn't have,
+//! an instance admin's approval registers it first; anyone else is told to ask one.
+//! The server checks every step again; what the page offers is only a convenience.
+
+use std::path::Path;
+
+use gpui::{ClipboardItem, Context, EventEmitter, Task};
+use jiff::tz::TimeZone;
+use yapp_client_core::{ClientError, ClientHandle};
+use yapp_domain::{InstallationId, UserId, WorkspaceId};
+use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::official::OfficialAppsResponse;
+
+use crate::confirm::{Confirmation, asks};
+use crate::errors;
+use crate::file_dialog;
+use crate::remote::Remote;
+use crate::theme::Theme;
+
+mod from_yapp;
+pub(crate) mod handover;
+pub(crate) mod review;
+pub(crate) mod status;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use handover::Handover;
+use review::{Review, Target};
+pub(crate) use view::{card, handover_box, review_card, scope_list};
+
+/// What the page asks of the page around it.
+pub enum AppsEvent {
+    /// Ask this before doing it.
+    Confirm(Confirmation),
+    /// An app was added, removed or changed here.
+    Changed,
+}
+
+impl EventEmitter<AppsEvent> for AppsPage {}
+
+pub struct AppsPage {
+    theme: Theme,
+    rt: tokio::runtime::Handle,
+    client: ClientHandle,
+    tz: TimeZone,
+    workspace: WorkspaceId,
+    workspace_name: String,
+    /// May register apps the server doesn't have yet.
+    instance_admin: bool,
+    installations: Remote<Vec<InstallationDto>>,
+    /// YAPP's own bots; `None` when the server has none to offer.
+    from_yapp: Option<Remote<OfficialAppsResponse>>,
+    /// The app waiting for the admin's yes.
+    review: Option<Review>,
+    /// Secrets just made, to copy.
+    handover: Option<Handover>,
+    /// The outcome of the last action: a confirmation or what went wrong.
+    notice: Option<Result<String, String>>,
+    /// An action is under way: others wait for it.
+    busy: bool,
+    /// Counts fetches, so an older answer never replaces a newer one.
+    reloads: u64,
+    /// The app (by its bot) an app card's Manage app opened the page on.
+    pointed: Option<UserId>,
+    _tasks: Vec<Task<()>>,
+}
+
+impl AppsPage {
+    /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
+    pub fn new(
+        rt: tokio::runtime::Handle,
+        client: ClientHandle,
+        theme: Theme,
+        workspace: (WorkspaceId, String),
+    ) -> Self {
+        let from_yapp = client.server_has_official_apps().then_some(Remote::Loading);
+        AppsPage {
+            theme,
+            rt,
+            client,
+            tz: TimeZone::system(),
+            workspace: workspace.0,
+            workspace_name: workspace.1,
+            instance_admin: false,
+            installations: Remote::Loading,
+            from_yapp,
+            review: None,
+            handover: None,
+            notice: None,
+            busy: false,
+            reloads: 0,
+            pointed: None,
+            _tasks: Vec::new(),
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Show the app whose bot is `bot` as the one asked about.
+    pub fn point_at(&mut self, bot: UserId, cx: &mut Context<Self>) {
+        self.pointed = Some(bot);
+        cx.notify();
+    }
+
+    /// Fetch the installations again (and whether you're an instance admin).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let workspace = self.workspace;
+        self.reloads += 1;
+        let this_reload = self.reloads;
+        let offers = self.from_yapp.is_some();
+        let job = self.rt.spawn(async move {
+            let admin = client.account().await.is_ok_and(|a| a.instance_admin);
+            let ours = match offers {
+                true => Some(client.official_apps().await),
+                false => None,
+            };
+            (admin, ours, client.installations(workspace).await)
+        });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let (admin, ours, list) = match job.await {
+                Ok((admin, ours, list)) => (
+                    admin,
+                    ours.map(|r| Remote::from_result(Ok(r))),
+                    Remote::from_result(Ok(list)),
+                ),
+                Err(e) => {
+                    let failed = offers.then(|| Remote::Failed(e.to_string()));
+                    (false, failed, Remote::Failed(e.to_string()))
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this_reload != this.reloads {
+                    return;
+                }
+                this.instance_admin = admin;
+                this.installations = list;
+                this.from_yapp = ours;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// An action on an app is over: fetch the list again, and have the chat follow. Also
+    /// when it failed: the answer may have got lost after the change was made.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(AppsEvent::Changed);
+        self.reload(cx);
+    }
+
+    // ---- bringing a manifest -------------------------------------------------------
+
+    fn pick_manifest(&mut self, cx: &mut Context<Self>) {
+        let picked = file_dialog::one("Choose", cx);
+        let rt = self.rt.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let Some(path) = picked.await else {
+                return;
+            };
+            let read = rt.spawn_blocking(move || read_small(&path)).await;
+            let _ = this.update(cx, |this, cx| match read {
+                Ok(Ok(text)) => this.bring(text, cx),
+                Ok(Err(why)) => this.fail(why, cx),
+                Err(e) => this.fail(e.to_string(), cx),
+            });
+        }));
+    }
+
+    fn paste_manifest(&mut self, cx: &mut Context<Self>) {
+        match cx.read_from_clipboard().and_then(|item| item.text()) {
+            Some(text) if !text.trim().is_empty() => self.bring(text, cx),
+            _ => self.fail(
+                "The clipboard has no text to read as a manifest.".into(),
+                cx,
+            ),
+        }
+    }
+
+    /// Read `text` as a manifest and find its app on the server, to review it.
+    fn bring(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let manifest = match review::read_manifest(&text) {
+            Ok(m) => m,
+            Err(why) => return self.fail(why, cx),
+        };
+        let client = self.client.clone();
+        let id = manifest.id().as_str().to_owned();
+        let job = self
+            .rt
+            .spawn(async move { client.app_by_manifest_id(&id).await });
+        self.busy = true;
+        self.notice = None;
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let found = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                let review = match found {
+                    Ok(Ok(app)) => Review::install(&app, Some(&manifest)),
+                    Ok(Err(ClientError::NotFound)) if this.instance_admin => {
+                        Ok(Review::register(&manifest, text))
+                    }
+                    Ok(Err(ClientError::NotFound)) => Err(format!(
+                        "{} isn't registered on this server. Ask an instance admin to install \
+                         it first: their approval registers it.",
+                        manifest.id().as_str()
+                    )),
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                };
+                match review {
+                    Ok(r) => this.review = Some(r),
+                    Err(why) => this.notice = Some(Err(why)),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    // ---- approving -----------------------------------------------------------------
+
+    fn review_upgrade(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
+        self.review = Review::upgrade(installation);
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn cancel_review(&mut self, cx: &mut Context<Self>) {
+        self.review = None;
+        cx.notify();
+    }
+
+    /// Do what the review was for, approving exactly what it showed.
+    fn approve(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.review.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        let (client, workspace) = (self.client.clone(), self.workspace);
+        let approval = review.approval();
+        let job = self.rt.spawn(async move {
+            match review.target {
+                Target::Install(app) => {
+                    let done = client.install_app(workspace, app, approval).await?;
+                    Ok(Approved::Installed(done.installation, done.token, None))
+                }
+                Target::Register { manifest } => {
+                    let registered = client.register_app(&manifest).await?;
+                    let secret = registered.webhook_secret;
+                    // Registered either way: its secret is shown now or never.
+                    match client
+                        .install_app(workspace, registered.app.id, approval)
+                        .await
+                    {
+                        Ok(done) => Ok(Approved::Installed(
+                            done.installation,
+                            done.token,
+                            Some(secret),
+                        )),
+                        Err(e) => Ok(Approved::OnlyRegistered(review.name, secret, e)),
+                    }
+                }
+                Target::Upgrade(id) => client
+                    .approve_app_upgrade(id, approval)
+                    .await
+                    .map(Approved::Upgraded),
+            }
+        });
+        self.busy = true;
+        self.notice = None;
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let done: Result<Result<Approved, ClientError>, _> = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match done {
+                    Ok(Ok(Approved::Installed(i, token, secret))) => {
+                        this.review = None;
+                        this.notice = Some(Ok(format!(
+                            "{} is installed. Copy its token below for whoever runs it.",
+                            i.bot.display_name
+                        )));
+                        this.handover =
+                            Some(Handover::new(i.bot.display_name, Some(token), secret));
+                    }
+                    Ok(Ok(Approved::OnlyRegistered(name, secret, e))) => {
+                        this.review = None;
+                        this.notice = Some(Err(format!(
+                            "{name} is registered but not installed: {} Copy its webhook \
+                             secret below, then install it again.",
+                            errors::user_message(&e, "the server")
+                        )));
+                        this.handover = Some(Handover::new(name, None, Some(secret)));
+                    }
+                    Ok(Ok(Approved::Upgraded(i))) => {
+                        this.review = None;
+                        this.notice = Some(Ok(format!(
+                            "{} is on version {} now.",
+                            i.bot.display_name, i.version
+                        )));
+                    }
+                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
+                    Err(e) => this.notice = Some(Err(e.to_string())),
+                }
+                this.changed(cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    // ---- managing ------------------------------------------------------------------
+
+    fn set_enabled(&mut self, id: InstallationId, on: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move {
+            match on {
+                true => client.enable_app(id).await,
+                false => client.disable_app(id).await,
+            }
+        });
+        let done = move |i: &InstallationDto| match on {
+            true => format!("{} is running again.", i.bot.display_name),
+            false if i.official => format!(
+                "{} is disabled: it answers nobody until you enable it.",
+                i.bot.display_name
+            ),
+            false => format!(
+                "{} is disabled: its token is refused and it gets no events.",
+                i.bot.display_name
+            ),
+        };
+        self.after(job, done, cx);
+    }
+
+    fn ask_to_uninstall(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
+        let name = installation.bot.display_name.clone();
+        let ask = match installation.official {
+            true => {
+                let app = installation.manifest["id"].as_str().unwrap_or_default();
+                asks::remove_official_app(&name, app, &self.workspace_name)
+            }
+            false => asks::uninstall_app(&name, &self.workspace_name),
+        };
+        let id = installation.id;
+        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {
+            this.uninstall(id, name.clone(), cx)
+        });
+        cx.emit(AppsEvent::Confirm(confirmation));
+    }
+
+    fn uninstall(&mut self, id: InstallationId, name: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let client = self.client.clone();
+        let workspace = self.workspace_name.clone();
+        let job = self.rt.spawn(async move { client.uninstall_app(id).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.notice = Some(match done {
+                    Ok(Ok(())) => Ok(format!("{name} is gone from {workspace}.")),
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                });
+                this.changed(cx);
+            });
+        }));
+    }
+
+    fn ask_for_new_token(&mut self, installation: &InstallationDto, cx: &mut Context<Self>) {
+        let name = installation.bot.display_name.clone();
+        let id = installation.id;
+        let confirmation = Confirmation::new(
+            asks::new_bot_token(&name),
+            cx,
+            move |this: &mut Self, _, cx| this.new_token(id, name.clone(), cx),
+        );
+        cx.emit(AppsEvent::Confirm(confirmation));
+    }
+
+    fn new_token(&mut self, id: InstallationId, name: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let client = self.client.clone();
+        let job = self
+            .rt
+            .spawn(async move { client.rotate_bot_token(id).await });
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match done {
+                    Ok(Ok(t)) => {
+                        this.notice = Some(Ok(format!(
+                            "{name} has a new token; the old one no longer works."
+                        )));
+                        this.handover = Some(Handover::new(name, Some(t.token), None));
+                    }
+                    Ok(Err(e)) => this.notice = Some(Err(errors::user_message(&e, "the server"))),
+                    Err(e) => this.notice = Some(Err(e.to_string())),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    // ---- the secrets -----------------------------------------------------------------
+
+    fn copy_token(&mut self, cx: &mut Context<Self>) {
+        if let Some(h) = &mut self.handover
+            && let Some(token) = h.copy_token()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(token));
+            self.notice = Some(Ok(format!("{}'s token copied.", h.bot)));
+            cx.notify();
+        }
+    }
+
+    fn copy_webhook_secret(&mut self, cx: &mut Context<Self>) {
+        let secret = self
+            .handover
+            .as_mut()
+            .and_then(Handover::copy_webhook_secret);
+        if let Some(secret) = secret {
+            cx.write_to_clipboard(ClipboardItem::new_string(secret));
+            self.notice = Some(Ok("Webhook secret copied.".into()));
+            cx.notify();
+        }
+    }
+
+    /// Whether a secret is on screen that would be lost by leaving: it hasn't been copied.
+    pub(super) fn has_uncopied(&self) -> bool {
+        self.handover.as_ref().is_some_and(|h| !h.is_copied())
+    }
+
+    pub(super) fn forget_handover(&mut self, cx: &mut Context<Self>) {
+        self.handover = None;
+        self.notice = None;
+        cx.notify();
+    }
+
+    // ---- helpers ---------------------------------------------------------------------
+
+    /// When `job` (a change to one installation) ends, say `done` or what went wrong,
+    /// and fetch the list again.
+    fn after(
+        &mut self,
+        job: tokio::task::JoinHandle<Result<InstallationDto, ClientError>>,
+        done: impl FnOnce(&InstallationDto) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let changed = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.notice = Some(match changed {
+                    Ok(Ok(i)) => Ok(done(&i)),
+                    Ok(Err(e)) => Err(errors::user_message(&e, "the server")),
+                    Err(e) => Err(e.to_string()),
+                });
+                this.changed(cx);
+            });
+        }));
+    }
+
+    fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+        self.notice = Some(Err(why));
+        cx.notify();
+    }
+
+    /// `unix_seconds` as a date and time in the system time zone.
+    fn local_time(&self, unix_seconds: i64) -> String {
+        jiff::Timestamp::from_second(unix_seconds)
+            .map(|ts| {
+                ts.to_zoned(self.tz.clone())
+                    .strftime("%-d %b, %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// What approving a review did.
+enum Approved {
+    /// Installed, with its bot's token and, if just registered, its webhook secret.
+    Installed(InstallationDto, String, Option<String>),
+    /// Registered (its name and webhook secret), but installing it then failed.
+    OnlyRegistered(String, String, ClientError),
+    Upgraded(InstallationDto),
+}
+
+/// The file at `path` as text, refusing anything larger than a manifest may be.
+fn read_small(path: &Path) -> Result<String, String> {
+    let max = yapp_app_manifest::MAX_FILE_BYTES as u64;
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("Couldn't read that file: {e}."))?
+        .len();
+    if len > max {
+        return Err("That file is too large to be a manifest.".into());
+    }
+    std::fs::read_to_string(path).map_err(|_| "That file isn't text.".into())
+}

@@ -134,8 +134,8 @@ pub enum ServerFrame {
     /// for a few seconds, or until their next message there arrives. Never about you.
     /// What you can read grew (a new channel or conversation, or you were added to one)
     /// or your role changed (`directory.v1`), or something else about your workspaces
-    /// did, such as their apps: fetch your workspaces and channels again, and who is in
-    /// them. This connection already receives the new channels' messages.
+    /// did, such as their apps or who is in them: fetch your workspaces and channels
+    /// again, and who is in them. This connection already receives the new channels' messages.
     #[serde(rename = "directory.changed")]
     DirectoryChanged,
     #[serde(rename = "typing.started")]
@@ -208,6 +208,16 @@ pub enum ServerFrame {
     VoicePings {
         channel_id: ChannelId,
         pings: Vec<crate::ping::VoicePingDto>,
+    },
+    /// Someone in your call, maybe you, played one of its workspace's sounds
+    /// (`soundboard.v1`, see [`crate::soundboard`]): play your copy now, as your person
+    /// wants to hear it. Only to the device in the call, never again later, and never
+    /// between two people with a block.
+    #[serde(rename = "voice.sound")]
+    VoiceSound {
+        channel_id: ChannelId,
+        by: UserId,
+        sound_id: yapp_domain::SoundId,
     },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
@@ -324,6 +334,10 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace_id: Option<WorkspaceId>,
     },
+    /// A workspace you're in gained or lost a sound, or one was renamed (`soundboard.v1`):
+    /// fetch its list again.
+    #[serde(rename = "sounds.changed")]
+    SoundsChanged { workspace_id: WorkspaceId },
     /// Sent once after the voice seat to `calls.v1` connections: the calls ringing you
     /// now. It replaces what you held.
     #[serde(rename = "call.rings")]
@@ -424,9 +438,9 @@ pub struct Ready {
     /// when the server wasn't told, and from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
-    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings → About
-    /// and bug reports: said only to signed-in connections, never on a public endpoint.
-    /// Missing from older servers.
+    /// The server's release, such as `0.0.1` or `0.0.1 (abc1234)`, for Settings › About and
+    /// updates and for bug reports: said only to signed-in connections, never on a public
+    /// endpoint. Missing from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version: Option<String>,
 }
@@ -506,6 +520,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.moved",
     "voice.disconnected",
     "voice.rights",
+    "voice.sound",
     "terminal.watchers",
     "terminal.unwatched",
     "typing.started",
@@ -525,6 +540,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "account.export",
     "emoji.changed",
     "stickers.changed",
+    "sounds.changed",
     "reports.changed",
     "workspace.lockdown",
     "moderation.you",

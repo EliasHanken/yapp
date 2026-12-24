@@ -98,6 +98,8 @@ pub struct Config {
     /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
     pub room_empty_for: Duration,
     pub rooms_every: Duration,
+    /// How often the server looks for looks and names `yapp-server admin looks` changed.
+    pub looks_every: Duration,
     /// Rooms one person may make or rename: each redraws everyone's channel list.
     pub rooms_per_user: (usize, Duration),
     /// Times one person may add the same other person to a room or take them out of one:
@@ -151,6 +153,10 @@ pub struct Config {
     pub voice_hosting_per_user: (usize, Duration),
     /// Moves between voice rooms members put one person through, all members together.
     pub voice_moves_per_person: (usize, Duration),
+    /// Sounds one person may play in calls, and everyone in one room together
+    /// (`soundboard.v1`): never two at once in a room, whatever this says.
+    pub sounds_per_user: (usize, Duration),
+    pub sounds_per_room: (usize, Duration),
     /// Changes one person may make to roles, giving and taking them included.
     pub role_changes_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
@@ -250,6 +256,7 @@ impl Default for Config {
             voice_grace: crate::voice::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
+            looks_every: crate::looks::operator::TOLD_EVERY,
             rooms_per_user: (10, Duration::from_secs(10 * 60)),
             room_moves_per_person: (4, Duration::from_secs(10 * 60)),
             media: None,
@@ -275,6 +282,8 @@ impl Default for Config {
             friend_requests_per_user: (10, Duration::from_secs(60 * 60)),
             voice_hosting_per_user: (30, Duration::from_secs(60)),
             voice_moves_per_person: (3, Duration::from_secs(60)),
+            sounds_per_user: (1, yapp_protocol::soundboard::ONE_EVERY),
+            sounds_per_room: (6, Duration::from_secs(60)),
             role_changes_per_user: (30, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
@@ -346,6 +355,7 @@ pub struct AppState {
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
+    pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
@@ -370,6 +380,8 @@ pub struct AppState {
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
+    /// What stored pictures were found to be.
+    pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
     /// GIF search, when a provider is configured.
@@ -388,6 +400,8 @@ pub struct AppState {
     pub typing: Arc<crate::typing::Throttle>,
     /// When each workspace was last suggested a lockdown (beta slice 5b).
     pub lockdown_suggested: Arc<crate::peace::Suggested>,
+    /// Workspaces whose members are being told that who is there changed.
+    pub members_told: Arc<crate::members_told::Rounds>,
     /// Wakes the export builder when someone asks for one (beta slice 7).
     pub exports_wake: Arc<tokio::sync::Notify>,
     /// Posts through each incoming webhook, and each workspace's webhooks together.
@@ -491,6 +505,10 @@ impl AppState {
                 config.voice_moves_per_person.0,
                 config.voice_moves_per_person.1,
             )),
+            sound_limiter: Arc::new(LoginLimiter::new(
+                config.sounds_per_user.0,
+                config.sounds_per_user.1,
+            )),
             role_limiter: Arc::new(LoginLimiter::new(
                 config.role_changes_per_user.0,
                 config.role_changes_per_user.1,
@@ -551,6 +569,7 @@ impl AppState {
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
+            looked: Arc::default(),
             media: config.media.clone(),
             gifs: config
                 .gifs
@@ -561,6 +580,7 @@ impl AppState {
             gateway_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             typing: Arc::default(),
             lockdown_suggested: Arc::default(),
+            members_told: Arc::default(),
             exports_wake: Arc::default(),
         }
     }
@@ -667,6 +687,7 @@ impl AppState {
             RateLimitKind::FriendRequests => &self.friend_request_limiter,
             RateLimitKind::VoiceHost => &self.voice_host_limiter,
             RateLimitKind::Rooms => &self.room_limiter,
+            RateLimitKind::Sounds => &self.sound_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
@@ -845,6 +866,21 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/rooms/{id}", delete(crate::rooms::http::end))
         .route("/v1/rooms/{id}/name", put(crate::rooms::http::rename))
         .route(
+            "/v1/workspaces/{id}/sounds",
+            get(crate::soundboard::http::list),
+        )
+        .route(
+            "/v1/workspaces/{id}/sounds/{sound}",
+            axum::routing::patch(crate::soundboard::http::edit)
+                .delete(crate::soundboard::http::remove),
+        )
+        .route(
+            "/v1/workspaces/{id}/soundboard",
+            put(crate::soundboard::http::switch),
+        )
+        .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
+        .route("/v1/voice/sound", post(crate::soundboard::http::play))
+        .route(
             "/v1/workspaces/{id}/sections",
             post(crate::sections::http::create),
         )
@@ -921,6 +957,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/workspaces/{id}/welcome/accept",
             post(crate::welcome::post_accept),
+        )
+        .route(
+            "/v1/workspaces/{id}/welcome/seen",
+            post(crate::welcome::post_seen),
         )
         .route(
             "/v1/workspaces/{id}/lockdown",
@@ -1146,6 +1186,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/invites/join", post(http::join_workspace))
         .route("/v1/invites/preview", post(http::preview_invite))
+        .route("/v1/invites/picture", post(http::invite_picture))
         .route(
             "/v1/workspaces/{id}/invites",
             get(http::list_workspace_invites).post(http::create_workspace_invite),
@@ -1177,6 +1218,23 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/workspaces/{id}/tone",
             axum::routing::put(crate::tone::set_tone),
+        )
+        .route(
+            "/v1/workspaces/{id}/look",
+            get(crate::looks::http::look).put(crate::looks::http::set_look),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/put-back",
+            post(crate::looks::http::put_look_back),
+        )
+        .route(
+            "/v1/workspaces/{id}/name",
+            axum::routing::put(crate::looks::http::rename),
+        )
+        .route("/v1/look-pictures/{id}", get(crate::looks::http::picture))
+        .route(
+            "/v1/admin/workspaces/{id}/look-lock",
+            delete(crate::looks::http::allow_look),
         )
         .route(
             "/v1/voice",
@@ -1299,6 +1357,18 @@ pub fn router(state: AppState) -> Router {
             post(http::add_workspace_sticker),
         )
         .route("/v1/account/stickers", post(http::add_my_sticker))
+        .route(
+            "/v1/workspaces/{id}/sounds",
+            post(crate::soundboard::http::add),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/icon-picture",
+            post(crate::looks::http::send_icon),
+        )
+        .route(
+            "/v1/workspaces/{id}/look/banner-picture",
+            post(crate::looks::http::send_banner),
+        )
         .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(crate::refused_uploads::read_out))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
@@ -1501,6 +1571,8 @@ async fn spawn_inner(
     let token = state.shutdown.clone();
     crate::attachments::spawn_sweeper(state.clone());
     crate::reports::spawn_sweeper(state.clone());
+    crate::looks::spawn_sweeper(state.clone());
+    crate::looks::operator::spawn_teller(state.clone());
     crate::peace::spawn_sweeper(state.clone());
     crate::crash_reports::spawn_sweeper(state.clone());
     crate::profile_extras::spawn_sweeper(state.clone());

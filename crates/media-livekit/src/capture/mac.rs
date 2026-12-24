@@ -12,11 +12,11 @@
 //! shares with is the system's own picker (`SCContentSharingPicker`, [`pick`]), which
 //! needs no permission: the person's choice in it is the permission.
 //!
-//! While a share runs, App Nap is held off ([`KeepAwake`]): with the screen locked or the
-//! app hidden, macOS slowed a sharing process to about 8 frames a second after ~28 s.
+//! While a share runs, App Nap is held off ([`KeepAwake`]): with the app hidden, macOS slowed
+//! a sharing process to about 8 frames a second after ~28 s.
 #![allow(unsafe_code)] // Objective-C APIs; each block says why it is sound.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -36,14 +36,17 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration,
-    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCShareableContent,
+    SCContentSharingPickerMode, SCContentSharingPickerObserver, SCDisplay, SCShareableContent,
     SCShareableContentStyle, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode,
     SCStreamOutput, SCStreamOutputType,
 };
-use yapp_client_core::call::{CaptureEnd, PICK_WAIT, SharePicking, ShareSupport, ShareTarget};
+use yapp_client_core::call::{
+    CaptureEnd, PICK_WAIT, SharePicking, ShareSupport, ShareTarget, SoundOf,
+};
 
+use super::mac_sound::FilterSound;
 use super::{
-    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource,
+    Capture, CaptureError, FrameOut, FrameSize, NoAnswer, OpenSource, ScreenSource, ShareSound,
     answer_unless_called_off, fit_within,
 };
 
@@ -60,17 +63,27 @@ pub(super) const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Captures with ScreenCaptureKit (macOS 14.4 and later).
 #[derive(Debug, Default, Clone, Copy)]
-pub struct ScreenCaptureKit;
+pub struct ScreenCaptureKit {
+    /// The sound of what's shared can go with it ([`mac_sound`](super::mac_sound)).
+    sound: bool,
+}
+
+impl ScreenCaptureKit {
+    /// One that can share sound too; see [`super::platform_with_sound`].
+    pub fn with_sound() -> Self {
+        ScreenCaptureKit { sound: true }
+    }
+}
 
 /// What sharing is here: the system's picker, on a macOS `recent_enough` for our
 /// capture (14.4, for this process's own windows without permission). `leaves_app_out`:
 /// on one that lets us take those out of a display picked there (15.2,
-/// [`leaving_us_out`]).
-fn support(recent_enough: bool, leaves_app_out: bool) -> ShareSupport {
+/// [`leaving_us_out`]). `sound`: with that of what's shared, if it's turned on.
+fn support(recent_enough: bool, leaves_app_out: bool, sound: bool) -> ShareSupport {
     match recent_enough {
         true => ShareSupport {
             picking: SharePicking::System,
-            system_audio: false,
+            system_audio: sound,
             // `SCContentSharingPicker` has no way to dismiss it (see `Waiting`).
             picker_closes: false,
             leaves_app_out,
@@ -90,7 +103,7 @@ pub(super) fn at_least(major: isize, minor: isize) -> bool {
 
 impl ScreenSource for ScreenCaptureKit {
     fn support(&self) -> ShareSupport {
-        support(at_least(14, 4), at_least(15, 2))
+        support(at_least(14, 4), at_least(15, 2), self.sound)
     }
 
     fn open(
@@ -103,8 +116,8 @@ impl ScreenSource for ScreenCaptureKit {
                 "sharing needs macOS 14.4 or later".into(),
             ));
         }
-        let filter = match target {
-            ShareTarget::Window(id) => window_filter(id)?,
+        let (filter, left_out) = match target {
+            ShareTarget::Window(id) => (window_filter(id)?, false),
             ShareTarget::Screen(id) => screen_filter(id)?,
             ShareTarget::SystemPicker => pick(wanted)?,
         };
@@ -120,19 +133,16 @@ impl ScreenSource for ScreenCaptureKit {
             ShareTarget::Screen(_) => None,
         };
         // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
-        let display = unsafe { filter.style() } == SCShareableContentStyle::Display;
-        let shows_this_app = shows_us(
-            display,
-            // A screen shared by id leaves this app out; one picked in the system's
-            // picker only where macOS says which display it is ([`leaving_us_out`]).
-            target != ShareTarget::SystemPicker || leave_us_out(display, at_least(15, 2)),
-            window.is_some_and(is_ours),
-        );
+        let display = may_be_a_display(unsafe { filter.style() });
+        let ours = window.is_some_and(is_ours);
+        let shows_this_app = shows_us(display, left_out, ours);
+        let sound = (self.sound).then(|| sound_of(display, window, ours, || app_of(&filter)));
         Ok(Box::new(Opened {
             filter,
             size,
             window,
             shows_this_app,
+            sound: sound.flatten(),
         }))
     }
 }
@@ -160,7 +170,7 @@ enum Answer {
 /// The picker is AppKit UI, so it is shown from the main thread, whose run loop GPUI
 /// runs; this thread only waits for the answer, until the share is no longer `wanted`.
 /// The app can't close the picker, so the person answers or cancels it there.
-fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureError> {
+fn pick(wanted: &dyn Fn() -> bool) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     let (tx, rx) = mpsc::channel();
     run_on_main(move |_| {
         OBSERVER.with(|observer| {
@@ -200,8 +210,14 @@ fn pick(wanted: &dyn Fn() -> bool) -> Result<Retained<SCContentFilter>, CaptureE
     }
 }
 
-/// Whether what a filter captures includes this app's own windows: a whole `display`
-/// they weren't `left_out` of, or a window that is `ours`.
+/// Whether a filter of this `style` counts as a whole display: anything but one window,
+/// also a style macOS gives no name.
+fn may_be_a_display(style: SCShareableContentStyle) -> bool {
+    style != SCShareableContentStyle::Window
+}
+
+/// Whether what a filter captures may include this app's own windows: a whole `display`
+/// that this app wasn't `left_out` of, or a window that is `ours`.
 fn shows_us(display: bool, left_out: bool, ours: bool) -> bool {
     (display && !left_out) || ours
 }
@@ -231,19 +247,25 @@ fn leave_us_out(is_display: bool, says_which: bool) -> bool {
 /// windows, as a screen shared by id is ([`screen_filter`]): your messages and the share
 /// you are watching (which would show itself, smaller and smaller) don't go out. Before
 /// macOS 15.2 a filter doesn't say which display it holds, so it is shared as picked,
-/// this app's windows included.
+/// this app's windows included. Also says whether this app was left out.
 fn leaving_us_out(
     filter: Retained<SCContentFilter>,
-) -> Result<Retained<SCContentFilter>, CaptureError> {
+) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     // SAFETY: a plain getter on a filter ScreenCaptureKit gave us.
     let is_display = unsafe { filter.style() } == SCShareableContentStyle::Display;
     if !leave_us_out(is_display, at_least(15, 2)) {
-        return Ok(filter);
+        return Ok((filter, false));
     }
     // SAFETY: `includedDisplays` exists from macOS 15.2, checked above.
     let Some(display) = (unsafe { filter.includedDisplays() }).firstObject() else {
-        return Ok(filter);
+        return Ok((filter, false));
     };
+    without_us(&display)
+}
+
+/// All of `display` but this app's windows, and whether this app was left out: with every
+/// window it has or opens, not only those on screen now.
+fn without_us(display: &SCDisplay) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     // This process's own content needs no permission.
     let own = shareable(Shareable::ThisProcess)?;
     let pid = std::process::id() as i32;
@@ -258,18 +280,20 @@ fn leaving_us_out(
         if ours.is_empty() {
             // Not listed as an application: leave out the windows it has now.
             let windows: Vec<_> = own.windows().iter().collect();
-            SCContentFilter::initWithDisplay_excludingWindows(
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
-                &display,
+                display,
                 &NSArray::from_retained_slice(&windows),
-            )
+            );
+            (filter, false)
         } else {
-            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
-                &display,
+                display,
                 &NSArray::from_retained_slice(&ours),
                 &NSArray::new(),
-            )
+            );
+            (filter, true)
         }
     })
 }
@@ -286,6 +310,38 @@ fn picked_window(filter: &SCContentFilter) -> Option<u32> {
         }
         filter.includedWindows().firstObject().map(|w| w.windowID())
     }
+}
+
+/// What the sound of a `display`, or else of `window`, which is `ours` or that of an `app`,
+/// is of. Our own window has none: it would be the call itself. Nor has one that macOS
+/// doesn't name ([`picked_window`]): nothing would notice it close, and its app would be
+/// heard on.
+fn sound_of(
+    display: bool,
+    window: Option<u32>,
+    ours: bool,
+    app: impl FnOnce() -> Option<String>,
+) -> Option<SoundOf> {
+    match (display, window) {
+        (true, _) => Some(SoundOf::Computer),
+        (false, Some(_)) if !ours => Some(SoundOf::App(app())),
+        (false, _) => None,
+    }
+}
+
+/// The name of the app whose window `filter` holds. macOS says which window that is only
+/// from 15.2.
+fn app_of(filter: &SCContentFilter) -> Option<String> {
+    if !at_least(15, 2) {
+        return None;
+    }
+    // SAFETY: plain getters on a filter ScreenCaptureKit gave us; `includedWindows` exists
+    // from macOS 15.2, checked above.
+    let name = unsafe {
+        let window = filter.includedWindows().firstObject()?;
+        window.owningApplication()?.applicationName().to_string()
+    };
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
 /// Who waits for the system's picker, kept on the main thread. macOS gives an app no way
@@ -502,7 +558,7 @@ fn window_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
 /// The filter for display `id`, all of it but this app's own windows: your messages and
 /// the share you are watching (which would show itself, smaller and smaller) don't go
 /// out. Needs Screen Recording, already granted.
-fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
+fn screen_filter(id: u64) -> Result<(Retained<SCContentFilter>, bool), CaptureError> {
     if !CGPreflightScreenCaptureAccess() {
         return Err(CaptureError::NotPermitted);
     }
@@ -512,22 +568,7 @@ fn screen_filter(id: u64) -> Result<Retained<SCContentFilter>, CaptureError> {
         .iter()
         .find(|d| u64::from(unsafe { d.displayID() }) == id)
         .ok_or(CaptureError::NotFound)?;
-    let pid = std::process::id() as i32;
-    // SAFETY: plain getters on objects ScreenCaptureKit returned.
-    let ours: Vec<_> = unsafe { all.applications() }
-        .iter()
-        .filter(|app| unsafe { app.processID() } == pid)
-        .collect();
-    // SAFETY: a standard initialiser with a display and applications ScreenCaptureKit
-    // gave us.
-    Ok(unsafe {
-        SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-            SCContentFilter::alloc(),
-            &display,
-            &NSArray::from_retained_slice(&ours),
-            &NSArray::new(),
-        )
-    })
+    without_us(&display)
 }
 
 pub(super) enum Shareable {
@@ -575,6 +616,8 @@ struct Opened {
     /// The window's number, when sharing a window.
     window: Option<u32>,
     shows_this_app: bool,
+    /// What its sound is of, if that can go with it.
+    sound: Option<SoundOf>,
 }
 
 // SAFETY: an SCContentFilter is immutable once made, and ScreenCaptureKit takes it on
@@ -588,6 +631,13 @@ impl OpenSource for Opened {
 
     fn shows_this_app(&self) -> bool {
         self.shows_this_app
+    }
+
+    fn sound(&self) -> Option<ShareSound> {
+        Some(ShareSound {
+            of: self.sound.clone()?,
+            source: Arc::new(FilterSound(self.filter.clone())),
+        })
     }
 
     fn start(self: Box<Self>, out: FrameOut) -> Result<Capture, CaptureError> {
@@ -605,7 +655,8 @@ impl OpenSource for Opened {
             config.setShowsCursor(true);
             config.setIgnoreShadowsSingleWindow(true);
 
-            let delegate = StreamDelegate::new(out.clone());
+            let for_delegate = out.clone();
+            let delegate = StreamDelegate::new(move |why| for_delegate.ended(why));
             let out_for_watch = out.clone();
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
@@ -623,19 +674,7 @@ impl OpenSource for Opened {
                 )
                 .map_err(|e| CaptureError::Failed(e.localizedDescription().to_string()))?;
 
-            let (tx, rx) = mpsc::channel();
-            let started = RcBlock::new(move |error: *mut NSError| {
-                let _ = tx.send(error.as_ref().map(|e| e.localizedDescription().to_string()));
-            });
-            stream.startCaptureWithCompletionHandler(Some(&started));
-            match rx.recv_timeout(ANSWER_TIMEOUT) {
-                Ok(None) => {}
-                Ok(Some(why)) => return Err(CaptureError::Failed(why)),
-                Err(_) => {
-                    stream.stopCaptureWithCompletionHandler(None);
-                    return Err(CaptureError::Failed("capture didn't start".into()));
-                }
-            }
+            begin(&stream)?;
             let _gone = self.window.map(|id| watch_window(id, out_for_watch));
             Ok(Capture::new(Running {
                 stream,
@@ -644,6 +683,27 @@ impl OpenSource for Opened {
                 _queue: queue,
                 _gone,
             }))
+        }
+    }
+}
+
+/// Have `stream` capture, and wait until it does.
+pub(super) fn begin(stream: &SCStream) -> Result<(), CaptureError> {
+    let (tx, rx) = mpsc::channel();
+    let started = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: ScreenCaptureKit passes a valid error, or null.
+        let error = unsafe { error.as_ref() };
+        let _ = tx.send(error.map(|e| e.localizedDescription().to_string()));
+    });
+    // SAFETY: the runtime copies the block, which owns everything it uses.
+    unsafe { stream.startCaptureWithCompletionHandler(Some(&started)) };
+    match rx.recv_timeout(ANSWER_TIMEOUT) {
+        Ok(None) => Ok(()),
+        Ok(Some(why)) => Err(CaptureError::Failed(why)),
+        Err(_) => {
+            // SAFETY: stopping a stream asked to start; no completion handler.
+            unsafe { stream.stopCaptureWithCompletionHandler(None) };
+            Err(CaptureError::Failed("capture didn't start".into()))
         }
     }
 }
@@ -717,14 +777,14 @@ impl StreamOutput {
 }
 
 pub struct DelegateIvars {
-    out: FrameOut,
+    ended: Box<dyn Fn(CaptureEnd) + Send + Sync>,
 }
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "YappShareStreamDelegate"]
     #[ivars = DelegateIvars]
-    struct StreamDelegate;
+    pub(super) struct StreamDelegate;
 
     unsafe impl NSObjectProtocol for StreamDelegate {}
 
@@ -732,7 +792,7 @@ define_class!(
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _stream: &SCStream, error: &NSError) {
             let code = SCStreamErrorCode(error.code());
-            tracing::info!(code = code.0, "ScreenCaptureKit stopped the share");
+            tracing::info!(code = code.0, "ScreenCaptureKit stopped a share's capture");
             let why = if code == SCStreamErrorCode::UserStopped {
                 // From the system's own sharing control in the menu bar.
                 CaptureEnd::Stopped
@@ -741,14 +801,16 @@ define_class!(
             } else {
                 CaptureEnd::Failed(error.localizedDescription().to_string())
             };
-            self.ivars().out.ended(why);
+            (self.ivars().ended)(why);
         }
     }
 );
 
 impl StreamDelegate {
-    fn new(out: FrameOut) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(DelegateIvars { out });
+    /// `ended` hears why, if the stream stops by itself.
+    pub(super) fn new(ended: impl Fn(CaptureEnd) + Send + Sync + 'static) -> Retained<Self> {
+        let ended = Box::new(ended);
+        let this = Self::alloc().set_ivars(DelegateIvars { ended });
         // SAFETY: NSObject's init on a freshly allocated instance.
         unsafe { msg_send![super(this), init] }
     }
@@ -828,6 +890,13 @@ mod tests {
     }
 
     #[test]
+    fn a_style_macos_gives_no_name_counts_as_a_display() {
+        assert!(!may_be_a_display(SCShareableContentStyle::Window));
+        assert!(may_be_a_display(SCShareableContentStyle::Display));
+        assert!(may_be_a_display(SCShareableContentStyle::None));
+    }
+
+    #[test]
     fn the_pickers_answer_goes_to_the_share_waiting_and_then_the_observer_lets_go() {
         let mut waiting = Waiting::default();
         let (tx, rx) = mpsc::channel();
@@ -872,18 +941,38 @@ mod tests {
     }
 
     #[test]
+    fn our_own_window_has_no_sound_to_share() {
+        let of = |display, window, ours| sound_of(display, window, ours, || Some("Films".into()));
+        let films = Some(SoundOf::App(Some("Films".into())));
+        assert_eq!(of(false, Some(7), false), films);
+        assert_eq!(of(false, Some(7), true), None);
+    }
+
+    #[test]
+    fn a_window_macos_doesnt_name_has_no_sound_to_share_but_a_screen_has() {
+        let of = |display| sound_of(display, None, false, || None);
+        assert_eq!(of(false), None, "nobody would notice it close");
+        assert_eq!(of(true), Some(SoundOf::Computer));
+    }
+
+    #[test]
     fn on_a_recent_macos_the_system_picks_and_on_an_older_one_it_says_why() {
-        let recent = support(true, true);
+        let recent = support(true, true, false);
         assert_eq!(recent.picking, SharePicking::System);
-        assert!(!recent.system_audio, "not yet (M2b decision 4)");
+        assert!(!recent.system_audio);
+        assert!(support(true, true, true).system_audio);
+        assert!(!support(false, true, true).system_audio);
         assert!(
             !recent.picker_closes,
             "macOS gives no way to close its picker"
         );
         assert!(recent.leaves_app_out);
-        assert!(!support(true, false).leaves_app_out, "before macOS 15.2");
+        assert!(
+            !support(true, false, false).leaves_app_out,
+            "before macOS 15.2"
+        );
         assert_eq!(
-            support(false, false).picking,
+            support(false, false, false).picking,
             SharePicking::Unavailable("Sharing needs macOS 14.4 or later.".into())
         );
     }

@@ -31,15 +31,18 @@ impl Shell {
         self.card_gives_way(window, cx);
         let (ask, theme) = (confirmation.ask.clone(), self.theme);
         let other = confirmation.other.as_ref().map(|(label, _)| *label);
-        let no = confirmation.no;
-        let dialog = cx.new(|cx| ConfirmDialog::new(ask, theme, cx).or(other).or_not(no));
+        let (no, stay) = (confirmation.no, confirmation.stay);
+        let dialog = cx.new(|cx| {
+            let dialog = ConfirmDialog::new(ask, theme, cx);
+            dialog.or(other).or_not(no, stay)
+        });
         let sub = cx.subscribe_in(&dialog, window, |this, _, answer: &Answer, window, cx| {
             this.answered(*answer, window, cx)
         });
         let restore = self
             .confirming
             .as_ref()
-            .map_or_else(|| window.focused(cx), |c| c.restore.clone());
+            .map_or_else(|| self.keys_to_give_back(window, cx), |c| c.restore.clone());
         window.focus(&dialog.focus_handle(cx), cx);
         self.confirming = Some(Confirming {
             dialog,

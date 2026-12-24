@@ -9,6 +9,15 @@ use uuid::Uuid;
 #[error("invalid identifier")]
 pub struct IdParseError;
 
+/// A number from `id`, the same everywhere and spread evenly over what has one.
+pub fn spread(id: Uuid) -> u64 {
+    // FNV-1a over the id's bytes: ids are time-ordered, so their leading bytes are
+    // similar for what was made together; hashing spreads them.
+    (id.as_bytes().iter()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
@@ -102,12 +111,20 @@ id_type!(
     ProfileImageId
 );
 id_type!(
+    /// A picture for a workspace's icon or banner.
+    LookPictureId
+);
+id_type!(
     /// A workspace custom emoji.
     CustomEmojiId
 );
 id_type!(
     /// A sticker, a workspace's or someone's own.
     StickerId
+);
+id_type!(
+    /// A sound on a workspace's soundboard.
+    SoundId
 );
 id_type!(
     /// An app registered on an instance (ADR-0016). Not its manifest's id.

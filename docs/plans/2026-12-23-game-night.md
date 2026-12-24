@@ -5,7 +5,7 @@ built.** `crates/official-bots/src/game_night`.
 
 ## What people do and see
 
-An admin adds **Game night** under Settings › This workspace › Apps. It may post messages and add its
+An admin adds **Game night** under Run … in the workspace's menu, on Apps. It may post messages and add its
 commands, nothing more: it reads no messages.
 
 **`/duel`**: four in a row, one against one.

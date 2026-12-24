@@ -34,7 +34,7 @@ impl Shell {
         }
         PersonMenuTarget {
             workspace,
-            ..PersonMenuTarget::new(user, place)
+            ..self.menu_of(user, place)
         }
     }
 

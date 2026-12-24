@@ -15,6 +15,7 @@ use yapp_client_core::composer::sources::Builtin;
 use yapp_domain::{Presence, UserId};
 use yapp_protocol::http::UserDto;
 
+use crate::camera::CameraAction;
 use crate::composer_palette::symbol_icon;
 use crate::icons::Icon;
 use crate::keys;
@@ -47,6 +48,7 @@ pub enum Command {
     Details,
     ToggleMute,
     ToggleDeafen,
+    Sounds,
     LeaveVoice,
     ShareScreen,
     ShareTerminal,
@@ -55,12 +57,21 @@ pub enum Command {
     OnlyPicture,
     CaptureScreen,
     Camera,
+    TurnCameraOn,
+    TurnCameraOff,
+    StopTerminal,
+    /// Camera, screen and terminal at once.
+    StopEverything,
+    /// Fold the open call away, or show it again.
+    FoldCall,
     StartRoom,
     StartPrivateRoom,
     Status(Presence),
     StatusSentence,
     Theme(Appearance),
     WhatsNew,
+    CheckForUpdates,
+    RestartToUpdate,
     SignOut,
     /// One of the composer's own.
     InComposer(Builtin),
@@ -69,7 +80,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 44] = [
+    pub(crate) const ALL: [Command; 52] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -95,13 +106,19 @@ impl Command {
         Command::Details,
         Command::ToggleMute,
         Command::ToggleDeafen,
+        Command::Sounds,
         Command::LeaveVoice,
         Command::ShareScreen,
         Command::ShareTerminal,
         Command::StopSharing,
         Command::OnlyPicture,
         Command::CaptureScreen,
+        Command::TurnCameraOn,
+        Command::TurnCameraOff,
         Command::Camera,
+        Command::StopTerminal,
+        Command::StopEverything,
+        Command::FoldCall,
         Command::StartRoom,
         Command::StartPrivateRoom,
         Command::Status(Presence::Online),
@@ -113,6 +130,8 @@ impl Command {
         Command::Theme(Appearance::Light),
         Command::Theme(Appearance::Dark),
         Command::WhatsNew,
+        Command::CheckForUpdates,
+        Command::RestartToUpdate,
         Command::SignOut,
     ];
 
@@ -144,6 +163,7 @@ impl Command {
             Command::Details => "Show or hide the details panel",
             Command::ToggleMute => "Mute or unmute your microphone",
             Command::ToggleDeafen => "Deafen or undeafen",
+            Command::Sounds => "Play a sound to your call",
             Command::LeaveVoice => "Leave voice",
             Command::ShareScreen => "Share your screen",
             Command::ShareTerminal => crate::terminal_start::LABEL,
@@ -151,6 +171,11 @@ impl Command {
             Command::OnlyPicture => "Show only the picture, or everything again",
             Command::CaptureScreen => "Send part of your screen",
             Command::Camera => "Camera preview and effects…",
+            Command::TurnCameraOn => "Turn on your camera",
+            Command::TurnCameraOff => "Turn off your camera",
+            Command::StopTerminal => "Stop sharing your terminal",
+            Command::StopEverything => "Stop everything you're sending",
+            Command::FoldCall => "Fold the call away, or show it again",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
             Command::Status(Presence::Online) => "Status: online",
@@ -163,6 +188,8 @@ impl Command {
             Command::Theme(Appearance::Light) => "Theme: light",
             Command::Theme(Appearance::Dark) => "Theme: dark",
             Command::WhatsNew => "What's new in YAPP",
+            Command::CheckForUpdates => "Check for updates",
+            Command::RestartToUpdate => "Restart to update",
             Command::SignOut => "Sign out of this device…",
             Command::InComposer(builtin) => builtin.name,
         }
@@ -177,7 +204,7 @@ impl Command {
             Command::NewWorkspace => "create server community add",
             Command::JoinWorkspace => "server community code",
             Command::InvitePeople => "add link friends members",
-            Command::Members => "people roles ban kick reports moderation",
+            Command::Members => "people who here message block remove kick ban",
             Command::WelcomePage => "guidelines info",
             Command::Friends => "contacts people buddies online",
             Command::AddFriend => "new contact request username",
@@ -196,6 +223,7 @@ impl Command {
             Command::Details => "sidebar right side about",
             Command::ToggleMute => "mic talk silence",
             Command::ToggleDeafen => "sound headphones speakers silence hear",
+            Command::Sounds => "soundboard sounds effect joke airhorn",
             Command::LeaveVoice => "hang up end call disconnect quit",
             Command::ShareScreen => "present stream show window",
             Command::ShareTerminal => "shell console command line yapp-term stream show",
@@ -203,6 +231,11 @@ impl Command {
             Command::OnlyPicture => "full screen fullscreen watch large hide focus",
             Command::CaptureScreen => "screenshot snip picture capture",
             Command::Camera => "video webcam blur background",
+            Command::TurnCameraOn => "video webcam start",
+            Command::TurnCameraOff => "video webcam stop end",
+            Command::StopTerminal => "shell console yapp-term end",
+            Command::StopEverything => "camera screen share terminal end private privacy",
+            Command::FoldCall => "hide stage smaller strip unfold",
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
             Command::Status(Presence::Online) => "available back here",
@@ -214,6 +247,8 @@ impl Command {
             Command::Theme(Appearance::Light) => "appearance bright day white colours colors",
             Command::Theme(Appearance::Dark) => "appearance night black mode colours colors",
             Command::WhatsNew => "changelog release notes version update news",
+            Command::CheckForUpdates => "new version upgrade latest",
+            Command::RestartToUpdate => "new version upgrade relaunch install",
             Command::SignOut => "log logout switch account",
             Command::InComposer(builtin) => builtin.words,
         }
@@ -227,7 +262,11 @@ impl Command {
             Command::Details => Some(keys::DETAILS.shown()),
             Command::ToggleMute => Some(keys::MUTE.shown()),
             Command::ToggleDeafen => Some(keys::DEAFEN.shown()),
+            Command::Sounds => Some(keys::SOUNDS.shown()),
             Command::OnlyPicture => Some(keys::ONLY_PICTURE.shown()),
+            Command::TurnCameraOn | Command::TurnCameraOff => Some(keys::CAMERA.shown()),
+            Command::ShareScreen | Command::StopSharing => Some(keys::SHARE.shown()),
+            Command::StopEverything => Some(keys::STOP_EVERYTHING.shown()),
             Command::InComposer(builtin) => builtin.keys,
             Command::NewChannel
             | Command::NewConversation
@@ -251,17 +290,19 @@ impl Command {
             | Command::ToggleMuted
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
-            | Command::ShareScreen
             | Command::ShareTerminal
-            | Command::StopSharing
+            | Command::StopTerminal
             | Command::CaptureScreen
             | Command::Camera
+            | Command::FoldCall
             | Command::StartRoom
             | Command::StartPrivateRoom
             | Command::Status(_)
             | Command::StatusSentence
             | Command::Theme(_)
             | Command::WhatsNew
+            | Command::CheckForUpdates
+            | Command::RestartToUpdate
             | Command::SignOut => None,
         }
     }
@@ -291,33 +332,61 @@ impl Command {
             Command::Details => Icon::Details,
             Command::ToggleMute => Icon::Muted,
             Command::ToggleDeafen => Icon::Deafen,
+            Command::Sounds => Icon::Sounds,
             Command::LeaveVoice => Icon::LeaveVoice,
             Command::ShareScreen => Icon::Share,
             Command::ShareTerminal => Icon::Terminal,
             Command::StopSharing => Icon::StopSharing,
             Command::OnlyPicture => Icon::Enlarge,
             Command::CaptureScreen => crate::quick_capture::ICON,
-            Command::Camera => Icon::Camera,
+            Command::Camera | Command::TurnCameraOn => Icon::Camera,
+            Command::TurnCameraOff => Icon::CameraOn,
+            Command::StopTerminal => Icon::TerminalShared,
+            Command::StopEverything => Icon::StopSharing,
+            Command::FoldCall => Icon::FoldCall,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
             Command::Status(_) => Icon::Profile,
             Command::StatusSentence => Icon::Emoji,
             Command::Theme(_) => Icon::Appearance,
+            Command::CheckForUpdates => Icon::Download,
+            Command::RestartToUpdate => Icon::Retry,
             Command::SignOut => Icon::SignOut,
             Command::InComposer(builtin) => symbol_icon(builtin.symbol),
         }
+    }
+
+    /// Whether it ends something that runs now, wherever it's offered: its row says "On".
+    pub fn ends_what_runs(self) -> bool {
+        matches!(
+            self,
+            Command::TurnCameraOff | Command::StopSharing | Command::StopTerminal
+        )
+    }
+
+    /// Whether it stops something: your call, or what people get from you in it.
+    fn stops(self) -> bool {
+        self.ends_what_runs() || matches!(self, Command::StopEverything | Command::LeaveVoice)
     }
 
     /// Whether it does something where you are.
     fn fits(self, here: &Here) -> bool {
         match self {
             Command::ToggleMute | Command::ToggleDeafen | Command::LeaveVoice => here.in_voice,
+            Command::Sounds => here.sounds,
             Command::ShareScreen => here.may_share,
             Command::ShareTerminal => here.terminal,
             Command::StopSharing => here.sharing,
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
             Command::Camera => here.camera,
+            Command::TurnCameraOn => here.camera_now == Some(CameraAction::TurnOn),
+            Command::TurnCameraOff => here.camera_now == Some(CameraAction::TurnOff),
+            Command::StopTerminal => here.terminal_runs,
+            Command::StopEverything => {
+                here.sharing || here.terminal_runs || Command::TurnCameraOff.fits(here)
+            }
+            Command::FoldCall => here.call_open,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,
             Command::Friends | Command::AddFriend => here.friends,
@@ -327,6 +396,7 @@ impl Command {
             Command::Threads => here.threads,
             Command::Reminders => here.reminders,
             Command::StatusSentence => here.sentences,
+            Command::RestartToUpdate => here.restart,
             _ => true,
         }
     }
@@ -362,6 +432,18 @@ pub fn commands(query: &str, here: &Here) -> Vec<Command> {
         .collect();
     found.sort_by_key(|(fit, _)| *fit);
     found.into_iter().map(|(_, command)| command).collect()
+}
+
+/// The `most` that fit `query` best, in the order of [`commands`]. What stops something
+/// that runs is never the one left out.
+pub fn best(query: &str, here: &Here, most: usize) -> Vec<Command> {
+    let mut found = commands(query, here);
+    while found.len() > most
+        && let Some(last) = found.iter().rposition(|command| !command.stops())
+    {
+        found.remove(last);
+    }
+    found
 }
 
 /// How many are at hand before anything is typed.
@@ -432,6 +514,7 @@ mod tests {
                 Command::NewWorkspace,
                 Command::WhatsNew,
                 Command::CatchUp,
+                Command::CheckForUpdates,
             ]
         );
         assert!(
@@ -479,6 +562,20 @@ mod tests {
             [Command::ToggleMuted, Command::ToggleMute]
         );
         assert_eq!(commands("leave", &in_voice()), [Command::LeaveVoice]);
+    }
+
+    #[test]
+    fn restart_to_update_is_offered_only_while_one_waits() {
+        let ready = Here {
+            restart: true,
+            ..Here::default()
+        };
+        assert_eq!(
+            commands("update", &ready)[..2],
+            [Command::CheckForUpdates, Command::RestartToUpdate]
+        );
+        let without = commands("update", &Here::default());
+        assert!(!without.contains(&Command::RestartToUpdate));
     }
 
     #[test]
@@ -584,5 +681,52 @@ mod tests {
             ]
         );
         assert_eq!(at_hand(&Here::default()), [Command::NewConversation]);
+    }
+
+    /// "you" is in more names than there's room for.
+    #[test]
+    fn what_stops_something_is_never_cut_off() {
+        let here = Here {
+            sharing: true,
+            camera_now: Some(CameraAction::TurnOff),
+            terminal_runs: true,
+            capture: true,
+            reminders: true,
+            sentences: true,
+            ..in_voice()
+        };
+        let all = commands("you", &here);
+        let few = best("you", &here, 6);
+        assert!(all.len() > 6 && few.len() == 6, "{all:?}");
+        for stops in [
+            Command::TurnCameraOff,
+            Command::StopSharing,
+            Command::StopTerminal,
+            Command::StopEverything,
+        ] {
+            assert!(few.contains(&stops), "{stops:?}: {few:?}");
+        }
+        let mut in_order = all.iter();
+        assert!(few.iter().all(|c| in_order.any(|a| a == c)), "{few:?}");
+        assert_eq!(best("you", &here, 100), all);
+    }
+
+    #[test]
+    fn your_camera_is_offered_as_what_a_press_would_do_now() {
+        let at = |camera_now| Here {
+            camera: true,
+            camera_now,
+            ..in_voice()
+        };
+        let first = |here: &Here| commands("your camera", here)[0];
+        assert_eq!(
+            first(&at(Some(CameraAction::TurnOn))),
+            Command::TurnCameraOn
+        );
+        let on = at(Some(CameraAction::TurnOff));
+        assert_eq!(first(&on), Command::TurnCameraOff);
+        assert!(commands("everything you're sending", &on).contains(&Command::StopEverything));
+        let off = at(Some(CameraAction::TurnOn));
+        assert!(!commands("everything you're sending", &off).contains(&Command::StopEverything));
     }
 }

@@ -119,16 +119,9 @@ async fn nothing(ws: &mut Ws, pick: impl Fn(ServerFrame) -> bool) {
     }
 }
 
-/// Wait up to `secs` for `check` to hold.
-async fn eventually<F: std::future::Future<Output = bool>>(
-    secs: u64,
-    mut check: impl FnMut() -> F,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "not in time");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+/// Wait for `check` to hold.
+async fn eventually(check: impl AsyncFnMut() -> bool) {
+    assert!(support::comes_true(check).await, "not in time");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -186,7 +179,7 @@ async fn a_scheduled_message_is_its_authors_alone_until_it_goes_out(pool: PgPool
     assert_eq!(sent.author.id, c.s.alice);
     assert_eq!(sent.client_message_id, waiting.client_message_id);
     assert!(!sent.silent);
-    eventually(2, || async { c.mine(&alice).await.is_empty() }).await;
+    eventually(async || c.mine(&alice).await.is_empty()).await;
     // Sent: it can no longer be changed or cancelled as a scheduled message.
     let r = c
         .edit_scheduled(&alice, waiting.id, json!({"body": "late"}))
@@ -360,48 +353,57 @@ async fn edits_and_cancels_apply_until_it_is_sent(pool: PgPool) {
 async fn a_cancel_or_edit_racing_the_send_either_wins_or_finds_it_gone(pool: PgPool) {
     let c = Ctx::with_config(pool, quick()).await;
     let bob = c.login("bob").await;
+    // One on its way out as it's cancelled, and then one as it's edited.
+    race_the_send(&c, &bob, 0).await;
+    race_the_send(&c, &bob, 1).await;
+}
+
+/// Eight are cancelled and eight edited, all due, while number `first` is being sent.
+async fn race_the_send(c: &Ctx, bob: &str, first: usize) {
     let ch = c.s.a_general;
-    // Due far enough out that all 16 are scheduled before it even on a busy machine,
-    // and the race starts just before it, timed from the same moment.
-    const AHEAD: Duration = Duration::from_secs(3);
-    let start = tokio::time::Instant::now();
-    let due = in_ms(i64::try_from(AHEAD.as_millis()).unwrap());
+    let name = |i: usize| format!("race {first}-{i}");
     let mut waiting = Vec::new();
     for i in 0..16 {
-        waiting.push(c.scheduled(&bob, ch, &format!("race {i}"), due).await);
+        waiting.push(c.scheduled(bob, ch, &name(i), in_ms(3_600_000)).await);
     }
-    let race = start + AHEAD - Duration::from_millis(40);
-    assert!(
-        tokio::time::Instant::now() < race,
-        "scheduling took {:?}",
-        start.elapsed()
-    );
-    tokio::time::sleep_until(race).await;
-    // Half cancelled, half edited, all around the moment they're due.
-    let answers = futures_util::future::join_all(waiting.iter().enumerate().map(|(i, w)| {
-        let c = &c;
-        let bob = &bob;
-        async move {
-            if i % 2 == 0 {
-                c.cancel(bob, w.id).await.status()
-            } else {
-                c.edit_scheduled(bob, w.id, json!({"body": format!("edited {i}")}))
-                    .await
-                    .status()
-            }
+    // The first gets no further than the channel, which is held.
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE")
+        .bind(ch.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let due =
+        "UPDATE scheduled_messages SET send_at = now() - make_interval(secs => (id = $1)::int)";
+    sqlx::query(due)
+        .bind(waiting[first].id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.someone_waits().await;
+    let changes = waiting.iter().enumerate().map(async |(i, w)| {
+        if i % 2 == 0 {
+            c.cancel(bob, w.id).await.status()
+        } else {
+            let body = json!({"body": format!("edited {}", name(i))});
+            c.edit_scheduled(bob, w.id, body).await.status()
         }
-    }))
-    .await;
-    eventually(3, || async { c.mine(&bob).await.is_empty() }).await;
+    });
+    let (answers, ()) = tokio::join!(futures_util::future::join_all(changes), async {
+        c.so_many_wait(2).await;
+        held.commit().await.unwrap();
+    });
+    assert_eq!(answers[first], StatusCode::NOT_FOUND, "it was on its way");
+    eventually(async || c.mine(bob).await.is_empty()).await;
     let bodies: Vec<String> = c
-        .history(&bob, ch)
+        .history(bob, ch)
         .await
         .into_iter()
         .map(|m| m.body)
         .collect();
     let count = |b: &str| bodies.iter().filter(|x| *x == b).count();
     for (i, status) in answers.into_iter().enumerate() {
-        let (old, new) = (format!("race {i}"), format!("edited {i}"));
+        let (old, new) = (name(i), format!("edited {}", name(i)));
         match (i % 2 == 0, status) {
             // Cancelled in time: never sent.
             (true, StatusCode::NO_CONTENT) => assert_eq!(count(&old), 0, "{i}"),
@@ -529,7 +531,7 @@ async fn a_message_due_while_the_server_was_down_goes_out_once_it_is_back(pool: 
             .unwrap();
         r.json::<ScheduledListResponse>().await.unwrap().messages
     };
-    eventually(3, || async { mine().await.is_empty() }).await;
+    eventually(async || mine().await.is_empty()).await;
     let history: HistoryResponse = http
         .get(format!("{base}/v1/channels/{ch}/messages"))
         .bearer_auth(&token)
@@ -612,7 +614,7 @@ async fn a_timed_out_authors_scheduled_message_fails_and_says_why(pool: PgPool) 
         c.time_out(&alice, c.s.ws_a, c.s.bob, 60).await,
         StatusCode::NO_CONTENT
     );
-    eventually(5, || async {
+    eventually(async || {
         c.mine(&bob).await.iter().any(|m| {
             m.id == waiting.id && m.failed.as_deref().is_some_and(|f| f.contains("timed out"))
         })
@@ -683,7 +685,7 @@ async fn a_scheduled_message_due_before_agreeing_to_the_rules_fails(pool: PgPool
         )
         .await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
-    eventually(5, || async {
+    eventually(async || {
         c.mine(&bob)
             .await
             .iter()

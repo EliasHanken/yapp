@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use yapp_client_core::ClientError;
+use yapp_client_core::{ClientError, names_of};
 use yapp_protocol::http::RateLimitKind;
 
 /// A sentence for `e`. `server` names the server in "can't reach" messages.
@@ -44,6 +44,11 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::NameTaken => "A channel with that name already exists.".into(),
         ClientError::NotFound => "That's gone, or you're no longer a member.".into(),
         ClientError::InvalidName(why) | ClientError::Refused(why) => sentence(why),
+        ClientError::NotesStay { files } => format!(
+            "YAPP couldn't take the hidden notes, such as where it was taken, out of {}, so it \
+             wasn't sent. Save it as a new JPEG or PNG and try that.",
+            names_of(files)
+        ),
         ClientError::ServerOutdated => {
             "The server doesn't support this yet. Is it running the latest version?".into()
         }
@@ -82,7 +87,9 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::VoiceHost) => "Too many moves, disconnects and mutes",
         Some(RateLimitKind::Rooms) => "Too many rooms made or renamed for now",
         Some(RateLimitKind::Waves) => "You waved at them already",
+        Some(RateLimitKind::Sounds) => "Too many sounds in this call for now",
         Some(RateLimitKind::Roles) => "Too many changes to roles for now",
+        Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }
@@ -121,6 +128,13 @@ mod tests {
                     limit: None,
                 },
                 "Too many attempts. Try again in 0:30.",
+            ),
+            (
+                ClientError::RateLimited {
+                    retry_after_s: 5,
+                    limit: Some(RateLimitKind::ServerBusy),
+                },
+                "The server is busy. Try again in 0:05.",
             ),
             (
                 ClientError::RateLimited {

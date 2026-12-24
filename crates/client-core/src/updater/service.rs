@@ -1,6 +1,6 @@
 //! The updater as the app runs it (beta slice 3, step 6; ADR-0018): on its schedule or
 //! when asked, check the chosen channel, download a newer version, swap it in and then
-//! wait for a restart. What happened is an [`UpdateStatus`] for Settings › About. A
+//! wait for a restart. What happened is an [`UpdateStatus`] for Settings › About and updates. A
 //! refused manifest is never "up to date": each refusal says what it is.
 
 use std::path::{Path, PathBuf};
@@ -14,9 +14,13 @@ use yapp_updater::{
 };
 
 use super::swap::{Install, Installer, ManualReason, SwapError, System, can_swap, finish_previous};
-use super::{CheckError, DownloadFailure, SerialStore, StoreError, UpdateCheck, UpdateCheckConfig};
+use super::{
+    CheckError, DiskTrouble, DownloadFailure, SerialStore, StoreError, UpdateCheck,
+    UpdateCheckConfig, remove_left_downloads,
+};
+use crate::session::private_dir;
 
-/// What the updater last did, as Settings › About says it.
+/// What the updater last did, as Settings › About and updates says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
     /// No check yet since the app started.
@@ -72,7 +76,7 @@ pub enum Failure {
     /// The download failed or didn't match; nothing of it was kept.
     Download,
     /// This computer's disk: the serials or the download couldn't be written.
-    Disk,
+    Disk(DiskTrouble),
     /// The new app couldn't be put in place; the old one is where it was.
     Install,
     /// The new app couldn't be put in place, nor the old one back: it is at this path.
@@ -261,13 +265,13 @@ fn load_channel(state_dir: &Path, running: &Version) -> Channel {
     }
 }
 
-fn save_channel(state_dir: &Path, channel: Channel) -> std::io::Result<()> {
-    std::fs::create_dir_all(state_dir)?;
+fn save_channel(state_dir: &Path, channel: Channel) -> Result<(), DiskTrouble> {
+    private_dir(state_dir)?;
     let mut file = tempfile::NamedTempFile::new_in(state_dir)?;
     std::io::Write::write_all(&mut file, channel.as_str().as_bytes())?;
     file.persist(state_dir.join(CHANNEL_FILE))
-        .map(|_| ())
-        .map_err(|e| e.error)
+        .map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// The updater's loop: wait for the schedule or a command, then check.
@@ -284,9 +288,6 @@ async fn run(
         .clone()
         .map(|i| Arc::new(Mutex::new(Installer::new(i))));
     let serials = SerialStore::new(config.state_dir.join(SERIALS_FILE));
-    if let Err(e) = std::fs::create_dir_all(&config.state_dir) {
-        tracing::warn!("making the updater's folder: {e}");
-    }
     let mut wait = config.first_check;
     loop {
         let timer = async {
@@ -352,6 +353,14 @@ struct Step<'a> {
 
 impl Step<'_> {
     async fn run(&self, channel: Channel) -> UpdateStatus {
+        // Each time: it may have gone since the last check.
+        if let Err(e) = private_dir(&self.config.state_dir) {
+            tracing::warn!("making the updater's folder: {e}");
+            return UpdateStatus::Failed(Failure::Disk(e.into()));
+        }
+        if let Some(install) = &self.config.install {
+            remove_left_downloads(&download_dir(install, &self.config.state_dir)).await;
+        }
         let mut seen = match self.serials.load() {
             Ok(s) => s,
             Err(StoreError::Damaged(e)) => {
@@ -360,7 +369,7 @@ impl Step<'_> {
             }
             Err(StoreError::Disk(e)) => {
                 tracing::warn!("reading the update serials: {e}");
-                return UpdateStatus::Failed(Failure::Disk);
+                return UpdateStatus::Failed(Failure::Disk(e));
             }
         };
         let manifest = match self.check.fetch(channel, self.config.platform).await {
@@ -393,7 +402,10 @@ impl Step<'_> {
         };
         if let Err(e) = self.serials.save(&seen) {
             tracing::warn!("keeping the update serials: {e}");
-            return UpdateStatus::Failed(Failure::Disk);
+            return match e {
+                StoreError::Disk(e) => UpdateStatus::Failed(Failure::Disk(e)),
+                StoreError::Damaged(_) => UpdateStatus::Paused(Pause::DamagedSerials),
+            };
         }
         match outcome {
             Outcome::UpToDate => UpdateStatus::UpToDate,
@@ -428,12 +440,17 @@ impl Step<'_> {
         self.status
             .send_replace(UpdateStatus::Downloading(version.clone()));
         let dir = download_dir(&install, &self.config.state_dir);
-        let download = match self.check.download(&update, &dir).await {
+        let made = private_dir(&dir).map_err(|e| DownloadFailure::Disk(e.into()));
+        let downloaded = match made {
+            Ok(()) => self.check.download(&update, &dir).await,
+            Err(e) => Err(e),
+        };
+        let download = match downloaded {
             Ok(path) => path,
             Err(e) => {
                 tracing::warn!("downloading the update: {e}");
                 return UpdateStatus::Failed(match e {
-                    DownloadFailure::Disk(_) => Failure::Disk,
+                    DownloadFailure::Disk(why) => Failure::Disk(why),
                     _ => Failure::Download,
                 });
             }
@@ -467,7 +484,7 @@ impl Step<'_> {
 }
 
 /// An AppImage is downloaded beside itself, so the swap is one rename on one disk;
-/// anything else goes to the updater's own folder.
+/// anything else goes to the updater's own folder, which may still have to be made.
 fn download_dir(install: &Install, state_dir: &Path) -> PathBuf {
     match (install.kind(), install.app().parent()) {
         (super::swap::InstallKind::LinuxAppImage, Some(dir)) => dir.to_owned(),

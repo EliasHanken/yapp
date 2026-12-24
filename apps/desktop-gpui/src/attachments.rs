@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, PathPromptOptions, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
-    prelude::FluentBuilder as _, px,
+    ObjectFit, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::composer::{Attached, Attachment};
@@ -19,6 +18,8 @@ use yapp_protocol::http::AttachmentDto;
 
 use crate::composer::ComposeTarget;
 use crate::errors;
+use crate::file_dialog;
+use crate::files_said::files_said;
 use crate::gif_play;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -99,22 +100,30 @@ pub(crate) fn with_suggested_extension(chosen: PathBuf, suggested: &str) -> Path
     }
 }
 
+/// What `format` is to the decoder, if it's one that comes from a clipboard and not every
+/// client shows.
+pub(crate) fn not_for_the_web(format: ImageFormat) -> Option<image::ImageFormat> {
+    match format {
+        ImageFormat::Bmp => Some(image::ImageFormat::Bmp),
+        ImageFormat::Tiff => Some(image::ImageFormat::Tiff),
+        ImageFormat::Ico => Some(image::ImageFormat::Ico),
+        ImageFormat::Pnm => Some(image::ImageFormat::Pnm),
+        ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::Webp
+        | ImageFormat::Gif
+        | ImageFormat::Svg => None,
+    }
+}
+
 /// Pasted image data in a format every client shows inline. A bitmap pasted on
 /// Windows (Print Screen, Paint and many Win32 apps put only `CF_DIB` on the clipboard)
 /// arrives as uncompressed BMP; it and the other formats that aren't web formats are
 /// re-encoded as PNG. Data that can't be decoded is kept as it came, so the paste
 /// still goes through, as a file.
 fn web_ready(image: &Image) -> (ImageFormat, Cow<'_, [u8]>) {
-    let decode_as = match image.format {
-        ImageFormat::Bmp => image::ImageFormat::Bmp,
-        ImageFormat::Tiff => image::ImageFormat::Tiff,
-        ImageFormat::Ico => image::ImageFormat::Ico,
-        ImageFormat::Pnm => image::ImageFormat::Pnm,
-        ImageFormat::Png
-        | ImageFormat::Jpeg
-        | ImageFormat::Webp
-        | ImageFormat::Gif
-        | ImageFormat::Svg => return (image.format, Cow::Borrowed(&image.bytes)),
+    let Some(decode_as) = not_for_the_web(image.format) else {
+        return (image.format, Cow::Borrowed(&image.bytes));
     };
     let png = image::load_from_memory_with_format(&image.bytes, decode_as).and_then(|decoded| {
         let mut png = std::io::Cursor::new(Vec::new());
@@ -211,11 +220,35 @@ pub fn looks_like_image(name: &str) -> bool {
             .any(|e| ext.eq_ignore_ascii_case(e))
 }
 
+/// What stands for a picture that can't be shown, seen and said. Asking for it again
+/// brings the same one, so it's only offered as a file.
+pub(crate) const DAMAGED: &str = "This picture is damaged.";
+
+/// What stands in the place of a picture that turns out to be damaged only as it's drawn.
+pub(crate) fn damaged_in_place(t: &Theme) -> AnyElement {
+    div()
+        .id("damaged")
+        .role(Role::Status)
+        .aria_label(DAMAGED)
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .text_size(px(t.size.caption))
+        .text_color(t.colors.muted)
+        .child(DAMAGED)
+        .into_any_element()
+}
+
 /// A file's local copy, as far as the UI knows.
 pub enum LocalFile {
     Loading,
     Ready(PathBuf),
+    /// It didn't arrive.
     Failed,
+    /// It's here, but it can't be shown.
+    Damaged,
 }
 
 impl Shell {
@@ -225,14 +258,10 @@ impl Shell {
         let Some(timeline) = self.timeline_of(target) else {
             return;
         };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
+        let picked = file_dialog::several("Attach", cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
+            let paths = picked.await;
+            if !paths.is_empty() {
                 let _ = this.update(cx, |s, cx| s.add_pending(timeline, on_disk(paths), cx));
             }
         })
@@ -315,6 +344,7 @@ impl Shell {
         for file in files {
             let attachment = file.attachment();
             let over = too_large(&attachment.name, attachment.bytes, limit);
+            let looks_like_image = attachment.image && over.is_none();
             let showing = self.composer_showing(timeline);
             let attached = match showing.and_then(|t| self.composer_mut(t)) {
                 Some(composer) => composer.model_mut().attach(attachment, max),
@@ -322,6 +352,9 @@ impl Shell {
             };
             match attached {
                 Attached::Added => {
+                    if looks_like_image {
+                        self.look_at_draft_picture(file.path.clone(), cx);
+                    }
                     // Said at once, and the chip stays marked until it's removed.
                     if let (Some(why), Some(target)) = (over, showing) {
                         self.show_problem_in(target, why);
@@ -388,8 +421,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// The local copy of `file` if it's here; otherwise start fetching it (the list
-    /// redraws when it arrives).
+    /// The local copy of `file`, a picture, if it's here; otherwise start fetching it (the
+    /// list redraws when it arrives).
     pub(crate) fn local_file(
         &mut self,
         file: &AttachmentDto,
@@ -405,11 +438,12 @@ impl Shell {
         let wanted = file.clone();
         let job = self
             .rt
-            .spawn(async move { client.attachment_file(&wanted).await });
+            .spawn(async move { client.picture_file(&wanted).await });
         let id = file.id;
         cx.spawn(async move |this, cx| {
             let state = match job.await {
                 Ok(Ok(path)) => LocalFile::Ready(path),
+                Ok(Err(ClientError::NotShown)) => LocalFile::Damaged,
                 Ok(Err(e)) => {
                     log::warn!("fetching a file: {e}");
                     LocalFile::Failed
@@ -434,11 +468,11 @@ impl Shell {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let suggested = file_name_on_disk(&file.name);
-        let target = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let target = file_dialog::save_as(&dir, &suggested, cx);
         let client = self.client.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(dest))) = target.await else {
+            let Some(dest) = target.await else {
                 return;
             };
             // Windows hides known extensions by default, and GPUI's save dialog sets
@@ -503,6 +537,8 @@ impl Shell {
             .as_ref()
             .map(|e| e.removed.clone())
             .unwrap_or_default();
+        let going = files.iter().filter(|f| removed.contains(&f.id));
+        let going = files_said(&going.cloned().collect::<Vec<_>>());
         let mut items = Vec::new();
         for (i, f) in files.iter().enumerate() {
             if removed.contains(&f.id) {
@@ -528,7 +564,6 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let n = removed.len();
         div()
             // Keep focus in the edit box (a click on a row focuses the message list).
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -537,12 +572,7 @@ impl Shell {
             .gap(Theme::space(2))
             .pt(Theme::space(1))
             .children(items)
-            .when(n > 0, |d| {
-                let what = if n == 1 {
-                    "1 file".to_owned()
-                } else {
-                    format!("{n} files")
-                };
+            .when_some(going, |d, what| {
                 d.child(
                     div()
                         .flex()
@@ -588,7 +618,7 @@ impl Shell {
                 let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
                 self.render_image(file, w, h, true, cx)
             }
-            None => self.render_file(file, t, cx),
+            None => self.render_file(file, None, t, cx),
         }
     }
 
@@ -628,7 +658,11 @@ impl Shell {
                         let source = gif_play::Source::File(path);
                         self.render_picture(gif_play::Which::File(id), source, &file.name, cx)
                     }
-                    false => (img(path).size_full().into_any_element(), None),
+                    false => {
+                        let picture = img(path).size_full();
+                        let picture = picture.with_fallback(move || damaged_in_place(&t));
+                        (picture.into_any_element(), None)
+                    }
                 };
                 let frame = frame
                     .role(Role::Button)
@@ -663,13 +697,15 @@ impl Shell {
                     cx.notify();
                 }))
                 .into_any_element(),
+            (None, Some(LocalFile::Damaged)) => self.render_file(file, Some(DAMAGED), &t, cx),
             (None, _) => frame.into_any_element(),
         }
     }
 
     /// A sticker, moving if it does, but not in Focus.
     fn render_sticker(&self, file: &AttachmentDto, path: PathBuf) -> AnyElement {
-        let sticker = img(path).size_full();
+        let t = self.theme;
+        let sticker = (img(path).size_full()).with_fallback(move || damaged_in_place(&t));
         match self.tone_here() {
             Tone::Focus => sticker.into_any_element(),
             // An id lets it move (GPUI keeps its frame there).
@@ -679,10 +715,22 @@ impl Shell {
         }
     }
 
-    fn render_file(&self, file: &AttachmentDto, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// A file as its name, size and "Save…", with what's `wrong` in place of the size.
+    fn render_file(
+        &self,
+        file: &AttachmentDto,
+        wrong: Option<&'static str>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = t.colors;
         let save = file.clone();
         div()
+            .id(SharedString::from(format!("file-{}", file.id)))
+            .when_some(wrong, |d, wrong| {
+                d.role(Role::Group)
+                    .aria_label(format!("{}. {wrong}", file.name))
+            })
             .flex()
             .items_center()
             .gap(Theme::space(3))
@@ -720,7 +768,7 @@ impl Shell {
                         div()
                             .text_size(px(t.size.caption))
                             .text_color(c.muted)
-                            .child(format_size(file.size)),
+                            .child(wrong.map_or_else(|| format_size(file.size), Into::into)),
                     ),
             )
             .child(
@@ -761,8 +809,8 @@ impl Shell {
             .pb(px(10.0))
             .children(files.iter().enumerate().map(|(i, file)| {
                 let over = too_large(&file.name, file.bytes, limit);
-                let picture = if file.image {
-                    img(file.path.clone())
+                let picture = if let Some(path) = self.draft_pictures.of(file) {
+                    img(path)
                         .size(px(34.0))
                         .rounded(px(t.radius.sm))
                         .object_fit(ObjectFit::Cover)

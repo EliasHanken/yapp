@@ -23,8 +23,10 @@ pub enum Power {
     ManageInvites,
     /// Install, upgrade and remove apps.
     ManageApps,
-    /// Custom emoji and stickers.
+    /// Custom emoji, stickers and the soundboard's sounds.
     ManageEmoji,
+    /// How the workspace looks: its icon, colour and banner. Not its name.
+    ChangeLook,
     /// Delete someone else's message.
     DeleteOthersMessages,
     /// Remove someone from the workspace.
@@ -65,13 +67,14 @@ pub enum Power {
 }
 
 impl Power {
-    pub const ALL: [Power; 23] = [
+    pub const ALL: [Power; 24] = [
         Power::ManageChannels,
         Power::ManageSettings,
         Power::ManageRoles,
         Power::ManageInvites,
         Power::ManageApps,
         Power::ManageEmoji,
+        Power::ChangeLook,
         Power::DeleteOthersMessages,
         Power::RemoveMember,
         Power::BanMember,
@@ -220,6 +223,7 @@ mod tests {
             ManageInvites,
             ManageApps,
             ManageEmoji,
+            ChangeLook,
             ManageWordFilter,
             ManageWebhooks,
         ] {

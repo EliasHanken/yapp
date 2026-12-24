@@ -23,7 +23,8 @@ pub struct Seeded {
 use crate::seed;
 
 /// Leaves the database of `pool` with nothing in it. A test with `migrations = false` isn't
-/// given an empty one everywhere: on CI new databases start out migrated (`db.rs`).
+/// given an empty one everywhere: on CI new databases start out migrated
+/// (tests/new_databases.rs).
 pub async fn empty_database(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
         .execute(pool)
@@ -138,4 +139,16 @@ fn capitalize(s: &str) -> String {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// Take `user`'s turn to have a picture looked at, until what this returns is dropped.
+pub async fn hold_picture_turn(user: UserId) -> std::sync::mpsc::Sender<()> {
+    let (finish, may_finish) = std::sync::mpsc::channel::<()>();
+    let (started, has_started) = tokio::sync::oneshot::channel();
+    tokio::spawn(crate::picture_turns::run(user, move || {
+        let _ = started.send(());
+        let _ = may_finish.recv();
+    }));
+    let _ = has_started.await;
+    finish
 }

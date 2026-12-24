@@ -17,6 +17,8 @@ emojis = "0.9"
 base64 = "0.23"
 yapp-protocol = { path = "../protocol" }
 yapp-crash = { path = "../crash" }
+yapp-picture-notes = { path = "../picture-notes" }
+yapp-picture-size = { path = "../picture-size" }
 # Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.
 yapp-terminal = { path = "../terminal" }
 yapp-updater = { path = "../updater" }
@@ -73,6 +75,7 @@ path = "tests/friends_logs.rs"
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-client-core = { path = ".", features = ["testing"] }
 yapp-ogg-opus = { path = "../ogg-opus" }
+yapp-picture-notes = { path = "../picture-notes", features = ["samples"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 rusqlite = "0.43"
 anyhow = "1"

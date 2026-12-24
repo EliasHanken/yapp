@@ -195,7 +195,8 @@ impl Title {
 /// Whether this terminal knows titles; one that doesn't might print them.
 pub fn known() -> bool {
     let term = std::env::var("TERM").unwrap_or_default();
-    !matches!(term.as_str(), "" | "dumb" | "linux")
+    // Every console on Windows has one, and none says what it is.
+    cfg!(windows) || !matches!(term.as_str(), "" | "dumb" | "linux")
 }
 
 #[cfg(test)]

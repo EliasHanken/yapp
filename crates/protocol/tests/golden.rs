@@ -179,6 +179,7 @@ fn golden_workspaces() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -187,8 +188,10 @@ fn golden_workspaces() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             direct: vec![DirectDto {
                 id: ChannelId::from_uuid(uid(6)),
@@ -493,7 +496,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::CHANNEL_ACCESS),
+        Some(&yapp_protocol::version::SOUNDBOARD),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -517,6 +520,7 @@ fn negotiation() {
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
+    assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
 }
 
 #[test]
@@ -797,6 +801,7 @@ fn workspace_management_types() {
         &CreateWorkspaceRequest {
             name: "Board Games".into(),
             template: None,
+            look: None,
         },
     );
     check(
@@ -811,6 +816,7 @@ fn workspace_management_types() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -819,8 +825,10 @@ fn workspace_management_types() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             },
         },
     );
@@ -835,6 +843,7 @@ fn workspace_management_types() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,
@@ -843,8 +852,10 @@ fn workspace_management_types() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
+            look: Default::default(),
         },
     );
     check(
@@ -1003,6 +1014,22 @@ fn workspace_invite_types() {
         &InvitePreviewResponse {
             workspace_name: Some("Dev Collective".into()),
             creates_accounts: true,
+            look: None,
+        },
+    );
+    check(
+        "invite_preview_response_with_an_icon",
+        &InvitePreviewResponse {
+            workspace_name: Some("Dev Collective".into()),
+            creates_accounts: true,
+            look: Some(yapp_protocol::look::LookDto {
+                colour: Some(yapp_domain::ProfileColour::Teal),
+                shape: Some(yapp_domain::IconShape::Moon),
+                icon: yapp_protocol::look::IconDto::Emoji {
+                    emoji: "🦉".into()
+                },
+                ..Default::default()
+            }),
         },
     );
 }
@@ -1783,6 +1810,7 @@ fn voice_host_types() {
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check("rate_limit_server_busy", &RateLimitKind::ServerBusy);
     check(
         "error_voice_muted",
         &ErrorBody {
@@ -2675,6 +2703,7 @@ fn report_types() {
             reason: ReportReason::Harassment,
             note: "again".into(),
             to_instance: false,
+            look: None,
         },
     );
     check(
@@ -2689,6 +2718,7 @@ fn report_types() {
             reason: ReportReason::Illegal,
             note: String::new(),
             to_instance: true,
+            look: None,
         },
     );
     check(
@@ -2707,6 +2737,7 @@ fn report_types() {
                     note: "worried".into(),
                     at: datetime!(2026-12-18 09:00:00 UTC),
                     friend_request_sent_at: None,
+                    seen: Vec::new(),
                 }],
                 snapshot: Some(ReportSnapshotDto {
                     author: Some(user()),
@@ -2720,6 +2751,7 @@ fn report_types() {
                     sent_at: datetime!(2026-12-13 10:24:00 UTC),
                     deleted_since: true,
                 }),
+                look: None,
             }],
         },
     );
@@ -2969,6 +3001,7 @@ fn keep_the_peace_types() {
             lockdown: Some(lockdown),
             timed_out_until: Some(since),
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,
@@ -2977,8 +3010,10 @@ fn keep_the_peace_types() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
+            look: Default::default(),
         },
     );
 }
@@ -3145,6 +3180,7 @@ fn golden_welcome() {
         &CreateWorkspaceRequest {
             name: "Open Sauce".into(),
             template: Some(yapp_domain::WorkspaceTemplate::OpenSource),
+            look: None,
         },
     );
     check(
@@ -3160,6 +3196,8 @@ fn golden_welcome() {
                 channel_id: general,
                 name: "general".into(),
                 topic: "Talk about the project".into(),
+                to_do: String::new(),
+                done: false,
             }],
         },
     );
@@ -3169,6 +3207,25 @@ fn golden_welcome() {
             description: "A place to build things together.".into(),
             rules: "Be kind.\nNo spam.".into(),
             suggested: vec![general],
+            to_do: None,
+        },
+    );
+    check(
+        "set_welcome_request_with_things_to_do",
+        &SetWelcomeRequest {
+            suggested: vec![general],
+            to_do: Some([(general, "Say hello".into())].into()),
+            ..SetWelcomeRequest::default()
+        },
+    );
+    check(
+        "suggested_channel_with_something_to_do",
+        &SuggestedChannelDto {
+            channel_id: general,
+            name: "general".into(),
+            topic: String::new(),
+            to_do: "Say hello".into(),
+            done: true,
         },
     );
     check(
@@ -3186,6 +3243,7 @@ fn golden_welcome() {
             lockdown: None,
             timed_out_until: None,
             rules_pending: true,
+            welcome_waits: true,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,
@@ -3194,8 +3252,10 @@ fn golden_welcome() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
+            look: Default::default(),
         },
     );
     check(
@@ -3723,6 +3783,7 @@ fn friends_types_are_frozen() {
             reason: ReportReason::Harassment,
             note: String::new(),
             to_instance: false,
+            look: None,
         },
     );
     for (name, code, message) in [
@@ -3852,6 +3913,73 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
+}
+
+#[test]
+fn golden_soundboard() {
+    use yapp_domain::{SoundId, SoundName};
+    use yapp_protocol::soundboard::{
+        EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
+    };
+    let workspace_id = WorkspaceId::from_uuid(uid(2));
+    let sound_id = SoundId::from_uuid(uid(9));
+    let horn = SoundDto {
+        id: sound_id,
+        workspace_id,
+        name: SoundName::parse("Airhorn").unwrap(),
+        emoji: Some(ReactionEmoji::parse("📯").unwrap()),
+        duration_ms: 1_480,
+        created_by: Some(UserId::from_uuid(uid(1))),
+    };
+    let bare = SoundDto {
+        id: SoundId::from_uuid(uid(10)),
+        name: SoundName::parse("Bo's laugh").unwrap(),
+        emoji: None,
+        created_by: None,
+        ..horn.clone()
+    };
+    check(
+        "sound_list",
+        &SoundListResponse {
+            sounds: vec![horn, bare],
+        },
+    );
+    check(
+        "edit_sound_request",
+        &EditSoundRequest {
+            name: SoundName::parse("Horn").unwrap(),
+            emoji: Some(ReactionEmoji::parse("📯").unwrap()),
+        },
+    );
+    check(
+        "set_soundboard_request",
+        &SetSoundboardRequest { enabled: true },
+    );
+    check("play_sound_request", &PlaySoundRequest { sound_id });
+    check(
+        "frame_voice_sound",
+        &ServerFrame::VoiceSound {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            by: UserId::from_uuid(uid(1)),
+            sound_id,
+        },
+    );
+    check(
+        "frame_sounds_changed",
+        &ServerFrame::SoundsChanged { workspace_id },
+    );
+    check("rate_limit_sounds", &RateLimitKind::Sounds);
+    check(
+        "audit_actions_sounds",
+        &[
+            AuditAction::SoundAdded,
+            AuditAction::SoundRenamed,
+            AuditAction::SoundRemoved,
+            AuditAction::SoundboardChanged,
+        ],
+    );
+    assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":"a","x":1}"#).is_err());
+    assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":" "}"#).is_err());
 }
 
 #[test]
@@ -4405,6 +4533,173 @@ fn golden_sections() {
     let empty: SectionDto =
         serde_json::from_value(serde_json::json!({ "id": work, "name": "Work" })).unwrap();
     assert!(empty.channels.is_empty());
+}
+
+/// How a workspace looks (`look.v1`).
+#[test]
+fn golden_look() {
+    use yapp_domain::{IconShape, LookPictureId, ReportId};
+    use yapp_protocol::look::{
+        BannerDto, IconDto, LastLookDto, LookDto, LookPageDto, LookPictureDto, PutLookBackRequest,
+        RenameWorkspaceRequest, SetLookRequest,
+    };
+    use yapp_protocol::reports::*;
+    use yapp_protocol::version::{FEATURES, LOOK};
+    assert_eq!(LOOK, "look.v1");
+    assert!(FEATURES.contains(&LOOK));
+    let picture = |n| LookPictureId::from_uuid(uid(n));
+    let pictures = LookDto {
+        colour: Some(ProfileColour::Teal),
+        shape: Some(IconShape::Moon),
+        icon: IconDto::Picture {
+            picture: picture(7),
+        },
+        banner: BannerDto::Picture {
+            picture: picture(8),
+        },
+    };
+    let emoji = LookDto {
+        icon: IconDto::Emoji {
+            emoji: "🎲".into()
+        },
+        banner: BannerDto::Drawn,
+        ..LookDto::default()
+    };
+    let letters = LookDto {
+        icon: IconDto::Letters {
+            letters: "NO".into(),
+        },
+        ..LookDto::default()
+    };
+    check("look_with_pictures", &pictures);
+    check(
+        "create_workspace_with_look_request",
+        &yapp_protocol::http::CreateWorkspaceRequest {
+            name: "Board Games".into(),
+            template: Some(yapp_domain::WorkspaceTemplate::Friends),
+            look: Some(LookDto {
+                banner: BannerDto::None,
+                ..emoji.clone()
+            }),
+        },
+    );
+    check("look_with_an_emoji", &emoji);
+    check("look_with_letters", &letters);
+    check("look_made_up", &LookDto::default());
+    check(
+        "look_page",
+        &LookPageDto {
+            look: pictures.clone(),
+            version: 4,
+            changed_by: Some(user()),
+            changed_at: Some(datetime!(2026-12-23 20:00:00 UTC)),
+            last: Some(LastLookDto {
+                look: emoji.clone(),
+                until: datetime!(2026-12-30 20:00:00 UTC),
+            }),
+            locked: false,
+            name_locked: false,
+        },
+    );
+    check(
+        "set_look_request",
+        &SetLookRequest {
+            look: emoji,
+            version: 4,
+        },
+    );
+    check("put_look_back_request", &PutLookBackRequest { version: 4 });
+    check("look_picture", &LookPictureDto { id: picture(7) });
+    check(
+        "rename_workspace_request",
+        &RenameWorkspaceRequest {
+            name: "Night Owls".into(),
+        },
+    );
+    check(
+        "audit_actions_look",
+        &[
+            AuditAction::LookChanged,
+            AuditAction::LookRemoved,
+            AuditAction::LookAllowed,
+            AuditAction::WorkspaceRenamed,
+            AuditAction::NameRemoved,
+        ],
+    );
+    let workspace_id = WorkspaceId::from_uuid(uid(2));
+    check(
+        "report_look_request",
+        &ReportRequest {
+            message: None,
+            user: None,
+            friend_request: None,
+            look: Some(ReportedLook { workspace_id }),
+            reason: ReportReason::Hate,
+            note: String::new(),
+            to_instance: false,
+        },
+    );
+    check(
+        "report_group_look",
+        &ReportGroupDto {
+            workspace_id: None,
+            channel_id: None,
+            message_id: None,
+            target: None,
+            status: ReportStatus::Open,
+            reports: vec![ReportEntryDto {
+                id: ReportId::from_uuid(uid(9)),
+                reporter: Some(user()),
+                reason: ReportReason::Hate,
+                note: String::new(),
+                at: datetime!(2026-12-23 21:00:00 UTC),
+                friend_request_sent_at: None,
+                seen: vec![SeenLookDto {
+                    name: "Owls".into(),
+                    look: pictures.clone(),
+                }],
+            }],
+            snapshot: None,
+            look: Some(WorkspaceLookDto {
+                workspace_id,
+                name: "Night Owls".into(),
+                look: LookDto::default(),
+                last: Some(pictures),
+                changed_since: true,
+                locked: true,
+                name_locked: true,
+            }),
+        },
+    );
+    check(
+        "take_look_away_request",
+        &ResolveReportRequest {
+            action: ResolveAction::TakeLookAway,
+            reason: String::new(),
+        },
+    );
+
+    // Saving is strict: a part this server doesn't know isn't taken for a made-up one.
+    for part in [
+        serde_json::json!({ "colour": "beige" }),
+        serde_json::json!({ "shape": "spiral" }),
+        serde_json::json!({ "icon": { "kind": "hologram" } }),
+        serde_json::json!({ "banner": { "kind": "film" } }),
+    ] {
+        let asked = serde_json::json!({ "look": part, "version": 0 });
+        assert!(serde_json::from_value::<SetLookRequest>(asked).is_err());
+    }
+    // An app reads what a newer server says, and draws what it can.
+    let newer: LookDto = serde_json::from_value(serde_json::json!({
+        "colour": "beige", "shape": "spiral", "glow": true,
+        "icon": { "kind": "hologram", "depth": 3 },
+        "banner": { "kind": "film", "seconds": 5 },
+    }))
+    .unwrap();
+    assert_eq!(
+        (newer.icon, newer.banner),
+        (IconDto::Unknown, BannerDto::Unknown)
+    );
 }
 
 /// Who can see and use a channel (`channel.access.v1`).

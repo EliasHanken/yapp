@@ -39,12 +39,8 @@ const HOST_APP: &[&str] = &[
     "voice.host.v1",
 ];
 const NEVER: Duration = Duration::from_secs(3600);
-/// Everything but the microphone.
-const SHOWN: [MediaSource; 3] = [
-    MediaSource::ScreenShare,
-    MediaSource::ScreenShareAudio,
-    MediaSource::Camera,
-];
+/// What someone may show who may not be heard: no microphone, and no sound of a share.
+const SHOWN: [MediaSource; 2] = [MediaSource::ScreenShare, MediaSource::Camera];
 
 impl Ctx {
     /// Ask to move `people` from one room to another, and the raw answer.
@@ -457,6 +453,7 @@ fn sit_a_guest(hub: &Hub, room: ChannelId) -> tokio::sync::mpsc::Receiver<Encode
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_terminals: false,
         wants_passkeys: false,
         wants_events: false,
@@ -620,78 +617,63 @@ async fn two_hosts_at_once_move_someone_once(pool: PgPool) {
     assert_eq!(log.len(), 10, "a move that didn't happen isn't in the log");
 }
 
+/// A host's account: their move stops on it when it's written down, just before the seat
+/// moves, with where the person was and what they may do already read.
+const HOST: &str = "SELECT 1 FROM users WHERE id = ANY($1) FOR UPDATE";
+
 #[sqlx::test(migrations = "./migrations")]
 async fn moved_while_leaving_leaves(pool: PgPool) {
-    let h = Hall::with(pool, |c| {
-        c.voice_moves_per_person = (1000, Duration::from_secs(60));
-    })
-    .await;
-    for round in 0..15 {
-        h.c.sit(&h.bob.token, h.lounge).await;
-        let leave = json!({});
-        let (outcome, left) = tokio::join!(
-            h.c.move_one(&h.mira.token, h.over(), h.bob.id),
-            h.c.ask(&h.bob.token, Method::DELETE, "/v1/voice", &leave),
-        );
-        assert_eq!(left.status(), StatusCode::NO_CONTENT);
-        assert!(matches!(
-            outcome,
-            MoveOutcome::Moved | MoveOutcome::NotThere
-        ));
-        assert_eq!(h.where_is(&h.bob), None, "round {round}: {outcome:?}");
-    }
+    let h = Hall::open(pool).await;
+    let c = &h.c;
+    c.sit(&h.bob.token, h.lounge).await;
+    let held = c.hold(HOST, &[h.mira.id.as_uuid()]).await;
+    let moving = c.move_one(&h.mira.token, h.over(), h.bob.id);
+    let nothing = json!({});
+    let leaving = c.ask(&h.bob.token, Method::DELETE, "/v1/voice", &nothing);
+    let (outcome, left) = c.overtaken(held, moving, leaving).await;
+    assert_eq!(left.status(), StatusCode::NO_CONTENT);
+    assert_eq!(outcome, MoveOutcome::NotThere);
+    assert_eq!(h.where_is(&h.bob), None);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn timed_out_while_being_moved_arrives_silenced(pool: PgPool) {
-    let h = Hall::with(pool, |c| {
-        c.voice_moves_per_person = (1000, Duration::from_secs(60));
-    })
-    .await;
-    let (c, ws) = (&h.c, h.c.s.ws_a);
-    for round in 0..15 {
-        c.sit(&h.bob.token, h.lounge).await;
-        let (outcome, _) = tokio::join!(
-            c.move_one(&h.mira.token, h.over(), h.bob.id),
-            c.time_out(&h.alice.token, ws, h.bob.id, 60),
-        );
-        assert_eq!(outcome, MoveOutcome::Moved);
-        assert!(
-            c.seat(h.studio, h.bob.id).unwrap().self_mute,
-            "round {round}"
-        );
-        let pass = c.media_pass(&h.bob.token).await;
-        let pass: yapp_protocol::http::MediaGrantDto = pass.json().await.unwrap();
-        assert!(pass.sources.is_empty(), "round {round}");
-        c.lift_timeout(&h.alice.token, ws, h.bob.id).await;
-    }
+    let h = Hall::open(pool).await;
+    let c = &h.c;
+    c.sit(&h.bob.token, h.lounge).await;
+    let held = c.hold(HOST, &[h.mira.id.as_uuid()]).await;
+    let moving = c.move_one(&h.mira.token, h.over(), h.bob.id);
+    let timing_out = c.time_out(&h.alice.token, c.s.ws_a, h.bob.id, 60);
+    let (outcome, timed_out) = c.overtaken(held, moving, timing_out).await;
+    assert_eq!(timed_out, StatusCode::NO_CONTENT);
+    assert_eq!(outcome, MoveOutcome::Moved);
+    // Nor can he unmute himself there.
+    let unmute = json!({ "self_mute": false, "self_deaf": false });
+    let refused = c.sound(&h.bob.token, unmute).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(refused).await, "timed_out");
+    assert!(c.seat(h.studio, h.bob.id).unwrap().self_mute);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn someone_shut_out_while_being_moved_isnt_in_the_room(pool: PgPool) {
-    let h = Hall::with(pool, |c| {
-        c.voice_moves_per_person = (1000, Duration::from_secs(60));
-    })
-    .await;
-    let (c, ws) = (&h.c, h.c.s.ws_a);
-    let den = c.room(&h.alice.token, ws, "den", "private").await;
-    for round in 0..15 {
-        sqlx::query("INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)")
-            .bind(den.as_uuid())
-            .bind(h.bob.id.as_uuid())
-            .execute(&c.pool)
-            .await
-            .unwrap();
-        // The recheck of a loss of access closes his connection: a new one each round.
-        let _app = c.gateway_with(&h.bob.token, HOST_APP).await;
-        c.sit(&h.bob.token, h.lounge).await;
+    let h = Hall::open(pool).await;
+    let c = &h.c;
+    let den = c.room(&h.alice.token, c.s.ws_a, "den", "private").await;
+    yapp_server::testing::add_channel_member(&c.pool, den, h.bob.id).await;
+    c.sit(&h.bob.token, h.lounge).await;
+    let held = c.hold(HOST, &[h.alice.id.as_uuid()]).await;
+    let moving = c.move_one(&h.alice.token, (h.lounge, den), h.bob.id);
+    let shutting_out = async {
         let out = format!("/v1/channels/{den}/members/{}", h.bob.id);
-        tokio::join!(
-            c.move_one(&h.alice.token, (h.lounge, den), h.bob.id),
-            c.delete(&h.alice.token, &out),
-        );
-        assert_ne!(h.where_is(&h.bob), Some(den), "round {round}");
-    }
+        let done = c.delete(&h.alice.token, &out).await.status();
+        // That closed his connection, and his app is back before the move goes on.
+        (done, c.gateway_with(&h.bob.token, HOST_APP).await)
+    };
+    let (outcome, (shut_out, _app)) = c.overtaken(held, moving, shutting_out).await;
+    assert_eq!(shut_out, StatusCode::NO_CONTENT);
+    assert_eq!(outcome, MoveOutcome::Moved, "from the lounge");
+    assert_eq!(h.where_is(&h.bob), None, "but not into the den");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -941,11 +923,7 @@ async fn a_mute_ends_on_its_own(pool: PgPool) {
     yapp_server::voice::recheck(c.srv.state(), &[h.bob.id]).await;
     assert!(c.seat(h.lounge, h.bob.id).unwrap().muted_by_staff);
     let over = || !c.seat(h.lounge, h.bob.id).unwrap().muted_by_staff;
-    let mut ended = false;
-    for _ in 0..3 {
-        ended = ended || eventually(over).await;
-    }
-    assert!(ended);
+    assert!(eventually(over).await);
     yapp_server::peace::sweep(&c.pool).await.unwrap();
     let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM voice_mutes")
         .fetch_one(&c.pool)

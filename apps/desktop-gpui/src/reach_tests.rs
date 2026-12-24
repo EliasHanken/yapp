@@ -8,6 +8,7 @@ use yapp_client_core::cache::DeliveryState;
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{ChannelMedium, MessageId, Presence, RecoveryBatchId, Role};
 use yapp_protocol::profile::StatusTextDto;
+use yapp_protocol::welcome::{SuggestedChannelDto, WelcomeDto};
 
 use crate::a11y_tree::{self, A11yNode, A11yTree};
 use crate::codes_step::{CodesStep, CodesStepDone};
@@ -18,6 +19,7 @@ use crate::message_panel::{MENTIONS, PINNED, PanelKind, PanelRow, SAVED};
 use crate::recovery_sheet::{CodesDone, RecoverySheet};
 use crate::reminders::REMINDERS;
 use crate::report_sheet::ReportSubject;
+use crate::running::RunPage;
 use crate::search::Target;
 use crate::shell::{ModalKind, Shell};
 use crate::shell_fixture::{Opened, message, open, person, workspace};
@@ -92,14 +94,15 @@ fn round_of(cx: &mut VisualTestContext) -> (Vec<A11yNode>, Vec<String>) {
 }
 
 /// The names of what Tab stops at on its way round.
-fn round(cx: &mut VisualTestContext) -> Vec<String> {
+pub(crate) fn round(cx: &mut VisualTestContext) -> Vec<String> {
     let (stops, wrong) = round_of(cx);
     assert!(wrong.is_empty(), "{wrong:#?}");
     let name = |n: A11yNode| n.label.or(n.placeholder).unwrap_or_default();
     stops.into_iter().map(name).collect()
 }
 
-fn press(cx: &mut VisualTestContext, key: &'static str) {
+/// Press `key` and let it go: a button acts as Enter comes up.
+pub(crate) fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_keystrokes(key);
     let keystroke = Keystroke::parse(key).expect("a key");
     cx.simulate_event(KeyUpEvent { keystroke });
@@ -155,17 +158,16 @@ fn an_invite_can_be_answered_or_left(cx: &mut TestAppContext) {
     let invite = yapp_protocol::invite::parse_app_link(link).expect("a link");
     // For a server this app doesn't use: nothing is asked of it before Continue.
     let here = Here::Out {
-        current: "home.example.net".into(),
+        current: Some("home.example.net".into()),
         known: false,
     };
-    let nowhere = url::Url::parse("http://127.0.0.1:9").expect("an address");
-    let config = yapp_client_core::ClientConfig::new(nowhere, dir.path().into());
+    let servers = crate::servers::Servers::new(None, dir.path().into());
     let handle = rt.handle().clone();
     let (_, said, cx) = alone(
         cx,
         |_, cx| {
             let offer = Offer::new(invite, here);
-            InviteOffer::new(offer, handle, config, Theme::load(true), cx)
+            InviteOffer::new(offer, handle, servers, Theme::load(true), cx)
         },
         |e: &OfferEvent| match e {
             OfferEvent::Dismiss => "dismiss".into(),
@@ -283,6 +285,74 @@ fn a_picture_that_didnt_load_can_be_asked_for_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    let mut o = with_a_picture(cx, LocalFile::Loading);
+    let (client, cat) = o.shell(|s, _, _| {
+        let row = s.list.as_mut().and_then(|l| l.row(0)).expect("the message");
+        (s.client.clone(), row.attachments[0].clone())
+    });
+    let damaged = yapp_picture_notes::samples::cut_off(yapp_picture_notes::Kind::Gif);
+    // Drawing the message asked for it already, in vain: once that's over, it's here.
+    o.run_jobs();
+    (o.rt.block_on(client.pretend_downloaded(&cat, damaged))).expect("kept");
+    o.shell(|s, _, cx| {
+        s.local_files.clear();
+        s.local_file(&cat, cx);
+    });
+    let found = |s: &mut Shell| matches!(s.local_files.get(&cat.id), Some(LocalFile::Damaged));
+    assert!(o.until(found));
+    let tree = a11y_tree::tree(o.cx);
+    let label = "cat.png. This picture is damaged.";
+    assert_eq!(tree.buttons_in(label), ["Save…"]);
+    let retries = |tree: &A11yTree| {
+        let buttons = tree.with_role("Button").into_iter();
+        let mut names = buttons.filter_map(|b| b.label.clone());
+        names.any(|name| name.to_lowercase().contains("try again"))
+    };
+    assert!(!retries(&tree));
+    // The message's keys open it large: the same there.
+    on_the_newest(&mut o);
+    o.cx.simulate_keystrokes("enter");
+    let tree = a11y_tree::tree(o.cx);
+    assert!(tree.has("Status", "This picture is damaged."));
+    assert!(tree.has("Button", "Download…"));
+    assert!(!retries(&tree));
+}
+
+#[gpui::test]
+fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppContext) {
+    use crate::attachments::LocalFile;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("cat.png");
+    let whole = yapp_picture_notes::samples::plain(yapp_picture_notes::Kind::Png);
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let mut o = with_a_picture(cx, LocalFile::Loading);
+    // Drawing the message asked for it already, in vain: once that's over, it's here.
+    o.run_jobs();
+    o.shell(|s, _, cx| {
+        for kept in s.local_files.values_mut() {
+            *kept = LocalFile::Ready(file.clone());
+        }
+        cx.notify();
+    });
+    let says_so = |o: &mut Opened| {
+        o.run_jobs();
+        let tree = a11y_tree::tree(o.cx);
+        let said = tree.with_role("Status").into_iter();
+        said.filter(|s| s.label.as_deref() == Some("This picture is damaged."))
+            .count()
+    };
+    assert!((0..20).any(|_| says_so(&mut o) == 1));
+    o.tab_to("Open cat.png");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.image_viewer.is_some()));
+    // There and in the message under it.
+    assert!((0..20).any(|_| says_so(&mut o) == 2));
+    assert!(a11y_tree::tree(o.cx).has("Button", "Download…"));
+}
+
+#[gpui::test]
 fn every_button_while_editing_a_message_has_a_name(cx: &mut TestAppContext) {
     use crate::attachments::LocalFile;
     let mut o = with_a_picture(cx, LocalFile::Ready("/nowhere/cat.png".into()));
@@ -395,7 +465,9 @@ openings! {
     NewItem => |s, window, cx| s.new_channel(window, cx),
     NewDirect => |s, window, cx| s.new_direct(window, cx),
     AddFriend => |s, window, cx| s.add_friend(window, cx),
-    Members => |s, window, cx| s.open_members_with(0, None, None, window, cx),
+    Run => |s, window, cx| {
+        s.open_run(0, RunPage::People, window, cx);
+    },
     Mentions => |s, window, cx| listing(ModalKind::Mentions, MENTIONS, 2, s, window, cx),
     Saved => |s, window, cx| listing(ModalKind::Saved, SAVED, 2, s, window, cx),
     Threads => |s, window, cx| listing(ModalKind::Threads, THREADS, 2, s, window, cx),
@@ -424,10 +496,22 @@ openings! {
         s.open_report(subject, window, cx)
     },
     WhatsNew => |s, window, cx| s.open_whats_new(window, cx),
-    Welcome => |s, window, cx| s.open_welcome(window, cx),
-    SectionName => |s, window, cx| {
-        s.client.pretend_server_has_sections_for_tests();
-        s.new_section(None, window, cx)
+    // With a thing to do; its rules are read in the same sheet.
+    Welcome => |s, window, cx| {
+        let page = WelcomeDto {
+            rules: "Be kind.".into(),
+            suggested: vec![SuggestedChannelDto {
+                channel_id: s.workspaces[0].channels[0].id,
+                name: "general".into(),
+                topic: String::new(),
+                to_do: "Say hello".into(),
+                done: false,
+            }],
+            ..WelcomeDto::default()
+        };
+        s.open_welcome(window, cx);
+        let sheet = s.modal_view::<crate::welcome_page::WelcomeSheet>(ModalKind::Welcome);
+        sheet.expect("open").update(cx, |sheet, cx| sheet.pretend_page(page, cx))
     },
     // With the month it can pick a day in.
     EventForm => |s, window, cx| {
@@ -445,6 +529,10 @@ openings! {
         let channel = s.channel.expect("open");
         s.open_kept_out(channel, window, cx)
     },
+    SectionName => |s, window, cx| {
+        let home = s.workspaces[0].id;
+        s.name_a_new_section(home, window, cx)
+    },
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
     // One that's made up: no camera of this computer is looked for or opened.
     Camera => |s, window, cx| {
@@ -458,8 +546,9 @@ openings! {
 /// Fill what only a server could: who's in a workspace, and who's kept out of a channel.
 fn fill(s: &mut Shell, cx: &mut gpui::Context<Shell>) {
     let people = ["Mira", "Ola"].map(person);
-    if let Some(panel) = s.modal_view::<crate::members::MembersPanel>(ModalKind::Members) {
-        panel.update(cx, |p, cx| p.pretend_members(people.to_vec(), cx));
+    if let Some(panel) = s.run_panel() {
+        let members = [Role::Owner, Role::Member].map(crate::running::tests::member);
+        panel.update(cx, |p, cx| p.pretend_members(members.to_vec(), cx));
     }
     s.pretend_kept_out(people.to_vec(), cx);
 }

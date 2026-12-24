@@ -10,38 +10,40 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
-    list, prelude::FluentBuilder, px,
+    MouseButton, NavigationDirection, ParentElement, Pixels, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
+    actions, div, list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
 
 use crate::attachments::LocalFile;
-use crate::avatar::ProfileImages;
+use crate::avatar::{LookBanners, ProfileImages};
 use crate::bench;
+use crate::camera::CameraAction;
 use crate::channel_menu::opening::Place;
 use crate::composer::ComposeTarget;
 use crate::editing::Editing;
 use crate::icons::{Icon, icon};
-use crate::members::{MembersEvent, MembersPanel, MembersTarget};
 use crate::message_list::{MessageList, Refreshed};
 use crate::message_panel;
 use crate::new_direct::{MayFind, NewDirectDialog, NewDirectEvent};
 use crate::new_item::{NewItem, NewItemDialog, NewItemEvent};
+use crate::paged::Paged as _;
 use crate::palette::Command;
 use crate::people::conversation_name;
 use crate::person_menu::MenuPlace;
+use crate::running::{RunEvent, RunPage, RunPanel, RunTarget};
 use crate::search::{ChannelEntry, EntryKind, SearchEvent, SearchOverlay, Target};
 use crate::sections::place;
 use crate::selectable_text::SelectEvent;
 use crate::selection::{TextPoint, TextSelection};
-use crate::settings::{SettingsEvent, SettingsPanel};
+use crate::settings::{SettingsEvent, SettingsPanel, SettingsTab};
 use crate::small_moves::sliding;
 use crate::status;
 use crate::text_input::{
@@ -54,14 +56,17 @@ use crate::ui::empty_state::empty_state;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::in_view;
+use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
 use crate::ui::section_label::section_label;
 use crate::ui::shortcut;
+use crate::ui::way_back;
 use crate::unread;
 use crate::voice;
 use crate::watch_and_talk::Chat;
+use crate::workspace_banner::Tint;
 
 actions!(
     yapp,
@@ -86,8 +91,6 @@ actions!(
         OpenSettings,
         /// Undo what the toast showing offers to undo.
         UndoToast,
-        /// ⌘[: back to Activity from what you opened there.
-        BackToActivity,
         /// Escape: close the topmost open thing (see `escape.rs`).
         CloseTopmost,
         Quit
@@ -102,7 +105,7 @@ pub(crate) enum ModalKind {
     NewItem,
     NewDirect,
     AddFriend,
-    Members,
+    Run,
     Mentions,
     Saved,
     Threads,
@@ -195,7 +198,7 @@ pub struct Shell {
     /// The composer's Aa (formatting) menu and its keys.
     pub(crate) format_menu: crate::popover::PopoverToggle,
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
-    /// The menu for a person right-clicked outside the members panel (#144) and its
+    /// The menu for a person right-clicked outside the People page (#144) and its
     /// keys.
     pub(crate) person_menu: crate::ui::menu::ContextMenu<crate::person_menu::PersonMenuTarget>,
     /// Channels a first hello is on its way to (`first_moves`).
@@ -226,8 +229,9 @@ pub struct Shell {
     /// Around the channel's composer and the thread's: whether the keys are inside.
     pub(crate) composer_focus: FocusHandle,
     pub(crate) thread_composer_focus: FocusHandle,
-    /// The open workspace's menu, from its name (`workspace_menu.rs`).
-    pub(crate) workspace_menu: crate::ui::menu::ContextMenu<WorkspaceId>,
+    /// A workspace's menu, from its name or its icon (`workspace_menu.rs`).
+    pub(crate) workspace_menu: crate::ui::menu::ContextMenu<crate::workspace_menu::MenuFor>,
+    pub(crate) rail: crate::rail::Rail,
     /// A channel's menu (right-click menus, slice 1): which channel, where, what page.
     pub(crate) channel_menu:
         crate::ui::menu::ContextMenu<crate::channel_menu::opening::ChannelMenuTarget>,
@@ -241,6 +245,8 @@ pub struct Shell {
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
     pub(crate) call_details: crate::popover::PopoverToggle,
+    /// The call's sounds, and who played what.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
     /// The call's report was just copied (cleared when the details open again).
     pub(crate) call_report_copied: bool,
     /// Decides when this device has been left alone.
@@ -271,6 +277,8 @@ pub struct Shell {
     /// The conversation whose call stage you folded down to a strip of faces: only that
     /// one, so another call (or this one, once you've moved on) starts unfolded.
     pub(crate) stage_folded: Option<ChannelId>,
+    /// The keys on your call's bar, and its More.
+    pub(crate) call_bar: crate::call_controls::CallBar,
     /// The call stage's height once you've dragged its edge (`None`: a share of the
     /// window).
     pub(crate) stage_height: Option<f32>,
@@ -304,8 +312,12 @@ pub struct Shell {
     pub(crate) composer_notice: Option<crate::composer_notice::ComposerNotice>,
     /// The workspaces whose welcome page opened by itself this run (beta slice 6).
     pub(crate) welcome_shown: crate::welcome_page::ShownThisRun,
+    /// An invite is asked about over the whole window, by what's around the shell.
+    invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
+    /// Counts down the last seconds alone in a call (`alone.rs`).
+    pub(crate) alone_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
     pub(crate) peace_ticker: Option<Task<()>>,
     /// A workspace whose joins spiked, and how many joined: a lockdown is suggested
@@ -342,6 +354,8 @@ pub struct Shell {
     pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
+    /// Which of the drafts' files are pictures that can be shown.
+    pub(crate) draft_pictures: crate::draft_pictures::DraftPictures,
     /// The channel composer's drafts in the channels you're not in (#165).
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
@@ -357,6 +371,8 @@ pub struct Shell {
     pub(crate) pictures: crate::gif_play::Pictures,
     /// Local copies of profile pictures and banners, as fetched.
     pub(crate) profile_images: ProfileImages,
+    /// What's under the open workspace's name.
+    pub(crate) look_banners: LookBanners,
     pub(crate) channel_members: crate::details::ChannelMembers,
     /// What the details panel says of the open channel.
     pub(crate) going_on: crate::details::GoingOn,
@@ -364,6 +380,8 @@ pub struct Shell {
     pub(crate) details_joins: HashMap<ChannelId, crate::ui::steady::Steady>,
     /// The open channel's workspace's roles, for deleting others' messages.
     pub(crate) member_roles: crate::member_roles::MemberRoles,
+    /// Who is kept out of the open channel, for the menus of people there.
+    pub(crate) kept_out_here: crate::keeping_out::known::KeptOutHere,
     /// Who the private voice rooms are for.
     pub(crate) room_members: crate::voice_host::RoomMembers,
     /// Someone being dragged to another voice room.
@@ -413,6 +431,8 @@ pub struct Shell {
     /// The role you're trying out, if you are.
     pub(crate) trying_out: Option<crate::trying_out::TryingOut>,
     pub(crate) connection: ConnectionState,
+    /// It was lost only just, which isn't shown yet (`connection.rs`).
+    pub(crate) short_drop: Option<crate::connection::ShortDrop>,
     /// Where you left off, kept on this device: each workspace's channel and the details
     /// panel (`coming_back.rs`).
     pub(crate) left_at: yapp_client_core::LeftAt,
@@ -444,6 +464,8 @@ pub struct Shell {
     pub(crate) enlarged_share: Option<UserId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
+    /// What of yours in the call ended while the app was out of your sight.
+    pub(crate) ended_unseen: crate::ended_unseen::EndedUnseen,
     /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
     pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
@@ -465,6 +487,8 @@ pub struct Shell {
     /// was last a new one.
     pub(crate) call_card_folded: bool,
     pub(crate) call_card_pictured: Option<Instant>,
+    /// Holds the keys where the notice of a new version was put away (`update_notice.rs`).
+    pub(crate) update_notice: FocusHandle,
     /// The rail, the sidebar, the messages and what's beside them, each drawn again only
     /// when something changed (see `sections.rs`).
     pub(crate) sections: crate::sections::Sections,
@@ -546,6 +570,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
+                this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
                 this.sight_changed(true, cx);
@@ -606,6 +631,7 @@ impl Shell {
             load_error: None,
             // What it really is comes once this listens (`Shell::follow_connection`).
             connection: ConnectionState::Connecting,
+            short_drop: None,
             client,
             fixture,
             signing_out: false,
@@ -637,12 +663,14 @@ impl Shell {
             composer_focus: cx.focus_handle(),
             thread_composer_focus: cx.focus_handle(),
             workspace_menu: crate::ui::menu::ContextMenu::new(cx),
+            rail: Default::default(),
             channel_menu: crate::ui::menu::ContextMenu::new(cx),
             channel_list,
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
             call_details: Default::default(),
+            soundboard: Default::default(),
             call_report_copied: false,
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
@@ -657,6 +685,7 @@ impl Shell {
             add_friend_sending: None,
             requests_waiting: 0,
             stage_folded: None,
+            call_bar: crate::call_controls::CallBar::new(cx),
             stage_height: None,
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
@@ -676,7 +705,9 @@ impl Shell {
             drafts,
             composer_notice: None,
             welcome_shown: Default::default(),
+            invite_over: false,
             notice_ticker: None,
+            alone_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
@@ -711,6 +742,7 @@ impl Shell {
             actions: None,
             actions_closed_at: None,
             pasted: HashMap::new(),
+            draft_pictures: Default::default(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
@@ -718,10 +750,12 @@ impl Shell {
             local_files: HashMap::new(),
             pictures: Default::default(),
             profile_images: ProfileImages::default(),
+            look_banners: LookBanners::default(),
             channel_members: Default::default(),
             going_on: Default::default(),
             details_joins: HashMap::new(),
             member_roles: Default::default(),
+            kept_out_here: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
             moved: Default::default(),
@@ -753,6 +787,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
+            ended_unseen: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
             terminals: Default::default(),
@@ -764,12 +799,13 @@ impl Shell {
             side_panel: Default::default(),
             call_card_folded: false,
             call_card_pictured: None,
+            update_notice: cx.focus_handle(),
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
             your_share_hidden,
             _subs: {
-                // The quiet dot on the settings button follows the updater.
+                // The notice over your bar and the dot on Settings follow the updater.
                 if let Some(updates) = crate::updates::updates(cx) {
                     subs.push(cx.observe(&updates, |_, _, cx| cx.notify()));
                 }
@@ -779,6 +815,8 @@ impl Shell {
         };
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
+        cx.on_release(|shell, cx| shell.look_banners.let_go(cx))
+            .detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -824,7 +862,7 @@ impl Shell {
     }
 
     /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
-    /// page, About's restart button).
+    /// page, "Restart to update").
     fn redraw_modal(&self, cx: &mut Context<Self>) {
         if let Some(modal) = &self.modal {
             let page = modal.view.entity_id();
@@ -833,11 +871,19 @@ impl Shell {
         }
     }
 
+    /// A call or a share may have started or ended: "Restart to update" waits for that.
+    fn restart_may_wait(&self, cx: &mut Context<Self>) {
+        if let Some(updates) = crate::updates::updates(cx) {
+            let why = self.restart_blocked();
+            updates.update(cx, |u, _| u.waits_for(why));
+        }
+        self.redraw_modal(cx);
+    }
+
     /// "Restart to update": never during a call or a share; the drafts are saved first,
     /// then the new app starts as this one quits.
-    fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let call = self.client.call_state();
-        if crate::updates::restart_blocked(call, &self.client.screen_share()).is_some() {
+    pub(crate) fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        if self.restart_blocked().is_some() {
             return;
         }
         let Some(updates) = crate::updates::updates(cx) else {
@@ -863,7 +909,8 @@ impl Shell {
 
     /// Delete this device's session and data, then hand back to the sign-in screen. Also
     /// used when the server ends the session (signed out elsewhere, password changed):
-    /// a device that was signed out remotely keeps nothing.
+    /// a device that was signed out remotely keeps nothing, but for another copy of the
+    /// app that still uses it.
     pub(crate) fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.signing_out || self.fixture {
             return;
@@ -880,9 +927,11 @@ impl Shell {
             .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = job.await {
-                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+            let left = job.await.unwrap_or(Err(ClientError::Closed));
+            if let Err(e) = &left {
+                eprintln!("yapp-gpui: signing out didn't delete everything here: {e}");
             }
+            let notice = crate::leaving::notice(notice, &left);
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();
@@ -913,19 +962,20 @@ impl Shell {
         self._tasks.push(task);
     }
 
-    /// The Members panel, if it is open.
-    pub(crate) fn members_panel(&self) -> Option<Entity<MembersPanel>> {
-        self.modal
-            .as_ref()
-            .filter(|m| m.kind == ModalKind::Members)
-            .and_then(|m| m.view.clone().downcast::<MembersPanel>().ok())
+    /// The page that runs a workspace, while it's open.
+    pub(crate) fn run_panel(&self) -> Option<Entity<RunPanel>> {
+        self.modal_view(ModalKind::Run)
     }
 
     /// `None`: events were dropped; refresh everything.
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
-            Some(ClientEvent::PeaceChanged { .. }) => cx.notify(),
+            // An open Events page is given whether you may make one.
+            Some(ClientEvent::PeaceChanged { .. }) => {
+                self.show_events(cx);
+                cx.notify();
+            }
             Some(ClientEvent::LockdownSuggested {
                 workspace_id,
                 joins,
@@ -933,10 +983,10 @@ impl Shell {
                 self.lockdown_suggested_in(workspace_id, joins);
                 cx.notify();
             }
-            // An open Members panel fetches the held messages again.
+            // Held fetches them again, if it's there.
             Some(ClientEvent::HeldChanged { workspace_id }) => {
-                if let Some(members) = self.members_panel() {
-                    members.update(cx, |p, cx| p.held_changed(workspace_id, cx));
+                if let Some(run) = self.run_panel() {
+                    run.update(cx, |p, cx| p.held_changed(workspace_id, cx));
                 }
                 cx.notify();
             }
@@ -1002,14 +1052,16 @@ impl Shell {
             // more, of someone; an open Events page is given what to show.
             Some(ClientEvent::BlocksChanged) => {
                 self.card_may_have_changed(None, cx);
+                // A share of theirs you had open has closed.
+                self.forget_unwatched_videos(cx);
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
             }
-            // The Members button's count is read while rendering; an open Members
-            // panel fetches its reports again.
+            // The Members button's count is read while rendering; Reports fetches them
+            // again, if it's there.
             Some(ClientEvent::ReportsChanged { workspace_id }) => {
-                if let Some(members) = self.members_panel() {
-                    members.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
+                if let Some(run) = self.run_panel() {
+                    run.update(cx, |p, cx| p.reports_changed(workspace_id, cx));
                 }
                 cx.notify();
             }
@@ -1041,15 +1093,20 @@ impl Shell {
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
+                self.follow_time_alone(cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.load_roles_in_voice(cx);
                 self.friends_moved(cx);
+                // Where you are says whether there's still a way into an event's channel.
+                self.show_events(cx);
+                self.redraw_activity(cx);
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
+                self.sounds_changed(cx);
                 self.terminal_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
@@ -1063,8 +1120,7 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
-                // About's "Restart to update" waits for the call to end.
-                self.redraw_modal(cx);
+                self.restart_may_wait(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
             // numbers closes them, so they don't come back by themselves next call.
@@ -1090,6 +1146,28 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // Settings' Sounds page, the call's sounds and a person's menu read it while
+            // rendering.
+            Some(ClientEvent::SoundboardPrefsChanged) => {
+                self.sounds_changed(cx);
+                self.redraw_modal(cx);
+            }
+            Some(ClientEvent::PlaySound(sound)) => {
+                self.play_to_you(sound);
+                return;
+            }
+            Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
+            Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            // The core reads your call's anew and says so.
+            Some(ClientEvent::SoundsChanged { workspace_id }) => {
+                if let Some(run) = self
+                    .run_panel()
+                    .filter(|p| p.read(cx).workspace() == workspace_id)
+                {
+                    run.update(cx, |run, cx| run.sounds_changed(cx));
+                }
+                return;
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.
@@ -1099,9 +1177,8 @@ impl Shell {
                 self.widgets_changed(channel_id, cx)
             }
             Some(ClientEvent::ShareChanged) => {
-                self.your_share.changed(self.client.screen_share());
-                // About's "Restart to update" waits for the share to end.
-                self.redraw_modal(cx);
+                self.your_share_changed();
+                self.restart_may_wait(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
@@ -1111,7 +1188,7 @@ impl Shell {
             Some(ClientEvent::TerminalChanged) => {
                 self.your_terminal_changed();
                 self.terminal_dialog_follows_call(cx);
-                // About's "Restart to update" waits for it to end.
+                // "Restart to update" waits for it to end.
                 self.redraw_modal(cx);
             }
             // Many a second: draws that terminal alone.
@@ -1121,8 +1198,8 @@ impl Shell {
             // Your camera's button, tile and voice bar mark are read while rendering; one
             // that stopped by itself says why.
             Some(ClientEvent::CameraChanged) => {
-                self.your_camera.changed(self.client.camera());
-                // About's "Restart to update" waits for the call to end.
+                self.your_camera_changed();
+                // "Restart to update" waits for the call to end.
                 self.redraw_modal(cx);
             }
             // Whose cameras are drawn is read while rendering, which lets go of the
@@ -1142,7 +1219,11 @@ impl Shell {
                 self.custom_emoji_changed(workspace_id, cx)
             }
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
-            Some(ClientEvent::Connection(state)) => self.connection_is(state, cx),
+            Some(ClientEvent::Connection(state)) => {
+                self.connection_is(state, cx);
+                self.sounds_changed(cx);
+            }
+            Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
                     self.follow_connection(cx);
@@ -1157,9 +1238,13 @@ impl Shell {
                 self.room_members_may_be_old(cx);
                 self.workspace_apps.forget();
                 self.channels_changed(cx);
+                // Where you may make events and join their voice channels, too.
+                self.show_events(cx);
+                self.redraw_activity(cx);
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 self.load_levels(cx);
+                self.follow_time_alone(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
@@ -1169,8 +1254,8 @@ impl Shell {
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
                     }
-                    self.your_share.changed(self.client.screen_share());
-                    self.your_camera.changed(self.client.camera());
+                    self.your_share_changed();
+                    self.your_camera_changed();
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
                     self.terminal_dialog_follows_call(cx);
@@ -1221,12 +1306,7 @@ impl Shell {
             }
         }
         self.open_landing(cx);
-        if let Some(members) = self.members_panel() {
-            members.update(cx, |p, cx| p.channels_changed(cx));
-        }
-        if let Some(settings) = self.settings_panel() {
-            settings.update(cx, |s, cx| s.follow_standing(cx));
-        }
+        self.tell_run_panel(cx, |p, cx| p.channels_changed(cx));
         self.refresh_card_roles(cx);
     }
 
@@ -1246,6 +1326,7 @@ impl Shell {
         {
             Ok((ws, directs)) => {
                 self.workspaces = ws;
+                self.welcome_shown.keep_only(&self.workspaces);
                 self.directs = directs;
                 self.ws_ix = self.ws_ix.min(self.workspaces.len().saturating_sub(1));
                 self.channel_list.reload(&self.client, &self.workspaces);
@@ -1361,6 +1442,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Going somewhere else: the menus open belong to what's left or covered.
+    pub(crate) fn close_menus(&mut self) {
+        self.row_menu = None;
+        self.person_menu.dismiss();
+        self.channel_menu.dismiss();
+        for menu in [
+            &mut self.send_menu,
+            &mut self.add_menu,
+            &mut self.format_menu,
+        ] {
+            menu.close();
+        }
+    }
+
     /// Put away what belongs to the channel being left.
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
         // An edit belongs to the channel being left.
@@ -1373,10 +1468,9 @@ impl Shell {
         self.pictures.forget();
         self.hovered_row = None;
         self.over_toolbar = None;
-        self.row_menu = None;
         self.quick_reactions.leave(ComposeTarget::Channel);
         self.kept_unread = None;
-        self.person_menu.dismiss();
+        self.close_menus();
         self.row_cursor = None;
         self.list_error = None;
         self.loading_older = false;
@@ -1501,9 +1595,11 @@ impl Shell {
             Layer::FormatMenu => self.format_menu.is_open(),
             Layer::Carried => self.carries_someone() || self.carries_from_list(),
             Layer::ProfileCard => self.profile_card.is_open(),
+            Layer::Request => self.reading_request(cx),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
+            Layer::Sounds => self.sounds_open(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
             Layer::Edit => self.editing.is_some(),
@@ -1542,6 +1638,22 @@ impl Shell {
         self.highlighted = None;
     }
 
+    /// You close the open modal: at once, unless it asks about something first.
+    pub(crate) fn leave_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.modal_asks(cx) {
+            self.close_modal(window, cx);
+        }
+    }
+
+    /// Whether the open modal asks about something before it goes. It closes on yes.
+    pub(crate) fn modal_asks(&self, cx: &mut Context<Self>) -> bool {
+        if let Some(settings) = self.settings_panel() {
+            return settings.update(cx, |p, cx| p.asks_before_closing(cx));
+        }
+        let run = self.run_panel();
+        run.is_some_and(|run| run.update(cx, |p, cx| p.asks_before_closing(cx)))
+    }
+
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The after-crash sheet closed by Escape or a click outside it: Don't send.
         if self.modal_is(ModalKind::CrashReport) {
@@ -1577,9 +1689,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.modal = Some(modal);
-        if let Some(settings) = self.settings_panel() {
-            settings.update(cx, |settings, cx| settings.came_back(window, cx));
-        }
+        self.card_gives_way(window, cx);
+        // The appearance may have changed meanwhile too.
+        let theme = self.theme;
+        self.tell_run_panel(cx, |run, cx| {
+            run.set_theme(theme, cx);
+            run.came_back(window, cx);
+        });
         cx.notify();
     }
 
@@ -1604,7 +1720,8 @@ impl Shell {
     }
 
     /// Take the theme again: the system's appearance or the one chosen here changed.
-    /// The open Settings follow at once (a choice there is made with it open); other
+    /// The open Settings follow at once (a choice there is made with it open), and so does
+    /// the page that runs a workspace, where much may be typed and not saved; other
     /// dialogs take the new theme when they next open.
     fn retheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = crate::appearance::theme(window, cx);
@@ -1619,10 +1736,14 @@ impl Shell {
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |s, cx| s.set_theme(theme, cx));
         }
+        if let Some(run) = self.run_panel() {
+            run.update(cx, |r, cx| r.set_theme(theme, cx));
+        }
         self.profile_card.set_theme(theme, cx);
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_sounds(cx);
         self.retheme_events(cx);
         self.retheme_terminals(cx);
         cx.notify();
@@ -1639,7 +1760,6 @@ impl Shell {
         modal.view.clone().downcast::<V>().ok()
     }
 
-    #[cfg(test)]
     pub(crate) fn search_overlay(&self) -> Option<Entity<SearchOverlay>> {
         let modal = self.modal.as_ref()?;
         modal.view.clone().downcast::<SearchOverlay>().ok()
@@ -1649,6 +1769,17 @@ impl Shell {
         self.modal.as_ref().is_some_and(|m| m.kind == kind)
     }
 
+    /// Whether an invite is asked about over the window: nothing opens by itself under it.
+    pub(crate) fn set_invite_over(&mut self, over: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.invite_over, over) != over {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn invite_over(&self) -> bool {
+        self.invite_over
+    }
+
     /// Whether a panel (search, settings, a list) is open over the chat.
     pub(crate) fn has_modal(&self) -> bool {
         self.modal.is_some()
@@ -1656,12 +1787,14 @@ impl Shell {
 
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Settings) || self.fixture {
-            return self.close_modal(window, cx);
+            return self.leave_modal(window, cx);
         }
-        self.show_settings(window, cx);
+        if !self.modal_asks(cx) {
+            self.show_settings(window, cx);
+        }
     }
 
-    /// Settings → This workspace → Apps, on the app whose bot is `bot`.
+    /// The Apps page, on the app whose bot is `bot`.
     pub(crate) fn open_app_settings(
         &mut self,
         bot: yapp_domain::UserId,
@@ -1671,8 +1804,17 @@ impl Shell {
         if self.fixture {
             return;
         }
-        let panel = self.show_settings(window, cx);
-        panel.update(cx, |p, cx| p.show_app(bot, cx));
+        if let Some(panel) = self.open_run(self.ws_ix, RunPage::Apps, window, cx) {
+            panel.update(cx, |p, cx| p.show_app(bot, cx));
+        }
+    }
+
+    /// Settings → Voice.
+    pub(crate) fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.fixture {
+            let panel = self.show_settings(window, cx);
+            panel.update(cx, |p, cx| p.select_tab(SettingsTab::Voice, cx));
+        }
     }
 
     /// The settings, open where `found` is, marked for a moment.
@@ -1697,20 +1839,15 @@ impl Shell {
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let open = self.workspaces.get(self.ws_ix);
         let workspace = open.map(|w| (w.id, w.name.clone()));
-        let standing = open.map(|w| w.standing);
-        let panel =
-            cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, standing, window, cx));
+        let panel = cx.new(|cx| SettingsPanel::new(rt, client, theme, workspace, window, cx));
         let sub = cx.subscribe_in(
             &panel,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
-                SettingsEvent::Dismiss => this.close_modal(window, cx),
+                SettingsEvent::Dismiss => this.leave_modal(window, cx),
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                SettingsEvent::RestartToUpdate => {
-                    this.before_quitting(window, cx, |this, cx| this.restart_to_update(cx))
-                }
-                SettingsEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
+                SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
                 SettingsEvent::WhatsNew => {
                     this.close_modal(window, cx);
                     this.open_whats_new(window, cx);
@@ -1722,7 +1859,6 @@ impl Shell {
                 }
                 SettingsEvent::AccountDeletionRefused => this.stayed(cx),
                 SettingsEvent::PreviewSound(sound) => this.sounds.preview(*sound, &this.client),
-                SettingsEvent::AppsChanged => this.apps_changed(cx),
             },
         );
         self.open_modal(ModalKind::Settings, panel.clone(), sub, window, cx);
@@ -1879,7 +2015,18 @@ impl Shell {
     }
 
     pub(crate) fn new_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(w) = self.workspaces.get(self.ws_ix) {
+        if let Some(workspace) = self.workspaces.get(self.ws_ix).map(|w| w.id) {
+            self.new_channel_in(workspace, window, cx);
+        }
+    }
+
+    pub(crate) fn new_channel_in(
+        &mut self,
+        workspace: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(w) = self.workspaces.iter().find(|w| w.id == workspace) {
             let item = NewItem::Channel {
                 workspace: w.id,
                 workspace_name: w.name.clone(),
@@ -1909,7 +2056,7 @@ impl Shell {
                     }
                     NewDirectEvent::AddFriend => this.add_friend(window, cx),
                     NewDirectEvent::InvitePeople => {
-                        this.open_members_with(this.ws_ix, None, None, window, cx)
+                        this.open_run(this.ws_ix, RunPage::Invites, window, cx);
                     }
                 }
             },
@@ -1924,16 +2071,27 @@ impl Shell {
             .map_or(0, |w| self.client.open_reports(w.id))
     }
 
-    fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.current_channel().map(|ch| ch.id) {
-            Some(channel) => self.open_members_for(channel, false, window, cx),
-            None => self.open_members_with(self.ws_ix, None, None, window, cx),
+    /// Members brings a moderator to Reports while some wait: the red count on it is what
+    /// they came for.
+    fn members_page(&self, ws: usize) -> RunPage {
+        let waiting = (self.workspaces.get(ws)).map_or(0, |w| self.client.open_reports(w.id));
+        match waiting {
+            0 => RunPage::People,
+            _ => RunPage::Reports,
         }
     }
 
-    /// The members panel for `channel`'s workspace: its people, and a private channel's
-    /// too. `invite`: from "Invite people", so a public text channel is the one the next
-    /// invite link opens in.
+    fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.current_channel().map(|ch| ch.id) {
+            Some(channel) => self.open_members_for(channel, false, window, cx),
+            None => {
+                self.open_run(self.ws_ix, self.members_page(self.ws_ix), window, cx);
+            }
+        }
+    }
+
+    /// The people of `channel`'s workspace, and a private channel's too. `invite`: from
+    /// "Invite people", so a public text channel is the one the next invite link opens in.
     pub(crate) fn open_members_for(
         &mut self,
         channel: ChannelId,
@@ -1949,85 +2107,169 @@ impl Shell {
         let Some((ws, ch)) = found else {
             return;
         };
-        let private_channel = (ch.kind == ChannelKind::Private).then(|| (ch.id, ch.name.clone()));
+        let private = ch.kind == ChannelKind::Private;
+        let private_channel = private.then(|| (ch.id, ch.name.clone()));
         let landing =
             (invite && ch.kind == ChannelKind::Public && ch.medium == ChannelMedium::Text)
                 .then_some(ch.id);
-        self.open_members_with(ws, private_channel, landing, window, cx);
+        let page = match (invite, private) {
+            (true, false) => RunPage::Invites,
+            // Those here already are added to it, on People.
+            (true, true) => RunPage::People,
+            (false, _) => self.members_page(ws),
+        };
+        self.open_run_with(ws, page, private_channel, landing, window, cx);
     }
 
-    pub(crate) fn open_members_with(
+    /// The page that runs the workspace at `ws`, on `page`.
+    pub(crate) fn open_run(
         &mut self,
         ws: usize,
+        page: RunPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<RunPanel>> {
+        self.open_run_with(ws, page, None, None, window, cx)
+    }
+
+    /// The open workspace's own page where `found` is, marked for a moment.
+    fn open_running(
+        &mut self,
+        found: crate::paged::find::Found<RunPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = self.open_run(self.ws_ix, found.tab, window, cx) {
+            panel.update(cx, |p, cx| p.show_found(found, cx));
+        }
+    }
+
+    /// The open channel, for the page that runs `workspace`: if it's there, and you may keep
+    /// people out of it.
+    fn channel_behind(&self, workspace: WorkspaceId) -> Option<(ChannelId, String)> {
+        let here = |open: &ChannelId| self.workspace_of(*open) == Some(workspace);
+        let open = self.channel.filter(here)?;
+        let name = self.channel_in_words(open)?;
+        self.sees_kept_out(open).then_some((open, name))
+    }
+
+    /// `tell` the page that runs a workspace, if it's open, once it knows what is behind it.
+    pub(crate) fn tell_run_panel(
+        &self,
+        cx: &mut Context<Self>,
+        tell: impl FnOnce(&mut RunPanel, &mut Context<RunPanel>),
+    ) {
+        let Some(run) = self.run_panel() else {
+            return;
+        };
+        let behind = self.channel_behind(run.read(cx).workspace());
+        run.update(cx, |run, cx| {
+            run.set_open_channel(behind);
+            tell(run, cx);
+        });
+    }
+
+    pub(crate) fn open_run_with(
+        &mut self,
+        ws: usize,
+        page: RunPage,
         private_channel: Option<(ChannelId, String)>,
         landing: Option<ChannelId>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(w) = self.workspaces.get(ws) else {
-            return;
-        };
-        let target = MembersTarget {
+    ) -> Option<Entity<RunPanel>> {
+        let w = self.workspaces.get(ws)?;
+        let target = RunTarget {
             workspace: w.id,
             workspace_name: w.name.clone(),
             standing: w.standing,
+            open_channel: self.channel_behind(w.id),
             private_channel,
             landing,
+            page,
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let panel = cx.new(|cx| MembersPanel::new(rt, client, theme, target, cx));
-        let sub = cx.subscribe_in(
-            &panel,
-            window,
-            |this, _, event: &MembersEvent, window, cx| match event {
-                MembersEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
-                MembersEvent::Dismiss => this.close_modal(window, cx),
-                MembersEvent::Left => {
-                    this.close_modal(window, cx);
-                    this.channels_changed(cx);
+        let panel = cx.new(|cx| RunPanel::new(rt, client, theme, target, window, cx));
+        let sub =
+            cx.subscribe_in(
+                &panel,
+                window,
+                |this, _, event: &RunEvent, window, cx| match event {
+                    RunEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
+                    RunEvent::TryOut(trial) => this.try_out(trial.clone(), window, cx),
+                    RunEvent::AppsChanged => this.apps_changed(cx),
+                    RunEvent::Dismiss => this.leave_modal(window, cx),
+                    // The rest have a place of their own, which it gives way to.
+                    other => {
+                        this.close_modal(window, cx);
+                        this.run_leads_to(other, window, cx);
+                    }
+                },
+            );
+        self.open_modal(ModalKind::Run, panel.clone(), sub, window, cx);
+        Some(panel)
+    }
+
+    /// Where something chosen on the page that runs a workspace leads.
+    fn run_leads_to(&mut self, event: &RunEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            RunEvent::Left => self.channels_changed(cx),
+            RunEvent::OpenDirect(channel) => {
+                self.reload_workspaces();
+                self.select_channel(*channel, cx);
+            }
+            RunEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
+            RunEvent::OpenWelcome(workspace) => {
+                if let Some(ix) = self.workspaces.iter().position(|w| w.id == *workspace) {
+                    self.open_welcome_in(ix, window, cx);
                 }
-                MembersEvent::OpenDirect(channel) => {
-                    this.close_modal(window, cx);
-                    this.reload_workspaces();
-                    this.select_channel(*channel, cx);
-                }
-                MembersEvent::Report(subject) => {
-                    this.close_modal(window, cx);
-                    this.open_report(subject.clone(), window, cx);
-                }
-                MembersEvent::OpenWelcome => {
-                    this.close_modal(window, cx);
-                    this.open_welcome(window, cx);
-                }
-                // As Message and Report do, the panel gives way: the answer is a toast,
-                // which it would cover.
-                MembersEvent::Friend(action, user) => {
-                    this.close_modal(window, cx);
-                    this.friend_action(*action, user.clone(), window, cx);
-                }
-            },
-        );
-        self.open_modal(ModalKind::Members, panel, sub, window, cx);
+            }
+            RunEvent::Call(user) => self.call_person(user, cx),
+            // The answer is a toast, which the page would cover.
+            RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
+            RunEvent::EditChannel(channel) => {
+                self.open_channel_editor_for(*channel, false, window, cx)
+            }
+            RunEvent::NewChannel(workspace) => self.new_channel_in(*workspace, window, cx),
+            // Undo is on the toast, which the page would cover.
+            RunEvent::LetBackIn(user, (channel, place)) => {
+                self.let_back_into(user.clone(), *channel, place.clone(), cx)
+            }
+            RunEvent::KeepOutFor(user, (channel, place), term) => self.ask_how_long(
+                user.clone(),
+                *channel,
+                place.clone(),
+                term.clone(),
+                window,
+                cx,
+            ),
+            RunEvent::Confirm(_)
+            | RunEvent::TryOut(_)
+            | RunEvent::AppsChanged
+            | RunEvent::Dismiss => {}
+        }
     }
 
     pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_is(ModalKind::Search) {
             return self.close_modal(window, cx);
         }
+        if self.modal_asks(cx) {
+            return;
+        }
         let client = self.client.clone();
         let channels = self.channel_entries();
         let theme = self.theme;
         let rt = self.rt.clone();
         let standing = self.workspaces.get(self.ws_ix).map(|w| w.standing);
-        let pages = crate::settings::find::known_pages(&client, standing);
-        let workspace = self.workspace_and_standing();
+        let pages = crate::settings::find::known_pages(&client);
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
-        let watching = self.watching_large();
+        let here = self.here(&in_composer, cx);
         let overlay = cx.new(|cx| {
-            SearchOverlay::new(client, rt, channels, workspace, theme, window, cx)
+            SearchOverlay::new(client, rt, channels, here, theme, window, cx)
                 .with_settings(pages)
-                .with_watching(watching)
-                .with_actions_and_places(in_composer, been, cx)
+                .with_running(standing)
+                .with_places(been, cx)
         });
         let sub = cx.subscribe_in(&overlay, window, |this, _, ev: &SearchEvent, window, cx| {
             this.close_modal(window, cx);
@@ -2048,6 +2290,7 @@ impl Shell {
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
+                SearchEvent::OpenRunning(found) => this.open_running(*found, window, cx),
                 SearchEvent::Dismiss => {}
             }
         });
@@ -2151,13 +2394,19 @@ impl Shell {
             Command::Pins => self.open_pins(window, cx),
             Command::EditChannel => self.open_channel_editor(false, window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
-            Command::MarkWorkspaceRead => self.mark_workspace_read(cx),
+            Command::MarkWorkspaceRead => self.mark_workspace_read(self.ws_ix, cx),
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
+            Command::Sounds => self.open_sounds(window, cx),
             Command::LeaveVoice => self.leave_call(cx),
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
             Command::Camera => self.open_camera_dialog(window, cx),
+            Command::TurnCameraOn => self.turn_camera(CameraAction::TurnOn, window, cx),
+            Command::TurnCameraOff => self.turn_camera(CameraAction::TurnOff, window, cx),
+            Command::StopTerminal => self.client.stop_terminal(),
+            Command::StopEverything => self.stop_everything(cx),
+            Command::FoldCall => self.fold_or_show_call(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
@@ -2167,12 +2416,15 @@ impl Shell {
             Command::Threads => self.open_threads(window, cx),
             Command::Reminders => self.open_reminders(window, cx),
             Command::Details => self.toggle_details(cx),
-            Command::ShareScreen | Command::StopSharing => self.share_or_stop(window, cx),
+            Command::ShareScreen => self.turn_share(false, window, cx),
+            Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
             Command::WhatsNew => self.open_whats_new(window, cx),
+            Command::CheckForUpdates => self.check_for_updates(window, cx),
+            Command::RestartToUpdate => self.ask_to_restart(window, cx),
             Command::SignOut => self.ask_to_sign_out(window, cx),
             Command::InComposer(builtin) => {
                 self.run_builtin(self.writing_in(), builtin, window, cx)
@@ -2302,101 +2554,6 @@ impl Shell {
             .map(|w| w.standing)
     }
 
-    pub(crate) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
-        div()
-            .id("rail")
-            .role(Role::Navigation)
-            .aria_label("Workspaces")
-            .flex_none()
-            .w(px(t.layout.rail_width))
-            .h_full()
-            .bg(c.rail)
-            .border_r_1()
-            .border_color(c.line)
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(Theme::space(2))
-            .pt(Theme::space(2))
-            .children(self.workspaces.iter().enumerate().map(|(i, w)| {
-                let active = i == self.ws_ix;
-                let initials: String = w
-                    .name
-                    .split_whitespace()
-                    .filter_map(|p| p.chars().next())
-                    .take(2)
-                    .collect();
-                let attention = unread::workspace_attention(&w.channels, self.counts_on_tiles());
-                let aria = match &attention {
-                    unread::Attention::None => format!("Workspace {}", w.name),
-                    unread::Attention::Unread => format!("Workspace {}, unread", w.name),
-                    unread::Attention::Mentions(m) => {
-                        format!(
-                            "Workspace {}, {} mentioning you",
-                            w.name,
-                            m.trim_start_matches('@')
-                        )
-                    }
-                };
-                let tile = div()
-                    .id(("ws", i))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(aria))
-                    .map(reachable)
-                    .size(px(t.layout.rail_tile))
-                    .rounded(px(t.radius.md))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .bg(if active { c.bg } else { c.hover })
-                    .border_2()
-                    .border_color(if active { c.accent } else { c.rail })
-                    .focus_visible(|s| s.border_color(c.focus_ring))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, press, window, cx| {
-                        this.go_and_write_unless_keyed(press, window, cx, |this, cx| {
-                            this.switch_workspace(i, cx)
-                        })
-                    }))
-                    .child(initials);
-                // Unread: a dot on the tile's corner; mentions: their count there instead.
-                let marker = match attention {
-                    unread::Attention::None => None,
-                    unread::Attention::Unread => Some(
-                        div()
-                            .size(px(10.0))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(c.rail)
-                            .bg(c.text),
-                    ),
-                    unread::Attention::Mentions(m) => Some(
-                        pill::count(m, pill::Count::Mentions, &t)
-                            .border_2()
-                            .border_color(c.rail),
-                    ),
-                };
-                div().relative().child(tile).children(
-                    marker.map(|m| div().absolute().top(px(-3.0)).right(px(-3.0)).child(m)),
-                )
-            }))
-            .when(!self.fixture, |d| {
-                d.child(
-                    icon_button("new-workspace", Icon::Add, "New workspace", &t)
-                        .size(px(t.layout.rail_tile))
-                        .rounded(px(t.radius.md))
-                        .border_color(c.line)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_item(NewItem::Workspace, window, cx)
-                        })),
-                )
-            })
-    }
-
     pub(crate) fn render_sidebar(
         &mut self,
         window: &Window,
@@ -2404,6 +2561,7 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
+        let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
         let card = self.render_user_card(cx);
         let live_call = self.render_live_call(window, cx);
@@ -2412,6 +2570,7 @@ impl Shell {
         let direct_leads = self.direct_leads(cx);
         let friends = self.render_sidebar_friends(cx);
         let start_room = self.render_start_room(cx);
+        let (banner, tint) = self.look_of_the_list(window, cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
         let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
@@ -2446,6 +2605,7 @@ impl Shell {
                         in_call: false,
                         locked: voice::needs_lock(ch),
                         person: None,
+                        tint,
                     },
                     cx,
                 );
@@ -2534,6 +2694,7 @@ impl Shell {
                             [one] => Some(one.clone()),
                             _ => None,
                         },
+                        tint: None,
                     },
                     cx,
                 )
@@ -2562,6 +2723,7 @@ impl Shell {
             .child(
                 div()
                     .id("channels")
+                    .debug_selector(|| "channels".to_owned())
                     .role(Role::List)
                     .aria_label("Channels")
                     .on_drag_move(cx.listener(|this, e, _, cx| this.person_dragged(e, cx)))
@@ -2572,6 +2734,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
+                    .children(banner)
                     .child(self.render_places(cx))
                     .child(
                         group()
@@ -2621,6 +2784,7 @@ impl Shell {
                             .children(directs),
                     ),
             )
+            .children(update_notice)
             .children(live_call)
             .child(card)
     }
@@ -2736,7 +2900,9 @@ impl Shell {
             in_call,
             locked,
             person,
+            tint,
         } = item;
+        let tint = tint.filter(|_| self.channel == Some(channel));
         let t = self.theme;
         let c = t.colors;
         // Under Activity, the requests or Friends page, the channel isn't on screen.
@@ -2767,7 +2933,12 @@ impl Shell {
         };
         let lead = match lead {
             Lead::Icon(glyph) => {
-                icon(glyph, t.layout.icon, if active { c.text } else { c.muted }).into_any_element()
+                let mark = match (active, tint) {
+                    (true, Some(tint)) => tint.mark,
+                    (true, None) => c.text,
+                    (false, _) => c.muted,
+                };
+                icon(glyph, t.layout.icon, mark).into_any_element()
             }
             Lead::Avatar(avatar) => avatar,
         };
@@ -2775,6 +2946,7 @@ impl Shell {
         let mut row = Row::new(id, label)
             .lead(lead)
             .selected(active)
+            .chosen_on(tint.map(|tint| tint.background))
             .strong(badge.is_some())
             .faded(muted);
         if locked {
@@ -2906,6 +3078,9 @@ impl Shell {
             Some(_) => self.workspaces.get(self.ws_ix).map(|w| w.name.clone()),
             None => self.channel.map(|_| "Direct messages".to_owned()),
         };
+        // Or where you came from, which leads back there.
+        let back = self.render_back_to_activity(cx);
+        let place = place.filter(|_| back.is_none());
         div()
             .flex_none()
             .h(px(t.layout.header_height))
@@ -2915,7 +3090,15 @@ impl Shell {
             .gap(Theme::space(2))
             .border_b_1()
             .border_color(c.line)
-            .children(self.render_back_to_activity(cx))
+            .children(back.map(|back| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
+                    .child(back)
+                    .child(way_back::inside(&t))
+            }))
             .children(place.map(|place| {
                 div()
                     .flex_none()
@@ -3025,7 +3208,7 @@ impl Shell {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
                                 .shortcut(crate::keys::DETAILS.shown())
-                                .toggled(self.left_at.details_open)
+                                .look(Look::open(self.left_at.details_open))
                                 .build(&t)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )
@@ -3098,6 +3281,8 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_sounds(window, cx);
+        self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
@@ -3178,9 +3363,7 @@ impl Render for Shell {
                 },
             ))
             .on_action(
-                cx.listener(|this, _: &BackToActivity, window, cx| {
-                    this.back_to_activity(window, cx)
-                }),
+                cx.listener(|this, _: &way_back::GoBack, window, cx| this.leave_page(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleMicrophone, _, cx| {
@@ -3190,6 +3373,26 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleDeafen, _, cx| {
                     this.toggle_deafen(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::soundboard::ToggleSounds, window, cx| {
+                    this.toggle_sounds(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleCamera, window, cx| {
+                    this.camera_on_or_off(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::ToggleShare, window, cx| {
+                    this.share_from_keys(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::call_controls::StopEverything, _, cx| {
+                    this.stop_everything(cx)
                 }),
             )
             // Any input in the window means someone's here (for going idle on its own).
@@ -3209,7 +3412,7 @@ impl Render for Shell {
                 let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 // Offline, then a lockdown (or its suggestion) where you are.
                 let banner: Vec<AnyElement> =
-                    crate::offline_banner::banner(&t, self.fixture, &self.connection)
+                    crate::offline_banner::banner(&t, self.fixture, self.shown_connection())
                         .into_iter()
                         .chain(self.render_trying_out(cx))
                         .chain(self.render_peace_banner(cx))
@@ -3217,8 +3420,9 @@ impl Render for Shell {
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
                 let catch_up = self.render_catch_up(cx);
+                let ended_unseen = self.render_ended_unseen(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
-                let your_terminal = self.render_your_terminal(cx);
+                let your_terminal = self.render_your_terminal(window, cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
@@ -3299,6 +3503,10 @@ impl Render for Shell {
                         div()
                             .id("main")
                             .role(Role::Main)
+                            .on_mouse_down(
+                                MouseButton::Navigate(NavigationDirection::Back),
+                                cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
+                            )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                 this.add_files(
                                     ComposeTarget::Channel,
@@ -3312,6 +3520,7 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .children(your_terminal)
+                            .children(ended_unseen)
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)
@@ -3404,7 +3613,7 @@ impl Render for Shell {
                     .occlude()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_modal(window, cx)),
+                        cx.listener(|this, _, window, cx| this.leave_modal(window, cx)),
                     )
                     .child(
                         div()
@@ -3473,6 +3682,8 @@ struct SidebarItem {
     locked: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.
     person: Option<yapp_protocol::http::UserDto>,
+    /// How it looks while it's the open one, if not as everywhere.
+    tint: Option<Tint>,
 }
 
 /// What starts a sidebar row.

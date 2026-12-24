@@ -19,11 +19,12 @@ use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AttachmentDto, AuditAction, ImageInfo, StickerDto};
 
 use crate::app::AppState;
-use crate::attachments::{record_upload, screen, screen_image, served_file_headers};
+use crate::attachments::{Screened, record_upload};
 use crate::error::AppError;
+use crate::picture_check::refusal;
 use crate::standing::Standing;
 use crate::storage::PutLimits;
-use crate::{authz, moderation, standing, workspaces};
+use crate::{authz, moderation, pictures, standing, workspaces};
 
 const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
@@ -141,16 +142,8 @@ pub async fn add(
     }
     let id = StickerId::new();
     let key = id.to_string();
-    let limits = PutLimits {
-        max_bytes: MAX_STICKER_BYTES,
-        idle: UPLOAD_IDLE,
-    };
-    let received = state
-        .objects
-        .receive(&key, image.into_data_stream(), limits, |path, size| {
-            screen_image(path, size, "a sticker")
-        })
-        .await?;
+    let received =
+        pictures::take_in(state, user, &key, image, MAX_STICKER_BYTES, "a sticker").await?;
     let state = state.clone();
     received
         .keep(move |(screened, image)| async move {
@@ -346,14 +339,7 @@ pub async fn image(
         let mut conn = state.pool.acquire().await?;
         visible(&mut conn, user, id).await?
     };
-    let file = state
-        .objects
-        .open(&id.to_string())
-        .await
-        .map_err(|e| AppError::Internal(e.into()))?
-        .ok_or(AppError::NotFound)?;
-    let headers = served_file_headers(&stored.content_type, stored.size, "inline")?;
-    Ok((headers, Body::from_stream(ReaderStream::new(file))))
+    pictures::send(state, &id.to_string(), &stored.content_type, stored.size).await
 }
 
 /// Make the sticker `id` an unsent attachment of `user`'s in `channel`, to send: your
@@ -364,7 +350,7 @@ pub async fn attach(
     channel: ChannelId,
     id: StickerId,
 ) -> Result<AttachmentDto, AppError> {
-    let (name, content_type) = {
+    let stored = {
         let mut conn = state.pool.acquire().await?;
         authz::ensure_can_post(&mut conn, user, channel).await?;
         let stored = visible(&mut conn, user, id).await?;
@@ -378,11 +364,12 @@ pub async fn attach(
                 return Err(AppError::NotFound);
             }
         }
-        (stored.name, stored.content_type)
+        stored
     };
-    let extension = content_type.strip_prefix("image/").unwrap_or("img");
-    let file_name = clean_file_name(&format!("{name}.{extension}"));
-    copy_sticker(state, &id.to_string(), channel, user, file_name).await
+    let extension = stored.content_type.strip_prefix("image/").unwrap_or("img");
+    let file_name = clean_file_name(&format!("{}.{extension}", stored.name));
+    let key = id.to_string();
+    copy_sticker(state, &key, "a sticker", channel, user, file_name).await
 }
 
 /// Copy the sticker image stored as `key` into a new unsent attachment of `user`'s in
@@ -390,6 +377,7 @@ pub async fn attach(
 pub(crate) async fn copy_sticker(
     state: &AppState,
     key: &str,
+    needed: &'static str,
     channel: ChannelId,
     user: UserId,
     file_name: String,
@@ -405,14 +393,20 @@ pub(crate) async fn copy_sticker(
         max_bytes: MAX_STICKER_BYTES,
         idle: UPLOAD_IDLE,
     };
-    // Copied through the screen again, so the attachment's type is decided as for any.
+    let (looked, original) = (state.looked.clone(), key.to_owned());
+    let copy = attachment.to_string();
     let received = state
         .objects
         .receive(
             &attachment.to_string(),
             ReaderStream::new(file),
             limits,
-            |path, size| Ok::<_, AppError>(screen(path, size)),
+            move |path, size| async move {
+                let picture = looked.picture_in(&original, &path, size, user).await?;
+                let picture = picture.map_err(|why| refusal(needed, why))?;
+                looked.remember(copy, Ok(picture));
+                Ok::<_, AppError>(Screened::file(size, Some(picture)))
+            },
         )
         .await?;
     let state = state.clone();

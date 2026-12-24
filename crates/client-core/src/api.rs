@@ -14,7 +14,7 @@ use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
     MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
-    StickerId, StickerName, UserId, WorkspaceId,
+    SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -35,6 +35,9 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
+use yapp_protocol::soundboard::{
+    EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
+};
 use yapp_protocol::version::{FEATURES_HEADER, app_features};
 use yapp_protocol::voice_messages::{self, Waveform};
 
@@ -323,6 +326,29 @@ pub(crate) async fn preview_invite(
         .await
         .map_err(transport)?;
     check(resp).await?.json().await.map_err(transport)
+}
+
+/// `POST /v1/invites/picture`, with no session: at most `most` bytes, however many the
+/// server sends.
+pub(crate) async fn invite_picture(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &InvitePreviewRequest,
+    most: u64,
+) -> Result<Vec<u8>, ApiError> {
+    let sent = http
+        .post(join(base, "/v1/invites/picture"))
+        .json(req)
+        .send();
+    let mut resp = check(sent.await.map_err(transport)?).await?;
+    let mut picture = Vec::new();
+    while let Some(part) = resp.chunk().await.map_err(transport)? {
+        picture.extend_from_slice(&part);
+        if picture.len() as u64 > most {
+            return Err(ApiError::Transport("the picture is too large".into()));
+        }
+    }
+    Ok(picture)
 }
 
 /// `POST /v1/account/recover`, with no session.
@@ -885,9 +911,7 @@ impl Api {
         self.send(Method::DELETE, "/v1/voice/share").await
     }
 
-    /// You share a terminal in the call this device holds (`terminal.v1`). Not on Windows
-    /// yet: `yapp-term` isn't there.
-    #[cfg(unix)]
+    /// You share a terminal in the call this device holds (`terminal.v1`).
     pub(crate) async fn share_terminal(
         &self,
     ) -> Result<yapp_protocol::terminal::TerminalShareDto, ApiError> {
@@ -896,7 +920,6 @@ impl Api {
     }
 
     /// You go on with your share `id`, on a new connection to the call. Never begins one.
-    #[cfg(unix)]
     pub(crate) async fn go_on_with_terminal(
         &self,
         id: yapp_domain::TerminalId,
@@ -905,7 +928,6 @@ impl Api {
         self.send(Method::PUT, &path).await
     }
 
-    #[cfg(unix)]
     pub(crate) async fn stop_terminal(&self) -> Result<(), ApiError> {
         self.send(Method::DELETE, "/v1/voice/terminal").await
     }
@@ -945,6 +967,7 @@ impl Api {
         let req = CreateWorkspaceRequest {
             name: name.into(),
             template: None,
+            look: None,
         };
         let resp = self.send_json(Method::POST, "/v1/workspaces", &req).await?;
         let body: CreateWorkspaceResponse = resp.json().await.map_err(transport)?;
@@ -1152,16 +1175,26 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
-    /// File `id`, or `None` if it's longer than `at_most` bytes: no more than that is
-    /// taken, whatever the server says or sends.
+    /// File `id`, or `None` if it's longer than `at_most` bytes.
     pub(crate) async fn download_attachment(
         &self,
         id: AttachmentId,
         at_most: Option<u64>,
     ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.download(&format!("/v1/attachments/{id}"), at_most)
+            .await
+    }
+
+    /// What's at `path`, or `None` if it's longer than `at_most` bytes: no more than that
+    /// is taken, whatever the server says or sends.
+    async fn download(
+        &self,
+        path: &str,
+        at_most: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
         let resp = self
             .http
-            .get(join(&self.base, &format!("/v1/attachments/{id}")))
+            .get(join(&self.base, path))
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
             .send()
@@ -1618,6 +1651,24 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
+    /// Send `picture` to `path`, which answers with what became of it.
+    pub(crate) async fn send_picture<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        picture: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let resp = self
+            .http
+            .change(Method::POST, join(&self.base, path))?
+            .body(picture)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
     pub(crate) async fn custom_emoji(
         &self,
         workspace: WorkspaceId,
@@ -1661,6 +1712,85 @@ impl Api {
 
     pub(crate) async fn custom_emoji_image(&self, id: CustomEmojiId) -> Result<Vec<u8>, ApiError> {
         self.get_bytes(&format!("/v1/custom-emoji/{id}")).await
+    }
+
+    pub(crate) async fn sounds(&self, workspace: WorkspaceId) -> Result<Vec<SoundDto>, ApiError> {
+        let r: SoundListResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/sounds"))
+            .await?;
+        Ok(r.sounds)
+    }
+
+    /// Sound `id`'s file, or `None` if it's longer than `at_most` bytes.
+    pub(crate) async fn sound_file(
+        &self,
+        id: SoundId,
+        at_most: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.download(&format!("/v1/sounds/{id}"), Some(at_most))
+            .await
+    }
+
+    /// Add `file` to `workspace`'s sounds, called and marked as `label` says.
+    pub(crate) async fn add_sound(
+        &self,
+        workspace: WorkspaceId,
+        label: &EditSoundRequest,
+        file: Vec<u8>,
+    ) -> Result<SoundDto, ApiError> {
+        let mut url = join(&self.base, &format!("/v1/workspaces/{workspace}/sounds"));
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("name", label.name.as_str());
+            if let Some(emoji) = &label.emoji {
+                q.append_pair("emoji", emoji.as_str());
+            }
+        }
+        let resp = self
+            .http
+            .change(Method::POST, url)?
+            .body(file)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn edit_sound(
+        &self,
+        workspace: WorkspaceId,
+        id: SoundId,
+        label: &EditSoundRequest,
+    ) -> Result<SoundDto, ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/sounds/{id}");
+        let resp = self.send_json(Method::PATCH, &path, label).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn remove_sound(
+        &self,
+        workspace: WorkspaceId,
+        id: SoundId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/sounds/{id}");
+        self.send(Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn set_soundboard(
+        &self,
+        workspace: WorkspaceId,
+        req: SetSoundboardRequest,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/soundboard");
+        self.send_json(Method::PUT, &path, &req).await.map(drop)
+    }
+
+    pub(crate) async fn play_sound(&self, req: &PlaySoundRequest) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::POST, "/v1/voice/sound", req)
+            .await
+            .map(drop)
     }
 
     /// A sticker collection's stickers; `path` is the collection's.
@@ -1717,7 +1847,7 @@ impl Api {
     }
 
     /// A file's bytes, such as an image.
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+    pub(crate) async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
         let resp = self
             .http
             .get(join(&self.base, path))

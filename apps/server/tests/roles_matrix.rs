@@ -22,13 +22,14 @@ use yapp_server::auth::hash_password;
 use yapp_server::testing::{add_member, insert_channel, insert_user};
 
 /// The powers of the built-in roles: owner, admin, moderator, member.
-const POWERS: [(Power, [bool; 4]); 23] = [
+const POWERS: [(Power, [bool; 4]); 24] = [
     (Power::ManageChannels, [true, true, false, false]),
     (Power::ManageSettings, [true, true, false, false]),
     (Power::ManageRoles, [true, false, false, false]),
     (Power::ManageInvites, [true, true, false, false]),
     (Power::ManageApps, [true, true, false, false]),
     (Power::ManageEmoji, [true, true, false, false]),
+    (Power::ChangeLook, [true, true, false, false]),
     (Power::DeleteOthersMessages, [true, true, true, false]),
     (Power::RemoveMember, [true, true, true, false]),
     (Power::BanMember, [true, true, true, false]),
@@ -72,6 +73,9 @@ enum Door {
     SetVoiceSettings,
     SetLinkCards,
     SetTone,
+    SetSoundboard,
+    Rename,
+    PutLookBack,
     SeeAiTools,
     SetAiTools,
     SetRole,
@@ -82,6 +86,8 @@ enum Door {
     InstallApp,
     RemoveEmoji,
     RemoveSticker,
+    RenameSound,
+    RemoveSound,
     DeleteMessage,
     Remove,
     Ban,
@@ -113,7 +119,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 57] = {
+const DOORS: [(Door, Power, StatusCode); 62] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -140,6 +146,9 @@ const DOORS: [(Door, Power, StatusCode); 57] = {
         (D::SetVoiceSettings, P::ManageSettings, DONE),
         (D::SetLinkCards, P::ManageSettings, OK),
         (D::SetTone, P::ManageSettings, DONE),
+        (D::SetSoundboard, P::ManageSettings, DONE),
+        (D::Rename, P::ManageSettings, DONE),
+        (D::PutLookBack, P::ChangeLook, NONE),
         (D::SeeAiTools, P::ManageSettings, OK),
         (D::SetAiTools, P::ManageSettings, OK),
         (D::SetRole, P::ManageRoles, DONE),
@@ -150,6 +159,8 @@ const DOORS: [(Door, Power, StatusCode); 57] = {
         (D::InstallApp, P::ManageApps, NONE),
         (D::RemoveEmoji, P::ManageEmoji, NONE),
         (D::RemoveSticker, P::ManageEmoji, NONE),
+        (D::RenameSound, P::ManageEmoji, NONE),
+        (D::RemoveSound, P::ManageEmoji, NONE),
         (D::DeleteMessage, P::DeleteOthersMessages, OK),
         (D::Remove, P::RemoveMember, DONE),
         (D::Ban, P::BanMember, DONE),
@@ -297,7 +308,7 @@ impl Ctx {
             .bearer_auth(token)
             .header(
                 "Yapp-Features",
-                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1",
+                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1, soundboard.v1",
             )
             .json(&body)
             .send()
@@ -403,6 +414,9 @@ impl Ctx {
             ),
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
             SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
+            SetSoundboard => (put, format!("{ws}/soundboard"), json!({ "enabled": false })),
+            Rename => (put, format!("{ws}/name"), json!({ "name": "Night Owls" })),
+            PutLookBack => (post, format!("{ws}/look/put-back"), json!({ "version": 0 })),
             SeeAiTools => (get, format!("{ws}/ai-tools"), none),
             SetAiTools => (put, format!("{ws}/ai-tools"), json!({ "enabled": false })),
             SetRole => (
@@ -421,6 +435,12 @@ impl Ctx {
             ),
             RemoveEmoji => (delete, format!("{ws}/emoji/{new}"), none),
             RemoveSticker => (delete, format!("{ws}/stickers/{new}"), none),
+            RenameSound => (
+                Method::PATCH,
+                format!("{ws}/sounds/{new}"),
+                json!({ "name": "Horn" }),
+            ),
+            RemoveSound => (delete, format!("{ws}/sounds/{new}"), none),
             DeleteMessage => {
                 let m = self.say(&p.tims_token, general, "rude").await;
                 (delete, format!("/v1/channels/{general}/messages/{m}"), none)

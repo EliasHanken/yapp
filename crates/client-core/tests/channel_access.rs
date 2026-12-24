@@ -31,6 +31,13 @@ fn lists(c: &ClientHandle, channel: ChannelId) -> bool {
         .any(|w| w.channels.iter().any(|ch| ch.id == channel))
 }
 
+/// Whether `c`'s list has `channel` as a private one.
+fn lists_as_private(c: &ClientHandle, channel: ChannelId) -> bool {
+    let all = c.workspaces().unwrap();
+    let mut channels = all.iter().flat_map(|w| &w.channels);
+    channels.any(|ch| ch.id == channel && ch.kind == ChannelKind::Private)
+}
+
 fn holds(c: &ClientHandle, channel: ChannelId, text: &str) -> bool {
     let Ok(view) = c.open_channel(channel) else {
         return false;
@@ -185,7 +192,8 @@ async fn trying_out_a_role_shows_what_it_opens_and_its_limits(pool: PgPool) {
         ..everyone_but(from, ChannelUse::Post, &[])
     };
     alice.set_channel_access(here, &access).await.unwrap();
-    let told = || async { !alice.access_in(here).is_open() };
+    // Both: the client knows the roles a moment before its list says the channel is private.
+    let told = || async { !alice.access_in(here).is_open() && lists_as_private(&alice, here) };
     assert!(eventually(SOON, told).await);
     assert!(alice.may_use(here, ChannelUse::Post));
 

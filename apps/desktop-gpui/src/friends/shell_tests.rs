@@ -456,7 +456,7 @@ fn mention_isnt_offered_while_a_page_covers_the_composer(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
+fn a_friend_action_from_the_run_panel_closes_it_so_its_answer_shows(cx: &mut TestAppContext) {
     use yapp_client_core::cache::{ChannelSummary, WorkspaceView};
     use yapp_domain::{ChannelKind, ChannelMedium, Role, Seq, Standing, WorkspaceId};
     let mut o = open(cx);
@@ -491,12 +491,12 @@ fn a_friend_action_from_the_members_panel_closes_it_so_its_answer_shows(cx: &mut
     });
     o.cx.run_until_parked();
     let panel =
-        o.cx.update(|_, cx| o.shell.read(cx).members_panel())
-            .expect("the members panel");
+        o.cx.update(|_, cx| o.shell.read(cx).run_panel())
+            .expect("the page of who's here");
     let zed = person("Zed");
     o.cx.update(|_, cx| {
         panel.update(cx, |_, cx| {
-            cx.emit(crate::members::MembersEvent::Friend(FriendAction::Add, zed))
+            cx.emit(crate::running::RunEvent::Friend(FriendAction::Add, zed))
         })
     });
     o.cx.run_until_parked();

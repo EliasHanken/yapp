@@ -236,6 +236,12 @@ pub const TONE: &str = "tone.v1";
 /// ([`crate::friends`]). An app offers them only on a server with it; an older app ignores
 /// the frame.
 pub const WAVES: &str = "waves.v1";
+/// The soundboard (docs/plans/2026-12-22-soundboard.md, see [`crate::soundboard`]): a
+/// workspace's sounds, `POST /v1/voice/sound`, `soundboard` on `WorkspaceDto`, and the
+/// `voice.sound` and `sounds.changed` frames, which reach only connections that name this.
+/// A server without it has no such routes; an app without it is answered as on an unknown
+/// route, and hears nothing.
+pub const SOUNDBOARD: &str = "soundboard.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
@@ -263,6 +269,18 @@ pub const SECTIONS: &str = "sections.v1";
 /// there a private channel is its people's and whoever sees a channel may do all of it. An
 /// app without it is told nothing: it's refused what it may not do.
 pub const CHANNEL_ACCESS: &str = "channel.access.v1";
+
+/// How a workspace looks ([`crate::look`]): `look` in `WorkspaceDto`, the routes under
+/// `/v1/workspaces/{id}/look`, `/v1/look-pictures/{id}`, `PUT /v1/workspaces/{id}/name`,
+/// and reports of a look ([`crate::reports::ReportedLook`]). A server without it has none
+/// of these, and an app makes every icon up; an app without it ignores the field.
+pub const LOOK: &str = "look.v1";
+
+/// A warmer welcome ([`crate::welcome`]): what to do in each suggested channel, whether you
+/// have, and `welcome_waits` in `WorkspaceDto` with `POST /v1/workspaces/{id}/welcome/seen`.
+/// A server without it has none of these; an app without it shows the channels alone, and
+/// saving the page from it keeps what's written about them.
+pub const WELCOME_TO_DO: &str = "welcome.v2";
 
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
@@ -313,6 +331,9 @@ pub const FEATURES: &[&str] = &[
     EVENTS,
     SECTIONS,
     CHANNEL_ACCESS,
+    LOOK,
+    WELCOME_TO_DO,
+    SOUNDBOARD,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

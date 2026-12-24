@@ -375,8 +375,8 @@ impl EmojiPicker {
                     .rounded(px(t.radius.sm))
                     .text_size(px(t.size.body))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(c.hover))
-                    .hover(|s| s.bg(c.hover))
+                    .when(active, |d| d.bg(c.accent_pill))
+                    .when(!active, |d| d.hover(|s| s.bg(c.hover)))
                     .child(face)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_shelf(shelf, cx)))
             });
@@ -419,10 +419,10 @@ impl EmojiPicker {
                 .rounded(px(t.radius.sm))
                 .text_size(px(t.size.caption))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c.text } else { c.muted })
-                .when(active, |d| d.bg(c.hover))
+                .text_color(if active { c.accent_text } else { c.muted })
+                .when(active, |d| d.bg(c.accent_pill))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
+                .when(!active, |d| d.hover(|s| s.bg(c.hover)))
                 .child(name)
                 // GIFs have their own search box: typing goes where the tab is.
                 .on_click(cx.listener(move |this, _, window, cx| this.show_kind(kind, window, cx)))
@@ -508,7 +508,7 @@ impl EmojiPicker {
 
 impl EmojiPicker {
     /// The picker's box, whatever it shows.
-    fn frame(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn frame(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let c = self.theme.colors;
         let name = match self.kind {
             Kind::All => "Emoji and stickers",
@@ -530,7 +530,7 @@ impl EmojiPicker {
         .role(Role::Dialog)
         .aria_label(name)
         .w(px(CELL * ROW as f32 + 26.0))
-        .h(px(420.0))
+        .h(px(420.0).min(window.viewport_size().height - Theme::space(4)))
         .flex()
         .flex_col()
         .bg(c.panel)
@@ -551,7 +551,7 @@ impl Render for EmojiPicker {
             (self.stickers.is_some() || self.gifs.is_some()).then(|| self.render_kinds(window, cx));
         if let (Kind::Gifs, Some(gifs)) = (self.kind, self.gifs.clone()) {
             return self
-                .frame(cx)
+                .frame(window, cx)
                 .children(kinds)
                 .child(gifs)
                 .into_any_element();
@@ -605,7 +605,7 @@ impl Render for EmojiPicker {
         );
         // The kind tabs come first, where the GIF tab has them too, so switching
         // between kinds doesn't move them or the search box.
-        self.frame(cx)
+        self.frame(window, cx)
             .children(kinds)
             .child(
                 div()

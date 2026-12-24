@@ -14,7 +14,11 @@ use axum::body::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use tokio::io::AsyncWriteExt as _;
 
+mod replacing;
+pub use replacing::Replacing;
+
 /// Where objects live.
+#[derive(Debug, Clone)]
 pub enum ObjectStore {
     /// Files under a directory on this machine (single-machine self-hosting).
     Local { root: PathBuf },
@@ -45,30 +49,28 @@ impl ObjectStore {
         ObjectStore::Local { root: root.into() }
     }
 
-    /// Take in `body` and show it, complete, to `screen` with its size. What `screen`
+    /// Take in `body` and show the file, complete, to `screen` with its size. What `screen`
     /// lets through can be stored as `key`: [`Received::keep`]. However this ends (error,
     /// refusal, or the caller dropping it midway), nothing is stored.
-    pub async fn receive<S, E, T, R>(
+    pub async fn receive<S, E, T, R, F>(
         &self,
         key: &str,
         body: S,
         limits: PutLimits,
-        screen: impl FnOnce(&Path, u64) -> Result<T, R> + Send + 'static,
+        screen: impl FnOnce(PathBuf, u64) -> F + Send,
     ) -> Result<Received<T>, R>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
         T: Send + 'static,
         R: From<PutError> + Send + 'static,
+        F: Future<Output = Result<T, R>> + Send,
     {
         let ObjectStore::Local { root } = self;
         let path = root.join("incoming").join(format!("{key}.part"));
         let (file, staging) = staging_file(path).await.map_err(PutError::Io)?;
         let size = stage(file, body, limits).await?;
-        let path = staging.path.clone();
-        let screened = tokio::task::spawn_blocking(move || screen(&path, size))
-            .await
-            .map_err(|e| PutError::Io(io::Error::other(e)))??;
+        let screened = screen(staging.path.clone(), size).await?;
         Ok(Received {
             staging,
             object: object_path(root, key),
@@ -116,6 +118,12 @@ impl ObjectStore {
         }
     }
 
+    /// Where the object's file is, for whoever runs the server.
+    pub fn path(&self, key: &str) -> PathBuf {
+        let ObjectStore::Local { root } = self;
+        object_path(root, key)
+    }
+
     /// Remove the object; removing one that isn't there is fine.
     pub async fn delete(&self, key: &str) -> io::Result<()> {
         let ObjectStore::Local { root } = self;
@@ -140,6 +148,11 @@ pub struct Received<T> {
 }
 
 impl<T: Send + 'static> Received<T> {
+    /// What the screen found.
+    pub fn screened(&self) -> &T {
+        &self.screened
+    }
+
     /// Store it and `record` what the screen found, as nothing else would find a stored
     /// file that has no row. Both happen in a task of their own, so a client hanging up
     /// now can't come between them; if `record` fails, the file is removed again.
@@ -278,7 +291,7 @@ mod tests {
                 idle: Duration::from_secs(60),
                 ..limits()
             },
-            |_, _| Ok::<_, PutError>(()),
+            |_, _| async { Ok::<_, PutError>(()) },
         );
         // The request is dropped (client gone, or request timeout) while still uploading.
         assert!(
@@ -307,7 +320,9 @@ mod tests {
                     idle: Duration::from_secs(60),
                     ..limits()
                 };
-                let upload = store.receive("k", stalled(), patient, |_, _| Ok::<_, PutError>(()));
+                let upload = store.receive("k", stalled(), patient, |_, _| async {
+                    Ok::<_, PutError>(())
+                });
                 let mut upload = std::pin::pin!(Some(upload));
                 for step in 0..=steps {
                     let (go, wait) = std::sync::mpsc::channel::<()>();
@@ -331,7 +346,9 @@ mod tests {
     async fn a_client_that_stops_sending_is_cut_off() {
         let dir = tempfile::tempdir().unwrap();
         let store = ObjectStore::local(dir.path());
-        let received = store.receive("k2", stalled(), limits(), |_, _| Ok::<_, PutError>(()));
+        let received = store.receive("k2", stalled(), limits(), |_, _| async {
+            Ok::<_, PutError>(())
+        });
         let result = tokio::time::timeout(Duration::from_secs(5), received)
             .await
             .expect("cut off");

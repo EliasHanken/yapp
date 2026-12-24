@@ -1,9 +1,9 @@
-//! Knowing when nobody at the computer can see that the camera is on or a terminal is
-//! shared: the screen locked, the computer or its screens went to sleep, or another user's
-//! session took over. Both end then ([`PutAway`]), and don't come back by themselves. A lock
-//! alone isn't enough to go by: whether sleep locks is the person's own setting. macOS and
-//! Windows tell apps, and on Linux logind does, mostly. Where a lock could go unnoticed
-//! ([`TellsOfLocks`]), whoever shares a terminal is told so.
+//! Knowing when nobody at the computer can see that the camera is on, or that a screen or a
+//! terminal is shared: the screen locked, the computer or its screens went to sleep, or
+//! another user's session took over. All end then ([`PutAway`]), and don't come back by
+//! themselves. A lock alone isn't enough to go by: whether sleep locks is the person's own
+//! setting. macOS and Windows tell apps, and on Linux logind does, mostly. Where a lock could
+//! go unnoticed ([`TellsOfLocks`]), whoever shares a terminal is told so.
 
 #[cfg(target_os = "macos")]
 #[path = "screen_lock/mac.rs"]
@@ -38,7 +38,6 @@ enum News {
     /// The app was put away.
     Away(PutAway),
     /// Whether a lock will be told from now on.
-    #[cfg_attr(windows, allow(dead_code, reason = "no terminal is shared there yet"))]
     TellsOfLocks(bool),
 }
 
@@ -47,9 +46,13 @@ pub fn watch(cx: &mut App) {
     let (tell, told) = mpsc::unbounded_channel();
     #[cfg(target_os = "macos")]
     let _ = tell.send(News::TellsOfLocks(true));
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     system::watch(move |away| {
         let _ = tell.send(News::Away(away));
+    });
+    #[cfg(windows)]
+    system::watch(move |news| {
+        let _ = tell.send(news);
     });
     #[cfg(target_os = "linux")]
     linux::watch(move |news| {

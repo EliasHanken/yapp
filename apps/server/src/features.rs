@@ -10,8 +10,8 @@ use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
     FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS,
-    ROLES, ROOMS, SECTIONS, TERMINAL, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING, WELCOME,
-    header_names,
+    ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING,
+    WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub struct ClientFeatures {
     /// `channel.bans.v1`: it keeps people out of channels, and says where someone keeps
     /// you out.
     pub channel_bans: bool,
+    /// `soundboard.v1`: it lists and plays a workspace's sounds.
+    pub soundboard: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
     pub terminals: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
@@ -71,6 +73,8 @@ pub struct ClientFeatures {
     pub sections: bool,
     /// `channel.access.v1`: it is told what roles have to do with a channel, and may change it.
     pub channel_access: bool,
+    /// `welcome.v2`: it shows the welcome page to someone new, once.
+    pub welcome_to_do: bool,
 }
 
 impl ClientFeatures {
@@ -100,12 +104,14 @@ impl ClientFeatures {
             voice_host: named(VOICE_HOST),
             rooms: named(ROOMS),
             channel_bans: named(CHANNEL_BANS),
+            soundboard: named(SOUNDBOARD),
             terminals: named(TERMINAL),
             passkeys: named(PASSKEYS),
             roles: named(ROLES),
             events: named(EVENTS),
             sections: named(SECTIONS),
             channel_access: named(CHANNEL_ACCESS),
+            welcome_to_do: named(WELCOME_TO_DO),
         }
     }
 }

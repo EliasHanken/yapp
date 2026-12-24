@@ -12,7 +12,7 @@ use std::time::Duration;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, error_code, next_matching};
+use support::{Ctx, Ws, comes_true, error_code, next_matching};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
@@ -136,14 +136,9 @@ impl Ctx {
 
     /// Wait until the stored file `key` is deleted.
     async fn file_gone(&self, key: &str) {
-        for _ in 0..80 {
-            let open = self.srv.state().objects.open(key).await.unwrap();
-            if open.is_none() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("the file is still there");
+        let objects = &self.srv.state().objects;
+        let gone = comes_true(async || objects.open(key).await.unwrap().is_none()).await;
+        assert!(gone, "the file is still there");
     }
 
     async fn audit_of(&self, token: &str, ws: WorkspaceId) -> Vec<(AuditAction, String)> {
@@ -177,13 +172,8 @@ impl Ctx {
 
     /// Wait until `token` no longer sees `channel`.
     async fn gone(&self, token: &str, channel: ChannelId) {
-        for _ in 0..100 {
-            if !self.sees(token, channel).await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("the room is still there");
+        let gone = comes_true(async || !self.sees(token, channel).await).await;
+        assert!(gone, "the room is still there");
     }
 }
 
@@ -1179,6 +1169,7 @@ fn a_visit_between_two_looks_starts_the_wait_again() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_passkeys: false,
         wants_events: false,
     });

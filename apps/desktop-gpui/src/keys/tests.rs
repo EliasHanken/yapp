@@ -23,7 +23,12 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "ConfirmDialog"],
     &["Form", "Forward"],
     &["Form", "Search"],
-    &["Form", "Settings"],
+    &["Form", "Paged"],
+    &["Form", "SignIn"],
+    &["Form", "WelcomePage"],
+    &["Form", "Sounds"],
+    &["Requests", "ReadingRequest"],
+    &["Tabs", "Toolbar"],
 ];
 
 /// What an element must be to have a context whose keys act on what's lit in it.
@@ -126,8 +131,8 @@ fn a_key_does_one_thing_where_it_works_and_has_a_name() {
 fn contexts_that_can_be_on_one_element_overlap() {
     assert!(overlap("TextInput", "TextInput && multiline"));
     assert!(overlap("Gifs > Grid", "Grid"));
-    assert!(overlap("Form", "Settings"));
-    assert!(!overlap("Search", "Settings"));
+    assert!(overlap("Form", "Paged"));
+    assert!(!overlap("Search", "Paged"));
     assert!(!overlap("Shell", "Grid"));
     let (chip, box_) = ("TextInput && reports_start", "TextInput && !reports_start");
     assert!(!overlap(chip, box_));
@@ -191,7 +196,7 @@ fn keys_of(action: &dyn Action, cx: &App) -> Vec<String> {
 #[gpui::test]
 fn another_keyboard_takes_the_moved_keys_along(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        let back = crate::shell::BackToActivity;
+        let back = crate::ui::way_back::GoBack;
         bind_for(&[('[', 'ø')].into(), cx);
         assert!(keys_of(&back, cx).contains(&"ø".to_owned()));
         rebind(&[('[', 'ö')].into(), cx);
@@ -259,7 +264,7 @@ fn the_composers_actions_show_the_keys_that_do_them() {
 const NOT_IN_THE_SEARCH: &[&str] = &[
     "Find anything, do anything",
     "Actions for what you write",
-    "Back to Activity",
+    "Back to where you came from",
     "Undo what you just did",
     "Workspace 1 to 9",
     "Quit YAPP",
@@ -297,7 +302,7 @@ fn a_key_is_beside_its_action_in_the_search_or_has_none_there() {
 
 #[gpui::test]
 fn the_key_shown_for_going_back_is_one_you_can_press(cx: &mut gpui::TestAppContext) {
-    let here = cx.update(|cx| BACK_TO_ACTIVITY.here(cx));
+    let here = cx.update(|cx| BACK.here(cx));
     let expected = if cfg!(target_os = "macos") {
         "cmd-["
     } else {

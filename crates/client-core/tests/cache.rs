@@ -107,6 +107,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -115,8 +116,10 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -690,6 +693,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 may_start_rooms: false,
                 may_make_events: false,
@@ -698,8 +702,10 @@ async fn upsert_removing_channel_purges_its_messages() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -746,6 +752,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 channels: vec![chan(f.x, "x", Some(later)), chan(f.y, "y", Some(past))],
                 may_start_rooms: false,
@@ -755,8 +762,10 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
+                look: Default::default(),
             }],
             vec![],
         )
@@ -1618,6 +1627,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         lockdown: None,
         timed_out_until: None,
         rules_pending: false,
+        welcome_waits: false,
         everyone_moves: false,
         may_start_rooms: false,
         may_make_events: false,
@@ -1626,8 +1636,10 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: None,
         sections: Vec::new(),
+        look: Default::default(),
     };
     f.cache.upsert_directory(vec![ws], vec![]).await.unwrap();
     assert_eq!(
@@ -1762,8 +1774,8 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     assert!(v.is_empty() || v.rows(0..1).unwrap()[0].poll.is_none());
 }
 
-/// What logout deletes before it removes the files: if they can't be removed, or an
-/// offline handle leaves them, nothing of the account's friends is left in them.
+/// What logout deletes if it can't remove the files: nothing of the account's friends is
+/// left in them.
 #[tokio::test]
 async fn deleting_everything_forgets_friends_too() {
     let f = fixture().await;
@@ -1777,7 +1789,7 @@ async fn deleting_everything_forgets_friends_too() {
     };
     f.cache.store_friends(Some(&lists)).await.unwrap();
     assert_eq!(f.cache.friends().unwrap(), Some(lists));
-    f.cache.delete_all().await.unwrap();
+    Cache::empty(&f._dir.path().join("c.sqlite3")).unwrap();
     assert_eq!(f.cache.friends().unwrap(), None);
 }
 
@@ -1965,6 +1977,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         lockdown: None,
         timed_out_until: None,
         rules_pending: false,
+        welcome_waits: false,
         everyone_moves: false,
         may_start_rooms: false,
         may_make_events: false,
@@ -1974,11 +1987,13 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         sections: Vec::new(),
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: Some(StandingDto {
             level: Level::Staff,
             switches: vec![Switch::InvitePeople],
             roles: Vec::new(),
         }),
+        look: Default::default(),
     }];
     let open = || Cache::open(&path).unwrap();
     let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;

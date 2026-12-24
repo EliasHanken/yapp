@@ -35,6 +35,7 @@ use super::{microphone_publish_options, set_chain};
 use crate::gate::Gate;
 use crate::noise::Chain;
 use crate::reception::{self, Numbers, Reception, Unanswered};
+use crate::rights::allowed;
 use crate::taking_out::take_out;
 
 /// The waits before each try to bring the microphone back.
@@ -82,6 +83,9 @@ struct Now {
     gate: Gate,
     /// Whether it should send, as last applied.
     sending: bool,
+    /// Whether you may speak here, as the call goes by it: not always what the SDK says
+    /// ([`super::held_rights`]).
+    may_speak: bool,
     /// Libwebrtc's part of the noise suppression, once it was set.
     chain: Option<Chain>,
 }
@@ -91,8 +95,10 @@ impl Now {
         // First, so what's said from here on isn't sent even if the server hears of the
         // mute late. Shut only while it isn't to send, which is when a silent microphone
         // isn't looked after either: it's never taken for one that's stuck.
-        self.gate.set_open(self.sending);
-        if self.sending {
+        // And while you may not speak: the SDK can put a track back by itself.
+        let send = self.sending && self.may_speak;
+        self.gate.set_open(send);
+        if send {
             self.track.unmute();
         } else {
             close(&self.track);
@@ -144,6 +150,7 @@ impl Microphone {
                 track,
                 gate,
                 sending: send,
+                may_speak: true,
                 chain: None,
             })),
             silenced: Arc::default(),
@@ -236,6 +243,11 @@ impl Microphone {
     /// room by the server's doing. The SDK (0.13) still counts it as published: it goes
     /// here too, so it's published again once you may.
     pub(super) async fn rights_changed(&self, room: &Room, may_speak: bool) {
+        {
+            let mut now = self.lock();
+            now.may_speak = may_speak;
+            now.carry_out();
+        }
         if !may_speak {
             // Before looking what's published: `publish` looks at this after publishing,
             // so one of the two finds the track.
@@ -420,26 +432,11 @@ pub(super) fn standing(room: &Room, track: &str) -> Standing {
         Standing::Away
     } else if published {
         Standing::InTheRoom
-    } else if allowed(&me) {
+    } else if allowed(&me, TrackSource::Microphone) {
         Standing::Missing
     } else {
         Standing::NotAllowed
     }
-}
-
-/// Whether the server lets `me` speak here, as far as it said.
-pub(super) fn allowed(me: &LocalParticipant) -> bool {
-    me.permission().is_none_or(|may| {
-        let sources = may.can_publish_sources().map(TrackSource::from);
-        may_speak(may.can_publish, sources)
-    })
-}
-
-/// Whether someone may send a microphone who may publish at all, or not, and `sources`;
-/// none named: all of them.
-pub(super) fn may_speak(can_publish: bool, sources: impl Iterator<Item = TrackSource>) -> bool {
-    let mut sources = sources.peekable();
-    can_publish && (sources.peek().is_none() || sources.any(|s| s == TrackSource::Microphone))
 }
 
 /// Bring the microphone back whenever it's `asked` for, and look at one still `unseen` every
@@ -646,15 +643,5 @@ mod tests {
         assert!(!is_open());
         late.renew();
         assert!(!is_open(), "nor a new track of it");
-    }
-
-    #[test]
-    fn who_may_speak() {
-        use TrackSource::{Camera, Microphone};
-        let may = |can_publish, sources: &[_]| may_speak(can_publish, sources.iter().copied());
-        assert!(may(true, &[]));
-        assert!(may(true, &[Camera, Microphone]));
-        assert!(!may(true, &[Camera]), "a camera only");
-        assert!(!may(false, &[]));
     }
 }

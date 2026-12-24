@@ -15,7 +15,7 @@ use futures_util::SinkExt as _;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, PW, error_code, next_matching};
+use support::{Ctx, PATIENCE, PW, error_code, next_matching};
 use tokio_tungstenite::tungstenite::Message as Frame;
 use yapp_domain::{InstallationId, MessageId, UserId};
 use yapp_official_bots::probe::PROBE;
@@ -35,9 +35,6 @@ use yapp_server::authz;
 use yapp_server::seed;
 
 const BOTS: &[OfficialBot] = &[PROBE];
-/// Longer than anything here takes, on a busy machine.
-const PATIENCE: Duration = Duration::from_secs(20);
-
 /// A server that carries the probe and writes its key in `dir`.
 fn with_bots(dir: &Path) -> Config {
     carrying(PROBE.manifest, Some(dir.join("key")))

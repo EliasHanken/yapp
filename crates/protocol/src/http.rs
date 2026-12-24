@@ -9,6 +9,7 @@ use yapp_domain::{
     WorkspaceId,
 };
 
+use crate::look::LookDto;
 use crate::profile::StatusTextDto;
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -319,13 +320,18 @@ impl std::fmt::Debug for InvitePreviewRequest {
     }
 }
 
-/// The answer to [`InvitePreviewRequest`]: what the invite page shows, no more.
+/// The answer to [`InvitePreviewRequest`]: what the invite page shows, and the icon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitePreviewResponse {
     /// `None` for an invite to the server with no workspace.
     pub workspace_name: Option<String>,
     /// It makes accounts (else it's for people who have one here).
     pub creates_accounts: bool,
+    /// The workspace's icon, its colour and shape made up where nobody chose them, and never
+    /// its banner. A picture on it is `POST /v1/invites/picture`, with the same body and the
+    /// same limit. Not on the invite page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<LookDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +535,11 @@ pub struct WorkspaceDto {
     /// page and agree before you post. Only to apps with `welcome.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rules_pending: bool,
+    /// You're new here and haven't seen its welcome page, which has something written on it:
+    /// show it once, and say so (`POST /v1/workspaces/{id}/welcome/seen`). Only to apps with
+    /// `welcome.v2`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub welcome_waits: bool,
     /// Every member may move people between voice rooms here, not only moderators and
     /// up. Only to apps with `voice.host.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -551,6 +562,9 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// Sounds can be played in the workspace's voice rooms (`soundboard.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub soundboard: bool,
     /// Where you stand here and all you may do, custom roles included. Only to apps with
     /// `roles.v1`; without it, go by `role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -567,6 +581,10 @@ pub struct WorkspaceDto {
     /// Only to apps with `sections.v1`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<crate::sections::SectionDto>,
+    /// Its icon and banner (`look.v1`); left out while both are made up. Older apps ignore
+    /// it.
+    #[serde(default, skip_serializing_if = "crate::look::LookDto::is_made_up")]
+    pub look: crate::look::LookDto,
 }
 
 /// Body of `PUT /v1/workspaces/{id}/tone` (`tone.v1`), for its owner and admins.
@@ -673,13 +691,21 @@ pub struct ListPeopleResponse {
 
 /// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`, or
 /// with what `template` brings (beta slice 6). Send `template` only to servers with
-/// `welcome.v1`: older ones refuse the field.
+/// `welcome.v1`, and `look` only to those with `look.v1`: older ones refuse the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<yapp_domain::WorkspaceTemplate>,
+    /// How it looks from the start; left out, it's made up. It can't have pictures: those are
+    /// sent to a workspace that exists.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::strict::some_known"
+    )]
+    pub look: Option<crate::look::LookDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1459,6 +1485,13 @@ pub enum AuditAction {
     ChannelBanAdded,
     /// Let `target` back into a channel.
     ChannelBanLifted,
+    /// A sound was added to the workspace's soundboard, renamed ("Horn to Airhorn"), or
+    /// removed; `detail` is its name (`soundboard.v1`). Who plays them is never recorded.
+    SoundAdded,
+    SoundRenamed,
+    SoundRemoved,
+    /// The soundboard was turned `on` or `off`, as the detail says.
+    SoundboardChanged,
     /// A custom role was made, changed or deleted, or a built-in one changed
     /// (`roles.v1`); `detail` is its name, and what changed.
     RoleCreated,
@@ -1473,6 +1506,17 @@ pub enum AuditAction {
     SectionCreated,
     SectionRenamed,
     SectionDeleted,
+    /// How the workspace looks was changed, or the look before it put back (`look.v1`); the
+    /// detail says which parts.
+    LookChanged,
+    /// The server's admins took its look away, or allow one again. No actor: they needn't
+    /// be members.
+    LookRemoved,
+    LookAllowed,
+    /// The workspace got a new name; `detail` is both ("Work to Projects").
+    WorkspaceRenamed,
+    /// The server's admins gave it another name, which is `detail`. No actor either.
+    NameRemoved,
     /// A channel was moved to another section, or out of one ("#design to Work"). Only
     /// those who can read it see it.
     ChannelMoved,
@@ -1597,8 +1641,13 @@ pub enum RateLimitKind {
     Rooms,
     /// Waving at a friend who hasn't answered your last wave yet (`waves.v1`).
     Waves,
+    /// Playing sounds in a call (`soundboard.v1`): your own, and everyone's in the room
+    /// together, one at a time.
+    Sounds,
     /// Changing roles, and giving and taking them (`roles.v1`), all together.
     Roles,
+    /// Not a limit of theirs: the server has as much to do at once as it takes on.
+    ServerBusy,
     /// A kind a newer server knows.
     #[serde(other)]
     Unknown,
