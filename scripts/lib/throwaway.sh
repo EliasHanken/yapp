@@ -1,0 +1,120 @@
+# shellcheck shell=bash
+# Shared by sandbox.sh and lab.sh: a throwaway YAPP with its own database, port and data
+# folder. Source it from the repository's root once these are set:
+#
+#   name     what it's called in what it prints ("sandbox")
+#   port     its server's port, on this machine only
+#   db       its database, in the dev Postgres container
+#   dir      its folder: logs, pid files, accounts, files people upload
+#
+# YAPP_PG_CONTAINER and YAPP_PG_PORT name another Postgres than the dev one.
+
+# Said here once: a name forgotten above stops at this line.
+: "${name:?}" "${port:?}" "${db:?}" "${dir:?}"
+
+pg="${YAPP_PG_CONTAINER:-yapp-dev-postgres-1}"
+server="http://127.0.0.1:$port"
+export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:${YAPP_PG_PORT:-55532}/$db"
+
+fail() { echo "$name: $*" >&2; exit 1; }
+
+# What isn't a throwaway: the everyday server's port, and databases others use.
+[[ "$port" != 7171 ]] || fail "7171 is the everyday server's port"
+[[ "$db" =~ ^[a-z0-9_]+$ ]] || fail "a database's name is small letters, digits and _"
+case "$db" in yapp | yapp_shared | postgres | template*) fail "$db isn't a throwaway database" ;; esac
+mkdir -p "$dir"
+
+# Whether process $1 is program $2, which started it: after a restart of the computer the
+# number in an old pid file may be anyone's.
+is_running() { ps -o command= -p "$1" 2>/dev/null | grep -qF -- "$2"; }
+
+# The pid in file $1, if it's still running program $2.
+running_pid() {
+  local pid
+  pid="$(cat "$1" 2>/dev/null)" && is_running "$pid" "$2" && echo "$pid"
+}
+
+# Stop what pid file $1 names, if it's still program $2, and wait until it's gone.
+stop() {
+  local pid
+  if pid="$(running_pid "$1" "$2")"; then
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 60); do is_running "$pid" "$2" || break; sleep 0.25; done
+    echo "$name: stopped $(basename "$1" .pid) ($pid)"
+  fi
+  rm -f "$1"
+}
+
+# Run "$@" beside this script, as $1: its pid in $dir/$1.pid, what it prints in $dir/$1.log.
+start() {
+  local as="$1"
+  shift
+  nohup "$@" >"$dir/$as.log" 2>&1 &
+  echo $! >"$dir/$as.pid"
+}
+
+make_database() {
+  docker exec "$pg" psql -U yapp -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" |
+    grep -q 1 || docker exec "$pg" createdb -U yapp "$db"
+}
+
+drop_database() {
+  docker exec --env PGOPTIONS=--client-min-messages=warning "$pg" \
+    dropdb -U yapp --if-exists --force "$db"
+}
+
+# Start the server, with "$@" beside what every throwaway has, and wait until it answers.
+start_server() {
+  stop "$dir/server.pid" yapp-server
+  ! curl -s -o /dev/null "$server/healthz" || fail "something else answers on port $port"
+  local klipy=()
+  [[ -f "$HOME/.config/yapp/klipy.key" ]] && klipy=(--klipy-key-file "$HOME/.config/yapp/klipy.key")
+  start server target/debug/yapp-server serve --migrate --bind "127.0.0.1:$port" \
+    --data-dir "$dir/server-data" ${klipy[@]+"${klipy[@]}"} "$@"
+  for _ in $(seq 120); do
+    curl -fs "$server/healthz" >/dev/null 2>&1 && return
+    sleep 0.25
+  done
+  tail -n 5 "$dir/server.log" >&2
+  fail "the server didn't start (log $dir/server.log)"
+}
+
+app_binary() {
+  if [[ "$(uname)" == Darwin ]]; then
+    # A bundle, so macOS (and accessibility and screen-capture tools) see an app.
+    scripts/dev-app.sh --no-build >/dev/null
+    echo "target/debug/YAPP Dev.app/Contents/MacOS/yapp-gpui"
+  else
+    echo "target/debug/yapp-gpui"
+  fi
+}
+
+# Sign $1 in with the CLI, unless they are: the app reads the same session file.
+sign_in() {
+  [[ -d "$dir/$1" ]] || YAPP_PASSWORD="password-$1-dev" target/debug/yapp-cli --server "$server" \
+    --data-dir "$dir/$1" login "$1" >/dev/null
+}
+
+# Open the desktop app, signed in as $1.
+open_app() {
+  local user="$1"
+  sign_in "$user"
+  stop "$dir/app-$user.pid" yapp-gpui
+  YAPP_TOKEN_STORE=file YAPP_DATA_DIR="$dir/$user" YAPP_SERVER="$server" RUST_LOG=yapp_gpui=info \
+    start "app-$user" "$(app_binary)"
+  for _ in $(seq 40); do
+    grep -q "YAPP_MARK interactive" "$dir/app-$user.log" && break
+    sleep 0.5
+  done
+  echo "$name: app open as $user (pid $(cat "$dir/app-$user.pid"), log $dir/app-$user.log)"
+}
+
+stop_apps() {
+  local f
+  for f in "$dir"/app-*.pid; do
+    if [[ -f "$f" ]]; then stop "$f" yapp-gpui; fi
+  done
+}
+
+# The comment at the top of script $1, as its help.
+usage() { sed -n '2,/^[^#]/p' "$1" | sed -n 's/^# \{0,1\}//p'; }
