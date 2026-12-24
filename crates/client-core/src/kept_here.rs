@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use yapp_domain::UserId;
 
 use crate::cache::Cache;
-use crate::client::{ClientConfig, ClientHandle, session_storage};
+use crate::client::{ClientConfig, ClientHandle, LeftHere, session_storage};
 use crate::error::{ClientError, Result};
 use crate::known_servers::KnownServers;
 use crate::open_here;
@@ -206,6 +206,41 @@ pub(crate) fn finish(
     Ok(gone)
 }
 
+/// [`finish`], and what that left. `marked` is how marking went.
+pub(crate) fn sign_out(
+    folder: &Path,
+    storage: &SessionStorage,
+    user: UserId,
+    signed_out: &str,
+    marked: Result<()>,
+) -> Result<LeftHere> {
+    match finish(folder, storage, user, signed_out, marked.is_ok()) {
+        Ok(true) => Ok(LeftHere::Nothing),
+        Ok(false) => marked.map(|()| LeftHere::ForAnotherClient),
+        // Only then does the next start know.
+        Err(e) if is_marked(folder, user) => Err(ClientError::NotAllDeleted(e.to_string())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Sign out the session in `storage` if it ran out. `None` if there's none that did.
+pub(crate) fn sign_out_ended(folder: &Path, storage: &SessionStorage) -> Result<Option<LeftHere>> {
+    if !folder.exists() {
+        return Ok(None);
+    }
+    let (user, signed_out, marked) = {
+        let _alone = open_here::at_the_session(folder);
+        let ended = |saved: &SavedSession| saved.expires_at <= OffsetDateTime::now_utc();
+        let Some(saved) = storage.load()?.filter(ended) else {
+            return Ok(None);
+        };
+        let signed_out = hash_of(&saved.token);
+        let marked = mark(folder, saved.user.id, &signed_out);
+        (saved.user.id, signed_out, marked)
+    };
+    sign_out(folder, storage, user, &signed_out, marked).map(Some)
+}
+
 /// Delete the saved session if it's the one with the hash `signed_out`, or corrupt: that's
 /// no use to anyone. For whoever is [`open_here::at_the_session`].
 pub(crate) fn delete_session(storage: &SessionStorage, signed_out: &str) -> Result<()> {
@@ -255,6 +290,10 @@ pub(crate) fn takes_over(
             let all: BTreeSet<_> = kept.iter().filter_map(|path| whose(path)).collect();
             let others = all.into_iter().filter(|other| *other != user);
             others.map(|o| gave_way(o, String::new(), false)).collect()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "can't tell who was signed in, so what they left stays");
+            Vec::new()
         }
         _ => Vec::new(),
     }

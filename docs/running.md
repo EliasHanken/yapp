@@ -177,9 +177,9 @@ Global options:
 
 Up to December 2026 the CLI kept its sign-in in the app's folder. That one isn't used any
 more: log in once more, and sign the old "YAPP CLI" out in the app under **Settings** ›
-**Devices**, or it runs out by itself within a week. If you don't use the app,
-`yapp-cli --data-dir <the app's folder> logout` ends it and deletes what it kept. The CLI
-says so until you log in.
+**Devices**, or it runs out by itself within a week. If the app isn't signed in to that
+account, `yapp-cli --data-dir <the app's folder> logout` ends it and deletes what it kept.
+The CLI says so until you log in.
 
 `inbox` works offline too: it shows what was there last, and `done` and `back` exit with
 `2` when what they changed is saved but not sent yet. `inbox --json` is for scripts.

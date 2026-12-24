@@ -211,21 +211,20 @@ pub async fn run(
     let bot = yapp_bot::Client::new(server.as_str(), bot_token.clone())?
         .me()
         .await
-        .with_context(|| format!("asking {server} who the bot is"))?;
+        .with_context(|| format!("asking {} who the bot is", crate::shown(server)))?;
     let out: Output = Arc::new(|line| eprintln!("{line}"));
     let replays = Replays::new(bot.user.id, Arc::clone(&out));
     let pass = PassThrough::start(server.clone(), Arc::clone(&replays), Arc::clone(&out)).await?;
 
-    let shown = |url: &Url| url.as_str().trim_end_matches('/').to_owned();
     eprintln!(
         "running the {} bot {} against {} (Ctrl-C stops it)",
         template.name(),
         crate::terminal_safe(&bot.user.username),
-        shown(server)
+        crate::shown(server)
     );
     eprintln!(
         "[api] its calls to the bot API pass through {}, a line each",
-        shown(&pass.url())
+        crate::shown(&pass.url())
     );
     // From here on Ctrl-C stops the bot (its own process group doesn't get it).
     let mut interrupts = Interrupts::new().context("catching Ctrl-C")?;

@@ -520,15 +520,7 @@ impl Shared {
             kept_here::delete_session(storage, &own)?;
             return Ok(LeftHere::Nothing);
         };
-        match kept_here::finish(folder, storage, me, &own, marked.is_ok()) {
-            Ok(true) => Ok(LeftHere::Nothing),
-            Ok(false) => marked.map(|()| LeftHere::ForAnotherClient),
-            // Only then does the next start know.
-            Err(e) if kept_here::is_marked(folder, me) => {
-                Err(ClientError::NotAllDeleted(e.to_string()))
-            }
-            Err(e) => Err(e),
-        }
+        kept_here::sign_out(folder, storage, me, &own, marked)
     }
 
     /// [`kept_here::settle`] this account's mark, once this client is closed.
@@ -800,6 +792,16 @@ impl ClientHandle {
         }
         let http = http_client(&config)?;
         Self::start(&config, http, &saved).map(Some)
+    }
+
+    /// What [`logout`](Self::logout) does, for a saved session that ran out:
+    /// [`restore`](Self::restore) doesn't open that one. `None` if there's none.
+    pub async fn logout_ended(config: ClientConfig) -> Result<Option<LeftHere>> {
+        let deleting = tokio::task::spawn_blocking(move || {
+            let folder = instance_dir(&config.data_dir, &config.server_origin);
+            kept_here::sign_out_ended(&folder, &session_storage(&config))
+        });
+        deleting.await.map_err(|_| ClientError::Closed)?
     }
 
     fn start(config: &ClientConfig, http: api::Http, saved: &SavedSession) -> Result<ClientHandle> {

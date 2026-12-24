@@ -155,6 +155,12 @@ fn config(cli: &Cli) -> Result<ClientConfig> {
     Ok(c)
 }
 
+/// `server` for people and logs: without a name, password or anything after its path.
+fn shown(server: &Url) -> String {
+    let path = server.path().trim_end_matches('/');
+    server.origin().ascii_serialization() + path
+}
+
 /// Until the first login on this server, if a sign-in is saved for it in the app's folder:
 /// that may be this program's from before, or the app's own. So it's left alone.
 fn say_if_moved(cli: &Cli) {
@@ -167,8 +173,9 @@ fn say_if_moved(cli: &Cli) {
     eprintln!(
         "note: yapp-cli is signed in apart from the app now. If you were logged in, log in \
          once more, and sign the old \"YAPP CLI\" out in the app under Settings › Devices. \
-         If you don't use the app: `yapp-cli --server {} --data-dir '{}' logout`",
-        cli.server,
+         If the app isn't signed in to that account: \
+         `yapp-cli --server {} --data-dir \"{}\" logout`",
+        shown(&cli.server),
         platform.join(APPS_FOLDER).display()
     );
 }
@@ -516,26 +523,25 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
         Cmd::Mcp => return mcp::run(&cli.server).await,
-        Cmd::Logout => match logged_in(&cli).await? {
-            Some(c) => {
-                let left = c
-                    .logout()
-                    .await
-                    .context("logging out left something here")?;
-                println!(
-                    "logged out; {}",
-                    match left {
-                        LeftHere::Nothing => "local data deleted",
-                        LeftHere::SignedInSince =>
-                            "local data stays: another copy of YAPP signed in to this account since",
-                        LeftHere::ForAnotherClient =>
-                            "local data stays: this account is open in another copy of YAPP; \
-                             sign out there too to delete it",
-                    }
-                );
-            }
-            None => println!("not logged in"),
-        },
+        Cmd::Logout => {
+            let left = match logged_in(&cli).await? {
+                Some(c) => c.logout().await.map(Some),
+                None => ClientHandle::logout_ended(config(&cli)?).await,
+            };
+            let said = match left.context("logging out left something here")? {
+                Some(LeftHere::Nothing) => "logged out; local data deleted",
+                Some(LeftHere::SignedInSince) => {
+                    "logged out; local data stays: another copy of YAPP signed in to this \
+                     account since"
+                }
+                Some(LeftHere::ForAnotherClient) => {
+                    "logged out; local data stays: this account is open in another copy of \
+                     YAPP; sign out there too to delete it"
+                }
+                None => "not logged in",
+            };
+            println!("{said}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -579,7 +585,10 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         app::AppCmd::Install { workspace, dir } => {
             let c = restore(cli).await?;
             if !wait_synced(&c, wait).await? {
-                bail!("couldn't reach {}; is the server running?", cli.server);
+                bail!(
+                    "couldn't reach {}; is the server running?",
+                    shown(&cli.server)
+                );
             }
             let done = app::install::install(&c, dir, workspace).await;
             c.shutdown().await;
