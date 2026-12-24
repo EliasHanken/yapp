@@ -5,6 +5,7 @@
 //! wire protocol or storage directly.
 
 pub mod ai_tokens;
+mod alone;
 mod api;
 mod appearance;
 mod apps;
@@ -99,6 +100,7 @@ pub mod webhooks;
 mod welcome;
 mod word_filter;
 
+pub use alone::{AloneBecause, AloneTimes, LeftAlone};
 pub use appearance::Appearance;
 pub use call::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use capture_prefs::QuickCapturePrefs;
