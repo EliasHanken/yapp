@@ -1836,6 +1836,7 @@ fn voice_host_types() {
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check("rate_limit_server_busy", &RateLimitKind::ServerBusy);
     check(
         "error_voice_muted",
         &ErrorBody {

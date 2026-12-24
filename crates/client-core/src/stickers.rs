@@ -81,12 +81,9 @@ impl ClientHandle {
     /// A local copy of a sticker's image, downloaded the first time and kept.
     pub async fn sticker_file(&self, sticker: &StickerDto) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("sticker-{}", sticker.id));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let bytes = self.shared.api.sticker_image(sticker.id).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.sticker_image(sticker.id).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 
     /// Send `sticker` in `channel`. Needs a connection, to make it an attachment there;

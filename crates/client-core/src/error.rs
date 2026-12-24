@@ -126,6 +126,9 @@ pub enum ClientError {
         what: UploadKind,
         max_bytes: Option<u64>,
     },
+    /// A picture that's damaged, or that would take too much memory to show.
+    #[error("the picture is damaged or too large to show")]
+    NotShown,
     /// The pictures `files` can carry hidden notes, and they can't be taken out: nothing was
     /// sent.
     #[error(

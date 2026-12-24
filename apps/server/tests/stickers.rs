@@ -11,10 +11,15 @@ use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
 use yapp_domain::{ChannelId, StickerId, WorkspaceId};
+use yapp_picture_notes::Kind;
+use yapp_picture_notes::samples::{cut_off, plain};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
-    AttachmentDto, AuditAction, AuditLogResponse, HistoryResponse, StickerDto, StickerListResponse,
+    AttachmentDto, AuditAction, AuditLogResponse, ErrorBody, HistoryResponse, MessageDto,
+    RateLimitKind, StickerDto, StickerListResponse,
 };
+use yapp_server::app::Config;
+use yapp_server::storage::ObjectStore;
 use yapp_server::testing::add_member;
 
 /// A valid 1×1 PNG.
@@ -324,4 +329,88 @@ async fn changes_are_told_live_to_whoever_sees_the_stickers(pool: PgPool) {
     )
     .await;
     assert!(quiet.is_err(), "nothing of alice's own reaches bob");
+}
+
+/// One stored by an earlier version, which looked at pictures by other rules, isn't sent on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_damaged_sticker_stays_where_it_is(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        objects_dir: dir.path().to_owned(),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let alice = c.login("alice").await;
+    let ch = c.s.a_general;
+    let replace = |id: String, bytes: Vec<u8>| {
+        std::fs::write(ObjectStore::local(dir.path()).path(&id), bytes).unwrap();
+    };
+    let is_damaged = async |r: reqwest::Response, needed: &str| {
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let said = r.text().await.unwrap();
+        let expected = format!("{needed} must be a whole image: this one is damaged");
+        assert!(said.contains(&expected), "{said}");
+    };
+    let sticker = added(c.add_sticker(&alice, Home::Mine, "Cat", PNG).await).await;
+    replace(sticker.id.to_string(), cut_off(Kind::Gif));
+    let refused = c.use_sticker(&alice, ch, sticker.id).await;
+    is_damaged(refused, "a sticker").await;
+
+    // Nor is one that was sent, with a message that's forwarded.
+    let sticker = added(c.add_sticker(&alice, Home::Mine, "Dog", PNG).await).await;
+    let sent = c.use_sticker(&alice, ch, sticker.id).await;
+    let file: AttachmentDto = sent.json().await.unwrap();
+    let body = json!({
+        "client_message_id": uuid::Uuid::now_v7(),
+        "body": "",
+        "attachment_ids": [file.id],
+    });
+    let message: MessageDto = c.post(&alice, ch, body).await.json().await.unwrap();
+    let forward = async |message| {
+        let body = json!({
+            "client_message_id": uuid::Uuid::now_v7(),
+            "channel_id": ch,
+            "message_id": message,
+        });
+        let path = format!("/v1/channels/{ch}/forwards");
+        c.post_json(&alice, &path, &body).await
+    };
+    // The server knows what it copied, and doesn't look at the copy again.
+    replace(file.id.to_string(), cut_off(Kind::Gif));
+    let copy = forward(message.id).await;
+    assert!(copy.status().is_success(), "{}", copy.status());
+
+    // Under another name it's one that was there before the server started.
+    let before = uuid::Uuid::now_v7();
+    let renamed = sqlx::query("UPDATE attachments SET id = $1 WHERE id = $2")
+        .bind(before)
+        .bind(file.id.as_uuid())
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(renamed.rows_affected(), 1);
+    replace(before.to_string(), cut_off(Kind::WebP));
+    let needed = "a sticker in that message";
+    is_damaged(forward(message.id).await, needed).await;
+    replace(before.to_string(), PNG.to_vec());
+    is_damaged(forward(message.id).await, needed).await;
+}
+
+/// A sticker that takes much to look at waits for its sender's turn, and says so if that
+/// doesn't come.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_busy_server_says_so_and_the_sticker_goes_later(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let ch = c.s.a_general;
+    let gif = plain(Kind::Gif);
+    let sticker = added(c.add_sticker(&alice, Home::Mine, "Cat", gif).await).await;
+    let turn = yapp_server::testing::hold_picture_turn(c.s.alice).await;
+    let busy = c.use_sticker(&alice, ch, sticker.id).await;
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    let said: ErrorBody = busy.json().await.unwrap();
+    assert_eq!(said.error.limit, Some(RateLimitKind::ServerBusy));
+    drop(turn);
+    let sent = c.use_sticker(&alice, ch, sticker.id).await;
+    assert!(sent.status().is_success(), "{}", sent.status());
 }

@@ -377,6 +377,8 @@ pub struct AppState {
     pub rate_limit_hits: Arc<crate::limits::HitLog>,
     /// Stored files (attachments).
     pub objects: Arc<ObjectStore>,
+    /// What stored pictures were found to be.
+    pub looked: Arc<crate::picture_check::Looked>,
     /// The media service, when configured.
     pub media: Option<Arc<dyn MediaBackend>>,
     /// What this run of the server does about calls from before its start.
@@ -562,6 +564,7 @@ impl AppState {
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
+            looked: Arc::default(),
             media: config.media.clone(),
             voice_restart: Arc::default(),
             gifs: config

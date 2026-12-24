@@ -835,6 +835,7 @@ impl ClientHandle {
             link_check,
             cache_path,
             kept_files: Default::default(),
+            looked: Default::default(),
             storage,
             known_servers,
             offline,
@@ -1294,14 +1295,13 @@ impl ClientHandle {
         what: UploadKind,
         max_bytes: Option<u64>,
     ) -> Result<PathBuf> {
+        let fetch = async {
+            let api = &self.shared.api;
+            let bytes = api.download_attachment(file.id, max_bytes).await?;
+            bytes.ok_or(ClientError::FileTooLarge { what, max_bytes })
+        };
         let path = self.attachment_path(file);
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let api = &self.shared.api;
-        let bytes = (api.download_attachment(file.id, max_bytes).await?)
-            .ok_or(ClientError::FileTooLarge { what, max_bytes })?;
-        self.keep_attachment(file, bytes).await
+        self.shared.kept_files.get(path, fetch).await
     }
 
     /// Save `file` where the person chose, `dest`, replacing a file that's there. It's
@@ -1327,15 +1327,14 @@ impl ClientHandle {
         attachments_dir(&self.shared.cache_path).join(format!("{}{ext}", file.id))
     }
 
-    /// Write `bytes` as `file`'s local copy, whole or not at all.
+    /// Write `bytes` as `file`'s local copy, whole or not at all, if it has none.
     pub(crate) async fn keep_attachment(
         &self,
         file: &AttachmentDto,
         bytes: Vec<u8>,
     ) -> Result<PathBuf> {
         let path = self.attachment_path(file);
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        self.shared.kept_files.get(path, async { Ok(bytes) }).await
     }
 
     /// Replace the text of one of your sent messages. Shown here as soon as the server

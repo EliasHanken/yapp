@@ -7,7 +7,7 @@
 //! recording, and how long, is read from its bytes. The server has no codec, so what the
 //! packets sound like, or that they sound at all, it can't know.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use yapp_protocol::voice_messages::{LONGEST, VoiceDto, Waveform};
 
@@ -16,7 +16,16 @@ use crate::error::AppError;
 
 /// Look at the bytes: a voice message drawn as `waveform`, or a refusal. `size` is
 /// bounded by the upload's limit, so the file is read whole.
-pub(crate) fn screen(path: &Path, size: u64, waveform: Waveform) -> Result<Screened, AppError> {
+pub(crate) async fn screen(
+    path: PathBuf,
+    size: u64,
+    waveform: Waveform,
+) -> Result<Screened, AppError> {
+    let looking = tokio::task::spawn_blocking(move || look(&path, size, waveform));
+    looking.await.map_err(|e| AppError::Internal(e.into()))?
+}
+
+fn look(path: &Path, size: u64, waveform: Waveform) -> Result<Screened, AppError> {
     let bytes = std::fs::read(path).map_err(|e| AppError::Internal(e.into()))?;
     let length = yapp_ogg_opus::check(&bytes, LONGEST).map_err(|why| {
         AppError::InvalidRequest(format!("that can't be sent as a voice message: {why}"))

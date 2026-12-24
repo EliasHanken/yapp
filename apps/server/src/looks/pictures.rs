@@ -118,7 +118,7 @@ pub(super) async fn take_in(
     }
     let id = LookPictureId::new();
     let (key, needed) = (id.to_string(), place.needed());
-    let received = pictures::take_in(state, &key, body, place.max_bytes(), needed).await?;
+    let received = pictures::take_in(state, actor, &key, body, place.max_bytes(), needed).await?;
     let (screened, image) = received.screened();
     if !screened.still {
         return Err(AppError::InvalidRequest(format!(
