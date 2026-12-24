@@ -132,7 +132,16 @@ pub(crate) struct Modal {
     view: AnyView,
     /// Where it's scrolled to, in a window too low for all of it.
     scroll: ScrollHandle,
+    /// The one it was opened from, which comes back once this is closed. Another dialog
+    /// opened in this one's place takes that one's too.
+    from: Option<Box<LeftOpen>>,
     _sub: Subscription,
+}
+
+/// A modal with another in its place, and what had the keys in it.
+struct LeftOpen {
+    modal: Modal,
+    keys: Option<FocusHandle>,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -1659,13 +1668,19 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        if let Some(modal) = self.modal.take()
-            && modal.kind == ModalKind::AddFriend
-            && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
-        {
-            self.keep_add_friend_answer(dialog, cx);
+        let mut from = None;
+        if let Some(modal) = self.modal.take() {
+            from = modal.from;
+            if modal.kind == ModalKind::AddFriend
+                && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
+            {
+                self.keep_add_friend_answer(dialog, cx);
+            }
         }
-        self.focus_where_you_were(window, cx);
+        match from {
+            Some(from) => self.back_to_modal(*from, window, cx),
+            None => self.focus_where_you_were(window, cx),
+        }
         self.mark_seen_if_watching(cx);
         cx.notify();
     }
@@ -1692,11 +1707,39 @@ impl Shell {
         self.card_gives_way(window, cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |s, cx| s.set_theme(theme, cx));
+        }
         self.tell_run_panel(cx, |run, cx| {
             run.set_theme(theme, cx);
             run.came_back(window, cx);
         });
         cx.notify();
+    }
+
+    /// Have `open` open a modal from the one that's open, which is back as you left it once
+    /// that's closed, however it is.
+    fn open_from_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let keys = window.focused(cx);
+        let from = (self.put_modal_aside()).map(|modal| LeftOpen { modal, keys });
+        open(self, window, cx);
+        match (&mut self.modal, from) {
+            (Some(opened), from) => opened.from = from.map(Box::new),
+            (None, Some(from)) => self.back_to_modal(from, window, cx),
+            (None, None) => {}
+        }
+    }
+
+    fn back_to_modal(&mut self, from: LeftOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_modal_back(from.modal, window, cx);
+        if let Some(keys) = from.keys {
+            window.focus(&keys, cx);
+        }
     }
 
     /// Show `view` as the modal, focused. `kind` lets the same key close it again.
@@ -1714,6 +1757,7 @@ impl Shell {
             kind,
             view: view.into(),
             scroll: ScrollHandle::new(),
+            from: None,
             _sub: sub,
         });
         cx.notify();
@@ -1848,10 +1892,7 @@ impl Shell {
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
-                SettingsEvent::WhatsNew => {
-                    this.close_modal(window, cx);
-                    this.open_whats_new(window, cx);
-                }
+                SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
                 SettingsEvent::AccountDeletionAsked { notice } => {
                     this.close_modal(window, cx);
