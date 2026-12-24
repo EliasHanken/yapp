@@ -36,8 +36,8 @@ const SHARE: f64 = 1_000.0;
 /// The share that takes its place.
 const NEXT: f64 = 2_000.0;
 /// The tone of a drawn screen, and how loud both its sides are together, in percent of ada's.
-const DRAWN: f64 = 330.0;
-const DRAWN_AT: f64 = 15.0;
+pub(super) const DRAWN: f64 = 330.0;
+pub(super) const DRAWN_AT: f64 = 15.0;
 
 /// A tone's loudest sample ([`Headless::tone`]).
 const LOUDEST: f64 = 8_000.0;
@@ -67,7 +67,7 @@ impl Outside {
 
 /// What somebody hears.
 #[derive(Default)]
-struct Ear(Mutex<Audio>);
+pub(super) struct Ear(Mutex<Audio>);
 
 #[derive(Default)]
 struct Audio {
@@ -92,7 +92,7 @@ impl Ear {
         })
     }
 
-    fn last_loud(&self) -> Option<Instant> {
+    pub(super) fn last_loud(&self) -> Option<Instant> {
         self.0.lock().unwrap().loud
     }
 
@@ -106,7 +106,7 @@ impl Ear {
     }
 
     /// Comes to hear `hz` at `volume` percent of how loud it was sent.
-    async fn comes_to_hear(&self, hz: f64, volume: f64) {
+    pub(super) async fn comes_to_hear(&self, hz: f64, volume: f64) {
         let wanted = LOUDEST * volume / 100.0;
         let from = Instant::now();
         while from.elapsed() < T {
@@ -194,14 +194,14 @@ impl Drop for Sharer {
 }
 
 /// You in a call, with someone whose share has sound.
-struct Heard {
+pub(super) struct Heard {
     _turn: Turn,
-    media: LiveKit,
-    channel: ChannelId,
-    you: LiveKitCall,
+    pub(super) media: LiveKit,
+    pub(super) channel: ChannelId,
+    pub(super) you: LiveKitCall,
     said: mpsc::UnboundedReceiver<CallEvent>,
     voices: Arc<Ear>,
-    shares: Arc<Ear>,
+    pub(super) shares: Arc<Ear>,
     /// What of ada's share came, and what was played of it.
     witness: Witness,
     ada: Sharer,
@@ -218,7 +218,7 @@ fn controls(deafened: bool, even_voices: bool) -> CallControls {
 
 impl Heard {
     /// `None` without a LiveKit. Whoever shares was sharing before you came if `first`.
-    async fn in_a_call(first: bool, deafened: bool) -> Option<Heard> {
+    pub(super) async fn in_a_call(first: bool, deafened: bool) -> Option<Heard> {
         let turn = turn().await;
         let media = livekit()?;
         let channel = ChannelId::new();
@@ -408,7 +408,7 @@ impl Heard {
         assert!(there.is_some(), "in the room");
     }
 
-    async fn ends(self) {
+    pub(super) async fn ends(self) {
         Box::new(self.you).hang_up().await;
         self.ada.room.close().await.ok();
     }
@@ -647,6 +647,19 @@ async fn shares_a_drawn_screen(
     heard: &Heard,
     sources: &[MediaSource],
 ) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
+    shares_through(heard, sources, None).await
+}
+
+/// As [`shares_a_drawn_screen`], with LiveKit's signalling at `url`.
+pub(super) async fn shares_through(
+    heard: &Heard,
+    sources: &[MediaSource],
+    url: Option<&str>,
+) -> (LiveKitCall, mpsc::UnboundedReceiver<CallEvent>) {
+    let mut pass = pass(&heard.media, heard.channel, sources);
+    if let Some(url) = url {
+        pass.url = url.to_owned();
+    }
     let engine = LiveKitEngine::headless(Headless {
         say: Arc::new(|_, samples| samples.fill(0)),
         hear: None,
@@ -656,7 +669,7 @@ async fn shares_a_drawn_screen(
     let (events, said) = CallEvents::channel();
     let (bo, _) = LiveKitCall::connect(
         engine,
-        pass(&heard.media, heard.channel, sources),
+        pass,
         controls(false, false),
         PersonVolumes::new(),
         DeviceSelection::default(),
@@ -728,8 +741,8 @@ async fn a_room_that_takes_no_sound_gets_the_picture() {
 }
 
 /// What someone sharing may send while they're muted for everyone, and otherwise.
-const MUTED: [MediaSource; 1] = [MediaSource::ScreenShare];
-const SHARING: [MediaSource; 3] = [
+pub(super) const MUTED: [MediaSource; 1] = [MediaSource::ScreenShare];
+pub(super) const SHARING: [MediaSource; 3] = [
     MediaSource::Microphone,
     MediaSource::ScreenShare,
     MediaSource::ScreenShareAudio,
@@ -766,6 +779,34 @@ async fn a_right_to_speak_given_back_brings_your_shares_sound_back() {
     heard.ends().await;
 }
 
+/// Our server's word is enough, also where the media server would still take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_back_by_our_server_your_shares_sound_goes_out_until_its_over() {
+    let Some(heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
+    let who = bo.room.local_participant().identity().to_string();
+    heard.you.set_share_volume(&who, ShareVolume::FULL);
+    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
+    bo.hold_back(true);
+    said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
+    let quiet = Duration::from_secs(1);
+    heard.shares.stays_quiet(quiet, "while held back").await;
+    // Whatever the media server gives back, and whatever is pressed.
+    heard.lets_send(&bo, &MUTED).await;
+    heard.lets_send(&bo, &SHARING).await;
+    bo.share_sound(false);
+    bo.share_sound(true);
+    heard.shares.stays_quiet(quiet, "still held back").await;
+    assert!(sent_from(&bo, TrackSource::Screenshare), "the picture");
+    bo.hold_back(false);
+    heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
 /// The connection starts anew while muted.
 #[tokio::test(flavor = "multi_thread")]
 async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
@@ -778,6 +819,14 @@ async fn your_shares_sound_comes_back_after_a_reconnect_and_a_mute() {
     heard.you.watch(&who, ShareFrames::new(|_| {}));
     heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
     heard.lets_send(&bo, &MUTED).await;
+    // Out of the room before the reconnect begins; a mute in the middle of one is
+    // `held_rights_tests`'s.
+    said_of_sound(&mut said, ShareSoundState::NotAllowed).await;
+    let from = Instant::now();
+    while sent_from(&bo, TrackSource::ScreenshareAudio) {
+        assert!(from.elapsed() < T, "never taken out");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let how = SimulateScenario::SignalReconnect;
     bo.room.simulate_scenario(how).await.unwrap();
     let back = async { while !matches!(said.recv().await, Some(CallEvent::Reconnected)) {} };

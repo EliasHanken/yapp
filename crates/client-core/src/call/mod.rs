@@ -272,6 +272,13 @@ pub trait Call: Send {
         let _ = on;
     }
 
+    /// Whether our server says you may not speak in the call. The microphone is off then
+    /// anyway ([`CallControls::send`]); this keeps the sound of your shares out of the call
+    /// too, whatever the media server would let you send, and until it's said otherwise.
+    fn hold_back(&self, held: bool) {
+        let _ = held;
+    }
+
     /// Receive the screen share of `identity` (the media server's name for them), now
     /// or whenever they share during this call, and hand its frames to `frames` until
     /// [`Call::unwatch`]. Its sound, if it has any, plays meanwhile, unless you're
