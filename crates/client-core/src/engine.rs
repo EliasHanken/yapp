@@ -21,7 +21,7 @@ use yapp_protocol::version::{
     FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
     PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL,
     THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, WAVES, WEBHOOKS, WELCOME, app_features,
+    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO, app_features,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -588,6 +588,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let channel_bans = ready.features.iter().any(|f| f == CHANNEL_BANS);
             sh.kept_out.connected(channel_bans);
             sh.tones.connected(ready.features.iter().any(|f| f == TONE));
+            sh.welcome
+                .connected(ready.features.iter().any(|f| f == WELCOME_TO_DO));
             sh.looks.connected(ready.features.iter().any(|f| f == LOOK));
             sh.waves
                 .connected(ready.features.iter().any(|f| f == WAVES));

@@ -1575,6 +1575,7 @@ struct WorkspaceRow {
     /// The rules' version, 0 while there are none, and the one `viewer` agreed to.
     rules_version: i32,
     rules_accepted: i32,
+    welcome_waits: bool,
     room_makers: String,
     event_makers: String,
     link_cards: bool,
@@ -1594,6 +1595,8 @@ pub struct Listing {
     pub moderation: bool,
     /// The app speaks `welcome.v1`: where rules wait for the viewer.
     pub welcome: bool,
+    /// The app speaks `welcome.v2`: where a welcome page the viewer hasn't seen waits.
+    pub welcome_waits: bool,
     /// The app speaks `voice.host.v1`: where everyone may move people.
     pub voice_host: bool,
     /// The app speaks `channel.bans.v1`: where someone keeps the viewer out.
@@ -1617,6 +1620,7 @@ pub async fn list_workspaces(
         sign_up,
         moderation,
         welcome,
+        welcome_waits,
         voice_host,
         channel_bans,
         roles,
@@ -1627,7 +1631,9 @@ pub async fn list_workspaces(
         "SELECT w.id, w.name, w.sign_up_allowed, l.started_at AS lockdown_since, \
          l.reason AS lockdown_reason, t.until AS timed_out_until, \
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
-         m.rules_accepted_version AS rules_accepted, w.room_makers, w.event_makers, w.link_cards, w.tone, \
+         m.rules_accepted_version AS rules_accepted, m.welcome_waits AND ",
+        crate::welcome::has_words!("w"),
+        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.tone, \
          w.soundboard, ",
         looks::look_columns!("k"),
         ", \
@@ -1755,6 +1761,7 @@ pub async fn list_workspaces(
                         u32::try_from(w.rules_version).unwrap_or(0),
                         u32::try_from(w.rules_accepted).unwrap_or(0),
                     ),
+                welcome_waits: welcome_waits && w.welcome_waits,
                 everyone_moves: voice_host && who.everyone().has(Switch::MovePeople),
                 may_start_rooms: room_makers.is_some_and(|makers| makers.include(&who)),
                 may_make_events: event_makers.is_some_and(|makers| makers.include(&who)),

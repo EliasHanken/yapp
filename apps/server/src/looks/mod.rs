@@ -31,7 +31,7 @@ use crate::moderation::{self, BanLock, maybe_user};
 use crate::standing;
 
 pub use self::pictures::sweep;
-pub(crate) use self::pictures::{delete_files, spawn_sweeper};
+pub(crate) use self::pictures::{delete_files, send_to_invited, spawn_sweeper};
 
 /// A look as it's stored, read with [`look_columns`]: all of it `None` where there is no row.
 #[derive(Debug, Clone, Default, FromRow)]
@@ -89,6 +89,19 @@ impl Stored {
             shape: self.look_shape.as_deref().and_then(IconShape::parse),
             icon,
             banner,
+        }
+    }
+
+    /// The icon of `workspace`, for someone who isn't in it: whole without its id, which
+    /// they aren't told.
+    pub(crate) fn icon_only(self, workspace: WorkspaceId) -> LookDto {
+        let look = self.look();
+        let (colour, shape) = yapp_domain::made_up_look(workspace);
+        LookDto {
+            colour: look.colour.or(Some(colour)),
+            shape: look.shape.or(Some(shape)),
+            icon: look.icon,
+            banner: BannerDto::None,
         }
     }
 }
@@ -183,6 +196,7 @@ async fn page(conn: &mut PgConnection, workspace: WorkspaceId) -> Result<LookPag
         changed_at: None,
         last: None,
         locked: state.look_locked,
+        name_locked: state.name_locked,
     };
     if let Some(now) = now.into_iter().next() {
         let until = now.changed_at + Duration::days(LAST_LOOK_DAYS);
@@ -256,6 +270,27 @@ async fn change(
     Ok(Changed { page, unused })
 }
 
+/// Give `workspace`, which `owner` is making in `tx`, the look it starts with.
+pub(crate) async fn begin_with(
+    tx: &mut PgConnection,
+    workspace: WorkspaceId,
+    owner: UserId,
+    look: LookDto,
+) -> Result<(), AppError> {
+    let look = checked(look)?;
+    let picture = matches!(look.icon, IconDto::Picture { .. })
+        || matches!(look.banner, BannerDto::Picture { .. });
+    if picture {
+        return Err(AppError::InvalidRequest(
+            "a new workspace has no pictures yet: send them once it's made".into(),
+        ));
+    }
+    match look.is_made_up() {
+        true => Ok(()),
+        false => insert(tx, owner, workspace, &look).await,
+    }
+}
+
 /// Make `new` the look of `workspace` and the one it had the last one. Returns the pictures
 /// of the look that was the last one until now.
 async fn replace(
@@ -282,6 +317,18 @@ async fn replace(
             .execute(&mut *tx)
             .await?;
     }
+    insert(tx, actor, workspace, new).await?;
+    let (icon, banner) = dropped.unwrap_or_default();
+    Ok(icon.into_iter().chain(banner).collect())
+}
+
+/// Store `new` as the look `workspace` has now; it has none.
+async fn insert(
+    tx: &mut PgConnection,
+    actor: UserId,
+    workspace: WorkspaceId,
+    new: &LookDto,
+) -> Result<(), AppError> {
     let (icon, text, icon_picture) = match &new.icon {
         IconDto::Letters { letters } => ("letters", Some(letters), None),
         IconDto::Emoji { emoji } => ("emoji", Some(emoji), None),
@@ -309,8 +356,7 @@ async fn replace(
     .bind(actor.as_uuid())
     .execute(tx)
     .await?;
-    let (icon, banner) = dropped.unwrap_or_default();
-    Ok(icon.into_iter().chain(banner).collect())
+    Ok(())
 }
 
 /// Count the change and write it down.

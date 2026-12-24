@@ -18,6 +18,7 @@ fn from_the_top(p: &mut Page<'_>) {
 #[gpui::test]
 fn every_page_can_be_walked(cx: &mut TestAppContext) {
     let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    p.pretend_look();
     p.view.update(p.cx, |p, cx| {
         let roles = [Role::Owner, Role::Admin, Role::Member];
         p.pretend_members(roles.map(member).to_vec(), cx);

@@ -3,5 +3,6 @@
   "id": "01900000-0000-7000-8000-000000000001",
   "name": "Acme",
   "role": "member",
-  "rules_pending": true
+  "rules_pending": true,
+  "welcome_waits": true
 }

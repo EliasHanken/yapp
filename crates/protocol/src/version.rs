@@ -276,6 +276,12 @@ pub const CHANNEL_ACCESS: &str = "channel.access.v1";
 /// of these, and an app makes every icon up; an app without it ignores the field.
 pub const LOOK: &str = "look.v1";
 
+/// A warmer welcome ([`crate::welcome`]): what to do in each suggested channel, whether you
+/// have, and `welcome_waits` in `WorkspaceDto` with `POST /v1/workspaces/{id}/welcome/seen`.
+/// A server without it has none of these; an app without it shows the channels alone, and
+/// saving the page from it keeps what's written about them.
+pub const WELCOME_TO_DO: &str = "welcome.v2";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -326,6 +332,7 @@ pub const FEATURES: &[&str] = &[
     SECTIONS,
     CHANNEL_ACCESS,
     LOOK,
+    WELCOME_TO_DO,
     SOUNDBOARD,
 ];
 

@@ -56,6 +56,7 @@ mod emoji;
 mod event_settings;
 mod github;
 mod invite_form;
+pub(crate) mod look;
 mod moderation;
 pub(crate) mod pages;
 mod peace;
@@ -332,8 +333,18 @@ impl RunPanel {
     pub fn connected(&mut self, cx: &mut Context<Self>) {
         self.offer_what_you_may(cx);
         self.load(cx);
+        if let Some(page) = &self.setup.look {
+            page.update(cx, |page, cx| page.reload(cx));
+        }
         self.sounds_changed(cx);
         cx.notify();
+    }
+
+    /// Someone came to give the workspace's icon a picture.
+    pub(crate) fn add_icon_picture(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.setup.look {
+            page.update(cx, |page, cx| page.add_picture(window, cx));
+        }
     }
 
     /// Shown again after being put aside, as it was left. Nothing reached it meanwhile.
@@ -1258,6 +1269,7 @@ impl RunPanel {
             RunPage::Bans => vec![self.render_bans(cx).map(IntoElement::into_any_element)],
             RunPage::Log => vec![self.render_log(cx).map(IntoElement::into_any_element)],
             RunPage::Roles
+            | RunPage::Look
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
@@ -1456,6 +1468,7 @@ impl Render for RunPanel {
             name: name.clone().into(),
             heading: Some(name.into()),
             page: page.into_any_element(),
+            pinned: self.pinned(cx),
             footer,
             foot: None,
         };

@@ -12,6 +12,7 @@ use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
 mod inside;
+mod look;
 mod secrets;
 mod walk;
 
@@ -78,6 +79,13 @@ fn page_of(
 }
 
 impl Page<'_> {
+    /// The server said how the workspace looks.
+    fn pretend_look(&mut self) {
+        let look = self.view.read_with(self.cx, |p, _| p.setup.look.clone());
+        look.expect("the owner's")
+            .update(self.cx, |page, cx| page.pretend_loaded(cx));
+    }
+
     /// The list, as a screen reader says it.
     fn entries(&mut self) -> Vec<String> {
         let tree = a11y_tree::tree(self.cx);
@@ -117,7 +125,10 @@ fn each_switch_opens_its_pages_and_no_others() {
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
             Switch::ManageApps => &[People, Apps, Webhooks],
-            Switch::ManageWorkspace => &[Held, People, Channels, AiTools, GitHub, Welcome, Sounds],
+            Switch::ChangeLook => &[People, Look],
+            Switch::ManageWorkspace => &[
+                Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,
+            ],
             Switch::ManageRoles => &[People, Roles],
             // On People, from someone's menu or in Keep the peace, or not here at all.
             _ => &[People],
@@ -156,6 +167,7 @@ fn a_page_that_is_not_yours_opens_on_people(cx: &mut TestAppContext) {
 #[gpui::test]
 fn all_that_is_on_the_pages_is_found(cx: &mut TestAppContext) {
     let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::Reports);
+    p.pretend_look();
     for tab in RunPage::GROUPS.concat() {
         p.cx.update(|_, cx| cx.set_global(Drawn::default()));
         p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));

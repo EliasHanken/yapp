@@ -8,15 +8,20 @@
 //! - `POST /v1/workspaces/{id}/welcome/accept` ([`AcceptRulesRequest`]): `204`;
 //!   `conflict` when the version isn't the current one (the rules changed while you read).
 //!
+//! - `POST /v1/workspaces/{id}/welcome/seen` (`welcome.v2`, no body): `204`; you saw it, so
+//!   it doesn't open by itself again on any of your devices.
+//!
 //! While rules wait for someone, posting, editing, reacting, voting, app commands and
 //! speaking in that workspace answer `rules_not_accepted`.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::ChannelId;
 
 /// A workspace's welcome page, as its reader sees it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WelcomeDto {
     /// Plain text; may be empty.
     #[serde(default)]
@@ -52,9 +57,16 @@ pub struct SuggestedChannelDto {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic: String,
+    /// What to do there first ([`yapp_domain::ToDo`]); empty is nothing in particular
+    /// (`welcome.v2`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to_do: String,
+    /// You've written there. Nobody else is told (`welcome.v2`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
-/// Body of `PUT /v1/workspaces/{id}/welcome`: replaces all three.
+/// Body of `PUT /v1/workspaces/{id}/welcome`: replaces all of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetWelcomeRequest {
@@ -65,6 +77,10 @@ pub struct SetWelcomeRequest {
     /// At most [`yapp_domain::MAX_SUGGESTED_CHANNELS`] public channels of the workspace.
     #[serde(default)]
     pub suggested: Vec<ChannelId>,
+    /// What to do in those, each a [`yapp_domain::ToDo`]. Left out, as by an app from before
+    /// `welcome.v2`, what's written about them stays. Send it only to a server with that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_do: Option<BTreeMap<ChannelId, String>>,
 }
 
 /// Body of `POST /v1/workspaces/{id}/welcome/accept`: the version you read.

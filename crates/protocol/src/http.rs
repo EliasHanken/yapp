@@ -9,6 +9,7 @@ use yapp_domain::{
     WorkspaceId,
 };
 
+use crate::look::LookDto;
 use crate::profile::StatusTextDto;
 
 /// Writes `<redacted>` in place of a secret field in `Debug` output.
@@ -319,13 +320,18 @@ impl std::fmt::Debug for InvitePreviewRequest {
     }
 }
 
-/// The answer to [`InvitePreviewRequest`]: what the invite page shows, no more.
+/// The answer to [`InvitePreviewRequest`]: what the invite page shows, and the icon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitePreviewResponse {
     /// `None` for an invite to the server with no workspace.
     pub workspace_name: Option<String>,
     /// It makes accounts (else it's for people who have one here).
     pub creates_accounts: bool,
+    /// The workspace's icon, its colour and shape made up where nobody chose them, and never
+    /// its banner. A picture on it is `POST /v1/invites/picture`, with the same body and the
+    /// same limit. Not on the invite page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<LookDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +535,11 @@ pub struct WorkspaceDto {
     /// page and agree before you post. Only to apps with `welcome.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rules_pending: bool,
+    /// You're new here and haven't seen its welcome page, which has something written on it:
+    /// show it once, and say so (`POST /v1/workspaces/{id}/welcome/seen`). Only to apps with
+    /// `welcome.v2`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub welcome_waits: bool,
     /// Every member may move people between voice rooms here, not only moderators and
     /// up. Only to apps with `voice.host.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -680,13 +691,21 @@ pub struct ListPeopleResponse {
 
 /// `POST /v1/workspaces`: the caller becomes its owner; it starts with `#general`, or
 /// with what `template` brings (beta slice 6). Send `template` only to servers with
-/// `welcome.v1`: older ones refuse the field.
+/// `welcome.v1`, and `look` only to those with `look.v1`: older ones refuse the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<yapp_domain::WorkspaceTemplate>,
+    /// How it looks from the start; left out, it's made up. It can't have pictures: those are
+    /// sent to a workspace that exists.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::strict::some_known"
+    )]
+    pub look: Option<crate::look::LookDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

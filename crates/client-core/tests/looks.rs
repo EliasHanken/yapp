@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually};
-use yapp_client_core::{ClientError, ClientHandle, ConnectionState, LookPlace};
+use yapp_client_core::{ClientError, ClientHandle, ConnectionState, LookPlace, OwnLook};
 use yapp_domain::{ICON_SIDE, ProfileColour};
 use yapp_picture_notes::samples::png_chunk;
 use yapp_protocol::look::{IconDto, LookDto};
@@ -83,4 +83,48 @@ async fn a_new_look_reaches_everyone_and_can_be_put_back(pool: PgPool) {
     };
     assert!(named(&alice));
     assert!(eventually(T, || async { named(&bob) }).await);
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn what_you_choose_for_yourself_goes_first_and_reaches_nobody(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    online(&bob).await;
+    let ws = env.s.ws_a;
+    let sent = alice.send_look_picture(ws, LookPlace::Icon, icon()).await;
+    let look = LookDto {
+        colour: Some(ProfileColour::Rose),
+        icon: IconDto::Picture {
+            picture: sent.unwrap(),
+        },
+        ..LookDto::default()
+    };
+    alice.set_look(ws, look.clone(), 0).await.unwrap();
+    assert!(eventually(T, || async { bob.look_for_you(ws) == look }).await);
+
+    let own = OwnLook {
+        colour: Some(ProfileColour::Teal),
+        hides_picture: true,
+    };
+    bob.set_own_look(ws, own).unwrap();
+    let seen = bob.look_for_you(ws);
+    assert_eq!(seen.colour, Some(ProfileColour::Teal));
+    assert_eq!(seen.icon, IconDto::Name);
+    assert_eq!(bob.look(ws), look, "what it is stays known");
+    assert_eq!(alice.look_for_you(ws), look);
+
+    // Theirs to change meanwhile: your colour still goes first.
+    let letters = IconDto::Letters {
+        letters: "GG".into(),
+    };
+    let next = LookDto {
+        icon: letters.clone(),
+        ..look
+    };
+    alice.set_look(ws, next, 1).await.unwrap();
+    assert!(eventually(T, || async { bob.look_for_you(ws).icon == letters }).await);
+    assert_eq!(bob.look_for_you(ws).colour, Some(ProfileColour::Teal));
+    bob.set_own_look(ws, OwnLook::default()).unwrap();
+    assert_eq!(bob.look_for_you(ws).colour, Some(ProfileColour::Rose));
 }

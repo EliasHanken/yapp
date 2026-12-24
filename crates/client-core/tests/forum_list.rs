@@ -101,6 +101,7 @@ async fn fixture() -> Fx {
                 lockdown: None,
                 timed_out_until: None,
                 rules_pending: false,
+                welcome_waits: false,
                 everyone_moves: false,
                 channels: vec![ChannelDto {
                     id: forum,

@@ -15,13 +15,16 @@ use support::{Ctx, PW, error_code};
 use time::{Duration, OffsetDateTime};
 use yapp_domain::{
     BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, IconShape, LookPictureId, MAX_ICON_BYTES,
-    ProfileColour, UserId, WorkspaceId, WorkspaceName,
+    ProfileColour, UserId, WorkspaceId, WorkspaceName, made_up_look,
 };
 use yapp_picture_notes::Kind;
 use yapp_picture_notes::samples::{PLACE, plain, png_chunk};
 use yapp_protocol::ai_tokens::AiTokenCreatedResponse;
 use yapp_protocol::gateway::ServerFrame;
-use yapp_protocol::http::{AuditAction, AuditLogResponse, ListWorkspacesResponse, WorkspaceDto};
+use yapp_protocol::http::{
+    AuditAction, AuditLogResponse, CreateInviteResponse, CreateWorkspaceResponse,
+    InvitePreviewResponse, ListWorkspacesResponse, WorkspaceDto,
+};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto};
 use yapp_protocol::reports::{ReportGroupDto, ReportsResponse, SeenLookDto};
 use yapp_protocol::version::DIRECTORY;
@@ -252,6 +255,113 @@ impl Ctx {
 }
 
 /// Everyone sees the look; those who may change it do, and everyone's app hears of it.
+/// What an invite says of the workspace's icon, and the picture on it, to someone without an
+/// account.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_invite_shows_the_icon_and_only_that(pool: PgPool) {
+    let (c, _dir) = with_files(pool).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let invites = format!("/v1/workspaces/{ws}/invites");
+    let body = json!({ "creates_accounts": false, "max_uses": 5 });
+    let link = c.post_json(&alice, &invites, &body).await;
+    let link: CreateInviteResponse = link.json().await.unwrap();
+    let ask = async |what: &str| {
+        let body = json!({ "code": link.code });
+        let sent = c.http.post(c.url(what)).json(&body).send();
+        sent.await.unwrap()
+    };
+    let look = async || {
+        let said: InvitePreviewResponse = ask("/v1/invites/preview").await.json().await.unwrap();
+        said.look.expect("an icon")
+    };
+    let (colour, shape) = made_up_look(ws);
+    let made = LookDto {
+        colour: Some(colour),
+        shape: Some(shape),
+        ..LookDto::default()
+    };
+    assert_eq!(look().await, made, "as everyone in it sees it");
+    let none = ask("/v1/invites/picture").await;
+    assert_eq!(none.status(), StatusCode::NOT_FOUND);
+
+    let icon = c.sent(&alice, "icon", icon()).await;
+    let banner = c.sent(&alice, "banner", banner()).await;
+    let chosen = LookDto {
+        banner: BannerDto::Picture { picture: banner },
+        ..with_icon(icon)
+    };
+    c.looks(&alice, &chosen, 0).await;
+    let seen = look().await;
+    assert_eq!(seen.icon, IconDto::Picture { picture: icon });
+    assert_eq!(seen.banner, BannerDto::None);
+    let sent = ask("/v1/invites/picture").await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    assert_eq!(sent.headers()["cache-control"], "no-store");
+    assert!(sent.bytes().await.unwrap().starts_with(PNG));
+
+    // Taken back, it shows nothing at all.
+    let gone = (c.http)
+        .delete(c.url(&format!("{invites}/{}", link.invite.id)))
+        .bearer_auth(&alice);
+    assert!(gone.send().await.unwrap().status().is_success());
+    for what in ["/v1/invites/preview", "/v1/invites/picture"] {
+        assert_eq!(
+            error_code(ask(what).await).await,
+            "invalid_invite",
+            "{what}"
+        );
+    }
+}
+
+/// The picture on it is only for a link that still works, and asking counts towards the same
+/// limit as the name.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_link_that_stopped_working_gives_no_picture(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        objects_dir: dir.path().to_owned(),
+        login_attempts_per_ip: (4, std::time::Duration::from_secs(60)),
+        ..Config::default()
+    };
+    let c = Ctx::with_config(pool, config).await;
+    let ws = c.s.ws_a;
+    let alice = c.login("alice").await;
+    let icon = c.sent(&alice, "icon", icon()).await;
+    c.looks(&alice, &with_icon(icon), 0).await;
+    let link = async || -> CreateInviteResponse {
+        let body = json!({ "creates_accounts": false, "max_uses": 1 });
+        let invites = format!("/v1/workspaces/{ws}/invites");
+        let made = c.post_json(&alice, &invites, &body).await;
+        made.json().await.unwrap()
+    };
+    let ask = async |code: &str| {
+        let sent = c.http.post(c.url("/v1/invites/picture"));
+        sent.json(&json!({ "code": code })).send().await.unwrap()
+    };
+    let (expired, used) = (link().await, link().await);
+    assert_eq!(ask(&expired.code).await.status(), StatusCode::OK);
+    for (how, invite) in [
+        (
+            "UPDATE invites SET expires_at = now() - interval '1 minute' WHERE id = $1",
+            &expired,
+        ),
+        ("UPDATE invites SET uses = max_uses WHERE id = $1", &used),
+    ] {
+        sqlx::query(how)
+            .bind(invite.invite.id.as_uuid())
+            .execute(&c.pool)
+            .await
+            .unwrap();
+        let answer = ask(&invite.code).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{how}");
+        assert_eq!(error_code(answer).await, "invalid_invite", "{how}");
+    }
+    assert_ne!(ask("yapp_i_nothing").await.status(), StatusCode::OK);
+    let limited = ask("yapp_i_nothing").await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_new_look_is_everyones_at_once(pool: PgPool) {
     let c = Ctx::new(pool).await;
@@ -294,6 +404,47 @@ async fn a_new_look_is_everyones_at_once(pool: PgPool) {
         "the icon, the colour, the shape and the banner".to_owned(),
     )];
     assert_eq!(c.log(&alice).await, one);
+}
+
+/// A workspace can be made with a look, which passes the same checks, and has no pictures.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_workspace_is_made_with_a_look(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let make = async |look: Value| {
+        let body = json!({ "name": "Night Owls", "look": look });
+        let made = c.http.post(c.url("/v1/workspaces")).bearer_auth(&alice);
+        made.json(&body).send().await.unwrap()
+    };
+    let made = make(json!({ "colour": "teal", "icon": { "kind": "emoji", "emoji": "🦉" } })).await;
+    assert_eq!(made.status(), StatusCode::OK);
+    let made: CreateWorkspaceResponse = made.json().await.unwrap();
+    let look = LookDto {
+        colour: Some(ProfileColour::Teal),
+        icon: IconDto::Emoji {
+            emoji: "🦉".into()
+        },
+        ..LookDto::default()
+    };
+    assert_eq!(made.workspace.look, look);
+
+    let count = async || -> i64 {
+        let all = sqlx::query_scalar("SELECT count(*) FROM workspaces");
+        all.fetch_one(&c.pool).await.unwrap()
+    };
+    let before = count().await;
+    let picture = json!({ "kind": "picture", "picture": LookPictureId::new() });
+    for refused in [
+        json!({ "icon": picture }),
+        json!({ "banner": picture }),
+        json!({ "icon": { "kind": "emoji", "emoji": "owl" } }),
+        json!({ "icon": { "kind": "letters", "letters": "FOUR" } }),
+        json!({ "colour": "plaid" }),
+    ] {
+        let status = make(refused.clone()).await.status();
+        assert!(status.is_client_error(), "{refused}: {status}");
+    }
+    assert_eq!(count().await, before, "a refused look makes no workspace");
 }
 
 /// Members may not until everyone may; outsiders are told nothing.
@@ -1103,6 +1254,8 @@ async fn the_operator_replaces_a_reported_name(pool: PgPool) {
     assert_eq!(operator::waiting(&c.pool).await.unwrap(), []);
     let r = c.rename(&alice, "Owls").await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let page = c.look_page(&alice).await;
+    assert!(page.name_locked && !page.locked);
     c.looks(&alice, &LookDto::default(), 1).await;
     operator::allow(&c.pool, ws).await.unwrap();
     assert_eq!(c.rename(&alice, "Owls").await.status(), 204);

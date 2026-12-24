@@ -498,6 +498,7 @@ pub fn generate(spec: &FixtureSpec) -> FixtureData {
             lockdown: None,
             timed_out_until: None,
             rules_pending: false,
+            welcome_waits: false,
             everyone_moves: false,
             may_start_rooms: false,
             may_make_events: false,

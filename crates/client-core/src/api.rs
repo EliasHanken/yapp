@@ -328,6 +328,29 @@ pub(crate) async fn preview_invite(
     check(resp).await?.json().await.map_err(transport)
 }
 
+/// `POST /v1/invites/picture`, with no session: at most `most` bytes, however many the
+/// server sends.
+pub(crate) async fn invite_picture(
+    http: &reqwest::Client,
+    base: &Url,
+    req: &InvitePreviewRequest,
+    most: u64,
+) -> Result<Vec<u8>, ApiError> {
+    let sent = http
+        .post(join(base, "/v1/invites/picture"))
+        .json(req)
+        .send();
+    let mut resp = check(sent.await.map_err(transport)?).await?;
+    let mut picture = Vec::new();
+    while let Some(part) = resp.chunk().await.map_err(transport)? {
+        picture.extend_from_slice(&part);
+        if picture.len() as u64 > most {
+            return Err(ApiError::Transport("the picture is too large".into()));
+        }
+    }
+    Ok(picture)
+}
+
 /// `POST /v1/account/recover`, with no session.
 pub(crate) async fn recover(
     http: &reqwest::Client,
@@ -944,6 +967,7 @@ impl Api {
         let req = CreateWorkspaceRequest {
             name: name.into(),
             template: None,
+            look: None,
         };
         let resp = self.send_json(Method::POST, "/v1/workspaces", &req).await?;
         let body: CreateWorkspaceResponse = resp.json().await.map_err(transport)?;
