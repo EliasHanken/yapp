@@ -11,6 +11,7 @@
 //! last, never by what the server shows of it, which is late.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -21,7 +22,7 @@ use yapp_protocol::version::VOICE_ASIDE;
 
 use super::Driver;
 use crate::api::ApiError;
-use crate::call::aside::{self, Aside, AsideError, AsideWay, AsideWord, TalkingAside};
+use crate::call::aside::{self, Aside, AsideError, AsideWay, AsideWord, Pressed, TalkingAside};
 use crate::call::{BoxFuture, announce::ECHO_WAIT};
 use crate::engine::Shared;
 
@@ -42,7 +43,10 @@ pub(super) struct GoingAside {
     rather: Option<(BTreeSet<UserId>, Reply)>,
     /// The server may still think you talk aside, and you don't.
     to_end: bool,
-    /// The key is down since you had chosen someone.
+    /// The key as it was last looked at.
+    key: Pressed,
+    /// It's down, and you had chosen someone by then. Until you let go the room doesn't hear
+    /// you, whatever becomes of them or of the call.
     held: bool,
     /// Why nobody hears you while you hold it.
     refused: Option<String>,
@@ -58,6 +62,8 @@ pub(super) struct GoingAside {
     /// What the call there is was last told.
     applied: Aside,
     hears: HashSet<UserId>,
+    /// The call looks whose voices don't come.
+    looks: bool,
 }
 
 /// Whom you talk aside to.
@@ -102,6 +108,7 @@ impl GoingAside {
             chosen: None,
             rather: None,
             to_end: false,
+            key: Pressed::default(),
             held: false,
             refused: None,
             told: Some(false),
@@ -112,6 +119,7 @@ impl GoingAside {
             not_before: None,
             applied: Aside::default(),
             hears: HashSet::new(),
+            looks: false,
         }
     }
 
@@ -136,10 +144,23 @@ impl GoingAside {
         self.not_before.into_iter().chain(due).min()
     }
 
+    fn follow_key(&mut self, key: Pressed) {
+        if std::mem::replace(&mut self.key, key) != key {
+            self.held = key.is_down() && self.chosen.is_some();
+        }
+    }
+
+    /// Whether a call begins with your microphone shut, whatever it's to be: it isn't told yet
+    /// that you hold the key, or you may press it before it is.
+    pub(super) fn begins_shut(&self, sh: &Shared) -> bool {
+        self.chosen.is_some() || sh.calls.aside_key.now().is_down()
+    }
+
     /// The call is over: the next one was told nothing yet.
     pub(super) fn call_over(&mut self, sh: &Shared) {
         self.applied = Aside::default();
         self.hears = HashSet::new();
+        self.looks = false;
         sh.calls.aside().way = AsideWay::Off;
         unheard(sh, &[]);
     }
@@ -354,8 +375,7 @@ impl Driver {
                 aside.to_end |= aside.chosen.is_some() || choosing;
                 aside.over();
             }
-            AsideWord::Hold(held) => {
-                aside.held = held && (aside.held || aside.chosen.is_some());
+            AsideWord::Key => {
                 aside.refused = None;
                 // That you stopped above all.
                 aside.not_before = None;
@@ -383,7 +403,8 @@ impl Driver {
         }
     }
 
-    /// The call, your seat, the key or whom you chose may have changed.
+    /// The call, your seat, the key or whom you chose may have changed. Before the call is
+    /// told whether your microphone is open, so it isn't for the room while you hold the key.
     pub(super) fn follow_aside(&mut self) {
         if !self.sh.api.speaks(VOICE_ASIDE) {
             return;
@@ -411,6 +432,7 @@ impl Driver {
             self.aside.asking = Some((ask, answer));
         }
         self.tell_the_call();
+        self.look_for_unheard();
         self.follow_who_talks_to_you();
         self.show_aside();
     }
@@ -418,13 +440,13 @@ impl Driver {
     fn follow_who_is_left(&mut self) {
         let sh = &self.sh;
         let aside = &mut self.aside;
+        aside.follow_key(sh.calls.aside_key.now());
         let here = sh.voice.here();
         if here.is_none() {
             // Nobody hears you, and nothing is left to tell of it.
             if let Some((_, reply)) = aside.rather.take() {
                 let _ = reply.send(Err(AsideError::NotInCall));
             }
-            aside.held = false;
             aside.refused = None;
             aside.to_end = false;
         }
@@ -471,6 +493,17 @@ impl Driver {
         }
     }
 
+    /// Only where someone can keep their voice from you.
+    fn look_for_unheard(&mut self) {
+        let on = self.sh.calls.server_asides.load(Ordering::Relaxed);
+        if let Some(live) = &self.live
+            && on != self.aside.looks
+        {
+            live.call.look_for_unheard(on);
+            self.aside.looks = on;
+        }
+    }
+
     /// Hears those who talk aside to you, and no others. Offline, those from before: whoever
     /// talks to you sees that you're there.
     fn follow_who_talks_to_you(&mut self) {
@@ -496,7 +529,7 @@ impl Driver {
             .chosen
             .as_ref()
             .map(|chosen| chosen.to.iter().copied().collect());
-        let is_there = to.is_some() || aside.held;
+        let is_there = to.is_some() || aside.held && self.sh.voice.here().is_some();
         let may_talk = aside.may_talk();
         aside::show(&self.sh, |shown| {
             let yours = is_there.then(|| TalkingAside {

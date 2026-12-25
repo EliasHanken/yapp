@@ -151,8 +151,13 @@ struct Placed {
     direct: Vec<direct::Asked>,
     /// Whom it was told you talk aside to, and each change.
     asides: Vec<Aside>,
+    /// Your microphone was to send, and the last it was told wasn't that you hold the key
+    /// to talk aside: all may have heard you.
+    was_open: bool,
     /// Whose talking aside it was told to play, and each change.
     hears_aside: Vec<HashSet<String>>,
+    /// It was told to look whose voices don't come.
+    looks_for_unheard: bool,
     events: CallEvents,
 }
 
@@ -288,6 +293,7 @@ impl CallEngine for FakeEngine {
             calls.push(Placed {
                 pass,
                 controls: vec![controls],
+                was_open: controls.send,
                 devices: vec![ids_of(&devices)],
                 switches: Vec::new(),
                 hung_up: false,
@@ -299,6 +305,7 @@ impl CallEngine for FakeEngine {
                 direct: Vec::new(),
                 asides: Vec::new(),
                 hears_aside: Vec::new(),
+                looks_for_unheard: false,
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -345,9 +352,10 @@ impl Call for FakeCall {
     }
 
     fn apply(&self, controls: CallControls) {
-        self.calls.lock().unwrap()[self.index]
-            .controls
-            .push(controls);
+        let placed = &mut self.calls.lock().unwrap()[self.index];
+        placed.controls.push(controls);
+        let held = placed.asides.last().is_some_and(|aside| aside.held);
+        placed.was_open |= controls.send && !held;
     }
 
     fn use_device(
@@ -411,6 +419,10 @@ impl Call for FakeCall {
 
     fn hear_asides(&self, of: HashSet<String>) {
         self.calls.lock().unwrap()[self.index].hears_aside.push(of);
+    }
+
+    fn look_for_unheard(&self, on: bool) {
+        self.calls.lock().unwrap()[self.index].looks_for_unheard = on;
     }
 
     fn bring_microphone_back(&self) {

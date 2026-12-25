@@ -75,6 +75,36 @@ impl Side {
         self.engine.report(call, CallEvent::Aside(way));
     }
 
+    /// The latest call may have let the room hear you.
+    fn was_open(&self) -> bool {
+        let calls = self.engine.calls.lock().unwrap();
+        calls.last().is_some_and(|call| call.was_open)
+    }
+
+    fn looks_for_unheard(&self) -> bool {
+        let calls = self.engine.calls.lock().unwrap();
+        calls.last().is_some_and(|call| call.looks_for_unheard)
+    }
+
+    async fn is_open(&self) {
+        let open = eventually(T, || async { self.was_open() }).await;
+        assert!(open, "the room never hears you again");
+    }
+
+    /// The call is lost, and `meanwhile` is done while another is connecting.
+    async fn loses_the_call(&self, meanwhile: impl FnOnce(&ClientHandle)) {
+        let (placed, tried) = (self.engine.placed(), self.engine.attempts());
+        self.engine.hold.store(true, Ordering::SeqCst);
+        self.engine
+            .report(placed - 1, CallEvent::Ended(CallEnd::Lost));
+        let connecting = || async { self.engine.attempts() > tried };
+        assert!(eventually(T, connecting).await, "connecting again");
+        meanwhile(&self.app);
+        self.engine.release();
+        let again = || async { self.engine.placed() > placed };
+        assert!(eventually(T, again).await, "connected again");
+    }
+
     async fn shows(&self, is: impl Fn(&Option<TalkingAside>) -> bool) {
         let shown = eventually(T, || async { is(&self.app.talking_aside()) }).await;
         assert!(shown, "shows {:?}", self.app.talking_aside());
@@ -402,15 +432,40 @@ async fn it_ends_with_the_call(pool: PgPool) {
     t.alice.shows(Option::is_none).await;
     let refused = t.alice.app.talk_aside_to(&[t.bob.id]).await;
     assert_eq!(refused, Err(AsideError::NotInCall));
+    // The key is still down as you come back: that word isn't for the room either.
     t.alice.app.join_voice(t.room).await.unwrap();
-    assert!(state_becomes(&t.alice.app, CallState::Connected).await);
+    t.alice.comes_to(t.aside(&[], true, false)).await;
+    let to_nobody = |now: &TalkingAside| now.held && now.to.is_empty();
+    t.alice
+        .shows(|now| now.as_ref().is_some_and(to_nobody))
+        .await;
+    assert!(!t.alice.was_open());
+    t.alice.app.hold_aside(false);
+    t.alice.comes_to(t.aside(&[], false, false)).await;
+    t.alice.shows(Option::is_none).await;
+}
+
+/// The call is connected anew by itself, and the room hears nothing in its first moment.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_connected_anew_with_the_key_down_isnt_open_to_the_room(pool: PgPool) {
+    let t = Three::new(pool).await;
+    t.alice.app.talk_aside_to(&[t.bob.id]).await.unwrap();
+    t.alice.app.hold_aside(true);
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+    t.alice.loses_the_call(|_| {}).await;
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
     tokio::time::sleep(ms(300)).await;
-    assert_eq!(
-        t.alice.told(),
-        Aside::default(),
-        "the new call was told nothing"
-    );
-    assert_eq!(t.alice.app.talking_aside(), None);
+    assert!(!t.alice.was_open(), "the key was down all along");
+    // Pressed and let go of while connecting, too.
+    t.alice.app.hold_aside(false);
+    t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+    t.alice.loses_the_call(|app| app.hold_aside(true)).await;
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+    tokio::time::sleep(ms(300)).await;
+    assert!(!t.alice.was_open(), "it was down before it was connected");
+    t.alice.loses_the_call(|app| app.hold_aside(false)).await;
+    t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+    t.alice.is_open().await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]
@@ -441,6 +496,8 @@ async fn who_talks_aside_to_others_doesnt_show_as_speaking(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn whom_you_cant_hear_is_named(pool: PgPool) {
     let t = Three::new(pool).await;
+    let looks = || async { t.alice.looks_for_unheard() };
+    assert!(eventually(T, looks).await, "its call was told to look");
     let mut events = t.alice.app.events();
     let who = vec![t.bob.id.to_string(), "a-bot-not-ours".into()];
     t.alice.engine.report(0, CallEvent::Unheard(who));
@@ -468,4 +525,7 @@ async fn an_app_that_doesnt_speak_it_has_nothing_of_it(pool: PgPool) {
     alice.app.hold_aside(true);
     tokio::time::sleep(ms(200)).await;
     assert_eq!(alice.times_told(), 0);
+    assert!(!alice.looks_for_unheard());
+    alice.loses_the_call(|_| {}).await;
+    alice.is_open().await;
 }

@@ -317,6 +317,12 @@ pub trait Call: Send {
         let _ = of;
     }
 
+    /// Whether to look whose voices don't come, and say so ([`CallEvent::Unheard`]). It
+    /// doesn't, until it's told to.
+    fn look_for_unheard(&self, on: bool) {
+        let _ = on;
+    }
+
     /// Whether our server says you may not speak in the call. The microphone is off then
     /// anyway ([`CallControls::send`]); this keeps the sound of your shares out of the call
     /// too, whatever the media server would let you send, and until it's said otherwise.
@@ -644,7 +650,9 @@ pub(crate) struct Calls {
     /// What the app is shown of talking aside.
     aside: Mutex<aside::AsideShown>,
     /// The server knows talking aside, as of the last connection.
-    server_asides: AtomicBool,
+    pub(crate) server_asides: AtomicBool,
+    /// The key for talking aside, as of this moment: the driver may be busy connecting.
+    pub(crate) aside_key: aside::Key,
 }
 
 /// What the app asks of the driver.

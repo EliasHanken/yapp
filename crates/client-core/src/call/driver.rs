@@ -249,15 +249,14 @@ impl Driver {
             self.follow_camera_preview();
             self.announce_camera();
             self.follow_direct();
-            self.follow_aside();
             crate::soundboard::follow(&self.sh, self.wanted);
         }
         next
     }
 
     async fn follow_seat_call(&mut self) -> Next {
-        let sh = &self.sh;
         loop {
+            let sh = &self.sh;
             if sh.calls_end.is_cancelled() {
                 return Next::Stop;
             }
@@ -274,6 +273,8 @@ impl Driver {
                 self.aside.call_over(sh);
                 self.retry.reset();
             }
+            self.follow_aside();
+            let sh = &self.sh;
             match (self.live.as_mut(), want) {
                 (Some(live), Some(_)) => {
                     let controls = controls(sh);
@@ -307,13 +308,14 @@ impl Driver {
                         CallState::Connecting
                     };
                     set_state(sh, state);
+                    let shut = self.aside.begins_shut(sh);
                     // Leaving or moving while connecting gives the connect up (dropping
                     // it closes what it opened); mute and the like are applied once it's
                     // up, below.
                     let attempt = tokio::select! {
                         _ = sh.calls_end.cancelled() => return Next::Stop,
                         () = seat_leaves(&mut self.wake, sh, room) => continue,
-                        attempt = connect(sh, self.engine.as_ref(), room) => attempt,
+                        attempt = connect(sh, self.engine.as_ref(), room, shut) => attempt,
                     };
                     match attempt {
                         Ok(live) => {
@@ -953,8 +955,14 @@ fn close_share(
     }));
 }
 
-/// Fetch a pass for `room` and connect with it.
-async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Result<Live, NoCall> {
+/// Fetch a pass for `room` and connect with it, the microphone `shut` until it's up or as
+/// you chose.
+async fn connect(
+    sh: &Shared,
+    engine: &dyn CallEngine,
+    room: ChannelId,
+    shut: bool,
+) -> Result<Live, NoCall> {
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
@@ -983,7 +991,8 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     devices::refresh(sh, engine).await;
     let listed = started.elapsed();
     let devices = devices::selection(sh);
-    let (controls, volumes) = (controls(sh), person_volume::all(sh));
+    let (mut controls, volumes) = (controls(sh), person_volume::all(sh));
+    controls.send &= !shut;
     let (events, receiver) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,

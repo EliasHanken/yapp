@@ -12,7 +12,7 @@
 //! [`Call::talk_aside`]: super::Call::talk_aside
 
 use std::collections::BTreeSet;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::oneshot;
 use yapp_domain::UserId;
@@ -125,8 +125,36 @@ pub(crate) fn refusal(e: ApiError) -> String {
 pub(crate) enum AsideWord {
     Choose(BTreeSet<UserId>, oneshot::Sender<Result<(), AsideError>>),
     End,
-    /// The key went down, or up.
-    Hold(bool),
+    /// The key went down, or up: which, [`Key`] says.
+    Key,
+}
+
+/// The key, and how often it went down or up, so that a new press is told from one that
+/// goes on.
+#[derive(Debug, Default)]
+pub(crate) struct Key(AtomicU64);
+
+/// It as of one moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Pressed(u64);
+
+impl Pressed {
+    pub(crate) fn is_down(self) -> bool {
+        self.0 % 2 == 1
+    }
+}
+
+impl Key {
+    pub(crate) fn now(&self) -> Pressed {
+        Pressed(self.0.load(Ordering::SeqCst))
+    }
+
+    /// It's `held` from now on, or not. Whether that's news.
+    fn is_held(&self, held: bool) -> bool {
+        let next = |n| (Pressed(n).is_down() != held).then_some(n + 1);
+        let order = Ordering::SeqCst;
+        self.0.try_update(order, order, next).is_ok()
+    }
 }
 
 /// What the app is shown of it.
@@ -182,8 +210,13 @@ impl ClientHandle {
     /// You hold the key, or let go of it. While you do, those you chose hear you if they can
     /// ([`talking_aside`](Self::talking_aside)), and the room doesn't; it hears you again a
     /// moment after you let go, unless you're muted. Nothing happens if you chose nobody.
+    ///
+    /// Only letting go ends it, not another call nor a lost connection. So say that too when
+    /// the key can't be seen any more, as when the window loses the keyboard.
     pub fn hold_aside(&self, held: bool) {
-        self.aside_word(AsideWord::Hold(held));
+        if self.shared.calls.aside_key.is_held(held) {
+            self.aside_word(AsideWord::Key);
+        }
     }
 
     /// Whom you talk aside to in the call, if anyone. Changes come with
