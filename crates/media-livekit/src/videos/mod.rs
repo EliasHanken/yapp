@@ -25,6 +25,7 @@ use yapp_client_core::call::ShareFrame;
 use yapp_video_file::{About, Error, Video};
 
 pub use player::{Open, Player, Speakers};
+pub use yapp_video_file::Sound as Heard;
 
 /// Whether YAPP can play videos on this system at all.
 pub const PLAYS: bool = cfg!(target_os = "macos");

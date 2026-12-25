@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use yapp_client_core::call::{Picture, ShareFrame};
@@ -29,6 +30,22 @@ pub(super) struct Film {
     /// Its sound is silence between these.
     pub(super) quiet: (Duration, Duration),
     pub(super) trouble: Option<Trouble>,
+    /// Each picture takes a while, and its decoders are counted.
+    pub(super) counted: Option<&'static Counted>,
+}
+
+/// How many decoders there are, and the most there were at once.
+#[derive(Debug, Default)]
+pub(super) struct Counted {
+    open: AtomicUsize,
+    pub(super) most: AtomicUsize,
+}
+
+impl Counted {
+    fn opened(&self) {
+        let open = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(open, Ordering::SeqCst);
+    }
 }
 
 thread_local! {
@@ -37,6 +54,7 @@ thread_local! {
         has_sound: true,
         quiet: (Duration::ZERO, Duration::ZERO),
         trouble: None,
+        counted: None,
     }) };
 }
 
@@ -67,6 +85,9 @@ impl Film {
         if self.trouble == Some(Trouble::NotHere) {
             return Err(Refused::Here("asked for".into()));
         }
+        if let Some(counted) = self.counted {
+            counted.opened();
+        }
         let picture = from.as_millis().div_ceil(PICTURE.as_millis()) as u32;
         Ok(Box::new(Reel {
             film: self,
@@ -84,9 +105,20 @@ struct Reel {
     rate: Option<u32>,
 }
 
+impl Drop for Reel {
+    fn drop(&mut self) {
+        if let Some(counted) = self.film.counted {
+            counted.open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
 impl Decoder for Reel {
     /// Each picture is as wide as its number, and one more.
     fn frame(&mut self) -> Result<Option<Frame>, Refused> {
+        if self.film.counted.is_some() {
+            std::thread::sleep(PICTURE);
+        }
         let at = self.picture;
         self.picture += PICTURE;
         if let Some(Trouble::BreaksOffAt(end)) = self.film.trouble

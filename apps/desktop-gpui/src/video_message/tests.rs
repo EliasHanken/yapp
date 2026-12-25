@@ -2,6 +2,7 @@
 //! real time.
 
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext};
@@ -10,7 +11,7 @@ use yapp_domain::{AttachmentId, ChannelId};
 use yapp_protocol::http::{AttachmentDto, MessageDto};
 use yapp_protocol::videos::{VideoCodec, VideoDto};
 
-use super::pretend::{Film, Trouble};
+use super::pretend::{Counted, Film, Trouble};
 use super::*;
 use crate::a11y_tree;
 use crate::shell_fixture::{message, person};
@@ -237,6 +238,25 @@ fn at_its_end_it_stands_still_and_plays_from_the_start_again(cx: &mut TestAppCon
     press(&mut o, 0);
     assert!(place(&mut o, 0) < MS(400));
     o.wait_until("its end", |o| standing(o, 0) == Standing::Paused);
+}
+
+/// As an arrow key does that's held down: the pictures passed by aren't all decoded beside
+/// each other, and the last one shows.
+#[gpui::test]
+fn going_through_it_quickly_decodes_one_at_a_time(cx: &mut TestAppContext) {
+    let counted: &Counted = Box::leak(Box::default());
+    Film::in_this_test(|film| film.counted = Some(counted));
+    let mut o = open(cx);
+    press(&mut o, 0);
+    o.wait_until("it plays", |o| picture(o).is_some());
+    press(&mut o, 0);
+    let seen = video(&mut o, 0);
+    for n in 1..=12 {
+        o.update(|s, window, cx| s.go_to_video_place(&seen, MS(1_000 * n), false, window, cx));
+        std::thread::sleep(MS(30));
+    }
+    o.wait_until("where it stopped", |o| picture(o) == Some(MS(12_000)));
+    assert_eq!(counted.most.load(Ordering::SeqCst), 1);
 }
 
 /// The keys on its line, a click on it, and Space on its message.

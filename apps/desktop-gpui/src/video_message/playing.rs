@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 use yapp_client_core::call::ShareFrame;
-use yapp_media_livekit::videos::{Player, Refused};
+use yapp_media_livekit::videos::{Decoder, Frame, Player, Refused, Sound};
 
 use super::film::{Film, Source};
+use super::turns::Turns;
 use crate::voice_message::devices::{Devices, Open};
 use crate::voice_message::patience::Patience;
 
@@ -106,6 +107,10 @@ impl Shared {
         self.place.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
     fn moved(&self) {
         self.moved.fetch_add(1, Ordering::Relaxed);
     }
@@ -148,7 +153,12 @@ impl Drop for Playing {
 
 impl Playing {
     /// It begins with [`Self::go`].
-    pub(super) fn new(devices: Devices, source: Arc<Source>, start: Start) -> (Playing, Pictures) {
+    pub(super) fn new(
+        devices: Devices,
+        source: Arc<Source>,
+        start: Start,
+        turns: Arc<Turns>,
+    ) -> (Playing, Pictures) {
         let shared = Arc::new(Shared::new(start));
         let (jumps, asked) = mpsc::channel();
         let (show, pictures) = watch::channel(None);
@@ -161,9 +171,14 @@ impl Playing {
                     show,
                     asked,
                 };
-                let end = match start.still {
-                    true => stage.look(&source, start.from),
-                    false => stage.play(&devices, &source, start.from),
+                let end = match turns.take(&shared.stopped) {
+                    Ok(Some(_turn)) => match start.still {
+                        true => stage.look(&source, start.from),
+                        false => stage.play(&devices, &source, start.from),
+                    },
+                    // Nobody waits for it any more.
+                    Ok(None) => Ok(()),
+                    Err(why) => Err(why),
                 };
                 let _ = shared.end.set(end);
             }
@@ -257,15 +272,21 @@ struct Stage<'a> {
 impl Stage<'_> {
     /// Show the picture `at` this far in.
     fn look(&self, source: &Source, at: Duration) -> Result<(), CantShow> {
+        self.shared.moved();
         let film = source.film()?;
-        if let Some(frame) = open(&film, at, None)?.frame()? {
+        if let Some(frame) = open(&film, self.shared, at, None)?.frame()? {
             self.show.send_replace(Some(frame.picture));
         }
         Ok(())
     }
 
     fn play(&self, devices: &Devices, source: &Source, from: Duration) -> Result<(), CantShow> {
+        self.shared.moved();
         let film = source.film()?;
+        // Before the speakers are opened for nothing.
+        if self.shared.is_stopped() {
+            return Ok(());
+        }
         if !film.has_sound() {
             self.shared.has_no_sound.store(true, Ordering::Relaxed);
         }
@@ -273,7 +294,7 @@ impl Stage<'_> {
         let over = film.length() + LATE;
         let (mut player, mut speakers) = match film.has_sound() {
             true => self.with_sound(devices, &film, from)?,
-            false => (silent(&film, from)?, None),
+            false => (silent(&film, self.shared, from)?, None),
         };
         let (mut at, mut jumps) = (from, 0);
         // Since when there's no sound to come.
@@ -281,7 +302,10 @@ impl Stage<'_> {
         loop {
             if speakers.as_ref().is_some_and(Open::is_broken) {
                 speakers = None;
-                player = silent(&film, player.position(Instant::now()))?;
+                let at = player.position(Instant::now());
+                // Its decoder first: there's never more than one.
+                drop(player);
+                player = silent(&film, self.shared, at)?;
                 let _ = (self.shared.no_speakers).set("the speakers stopped".into());
             }
             player.decode_ahead()?;
@@ -344,8 +368,8 @@ impl Stage<'_> {
     ) -> Result<(Player, Option<Open>), CantShow> {
         let mut made = None;
         let opened = devices.open_speakers(|rate| {
-            let source = film.clone();
-            let opens = Box::new(move |from| open(&source, from, Some(rate)));
+            let (source, stops) = (film.clone(), self.shared.clone());
+            let opens = Box::new(move |from| open(&source, &stops, from, Some(rate)));
             let mut speakers = match Player::new(opens, from, rate) {
                 Ok((mut player, speakers)) => {
                     // Something to play from the first block on.
@@ -359,7 +383,7 @@ impl Stage<'_> {
             };
             let shared = self.shared.clone();
             Ok(move |out: &mut [f32], channels: usize| {
-                if shared.stopped.load(Ordering::Relaxed) {
+                if shared.is_stopped() {
                     speakers.stop();
                 }
                 speakers.mute(shared.muted.load(Ordering::Relaxed));
@@ -369,26 +393,58 @@ impl Stage<'_> {
         match (made, opened) {
             (Some(Err(refused)), _) => Err(refused.into()),
             (Some(Ok(player)), Ok(speakers)) => Ok((player, Some(speakers))),
-            (_, opened) => {
+            (made, opened) => {
+                drop(made);
                 let why = opened
                     .err()
                     .unwrap_or_else(|| "nothing plays on them".into());
                 let _ = self.shared.no_speakers.set(why);
-                Ok((silent(film, from)?, None))
+                Ok((silent(film, self.shared, from)?, None))
             }
         }
     }
 }
 
-fn silent(film: &Arc<Film>, from: Duration) -> Result<Player, Refused> {
-    let film = film.clone();
-    Player::silent(Box::new(move |from| open(&film, from, None)), from)
+fn silent(film: &Arc<Film>, shared: &Arc<Shared>, from: Duration) -> Result<Player, Refused> {
+    let (film, shared) = (film.clone(), shared.clone());
+    Player::silent(Box::new(move |from| open(&film, &shared, from, None)), from)
 }
 
 fn open(
     film: &Film,
+    shared: &Arc<Shared>,
     from: Duration,
     rate: Option<u32>,
-) -> Result<Box<dyn yapp_media_livekit::videos::Decoder>, Refused> {
-    film.open(from.min(film.length().saturating_sub(LAST)), rate)
+) -> Result<Box<dyn Decoder>, Refused> {
+    let from = from.min(film.length().saturating_sub(LAST));
+    let decoder = match shared.is_stopped() {
+        true => None,
+        false => Some(film.open(from, rate)?),
+    };
+    Ok(Box::new(WhileWatched {
+        shared: shared.clone(),
+        decoder,
+    }))
+}
+
+/// A decoder that has no more as soon as nobody watches.
+struct WhileWatched {
+    shared: Arc<Shared>,
+    decoder: Option<Box<dyn Decoder>>,
+}
+
+impl WhileWatched {
+    fn decoder(&mut self) -> Option<&mut Box<dyn Decoder>> {
+        self.decoder.as_mut().filter(|_| !self.shared.is_stopped())
+    }
+}
+
+impl Decoder for WhileWatched {
+    fn frame(&mut self) -> Result<Option<Frame>, Refused> {
+        self.decoder().map_or(Ok(None), |decoder| decoder.frame())
+    }
+
+    fn sound(&mut self) -> Result<Option<Sound>, Refused> {
+        self.decoder().map_or(Ok(None), |decoder| decoder.sound())
+    }
 }

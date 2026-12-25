@@ -293,13 +293,22 @@ fn pictures(
         let composition = AVVideoComposition::videoCompositionWithPropertiesOfAsset(asset);
         // What it draws before it's made as small as asked for.
         let size = composition.renderSize();
-        let (short, long) = (size.width.min(size.height), size.width.max(size.height));
-        if short > SHORT_SIDE.into() || long > LONG_SIDE.into() {
-            return Err(Refused::Damaged("its pictures are drawn too large".into()));
+        if !can_be_drawn(size.width, size.height) {
+            return Err(Refused::Damaged(
+                "its pictures are drawn at no such size".into(),
+            ));
         }
         output.setVideoComposition(Some(&composition));
         Ok(Retained::into_super(output))
     }
+}
+
+/// Whether a composition may be this large. AVFoundation raises an exception for one of
+/// nothing, and nobody would catch it.
+pub(super) fn can_be_drawn(width: f64, height: f64) -> bool {
+    let (short, long) = (width.min(height), width.max(height));
+    // Neither of these holds for what isn't a number.
+    width >= 1.0 && height >= 1.0 && short <= SHORT_SIDE.into() && long <= LONG_SIDE.into()
 }
 
 /// Whether a track's pictures can be shown as they're decoded: upright, and not HDR.

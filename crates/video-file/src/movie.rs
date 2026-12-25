@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crate::Error;
-use crate::about::About;
+use crate::about::{About, Sound};
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::Places;
 use crate::track::{Role, Seen, Track};
@@ -219,7 +219,11 @@ impl<'a> Movie<'a> {
             coded: pictures.coded.filter(|_| upright),
             codec: pictures.codec,
             pictures: picture.samples(),
-            sound: sound.is_some(),
+            sound: match &sound {
+                None => Sound::None,
+                Some(sound) if sound.sounds_plain() => Sound::Plain,
+                Some(_) => Sound::Other,
+            },
         };
         Ok(Movie {
             about,

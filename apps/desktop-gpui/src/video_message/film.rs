@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use yapp_media_livekit::videos::{Decoder, Prepared, Refused};
+use yapp_media_livekit::videos::{Decoder, Heard, Prepared, Refused};
 
 /// A downloaded video, and what was made of it when it was first played.
 pub(super) struct Source {
@@ -63,7 +63,7 @@ impl Film {
 
     pub(super) fn has_sound(&self) -> bool {
         match self {
-            Film::Real(film) => film.about().sound,
+            Film::Real(film) => film.about().sound != Heard::None,
             #[cfg(test)]
             Film::Pretend(film) => film.has_sound,
         }

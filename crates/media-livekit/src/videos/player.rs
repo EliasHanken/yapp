@@ -44,6 +44,19 @@ pub struct Player {
     clock: Clock,
 }
 
+/// Nothing to decode.
+struct Closed;
+
+impl Decoder for Closed {
+    fn frame(&mut self) -> Result<Option<Frame>, Refused> {
+        Ok(None)
+    }
+
+    fn sound(&mut self) -> Result<Option<super::Sound>, Refused> {
+        Ok(None)
+    }
+}
+
 enum Clock {
     /// Runs from the first picture on.
     Wall {
@@ -151,6 +164,8 @@ impl Player {
 
     /// Go on `to` this far in. What was decoded ahead is neither shown nor heard.
     pub fn seek(&mut self, to: Duration) -> Result<(), Refused> {
+        // The one before first: there's never more than one.
+        self.decoder = Box::new(Closed);
         self.decoder = (self.open)(to)?;
         self.frames.clear();
         (self.no_more_frames, self.is_first) = (false, true);

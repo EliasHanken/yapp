@@ -11,6 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The largest one, 25 MB: a larger file is one to save, also where a server takes it.
+pub const MAX_BYTES: u64 = 25 * 1024 * 1024;
+
 /// What makes a file a video that plays in a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoDto {

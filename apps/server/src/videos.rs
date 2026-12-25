@@ -10,7 +10,7 @@ use std::io::{self, Read as _};
 use std::path::Path;
 
 use yapp_domain::UserId;
-use yapp_protocol::videos::{VideoCodec, VideoDto};
+use yapp_protocol::videos::{MAX_BYTES, VideoCodec, VideoDto};
 use yapp_video_file::{About, Codec, Error, Kind, LOOK_AT, Video};
 
 use crate::error::AppError;
@@ -34,6 +34,9 @@ pub(crate) async fn video_in(path: &Path, user: UserId) -> Result<Option<VideoDt
 }
 
 fn look(file: &mut File) -> io::Result<Option<VideoDto>> {
+    if file.metadata()?.len() > MAX_BYTES {
+        return Ok(None);
+    }
     match Video::read(file) {
         Ok(video) => Ok(said(video.about())),
         Err(Error::File(kind)) => Err(kind.into()),
@@ -60,6 +63,8 @@ fn said(about: About) -> Option<VideoDto> {
 mod tests {
     use std::time::Duration;
 
+    use yapp_video_file::Sound;
+
     use super::*;
 
     /// The database takes no video of 0 ms, and the upload would fail with it.
@@ -77,7 +82,7 @@ mod tests {
                 coded: Some((16, 16)),
                 codec: Codec::H264,
                 pictures: 1,
-                sound: false,
+                sound: Sound::None,
             };
             assert_eq!(said(about).map(|v| v.duration_ms), Some(ms), "{length:?}");
         }

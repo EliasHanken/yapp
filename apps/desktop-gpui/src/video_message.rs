@@ -15,6 +15,7 @@ mod pretend;
 mod stills;
 #[cfg(test)]
 mod tests;
+mod turns;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -42,6 +43,7 @@ use crate::voice_message::{in_words, total};
 use film::Source;
 use playing::{CantShow, Pictures, Playing, Start};
 use stills::Stills;
+use turns::Turns;
 
 /// How often what plays is looked at.
 const TICK: Duration = Duration::from_millis(100);
@@ -170,6 +172,7 @@ pub(crate) struct VideoPlayer {
     refused: HashMap<AttachmentId, CantShow>,
     /// For all of them, until you quit.
     muted: bool,
+    turns: Arc<Turns>,
     ticker: Option<Task<()>>,
     shown: Option<Shown>,
 }
@@ -385,7 +388,7 @@ impl Shell {
         self.leave_video(cx);
         let picture = self.video_player.stills.take(seen);
         let (client, file) = (self.client.clone(), seen.file.clone());
-        let job = (self.rt).spawn(async move { client.attachment_file(&file).await });
+        let job = (self.rt).spawn(async move { client.video_file(&file).await });
         let stops = Job(job.abort_handle());
         // Dropped, with the download, as soon as something else is on.
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -446,6 +449,7 @@ impl Shell {
     fn start_video(&mut self, from: Duration, still: bool, cx: &mut Context<Self>) {
         let muted = self.video_player.muted;
         let devices = Devices::chosen(&self.client);
+        let turns = self.video_player.turns.clone();
         let Some(on) = &mut self.video_player.on else {
             return;
         };
@@ -453,7 +457,7 @@ impl Shell {
             return;
         };
         let start = Start { from, muted, still };
-        let (playing, pictures) = Playing::new(devices, source, start);
+        let (playing, pictures) = Playing::new(devices, source, start, turns);
         // The last one it stopped at stays until these come.
         on.pictures = Some(show_pictures(pictures, cx));
         on.state = match still {

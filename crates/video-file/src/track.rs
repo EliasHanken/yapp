@@ -69,7 +69,7 @@ impl<'a> Seen<'a> {
         // Reserved, and its layer.
         head.take(10)?;
         let group = head.u16()?;
-        let (volume, shape) = (head.array()?, head.array()?);
+        let (volume, mut shape) = (head.array()?, head.array()?);
 
         let mdia = need(self.trak, b"mdia")?;
         let mut media = Fields::new(need(mdia, b"mdhd")?);
@@ -89,6 +89,9 @@ impl<'a> Seen<'a> {
         let Some(tables) = Tables::read(stbl, entries.count)? else {
             return Ok(None);
         };
+        if let Some(picture) = &entries.picture {
+            fill_in_size(&mut shape, picture.size);
+        }
         // One that comes later than all of them last wouldn't be waited for.
         if tables.longest_delay() > tables.length.saturating_add(timescale.into()) {
             return Err(Error::Damaged);
@@ -121,6 +124,18 @@ fn references(minf: &[u8]) -> Result<Vec<bool>, Error> {
         Ok(flags & 1 != 0)
     };
     parts(fields.rest()).map(own).collect()
+}
+
+/// A track that says no width or height is shown at its codec's: `size`. It's written down,
+/// so that nobody after us sees a picture of nothing.
+fn fill_in_size(shape: &mut [u8; 44], size: (u16, u16)) {
+    let (sides, _) = shape[36..].as_chunks_mut::<4>();
+    for (side, coded) in sides.iter_mut().zip([size.0, size.1]) {
+        // Whole pixels, before 16 bits of what's after the point.
+        if side.starts_with(&[0, 0]) {
+            *side = (u32::from(coded) << 16).to_be_bytes();
+        }
+    }
 }
 
 /// How long each of an edit list's stretches is.
@@ -176,6 +191,11 @@ impl Track<'_> {
         self.tables.samples
     }
 
+    /// Whether it's a kind of sound that plays in a message.
+    pub(crate) fn sounds_plain(&self) -> bool {
+        self.entries.sound.is_some()
+    }
+
     /// Its pictures, and the size they're shown at. Theirs isn't known if they're shown in
     /// a way nobody films in.
     pub(crate) fn picture(&self) -> Option<(Picture, (u32, u32))> {
@@ -185,12 +205,8 @@ impl Track<'_> {
             let four = self.shape[at..].first_chunk();
             u32::from_be_bytes(four.copied().unwrap_or_default())
         };
-        // As the track says, or else as its codec does: pixels needn't be square.
-        let or = |said: u32, coded: u16| match said >> 16 {
-            0 => coded.into(),
-            said => said,
-        };
-        let shown = (or(number(36), width), or(number(40), height));
+        // Often not its codec's: pixels needn't be square.
+        let shown = (number(36) >> 16, number(40) >> 16);
         // Films are squeezed to half their width at most.
         let near = |shown: u32, coded: u16| {
             let coded = u32::from(coded);

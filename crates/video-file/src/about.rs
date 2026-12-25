@@ -24,7 +24,17 @@ pub struct About {
     pub coded: Option<(u32, u32)>,
     pub codec: Codec,
     pub pictures: u32,
-    pub sound: bool,
+    pub sound: Sound,
+}
+
+/// What's heard with a video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sound {
+    None,
+    /// AAC-LC or HE-AAC, 1 to 8 channels at 8 to 96 kHz, and the same wherever it says so.
+    Plain,
+    /// Something else, which a decoder may know: that isn't tried.
+    Other,
 }
 
 /// The most that plays in a message. A larger one is a file to save.
@@ -49,6 +59,7 @@ impl About {
             && fits((self.width, self.height))
             && self.coded.is_some_and(fits)
             && u64::from(self.pictures) <= most
+            && self.sound != Sound::Other
     }
 }
 
@@ -65,7 +76,7 @@ mod tests {
             coded: Some((1920, 1088)),
             codec: Codec::Hevc,
             pictures: 601,
-            sound: true,
+            sound: Sound::Plain,
         };
         assert!(good.plays());
         for too_much in [
@@ -98,6 +109,10 @@ mod tests {
             },
             About {
                 pictures: 1200,
+                ..good
+            },
+            About {
+                sound: Sound::Other,
                 ..good
             },
         ] {

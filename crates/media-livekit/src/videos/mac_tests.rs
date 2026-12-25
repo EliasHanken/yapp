@@ -126,3 +126,52 @@ fn damaged_pictures_are_an_error() {
     let whole = read.filter(|f| f.is_ok()).count();
     assert!(whole < 30, "{whole} pictures of nothing");
 }
+
+/// The fixture `name`, its pictures said to be shown `width` by `height`.
+fn said_to_be(name: &str, width: u32, height: u32) -> Result<Prepared, Refused> {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/videos");
+    let mut bytes = std::fs::read(fixtures.join(name)).expect("read");
+    let tkhd = bytes.windows(4).position(|w| w == b"tkhd").expect("tkhd");
+    let length = u32::from_be_bytes(bytes[tkhd - 4..tkhd].try_into().expect("four")) as usize;
+    // The last two fields: 16 bits before the point and 16 after.
+    let end = tkhd - 4 + length;
+    bytes[end - 8..end - 4].copy_from_slice(&(width << 16).to_be_bytes());
+    bytes[end - 4..end].copy_from_slice(&(height << 16).to_be_bytes());
+    let mut file = tempfile::NamedTempFile::new().expect("a file");
+    std::io::Write::write_all(&mut file, &bytes).expect("written");
+    Prepared::new(file.path())
+}
+
+/// AVFoundation raises an exception for a picture of nothing, and that would end the app.
+#[test]
+fn a_size_that_isnt_said_is_no_reason_to_crash() {
+    for (width, height) in [(0, 0), (0, 128), (192, 0)] {
+        let video = said_to_be("turned.mov", width, height).expect("prepared");
+        assert_eq!((video.about().width, video.about().height), (128, 192));
+        let mut decoder = video.open(Duration::ZERO, None).expect("open");
+        assert!(is_red(&decoder.frame().expect("a picture").expect("one")));
+    }
+}
+
+#[test]
+fn only_a_size_that_is_one_is_drawn() {
+    for (width, height) in [(1080.0, 1920.0), (1.0, 1.0), (4096.0, 2304.0)] {
+        assert!(super::mac::can_be_drawn(width, height));
+    }
+    for (width, height) in [
+        (0.0, 0.0),
+        (0.0, 128.0),
+        (128.0, -1.0),
+        (0.5, 128.0),
+        (f64::NAN, 128.0),
+        (128.0, f64::NAN),
+        (f64::INFINITY, 128.0),
+        (4097.0, 128.0),
+        (2305.0, 2305.0),
+    ] {
+        assert!(
+            !super::mac::can_be_drawn(width, height),
+            "{width} by {height}"
+        );
+    }
+}
