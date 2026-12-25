@@ -319,7 +319,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.suggestion_recents.note(command.action().key);
+        self.note_pick(command.action().key);
         let Some(composer) = self.composer_mut(target) else {
             return;
         };

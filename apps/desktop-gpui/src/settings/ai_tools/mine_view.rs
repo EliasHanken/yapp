@@ -372,9 +372,11 @@ impl AiToolsPage {
             )
             .child(
                 div().flex().justify_end().child(
-                    danger_button(("ai-token-revoke", ix), "Revoke", &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.ask_to_revoke(&revoke, cx)),
-                    ),
+                    danger_button(("ai-token-revoke", ix), "Revoke", &t)
+                        .aria_label(SharedString::from(format!("Revoke {}", token.name)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.ask_to_revoke(&revoke, cx)),
+                        ),
                 ),
             )
     }

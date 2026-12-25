@@ -71,6 +71,7 @@ mod pretend;
 pub mod profile_extras;
 mod profiles;
 mod reads;
+mod recent_picks;
 mod recovery_codes;
 pub mod reminders;
 mod renewal;

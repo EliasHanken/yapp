@@ -10,7 +10,7 @@ use yapp_domain::{Power, UserId};
 use yapp_protocol::http::{AuditAction, AuditEntryDto, AuditLogResponse, UserDto};
 use yapp_protocol::rooms::A_PRIVATE_ROOM;
 
-use super::{After, RunPanel, person_row, standing};
+use super::{After, RunPanel, entry_id, person_row, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::errors;
@@ -19,6 +19,7 @@ use crate::message_list::moment_label;
 use crate::remote::Remote;
 use crate::segmented::{segment, segmented};
 use crate::theme::Theme;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
@@ -269,8 +270,7 @@ impl RunPanel {
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
                     .iter()
-                    .enumerate()
-                    .map(|(i, ban)| {
+                    .map(|ban| {
                         let id = ban.user.id;
                         let why = match (&ban.banned_by, ban.reason.is_empty()) {
                             (Some(by), true) => format!("by {}", by.display_name),
@@ -278,7 +278,7 @@ impl RunPanel {
                             (None, false) => ban.reason.clone(),
                             (None, true) => String::new(),
                         };
-                        div()
+                        let row = div()
                             .flex()
                             .flex_col()
                             .gap(Theme::space(1))
@@ -295,17 +295,22 @@ impl RunPanel {
                                 // Moderators see who's banned; lifting it is for admins.
                                 .when(lifts, |row| {
                                     row.child(
-                                        form::link(("unban", i), "Unban", c.accent_text, &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.unban(id, cx)
-                                            })),
+                                        form::link(
+                                            entry_id("unban", id),
+                                            "Unban",
+                                            c.accent_text,
+                                            &t,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.unban(id, cx)),
+                                        ),
                                     )
                                 }),
                             )
                             .when(!why.is_empty(), |d| {
                                 d.child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
-                            })
-                            .into_any_element()
+                            });
+                        in_view(entry_id("ban-part", id), row).into_any_element()
                     })
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
@@ -345,10 +350,9 @@ impl RunPanel {
                     .gap(Theme::space(2))
                     .children(rows)
                     .when(log.has_more, |d| {
-                        d.child(
-                            form::link("log-older", "Show older", c.accent_text, &t)
-                                .on_click(cx.listener(|this, _, _, cx| this.show_older(cx))),
-                        )
+                        let older = form::link("log-older", "Show older", c.accent_text, &t)
+                            .on_click(cx.listener(|this, _, _, cx| this.show_older(cx)));
+                        d.child(in_view("log-older-part", older))
                     })
             }
         };
@@ -368,7 +372,7 @@ impl RunPanel {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(3))
-                .children(kinds)
+                .children(kinds.map(|kinds| in_view("log-kinds-part", kinds)))
                 .child(div().font_weight(FontWeight::NORMAL).child(body)),
         )
     }
