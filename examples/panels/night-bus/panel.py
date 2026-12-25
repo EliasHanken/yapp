@@ -59,7 +59,7 @@ HARBOUR_LIGHTS = [
     part("Verse 1"),
     chords("Dm              Bb"),
     "Harbour lights, they never sleep",
-    chords("F               C"),
+    chords("F              C"),
     "They count the boats, they guard the deep",
 ]
 

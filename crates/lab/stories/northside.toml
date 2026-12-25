@@ -3,7 +3,8 @@
 # pretend one (scripts/showcase/machine/northside). How this file works is said at the top of
 # ../story.toml.
 #
-# Only football and printers have their panel so far. The others are rooms to talk in until then.
+# Football, printers, code and the band have a panel made as people make their own
+# (examples/panels). The rooms without one are rooms to talk in until theirs is there.
 
 [community]
 name = "Northside"
@@ -132,7 +133,7 @@ only = ["mira", "ada", "bo", "tove"]
 
 [[channels]]
 name = "code"
-topic = "What changes on our machines, and who looks at it"
+topic = "What changes on our machines, and who looks at it, on the Changes tab"
 
 [[channels]]
 name = "printers"
@@ -140,7 +141,7 @@ topic = "The four printers in the shed, on the Printers tab. They're pretend one
 
 [[channels]]
 name = "night-bus"
-topic = "The band. Songs, mixes, and who loads the van"
+topic = "The band. Songs, mixes and who loads the van, on the Songs tab"
 
 [[channels]]
 name = "shop"
@@ -557,4 +558,11 @@ who = [
   { by = "robin", button = "coming" },
   { by = "tove", button = "coming" },
   { by = "bo", button = "will", row = "shirts" },
+]
+
+[[presses]]
+in = "night-bus"
+who = [
+  { by = "sam", button = "heard", row = "night-bus-4" },
+  { by = "robin", button = "heard", row = "night-bus-4" },
 ]

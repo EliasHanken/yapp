@@ -128,6 +128,8 @@ stop_examples() {
 panels="
 football northside football Saturday
 printers northside printers Printers
+code northside code Changes
+night-bus northside night-bus Songs
 "
 
 # Run the panel in folder $1, linked before, or with what follows.
@@ -291,8 +293,8 @@ missing_rooms() {
 # Add these rooms to Northside, with their people and panels.
 make_rooms() {
   local made
-  # Two of the rooms' panels are Python programs. Looked for first, so that nothing is begun
-  # that can't be finished.
+  # The rooms' panels are Python programs. Looked for first, so that nothing is begun that
+  # can't be finished.
   if ! command -v python3 >/dev/null; then
     echo "$name: Northside's new rooms wait: their panels need python3, which isn't here." \
       "Nothing was changed; \"$command up\" adds them once it is" >&2
@@ -304,6 +306,30 @@ make_rooms() {
   echo "$name: new in Northside: ${made:-nothing}"
   make_panels northside "$made"
   all_rooms >"$dir/rooms"
+  rm "$dir/making"
+}
+
+# The rooms of Northside's panels that came after their room was made: the room is there, and
+# the panel was never linked. A room of your own that had the name first counts as there too.
+late_panels() {
+  local folder story channel there
+  [[ -f "$dir/rooms" ]] || return 0
+  there="$(<"$dir/rooms")"
+  while read -r -u 3 folder story channel _; do
+    [[ -n "$folder" && "$story" == northside && " $there " == *" $channel "* ]] || continue
+    [[ -f "$dir/panels/$folder/.yapp/bot-token" ]] || echo "$channel"
+  done 3<<<"$panels"
+}
+
+# Make the panels of these rooms of Northside, which are there already.
+make_late_panels() {
+  if ! command -v python3 >/dev/null; then
+    echo "$name: Northside's new panels wait: they need python3, which isn't here." \
+      "Nothing was changed; \"$command up\" adds them once it is" >&2
+    return 0
+  fi
+  echo "Northside's new panels" >"$dir/making"
+  make_panels northside "$*"
   rm "$dir/making"
 }
 
@@ -365,10 +391,11 @@ up() {
   start_machine
   start_new_northside
   add_games
-  local new rooms
+  local new rooms late half=""
   new="$(missing_places)"
   rooms="$(missing_rooms)"
   if [[ -f "$dir/making" ]]; then
+    half=yes
     echo "$name: $(paste -sd ' ' "$dir/making"): only half made, so it's left as it is." \
       "The rest is fine." >&2
     if grep -q 'new rooms' "$dir/making"; then
@@ -393,6 +420,13 @@ up() {
     doing "adding new rooms to Northside, only this once"
     # shellcheck disable=SC2086 # each a word of its own
     make_rooms $rooms
+  fi
+  # After the rooms, whose own panels were made with them.
+  late="$([[ -n "$half" ]] || late_panels | paste -sd ' ' -)"
+  if [[ -n "$late" ]]; then
+    doing "adding new panels to Northside's rooms, only this once"
+    # shellcheck disable=SC2086 # each a word of its own
+    make_late_panels $late
   fi
   start_people
   status

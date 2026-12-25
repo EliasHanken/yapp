@@ -542,26 +542,39 @@ impl Program {
     }
 }
 
-/// Everyone of the story finds the button they press, and then it's as in the drawing.
+/// The rows of a page, from the top.
 #[cfg(unix)]
-#[test]
-fn on_saturday_nine_come_and_one_car_is_full() {
+fn rows_of(page: &[WidgetNode]) -> Vec<PanelRow> {
+    let rows = page.iter().filter_map(|block| match block {
+        WidgetNode::Rows { rows } => Some(rows.clone()),
+        _ => None,
+    });
+    rows.flatten().collect()
+}
+
+/// What a program is asked, with no more than every run has.
+#[cfg(unix)]
+fn asked(why: &str) -> serde_json::Value {
+    serde_json::json!({ "why": why, "channel": "c", "maker": "m" })
+}
+
+/// The page after everyone of the story pressed what they press in `channel`, in its order, and
+/// who each of them was to the program. Everyone finds the button they press.
+#[cfg(unix)]
+fn pressed_as_in_the_story(
+    program: &Program,
+    channel: &str,
+) -> (
+    Vec<WidgetNode>,
+    std::collections::HashMap<String, yapp_domain::UserId>,
+) {
     let story = Story::called("northside").unwrap();
-    let football = Program::of("football");
-    let asked = |why| serde_json::json!({ "why": why, "channel": "c", "maker": "m" });
-    let mut page = football.page(&asked("time"));
-    let rows = |page: &[WidgetNode]| -> Vec<PanelRow> {
-        let rows = page.iter().filter_map(|block| match block {
-            WidgetNode::Rows { rows } => Some(rows.clone()),
-            _ => None,
-        });
-        rows.flatten().collect()
-    };
-    let presses = story.presses.iter().filter(|p| p.channel == "football");
+    let mut page = program.page(&asked("time"));
+    let presses = story.presses.iter().filter(|p| p.channel == channel);
     let mut ids = std::collections::HashMap::new();
     for press in presses.flat_map(|p| &p.who) {
         let there = match &press.row {
-            Some(id) => rows(&page).iter().any(|row| {
+            Some(id) => rows_of(&page).iter().any(|row| {
                 let button = row.button.as_ref();
                 row.id == *id && button.is_some_and(|b| b.custom_id == press.button)
             }),
@@ -570,8 +583,8 @@ fn on_saturday_nine_come_and_one_car_is_full() {
             ),
         };
         assert!(there, "{press:?} finds no button");
-        let id = ids
-            .entry(&press.by)
+        let id = *ids
+            .entry(press.by.clone())
             .or_insert_with(yapp_domain::UserId::new);
         let shown = story.people.iter().find(|p| p.name == press.by).unwrap();
         let mut asked = asked("press");
@@ -580,8 +593,17 @@ fn on_saturday_nine_come_and_one_car_is_full() {
         if let Some(row) = &press.row {
             asked["row"] = row.as_str().into();
         }
-        page = football.page(&asked);
+        page = program.page(&asked);
     }
+    (page, ids)
+}
+
+/// Everyone of the story finds the button they press, and then it's as in the drawing.
+#[cfg(unix)]
+#[test]
+fn on_saturday_nine_come_and_one_car_is_full() {
+    let (page, _) = pressed_as_in_the_story(&Program::of("football"), "football");
+    let rows = rows_of;
     let headings: Vec<&str> = (page.iter())
         .filter_map(|block| match block {
             WidgetNode::Heading { text } => Some(text.as_str()),
@@ -603,6 +625,143 @@ fn on_saturday_nine_come_and_one_car_is_full() {
             row("Nobody yet", None),
         ]
     );
+}
+
+/// The sheets of a page, from the left.
+#[cfg(unix)]
+fn sheets_of(page: &[WidgetNode]) -> Vec<yapp_protocol::lines::Sheet> {
+    let sheets = page.iter().filter_map(|block| match block {
+        WidgetNode::Lines { sheets } => Some(sheets.clone()),
+        _ => None,
+    });
+    sheets.flatten().collect()
+}
+
+/// A line as it's read, whatever its colours.
+#[cfg(unix)]
+fn written(line: &yapp_protocol::lines::Line) -> String {
+    line.text.iter().map(|run| run.text.as_str()).collect()
+}
+
+/// As in the drawing: two of the band's four heard the new mix, and see their button pressed in.
+#[cfg(unix)]
+#[test]
+fn two_of_the_band_heard_the_mix_and_the_songs_have_a_sheet_each() {
+    let (page, ids) = pressed_as_in_the_story(&Program::of("night-bus"), "night-bus");
+    let rows = rows_of(&page);
+    let mix = rows.iter().find(|row| row.id == "night-bus-4").unwrap();
+    assert_eq!(mix.value.as_deref(), Some("2 of 4 heard it"));
+    let on = &mix.button.as_ref().unwrap().on;
+    assert_eq!(on.len(), 2);
+    assert!(ids.values().all(|id| on.contains(id)), "{on:?}");
+    let titles: Vec<_> = sheets_of(&page).into_iter().map(|s| s.title).collect();
+    assert_eq!(titles, ["Night Bus", "Harbour Lights", "Friday's plan"]);
+}
+
+/// A second press takes it back, and it's only ever one's own.
+#[cfg(unix)]
+#[test]
+fn hearing_a_mix_is_taken_back_by_pressing_again() {
+    let band = Program::of("night-bus");
+    let (_, ids) = pressed_as_in_the_story(&band, "night-bus");
+    let (name, id) = ids.iter().next().unwrap();
+    let mut again = asked("press");
+    again["button"] = "heard".into();
+    again["row"] = "night-bus-4".into();
+    again["by"] = serde_json::json!({ "id": id, "name": name });
+    let rows = rows_of(&band.page(&again));
+    let mix = rows.iter().find(|row| row.id == "night-bus-4").unwrap();
+    assert_eq!(mix.value.as_deref(), Some("1 of 4 heard it"));
+    assert!(!mix.button.as_ref().unwrap().on.contains(id));
+}
+
+/// The page says that letters of one width keep each chord over its word: so each chord begins
+/// where a word of the line under it does.
+#[cfg(unix)]
+#[test]
+fn each_chord_stands_over_the_beginning_of_a_word() {
+    let page = Program::of("night-bus").page(&asked("time"));
+    let mut chords = 0;
+    for sheet in sheets_of(&page).iter().filter(|s| s.id != "friday") {
+        for pair in sheet.lines.windows(2) {
+            let is_chords = |line: &yapp_protocol::lines::Line| {
+                let inked = line.text.iter().all(|run| run.ink.is_some());
+                inked && written(line).contains("  ")
+            };
+            if !is_chords(&pair[0]) {
+                continue;
+            }
+            let (over, words) = (written(&pair[0]), written(&pair[1]));
+            let words: Vec<char> = words.chars().collect();
+            let over: Vec<char> = over.chars().collect();
+            for at in
+                (0..over.len()).filter(|&at| over[at] != ' ' && (at == 0 || over[at - 1] == ' '))
+            {
+                let begins =
+                    at < words.len() && words[at] != ' ' && (at == 0 || words[at - 1] == ' ');
+                assert!(begins, "{}: a chord at {at} over {words:?}", sheet.title);
+                chords += 1;
+            }
+        }
+    }
+    assert!(chords >= 8, "{chords} chords were found");
+}
+
+/// As in the drawing nobody looks at the change yet. Whoever says so first is shown by their
+/// picture, a second one changes nothing, and the tests run for a while when they're asked to.
+#[cfg(unix)]
+#[test]
+fn a_change_waits_for_one_who_looks_and_its_tests_run_again() {
+    let code = Program::of("code");
+    let page = code.page(&asked("time"));
+    let looks = |page: &[WidgetNode]| rows_of(page).into_iter().find(|r| r.id == "looks").unwrap();
+    assert_eq!(looks(&page).value.as_deref(), Some("Nobody yet"));
+    let titles: Vec<_> = sheets_of(&page).into_iter().map(|s| s.title).collect();
+    assert_eq!(titles, ["server.rs", "compose.yml", "What broke"]);
+    let numbered = &sheets_of(&page)[0].lines;
+    assert!(
+        numbered.iter().all(|line| line.n.is_some()),
+        "a file's lines have numbers"
+    );
+    assert!(
+        numbered.iter().any(|line| line.mark.is_some()),
+        "and some are new or gone"
+    );
+
+    let (ada, mira) = (yapp_domain::UserId::new(), yapp_domain::UserId::new());
+    let press = |button: &str, row: Option<&str>, by: yapp_domain::UserId, name: &str| {
+        let mut asked = asked("press");
+        asked["button"] = button.into();
+        asked["by"] = serde_json::json!({ "id": by, "name": name });
+        if let Some(row) = row {
+            asked["row"] = row.into();
+        }
+        code.page(&asked)
+    };
+    let page = press("look", Some("looks"), ada, "Ada");
+    assert_eq!(looks(&page).person, Some(ada));
+    assert_eq!(looks(&page).button.unwrap().custom_id, "leave");
+    // Mira still has the first page, where the button says "I'll look".
+    let page = press("look", Some("looks"), mira, "Mira");
+    assert_eq!(looks(&page).person, Some(ada), "Ada was quicker");
+    let page = press("leave", Some("looks"), mira, "Mira");
+    assert_eq!(looks(&page).person, Some(ada), "only Ada gives it back");
+
+    let change = |page: &[WidgetNode]| {
+        rows_of(page)
+            .into_iter()
+            .find(|r| r.id == "change")
+            .unwrap()
+    };
+    let again = |page: &[WidgetNode]| {
+        (page.iter())
+            .any(|b| matches!(b, WidgetNode::Button { custom_id, .. } if custom_id == "again"))
+    };
+    assert!(again(&page) && change(&page).runs.is_none());
+    let page = press("again", None, mira, "Mira");
+    assert_eq!(change(&page).value.as_deref(), Some("Its tests run"));
+    assert!(change(&page).runs.is_some(), "the bar moves by itself");
+    assert!(!again(&page), "nobody starts them twice");
 }
 
 /// Made, linked and shown as people do it, and then used.
