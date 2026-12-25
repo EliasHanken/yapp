@@ -30,6 +30,10 @@
 //! Everyone equally loud (`even`): each person's voice evened out as it is played, before
 //! it is mixed with the others'.
 //!
+//! Direct connections (`direct`): between two people, a voice can also go straight from
+//! one computer to the other, beside the media server's copy, and each side changes
+//! between the two while both play. Client-core says when.
+//!
 //! Playout (`playout`): on macOS, started again when an output's channel count or
 //! sample rate changes under a call (a Bluetooth headset moving between its music and
 //! call profiles), which libwebrtc's device module mostly doesn't follow by itself.
@@ -81,6 +85,7 @@ pub mod clips;
 #[cfg(target_os = "macos")]
 mod core_audio;
 mod devices;
+mod direct;
 mod even;
 mod gate;
 mod headless;

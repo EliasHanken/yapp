@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
@@ -56,6 +57,13 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 /// v1 (unreleased, commit c823be9) made client_message_id globally unique; v2 makes it
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
 const SCHEMA_VERSION: i64 = 38;
+
+/// How long a read or a write waits for another program that has the cache.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The same for opening it, which can meet the last one to close it: that one keeps
+/// everyone out until the disk has it all, and a disk can stand still for many seconds.
+const OPENING_PATIENCE: Duration = Duration::from_secs(30);
 
 /// Every table that holds this account's data on this device, children first:
 /// [`Cache::empty`] empties them all, so a logout whose file removal fails leaves
@@ -1013,7 +1021,7 @@ impl Cache {
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(OPENING_PATIENCE)?;
         // Ask to write from the start: a transaction that reads first and then writes is
         // refused at once, without waiting, if another program is writing by then.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
@@ -1021,6 +1029,7 @@ impl Cache {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&conn)?;
+        conn.busy_timeout(PATIENCE)?;
         Ok(Cache {
             inner: Arc::new(Inner {
                 writer: writer::Writer::spawn(conn)?,
@@ -2805,5 +2814,34 @@ mod forget_tests {
                 .unwrap();
             assert_eq!(n, 0, "{table} kept rows");
         }
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    /// Closing, the last to have a cache open keeps everyone out until the disk has it all.
+    #[tokio::test]
+    async fn a_cache_whose_last_user_takes_long_to_close_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        Cache::open(&path).unwrap().close().await;
+        let (held, holds) = std::sync::mpsc::channel();
+        let last = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let conn = Connection::open(&path).unwrap();
+                // The lock closing takes, for longer than a write waits.
+                conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+                    .unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(PATIENCE + Duration::from_secs(1));
+            }
+        });
+        holds.recv().unwrap();
+        let opened = Cache::open(&path);
+        last.join().unwrap();
+        opened.expect("it waited").close().await;
     }
 }

@@ -87,6 +87,7 @@ impl CallEngine for MaybeCamera {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::settings) struct Has {
     pub friends: bool,
+    pub direct_calls: bool,
     pub dm_requests: bool,
     pub two_factor: bool,
     pub passkeys: bool,
@@ -101,6 +102,7 @@ pub(in crate::settings) struct Has {
 impl Has {
     pub const ALL: Has = Has {
         friends: true,
+        direct_calls: true,
         dm_requests: true,
         two_factor: true,
         passkeys: true,
@@ -113,6 +115,7 @@ impl Has {
     };
     const NONE: Has = Has {
         friends: false,
+        direct_calls: false,
         dm_requests: false,
         two_factor: false,
         passkeys: false,
@@ -149,11 +152,15 @@ impl Has {
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 12] {
+    fn each_way() -> [Has; 13] {
         let all = Has::ALL;
         [
             Has {
                 friends: false,
+                ..all
+            },
+            Has {
+                direct_calls: false,
                 ..all
             },
             Has {
@@ -272,6 +279,7 @@ fn a_setting_is_found_by_the_words_people_use() {
         ("ringtone", Sounds, "Calls"),
         ("turn off memes", Sounds, SOUNDBOARD),
         ("who can dm", Privacy, "Who can message me"),
+        ("ip address", Privacy, "Who can connect to me directly"),
         ("log out", Devices, "Signed-in devices"),
         ("nickname", Profile, "Your card"),
         ("blur", Video, "Effect"),

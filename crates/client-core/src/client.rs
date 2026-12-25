@@ -24,6 +24,7 @@ use yapp_protocol::http::{
     MessageDto, RecoverRequest, RegisterRequest, SessionDto, UserDto,
 };
 use yapp_protocol::roles::WentRoleDto;
+use yapp_protocol::version::app_features;
 
 use crate::alone::AloneTimes;
 use crate::api::{self, Api, ApiError, Page, Token, Upload};
@@ -65,6 +66,9 @@ pub struct ClientConfig {
     /// Connects the audio of the voice seat this device holds ([`crate::call`]). Without
     /// one, voice works as before, with no sound.
     pub call_engine: Option<Arc<dyn CallEngine>>,
+    /// What this app tells a server it speaks: [`app_features`]. A test names more, to try
+    /// what's still switched off.
+    pub features: Vec<&'static str>,
     /// How long you stay in a call alone before you leave it by yourself.
     pub alone: AloneTimes,
 }
@@ -80,6 +84,7 @@ impl ClientConfig {
             client_name: "YAPP".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            features: app_features(),
             alone: AloneTimes::default(),
         }
     }
@@ -595,6 +600,7 @@ pub(crate) fn http_client(config: &ClientConfig) -> Result<api::Http> {
         config.request_timeout,
         &api::user_agent(&config.client_name),
         &config.extra_root_certs,
+        &config.features,
     )
 }
 
@@ -1032,6 +1038,7 @@ impl ClientHandle {
             server_panels: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
+            server_direct_calls: Default::default(),
             hosting: Default::default(),
             friends,
             inbox,
@@ -1083,7 +1090,12 @@ impl ClientHandle {
             bot: false,
         });
         let api = Api::new(
-            api::http_client(Duration::from_secs(1), &api::user_agent("YAPP"), &[])?,
+            api::http_client(
+                Duration::from_secs(1),
+                &api::user_agent("YAPP"),
+                &[],
+                &app_features(),
+            )?,
             origin,
             Token::new(String::new()),
         );

@@ -166,6 +166,8 @@ pub async fn delete(
     message: MessageId,
 ) -> Result<MessageDto, AppError> {
     let deleted = messaging::delete_message(&state.pool, actor, channel, message).await?;
+    // It may have been their only one in the conversation whose call is direct.
+    crate::direct_calls::recheck(state, actor).await;
     Ok(publish_delete(state, channel, deleted).await)
 }
 

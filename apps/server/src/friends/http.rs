@@ -116,9 +116,15 @@ pub async fn remove(
 ) -> Result<StatusCode, AppError> {
     require(features)?;
     let other = parse_id::<UserId>(&other)?;
-    super::remove(&state.pool, session.user.id, other)
-        .await?
-        .announce(&state);
+    let user = session.user.id;
+    // Their call may have been direct only because they were friends.
+    let ending = state.clone();
+    crate::direct_calls::changing(&state, user, async move {
+        let ended = super::remove(&ending.pool, user, other).await?;
+        ended.announce(&ending);
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

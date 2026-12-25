@@ -368,7 +368,8 @@ pub enum ServerFrame {
     /// rule holds between you. Sent only to the device holding your seat there; whoever
     /// joins second is told in their join's answer instead. Sent again when the other
     /// seat is taken again (they rejoined, or moved to another device): the direct
-    /// connection you had with them is over, and a new one may start.
+    /// connection you had with them is over, and a new one may start. Also sent as you
+    /// connect again, if you had an offer: how it stands.
     #[serde(rename = "call.direct")]
     CallDirect {
         channel_id: ChannelId,
@@ -381,7 +382,7 @@ pub enum ServerFrame {
     CallSignal {
         channel_id: ChannelId,
         from: UserId,
-        signal: String,
+        signal: crate::direct_calls::SignalText,
     },
     /// A reply in a thread only (ADR-0015, `threads.v1`): new, or sent again. It has no
     /// channel seq and never comes as `message.created`.
