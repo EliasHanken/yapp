@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use crate::Error;
+use crate::about::Turn;
 use crate::entry::{self, Entries, Picture};
+use crate::movie::UPRIGHT;
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::{Places, Tables};
 
@@ -204,6 +206,22 @@ impl Track<'_> {
     /// Whether it's a kind of sound that plays in a message.
     pub(crate) fn sounds_plain(&self) -> bool {
         self.entries.sound.is_some()
+    }
+
+    /// Has its pictures shown as they're encoded. How they were to be turned, if that's a way
+    /// [`is_quarter_turn`] knows.
+    pub(crate) fn unturn(&mut self) -> Turn {
+        let (matrix, _) = self.shape[..36].as_chunks::<4>();
+        // Down and to the right are positive; see QuickTime's "Matrices".
+        let [a, b, _, c, d] = std::array::from_fn(|n| i32::from_be_bytes(matrix[n]));
+        self.shape[..36].copy_from_slice(&UPRIGHT);
+        let on_its_side = a == 0;
+        let (across, down) = if on_its_side { (c, b) } else { (a, d) };
+        Turn {
+            on_its_side,
+            right_to_left: across < 0,
+            upside_down: down < 0,
+        }
     }
 
     /// Its pictures, and the size they're shown at. Theirs isn't known if they're shown in

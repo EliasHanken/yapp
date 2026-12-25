@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use support::{at, cleaned, holds, number, role, samples, tracks};
 use yapp_video_file::samples::{CAMERA, HDR, LIGHT, MADE, PLACE, Recipe, TURNED};
-use yapp_video_file::{Codec, Error, Kind, Sound, Video};
+use yapp_video_file::{Codec, Error, Kind, Sound, Turn, Video};
 
 fn recipes() -> Vec<Recipe> {
     let mut all = Vec::new();
@@ -565,6 +565,30 @@ fn another_speed_doesnt_play() {
             }
         }
     }
+}
+
+/// For a player that would turn them, or not, and doesn't say which: it isn't told.
+#[test]
+fn pictures_can_be_left_as_they_are_encoded() {
+    let good = Recipe::MP4.video();
+    let mut file = Cursor::new(&good);
+    let (video, turn) = Video::read_unturned(&mut file).unwrap();
+    let upright = Turn {
+        on_its_side: true,
+        right_to_left: true,
+        upside_down: false,
+    };
+    assert_eq!(turn, upright, "a phone held upright");
+    assert_eq!((video.about().width, video.about().height), (1080, 1920));
+    let mut written = Vec::new();
+    video.write(&mut file, &mut written).unwrap();
+    let (again, turn) = Video::read_unturned(&mut Cursor::new(&written)).unwrap();
+    assert_eq!(turn, Turn::default());
+    let about = again.about();
+    assert_eq!(
+        (about.width, about.height, about.plays()),
+        (1920, 1080, true)
+    );
 }
 
 /// What decodes it may do that in the app itself: only the usual reaches it.

@@ -1,8 +1,9 @@
 //! Playing a video, on a thread of its own. It stops when the [`Playing`] is dropped.
 //!
 //! While its sound plays, a call doesn't hear you. So it always ends, whatever happens to
-//! that thread or to the speakers: see [`EndsAnyhow`] and [`Patience`]. And what makes it
-//! sound waits for [`Playing::go`], so that the call can be made quiet first.
+//! that thread or to the speakers, and however slowly they go: see [`EndsAnyhow`] and
+//! [`Playing::mind`]. And what makes it sound waits for [`Playing::go`], so that the call can
+//! be made quiet first.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -22,6 +23,9 @@ use crate::voice_message::patience::Patience;
 const STUCK_AFTER: Duration = Duration::from_secs(5);
 /// How much longer than it says it is it may take: its pictures can end a little late.
 const LATE: Duration = Duration::from_millis(500);
+/// Its time stands still whenever there's nothing to hear yet. If all of that makes it take
+/// this much longer than twice what was left of it, it's given up.
+const LAGS: Duration = Duration::from_secs(10);
 /// No sound for this long, and a call hears you again until there's more. Shorter pauses,
 /// as between two sentences, would only have your microphone go on and off.
 const QUIET_FOR: Duration = Duration::from_secs(1);
@@ -69,6 +73,8 @@ struct Shared {
     muted: AtomicBool,
     /// It has none, as is known once it's opened.
     has_no_sound: AtomicBool,
+    /// How long it is, as is known then too.
+    length: OnceLock<Duration>,
     /// Why it's played without its sound.
     no_speakers: OnceLock<String>,
     /// Set once: it played to its end, or why it couldn't.
@@ -97,6 +103,7 @@ impl Shared {
             stopped: AtomicBool::default(),
             muted: AtomicBool::new(start.muted),
             has_no_sound: AtomicBool::new(start.still),
+            length: OnceLock::default(),
             no_speakers: OnceLock::default(),
             end: OnceLock::default(),
         }
@@ -135,7 +142,11 @@ pub(super) struct Playing {
     jumps: Sender<Duration>,
     muted: bool,
     waiting: Waiting,
+    /// Runs out while nothing happens.
     patience: Patience,
+    /// Where it began or last jumped to, and what runs out from then on.
+    from: Duration,
+    in_all: Patience,
 }
 
 /// What [`Playing::go`] does.
@@ -192,6 +203,8 @@ impl Playing {
                 jump: None,
             },
             patience: Patience::new(Instant::now()),
+            from: start.from,
+            in_all: Patience::new(Instant::now()),
         };
         (playing, pictures)
     }
@@ -213,15 +226,28 @@ impl Playing {
         }
     }
 
-    /// Look at it now and then while it plays: it ends if nothing happens.
+    /// Look at it now and then while it plays: it ends if nothing happens, or if that takes
+    /// far longer than the video.
     pub(super) fn mind(&mut self, now: Instant) {
         let moved = self.shared.moved.load(Ordering::Relaxed);
-        if self.patience.is_over(moved, STUCK_AFTER, now) {
-            let why = CantShow::Failed("nothing of it came".into());
-            // Ended by itself just now: that stands.
-            if self.shared.end.set(Err(why)).is_ok() {
-                log::warn!("playing a video hangs: given up");
-            }
+        let hangs = self.patience.is_over(moved, STUCK_AFTER, now);
+        let lags = self.shared.length.get().is_some_and(|length| {
+            let left = length.saturating_sub(self.from);
+            self.in_all.is_over(0, left * 2 + LAGS, now)
+        });
+        let why = match (hangs, lags) {
+            (true, _) => "nothing of it came",
+            (_, true) => "it plays far too slowly",
+            _ => return,
+        };
+        // Ended by itself just now: that stands.
+        if self
+            .shared
+            .end
+            .set(Err(CantShow::Failed(why.into())))
+            .is_ok()
+        {
+            log::warn!("a video is given up: {why}");
         }
     }
 
@@ -233,6 +259,8 @@ impl Playing {
     pub(super) fn seek(&mut self, to: Duration) {
         // One that waits still is asked for once.
         let is_another = self.waiting.jump.replace(to).is_none();
+        self.from = to;
+        self.in_all.restart();
         let mut place = self.shared.place();
         (place.at, place.sounds) = (to, true);
         place.jumps += u64::from(is_another);
@@ -291,6 +319,7 @@ impl Stage<'_> {
             self.shared.has_no_sound.store(true, Ordering::Relaxed);
         }
         self.shared.moved();
+        let _ = self.shared.length.set(film.length());
         let over = film.length() + LATE;
         let (mut player, mut speakers) = match film.has_sound() {
             true => self.with_sound(devices, &film, from)?,
@@ -446,5 +475,54 @@ impl Decoder for WhileWatched {
 
     fn sound(&mut self) -> Result<Option<Sound>, Refused> {
         self.decoder().map_or(Ok(None), |decoder| decoder.sound())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voice_message::pretend::Pretend;
+
+    const LENGTH: Duration = Duration::from_secs(24);
+
+    /// Something always happens, only far too slowly: the call would hear nobody for as long.
+    #[test]
+    fn one_that_lags_ends_long_before_it_is_played() {
+        let devices = Devices {
+            input: None,
+            output: None,
+            preset: yapp_client_core::call::NoiseSuppression::Off,
+            pretend: Some(Pretend::Slow),
+        };
+        let start = Start {
+            from: Duration::ZERO,
+            muted: false,
+            still: false,
+        };
+        let source = Arc::new(Source::new(std::env::current_exe().expect("a file")));
+        let (mut playing, _pictures) = Playing::new(devices, source, start, Arc::default());
+        playing.go();
+        while playing.shared.length.get().is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut now = Instant::now();
+        let mut plays_for = |playing: &mut Playing, time: Duration| {
+            let until = now + time;
+            while now < until {
+                now += Duration::from_millis(100);
+                playing.shared.moved();
+                playing.mind(now);
+            }
+        };
+        plays_for(&mut playing, LENGTH * 2);
+        assert_eq!(playing.end(), None);
+        // From a jump on it's what's left then that counts.
+        playing.seek(LENGTH / 2);
+        playing.go();
+        plays_for(&mut playing, LENGTH);
+        assert_eq!(playing.end(), None);
+        plays_for(&mut playing, LAGS + Duration::from_secs(1));
+        assert!(matches!(playing.end(), Some(Err(CantShow::Failed(_)))));
+        assert!(playing.shared.place().at < LENGTH, "not at its end");
     }
 }

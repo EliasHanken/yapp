@@ -30,6 +30,16 @@ pub struct About {
     pub own_speed: bool,
 }
 
+/// How decoded pictures are to be turned, for whoever does that themselves
+/// ([`crate::Video::read_unturned`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Turn {
+    /// Each row becomes a column, the topmost one the leftmost. Before the others.
+    pub on_its_side: bool,
+    pub right_to_left: bool,
+    pub upside_down: bool,
+}
+
 /// What's heard with a video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
