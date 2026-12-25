@@ -131,6 +131,12 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   void set_recording_enabled(bool enabled);
   bool recording_enabled() const;
 
+  /// YAPP patch: while `silent`, recording opens no device, and silence goes to
+  /// whatever is sent in its place. If something records meanwhile it goes on with
+  /// the device after, if there is one.
+  void set_recording_silent(bool silent);
+  bool recording_silent() const;
+
   /// Control whether playout goes through Platform ADM speakers.
   ///
   /// When disabled (default), playout uses synthetic mode - remote audio is
@@ -260,6 +266,7 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // Returns the ADM to use for recording operations.
   // Platform ADM when recording is enabled (ref_count > 0 && recording_enabled),
   // nullptr otherwise (recording not available in synthetic mode).
+  // YAPP patch: the synthetic one, which records silence, while that's asked for.
   webrtc::AudioDeviceModule* RecordingAdm() const RTC_RUN_ON(worker_thread_);
 
   // Switches playout between synthetic and platform mode based on current
@@ -306,6 +313,8 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // Control flags
   // When false (default), recording operations are no-ops (NativeAudioSource mode)
   bool recording_enabled_ RTC_GUARDED_BY(worker_thread_) = false;
+  // YAPP patch: while true, silence is recorded in place of any device
+  bool recording_silent_ RTC_GUARDED_BY(worker_thread_) = false;
   // When false (default), playout uses synthetic mode (internal task pumps audio)
   bool playout_enabled_ RTC_GUARDED_BY(worker_thread_) = false;
 

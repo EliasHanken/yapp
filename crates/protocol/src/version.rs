@@ -250,6 +250,11 @@ pub const SOUNDBOARD: &str = "soundboard.v1";
 /// Games (docs/plans/2026-12-24-web-games.md, see [`crate::games`]): `GET /v1/games` and the
 /// packages. An app without it is answered as on an unknown route.
 pub const GAMES: &str = "games.v1";
+/// Playing together in a channel (docs/plans/2026-12-25-play-together.md, see
+/// [`crate::game_seats`]): `PUT` and `DELETE /v1/games/seat`, `games_off` on `WorkspaceDto`,
+/// and the `game.snapshot`, `game.joined` and `game.left` frames, which reach only
+/// connections that name this.
+pub const GAMES_TOGETHER: &str = "games.together.v1";
 
 /// Passkeys (docs/plans/2026-12-22-passkeys.md, see [`crate::passkeys`]): signing in with
 /// one through a page of the server's in the person's browser, `keep_passkeys` in
@@ -319,6 +324,15 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
+/// server without it refuses a page that has them.
+pub const LINES: &str = "lines.v1";
+
+/// Lines that come live on panels ([`crate::live_lines`]): the `panel.lines` and
+/// `panel.watching` frames reach only connections that name this, and only apps that name it may
+/// ask for such lines. No bot finds it in `features` before the app can show them.
+pub const LINES_LIVE: &str = "lines.live.v1";
+
 /// The server makes an app for someone who has no manifest, and a code links the computer that
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
@@ -382,6 +396,9 @@ pub const FEATURES: &[&str] = &[
     PANELS,
     ANSWER_LATER,
     APPS_MAKE,
+    GAMES_TOGETHER,
+    LINES,
+    LINES_LIVE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -394,7 +411,13 @@ pub const FEATURES: &[&str] = &[
 ///
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
+///
+/// `games.together.v1` leaves it when the app shows who plays in a channel (playing together,
+/// slice 1c).
+///
+/// `lines.live.v1` leaves it when the app can follow lines as they come; bots are told of it
+/// then, too.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, GAMES_TOGETHER, LINES_LIVE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

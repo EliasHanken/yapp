@@ -25,6 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+pub(crate) mod aside;
 mod backgrounds;
 mod camera;
 mod camera_ask;
@@ -56,8 +57,8 @@ pub(crate) mod terminals;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
@@ -66,6 +67,7 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
+pub use aside::{Aside, AsideError, AsideWay, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
@@ -302,6 +304,25 @@ pub trait Call: Send {
         let _ = on;
     }
 
+    /// Whom you talk aside to, who else is in the call, and whether you hold the key. While
+    /// you do nobody but those chosen gets a word of you, by any way: rather nobody at all.
+    /// The engine says how it stands with [`CallEvent::Aside`].
+    fn talk_aside(&self, aside: Aside) {
+        let _ = aside;
+    }
+
+    /// Those who talk aside to you now, by the media server's names for them: hear what they
+    /// say aside, and of nobody else. Nobody, until it's said.
+    fn hear_asides(&self, of: HashSet<String>) {
+        let _ = of;
+    }
+
+    /// Whether to look whose voices don't come, and say so ([`CallEvent::Unheard`]). It
+    /// doesn't, until it's told to.
+    fn look_for_unheard(&self, on: bool) {
+        let _ = on;
+    }
+
     /// Whether our server says you may not speak in the call. The microphone is off then
     /// anyway ([`CallControls::send`]); this keeps the sound of your shares out of the call
     /// too, whatever the media server would let you send, and until it's said otherwise.
@@ -491,6 +512,11 @@ pub enum CallEvent {
     CameraEffect(Option<CameraEffectFallback>),
     /// What became of the direct connection of that try ([`Call::direct`]).
     Direct(DirectTry, DirectNews),
+    /// How it stands with talking aside ([`Call::talk_aside`]), as that changes.
+    Aside(AsideWay),
+    /// Whose voices you should hear and don't get, as that changes, by the media server's
+    /// name for them. Why isn't known: they keep it from you, or the connection is bad.
+    Unheard(Vec<String>),
     /// A packet of a terminal that `from` shares, by the media server's own word for who
     /// sent it ([`PacketLine`]).
     Packet {
@@ -619,10 +645,17 @@ pub(crate) struct Calls {
     pub(crate) quiet: quiet::Quiet,
     /// What direct connections wait for.
     calling_off: direct::CallingOff,
-    /// How many offers of a direct connection came by the gateway.
-    direct_offers: AtomicU64,
+    /// How many offers of a direct connection came by the gateway. Held while the driver is
+    /// told what the server said, so it hears that in the order it was judged by.
+    direct_offers: Mutex<u64>,
     /// Where the next call will likely be.
     last_server: ready::LastServer,
+    /// What the app is shown of talking aside.
+    aside: Mutex<aside::AsideShown>,
+    /// The server knows talking aside, as of the last connection.
+    pub(crate) server_asides: AtomicBool,
+    /// The key for talking aside, as of this moment: the driver may be busy connecting.
+    pub(crate) aside_key: aside::Key,
 }
 
 /// What the app asks of the driver.
@@ -638,6 +671,7 @@ pub(crate) enum CallCommand {
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
     Direct(DirectWord),
+    Aside(aside::AsideWord),
     /// Play it, if that's no later than this.
     PlaySound(SoundToPlay, tokio::time::Instant),
 }
@@ -873,15 +907,37 @@ impl Calls {
 
     /// The server said this of `room`'s call by the gateway.
     pub(crate) fn direct_said(&self, room: ChannelId, direct: DirectOffer) {
+        let mut offers = self.lock_offers();
         if direct == DirectOffer::Offered {
-            self.direct_offers.fetch_add(1, Ordering::Relaxed);
+            *offers += 1;
         }
         self.direct_word(DirectWord::Said(room, direct));
     }
 
+    /// The server answered with a seat in `room`, and `direct`: who else is in it is known
+    /// now, and whether the call may be direct. `offers` had come by the gateway when it was
+    /// asked ([`Self::direct_offers`]).
+    pub(crate) fn direct_with_seat(
+        &self,
+        room: ChannelId,
+        direct: Option<DirectOffer>,
+        offers: u64,
+    ) {
+        let now = self.lock_offers();
+        if let Some(direct) = direct::said_by_answer(direct, *now != offers) {
+            self.direct_word(DirectWord::Said(room, direct));
+        }
+    }
+
     /// How many offers came by the gateway so far.
     pub(crate) fn direct_offers(&self) -> u64 {
-        self.direct_offers.load(Ordering::Relaxed)
+        *self.lock_offers()
+    }
+
+    fn lock_offers(&self) -> MutexGuard<'_, u64> {
+        self.direct_offers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Tell the driver, if there is one.
@@ -998,7 +1054,11 @@ impl Calls {
         self.retry.notified().await;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, CallsInner> {
+    pub(crate) fn aside(&self) -> MutexGuard<'_, aside::AsideShown> {
+        self.aside.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CallsInner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -1352,6 +1412,43 @@ impl ClientHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The answer with your seat, from before they had theirs, and the offer after come in at
+    /// the same time: whichever is judged first, the offer stands.
+    #[test]
+    fn an_answer_without_an_offer_never_ends_one_that_came_after_it() {
+        let room = ChannelId::new();
+        for _ in 0..20_000 {
+            let calls = Calls::default();
+            let (tx, mut heard) = mpsc::unbounded_channel();
+            calls.commands.set(tx).unwrap();
+            let asked = calls.direct_offers();
+            // Woken at the same time isn't close enough.
+            let there = std::sync::atomic::AtomicU8::new(0);
+            let both = || {
+                there.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                while there.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                    std::thread::yield_now();
+                }
+            };
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    both();
+                    calls.direct_said(room, DirectOffer::Offered);
+                });
+                both();
+                calls.direct_with_seat(room, None, asked);
+            });
+            let last = std::iter::from_fn(|| heard.try_recv().ok()).last();
+            let offered = |word: &_| {
+                matches!(
+                    word,
+                    CallCommand::Direct(DirectWord::Said(_, DirectOffer::Offered))
+                )
+            };
+            assert!(last.as_ref().is_some_and(offered), "ended by the answer");
+        }
+    }
 
     #[test]
     fn a_watch_asked_for_while_the_driver_prunes_is_never_lost() {

@@ -1,9 +1,11 @@
 //! Made-up panels for a throwaway server (`scripts/sandbox.sh panels`), to look at them in
-//! the app: a channel with good pages, one with a panel in each state that has none, and a
-//! private one to add some to, whose bots can't see it yet.
+//! the app: a channel with good pages, one with lines on them, one with a panel in each state
+//! that has none, and a private one to add some to, whose bots can't see it yet.
 //! [`bot`] answers the presses on Game night's; nothing runs behind the others.
 
 pub mod bot;
+mod lines;
+mod moving;
 
 use anyhow::{Context as _, Result, ensure};
 use reqwest::Method;
@@ -28,10 +30,14 @@ use crate::api::{Api, Session};
 use crate::bots::as_asked;
 use crate::seed::password;
 
+pub use lines::LINES;
+
 /// The channel with pages to look at.
 pub const GOOD: &str = "panels";
 /// The channel whose panels have none.
 pub const STATES: &str = "panels-without-a-page";
+/// The channel with pages where something goes on by itself.
+pub const MOVING: &str = "panels-that-move";
 /// The private channel no bot is in.
 pub const PRIVATE: &str = "panels-to-add";
 
@@ -46,7 +52,7 @@ const GAME: [Panel; 3] = [
 const GAME_ID: &str = "game-night";
 /// What else Game night's manifest has: a command.
 const GAME_ASK: &str = "[[commands]]\nname = \"referee\"\ndescription = \"Ask the referee\"\n";
-const MILL: [Panel; 1] = [("machines", "Machines")];
+const MILL: [Panel; 2] = [("machines", "Machines"), ("printers", "Printers")];
 const EMPTY: [Panel; 4] = [
     ("nothing", "Nothing sent"),
     ("empty", "Empty"),
@@ -87,6 +93,7 @@ pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result
     let fill = Fill { api, owner, place };
     fill.channel(PRIVATE, ChannelKind::Private).await?;
     fill.good_ones().await?;
+    fill.with_lines().await?;
     fill.those_without(db).await?;
     Ok(true)
 }
@@ -138,6 +145,9 @@ impl Fill {
         self.add(channel, &mill, "machines", Some(machines(now)))
             .await?;
         self.add(channel, &game, "ladder", Some(Ladder::new(&people).page()))
+            .await?;
+        let moving = self.channel(MOVING, ChannelKind::Public).await?;
+        self.add(moving, &mill, "printers", Some(moving::printers(now)))
             .await
     }
 

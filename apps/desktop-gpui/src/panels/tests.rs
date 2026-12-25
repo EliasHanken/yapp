@@ -3,7 +3,9 @@
 //! are made up here; nothing connects.
 
 mod adding;
+mod lines;
 mod looks;
+mod moving;
 mod rows;
 
 use gpui::{Focusable as _, TestAppContext, px, size};
@@ -43,6 +45,7 @@ fn panel(title: &str) -> PanelDto {
         rev: 1,
         added_by: None,
         quiet_since: None,
+        open_sheets: Vec::new(),
     }
 }
 
@@ -104,6 +107,7 @@ fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
         changed_at: now,
         sent_at: now,
         quiet_since: None,
+        now: Some(now),
     }
 }
 
@@ -687,10 +691,14 @@ fn a_rows_button_is_its_own_and_says_when_its_on_for_you(cx: &mut TestAppContext
     let tree = a11y_tree::tree(o.cx);
     let buttons = tree.with_role("Button");
     let mine: Vec<_> = (buttons.iter())
-        .filter(|b| b.label.as_deref() == Some("I'm in"))
-        .map(|b| b.toggled.as_deref())
+        .filter(|b| b.label.as_deref().is_some_and(|l| l.starts_with("I'm in")))
+        .map(|b| (b.label.as_deref(), b.toggled.as_deref()))
         .collect();
-    assert_eq!(mine, [Some("True"), None]);
+    let wanted = [
+        (Some("I'm in, Lift a"), Some("True")),
+        (Some("I'm in, Lift b"), None),
+    ];
+    assert_eq!(mine, wanted);
 }
 
 fn press(at: WidgetButton) -> BotPress {

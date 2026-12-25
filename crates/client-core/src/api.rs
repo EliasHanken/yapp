@@ -17,6 +17,9 @@ use yapp_domain::{
     MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
     SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
+use yapp_protocol::aside::{
+    AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
+};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -103,6 +106,8 @@ pub(crate) enum ApiError {
         retry_after_s: Option<u64>,
         /// With `RateLimited`: which limit, when the server says.
         limit: Option<RateLimitKind>,
+        /// With `AsideUnreachable`: who, if they're in the call.
+        user_id: Option<UserId>,
     },
 }
 
@@ -274,11 +279,12 @@ async fn check(resp: Response) -> Result<Response, ApiError> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse().ok());
-    let (code, message, limit) = match resp.json::<ErrorBody>().await {
-        Ok(b) => (b.error.code, b.error.message, b.error.limit),
+    let (code, message, limit, user_id) = match resp.json::<ErrorBody>().await {
+        Ok(ErrorBody { error }) => (error.code, error.message, error.limit, error.user_id),
         Err(_) => (
             ErrorCode::Unknown,
             status.canonical_reason().unwrap_or("error").to_owned(),
+            None,
             None,
         ),
     };
@@ -288,6 +294,7 @@ async fn check(resp: Response) -> Result<Response, ApiError> {
         message,
         retry_after_s,
         limit,
+        user_id,
     })
 }
 
@@ -656,6 +663,7 @@ impl Api {
                 message: "Your message is waiting for a moderator".into(),
                 retry_after_s: None,
                 limit: None,
+                user_id: None,
             }),
         }
     }
@@ -1020,6 +1028,37 @@ impl Api {
 
     pub(crate) async fn stop_share(&self) -> Result<(), ApiError> {
         self.send(Method::DELETE, "/v1/voice/share").await
+    }
+
+    /// From now on you talk aside to `to` in the call this device holds (`voice.aside.v1`).
+    pub(crate) async fn choose_aside(&self, to: Vec<UserId>) -> Result<(), ApiError> {
+        let req = AsideRequest { to };
+        self.send_json(Method::PUT, "/v1/voice/aside", &req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn end_aside(&self) -> Result<(), ApiError> {
+        self.send(Method::DELETE, "/v1/voice/aside").await
+    }
+
+    /// You began or stopped talking to them.
+    pub(crate) async fn talk_aside(&self, on: bool) -> Result<(), ApiError> {
+        let req = AsideTalkingRequest { on };
+        self.send_json(Method::PUT, "/v1/voice/aside/talking", &req)
+            .await
+            .map(drop)
+    }
+
+    pub(crate) async fn aside_settings(&self) -> Result<AsideSettingsDto, ApiError> {
+        self.get_json("/v1/account/aside-settings").await
+    }
+
+    pub(crate) async fn set_aside_settings(&self, reachable: bool) -> Result<(), ApiError> {
+        let req = UpdateAsideSettingsRequest { reachable };
+        self.send_json(Method::PUT, "/v1/account/aside-settings", &req)
+            .await
+            .map(drop)
     }
 
     /// You share a terminal in the call this device holds (`terminal.v1`).

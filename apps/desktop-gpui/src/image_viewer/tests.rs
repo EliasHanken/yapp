@@ -1,6 +1,8 @@
 //! Stepping past the rows on screen, what the viewer says when something fails, and its
 //! zoom buttons.
 
+mod menu;
+
 use std::path::Path;
 
 use gpui::TestAppContext;

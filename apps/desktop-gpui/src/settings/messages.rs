@@ -8,6 +8,7 @@ use gpui::{
 use yapp_client_core::UndoSend;
 
 use super::{SettingsPanel, choice_card, helper_text, preview_frame};
+use crate::avatar::avatar_in;
 use crate::errors;
 use crate::segmented::{segment, segmented};
 use crate::settings::find::Findable as _;
@@ -74,6 +75,7 @@ impl SettingsPanel {
             .on_click(cx.listener(move |this, _, _, cx| this.choose_undo_send(choice, cx)))
         });
         let me = self.client.user();
+        let colour = self.client.my_colour();
         let status = sample_status(current);
         let waiting = current != UndoSend::Off;
         let sample = preview_frame("messages-preview", format!("Sample message: {status}"), &t)
@@ -82,7 +84,7 @@ impl SettingsPanel {
                 div()
                     .flex()
                     .gap(Theme::space(3))
-                    .child(crate::avatar::avatar(&me, None, t.layout.avatar_size))
+                    .child(avatar_in(&me, None, t.layout.avatar_size, colour))
                     .child(
                         div()
                             .flex()

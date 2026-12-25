@@ -74,12 +74,13 @@ fn every_example_passes_and_uses_every_field() {
 
 /// `from` has each of `fields`, in one of its things at least where there are many.
 fn all_used(from: &Value, fields: &[Field], at: &str) {
-    for field in fields {
+    // What nobody is told of yet isn't in an example either.
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let at = format!("{at}.{}", field.name);
         let value = &from[field.name];
         assert!(!value.is_null(), "{at} isn't in the example");
         match field.holds {
-            Holds::Each(fields) => all_used(&value[0], fields, &at),
+            Holds::Each(fields) | Holds::Lines(fields) => all_used(&value[0], fields, &at),
             Holds::One(fields) => all_used(value, fields, &at),
             _ => {}
         }
@@ -104,6 +105,7 @@ fn the_table_has_every_field_of_a_row() {
         at: Some(_),
         tone: Some(_),
         bar: Some(_),
+        runs: Some(_),
         button: Some(_),
     } = full
     else {
@@ -139,7 +141,7 @@ fn other_names_are_clear() {
     fn fields(all: &[Field], at: &str) {
         clear(all.iter().map(|f| (f.name, f.also)).collect(), at);
         for field in all {
-            if let Holds::Each(inner) | Holds::One(inner) = field.holds {
+            if let Holds::Each(inner) | Holds::One(inner) | Holds::Lines(inner) = field.holds {
                 fields(inner, &format!("{at}.{}", field.name));
             }
         }
@@ -149,6 +151,51 @@ fn other_names_are_clear() {
     for block in BLOCKS {
         fields(block.fields, block.kind);
     }
+}
+
+// ---- What runs by itself ----
+
+fn running(from: &str, until: &str) -> Value {
+    let runs = json!({ "from": from, "until": until });
+    rows(vec![
+        json!({ "id": "print", "title": "The wing", "bar": 40, "runs": runs }),
+    ])
+}
+
+#[test]
+fn what_runs_ends_after_it_began_and_within_a_year() {
+    let from = "2026-12-24T14:00:00Z";
+    for until in ["2026-12-24T14:00:01Z", "2027-12-24T14:00:00Z"] {
+        fine(running(from, until));
+    }
+    // The same moment, in two zones.
+    for until in ["2026-12-24T13:00:00Z", "2026-12-24T15:00:00+01:00"] {
+        let told = problem(running(from, until));
+        assert_eq!(told.at, "content[0].rows[0].runs.until", "{until}");
+        assert_eq!(told.what, "This doesn't end after it begins.");
+    }
+    let told = problem(running(from, "2027-12-24T14:00:01Z"));
+    assert_eq!(told.at, "content[0].rows[0].runs.until");
+    assert_eq!(told.what, "This goes on for more than a year.");
+    let told = problems(running("1999-01-01T00:00:00Z", "1999-01-02T00:00:00Z"));
+    let runs = "content[0].rows[0].runs";
+    assert_eq!(
+        places(&told),
+        [format!("{runs}.from"), format!("{runs}.until")]
+    );
+}
+
+#[test]
+fn half_of_what_runs_is_told_and_other_names_are_known() {
+    let told = problem(rows(vec![json!({
+        "id": "print", "title": "The wing", "runs": { "from": "2026-12-24T14:00:00Z" }
+    })]));
+    assert_eq!(told.what, "`until` is missing.");
+    let told = problem(rows(vec![json!({
+        "id": "print", "title": "The wing",
+        "runs": { "from": "2026-12-24T14:00:00Z", "end": "2026-12-24T18:30:00Z" }
+    })]));
+    assert_eq!(told.fix, "Did you mean `until`?");
 }
 
 // ---- What to change ----

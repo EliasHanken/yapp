@@ -610,51 +610,67 @@ async fn a_webhook_that_answers_is_heard(pool: PgPool) {
 
 // ---- A crowd ----
 
+/// A connection to `channel` that speaks no feature.
+pub(super) fn connection(
+    hub: &yapp_server::hub::Hub,
+    channel: ChannelId,
+    (user, session): (UserId, yapp_domain::SessionId),
+    tx: tokio::sync::mpsc::Sender<yapp_server::hub::EncodedFrame>,
+) -> yapp_server::hub::Registration {
+    yapp_server::hub::Registration {
+        conn: hub.next_conn_id(),
+        user,
+        session,
+        channels: vec![channel],
+        channels_as_of: std::time::Instant::now(),
+        tx,
+        kill: yapp_server::hub::KillSwitch::new(),
+        chosen: Default::default(),
+        presence_rev: 0,
+        blocks: Default::default(),
+        wants_presence: false,
+        wants_voice: false,
+        wants_typing: false,
+        wants_directory: false,
+        wants_calls: false,
+        wants_threads: false,
+        wants_thread_follows: false,
+        wants_forums: false,
+        wants_moderation: false,
+        wants_reminders: false,
+        wants_account: false,
+        wants_profile_extras: false,
+        wants_dm_requests: false,
+        wants_voice_pings: false,
+        wants_friends: false,
+        wants_direct_calls: false,
+        wants_inbox: false,
+        wants_voice_host: false,
+        wants_soundboard: false,
+        wants_terminals: false,
+        wants_asides: false,
+        wants_passkeys: false,
+        wants_events: false,
+        wants_panels: false,
+        wants_later: false,
+        wants_games_together: false,
+        wants_live_lines: false,
+    }
+}
+
 /// Each app that hears asks the server, so a crowd hears in turns; and by its turn, only who
 /// still reads the channel.
 #[tokio::test]
 async fn a_crowd_hears_in_turns() {
-    use yapp_server::hub::{Audience, Hub, KillSwitch, Registration};
+    use yapp_server::hub::{Audience, Hub, Registration};
     let (hub, channel) = (Hub::new(4), ChannelId::new());
     let connect = |wants_panels| {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let user = UserId::new();
+        let device = (user, yapp_domain::SessionId::new());
         hub.register(Registration {
-            conn: hub.next_conn_id(),
-            user,
-            session: yapp_domain::SessionId::new(),
-            channels: vec![channel],
-            channels_as_of: std::time::Instant::now(),
-            tx,
-            kill: KillSwitch::new(),
-            chosen: Default::default(),
-            presence_rev: 0,
-            blocks: Default::default(),
-            wants_presence: false,
-            wants_voice: false,
-            wants_typing: false,
-            wants_directory: false,
-            wants_calls: false,
-            wants_threads: false,
-            wants_thread_follows: false,
-            wants_forums: false,
-            wants_moderation: false,
-            wants_reminders: false,
-            wants_account: false,
-            wants_profile_extras: false,
-            wants_dm_requests: false,
-            wants_voice_pings: false,
-            wants_friends: false,
-            wants_direct_calls: false,
-            wants_inbox: false,
-            wants_voice_host: false,
-            wants_soundboard: false,
-            wants_terminals: false,
-            wants_asides: false,
-            wants_passkeys: false,
-            wants_events: false,
             wants_panels,
-            wants_later: false,
+            ..connection(&hub, channel, device, tx)
         });
         (user, rx)
     };

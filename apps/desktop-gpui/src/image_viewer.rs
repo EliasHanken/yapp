@@ -2,23 +2,23 @@
 //! dark backdrop, fitted to the window. ← and → step through the images of the channel
 //! or thread it's in, Esc or a click on the backdrop closes (see `escape.rs`), and its
 //! toolbar saves, copies, shows the file in its folder or opens it in the system's
-//! viewer. The wheel or a pinch zooms at the pointer, + and − and their buttons at the
-//! centre. A drag pans, and a double-click, 1 and 0 switch between pixel for pixel and
-//! fitted. What it steps through is `gallery.rs`, with more found by
-//! `image_viewer/beyond.rs`; the zoom is `image_zoom.rs`.
+//! viewer; a right-click does the same in words, and more (`image_viewer/menu.rs`). The
+//! wheel or a pinch zooms at the pointer, + and − and their buttons at the centre. A drag
+//! pans, and a double-click, 1 and 0 switch between pixel for pixel and fitted. What it
+//! steps through is `gallery.rs`, with more found by `image_viewer/beyond.rs`; the zoom is
+//! `image_zoom.rs`.
 
 mod beyond;
+pub(crate) mod menu;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
-
 use gpui::{
-    AnyElement, ClipboardItem, Context, CursorStyle, FocusHandle, FontWeight, Image, ImageFormat,
-    InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Role,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, Context, CursorStyle, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement as _, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Role, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, actions, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_client_core::{ClientError, Toward};
@@ -26,8 +26,9 @@ use yapp_protocol::http::AttachmentDto;
 
 use crate::attachments::{DAMAGED, LocalFile, damaged_in_place};
 use crate::errors;
-use crate::form::{step_focus_within, trap_focus};
-use crate::gallery::{Gallery, SIDE_ROOM, TOP_ROOM};
+use crate::file_menu::{self, FileAction};
+use crate::form::{self, step_focus_within, trap_focus};
+use crate::gallery::{Gallery, SIDE_ROOM, Sent, TOP_ROOM};
 use crate::icons::Icon;
 use crate::image_viewer::beyond::Beyond;
 use crate::image_zoom::{Frame, KEY_STEP, Zoom, is_click};
@@ -35,7 +36,19 @@ use crate::keys;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
+use crate::ui::menu::ShowMenu;
 use crate::ui::problem::outcome;
+
+actions!(
+    yapp_image_viewer,
+    [
+        /// Put the shown picture on the clipboard.
+        CopyImage
+    ]
+);
+
+/// The viewer's own context, for the keys that aren't only heard there.
+pub(crate) const KEY_CONTEXT: &str = "ImageViewer";
 
 /// An open image viewer.
 pub(crate) struct ImageViewer {
@@ -128,7 +141,7 @@ impl Shell {
     ) {
         let (gallery, beyond) = match self.message_with(&file) {
             Some((timeline, row)) => (
-                Gallery::open(row.attachments.iter().cloned(), &file),
+                Gallery::open(Sent::in_message(row.clone()), &file),
                 Beyond::around(timeline, &row),
             ),
             None => (None, Beyond::nothing()),
@@ -167,6 +180,7 @@ impl Shell {
 
     /// Close the viewer, and give focus back to what had it.
     pub(crate) fn close_image_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picture_menu.close(window, cx);
         let Some(viewer) = self.image_viewer.take() else {
             return;
         };
@@ -218,9 +232,17 @@ impl Shell {
         }
     }
 
-    /// The "Actual size" and "Fit to window" button's press.
-    fn switch_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.zoom_image(window, cx, |z, f| z.toggle_actual((0.0, 0.0), f));
+    /// "Actual size" or "Fit to window", zooming at `at` in the window, or in the middle.
+    fn switch_zoom(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.zoom_image(window, cx, |z, f| {
+            let at = at.map_or((0.0, 0.0), |at| f.centred(stage_point(at)));
+            z.toggle_actual(at, f)
+        });
         let frame = self.viewer_frame(window);
         let zoom = self.image_viewer.as_ref().map(|v| v.zoom);
         if zoom.and_then(|zoom| zoom_switch(frame, zoom)).is_none() {
@@ -229,6 +251,10 @@ impl Shell {
     }
 
     fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The menu's own keys come first; the rest wait until it's closed.
+        if self.picture_menu.target().is_some() {
+            return;
+        }
         let centre = (0.0, 0.0);
         match ev.keystroke.key.as_str() {
             key if keys::PICTURE_BEFORE.is(key) => {
@@ -376,33 +402,30 @@ impl Shell {
         self.note_on_image(Note::Failed(format!("{what}: {why}")), cx);
     }
 
-    /// Put the shown image's pixels on the clipboard, read off the UI thread.
-    fn copy_image(&mut self, file: AttachmentDto, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(format) = ImageFormat::from_mime_type(&file.content_type) else {
-            let why = "Couldn't copy: this kind of image can't go on the clipboard";
-            self.note_on_image(Note::Failed(why.into()), cx);
+    /// Do `action` with the shown picture.
+    fn run_viewer_file(&mut self, action: FileAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = &self.image_viewer else {
             return;
         };
-        let read = cx
-            .background_executor()
-            .spawn(async move { std::fs::read(path) });
-        cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |this, cx| match read {
-                Ok(bytes) => {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
-                        format, bytes,
-                    )));
-                    this.note_on_image(Note::Said("Copied".into()), cx);
-                }
-                Err(e) => {
-                    log::warn!("reading an image to copy: {e}");
-                    let why = "Couldn't copy: the file couldn't be read";
-                    this.note_on_image(Note::Failed(why.into()), cx);
-                }
-            });
-        })
-        .detach();
+        let file = viewer.gallery.current().clone();
+        self.run_file(action, &file, None, window, cx);
+        // Its button goes.
+        if action == FileAction::TryAgain {
+            self.keys_to_viewer(window, cx);
+        }
+    }
+
+    /// Say how something went under the image.
+    pub(crate) fn say_in_viewer(
+        &mut self,
+        went: Result<&'static str, &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let note = match went {
+            Ok(done) => Note::Said(done.into()),
+            Err(why) => Note::Failed(why.into()),
+        };
+        self.note_on_image(note, cx);
     }
 
     /// The viewer over everything, if it's open.
@@ -411,6 +434,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let menu = self.render_picture_menu(window, cx);
         let frame = self.viewer_frame(window);
         let viewer = self.image_viewer.as_ref()?;
         let (file, focus, zoom) = (
@@ -465,7 +489,9 @@ impl Shell {
                     IconButton::new("viewer-zoom", glyph, label)
                         .shortcut(keys)
                         .build(&t)
-                        .on_click(cx.listener(|this, _, window, cx| this.switch_zoom(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.switch_zoom(None, window, cx)),
+                        ),
                 )
             })
             .children((frame.into_iter()).flat_map(|f| zoom_buttons(f, zoom)).map(
@@ -477,32 +503,24 @@ impl Shell {
                         }))
                 },
             ))
-            .when_some(path.clone(), |d, path| {
-                let (copied, revealed, opened) = (file.clone(), path.clone(), path.clone());
-                d.child(
-                    icon_button("viewer-copy", Icon::Copy, "Copy image", &t).on_click(cx.listener(
-                        move |this, _, _, cx| this.copy_image(copied.clone(), path.clone(), cx),
-                    )),
-                )
-                .child(
-                    icon_button("viewer-folder", Icon::ShowInFolder, "Show in folder", &t)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&revealed))),
-                )
-                .child(
-                    icon_button(
-                        "viewer-open",
-                        Icon::OpenExternally,
-                        "Open in default app",
-                        &t,
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&opened))),
-                )
-            })
-            .child({
-                let saved = file.clone();
-                icon_button("viewer-save", Icon::Download, "Download…", &t)
-                    .on_click(cx.listener(move |this, _, _, cx| this.save_file(saved.clone(), cx)))
-            })
+            // The same as in the picture's menu, but for the one that's drawn in its place.
+            .children(
+                (file_menu::rows(self.picture_thing(&file)).into_iter())
+                    .filter(|a| !matches!(a, FileAction::Open | FileAction::TryAgain))
+                    .map(|action| {
+                        let (glyph, label) = action.look();
+                        let button = IconButton::new(label, glyph, label);
+                        let button = match action {
+                            FileAction::Copy => button.shortcut(keys::PICTURE_COPY.shown()),
+                            _ => button,
+                        };
+                        button
+                            .build(&t)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_viewer_file(action, window, cx)
+                            }))
+                    }),
+            )
             .child(
                 IconButton::new("viewer-close", Icon::Close, "Close")
                     .shortcut(keys::CLOSE.shown())
@@ -540,11 +558,8 @@ impl Shell {
                 .child("Couldn't load this image")
                 .child(
                     icon_button("viewer-retry", Icon::Retry, "Try again", &t).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.local_files.remove(&id);
-                            this.forget_image_failure(cx);
-                            this.keys_to_viewer(window, cx);
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.run_viewer_file(FileAction::TryAgain, window, cx)
                         }),
                     ),
                 ),
@@ -641,10 +656,26 @@ impl Shell {
 
         Some(
             trap_focus(div().id("image-viewer"), &focus)
+                .key_context(format!("{} {KEY_CONTEXT}", form::KEY_CONTEXT).as_str())
                 .role(Role::Dialog)
                 .aria_label(SharedString::from(format!("Image: {}", file.name)))
                 .on_key_down(
                     cx.listener(|this, ev, window, cx| this.image_viewer_key(ev, window, cx)),
+                )
+                .on_action(cx.listener(|this, _: &CopyImage, window, cx| {
+                    this.picture_menu.close(window, cx);
+                    this.run_viewer_file(FileAction::Copy, window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &ShowMenu, window, cx| {
+                        this.viewer_menu_keyed(window, cx)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, press, window, cx| {
+                        this.viewer_right_clicked(press, window, cx)
+                    }),
                 )
                 .absolute()
                 .inset_0()
@@ -656,6 +687,7 @@ impl Shell {
                 .child(toolbar)
                 .child(stage)
                 .child(caption)
+                .children(menu)
                 .into_any_element(),
         )
     }

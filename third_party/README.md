@@ -57,6 +57,15 @@ webrtc-sys (C++ glue and its cxx bridges):
   without one, setting is refused, and we don't start its playout ourselves; the last
   track to end takes the sound with it. A panic gives silence. `PlayoutMix` is the mixer by
   itself, for tests. For the soundboard (`docs/plans/2026-12-22-soundboard.md`).
+- `synthetic_audio_device.{h,cpp}`, `adm_proxy.{h,cpp}`,
+  `audio_device_controller.{h,cpp,rs}`: `set_adm_recording_silent`. While it's on, what
+  would record gets 10 ms of silence at a time from the made-up device, on the task it
+  has for playing, and the microphone's own is neither opened nor asked. Our calls keep
+  it on unless a microphone track is open for what you say
+  (`crates/media-livekit/src/call/microphone.rs`): muted, the engine may still record
+  for something else it sends, a share's sound or side talk's track on trial, and then
+  from no microphone and without the system's recording light. Off unless set, in a
+  new factory too. `adm_recording_silent` says whether it's on.
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
@@ -90,6 +99,7 @@ libwebrtc (safe Rust API):
 - `PeerConnectionFactoryExt::capture_post_processor()` and
   `AudioProcessingModule::capture_post_processor()`.
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
+- `PeerConnectionFactoryExt::set_adm_recording_silent(bool)` and `adm_recording_silent()`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
 - `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,
@@ -118,6 +128,9 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   the whole app (#41). Tested in `crates/media-livekit/tests/stats_report.rs`. Offered as
   [livekit/rust-sdks#1828](https://github.com/livekit/rust-sdks/pull/1828): drop ours once
   a release has it.
+- libwebrtc's `src/stats.rs`: how long a picture froze and paused is read by the names
+  libwebrtc gives them (`totalFreezesDuration`, `totalPausesDuration`). Upstream looks for
+  other names and always says 0. Tested in the same file. Not offered yet.
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use

@@ -516,6 +516,8 @@ pub struct Shell {
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
+    /// The menu of the picture in it.
+    pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
@@ -830,6 +832,7 @@ impl Shell {
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
+            picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
                 // The notice over your bar and the dot on Settings follow the updater.
@@ -1248,6 +1251,8 @@ impl Shell {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
             }
+            // Nothing shows it yet (side talk slice 3).
+            Some(ClientEvent::AsideChanged) => return,
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
@@ -3230,9 +3235,11 @@ impl Shell {
                     .child(back)
                     .child(way_back::inside(&t))
             }))
+            // The first to go in a small window, before the title and never a button.
             .children(place.map(|place| {
-                div()
-                    .flex_none()
+                crate::panels::gives_way(div())
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
@@ -3244,9 +3251,10 @@ impl Shell {
                 div()
                     .id("channel-title")
                     .role(Role::Heading)
+                    .debug_selector(|| "channel-title".into())
                     .aria_label(title.clone())
                     .relative()
-                    .flex_none()
+                    .min_w(px(0.0))
                     .max_w(px(240.0))
                     .flex()
                     .items_center()
@@ -3282,6 +3290,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
+                    .children(self.render_add_first_panel(cx))
                     .children(self.render_call_button(cx))
                     .children(self.render_block_toggle(cx))
                     .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
@@ -3341,6 +3350,7 @@ impl Shell {
                                 .shortcut(crate::keys::DETAILS.shown())
                                 .look(Look::open(self.left_at.details_open))
                                 .build(&t)
+                                .debug_selector(|| "toggle-details".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )
                     }),

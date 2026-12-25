@@ -1,0 +1,18 @@
+# Which machine, and who may press. Copy this file, change it, and name it in HARBOR_CONFIG.
+
+# What people call it.
+name = "harbor"
+
+# A program that knows the machine: machine/README.md says what it answers. It runs beside this
+# bot, without a shell.
+command = ["ssh", "my-server", "/opt/watch/mine"]
+
+# Look this often, in seconds.
+every = 5
+
+# What runs on it, as the machine calls it, in the order you want to see it.
+programs = ["shop", "database", "letters", "nightly-backup"]
+
+# Who may press the buttons, by username, and who's called when something's wrong. A bot can't
+# see who is an admin, so say it here.
+admins = ["ada", "mira"]

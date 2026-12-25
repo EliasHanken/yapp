@@ -1,0 +1,560 @@
+# A place for friends who run machines together (scripts/showcase.sh): a game server and a rented
+# box with a mug shop on it, and what else they do. All of it is made up, and the machine is a
+# pretend one (scripts/showcase/machine/northside). How this file works is said at the top of
+# ../story.toml.
+#
+# Only football and printers have their panel so far. The others are rooms to talk in until then.
+
+[community]
+name = "Northside"
+
+[community.look]
+colour = "teal"
+shape = "peaks"
+sign = "northside-sign.webp"
+banner = "northside-banner.webp"
+
+[community.welcome]
+description = """
+Friends with too many machines. One runs our game, one sells mugs, and somebody always has to press Restart.
+The machines are pretend ones, so break them and see what happens."""
+suggested = [
+  { channel = "general", to_do = "Say hello, and which machine is yours" },
+  { channel = "hangout", to_do = "Sit down with whoever is there" },
+]
+
+[[people]]
+name = "mira"
+shown = "Mira"
+role = "owner"
+
+[[people]]
+name = "ada"
+shown = "Ada"
+role = "admin"
+colour = "blue"
+bio = "Not technical. I press the button and it works again."
+
+[[people]]
+name = "bo"
+shown = "Bo"
+role = "member"
+roles = ["Machine room"]
+colour = "amber"
+bio = "The machines are at my place. If it hums, it's fine."
+
+[[people]]
+name = "robin"
+shown = "Robin"
+role = "member"
+colour = "green"
+bio = "Building a roof. In the game. Mostly in the game."
+status = "On the roof"
+
+[[people]]
+name = "tove"
+shown = "Tove"
+role = "moderator"
+colour = "violet"
+bio = "Makes the mugs that the shop sells."
+status = "Clay on my hands"
+presence = "do_not_disturb"
+
+[[people]]
+name = "sam"
+shown = "Sam"
+role = "member"
+colour = "coral"
+bio = "Football, weather, and asking if it's plugged in."
+status = "Out in the rain"
+presence = "idle"
+
+[[people]]
+name = "kim"
+shown = "Kim"
+role = "member"
+colour = "rose"
+bio = "Plays bass, loses picks."
+
+[[people]]
+name = "lena"
+shown = "Lena"
+role = "member"
+colour = "slate"
+bio = "Runs the shop. Counts mugs in my sleep."
+
+[[people]]
+name = "teodor"
+shown = "Teodor"
+role = "member"
+colour = "teal"
+bio = "Fishing, in the game and outside it. In goal on Saturdays."
+
+[[roles]]
+name = "Machine room"
+icon = "key"
+colour = "amber"
+switches = ["host_rooms"]
+
+[[sections]]
+name = "Hangout"
+channels = ["general", "hangout"]
+
+[[sections]]
+name = "Machines"
+channels = ["server-room", "harbor", "code"]
+
+[[sections]]
+name = "Making"
+channels = ["printers", "night-bus", "shop"]
+
+[[sections]]
+name = "Outside"
+channels = ["greenhouse", "football", "roof"]
+
+[[channels]]
+name = "general"
+topic = "Everything that doesn't hum"
+
+[[channels]]
+name = "hangout"
+medium = "voice"
+
+[[channels]]
+name = "server-room"
+topic = "Our game server, on the Server tab. Admins can press Restart."
+only = ["mira", "ada", "bo", "robin"]
+
+[[channels]]
+name = "harbor"
+topic = "The rented box with the mug shop, on the Machine tab"
+only = ["mira", "ada", "bo", "tove"]
+
+[[channels]]
+name = "code"
+topic = "What changes on our machines, and who looks at it"
+
+[[channels]]
+name = "printers"
+topic = "The four printers in the shed, on the Printers tab. They're pretend ones."
+
+[[channels]]
+name = "night-bus"
+topic = "The band. Songs, mixes, and who loads the van"
+
+[[channels]]
+name = "shop"
+topic = "Mugs, tea towels and posters"
+only = ["mira", "ada", "tove", "lena"]
+
+[[channels]]
+name = "greenhouse"
+topic = "Tomatoes, and whose turn it is"
+
+[[channels]]
+name = "football"
+topic = "Who comes, who drives and who has the shirts, on the Saturday tab"
+
+[[channels]]
+name = "roof"
+topic = "Tove's box on the roof, and what's in the sky"
+
+[[sounds]]
+name = "It's back"
+emoji = "🔔"
+file = "bell.ogg"
+
+[event]
+at = "-3 18:30"
+in = "general"
+by = "robin"
+name = "The roof gets finished"
+text = "Everyone brings ten stacks of slate. Bo promises that the server holds."
+starts = "+2 20:00"
+minutes = 120
+room = "hangout"
+going = ["robin", "bo", "kim", "ada"]
+interested = ["sam"]
+
+[[messages]]
+at = "-9 19:10"
+in = "general"
+by = "ada"
+text = "New place, same people. The game is in #server-room now, the shop in #harbor."
+reactions = { "🌟" = ["bo", "robin", "tove", "kim", "mira"] }
+
+[[messages]]
+at = "-9 19:22"
+in = "general"
+by = "sam"
+text = "Is it plugged in?"
+reactions = { "😂" = ["bo", "ada", "robin"] }
+
+[[messages]]
+at = "-8 20:15"
+in = "server-room"
+by = "bo"
+text = "The server has a tab of its own here: who's in it, how full its memory is, and when it was last backed up. If it goes down, the bot says so and why."
+reactions = { "👏" = ["ada", "robin"] }
+
+[[messages]]
+at = "-8 20:19"
+in = "server-room"
+by = "ada"
+text = "And I can press Restart without calling you at dinner?"
+id = "dinner"
+
+[[messages]]
+at = "-8 20:21"
+in = "server-room"
+by = "bo"
+text = "You and Mira. Even I can't press it. I have the cable."
+re = "dinner"
+reactions = { "🔌" = ["ada", "mira", "robin"] }
+
+[[messages]]
+at = "-7 18:40"
+in = "harbor"
+by = "tove"
+text = "The striped mugs are in the shop. If nobody can order one, I'd like to know before my aunt does."
+
+[[messages]]
+at = "-7 18:52"
+in = "harbor"
+by = "bo"
+text = "It's on the Machine tab now: the shop, its database, the program that sends the letters, and the backup at night. A new version goes out from there too."
+reactions = { "🏺" = ["tove"], "👀" = ["ada"] }
+
+[[messages]]
+at = "-5 21:05"
+in = "general"
+by = "kim"
+text = "Who has a spare string? Asking for a bass."
+
+[[messages]]
+at = "-5 21:11"
+in = "general"
+by = "robin"
+text = "I have slate. Lots of slate."
+
+[[messages]]
+at = "-4 20:30"
+in = "server-room"
+by = "robin"
+text = "It got slow for a minute while we were all in the Nether. Then it was fine."
+
+[[messages]]
+at = "-4 20:36"
+in = "server-room"
+by = "bo"
+text = "It fills up when everybody's in. It has 4 GB, and it could have 6. One day it'll want them."
+reactions = { "🐘" = ["robin", "ada"] }
+
+[[messages]]
+at = "-3 09:15"
+in = "harbor"
+by = "tove"
+text = "Forty orders this week! Who are these people?"
+reactions = { "🎉" = ["ada", "bo", "mira"] }
+
+[[messages]]
+at = "-3 09:31"
+in = "harbor"
+by = "bo"
+text = "1.8.2 is ready when you are. If it turns out bad, there's a button that goes back."
+
+[[messages]]
+at = "-2 19:48"
+in = "general"
+by = "tove"
+text = "Mugs for the roof party are glazed. They say *it holds* on the bottom."
+reactions = { "💚" = ["robin", "bo", "ada", "kim"] }
+
+[[messages]]
+at = "-1 21:20"
+in = "server-room"
+by = "robin"
+text = "Two more evenings and the roof is done. Nobody touch anything."
+
+[[messages]]
+at = "41 min ago"
+in = "general"
+by = "sam"
+text = "It's raining sideways here. Good evening to be indoors with a server."
+
+[[messages]]
+at = "22 min ago"
+in = "server-room"
+by = "robin"
+text = "Nearly done with the roof."
+
+# The other rooms, one after the other.
+
+[[messages]]
+at = "-6 19:05"
+in = "code"
+by = "bo"
+text = "Change 218: the game saves the world *before* it stops. A stop must never cost a roof."
+id = "saves"
+
+[[messages]]
+at = "-6 19:20"
+in = "code"
+by = "robin"
+text = "I approve of this change with my whole heart."
+re = "saves"
+reactions = { "🏠" = ["bo", "ada"] }
+
+[[messages]]
+at = "-6 19:41"
+in = "code"
+by = "ada"
+text = "And the file with 4g in it, did I break that?"
+id = "four"
+
+[[messages]]
+at = "-6 19:44"
+in = "code"
+by = "bo"
+text = "That was me. 4g was too little."
+re = "four"
+
+[[messages]]
+at = "-2 21:02"
+in = "code"
+by = "bo"
+text = "One test is red: that a full disk is told. The other 41 are fine."
+
+[[messages]]
+at = "-2 21:10"
+in = "code"
+by = "kim"
+text = "41 of 42 is better than any exam of mine."
+reactions = { "😂" = ["bo", "robin", "sam"] }
+
+[[messages]]
+at = "-2 21:16"
+in = "code"
+by = "bo"
+text = "Next I want a bot that puts the change up in here, so that everyone in the call looks at the same lines."
+reactions = { "👀" = ["robin", "ada"] }
+
+[[messages]]
+at = "-6 17:30"
+in = "printers"
+by = "robin"
+text = "The printers have a tab now: what's on each, how long it still takes, and who's next."
+reactions = { "🎉" = ["tove", "kim"] }
+
+[[messages]]
+at = "-6 17:38"
+in = "printers"
+by = "tove"
+text = "Whoever takes something off presses the button, please. Then the next one starts."
+
+[[messages]]
+at = "-4 18:10"
+in = "printers"
+by = "kim"
+text = "The chess set is for my grandfather. He always plays white, so black can wait."
+
+[[messages]]
+at = "-4 18:14"
+in = "printers"
+by = "robin"
+text = "A dragon has two wings. I checked."
+reactions = { "🐉" = ["kim", "tove", "bo"] }
+
+[[messages]]
+at = "-1 20:05"
+in = "printers"
+by = "sam"
+text = "Number 4 is out of plastic again. Is it plugged in, the plastic?"
+
+[[messages]]
+at = "24 min ago"
+in = "printers"
+by = "kim"
+text = "The white half of the chess set is done! Is anybody near the shed?"
+
+[[messages]]
+at = "-5 22:10"
+in = "night-bus"
+by = "kim"
+text = "Mix 4 of Night Bus is up. More bass, less me."
+id = "mix"
+
+[[messages]]
+at = "-5 22:31"
+in = "night-bus"
+by = "sam"
+text = "I can hear the van in it. Keep the van."
+re = "mix"
+reactions = { "🚐" = ["kim", "robin"] }
+
+[[messages]]
+at = "-3 19:00"
+in = "night-bus"
+by = "kim"
+text = ""
+poll = { question = "What do we open with on Friday?", options = ["Night Bus", "Harbour Lights", "Paper Boats"], votes = { sam = 0, robin = 0, teodor = 2, kim = 1 } }
+
+[[messages]]
+at = "-2 18:20"
+in = "night-bus"
+by = "sam"
+text = "I load the van at six. And again at ten past ten, I know."
+
+[[messages]]
+at = "-2 18:31"
+in = "night-bus"
+by = "kim"
+text = "There's soup at a quarter past eight. I'm writing down the chords, so nobody has to ask Teodor."
+reactions = { "🍲" = ["sam", "robin", "teodor"] }
+
+[[messages]]
+at = "-6 10:05"
+in = "shop"
+by = "lena"
+text = "The shop is two shelves and a box: blue mugs, tea towels, and posters with lanterns on them."
+
+[[messages]]
+at = "-6 10:12"
+in = "shop"
+by = "tove"
+text = "And me, with clay on my hands."
+reactions = { "🏺" = ["lena", "ada"] }
+
+[[messages]]
+at = "-2 16:40"
+in = "shop"
+by = "lena"
+text = "Fourteen sold today! The blue mugs go first, as always."
+reactions = { "🎉" = ["tove", "ada"] }
+
+[[messages]]
+at = "-2 16:44"
+in = "shop"
+by = "ada"
+text = "When do we get a proper till in here?"
+id = "till"
+
+[[messages]]
+at = "-2 16:52"
+in = "shop"
+by = "lena"
+text = "Later. It should show what's left on the shelf, and ask me before it orders anything. Until then I count by hand."
+re = "till"
+
+[[messages]]
+at = "-5 08:15"
+in = "greenhouse"
+by = "tove"
+text = "I watered for eight minutes. The tomatoes looked at me."
+
+[[messages]]
+at = "-4 17:30"
+in = "greenhouse"
+by = "lena"
+text = "The window sticks. It's closed now, I think."
+
+[[messages]]
+at = "-1 18:12"
+in = "greenhouse"
+by = "tove"
+text = "Watered again. Whose turn is it tomorrow?"
+id = "turn"
+
+[[messages]]
+at = "-1 18:20"
+in = "greenhouse"
+by = "teodor"
+text = "Mine. There's a box in there now that feels how wet the soil is. Once it talks to us, we can stop guessing."
+re = "turn"
+reactions = { "🍅" = ["tove", "lena"] }
+
+[[messages]]
+at = "-4 18:00"
+in = "football"
+by = "sam"
+text = "Saturday is on a tab now: who comes, who drives, and who has the shirts. So nobody has to scroll for it."
+reactions = { "⚽" = ["ada", "bo", "teodor"] }
+
+[[messages]]
+at = "-4 18:06"
+in = "football"
+by = "teodor"
+text = "I'm in goal. And I'll find the field this time."
+
+[[messages]]
+at = "-4 18:11"
+in = "football"
+by = "bo"
+text = "Fine, I'll wash the shirts."
+id = "shirts"
+
+[[messages]]
+at = "-4 18:12"
+in = "football"
+by = "ada"
+text = "That's the third time in a row!"
+re = "shirts"
+reactions = { "😂" = ["sam", "kim", "lena"] }
+
+[[messages]]
+at = "-1 19:30"
+in = "football"
+by = "lena"
+text = "Nobody has the oranges yet. I'm looking at all of you."
+reactions = { "🍊" = ["kim"] }
+
+[[messages]]
+at = "-7 17:45"
+in = "roof"
+by = "tove"
+text = "My box on the roof hears weather balloons. They talk all the way down."
+
+[[messages]]
+at = "-7 17:52"
+in = "roof"
+by = "sam"
+text = "What do they say?"
+id = "say"
+
+[[messages]]
+at = "-7 17:53"
+in = "roof"
+by = "tove"
+text = "How cold it is, mostly."
+re = "say"
+reactions = { "🎈" = ["sam", "teodor"] }
+
+[[messages]]
+at = "-3 19:10"
+in = "roof"
+by = "sam"
+text = "The wind was at eleven last night. At twelve we take the flag down."
+
+[[messages]]
+at = "-1 20:40"
+in = "roof"
+by = "tove"
+text = "The space station flies over this week. Look south-west: it's the bright one that doesn't blink."
+reactions = { "🌟" = ["sam", "kim"] }
+
+# What they pressed on a panel once it was there, in this order.
+
+[[presses]]
+in = "football"
+who = [
+  { by = "mira", button = "drive", row = "station" },
+  { by = "sam", button = "drive", row = "school" },
+  { by = "kim", button = "seat", row = "school" },
+  { by = "lena", button = "seat", row = "school" },
+  { by = "teodor", button = "seat", row = "school" },
+  { by = "ada", button = "seat", row = "station" },
+  { by = "bo", button = "coming" },
+  { by = "robin", button = "coming" },
+  { by = "tove", button = "coming" },
+  { by = "bo", button = "will", row = "shirts" },
+]

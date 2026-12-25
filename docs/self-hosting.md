@@ -232,6 +232,18 @@ rtc:
     downstream_enabled: true
 ```
 
+And let LiveKit ask for a camera's small picture anew more often than its own twice a second.
+Someone who joins from far away (120 ms and back) then sees the others sooner: in our
+measurements none of 32 pictures came more than 0.4 s after the sound, instead of 23 of 48. It
+cost nothing we could measure while watchers lost packets
+([benchmarks/voice.md](benchmarks/voice.md)):
+
+```yaml
+rtc:
+  pli_throttle:
+    low_quality: 100ms
+```
+
 ### YAPP's own bots (optional)
 
 YAPP comes with a few bots of its own, which a workspace's admin adds with one click. They

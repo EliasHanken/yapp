@@ -1,0 +1,386 @@
+//! Who sits at a game in which channel (`games.together.v1`,
+//! docs/plans/2026-12-25-play-together.md). Kept here and nowhere else, for as long as people
+//! are connected: who plays what is never stored or logged.
+//!
+//! As in voice ([`super::voice`]): one seat for each account, held by the device (session) that
+//! took it, and kept for a moment when that device's connection drops. Changes go to the
+//! connections that can read the channel and negotiated the feature, queued under the hub's
+//! lock, so they arrive in the order they were decided. Whether someone may sit there is asked
+//! by [`crate::games::seats`].
+
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, PoisonError};
+
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, GameId, MAX_GAME_SEATS, SessionId, UserId};
+use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
+use yapp_protocol::gateway::ServerFrame;
+
+use super::voice::Outbox;
+use super::{Conn, ConnId, EncodedFrame, Hub, Inner, encode};
+
+struct GameSeat {
+    channel: ChannelId,
+    session: SessionId,
+    game: SeatGameDto,
+    since: OffsetDateTime,
+    /// The turn ([`Hub::game_turn`]) of the request that took it, last.
+    turn: u64,
+    /// Set while the device has no connection: the timer that may end the seat carries this
+    /// number, so one from an earlier drop does nothing.
+    dropped: Option<u64>,
+}
+
+impl GameSeat {
+    fn shown(&self, user: UserId) -> GameSeatDto {
+        GameSeatDto {
+            user_id: user,
+            channel_id: self.channel,
+            game: self.game.clone(),
+            since: self.since,
+        }
+    }
+
+    fn held(&self, user: UserId) -> HeldGameSeat {
+        HeldGameSeat {
+            user,
+            channel: self.channel,
+            game: self.game.id,
+            turn: self.turn,
+        }
+    }
+}
+
+/// A seat as it was when it was looked at. It's still that one while its person has a seat of
+/// the same `turn`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldGameSeat {
+    pub user: UserId,
+    pub channel: ChannelId,
+    pub game: GameId,
+    pub turn: u64,
+}
+
+/// Why someone didn't get a seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameSeatRefused {
+    /// The device has no connection that shows who plays, so it couldn't hear about changes
+    /// or be noticed leaving.
+    NotConnected,
+    /// [`MAX_GAME_SEATS`] people sit in the channel.
+    Full,
+    /// Since they asked, that device got up, or a later request of theirs got a seat.
+    Overtaken,
+}
+
+#[derive(Default)]
+pub(super) struct GameSeats {
+    by_user: HashMap<UserId, GameSeat>,
+    next_drop: u64,
+    /// The turn of the last request that got each person a seat, while they're connected.
+    sat: HashMap<UserId, u64>,
+    /// The turn in which each device last got up, with a seat or without, while it's
+    /// connected. Behind its own lock, so that getting up without a seat holds up nobody.
+    got_up: Mutex<HashMap<SessionId, u64>>,
+}
+
+impl GameSeats {
+    fn players_in(&self, channel: ChannelId) -> impl Iterator<Item = UserId> {
+        let there = self
+            .by_user
+            .iter()
+            .filter(move |(_, s)| s.channel == channel);
+        there.map(|(user, _)| *user)
+    }
+
+    /// Whether a request of `turn` to sit `user` down from `session` comes too late.
+    fn overtaken(&mut self, user: UserId, session: SessionId, turn: u64) -> bool {
+        let got_up = self.got_up().get(&session).copied();
+        let sat = self.sat.get(&user).copied();
+        let held = self.by_user.get(&user).map(|seat| seat.turn);
+        let since = [got_up, sat, held].into_iter().flatten();
+        since.max().is_some_and(|last| last > turn)
+    }
+
+    /// `session` got up in `turn`.
+    fn note_got_up(&self, session: SessionId, turn: u64) {
+        let mut got_up = self.got_up.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = got_up.entry(session).or_default();
+        *last = turn.max(*last);
+    }
+
+    /// `session` has no connection any more.
+    pub(super) fn forget_device(&mut self, session: SessionId) {
+        self.got_up().remove(&session);
+    }
+
+    /// Nobody else holds its lock while the hub's is held for a change.
+    fn got_up(&mut self) -> &mut HashMap<SessionId, u64> {
+        let got_up = self.got_up.get_mut();
+        got_up.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `user` has no connection any more.
+    pub(super) fn forget_person(&mut self, user: UserId) {
+        self.sat.remove(&user);
+    }
+
+    /// Everyone's seat in `channels`: by channel, and there in the order they sat down.
+    fn shown_in(&self, channels: &[ChannelId]) -> Vec<GameSeatDto> {
+        let there = self.by_user.iter();
+        let there = there.filter(|(_, s)| channels.contains(&s.channel));
+        let mut seats: Vec<_> = there.map(|(user, s)| s.shown(*user)).collect();
+        seats.sort_by_key(|s| (s.channel_id, s.since, s.user_id));
+        seats
+    }
+}
+
+impl Outbox {
+    /// Queue `frame` for `channel`'s readers whose app shows who plays.
+    fn tell_who_plays(&mut self, inner: &Inner, channel: ChannelId, frame: &ServerFrame) {
+        let Some(text) = encode(frame) else { return };
+        let readers = inner.by_channel.get(&channel).into_iter().flatten();
+        self.deliver(readers.filter(|(_, c)| c.games_together), &text);
+    }
+}
+
+impl Inner {
+    /// Whether `user`'s device `session` has a connection that shows who plays.
+    fn shows_games(&self, user: UserId, session: SessionId) -> bool {
+        let mut conns = self.conns_of(user, session, |c| c.games_together);
+        conns.next().is_some()
+    }
+
+    /// A connection of `session` that shows who plays registered: a seat that waited for it
+    /// stays, and nobody hears of it.
+    pub(super) fn game_device_back(&mut self, user: UserId, session: SessionId) {
+        let seat = self.game_seats.by_user.get_mut(&user);
+        if let Some(seat) = seat.filter(|s| s.session == session) {
+            seat.dropped = None;
+        }
+    }
+
+    /// `conns` were just subscribed to `gained`: queue for those that show it who plays in all
+    /// they read now. Also when nobody plays there, as what they held of it may be old.
+    pub(super) fn show_gained_games<'a>(
+        &self,
+        conns: impl Iterator<Item = (&'a ConnId, &'a Conn)>,
+        gained: &[ChannelId],
+        out: &mut Outbox,
+    ) {
+        if gained.is_empty() {
+            return;
+        }
+        // Most of them are shown the same, often nothing.
+        let mut texts: HashMap<Vec<UserId>, Option<EncodedFrame>> = HashMap::new();
+        for (id, conn) in conns.filter(|(_, c)| c.games_together) {
+            let Some(entry) = self.conns.get(id) else {
+                continue;
+            };
+            let seats = self.game_seats.shown_in(&entry.channels);
+            let who = seats.iter().map(|s| s.user_id).collect();
+            let text = texts
+                .entry(who)
+                .or_insert_with(|| encode(&ServerFrame::GameSnapshot { seats }));
+            if let Some(text) = text {
+                out.deliver(std::iter::once((id, conn)), text);
+            }
+        }
+    }
+}
+
+impl Hub {
+    /// A turn for asking to sit down or to get up, taken as the request comes in, before
+    /// anything is read for it: of two that cross, the later one decides.
+    pub fn game_turn(&self) -> u64 {
+        self.next_game_turn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Sit `user` down at `game` in `channel`, from their device `session`, asked for in
+    /// `turn`; they leave the seat they had. The same game there again changes nothing and
+    /// tells nobody, but the seat is this device's from now on. The caller checked that they
+    /// may, and looks again after.
+    pub fn sit_at_game(
+        &self,
+        user: UserId,
+        session: SessionId,
+        channel: ChannelId,
+        game: SeatGameDto,
+        turn: u64,
+    ) -> Result<GameSeatDto, GameSeatRefused> {
+        let mut out = Outbox::default();
+        let shown = {
+            let mut guard = self.write();
+            let inner = &mut *guard;
+            // Its connections close in a moment; until then they'd still count.
+            let signed_out = inner.recently_revoked.contains_key(&session);
+            if signed_out || !inner.shows_games(user, session) {
+                return Err(GameSeatRefused::NotConnected);
+            }
+            let seats = &mut inner.game_seats;
+            if seats.overtaken(user, session, turn) {
+                return Err(GameSeatRefused::Overtaken);
+            }
+            let mut before = None;
+            if let Some(held) = seats.by_user.get_mut(&user) {
+                if (held.channel, held.game.id) == (channel, game.id) {
+                    held.session = session;
+                    held.dropped = None;
+                    held.turn = turn;
+                    seats.sat.insert(user, turn);
+                    return Ok(held.shown(user));
+                }
+                before = Some(held.channel);
+            }
+            if before != Some(channel) && seats.players_in(channel).count() >= MAX_GAME_SEATS {
+                return Err(GameSeatRefused::Full);
+            }
+            let seat = GameSeat {
+                channel,
+                session,
+                game,
+                since: OffsetDateTime::now_utc(),
+                turn,
+                dropped: None,
+            };
+            let shown = seat.shown(user);
+            seats.by_user.insert(user, seat);
+            seats.sat.insert(user, turn);
+            if let Some(old) = before.filter(|old| *old != channel) {
+                out.tell_who_plays(inner, old, &left(user, old));
+            }
+            out.tell_who_plays(inner, channel, &ServerFrame::GameJoined(shown.clone()));
+            shown
+        };
+        self.finish_voice(out);
+        Ok(shown)
+    }
+
+    /// `user` got up, on their device `session`, asked for in `turn`: also from a seat that
+    /// device asked for before and has yet to get. A seat another device of theirs holds stays.
+    pub fn leave_game(&self, user: UserId, session: SessionId, turn: u64) {
+        let theirs = |who: UserId, seat: &GameSeat| {
+            who == user && seat.session == session && seat.turn < turn
+        };
+        let sits = {
+            let inner = self.read();
+            // Without a connection it can't sit down either, and nothing would clear this.
+            if inner.session_connected(user, session) {
+                inner.game_seats.note_got_up(session, turn);
+            }
+            let seat = inner.game_seats.by_user.get(&user);
+            seat.is_some_and(|seat| theirs(user, seat))
+        };
+        if sits {
+            self.end_game_seats(theirs);
+        }
+    }
+
+    /// End each of `seats` that is still the same one: whoever sat down again since is asked
+    /// about by that request.
+    pub fn end_held_games(&self, seats: &[HeldGameSeat]) {
+        if seats.is_empty() {
+            return;
+        }
+        let turns: HashMap<UserId, u64> = seats.iter().map(|s| (s.user, s.turn)).collect();
+        self.end_game_seats(|who, seat| turns.get(&who) == Some(&seat.turn));
+    }
+
+    /// `users` can't read `channels` any more.
+    pub(super) fn leave_games_in(&self, users: &[UserId], channels: &[ChannelId]) {
+        self.end_game_seats(|who, seat| users.contains(&who) && channels.contains(&seat.channel));
+    }
+
+    /// `channel` is gone, and every game in it.
+    pub(super) fn end_games_in(&self, channel: ChannelId) {
+        self.end_game_seats(|_, seat| seat.channel == channel);
+    }
+
+    /// `session` was signed out: its seat ends now, without waiting.
+    pub(super) fn end_games_of(&self, session: SessionId) {
+        self.end_game_seats(|_, seat| seat.session == session);
+    }
+
+    /// A connection of `session` ended. If that was the last one with which the device that
+    /// holds `user`'s seat showed who plays, the seat waits for it: returns the number to pass
+    /// to [`Hub::expire_game_seat`] when the wait is over.
+    pub fn game_device_gone(&self, user: UserId, session: SessionId) -> Option<u64> {
+        let mut inner = self.write();
+        if inner.shows_games(user, session) {
+            return None;
+        }
+        let drop_id = inner.game_seats.next_drop;
+        let seat = inner.game_seats.by_user.get_mut(&user)?;
+        if seat.session != session || seat.dropped.is_some() {
+            return None;
+        }
+        seat.dropped = Some(drop_id);
+        inner.game_seats.next_drop += 1;
+        Some(drop_id)
+    }
+
+    /// The wait of drop `drop_id` is over: the seat ends, unless its device came back or its
+    /// person sat down again meanwhile.
+    pub fn expire_game_seat(&self, drop_id: u64) {
+        self.end_game_seats(|_, seat| seat.dropped == Some(drop_id));
+    }
+
+    /// The seats of those of `users` who sit at a game.
+    pub fn at_games(&self, users: &[UserId]) -> Vec<HeldGameSeat> {
+        let inner = self.read();
+        let seats = &inner.game_seats.by_user;
+        let theirs = users
+            .iter()
+            .filter_map(|user| Some(seats.get(user)?.held(*user)));
+        theirs.collect()
+    }
+
+    /// Every seat at a game.
+    pub fn all_at_games(&self) -> Vec<HeldGameSeat> {
+        let inner = self.read();
+        let seats = inner.game_seats.by_user.iter();
+        seats.map(|(user, seat)| seat.held(*user)).collect()
+    }
+
+    /// Everyone who sits at a game in `channel`.
+    pub fn players_in(&self, channel: ChannelId) -> Vec<UserId> {
+        self.read().game_seats.players_in(channel).collect()
+    }
+
+    /// Who plays in the channels `conn` is subscribed to now, for its snapshot; `None` once
+    /// it's closed or its access changed.
+    pub fn games_shown_to(&self, conn: ConnId) -> Option<Vec<GameSeatDto>> {
+        let inner = self.read();
+        let entry = inner.conns.get(&conn).filter(|e| !e.kill.is_killed())?;
+        Some(inner.game_seats.shown_in(&entry.channels))
+    }
+
+    /// End every seat `over` takes, and tell those who can read its channel.
+    fn end_game_seats(&self, over: impl Fn(UserId, &GameSeat) -> bool) {
+        let mut out = Outbox::default();
+        {
+            let mut guard = self.write();
+            let inner = &mut *guard;
+            let mut gone = Vec::new();
+            inner.game_seats.by_user.retain(|user, seat| {
+                let stays = !over(*user, seat);
+                if !stays {
+                    gone.push((*user, seat.channel));
+                }
+                stays
+            });
+            for (user, channel) in gone {
+                out.tell_who_plays(inner, channel, &left(user, channel));
+            }
+        }
+        self.finish_voice(out);
+    }
+}
+
+fn left(user: UserId, channel: ChannelId) -> ServerFrame {
+    ServerFrame::GameLeft {
+        user_id: user,
+        channel_id: channel,
+    }
+}

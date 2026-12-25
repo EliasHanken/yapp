@@ -286,6 +286,7 @@ impl RunPanel {
                                 person_row(
                                     &ban.user,
                                     None,
+                                    None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
                                     false,
@@ -438,6 +439,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        AuditAction::GamesEnabled => format!("{actor} turned games in channels on"),
+        AuditAction::GamesDisabled => format!("{actor} turned games in channels off"),
         // The soundboard: the detail is the sound's name, or on or off.
         AuditAction::SoundAdded => format!("{actor} added the sound “{}”", entry.detail),
         AuditAction::SoundRenamed => format!("{actor} renamed a sound: {}", entry.detail),
@@ -514,6 +517,15 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::PanelRemoved => {
             format!("{actor} removed {target}'s panel {}", entry.detail)
         }
+        // The detail: "\"Game log\" on Scores in #games".
+        AuditAction::PanelLinesOpened => format!(
+            "{actor} let everyone follow {}, a panel of {target}",
+            entry.detail
+        ),
+        AuditAction::PanelLinesClosed => format!(
+            "{actor} let only those who manage channels follow {}, a panel of {target}",
+            entry.detail
+        ),
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",

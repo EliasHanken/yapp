@@ -7,13 +7,15 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::UserDto;
+use yapp_protocol::lines::Line;
 use yapp_protocol::panels::{PanelRow, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::cache::ChannelSummary;
+use crate::running::Running;
 
 /// The most people drawn in one group; the rest are counted.
 pub const MOST_SHOWN: usize = 12;
@@ -34,6 +36,8 @@ pub struct Reader<'a> {
     pub channels: &'a [ChannelSummary],
     pub you: UserId,
     pub now: OffsetDateTime,
+    /// How far the server's clock is ahead of this one's, for what runs by itself.
+    pub ahead: Duration,
     pub zone: &'a TimeZone,
 }
 
@@ -85,6 +89,12 @@ impl<'a> Reader<'a> {
             (None, Some(id)) => self.person(id).map_or(SOMEONE_ELSE, name),
             (None, None) => "",
         }
+    }
+
+    /// How far a row that runs by itself is now.
+    pub fn running(&self, row: &PanelRow) -> Option<Running> {
+        let now = self.now.saturating_add(self.ahead);
+        row.runs.as_ref().map(|runs| Running::at(now, runs))
     }
 
     /// Whether a row is about the reader.
@@ -194,6 +204,12 @@ impl<'a> Reader<'a> {
                     lines.extend(rows.iter().map(|r| format!("{}: {}", r.key, r.value)));
                 }
                 WidgetNode::Rows { rows } => lines.extend(rows.iter().map(|r| self.say_row(r))),
+                WidgetNode::Lines { sheets } => {
+                    for sheet in sheets {
+                        lines.push(sheet.title.clone());
+                        lines.extend(sheet.lines.iter().map(Line::words));
+                    }
+                }
                 other => lines.extend(self.say(other)),
             }
         }
@@ -204,13 +220,16 @@ impl<'a> Reader<'a> {
     /// Not that it's the reader's own ([`Self::is_you`]): a bot could write the same.
     pub fn say_row(&self, row: &PanelRow) -> String {
         let at = row.at.map(|at| self.moment(at));
-        let bar = row.bar.map(|full| format!("{full} %"));
+        let running = self.running(row).map(|now| now.said);
+        let still = row.bar.filter(|_| running.is_none());
+        let bar = still.map(|full| format!("{full} %"));
         let parts = [
             row.lead.as_deref(),
             Some(self.row_name(row)),
             row.note.as_deref(),
             row.value.as_deref(),
             row.value_note.as_deref(),
+            running.as_deref(),
             at.as_deref(),
             row.tone.and_then(tone_word),
             bar.as_deref(),
@@ -253,6 +272,11 @@ impl<'a> Reader<'a> {
             WidgetNode::Rows { rows } => {
                 let rows: Vec<String> = rows.iter().map(|r| self.say_row(r)).collect();
                 rows.join(". ")
+            }
+            // Each line says itself (`apps/desktop-gpui`).
+            WidgetNode::Lines { sheets } => {
+                let titles: Vec<&str> = sheets.iter().map(|s| s.title.as_str()).collect();
+                titles.join(", ")
             }
             // A button says itself, and the rest says nothing.
             WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
@@ -336,6 +360,7 @@ mod tests {
     use super::*;
     use time::macros::datetime;
     use yapp_domain::{ChannelKind, Seq, WorkspaceId};
+    use yapp_protocol::panels::Runs;
     use yapp_protocol::widgets::KeyValueRow;
 
     static UTC: TimeZone = TimeZone::UTC;
@@ -378,6 +403,7 @@ mod tests {
             channels: &[],
             you: UserId::new(),
             now: NOW,
+            ahead: Duration::ZERO,
             zone,
         }
     }
@@ -475,6 +501,26 @@ mod tests {
         ] {
             assert_eq!(r.since(at), says);
         }
+    }
+
+    /// On a computer whose clock is three minutes slow.
+    #[test]
+    fn what_runs_goes_by_the_servers_clock() {
+        let r = Reader {
+            ahead: Duration::minutes(3),
+            ..reader(None, &UTC)
+        };
+        let row = PanelRow {
+            title: Some("The wing".into()),
+            bar: Some(10),
+            runs: Some(Runs {
+                from: NOW,
+                until: NOW + Duration::minutes(5),
+            }),
+            ..PanelRow::new("print")
+        };
+        assert_eq!(r.running(&row).unwrap().left, "2:00");
+        assert_eq!(r.say_row(&row), "The wing, 2 minutes left");
     }
 
     #[test]

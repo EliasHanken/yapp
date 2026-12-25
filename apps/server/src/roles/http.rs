@@ -193,7 +193,7 @@ pub(crate) async fn take_hold(
             .copied()
             .collect();
         state.access_grew(&untold, &[], as_of);
-        crate::voice::recheck(state, &changed.people).await;
+        state.recheck_seats(&changed.people).await;
     }
     if changed.reports {
         for user in changed.people {

@@ -6,6 +6,8 @@
 
 use serde_json::{Map, Value, json};
 
+use yapp_protocol::lines::{Ink, LINE_CHARS, LINES, SHEETS};
+
 use crate::blocks::{self, BLOCKS, Block, Field, Holds};
 use crate::text::{CUSTOM_ID_CHARS, TEXT_CHARS};
 use crate::tree::{PEOPLE, ROWS};
@@ -20,7 +22,7 @@ pub fn page() -> Value {
         .iter()
         .map(|b| (b.kind.to_owned(), block(b)))
         .collect();
-    let in_list = (BLOCKS.iter()).filter(|b| b.kind != "rows");
+    let in_list = (BLOCKS.iter()).filter(|b| !ON_THE_PAGE_ONLY.contains(&b.kind));
     let in_list: Vec<Value> = in_list.map(|b| to(b.kind)).collect();
     defs.insert(ANY.into(), json!({ "oneOf": all }));
     defs.insert(IN_LIST.into(), json!({ "oneOf": in_list }));
@@ -31,6 +33,9 @@ pub fn page() -> Value {
 /// Any block, and any that may stand in a list.
 const ANY: &str = "block";
 const IN_LIST: &str = "block_in_list";
+
+/// Blocks that can't stand in a list.
+const ON_THE_PAGE_ONLY: &[&str] = &["rows", "lines"];
 
 fn to(def: &str) -> Value {
     json!({ "$ref": format!("#/$defs/{def}") })
@@ -45,6 +50,7 @@ fn block(block: &Block) -> Value {
             rows["maxItems"] = ROWS.into();
             rows["items"]["anyOf"] = json!([{ "required": ["title"] }, { "required": ["person"] }]);
         }
+        "lines" => said["properties"]["sheets"]["maxItems"] = SHEETS.into(),
         "list" => said["properties"]["items"]["items"] = to(IN_LIST),
         "people" => {
             said["properties"]["ids"]["minItems"] = 1.into();
@@ -63,7 +69,7 @@ fn object(fields: &[Field], kind: Option<&str>) -> Value {
         properties.insert("type".into(), json!({ "const": kind }));
         required.push("type");
     }
-    for field in fields {
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let mut said = holds(&field.holds);
         said["description"] = field.says.into();
         properties.insert(field.name.into(), said);
@@ -89,6 +95,7 @@ fn holds(holds: &Holds) -> Value {
         Holds::Number(least, most) => {
             json!({ "type": "integer", "minimum": least, "maximum": most })
         }
+        Holds::YesOrNo => json!({ "type": "boolean" }),
         Holds::Time => json!({ "type": "string", "format": "date-time" }),
         Holds::Person | Holds::Channel => json!({ "type": "string", "format": "uuid" }),
         Holds::People => json!({
@@ -102,5 +109,24 @@ fn holds(holds: &Holds) -> Value {
             json!({ "type": "array", "minItems": 1, "items": object(fields, None) })
         }
         Holds::One(fields) => object(fields, None),
+        Holds::Lines(fields) => json!({
+            "type": "array",
+            "maxItems": LINES,
+            "items": { "oneOf": [words(), object(fields, None)] },
+        }),
+        Holds::Runs => json!({ "oneOf": [words(), {
+            "type": "array",
+            "items": { "oneOf": [words(), {
+                "type": "array",
+                "prefixItems": [words(), { "enum": Ink::WORDS }],
+                "minItems": 2,
+                "maxItems": 2,
+            }] },
+        }] }),
     }
+}
+
+/// Words in a line, which may be empty.
+fn words() -> Value {
+    json!({ "type": "string", "maxLength": LINE_CHARS })
 }

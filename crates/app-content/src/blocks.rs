@@ -1,6 +1,8 @@
 //! Every block a panel's page may hold, its fields, and what each is for: the one table
 //! behind [`crate::page`], the JSON [`crate::schema`] and the [`crate::guide`] for people's own AIs.
 
+pub(crate) mod lines;
+
 use yapp_protocol::panels::{RowIcon, RowTone};
 
 use crate::text::LABEL_CHARS;
@@ -34,6 +36,8 @@ pub struct Field {
     pub says: &'static str,
     /// What people call it elsewhere.
     pub also: &'static [&'static str],
+    /// It's read, and neither the schema, the guide nor a problem names it: no app shows it yet.
+    pub unsaid: bool,
 }
 
 /// What becomes of a field whose words have nothing in them.
@@ -58,6 +62,8 @@ pub enum Holds {
     Name,
     /// A whole number, from and to.
     Number(u32, u32),
+    /// Yes or no.
+    YesOrNo,
     /// A moment with its zone, as in RFC 3339.
     Time,
     /// A person's id.
@@ -74,6 +80,10 @@ pub enum Holds {
     Each(&'static [Field]),
     /// One thing with these fields.
     One(&'static [Field]),
+    /// Lines of letters of one width, each words or a thing with these fields.
+    Lines(&'static [Field]),
+    /// The words of such a line, some in a colour.
+    Runs,
 }
 
 impl Field {
@@ -85,6 +95,7 @@ impl Field {
             empty: Empty::Gone,
             says,
             also: &[],
+            unsaid: false,
         }
     }
 
@@ -101,6 +112,13 @@ impl Field {
 
     const fn also(self, also: &'static [&'static str]) -> Self {
         Field { also, ..self }
+    }
+
+    const fn unsaid(self) -> Self {
+        Field {
+            unsaid: true,
+            ..self
+        }
     }
 }
 
@@ -151,6 +169,16 @@ const ROW_BUTTON: &[Field] = &[
         "The people it's on for: they see it pressed in.",
     )
     .also(&["pressed", "active", "selected"]),
+];
+
+const RUNS: &[Field] = &[
+    Field::needed("from", Holds::Time, "When it began.").also(&["start", "since", "begin"]),
+    Field::needed(
+        "until",
+        Holds::Time,
+        "When it ends, within a year. Then it says \"any moment now\" until you send a new page.",
+    )
+    .also(&["end", "to", "ends"]),
 ];
 
 const ROW: &[Field] = &[
@@ -217,6 +245,13 @@ const ROW: &[Field] = &[
     )
     .also(&["progress", "percent", "percentage"]),
     Field::optional(
+        "runs",
+        Holds::One(RUNS),
+        "For something with a known end: the bar moves and the time left counts down by \
+         themselves, from one page. Send `bar` too, for an older YAPP.",
+    )
+    .also(&["countdown", "timer", "duration"]),
+    Field::optional(
         "button",
         Holds::One(ROW_BUTTON),
         "One button, at the row's end.",
@@ -265,12 +300,14 @@ pub const BLOCKS: &[Block] = &[
             {"id": "lift-1", "lead": "1", "icon": "car", "person": "0193f000-0000-7000-8000-000000000001",
              "title": "Ada drives", "note": "From the station", "value": "3 of 4", "value_note": "leaves",
              "at": "2026-12-24T17:30:00Z", "tone": "good", "bar": 75,
+             "runs": {"from": "2026-12-24T16:30:00Z", "until": "2026-12-24T17:30:00Z"},
              "button": {"custom_id": "in", "label": "Ride along", "style": "primary",
                         "on": ["0193f000-0000-7000-8000-000000000002"]}},
             {"id": "lift-2", "title": "One more car?", "value": "Not yet", "tone": "unsure"}
         ]}"#,
         also: &["table", "grid", "leaderboard", "status"],
     },
+    lines::BLOCK,
     Block {
         kind: "list",
         says: "Blocks one under another, further in. A list may hold one more list.",

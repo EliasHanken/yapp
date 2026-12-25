@@ -79,6 +79,7 @@ pub mod role_rules;
 mod roles;
 mod room_bells;
 mod rooms;
+pub mod running;
 pub mod scheduled;
 mod search;
 mod sections;
@@ -116,7 +117,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
-pub use games::{GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS};
+pub use games::{GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS, inside as game_inside};
 pub use hidden_notes::{StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};

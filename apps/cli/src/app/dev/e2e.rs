@@ -55,7 +55,10 @@ impl Env {
     /// A server, and alice's hello app installed in her workspace.
     async fn new(pool: PgPool) -> Env {
         let s = seed_basic_with_hash(&pool, &hash_password(PW).unwrap()).await;
-        let state = AppState::with_config(server_pool(&pool), Config::default());
+        // A command is dropped after 3 s, which a computer that stalls can take between two steps.
+        let mut config = Config::default();
+        config.delivery.interaction_timeout = Duration::from_secs(120);
+        let state = AppState::with_config(server_pool(&pool), config);
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let origin = Url::parse(&format!("http://{}", srv.addr)).unwrap();
         let http = http::client(T).unwrap();

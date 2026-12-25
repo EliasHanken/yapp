@@ -1,8 +1,12 @@
 # Right-click menus and editable details
 
+**Whatever has buttons answers a right-click with the same actions in words.** The same words, in the same order, and only what works now. Moving about (arrows, scrolling, going to a place in a video) isn't an action on the thing and gets no row.
+
 What you can do to each thing in YAPP, and what you can change about it. One page, so menus stay the same everywhere and nothing is only reachable by mouse.
 
-Founder, 2026-12-18: "write down right click actions and editable details like for voice channels, and channels etc". This is the plan; ✅ marks what the app already does today, everything else is to build, one small slice at a time in today's look.
+Founder, 2026-12-18: "write down right click actions and editable details like for voice channels, and channels etc". This is the plan, built one small slice at a time in today's look.
+
+**What a tick means.** ✅ is a row you find in that menu today. A row without one isn't there; where you can do the same somewhere else, the notes say where. In the tables of editable details, ✅ is something you can change today. Checked against the app on 2026-12-25; whoever changes a menu changes its row here in the same pull request.
 
 ## Rules for every menu
 
@@ -23,11 +27,13 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 |---|---|---|---|
 | Open | Mark as read ✅ | everyone | Only when it has unread messages |
 | Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | The timed choices need a server with `mute.timed.v1`; older servers get on and off |
-| | Notify about… ✅ mentions and unread count, mentions only | everyone | Mentions only is a mute; "all messages" and "nothing" need a notify level on the server |
-| | Invite people ✅ | who may invite | Opens the invite with this channel picked |
+| | Notify about… ✅ mentions and unread count ✅, mentions only ✅ | everyone | Mentions only is a mute; "all messages" and "nothing" need a notify level on the server |
+| | Invite people ✅ | who may invite; anyone in a private channel | Opens the invite with this channel picked; in a private channel, adds people to it |
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
 | Settings | Edit channel ✅ (name ✅, topic ✅) | admins | Opens the channel's details |
+| | Add a panel… ✅ | admins, on a server with panels | A bot's page beside the chat |
+| | Who's kept out… ✅ | who may keep people out of a channel | |
 | | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Leave the channel ✅ | members of a private channel | |
 | | Delete the channel | admins | Asks; says how many messages go with it. Waits for the server to delete channels |
@@ -37,28 +43,33 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | Detail | Who can change it | Today |
 |---|---|---|
 | Name | admins | ✅ |
-| Topic | admins ✅ (and members if the admin allows it) | ✅ for admins |
-| Public or private | admins | set at creation only |
-| Who may post: everyone, or only admins (announcements) | admins | to build |
-| Slow mode: one message per 5 s / 30 s / 1 min per person | admins | to build |
+| Topic | admins (and members if the admin allows it) | ✅ for admins; letting members is to build |
+| Who can see it: everyone, or only some roles and people | admins | ✅ on Who can see and use it, with `channel.access.v1`; older servers set it at creation only |
+| Who may post: everyone, or only some roles (announcements) | admins | ✅ on Who can see and use it, with `channel.access.v1` |
+| Slow mode: one message per 5 s up to 6 h per person | admins, moderators | ✅ Moderators don't see Edit channel in the menu yet: they get to it from the Ctrl+J / ⌘J palette |
 | Your notify level | you | ✅ |
 | Your mute | you | ✅ |
 
 ## Voice channel
 
-Right-click on the voice channel in the sidebar, or on its call bar.
+Right-click on the voice channel in the sidebar ✅ or its name in the header ✅. On its call bar is to build: there a right-click on the microphone, headphones or camera opens that button's own choices ✅.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
 | Open | Join voice ✅ / Leave voice ✅ | everyone | "Switch to this call" ✅ when you're in another call |
 | | Join muted ✅ | everyone | Joins with your microphone off |
-| Everyday | Invite people ✅ | who may invite | |
+| Everyday | Tell me when someone's here ✅ | everyone | A bell on the room, only for you |
+| | Invite people ✅ | who may invite; anyone in a private one | |
 | | Mute the chat | everyone | The voice channel's text, not the call |
 | Copy | Copy link to the call ✅ | everyone | Opens the app and asks before joining (as invites do ✅); opening comes next |
 | Settings | Edit voice channel ✅ | admins | |
+| | Who's kept out… ✅ | who may keep people out of a channel | |
 | | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
-| Danger | Disconnect everyone | admins | Asks |
-| | Delete the voice channel | admins | Asks; disconnects anyone in it |
+| Danger | Leave the channel ✅ | members of a private one | Asks |
+| | Disconnect everyone | admins | Asks |
+| | Delete the voice channel | admins | Asks; disconnects anyone in it. Waits for the server to delete channels |
+
+A temporary room has the same menu, with Rename the room ✅ for Edit, and End the room ✅ (asks) last, for its maker and moderators. It has no invites of its own.
 
 **Editable details:**
 
@@ -66,30 +77,47 @@ Right-click on the voice channel in the sidebar, or on its call bar.
 |---|---|---|
 | Name | admins | ✅ (same editor as text channels) |
 | Topic | admins | ✅ |
+| Slow mode, for its chat | admins, moderators | ✅ as for a text channel |
 | Most people at once (2–99, or no limit) | admins | to build |
 | Audio quality: speech (default) or music | admins | to build; music keeps stereo and turns off noise suppression |
-| Who may speak: everyone, or a stage (only who's invited up) | admins | later |
-| Your own volume for the channel's sounds (join and leave) | you | to build |
+| Who can join, speak, share and turn their camera on: everyone, or only some roles | admins | ✅ on Who can see and use it, with `channel.access.v1` |
+| A stage: only who's invited up speaks | admins | later |
+| Your own volume for the channel's sounds (join and leave) | you | to build; Settings › Sounds has one for all of them |
 
 ## A person in a call
 
-Right-click on someone's tile or row in a call.
+Right-click on someone's tile or face in a call, or on their row under the voice channel in the sidebar. It's the person menu below, with these rows for the call.
 
-| Group | Row | Who |
-|---|---|---|
-| Open | Profile | everyone |
-| | Message ✅ | everyone |
-| Only for you | Volume (0–200 %) ✅ | you |
-| | Mute for me ✅ | you |
-| | Focus on their screen share | everyone, while they share |
-| Danger | Mute for everyone | moderators |
-| | Disconnect from the call | moderators |
+| Group | Row | Who | Notes |
+|---|---|---|---|
+| Open | Message ✅ | everyone | |
+| | View profile ✅ | everyone | |
+| Only for you | Volume (0–200 %) ✅ | you | |
+| | Mute for me ✅ | you | |
+| | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
+| | Focus on their screen share | everyone, while they share | A press on the share's tile does it |
+| Danger | Move to ✅ (a voice room) | who may move people | |
+| | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
+| | Disconnect… ✅ | who may disconnect people | Asks |
 
 ## Person (sidebar, member list, a message's name or avatar)
 
 Talking to them comes first, the same wherever the menu opens: Message, ✅ Call (anyone you could call from your messages with them: not yourself, an app, someone you blocked, or someone you're in a call with alone already) and ✅ Join or Switch to the voice room they're in. The People page leaves Join out, as it's not about voice. While Join shows, Mute for me waits until you hear them.
 
-✅ The person menu already has Message, Copy username, Make admin / Make member, Block / Unblock, Remove from the workspace and Ban. To add: Profile at the top, Mention (puts @name in the composer), and Add a note (a private note only you see). Report goes next to Block once moderation reports land (#265).
+| Row | From a message, the sidebar, Details, Friends or a call | On the People page |
+|---|---|---|
+| Message · Call | ✅ | ✅ |
+| Join, or Switch to, the voice room they're in | ✅ | left out |
+| View profile | ✅ | to build |
+| Mention (puts @name in the composer) | ✅ where there's a composer | left out: there's none |
+| Copy username | ✅ | ✅ |
+| Add friend, and the rest of being friends | ✅ | ✅ |
+| Block / Unblock | ✅ | ✅ |
+| Report… | to build: their messages have it | ✅ |
+| Make admin / moderator / member · Time out… · Remove from the workspace · Ban | ✅ from a message's author | ✅ |
+| Roles… (the workspace's own) | on their profile card | ✅ |
+| Keep out of… (the open channel, or the voice room they're in) | ✅ in a workspace | only Let back into and Change how long… ✅ |
+| Add a note (private, only you see it) | to build | to build |
 
 ✅ From a message's author it has the moderation rows too (the built-in roles, Time out…, Remove, Ban), once how they stand in the workspace is known; the workspace's own roles are given from their profile card. By keyboard: the Menu key or ⇧F10 on the author's name, or A on the message the keyboard is on (its own Menu key opens the message's menu); in a call, the Menu key or ⇧F10 on a focused tile or face, or Enter where the tile has nothing else to do.
 
@@ -98,42 +126,50 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 | Detail | Today |
 |---|---|
 | Display name, avatar ✅ | ✅ |
-| Status: online, away, do not disturb ✅, invisible | ✅ except invisible |
-| Custom status with an emoji and when it clears | to build |
-| Pronouns and a short "about" | to build |
-| Your colour (from the people colours) | later |
+| Status: online, away, do not disturb, invisible | ✅ on your card |
+| A status sentence, and when it clears | ✅ with `profile_extras.v1` |
+| A short "about" (your bio) | ✅ |
+| Pronouns | to build |
+| Your banner | ✅ |
+| Your colour (from the people colours) | ✅ with `profile_extras.v1` |
+| Whether your card shows your local time | ✅ with `profile_extras.v1` |
 
 ## Message
 
-The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click opens the same menu ✅, at the pointer.
+The message's ⋯ More ✅ and its hover bar ✅ already hold these; right-click opens the same menu ✅, at the pointer. The bar is there while the menu is, so what's on it isn't repeated in the menu.
 
 | Group | Row | Who | Today |
 |---|---|---|---|
-| Everyday | React (E) ✅ · Reply (R) ✅ · Open the thread (T) ✅ | everyone | ✅ |
-| | Forward… | everyone | #266 |
-| | Remind me… | everyone | slice 9, building |
-| | Save (S) ✅ · Pin (P) ✅ | everyone / who may pin | ✅ |
-| | Mark unread from here ✅ | everyone | In a channel's own list, on a server with `read.unread.v1` |
-| Copy | Copy text ✅ · Copy code ✅ (code blocks) · Copy link to the message ✅ | everyone | A `yapp://message/…` link; opening it comes with channel links |
-| Settings | Edit (⌘E) ✅ | the author | ✅ |
-| Danger | Delete ✅ | the author, moderators | ✅ |
-| | Report… | everyone but the author | #265 |
+| On the bar | React (E) ✅ · Reply (R) ✅ | everyone | On the bar, not in the menu |
+| | Open the thread (T) | everyone | By its key ✅, or a press on the thread under the message; not in the menu |
+| | Save (S) ✅ · Pin (P) ✅ | everyone / who may pin | On the bar, not in the menu |
+| Everyday | Mark unread from here ✅ | everyone | In a channel's own list, on a server with `read.unread.v1` |
+| | Forward… ✅ | everyone | On a server with `forward.v1`; not a message with an image or a file |
+| | Remind me… ✅ | everyone | A submenu of when, on a server with `reminders.v1` |
+| Copy | Copy text ✅ · Copy link to the message ✅ | everyone | A `yapp://message/…` link; opening it comes with channel links |
+| | Copy code (code blocks) | everyone | A button on the block itself; not in the menu |
+| Settings | Edit (⌘E) ✅ | the author | |
+| | Show only the link ✅ | the author, moderators | On a message with a link's card: takes the card off for everyone |
+| Danger | Report… ✅ | everyone but the author | On a server with reports |
+| | Delete ✅ | the author, moderators | |
 
 What you can change about a sent message: its text (✅ edit), its pin (✅) and its reactions (✅). Nothing else, on purpose.
 
 ## Direct message or group conversation
 
-| Group | Row | Who |
-|---|---|---|
-| Open | Mark as read | everyone |
-| Everyday | Mute ✅ · for 1 hour, 8 hours, a day, until I turn it back on | everyone |
-| | Pin to top | everyone |
-| | Add people (group only; a 1-to-1 becomes a new group) | members |
-| Copy | Copy link | everyone |
-| Settings | Rename (group only) · Group picture | members |
-| Danger | Close (hides it until a new message) | everyone |
-| | Leave the group | members |
-| | Block (1-to-1) ✅ | everyone |
+Today a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has none: these are the conversation's own rows.
+
+| Group | Row | Who | Notes |
+|---|---|---|---|
+| Open | Mark as read | everyone | Opening it does |
+| Everyday | Mute · for 1 hour, 8 hours, a day, until I turn it back on | everyone | The bell in its header mutes and unmutes, without a time |
+| | Pin to top | everyone | |
+| | Add people (group only; a 1-to-1 becomes a new group) | members | |
+| Copy | Copy link | everyone | |
+| Settings | Rename (group only) · Group picture | members | |
+| Danger | Close (hides it until a new message) | everyone | |
+| | Leave the group | members | |
+| | Block (1-to-1) ✅ | everyone | |
 
 ## Workspace (the rail icon or the workspace name)
 
@@ -143,20 +179,20 @@ The same menu from both. From an icon it acts in that workspace, and you stay wh
 |---|---|---|---|
 | Everyday | Catch up ✅ · Mark all as read ✅ | everyone, with something unread | ✅ Catch up only from the name: it goes through everything unread, and takes you there |
 | | Mute the workspace | everyone | to build |
-| | Invite people ✅ · Invite link ✅ | who may invite | ✅ |
-| | New channel ✅ · New voice channel | admins | ✅ text |
-| | New section ✅ | admins, with `sections.v1` | |
+| | Invite people ✅ | who may invite | Opens Invites, where the links are too |
+| | New channel ✅ | admins | Text, voice or forum: the dialog asks |
+| | New section ✅ | admins, with `sections.v1` | In the open workspace |
 | | Put quiet channels away ✅ | everyone | Yours, on this device: what you haven't opened for two weeks gathers under Quiet |
-| | Members ✅ · Welcome page and rules ✅ | everyone | ✅ |
-| Only for you ✅ | Its colour, for you ✅ · Show its picture ✅ | everyone | A submenu. Kept on the computer; nobody is told |
-| Settings | Workspace settings | admins | |
+| | Members ✅ · Welcome page and rules ✅ | everyone | |
+| Only for you ✅ | Its colour, for you ✅ · Show its picture ✅ · Show its banner ✅ | everyone | A submenu. Kept on the computer; nobody is told |
+| Settings | Run (its name)… ✅ | who helps run it | The workspace's settings; says how many reports wait |
 | | Change the look… ✅ | who may change the look, with `look.v1` | Opens Look in the window that runs the workspace |
 | | Your notification settings here | everyone | |
 | Danger | Report how it looks… ✅ | all but the owner, with `look.v1` | To the server's admins; nobody in the workspace is told |
-| | Leave workspace ✅ | members | ✅ |
-| | Delete the workspace | the owner | asks twice |
+| | Leave workspace ✅ | members | Not the owner, who would have to hand it over first |
+| | Delete the workspace | the owner | Asks twice. Waits for the server to delete workspaces |
 
-**Editable details:** name ✅, icon ✅ and colour ✅ (on Look), who may invite, who may create channels, sign-up allowed ✅, the moderation queue (#265), apps and bots ✅, the audit log.
+**Editable details:** name ✅, icon ✅ and colour ✅ (on Look), who may invite ✅ and who may create channels ✅ (on Roles), sign-up allowed ✅, the moderation queue ✅ (Reports), apps and bots ✅, the audit log ✅ (Log).
 
 ## Section of channels
 
@@ -169,27 +205,86 @@ Right-click on its name in the sidebar, its ⋯, or the Menu key or ⇧F10 on it
 
 ## Thread
 
-Right-click on a thread summary, or in the thread panel's header.
+Right-click on a thread summary, or in the thread panel's header. Neither has a menu yet: on a summary you get its message's.
 
-Follow / Unfollow · Mark as read · Copy link · Close thread · (moderators) Lock replies.
+| Row | Who | Notes |
+|---|---|---|
+| Follow / Unfollow | everyone | A button in the thread's header |
+| Mark as read | everyone | Opening it does |
+| Copy link | everyone | The message it's under has Copy link to the message |
+| Close thread | everyone | A button in the thread's header |
+| Lock replies | moderators | |
 
-## Files, images, GIFs and links in a message
+## Pictures, videos and files
 
-| Thing | Rows |
-|---|---|
-| Image | Open ✅ (viewer) · Copy image · Save as… · Copy link · Forward… |
-| File | Open · Show in Finder · Save as… · Copy link |
-| GIF | Add to my GIFs · Copy link · Forward… |
-| Link | Open · Copy link · Hide its preview (author) |
-| Code block | Copy code ✅ · Wrap or don't wrap lines (only for you) |
+A right-click on one in a message, or the Menu key or ⇧F10 on it, opens a menu of its own: these rows, a line, then its message's rows as above. Beside it, it's the message's menu alone. Atop a thread it has only these.
 
-## App or bot (member list › Apps ✅, or a bot's message)
+| Thing | Row | Notes |
+|---|---|---|
+| Picture, sticker | Open ✅ | A press does the same |
+| | Copy image ✅ | |
+| | Save… ✅ | |
+| | Show in folder ✅ · Open in default app ✅ | |
+| | Try again ✅ | First, and with Save… alone, when it couldn't be loaded. While it loads or if it's damaged there's Save… only |
+| | Forward… | A message with an image can't be forwarded yet |
+| Video | Play ✅ / Pause ✅ / Stop loading ✅ · Sound off ✅ / Sound on ✅ · Save… ✅ | What its buttons say then. One that doesn't play here is a file |
+| File | Save… ✅ | |
+| | Open · Show in folder | To build: YAPP doesn't keep where you saved it |
+| Voice message | | To build: a right-click opens the message's menu |
 
-Profile (what it does, what it may do) · Its commands · Mute its messages for me · (admins) Its permissions · Turn off · Remove from the workspace.
+## The opened picture
+
+Right-click anywhere in the viewer, or the Menu key or ⇧F10. The press that closes the menu does nothing else, so it can't close the viewer.
+
+| Group | Row | Shows when |
+|---|---|---|
+| Look | Actual size (1) ✅ / Fit to window (0) ✅ | It's here, and there's something to switch to |
+| | Zoom in (+) · Zoom out (−) | To build, with the buttons for them |
+| The file | Copy image (⌘C) ✅ · Save… ✅ · Show in folder ✅ · Open in default app ✅ | As in a message, Try again too |
+| Its message | Reply ✅ · Go to the message ✅ · Copy link to the message ✅ | It's in one, which is still there. Reply where you may, and it goes where the picture was seen: the channel, or the thread |
+| Close | Close (Esc) ✅ | Always |
+
+Not there: React, whose picker belongs to the message (Go to the message gets you there), and an address to open in a browser, as files need a sign-in.
+
+## GIFs, links and code in a message
+
+None has a menu of its own yet: a right-click opens the message's.
+
+| Thing | Row | Where you do it today |
+|---|---|---|
+| GIF | Add to my GIFs | The star on it |
+| | Copy link | |
+| | Forward… | The message's menu |
+| Link | Open | A press |
+| | Copy link | |
+| | Hide its preview (author) | Show only the link, in the message's menu |
+| Code block | Copy code | A button on the block |
+| | Wrap or don't wrap lines (only for you) | |
+
+## App or bot (the Details panel › Apps, or a bot's message)
+
+Its row in Details has no menu yet. On its message, its name opens the person menu ✅, without the rows for people alone (friends, call, moderation).
+
+| Row | Who | Where you do it today |
+|---|---|---|
+| Profile (what it does, what it may do) | everyone | View profile ✅ from its message; a press on its row in Details opens its card |
+| Its commands | everyone | On its card |
+| Mute its messages for me | everyone | |
+| Its permissions | admins | Manage app, on its card |
+| Turn off | admins | Manage app, on its card |
+| Remove from the workspace | admins | Manage app, on its card |
 
 ## Empty space
 
-Right-click on empty space in the sidebar: New channel · New voice channel · New conversation ✅ · Invite people. Right-click on empty space in the message list: nothing (it would only repeat the composer).
+Right-click on empty space in the sidebar: nothing yet.
+
+| Row | Who | Where you do it today |
+|---|---|---|
+| New channel · New voice channel | admins | The + beside the channels |
+| New conversation | everyone | The button beside Direct messages |
+| Invite people | who may invite | The workspace's menu |
+
+Right-click on empty space in the message list: nothing (it would only repeat the composer).
 
 ## How to build it
 
@@ -197,8 +292,8 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More is a `ContextMenu` too, so it takes the keys and gives them back as the others do.
-3. Conversation and workspace menus.
-4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md).
-5. Voice channel details: people limit, audio quality.
-6. Files and images: Save as, Copy image, Show in Finder.
-7. Profile details: custom status, pronouns.
+3. ✅ The workspace menu. Conversations still have only the person's menu, and groups none.
+4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md), ✅ move, mute for everyone and disconnect. Focus on their share is left.
+5. Voice channel details: people limit, audio quality. ✅ Who can join, speak, share and use a camera.
+6. ✅ Pictures, videos and files, in a message and opened. GIFs, links, code and voice messages are left.
+7. Profile details: ✅ a status sentence. Pronouns are left.

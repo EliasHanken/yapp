@@ -6,10 +6,14 @@ use std::time::Duration;
 use time::{OffsetDateTime, UtcOffset};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::interactions::ButtonStyle;
-use yapp_protocol::panels::{PageProblem, PanelRow, RowButton, RowIcon, RowTone, SetPanelRequest};
+use yapp_protocol::panels::{
+    PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
+};
+use yapp_protocol::version::LINES;
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
-use super::check;
+use super::runs::still_bar;
+use super::{Sheet, check};
 
 /// A panel's page, built block by block. The app draws it in its own style.
 ///
@@ -145,6 +149,16 @@ impl PanelPage {
         rows.into_iter().fold(self, PanelPage::row)
     }
 
+    /// Text in letters of one width: code, a log, what a program printed. With two sheets or
+    /// more, each gets a tab. None at all adds nothing.
+    pub fn lines(self, sheets: impl IntoIterator<Item = Sheet>) -> PanelPage {
+        let sheets: Vec<_> = sheets.into_iter().map(|sheet| sheet.0).collect();
+        match sheets.is_empty() {
+            true => self,
+            false => self.block(WidgetNode::Lines { sheets }),
+        }
+    }
+
     /// A button. Pressing it runs the [`crate::Bot::button`] of its route: `custom_id`, or
     /// what's before the `:` in it.
     pub fn button(self, custom_id: impl Into<String>, label: impl Into<String>) -> PanelPage {
@@ -193,6 +207,18 @@ impl PanelPage {
             label: label.into(),
             style,
         })
+    }
+
+    /// What the server has to be able to do for its blocks, beyond panels.
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
+        self.content.iter().filter_map(needs)
+    }
+
+    /// Without the blocks a server that can do no more than `features` would refuse.
+    pub(crate) fn for_a_server_with(mut self, features: &[String]) -> PanelPage {
+        let can = |need: &str| features.iter().any(|f| f == need);
+        self.content.retain(|block| needs(block).is_none_or(can));
+        self
     }
 
     fn block(mut self, block: WidgetNode) -> PanelPage {
@@ -278,6 +304,23 @@ impl Row {
         self
     }
 
+    /// It goes on from `from` until `until`, a year at most: the app moves the bar and counts
+    /// down by itself, all of it from this one page. After `until` it says "any moment now",
+    /// and what comes then is yours to send.
+    ///
+    /// The time left is the [`value`](Self::value) if there's none. An app from before this
+    /// shows a [`bar`](Self::bar) that stands still: how far it is now, unless you gave one.
+    pub fn runs(mut self, from: OffsetDateTime, until: OffsetDateTime) -> Row {
+        let runs = Runs {
+            from: in_utc(from),
+            until: in_utc(until),
+        };
+        let still = still_bar(&runs, OffsetDateTime::now_utc());
+        self.0.bar.get_or_insert(still);
+        self.0.runs = Some(runs);
+        self
+    }
+
     /// The row's one button. All rows may have the same `custom_id`.
     pub fn button(self, custom_id: impl Into<String>, label: impl Into<String>) -> Row {
         self.with(RowButton::new(custom_id, label))
@@ -316,6 +359,14 @@ impl Row {
     fn with(mut self, button: RowButton) -> Row {
         self.0.button = Some(button);
         self
+    }
+}
+
+/// The feature a server must have for this block, if it's newer than panels.
+fn needs(block: &WidgetNode) -> Option<&'static str> {
+    match block {
+        WidgetNode::Lines { .. } => Some(LINES),
+        _ => None,
     }
 }
 

@@ -6,27 +6,33 @@
 mod adding;
 mod buttons;
 mod drawing;
+pub(crate) mod lines;
 mod looks;
 mod managing;
+mod moving;
 mod presses;
 mod rows;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use drawing::gives_way;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
+use time::OffsetDateTime;
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::lines::LinesOn;
 use self::looks::Look;
 use self::managing::Act;
+use self::moving::Tick;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
@@ -86,6 +92,8 @@ struct OpenPanel {
     kept_in_view: KeptInView,
     /// Its lists of rows, first to last.
     rows: Vec<RowList>,
+    /// Its blocks of lines, the same way.
+    lines: Vec<LinesOn>,
     /// Its page is asked for, the `n`th time one is.
     asking: Option<u64>,
     /// Something happened since: ask once more after the answer.
@@ -108,6 +116,8 @@ struct OpenPanel {
     going: Option<Going>,
     /// How it's looked at while you try it.
     look: Look,
+    /// When it's drawn again for what moves by itself.
+    tick: Option<Tick>,
 }
 
 impl Panels {
@@ -387,6 +397,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
+            lines: Vec::new(),
             asking: None,
             again: false,
             slow: false,
@@ -399,6 +410,7 @@ impl Shell {
             pressed: None,
             going: None,
             look: Look::default(),
+            tick: None,
         });
         self.ask_for_page(false, cx);
         cx.notify();
@@ -603,7 +615,7 @@ impl Shell {
                 open.failed = None;
                 let before = self.panels.held.remove(&open.key);
                 let had_one = before.is_some();
-                match PanelShows::after(answer, before) {
+                match PanelShows::after(answer, before, OffsetDateTime::now_utc()) {
                     Some(shows) => {
                         self.panels.held.insert(open.key.clone(), shows);
                     }

@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use time::UtcOffset;
 use time::macros::format_description;
+use yapp_lab::making;
 use yapp_lab::panels;
 use yapp_lab::seed::{self, Outcome};
 use yapp_lab::story::{Now, Story};
@@ -15,7 +16,7 @@ struct Cli {
     /// The lab's server, on this machine.
     #[arg(long, env = "YAPP_SERVER")]
     server: String,
-    /// Whose place: club, workplace or dev.
+    /// Whose place: club, workplace, dev or northside.
     #[arg(long, default_value = "club")]
     story: String,
     #[command(subcommand)]
@@ -33,14 +34,41 @@ enum Cmd {
         #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
         utc_offset: UtcOffset,
     },
+    /// Add channels to a community that's there already, with what was said in them, and print
+    /// which. What's there stays as it is.
+    AddRooms {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        /// As for `seed`.
+        #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
+        utc_offset: UtcOffset,
+        #[arg(required = true)]
+        rooms: Vec<String>,
+    },
+    /// Print the community's channels.
+    Rooms,
+    /// Make a panel as its owner, the way people make their own, and print the code that links
+    /// a folder to it.
+    MakePanel {
+        #[arg(long)]
+        channel: String,
+        name: String,
+    },
+    /// Show a panel that was made to everyone, once its program runs, and use it as the story
+    /// says.
+    ShowPanel {
+        #[arg(long)]
+        channel: String,
+        name: String,
+    },
     /// Print the username of the community's owner.
     Owner,
     /// Print the community's name.
     Place,
     /// Add YAPP's own bots.
     Bots,
-    /// Make two channels of made-up panels for the sandbox: good ones, and one in each state
-    /// without a page.
+    /// Make channels of made-up panels for the sandbox: good ones, some with lines, and
+    /// one in each state without a page.
     Panels {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
@@ -133,6 +161,29 @@ async fn main() -> Result<()> {
                 Outcome::AlreadyThere => println!("{name} is there already"),
             }
         }
+        Cmd::AddRooms {
+            database_url,
+            utc_offset,
+            rooms,
+        } => {
+            let db = sqlx::PgPool::connect(&database_url)
+                .await
+                .context("the showcase's database")?;
+            let now = Now::at(utc_offset);
+            let made = seed::add_rooms(&cli.server, &db, &story, now, &rooms).await?;
+            made.iter().for_each(|room| println!("{room}"));
+        }
+        Cmd::Rooms => story.channels.iter().for_each(|c| println!("{}", c.name)),
+        Cmd::MakePanel { channel, name } => {
+            println!(
+                "{}",
+                making::make_panel(&cli.server, &story, &channel, &name).await?
+            );
+        }
+        Cmd::ShowPanel { channel, name } => {
+            let pressed = making::show_panel(&cli.server, &story, &channel, &name).await?;
+            println!("#{channel}: {name} on a tab, pressed {pressed} times");
+        }
         Cmd::Owner => println!("{}", story.owner().name),
         Cmd::Place => println!("{}", story.community.name),
         Cmd::Use {
@@ -167,8 +218,11 @@ async fn main() -> Result<()> {
                 .context("the sandbox's database")?;
             let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
             let how = if made { "" } else { " already" };
-            let (good, states, private) = (panels::GOOD, panels::STATES, panels::PRIVATE);
-            println!("panels: in #{good} and #{states}, and some to add in {private}{how}");
+            let (good, lines, moving) = (panels::GOOD, panels::LINES, panels::MOVING);
+            let (states, private) = (panels::STATES, panels::PRIVATE);
+            println!(
+                "panels: in #{good}, #{lines}, #{moving} and #{states}, and some to add in {private}{how}"
+            );
         }
         Cmd::PanelsBot { at } => {
             panels::bot::run(&cli.server, &at.owner, &at.workspace).await?;

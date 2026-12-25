@@ -124,6 +124,8 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
   webrtc::AudioTransport* audio_transport_;
   const webrtc::Environment& env_;
   bool playing_{false};
+  // YAPP patch: whether silence goes out as if it were recorded.
+  bool recording_{false};
   bool initialized_{false};
 };
 }  // namespace livekit_ffi

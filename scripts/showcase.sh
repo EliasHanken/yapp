@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# The showcase: a throwaway YAPP with three made-up places to walk through, and bots in them
-# that really do something. A club with a game server you can break, a small company, and
-# people who build a rocket. Everyone in it is made up, and so is the rocket. Its bots are in
-# examples/, to copy. See docs/testing-on-screen.md.
+# The showcase: a throwaway YAPP with four made-up places to walk through, and bots in them
+# that really do something. A club with a game server you can break, a small company, people
+# who build a rocket, and friends who run machines. Everyone in it is made up, and so is the
+# rocket. Its bots are in examples/, to copy. See docs/testing-on-screen.md.
 #
 # Usage:
 #   scripts/showcase.sh                    up, then app
-#   scripts/showcase.sh up                 build and start all of it; the first time, seed
+#   scripts/showcase.sh up                 build and start all of it; the first time, seed.
+#                                          A place or a room that's new since then is added,
+#                                          and those that are there stay as they are
 #   scripts/showcase.sh build              only build all of it, the app too: with YAPP_BUILT=1
 #                                          the others then start without cargo
-#   scripts/showcase.sh app [person]       open the app as mira (who owns all three places) or
+#   scripts/showcase.sh app [person]       open the app as mira (who owns all four places) or
 #                                          someone else, for a second person in a call
 #   scripts/showcase.sh look <steps> <folder> [person]
 #                                          do a file of steps in the app without a window,
@@ -18,8 +20,14 @@
 #                                          while the app is open (they do, without a sound)
 #   scripts/showcase.sh status             what's running, and how the machine is
 #   scripts/showcase.sh break crash|hang|disk
-#                                          the game server stops, hangs, or fills its disk
-#   scripts/showcase.sh mend               the machine is well again
+#                                          Mossgate, the club's game server, stops, hangs, or
+#                                          fills its disk
+#   scripts/showcase.sh mend               that machine is well again
+#   scripts/showcase.sh break northside memory|crash|hang|disk|deploy|letters
+#                                          Northside's game runs out of memory, stops or hangs,
+#                                          the disk fills up, the shop gets a bad version, or
+#                                          the program that sends its letters keeps restarting
+#   scripts/showcase.sh mend northside     that machine is well again
 #   scripts/showcase.sh down               stop all of it; the next up goes on from there
 #   scripts/showcase.sh reset              down, then delete its database and files
 #
@@ -50,6 +58,7 @@ db="${YAPP_SHOWCASE_DB:-yapp_showcase}"
 dir="target/$db"
 machine="yapp-showcase-machine-$port"
 machine_port=$((port + 1))
+northside="yapp-showcase-northside-$port"
 media="yapp-showcase-media-$port"
 media_port=$((port + 2))
 case "$port" in 7292 | 7295) echo "showcase: $port is the sandbox's or the lab's" >&2; exit 1 ;; esac
@@ -58,11 +67,15 @@ case "$db" in yapp_sandbox | yapp_lab) echo "showcase: $db isn't the showcase's"
 source scripts/lib/throwaway.sh
 # shellcheck source=scripts/lib/community.sh
 source scripts/lib/community.sh
+# shellcheck source=scripts/lib/northside.sh
+source scripts/lib/northside.sh
 # shellcheck source=scripts/lib/media.sh
 source scripts/lib/media.sh
 
 # ---- the bots of examples/ --------------------------------------------------------------
 
+# The stories whose places there are, in the order they're made.
+stories="club dev workplace northside"
 # Each on a line: its folder in examples/, the story whose place it's in, and the channel its
 # panels go in.
 # Read on a descriptor of its own, or the programs started meanwhile would share it.
@@ -72,12 +85,15 @@ mission-control dev launch-pad
 workshop dev workshop
 build-line dev builds
 front-desk workplace front-desk
+minecraft northside server-room
+harbor northside harbor
 "
 
+# Those of the places of these stories.
 install_examples() {
   local bot story channel id
   while read -r -u 3 bot story channel; do
-    [[ -n "$bot" ]] || continue
+    [[ -n "$bot" && " $* " == *" $story "* ]] || continue
     mkdir -p "$dir/$bot"
     cp "examples/$bot/yapp-app.toml" "$dir/$bot/"
     install_bot "$story" "$dir/$bot"
@@ -89,8 +105,12 @@ install_examples() {
 start_examples() {
   local bot
   export TOUR_FILE="$dir/tour.toml"
+  export MINECRAFT_CONFIG="$dir/minecraft.toml" HARBOR_CONFIG="$dir/harbor.toml"
+  northside_settings "Minecraft on Bo's machine" minecraft >"$MINECRAFT_CONFIG"
+  northside_settings harbor shop database letters nightly-backup >"$HARBOR_CONFIG"
   while read -r -u 3 bot _; do
-    [[ -z "$bot" ]] || start_bot "$bot" "yapp-$bot" "$dir/$bot"
+    # A place that was made by halves may be without its own.
+    [[ ! -f "$dir/$bot/.yapp/bot-token" ]] || start_bot "$bot" "yapp-$bot" "$dir/$bot"
   done 3<<<"$bots"
 }
 
@@ -99,6 +119,51 @@ stop_examples() {
   while read -r -u 3 bot _; do
     [[ -z "$bot" ]] || stop "$dir/$bot.pid"
   done 3<<<"$bots"
+}
+
+# ---- the small panels -------------------------------------------------------------------
+
+# Each on a line: its folder in examples/panels, whose place it's in, its channel, and its name
+# on the tab. They're made as people make their own, and yapp-panel runs them.
+panels="
+football northside football Saturday
+printers northside printers Printers
+"
+
+# Run the panel in folder $1, linked before, or with what follows.
+start_panel() {
+  local folder="$1"
+  shift
+  stop "$dir/panel-$folder.pid"
+  mkdir -p "$dir/panels/$folder"
+  cp "examples/panels/$folder"/panel.* "$dir/panels/$folder/"
+  start "panel-$folder" target/debug/yapp-panel run "$dir/panels/$folder" "$@"
+}
+
+# Those that were made.
+start_panels() {
+  local folder
+  while read -r -u 3 folder _; do
+    [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]] || start_panel "$folder"
+  done 3<<<"$panels"
+}
+
+# Make each whose channel is one of the rooms $2 of story $1, once.
+make_panels() {
+  local folder story channel title code
+  while read -r -u 3 folder story channel title; do
+    [[ -n "$folder" && "$story" == "$1" && " $2 " == *" $channel "* ]] || continue
+    code="$(lab --story "$story" make-panel --channel "$channel" "$title")"
+    start_panel "$folder" --server "$server" --link "$code"
+    lab --story "$story" show-panel --channel "$channel" "$title"
+  done 3<<<"$panels"
+}
+
+stop_panels() {
+  local folder
+  while read -r -u 3 folder _; do
+    [[ -z "$folder" ]] || stop "$dir/panel-$folder.pid"
+  done 3<<<"$panels"
 }
 
 # ---- games ------------------------------------------------------------------------------
@@ -162,6 +227,86 @@ people() {
   esac
 }
 
+# ---- the places -------------------------------------------------------------------------
+
+# $dir/places names the stories whose places are made, and $dir/making those that are being made.
+# Before there were four, all three were made at once.
+missing_places() {
+  local story there="club dev workplace"
+  [[ ! -f "$dir/places" ]] || there="$(tr '\n' ' ' <"$dir/places")"
+  [[ -f "$dir/seeded" ]] || there=""
+  for story in $stories; do
+    [[ " $there " == *" $story "* ]] || echo "$story"
+  done
+}
+
+# Make the places of these stories, with their people and bots. What's there stays as it is.
+make_places() {
+  local games=""
+  if [[ ! -f "$dir/seeded" ]]; then
+    create_owner
+  elif [[ ! -f "$dir/places" ]]; then
+    printf '%s\n' club dev workplace >"$dir/places"
+  fi
+  printf '%s\n' "$@" >"$dir/making"
+  seed "$@"
+  if [[ " $* " == *" club "* ]]; then
+    lab bots
+    lab add-panels --app yapp.game-night --channel mossgate
+    # They play for a while: meanwhile the rest goes on.
+    lab games --utc-offset "$(date +%z)" &
+    games=$!
+    install_watch
+    start_watch
+    put_up mossgate
+    put_up greenhouse
+  fi
+  install_examples "$@"
+  start_examples
+  if [[ " $* " == *" northside "* ]]; then
+    make_panels northside "$(all_rooms)"
+    all_rooms >"$dir/rooms"
+  fi
+  if [[ " $* " == *" workplace "* ]]; then lab --story workplace requests; fi
+  if [[ -n "$games" ]]; then wait "$games"; fi
+  cat "$dir/making" >>"$dir/places"
+  rm "$dir/making"
+  touch "$dir/seeded"
+}
+
+# Northside's, on one line.
+all_rooms() { lab --story northside rooms | paste -sd ' ' -; }
+
+# $dir/rooms names the rooms of Northside that were made, whatever they're called now. Before
+# there were more, it had four.
+missing_rooms() {
+  local room there="general hangout server-room harbor"
+  [[ -f "$dir/places" ]] && grep -qx northside "$dir/places" || return 0
+  [[ ! -f "$dir/rooms" ]] || there="$(<"$dir/rooms")"
+  for room in $(all_rooms); do
+    [[ " $there " == *" $room "* ]] || echo "$room"
+  done
+}
+
+# Add these rooms to Northside, with their people and panels.
+make_rooms() {
+  local made
+  # Two of the rooms' panels are Python programs. Looked for first, so that nothing is begun
+  # that can't be finished.
+  if ! command -v python3 >/dev/null; then
+    echo "$name: Northside's new rooms wait: their panels need python3, which isn't here." \
+      "Nothing was changed; \"$command up\" adds them once it is" >&2
+    return 0
+  fi
+  echo "Northside's new rooms" >"$dir/making"
+  # Not one whose name was taken: that's somebody's own.
+  made="$(lab --story northside add-rooms --utc-offset "$(date +%z)" "$@" | paste -sd ' ' -)"
+  echo "$name: new in Northside: ${made:-nothing}"
+  make_panels northside "$made"
+  all_rooms >"$dir/rooms"
+  rm "$dir/making"
+}
+
 # ---- all of it --------------------------------------------------------------------------
 
 down() {
@@ -169,11 +314,13 @@ down() {
   stop_apps
   stop "$dir/people.pid"
   stop_examples
+  stop_panels
   # Before the machine, or it would say that it lost it.
   stop "$dir/server-watch.pid"
   stop "$dir/bots.pid"
   stop "$dir/server.pid"
   stop_machine
+  stop_box "$northside"
   stop_media
 }
 
@@ -185,7 +332,8 @@ reset() {
 
 build_servers() {
   build yapp-server yapp-cli yapp-lab yapp-server-watch \
-    yapp-tour yapp-mission-control yapp-workshop yapp-build-line yapp-front-desk
+    yapp-tour yapp-mission-control yapp-workshop yapp-build-line yapp-front-desk \
+    yapp-minecraft yapp-harbor yapp-panel
   build_games
 }
 
@@ -215,32 +363,51 @@ up() {
   doing "starting the bots and the game server they watch"
   start_bots
   start_machine
+  start_new_northside
   add_games
-  if [[ -f "$dir/seeded" ]]; then
-    start_watch
-    start_examples
+  local new rooms
+  new="$(missing_places)"
+  rooms="$(missing_rooms)"
+  if [[ -f "$dir/making" ]]; then
+    echo "$name: $(paste -sd ' ' "$dir/making"): only half made, so it's left as it is." \
+      "The rest is fine." >&2
+    if grep -q 'new rooms' "$dir/making"; then
+      # Rooms that are there are skipped by name, so trying again loses nothing.
+      echo "$name: to try again, delete $dir/making and run \"$command up\"." \
+        "\"$command reset\" starts all of it over, and what's in it is gone" >&2
+    else
+      echo "$name: \"$command reset\" starts all of it over" >&2
+    fi
+    new="" rooms=""
+  fi
+  if [[ -f "$dir/seeded" ]]; then start_watch; fi
+  if [[ -n "$new" ]]; then
+    doing "making a place with its people for each of $(paste -sd ' ' - <<<"$new"), only this once"
+    # shellcheck disable=SC2086 # each a word of its own
+    make_places $new
   else
-    doing "making the three places and their people, a minute or two, only this once"
-    create_owner
-    seed club dev workplace
-    lab bots
-    lab add-panels --app yapp.game-night --channel mossgate
-    # They play for a while: meanwhile the rest goes on.
-    lab games --utc-offset "$(date +%z)" &
-    local games=$!
-    install_watch
-    start_watch
-    put_up mossgate
-    put_up greenhouse
-    install_examples
     start_examples
-    lab --story workplace requests
-    wait "$games"
-    touch "$dir/seeded"
+  fi
+  start_panels
+  if [[ -n "$rooms" ]]; then
+    doing "adding new rooms to Northside, only this once"
+    # shellcheck disable=SC2086 # each a word of its own
+    make_rooms $rooms
   fi
   start_people
   status
   echo "$name: open it with $command app"
+}
+
+# Northside's machine, anew if its program is another one than when it started. Its bots wait
+# meanwhile, or they'd say that it's gone.
+start_new_northside() {
+  if box_runs "$northside" && ! diff -rq scripts/showcase/machine "$dir/$northside" >/dev/null; then
+    stop "$dir/minecraft.pid"
+    stop "$dir/harbor.pid"
+    stop_box "$northside"
+  fi
+  start_northside
 }
 
 is_seeded() { [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: $command up"; }
@@ -267,8 +434,16 @@ status() {
   while read -r -u 3 bot _ channel; do
     [[ -z "$bot" ]] || say_running "$bot" "in #$channel, "
   done 3<<<"$bots"
+  while read -r -u 3 bot _ channel _; do
+    [[ -z "$bot" ]] || say_running "panel-$bot" "in #$channel, "
+  done 3<<<"$panels"
   say_running people "while an app is open, "
   say_machine
+  if box_runs "$northside"; then
+    say northside "$northside, a pretend game server and mug shop"
+  else
+    say northside "not running"
+  fi
 }
 
 case "${1:-}" in
@@ -284,8 +459,13 @@ case "${1:-}" in
     echo "showcase: database $db and $dir deleted"
     ;;
   break | mend)
-    machine_runs || fail "the machine isn't running: $command up"
-    on_machine "$@"
+    if [[ "${2:-}" == northside ]]; then
+      box_runs "$northside" || fail "Northside's machine isn't running: $command up"
+      on_northside "$1" "${@:3}"
+    else
+      machine_runs || fail "the machine isn't running: $command up"
+      on_machine "$@"
+    fi
     ;;
   app) app "${2:-}" ;;
   people)

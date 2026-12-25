@@ -87,6 +87,7 @@ pub async fn use_command(
 }
 
 /// Put every panel of the installed app `app` in `channel`, for everyone. Returns their names.
+/// Into a private channel the app is let in first.
 pub async fn add_panels(
     server: &str,
     story: &Story,
@@ -95,7 +96,14 @@ pub async fn add_panels(
 ) -> Result<Vec<String>> {
     let (owner, community) = at_home(server, story).await?;
     let installed = installation(&owner, &community, app).await?;
+    let private = story.channel(channel).is_some_and(|c| c.only.is_some());
     let channel = channel_named(&owner, story, channel).await?.to_string();
+    if private {
+        let bot = installed.bot.id.to_string();
+        owner
+            .set(&["v1", "channels", &channel, "members", &bot])
+            .await?;
+    }
     let widgets = installed.manifest["widgets"].as_array();
     let panels = widgets.into_iter().flatten();
     let mut names = Vec::new();

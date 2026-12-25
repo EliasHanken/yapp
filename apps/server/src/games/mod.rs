@@ -1,9 +1,11 @@
 //! Games (`games.v1`, ADR-0021): those whoever runs the server approved, each kept as one
 //! file, a package ([`yapp_web_game::package`]). Everyone signed in lists and fetches them.
-//! Only the server's own command adds and removes them ([`operator`]).
+//! Only the server's own command adds and removes them ([`operator`]). People sit down at them
+//! in channels, so that others see it and play too ([`seats`]).
 
 pub mod http;
 pub mod operator;
+pub mod seats;
 
 use axum::body::Body;
 use axum::http::HeaderMap;

@@ -11,6 +11,7 @@ use axum::routing::{delete, get, patch, post, put};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
@@ -57,6 +58,9 @@ pub struct Config {
     /// pinning, reminders, invite links, new channels and workspaces, who is in a private
     /// channel. Far more than anyone does by hand.
     pub changes: (usize, Duration),
+    /// How often one person may ask for the lines of panels' live sheets, on all their devices:
+    /// eight sheets once a minute, and those of them that fell behind again and again.
+    pub line_looks_per_user: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
     /// it reconnect and close the next, without end.
@@ -95,6 +99,8 @@ pub struct Config {
     pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// How long a seat at a game outlives its device's dropped connection.
+    pub game_seat_grace: Duration,
     /// How long a temporary room stays with nobody in voice in it, and how often the open
     /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
     pub room_empty_for: Duration,
@@ -114,7 +120,7 @@ pub struct Config {
     /// How long after its start the server waits for people still in a call to take their
     /// seats back ([`crate::voice::restart`]).
     pub voice_reclaim: Duration,
-    /// How often what everyone in a call may do is read again, whatever has or hasn't
+    /// How often what everyone in a call, or at a game, may do is read again, whatever has or hasn't
     /// told us of a change ([`crate::voice::rights`]).
     pub voice_recheck: Duration,
     /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
@@ -166,6 +172,9 @@ pub struct Config {
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
     /// (`voice.aside.v1`): everyone who sees the call is told of each.
     pub asides_per_user: (usize, Duration),
+    /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
+    /// reads the channel is told of each. Getting up is never limited.
+    pub game_seats_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -248,6 +257,7 @@ impl Default for Config {
             new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
             changes: (60, Duration::from_secs(60)),
+            line_looks_per_user: (120, Duration::from_secs(60)),
             gateways_per_account: 20,
             // Everyone behind one address may reconnect at once after a restart; each
             // waits only a moment.
@@ -265,6 +275,7 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            game_seat_grace: crate::games::seats::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
             looks_every: crate::looks::operator::TOLD_EVERY,
@@ -299,6 +310,7 @@ impl Default for Config {
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
+            game_seats_per_user: (20, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -368,12 +380,14 @@ pub struct AppState {
     pub wave_limiter: Arc<LoginLimiter>,
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
+    pub line_look_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
     pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
+    pub game_seat_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -395,6 +409,8 @@ pub struct AppState {
     pub panel_lookers: Arc<crate::apps::panels::Lookers>,
     /// The channels whose people are being told of its panels.
     pub panel_rounds: Arc<crate::apps::panels::Rounds>,
+    /// Who looks at which live sheet, and its newest lines.
+    pub watched: Arc<crate::apps::panels::Watched>,
     /// The process that runs YAPP's own bots, if this start let one in.
     pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
@@ -517,6 +533,10 @@ impl AppState {
                 config.reports_per_user.1,
             )),
             change_limiter: Arc::new(LoginLimiter::new(config.changes.0, config.changes.1)),
+            line_look_limiter: Arc::new(LoginLimiter::new(
+                config.line_looks_per_user.0,
+                config.line_looks_per_user.1,
+            )),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
@@ -541,6 +561,10 @@ impl AppState {
             aside_limiter: Arc::new(LoginLimiter::new(
                 config.asides_per_user.0,
                 config.asides_per_user.1,
+            )),
+            game_seat_limiter: Arc::new(LoginLimiter::new(
+                config.game_seats_per_user.0,
+                config.game_seats_per_user.1,
             )),
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
@@ -601,6 +625,7 @@ impl AppState {
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
             panel_rounds: Arc::default(),
+            watched: Arc::default(),
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
@@ -625,7 +650,24 @@ impl AppState {
     /// anyone now in a voice channel they can't read leaves it.
     pub async fn access_changed(&self, users: &[yapp_domain::UserId]) {
         self.hub.access_changed(users);
+        self.recheck_seats(users).await;
+    }
+
+    /// `session` was signed out: its connections close, and it leaves calls, games and panels'
+    /// live lines now.
+    pub fn revoke_session(&self, session: yapp_domain::SessionId) {
+        self.hub.revoke_session(session);
+        crate::apps::panels::session_over(self, session);
+    }
+
+    /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
+    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), and before a
+    /// panel's live lines ([`crate::apps::panels::recheck_lines`]).
+    pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
+        // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
+        crate::games::seats::recheck(self, users).await;
+        crate::apps::panels::recheck_lines(self, users).await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -674,12 +716,12 @@ impl AppState {
 
     /// Count one small change by `user` ([`Config::changes`]), or refuse it.
     pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
-        self.change_limiter.check(&user.to_string()).map_err(|r| {
-            crate::error::AppError::RateLimited {
-                retry_after_s: r.0,
-                limit: None,
-            }
-        })
+        limit_unnamed(&self.change_limiter, user)
+    }
+
+    /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.
+    pub fn limit_looks(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.line_look_limiter, user)
     }
 
     /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
@@ -726,6 +768,7 @@ impl AppState {
             RateLimitKind::Sounds => &self.sound_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::Asides => &self.aside_limiter,
+            RateLimitKind::Games => &self.game_seat_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -740,6 +783,17 @@ impl AppState {
         self.gateway_tasks
             .load(std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// Count one thing `user` did, or refuse it.
+fn limit_unnamed(
+    limiter: &LoginLimiter,
+    user: yapp_domain::UserId,
+) -> Result<(), crate::error::AppError> {
+    (limiter.check(&user.to_string())).map_err(|r| crate::error::AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    })
 }
 
 /// The HTTP router.
@@ -918,6 +972,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
         .route("/v1/games", get(crate::games::http::list))
+        .route(
+            "/v1/games/seat",
+            put(crate::games::http::sit).delete(crate::games::http::get_up),
+        )
+        .route("/v1/workspaces/{id}/games", put(crate::games::http::switch))
         .route(
             "/v1/games/{id}/packages/{digest}",
             get(crate::games::http::package),
@@ -1113,6 +1172,12 @@ pub fn router(state: AppState) -> Router {
             get(apps::panel_page)
                 .patch(apps::change_panel)
                 .delete(apps::remove_panel),
+        )
+        .route(
+            "/v1/channels/{id}/panels/{installation}/{panel_id}/lines/{sheet}",
+            get(apps::panel_lines)
+                .put(apps::open_panel_lines)
+                .delete(apps::leave_panel_lines),
         )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
@@ -1517,6 +1582,10 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             put(apps::bot_set_panel).delete(apps::bot_clear_panel),
         )
         .route(
+            "/v1/bot/channels/{id}/panels/{panel_id}/lines/{sheet}",
+            post(apps::bot_send_lines).layer(DefaultBodyLimit::max(LINES_SENT_BYTES)),
+        )
+        .route(
             "/v1/bot/storage/{key}",
             get(apps::bot_stored)
                 .put(apps::bot_store)
@@ -1693,6 +1762,7 @@ async fn spawn_inner(
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
+    crate::apps::panels::spawn_lines_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());

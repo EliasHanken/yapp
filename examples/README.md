@@ -12,6 +12,9 @@ you want, and tell your AI what to change. They use only what everyone has: the 
 | [`build-line`](build-line) | Pretend builds, what's red, who fixes it | Work that sometimes needs a person |
 | [`front-desk`](front-desk) | What people need, and who's on it | A list that people share |
 | [`server-watch`](server-watch) | How a server or a website is, in one message | Keeping an eye on something real |
+| [`minecraft`](minecraft) | A game server: who plays, why it went down, and what brings it back | A game or a program of yours |
+| [`harbor`](harbor) | A rented server: what runs on it, restarts, new versions | Several programs on one machine |
+| [`machine`](machine) | Not a bot: asks a machine how it is, reads its logs, restarts things | Bots for a machine of yours |
 | [`demo-bot`](demo-bot) | Dice, reminders and a daily standup | Commands ([the guide](../docs/guides/first-bot.md)) |
 | [`lantern`](lantern) | A word game with a new word every day | A web game |
 

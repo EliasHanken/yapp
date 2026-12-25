@@ -59,7 +59,8 @@ pub use friends::{
     FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
 };
 pub use game::{
-    GameDigest, GameDigestError, GameLabel, GameLabelError, MAX_GAME_LABEL_CHARS, MAX_GAMES,
+    GameDigest, GameDigestError, GameLabel, GameLabelError, MAX_GAME_LABEL_CHARS, MAX_GAME_SEATS,
+    MAX_GAMES,
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,
@@ -115,7 +116,7 @@ pub use text::{
     MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_ROLE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS,
     MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, RoleName, RoleNameError, Username,
     UsernameError, WorkspaceName, WorkspaceNameError, has_hidden_characters,
-    without_hidden_characters,
+    with_hidden_characters_written_out, without_hidden_characters,
 };
 pub use tone::Tone;
 pub use welcome::{

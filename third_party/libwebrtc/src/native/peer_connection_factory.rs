@@ -346,6 +346,16 @@ impl PeerConnectionFactory {
         self.sys_handle.audio_device().adm_recording_enabled()
     }
 
+    /// YAPP patch: silence in place of the microphone, whose device stays closed.
+    pub fn set_adm_recording_silent(&self, silent: bool) {
+        self.sys_handle.audio_device().set_adm_recording_silent(silent)
+    }
+
+    /// YAPP patch: whether that's asked for now.
+    pub fn adm_recording_silent(&self) -> bool {
+        self.sys_handle.audio_device().adm_recording_silent()
+    }
+
     /// Control whether ADM playout (speakers) is enabled.
     ///
     /// When disabled (default), playout uses synthetic mode - remote audio is

@@ -195,6 +195,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         everyone_starts_rooms: false,
         everyone_makes_events: false,
         link_cards_off: false,
+        games_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
         soundboard: false,

@@ -13,6 +13,7 @@ use crate::channel_events::EventChange;
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
+use crate::live_lines::LinesPart;
 use crate::panels::PanelWent;
 use crate::polls::PollChange;
 use crate::profile::StatusTextDto;
@@ -220,6 +221,23 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         by: UserId,
         sound_id: yapp_domain::SoundId,
+    },
+    /// Sent after the voice snapshot (`games.together.v1`, see [`crate::game_seats`]), and
+    /// again when you gain a channel: everyone who sits at a game in a channel you read. It
+    /// replaces everything you held.
+    #[serde(rename = "game.snapshot")]
+    GameSnapshot {
+        seats: Vec<crate::game_seats::GameSeatDto>,
+    },
+    /// Someone, maybe you, sat down at a game in a channel you read, or took another one
+    /// there: it replaces their seat.
+    #[serde(rename = "game.joined")]
+    GameJoined(crate::game_seats::GameSeatDto),
+    /// They don't play in that channel any more. It doesn't say why.
+    #[serde(rename = "game.left")]
+    GameLeft {
+        user_id: UserId,
+        channel_id: ChannelId,
     },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
@@ -440,6 +458,36 @@ pub enum ServerFrame {
         panel_id: String,
         rev: u64,
     },
+    /// New lines on a panel's live sheet (`lines.live.v1`, [`crate::live_lines`]). Sent only to
+    /// devices that look at it, and left out rather than queued for one that falls behind: it
+    /// sees that by the numbers, and asks for what it missed.
+    #[serde(rename = "panel.lines")]
+    PanelLines {
+        channel_id: ChannelId,
+        installation_id: InstallationId,
+        panel_id: String,
+        sheet: String,
+        run: u64,
+        #[serde(flatten)]
+        part: LinesPart,
+        /// Of the list of who looks, as in [`Self::PanelWatching`]. Higher than that of the list
+        /// the app has: it missed one, if that doesn't come right after, and asks again.
+        watching_rev: u64,
+    },
+    /// Who looks at a panel's live sheet changed (`lines.live.v1`). Sent to those who do; without
+    /// you in it, you don't look any more: ask again to hear why. Left out like lines for a device
+    /// that falls behind, but for the one that says you're out.
+    #[serde(rename = "panel.watching")]
+    PanelWatching {
+        channel_id: ChannelId,
+        installation_id: InstallationId,
+        panel_id: String,
+        sheet: String,
+        watching: Vec<UserId>,
+        /// The number of this list. They may come out of order, also with the answer to a question:
+        /// an app keeps the one with the highest number, and drops the others.
+        watching_rev: u64,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -559,6 +607,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.disconnected",
     "voice.rights",
     "voice.sound",
+    "game.snapshot",
+    "game.joined",
+    "game.left",
     "terminal.watchers",
     "terminal.unwatched",
     "typing.started",
@@ -600,6 +651,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "widgets.changed",
     "panels.changed",
     "panel.changed",
+    "panel.lines",
+    "panel.watching",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

@@ -11,9 +11,9 @@ pub mod page;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use yapp_bot::types::ChannelId;
 use yapp_bot::{Bot, Client, Interaction, Panel, Result};
 
@@ -68,7 +68,7 @@ struct Control {
 type Flights = Arc<Mutex<HashMap<ChannelId, Flight>>>;
 
 /// What a button does to the flight.
-type Act = fn(&mut Flight, &Interaction, Instant) -> std::result::Result<(), No>;
+type Act = fn(&mut Flight, &Interaction, OffsetDateTime) -> std::result::Result<(), No>;
 
 /// The bot on `client`.
 pub fn bot(client: Client) -> Bot {
@@ -78,7 +78,7 @@ pub fn bot(client: Client) -> Bot {
         let flight = lock(&shown).entry(channel).or_default().clone();
         async move {
             let log: Log = client.stored(&log_of(channel)).await?.unwrap_or_default();
-            Ok(page::page(&flight, &log, Instant::now()))
+            Ok(page::page(&flight, &log, OffsetDateTime::now_utc()))
         }
     });
     let control = Control {
@@ -115,7 +115,7 @@ impl Control {
             let mut flights = lock(&self.flights);
             let flight = flights.entry(channel).or_default();
             let before = flight.liftoff();
-            let done = act(flight, &pressed, Instant::now());
+            let done = act(flight, &pressed, OffsetDateTime::now_utc());
             (done, flight.liftoff().filter(|_| before.is_none()))
         };
         self.panel.changed(channel);
@@ -129,7 +129,7 @@ impl Control {
     }
 
     /// A new page every few seconds until the flight that lifts off at `liftoff` is over.
-    async fn fly(self, channel: ChannelId, liftoff: Instant) {
+    async fn fly(self, channel: ChannelId, liftoff: OffsetDateTime) {
         loop {
             let (phase, wait) = {
                 let mut flights = lock(&self.flights);
@@ -137,7 +137,7 @@ impl Control {
                 if flight.liftoff() != Some(liftoff) {
                     return;
                 }
-                let now = Instant::now();
+                let now = OffsetDateTime::now_utc();
                 flight.go_on(now);
                 (flight.phase(), flight.next_page(now))
             };

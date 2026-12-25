@@ -169,10 +169,25 @@ cargo build --profile dist -p yapp-desktop --example drawing --features drawing-
 ```
 
 It lays out and paints the whole chat 1,200 times while scrolling, 1,200 times standing
-still and through 200 channel switches, then makes 50 profile pictures small, and prints the
-middle, 95th percentile and slowest of each. Nothing is shown, and what the graphics card
+still and through 200 channel switches, then makes 50 profile pictures small and scrolls
+through lines on a panel, and prints the middle, 95th percentile and slowest of each. Nothing is shown, and what the graphics card
 does isn't in it (`apps/desktop-gpui/src/drawing_bench.rs`). On a Mac, `time -l` adds the
 instructions, which hardly move with what else the computer is doing; the times do, so run
 the builds in turns, each on a fresh copy of the fixture.
+
+`drawing lines` does only the lines on a panel, and needs no fixture: 60 letters by 14 rows,
+scrolling by a line a frame, 1,200 frames each. On 2026-12-25, a release build on a busy Mac
+(load 7), the processor's work alone:
+
+| Sheet | Middle | 95th percentile | Slowest | Over 4 ms |
+|---|---|---|---|---|
+| 200 lines, plain | 0.119 ms | 0.222 ms | 1.018 ms | 0 |
+| 200 lines, a new colour every 4 letters | 0.175 ms | 0.305 ms | 0.760 ms | 0 |
+| 2,000 lines, plain | 0.136 ms | 0.240 ms | 0.428 ms | 0 |
+| 2,000 lines, a new colour every 4 letters | 0.180 ms | 0.301 ms | 0.429 ms | 0 |
+| 200 lines of Chinese characters, no two the same | 0.079 ms | 3.560 ms | 6.194 ms | 38 |
+
+The last is made up: a font is looked for once for each character, and 60 new ones come in
+with a line. Page Down onto a whole box of them wasn't measured.
 
 The CPU unit was checked by hand: a busy loop reads about 100% of one core.

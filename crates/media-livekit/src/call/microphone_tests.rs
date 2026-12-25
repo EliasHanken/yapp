@@ -418,7 +418,7 @@ async fn a_reconnect_is_in_line(me: &LocalParticipant) {
 }
 
 /// The same with nobody looking after it, to have a look at it.
-async fn send_it_unasked(you: &Placed) {
+pub(super) async fn send_it_unasked(you: &Placed) {
     you.call.keeper.abort();
     publish_across_a_reconnect(you, std::future::ready(())).await;
     you.wait(|you| you.call.room.connection_state() == ConnectionState::Connected)
@@ -427,7 +427,7 @@ async fn send_it_unasked(you: &Placed) {
 }
 
 /// Look after your microphone from here on, as a call does; what's said of it.
-fn keep(you: &Placed) -> (JoinHandle<()>, mpsc::UnboundedReceiver<CallEvent>) {
+pub(super) fn keep(you: &Placed) -> (JoinHandle<()>, mpsc::UnboundedReceiver<CallEvent>) {
     let (events, said) = CallEvents::channel();
     let microphone = you.call.microphone.clone();
     microphone.look();
@@ -747,4 +747,56 @@ async fn without_the_right_to_speak_the_microphone_isnt_missing() {
         assert_eq!(standing(&room, "none"), expected, "{sources:?}");
         room.close().await.unwrap();
     }
+}
+
+/// Muted while your share's sound is sent, the engine goes on recording for that track: from
+/// no microphone then, also once the call is over and the room isn't left yet. No test has a
+/// microphone: this goes by what the device module is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn muted_beside_a_shares_sound_no_microphone_records() {
+    use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+
+    let _turn = turn().await;
+    let _alone = device_alone().await;
+    let Some(media) = livekit() else {
+        return;
+    };
+    let sources = [MediaSource::Microphone, MediaSource::ScreenShareAudio];
+    let pass = pass(&media, ChannelId::new(), &sources);
+    let connected = Room::connect(&pass.url, &pass.token, RoomOptions::default());
+    let room = connected.await.unwrap().0;
+    let runtime = LkRuntime::instance();
+    let is_closed = || runtime.pc_factory().adm_recording_silent();
+
+    let track = LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Device);
+    let (gate, told) = (Gate::default(), Arc::new(|_| {}));
+    let in_silence = Some(device_in_silence());
+    let microphone = InCall(Microphone::new(track, gate, false, true, told, in_silence));
+    let me = room.local_participant();
+    let usual = LocalTrack::Audio(microphone.track());
+    (me.publish_track(usual, microphone_publish_options()).await).unwrap();
+    let sound = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 1000);
+    let sound = LocalAudioTrack::create_audio_track("screen_audio", RtcAudioSource::Native(sound));
+    let options = TrackPublishOptions {
+        source: TrackSource::ScreenshareAudio,
+        ..Default::default()
+    };
+    let published = me.publish_track(LocalTrack::Audio(sound.clone()), options);
+    published.await.unwrap();
+    assert!(!sound.is_muted() && sound.is_enabled(), "the sound is sent");
+
+    assert!(is_closed(), "muted");
+    microphone.send(true);
+    assert!(!is_closed());
+    microphone.send(false);
+    assert!(is_closed(), "muted again");
+    microphone.send(true);
+    drop(microphone);
+    assert!(is_closed(), "the call is over");
+    assert_eq!(
+        runtime.pc_factory().recording_devices(),
+        0,
+        "none was looked for"
+    );
+    room.close().await.unwrap();
 }

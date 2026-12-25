@@ -192,7 +192,9 @@ impl Prepared {
             Ok((video, (turn, cuts)))
         };
         let ((turn, cuts), prepared) = Prepared::with(file, read)?;
-        let cuts = cuts.ok_or(Refused::Failed("it's put together from several parts"))?;
+        // Trying again won't help: it can only be saved.
+        let joined = || Refused::Here("it's put together from several parts".into());
+        let cuts = cuts.ok_or_else(joined)?;
         let changes = apart::Changes { turn, cuts };
         let apart = Some(Arc::new(apart::Kept::new(program, changes)));
         Ok(Prepared { apart, ..prepared })

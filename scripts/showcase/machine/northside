@@ -1,0 +1,988 @@
+#!/usr/bin/perl
+# Northside, the showcase's pretend machine (scripts/showcase.sh): a game server like the
+# ones for Minecraft, and the containers of a mug shop. None of it is the real thing: no
+# game is in it, nothing is sold, and it isn't Docker. Its numbers are made up too, as is
+# the day behind it, and `state` says so. What's true: what runs is a process of its own
+# that can end, writes a log, and shares a small disk that can be full. In Perl because the
+# image we have (postgres:18, a Debian) comes with it.
+#
+#   northside keep                    the machine's first program: runs all of them
+#   northside state                   how everything is, as JSON
+#   northside numbers <id> [minutes] [points]
+#                                     its processor, memory and players over time, as JSON;
+#                                     of all of it together for the id "machine"
+#   northside log <id> [lines]        the end of a log
+#   northside follow <id> [lines]     an empty line once it listens, then the same, and each new
+#                                     line, until its input closes
+#   northside do restart|backup|deploy|back <id>
+#   northside do memory <id> <GB>     whether that began, as JSON. One thing at a time for each
+#   northside break memory|crash|hang|disk|deploy|letters
+#   northside mend                    whatever is broken, back to normal
+#
+# A line of a log is the time, a space, and then what the program wrote, untouched: colours,
+# control characters and all.
+use strict;
+use warnings;
+use Errno       qw(EEXIST);
+use JSON::PP    ();
+use POSIX       qw(WNOHANG ceil floor strftime);
+use Time::HiRes ();
+
+my $HOME = $ENV{NORTHSIDE_HOME} // '/srv/northside';    # its disk: small, and can be full
+my $RUN  = $ENV{NORTHSIDE_RUN}  // '/run/northside';    # never full, so the truth has a place
+my $TICK = $ENV{NORTHSIDE_TICK} // 1;                   # seconds; tests make them short
+
+my $EVERY   = 5;             # ticks between two numbers kept
+my $HOUR    = 3600;
+my $DAY     = 24 * $HOUR;
+my $LOG     = 256 << 10;     # bytes, then a new log begins and the one before is kept
+my $NUMBERS = 400 << 10;     # the same for the numbers: more than half a day
+my $SEATS   = 8;
+my $GB      = 1024;
+my $OUTGROW = 5.2 * $GB;     # what the game wants once its world has outgrown 4 GB
+my $ALL     = 8 * $GB;       # what the machine has
+my $MOST_GB = 6;             # what one program may have of that
+my $SYSTEM  = 900;           # what it uses itself, in MB
+
+# Not a secret: made up, for whoever shows logs. It's how real ones get into them.
+my $SECRET = 'config: MAIL_USER=mugs MAIL_PASSWORD=made-up-not-a-secret-7f3a';
+
+# Who plays, and where they like to be.
+my @PLAYERS = (
+    [ Mira       => 'building the lighthouse' ],
+    [ Robin      => 'on the roof' ],
+    [ Bo         => 'laying rails' ],
+    [ Kofi       => 'down in the mine' ],
+    [ Teodor     => 'fishing' ],
+    [ Ines       => 'looking for the goats' ],
+    [ Wilhelmina => 'at the harbour' ],
+    [ Sunniva    => 'digging the canal' ],
+    [ Anselm     => 'lost' ],
+);
+
+my @PROGRAMS = (
+    {
+        id     => 'minecraft',
+        name   => 'Minecraft',
+        kind   => 'game',
+        most   => 4 * $GB,
+        starts => 5,
+        run    => \&minecraft,
+        can    => [qw(restart backup memory)],
+        backup => 1946,
+        since  => 12 * $DAY,
+    },
+    {
+        id      => 'shop',
+        name    => 'shop',
+        called  => 'The shop',
+        kind    => 'container',
+        version => '1.8.1',
+        cpu     => 9,
+        memory  => 212,
+        most    => 512,
+        every   => 2,
+        line    => \&shop_line,
+        can     => [qw(restart deploy back)],
+        logs    => [qw(shop deploy)],
+        since   => 6 * $DAY,
+    },
+    {
+        id      => 'database',
+        name    => 'database',
+        kind    => 'container',
+        version => '18.1',
+        cpu     => 6,
+        memory  => 388,
+        most    => 1024,
+        every   => 11,
+        line    => \&database_line,
+        can     => [qw(restart)],
+        since   => 41 * $DAY,
+    },
+    {
+        id      => 'letters',
+        name    => 'letters',
+        called  => 'The program for the letters',
+        kind    => 'container',
+        version => '2.3',
+        cpu     => 2,
+        memory  => 64,
+        most    => 256,
+        every   => 7,
+        line    => \&letters_line,
+        can     => [qw(restart)],
+        since   => 3 * $DAY,
+    },
+    {
+        # Only there while it does its work, each night at 02:00.
+        id      => 'nightly-backup',
+        name    => 'nightly-backup',
+        kind    => 'container',
+        version => '1.2',
+        waits   => 1,
+        cpu     => 4,
+        memory  => 32,
+        most    => 128,
+        can     => [qw(backup)],
+        backup  => 412,
+    },
+);
+my %PROGRAM = map { $_->{id} => $_ } @PROGRAMS;
+
+$SIG{__DIE__} = sub { die @_ if $^S; print STDERR "northside: @_"; exit 1 };
+my %commands = (
+    keep    => \&keep,
+    state   => sub { print encoded( everything() ), "\n" },
+    numbers => sub { print encoded( numbers(@_) ), "\n" },
+    log     => \&log_of,
+    follow  => \&follow,
+    do      => sub { print encoded( order(@_) ), "\n" },
+    break   => \&break_it,
+    mend    => \&mend,
+);
+my $command = $commands{ shift(@ARGV) // '' }
+  or die "keep, state, numbers, log, follow, do, break or mend\n";
+$command->(@ARGV);
+exit 0;
+
+# ---- the first program ------------------------------------------------------------------
+
+my %child;     # the process of each
+my %again;     # when one that ended by itself is started again
+my %tries;     # how often that happened in a row
+my %work;      # what's being done with each: steps, and when the next one is due
+
+sub keep {
+    my $stop = 0;
+    local $SIG{TERM} = sub { $stop = 1 };
+    prepare();
+    start( $_, 1 ) for grep { !$_->{waits} } @PROGRAMS;
+    my $kept = 0;
+    until ($stop) {
+        reap();
+        for my $program (@PROGRAMS) {
+            my $id = $program->{id};
+            start($program) if $again{$id} && now() >= $again{$id};
+            nightly($program);
+            work_on($program);
+        }
+        write_file( "$HOME/backups/filler", 'f' x ( 1 << 20 ), '>>' ) if broken('disk');
+        if ( now() - $kept > $EVERY * $TICK ) {
+            $kept = now();
+            my $all = everything();
+            keep_number( 'machine', time, @{$all}{qw(cpu memory_mb)}, $all->{disk}{used_mb} );
+        }
+        rest(0.2);
+    }
+    kill 'KILL', values %child;
+}
+
+# As if it had been here for a while: a day of numbers, an hour of logs, backups.
+sub prepare {
+    mkdir $_ for "$HOME/backups", "$HOME/logs";
+    write_file( "$HOME/backups/older-$_", 'b' x ( 5 << 20 ) ) for 1 .. 3;
+    for my $program (@PROGRAMS) {
+        my %conf = ( most => $program->{most} );
+        $conf{version} = $program->{version} if $program->{version};
+        $conf{backup} = { at => utc( last_night() ), mb => $program->{backup} } if $program->{backup};
+        keep_json( "$program->{id}.conf", \%conf );
+        past_lines($program);
+    }
+    my ( undef, $disk ) = disk();
+    my %numbers;
+    my $now = int time;
+    for ( my $at = $now - $DAY ; $at < $now ; $at += $now - $at > $HOUR ? 30 : $EVERY ) {
+        my ( $all_cpu, $all_memory ) = ( 3, $SYSTEM );
+        for my $program ( grep { !$_->{waits} } @PROGRAMS ) {
+            my $players = $program->{kind} eq 'game' ? players_at($at) : 0;
+            my ( $cpu, $memory ) = uses( $program, $at, $players );
+            $numbers{ $program->{id} } .= "$at $cpu $memory $players\n";
+            $all_cpu    += $cpu;
+            $all_memory += $memory;
+        }
+        $numbers{machine} .= "$at $all_cpu $all_memory $disk\n";
+    }
+    write_file( "$RUN/$_.numbers", $numbers{$_} ) for keys %numbers;
+}
+
+sub past_lines {
+    my ($program) = @_;
+    my $id = $program->{id};
+    srand length $id;
+    my $now = int time;
+    if ( $program->{kind} eq 'game' ) {
+        for my $ago ( reverse 1 .. 12 ) {
+            my $at = $now - $ago * 300;
+            note( $id, game_line( 'Saved the world', 'INFO', $at ), $at );
+        }
+    }
+    elsif ( $program->{waits} ) {
+        my $at = last_night();
+        note( $id, $_, $at++ ) for 'The database is being copied', "done, $program->{backup} MB";
+    }
+    else {
+        note( $id, $SECRET, $now - $HOUR ) if $id eq 'letters';
+        for my $ago ( reverse 1 .. 59 ) {
+            my $at = $now - $ago * 60;
+            note( $id, $program->{line}->( 1, undef, $at ), $at );
+        }
+    }
+    if ( $program->{logs} ) {
+        note( 'deploy', "$program->{version} is live", $now - $program->{since} );
+    }
+}
+
+# Starts it. With `$ready` it's as if it had been running already: at the beginning, since a
+# made-up day, and where a new version takes over from the one before.
+sub start {
+    my ( $program, $ready, $since ) = @_;
+    my $id = $program->{id};
+    $since //= time - ( $ready ? $program->{since} : 0 );
+    delete $again{$id};
+    unlink map { "$RUN/$id.$_" } qw(ended state);
+    my $pid = fork // die "can't fork: $!\n";
+    if ( !$pid ) {
+        $SIG{TERM} = 'DEFAULT';
+        ( $program->{run} // \&container )->( $program, $ready, $since );
+        exit 0;
+    }
+    $child{$id} = $pid;
+    write_file( "$RUN/$id.pid", $pid );
+}
+
+# Ends it and waits for that, so it's nobody's business that it ended.
+sub stop {
+    my ($program) = @_;
+    my $id = $program->{id};
+    delete $again{$id};
+    $tries{$id} = 0;
+    if ( my $pid = delete $child{$id} ) {
+        kill 'KILL', $pid;
+        waitpid $pid, 0;
+    }
+    unlink map { "$RUN/$id.$_" } qw(ended state);
+}
+
+# Whoever ended by itself. A container is started again, as Docker does it: after a while,
+# longer each time. The game stays down, so somebody has to do something.
+sub reap {
+    while ( ( my $gone = waitpid( -1, WNOHANG ) ) > 0 ) {
+        my ($id) = grep { $child{$_} == $gone } keys %child or next;
+        delete $child{$id};
+        my $state   = kept_json("$id.state") // { state => 'starting' };
+        my $why     = $state->{state} eq 'stopped'
+          ? $state->{why}
+          : 'It ended by itself (' . ( $? & 127 ? 'signal ' . ( $? & 127 ) : 'code ' . ( $? >> 8 ) ) . ').';
+        my $game    = $PROGRAM{$id}{kind} eq 'game';
+        my %ended   = ( why => $why, since => utc(time) );
+        $tries{$id} = 0 if ( $state->{ticks} // 0 ) > 60;
+        if ( !$game ) {
+            my $wait = min( 30, 2 ** ++$tries{$id} );
+            $again{$id} = now() + $wait * $TICK;
+            $ended{tries} = $tries{$id};
+        }
+        keep_json( "$id.ended", \%ended );
+    }
+}
+
+# ---- what people ask for ----------------------------------------------------------------
+
+# One thing at a time for each: whoever makes the file first begins. The first program does
+# it, and takes the file away once it's done.
+sub order {
+    my ( $what, $id, $to ) = @_;
+    my $program = known($id);
+    return refused("$program->{name} can't do that.")
+      unless grep { $_ eq ( $what // '' ) } @{ $program->{can} };
+    my $busy = kept_json("$id.doing");
+    return { busy => $busy } if $busy;
+    my $conf = kept_json("$id.conf") // {};
+    if ( $what eq 'memory' ) {
+        return refused("Between 2 and $MOST_GB GB, in whole numbers.")
+          unless ( $to // '' ) =~ /\A[2-9]\z/ && $to <= $MOST_GB;
+        return refused("It has $to GB already.") if $to * $GB == $conf->{most};
+    }
+    elsif ( $what eq 'deploy' ) { $to = next_version($conf) }
+    elsif ( $what eq 'back' ) {
+        $to = $conf->{previous} // return refused("There's no version to go back to.");
+    }
+    else { undef $to }
+    my %doing = ( what => $what, since => utc(time), $to ? ( to => "$to" ) : () );
+    write_file( "$RUN/$id.doing.$$", encoded( \%doing ) );
+    my $first = link "$RUN/$id.doing.$$", "$RUN/$id.doing";
+    die "can't note it: $!\n" unless $first || $! == EEXIST;
+    unlink "$RUN/$id.doing.$$";
+    return { began => \%doing } if $first;
+    # Over just now, if it isn't there any more: they may press again.
+    return { busy => kept_json("$id.doing") // \%doing };
+}
+
+sub refused { return { no => $_[0] } }
+
+sub work_on {
+    my ($program) = @_;
+    my $id        = $program->{id};
+    my $doing     = kept_json("$id.doing") or return;
+    my $work      = $work{$id} //= { steps => [ steps( $program, $doing ) ], due => now() };
+    my $problem;
+    while ( !$problem && @{ $work->{steps} } ) {
+        my ( $after, $do ) = @{ $work->{steps}[0] };
+        return if now() < $work->{due} + $after * $TICK;
+        $work->{due} = now();
+        shift @{ $work->{steps} };
+        $problem = $do->();
+    }
+    keep_json(
+        "$id.last",
+        {
+            what => $doing->{what},
+            at   => utc(time),
+            well => $problem ? JSON::PP::false : JSON::PP::true,
+            $doing->{to} ? ( to  => $doing->{to} ) : (),
+            $problem     ? ( why => $problem )     : (),
+        }
+    );
+    delete $work{$id};
+    unlink "$RUN/$id.doing";
+}
+
+# What there is to do, one after the other: how many ticks to wait, and then what. A step
+# that gives something back has failed, and that's why.
+sub steps {
+    my ( $program, $doing ) = @_;
+    my ( $id, $to ) = ( $program->{id}, $doing->{to} );
+    my $game = $program->{kind} eq 'game';
+    my $log  = $doing->{what} =~ /\A(?:deploy|back)\z/ ? 'deploy' : $id;
+    my $say = sub {
+        my ( $after, $line ) = @_;
+        return [ $after, sub { note( $log, $game ? game_line($line) : $line ); return } ];
+    };
+    my $change = sub {
+        my (%with) = @_;
+        return [ 0, sub { keep_json( "$id.conf", { %{ kept_json("$id.conf") }, %with } ); return } ];
+    };
+    my $stop  = [ 2, sub { stop($program);  return } ];
+    my $start = [ 1, sub { start($program); return } ];
+    my $runs  = [
+        ( $program->{starts} // 3 ) + 1,
+        sub { return $child{$id} ? undef : 'It stopped again right away.' }
+    ];
+    my @restart = ( $stop, $start, $runs );
+
+    if ( $doing->{what} eq 'restart' ) {
+        return ( $say->( 0, $game ? 'Stopping the server' : 'restart asked for' ), @restart );
+    }
+    if ( $doing->{what} eq 'memory' ) {
+        return ( $say->( 0, "Stopping the server, for $to GB of memory" ),
+            $change->( most => $to * $GB ), @restart );
+    }
+    if ( $doing->{what} eq 'backup' ) {
+        my $of = $game ? 'The world' : 'The database';
+        return (
+            $say->( 0, "$of is being copied" ),
+            ( map { $say->( 2, "$of: $_ % copied" ) } 20, 40, 60, 80 ),
+            [ 2, sub { return back_up( $program, $of ) } ]
+        );
+    }
+    my $was  = kept_json("$id.conf")->{version};
+    my $swap = [ 1, sub { stop($program); start( $program, 1, time ); return } ];
+    if ( $doing->{what} eq 'back' ) {
+        return (
+            $say->( 0, "going back from $was to $to" ),
+            $say->( 1, "$to is still here, nothing to fetch" ),
+            $say->( 1, "moving the visitors to $to" ),
+            $change->( version => $to, previous => undef ),
+            $swap, $say->( 1, "stopping $was" ), $say->( 1, "\e[32m$to is live again\e[0m" )
+        );
+    }
+    return (
+        $say->( 0, "$was -> $to" ),
+        ( map { $say->( 1, "fetching $to, part $_ of 5" ) } 1 .. 5 ),
+        $say->( 1, "starting $to beside $was" ),
+        ( map { $say->( 1, "asking $to if it's well, $_ of 3: yes" ) } 1 .. 3 ),
+        $say->( 1, "moving the visitors to $to" ),
+        $change->( version => $to, previous => $was, highest => $to ),
+        $swap, $say->( 1, "stopping $was" ), $say->( 1, "\e[32m$to is live\e[0m" )
+    );
+}
+
+# "1.8.10" follows "1.8.9", also when that one was bad and nobody uses it any more.
+sub next_version {
+    my ($conf) = @_;
+    return ( $conf->{highest} // $conf->{version} ) =~ s/(\d+)\z/$1 + 1/er;
+}
+
+sub back_up {
+    my ( $program, $of ) = @_;
+    my $id   = $program->{id};
+    my $say  = sub { note( $id, $id eq 'minecraft' ? game_line( $_[0] ) : $_[0] ) };
+    my $copy = "$HOME/backups/$id";
+    if ( !write_file( "$copy.new", 'b' x ( 1 << 20 ) ) ) {
+        unlink "$copy.new";
+        $say->('No space left on the disk: the backup failed');
+        return "The disk is full, so there's no new backup.";
+    }
+    rename "$copy.new", $copy;
+    my $conf = kept_json("$id.conf");
+    $conf->{backup} = { at => utc(time), mb => $program->{backup} };
+    keep_json( "$id.conf", $conf );
+    $say->("$of: done, $program->{backup} MB");
+    return;
+}
+
+# Each night at 02:00 a backup begins by itself, unless something else is being done.
+sub nightly {
+    my ($program) = @_;
+    return unless $program->{backup};
+    my $id     = $program->{id};
+    my $backup = kept_json("$id.conf")->{backup};
+    return if $backup->{at} ge utc( last_night() ) || ( $program->{tried} // 0 ) == last_night();
+    $program->{tried} = last_night() if order( 'backup', $id )->{began};
+}
+
+sub last_night {
+    my $two = 2 * $HOUR;
+    return int( ( time - $two ) / $DAY ) * $DAY + $two;
+}
+
+# ---- the programs -----------------------------------------------------------------------
+
+sub minecraft {
+    my ( $program, $ready, $since ) = @_;
+    srand 7;    # the same evening every time
+    my $most = kept_json('minecraft.conf')->{most};
+    my @away = @PLAYERS;
+    my ( @here, $unsaved );
+    my ( $wants, $behind ) = ( 0, 0 );
+    my $say = sub { note( 'minecraft', game_line(@_) ) };
+
+    my $joins = sub {
+        my ($at) = @_;
+        my $player = splice @away, int rand @away, 1;
+        push @here, { name => $player->[0], doing => $player->[1], since => utc($at) };
+        return $player->[0];
+    };
+    if ($ready) {
+        $joins->( time - 60 * ( 9 * ( players_at(time) - $_ ) + 1 ) ) for 1 .. players_at(time);
+    }
+    else { $say->('Starting the server') }
+    for ( my $tick = $ready ? $program->{starts} : 0 ; ; $tick++, rest(1) ) {
+        my $starting = $tick < $program->{starts};
+        $say->( 'Preparing the world: ' . $tick * 20 . ' %' ) if $starting && $tick;
+        $say->( "Ready, $SEATS seats" ) if $tick == $program->{starts} && !$ready;
+
+        # Somebody is there from the start; then people come and go.
+        if ( !$starting ) {
+            my $soon = !$ready && $tick < $program->{starts} + 3;
+            if ( @away && @here < $SEATS && ( $soon || rand() < 0.03 ) ) {
+                my $name = $joins->(time);
+                # An address from the range kept for examples.
+                $say->( "$name logged in from 192.0.2." . ( 10 + int rand 200 ) );
+                $say->("$name joined the game");
+            }
+            if ( @here > 1 && rand() < 0.02 ) {
+                my $player = splice @here, int rand @here, 1;
+                push @away, [ @{$player}{qw(name doing)} ];
+                $say->("$player->{name} left the game");
+            }
+        }
+
+        my ( $cpu, $memory ) = uses( $program, time, scalar @here );
+        $wants = $memory if $starting || !$wants;
+        # A world that has outgrown its memory wants more and more, up to what it needs.
+        $wants += ( ( broken('memory') ? $OUTGROW : $memory ) - $wants ) * 0.04;
+        $memory = int $wants;
+        if ( $memory > 0.9 * $most ) {
+            $say->( "Can't keep up: " . ( ++$behind * 12 ) . ' ticks behind', 'WARN' );
+            $cpu = 97;
+        }
+        if ( $memory >= $most ) {
+            $say->( "Out of memory: it has $most MB and wants more", 'ERROR' );
+            my %ends = ( state => 'stopped', why => 'It used up its memory and stopped.' );
+            keep_json( 'minecraft.state', { %ends, cpu => 0, memory_mb => 0 } );
+            kill 'KILL', $$;
+        }
+
+        if ( !$starting && $tick % 10 == 0 ) {
+            if ( write_file( "$HOME/world.new", 'w' x ( 1 << 20 ) ) ) {
+                rename "$HOME/world.new", "$HOME/world";
+                $say->('Saved the world') if $unsaved || $tick % 60 == 0;
+                undef $unsaved;
+            }
+            else {
+                unlink "$HOME/world.new";
+                $unsaved //= utc(time);
+            }
+        }
+        report(
+            $program, $tick,
+            {
+                state => $starting ? 'starting' : $unsaved ? 'trouble' : 'running',
+                since => $unsaved // utc($since),
+                $unsaved ? ( why => 'The disk is full, so the world isn\'t being saved.' ) : (),
+                cpu       => $cpu,
+                memory_mb => $memory,
+                players   => \@here,
+                seats     => $SEATS,
+            }
+        );
+    }
+}
+
+sub container {
+    my ( $program, $ready, $since ) = @_;
+    my $id = $program->{id};
+    srand time;
+    my $version = kept_json("$id.conf")->{version};
+    my $bad     = ( kept_json('bad') // {} )->{$id} // '';
+    my $starts  = 3;
+    my $trouble;
+    note( $id, "$id $version is starting" ) unless $ready && $since < time - 60;
+    for ( my $tick = $ready ? $starts : 0 ; ; $tick++, rest(1) ) {
+        if ( $tick == $starts && !$ready ) {
+            if ( $id eq 'letters' ) {
+                note( $id, $SECRET );
+                if ( broken('letters') ) {
+                    note( $id, "\e[31mERROR\e[0m mail.example:587 doesn't answer, giving up" );
+                    exit 1;
+                }
+            }
+            note( $id, "\e[32mready\e[0m" );
+        }
+        my $why;
+        if ( $version eq $bad && $tick > $starts + 8 ) {
+            $why = "4 of 10 orders fail since version $bad.";
+        }
+        if ( $id eq 'database' && !has_room() ) {
+            $why = 'The disk is full, so nothing new is kept.';
+        }
+        $trouble = $why ? $trouble // { why => $why, since => utc(time) } : undef;
+        if ( $tick > $starts && $tick % $program->{every} == 0 ) {
+            note( $id, $program->{line}->( $tick, $trouble ) );
+        }
+        my ( $cpu, $memory ) = uses( $program, time, 0 );
+        report(
+            $program, $tick,
+            {
+                state => $tick < $starts ? 'starting' : $trouble ? 'trouble' : 'running',
+                since => utc($since),
+                $trouble ? %{$trouble} : (),
+                cpu       => $cpu,
+                memory_mb => $memory,
+            }
+        );
+    }
+}
+
+# What it uses at a time: always the same for the same time, so the made-up day before it
+# started fits what comes after. More in the evening than in the morning.
+sub uses {
+    my ( $program, $at, $players ) = @_;
+    my $wave = sin( $at / 97 ) + sin( $at / 41 ) / 2 + sin( $at / 13 ) / 3 + evening($at);
+    if ( $program->{kind} eq 'game' ) {
+        # It fills up, then what nobody needs is thrown away.
+        my $waste = 400 * ( $at % 1200 ) / 1200;
+        return ( int( 14 + 5 * $players + 3 * $wave ), int( 1900 + 130 * $players + $waste ) );
+    }
+    my $cpu = $program->{cpu};
+    return ( int( $cpu + $cpu * $wave / 4 ), int( $program->{memory} * ( 1 + $wave / 25 ) ) );
+}
+
+# From -1 around 07:00 to 1 around 19:00.
+sub evening { return sin( ( $_[0] % $DAY - 13 * $HOUR ) * 6.2832 / $DAY ) }
+
+# How many play on a day like any other. Somebody always does.
+sub players_at {
+    my ($at) = @_;
+    my $players = int( 3 + 2.5 * evening($at) + 1.4 * sin( $at / 1900 ) );
+    return $players < 1 ? 1 : $players;
+}
+
+# How it is, and every few ticks a number to keep.
+sub report {
+    my ( $program, $tick, $state ) = @_;
+    my $id = $program->{id};
+    keep_json( "$id.state", { %{$state}, ticks => $tick, said => now() } );
+    return if $tick % $EVERY;
+    my $players = @{ $state->{players} // [] };
+    keep_number( $id, time, @{$state}{qw(cpu memory_mb)}, $players );
+}
+
+sub keep_number {
+    my ( $id, @number ) = @_;
+    my $numbers = "$RUN/$id.numbers";
+    rename $numbers, "$numbers.old" if ( -s $numbers // 0 ) > $NUMBERS;
+    write_file( $numbers, "@number\n", '>>' );
+}
+
+# ---- what they write --------------------------------------------------------------------
+
+# As such servers write them: the time, who says it, and how bad it is.
+sub game_line {
+    my ( $line, $level, $at ) = @_;
+    return strftime( '[%T]', gmtime( $at // time ) ) . ' [Server/' . ( $level // 'INFO' ) . "]: $line";
+}
+
+sub any { return $_[ int rand @_ ] }
+
+# Who asks for what, in the colours programs like to use. Now and then a line that a page
+# has to cope with: very long, or meant to do something to whoever shows it.
+sub shop_line {
+    my ( $tick, $trouble ) = @_;
+    my $asked = sub {
+        my ( $how, $page, $status ) = @_;
+        my $colour = $status < 300 ? 32 : $status < 500 ? 33 : 31;
+        return sprintf "%-4s %-16s \e[%dm%d\e[0m %4d ms", $how, $page, $colour, $status, 4 + rand 60;
+    };
+    return 'POST /order body {"items":['
+      . join( ',', map { qq({"id":$_,"mug":"blue"}) } 1 .. 200 ) . ']}'
+      if $tick % 90 == 0;
+    return "GET  /search?q=\e]0;a new title\a\e[2J\e[1;1Hall gone 200 9 ms" if $tick % 60 == 0;
+    return "GET  /search?q=\@everyone **hello** <b>there</b> \xe2\x80\xaetxet 200 9 ms"
+      if $tick % 44 == 0;
+    return $asked->( 'POST', '/order', $trouble && rand() < 0.5 ? 500 : 201 )
+      if rand() < ( $trouble ? 0.5 : 0.1 );
+    return $asked->( 'GET', '/mugs/green', 404 ) if rand() < 0.04;
+    return $asked->(
+        'GET', any(qw(/ /mugs /mugs/blue /mugs/striped /tea-towels /thank-you /style.css)), 200
+    );
+}
+
+sub database_line {
+    my ( undef, $trouble ) = @_;
+    return 'ERROR:  could not extend file: No space left on device' if $trouble;
+    return any(
+        'LOG:  checkpoint complete',
+        'LOG:  automatic vacuum of table "orders"',
+        'LOG:  duration: ' . ( 200 + int rand 300 ) . ' ms  statement: SELECT * FROM mugs'
+    );
+}
+
+sub letters_line {
+    my ( $tick, undef, $at ) = @_;
+    my $letter = 4000 + int( ( $at // time ) / 7 ) % 5000;
+    return "\e[33mWARN\e[0m letter $letter took \e[1m9.2 s\e[0m" if rand() < 0.1;
+    # As a progress bar does it: each writes over the one before.
+    return "letter $letter  10 %\rletter $letter  60 %\rletter $letter is out" if $tick % 5 == 0;
+    return "\e[32mINFO\e[0m letter $letter is out: "
+      . any( 'your mug is on its way', 'thank you for your order', 'your tea towel is dry' );
+}
+
+# ---- how it is, from outside --------------------------------------------------------------
+
+sub everything {
+    my ( $size, $used ) = disk();
+    my @all = map { state_of($_) } @PROGRAMS;
+    my ( $cpu, $memory ) = ( 3, $SYSTEM );
+    for (@all) { $cpu += $_->{cpu}; $memory += $_->{memory_mb} }
+    return {
+        pretend        => JSON::PP::true,
+        name           => 'northside',
+        at             => utc(time),
+        cpu            => min( $cpu, 100 ),
+        memory_mb      => $memory,
+        memory_most_mb => $ALL,
+        disk           => { used_mb => $used, size_mb => $size },
+        programs       => \@all,
+    };
+}
+
+sub state_of {
+    my ($program) = @_;
+    my $id        = $program->{id};
+    my $conf      = kept_json("$id.conf") // {};
+    my $doing     = kept_json("$id.doing");
+    my $last      = kept_json("$id.last");
+    my $deploys   = grep { $_ eq 'deploy' } @{ $program->{can} };
+    my %never     = (
+        back   => !$conf->{previous},
+        memory => ( $conf->{most} // 0 ) >= $MOST_GB * $GB,
+    );
+    return {
+        ( map { $_ => $program->{$_} } qw(id name kind) ),
+        can            => [ grep { !$never{$_} } @{ $program->{can} } ],
+        logs           => $program->{logs} // [$id],
+        memory_most_mb => $conf->{most} // $program->{most},
+        ( map { $conf->{$_} ? ( $_ => $conf->{$_} ) : () } qw(version previous backup) ),
+        $deploys && $conf->{version} ? ( next  => next_version($conf) ) : (),
+        $doing                       ? ( doing => $doing )              : (),
+        $last                        ? ( last  => $last )               : (),
+        %{ condition( $program, $doing ) },
+    };
+}
+
+# How it is: what it says itself, unless it can't.
+sub condition {
+    my ( $program, $doing ) = @_;
+    my $id      = $program->{id};
+    my %nothing = ( cpu => 0, memory_mb => 0 );
+    if ( $program->{waits} ) {
+        return { %nothing, state => 'waiting', until => utc( last_night() + $DAY ) } unless $doing;
+        my ( $cpu, $memory ) = uses( $program, time, 0 );
+        return { state => 'running', since => $doing->{since}, cpu => $cpu, memory_mb => $memory };
+    }
+    if ( my $ended = kept_json("$id.ended") ) {
+        return { %nothing, state => $ended->{tries} ? 'restarting' : 'stopped', %{$ended} };
+    }
+    # Between two of them, or it hasn't said anything yet.
+    my $is   = kept_json("$id.state") // return { %nothing, state => 'starting' };
+    my $said = delete $is->{said};
+    delete $is->{ticks};
+    if ( $said && now() - $said > max( 10 * $TICK, 5 ) ) {
+        @{$is}{qw(state why since)} =
+          ( 'trouble', 'It\'s there, but it doesn\'t answer.', utc($said) );
+    }
+    return $is;
+}
+
+# Its numbers in at most so many steps of the same length, each the highest in it, so nothing
+# short is lost. `null` where there are none: it didn't run.
+sub numbers {
+    my ( $id, $minutes, $points ) = @_;
+    my $extra = 'disk_mb';
+    if ( $id ne 'machine' ) {
+        $extra = known($id)->{kind} eq 'game' ? 'players' : undef;
+    }
+    my $seconds = 60 * ( whole( $minutes // 60 ) || 1 );
+    my $most    = whole( $points // 120 );
+    die "2 to 120 points\n" unless $most >= 2 && $most <= 120;
+
+    # No shorter than what's kept, or there'd be holes.
+    my $every = max( 2 * $EVERY, ceil( $seconds / $most ) );
+    my $count = ceil( $seconds / $every );
+    my $from  = ( ceil( time / $every ) - $count ) * $every;
+    my @kinds = ( qw(cpu memory_mb), $extra // () );
+    my %highest = map { $_ => [ (undef) x $count ] } @kinds;
+    for my $file ( "$RUN/$id.numbers.old", "$RUN/$id.numbers" ) {
+        for ( split /\n/, read_file($file) // '' ) {
+            my ( $at, %number );
+            ( $at, @number{ @kinds, 'none' } ) = split / /;
+            my $step = floor( ( $at - $from ) / $every );
+            next if $step < 0 || $step >= $count;
+            for my $kind (@kinds) {
+                my $was = \$highest{$kind}[$step];
+                ${$was} = $number{$kind} + 0 if !defined ${$was} || $number{$kind} > ${$was};
+            }
+        }
+    }
+    return { pretend => JSON::PP::true, from => utc($from), every_seconds => $every, %highest };
+}
+
+sub log_of {
+    my ( $id, $lines ) = @_;
+    my $log = log_file($id);
+    my $all = ( read_file("$log.old") // '' ) . ( read_file($log) // '' );
+    print last_of( $all, whole( $lines // 20 ) );
+}
+
+sub log_file {
+    my ($id) = @_;
+    known($id) unless ( $id // '' ) eq 'deploy';
+    return "$HOME/logs/$id";
+}
+
+sub last_of {
+    my ( $all, $most ) = @_;
+    my @lines = split /^/, $all;
+    return @lines > $most ? @lines[ @lines - $most .. $#lines ] : @lines;
+}
+
+# New lines as they come. It ends when its input closes: whoever asked is gone then, and
+# with `docker exec` nothing else says so.
+sub follow {
+    my ( $id, $lines ) = @_;
+    my $log = log_file($id);
+    local $| = 1;
+    open my $file, '<', $log or die "there's no log yet\n";
+    # All of it so far, so what's read from here on is new.
+    my $so_far = '';
+    while ( sysread $file, $so_far, 65536, length $so_far ) { }
+    my $rest = $so_far =~ s/([^\n]+)\z// ? $1 : '';
+    print "\n";
+    print last_of( ( read_file("$log.old") // '' ) . $so_far, whole( $lines // 20 ) );
+    while (1) {
+        # Asked before the last of the old one is read, or what came between would be lost.
+        my $now     = ( stat $log )[1];
+        my $another = $now && $now != ( stat $file )[1];
+        while ( sysread $file, my $new, 65536 ) {
+            $rest .= $new;
+            print $1 if $rest =~ s/\A(.*\n)//s;
+        }
+        # A new log began: go on there, from its start.
+        if ($another) {
+            open $file, '<', $log or die "the log is gone\n";
+            next;
+        }
+        my $input = '';
+        vec( $input, fileno(STDIN), 1 ) = 1;
+        if ( select $input, undef, undef, 0.3 * $TICK ) {
+            return unless sysread STDIN, my $said, 4096;
+        }
+    }
+}
+
+# ---- breaking and mending -----------------------------------------------------------------
+
+sub break_it {
+    my $how   = shift // '';
+    my $is    = sub { ( grep { $_->{id} eq $_[0] } @{ everything()->{programs} } )[0] };
+    my $game  = sub { kill $_[0], read_file("$RUN/minecraft.pid") or die "it isn't running\n" };
+    my %until = (
+        memory  => sub { $is->('minecraft')->{state} eq 'stopped' },
+        crash   => sub { $is->('minecraft')->{state} eq 'stopped' },
+        hang    => sub { $is->('minecraft')->{state} eq 'trouble' },
+        disk    => sub { $is->('minecraft')->{state} eq 'trouble' },
+        deploy  => sub { $is->('shop')->{state} eq 'trouble' },
+        letters => sub { ( $is->('letters')->{tries} // 0 ) >= 2 },
+    );
+    my $broken = $until{$how} or die "break what? memory, crash, hang, disk, deploy or letters\n";
+    if ( $how eq 'deploy' ) {
+        # Its checks go well, and then it isn't: so somebody has to go back.
+        my $began = order_next( 'deploy', 'shop' );
+        keep_json( 'bad', { shop => $began->{to} } );
+    }
+    elsif ( $how eq 'letters' ) {
+        # It looks for its server as it starts, which is a while after this.
+        order_next( 'restart', 'letters' );
+        write_file( "$RUN/broken.letters", 'yes' );
+    }
+    else {
+        wait_for('minecraft');
+        if    ( $how eq 'crash' ) { $game->('ABRT') }
+        elsif ( $how eq 'hang' )  { $game->('STOP') }
+        else                      { write_file( "$RUN/broken.$how", 'yes' ) }
+    }
+    wait_until($broken);
+    print encoded( everything() ), "\n";
+}
+
+sub mend {
+    unlink map { "$RUN/broken.$_" } qw(memory disk letters);
+    rest(0.5);    # it may be writing the last of it
+    unlink "$HOME/backups/filler";
+    kill 'CONT', read_file("$RUN/minecraft.pid");
+    wait_for($_) for qw(minecraft shop letters);
+    my $bad = ( kept_json('bad') // {} )->{shop} // '';
+    order_next( 'back',    'shop' ) if kept_json('shop.conf')->{version} eq $bad;
+    order_next( 'restart', 'minecraft' ) if -e "$RUN/minecraft.ended";
+    my $well = sub { $_[0]{state} =~ /\A(?:running|waiting)\z/ && !$_[0]{doing} };
+    wait_until( sub { !grep { !$well->($_) } @{ everything()->{programs} } } );
+    print encoded( everything() ), "\n";
+}
+
+# Somebody may have pressed a button in the app just now: that's done first.
+sub wait_for {
+    my ($id)  = @_;
+    my $doing = kept_json("$id.doing") or return;
+    my $to    = $doing->{to} // '';
+    my %is    = (
+        restart => 'is starting again',
+        memory  => "is getting $to GB of memory",
+        backup  => 'is being backed up',
+        deploy  => "is putting out $to",
+        back    => "is going back to $to",
+    );
+    my $program = known($id);
+    my $called  = $program->{called} // $program->{name};
+    print STDERR "$called $is{ $doing->{what} }. Waiting for that…\n";
+    wait_until( sub { !-e "$RUN/$id.doing" } );
+}
+
+# `order`, once it's free.
+sub order_next {
+    my ( $what, $id ) = @_;
+    while (1) {
+        wait_for($id);
+        my $answer = order( $what, $id );
+        die "$answer->{no}\n" if $answer->{no};
+        return $answer->{began} if $answer->{began};
+    }
+}
+
+sub wait_until {
+    my ($true) = @_;
+    my $until = now() + 90 * $TICK + 5;
+    until ( $true->() ) {
+        die "that took too long\n" if now() > $until;
+        rest(0.2);
+    }
+}
+
+# ---- small things ---------------------------------------------------------------------------
+
+sub known {
+    my ($id) = @_;
+    return $PROGRAM{ $id // '' } // die 'one of ' . join( ', ', map { $_->{id} } @PROGRAMS ) . "\n";
+}
+
+sub whole {
+    my ($number) = @_;
+    return $number =~ /\A\d{1,4}\z/ ? $number + 0 : die "a whole number, up to 9999\n";
+}
+
+sub max { return $_[0] > $_[1] ? $_[0] : $_[1] }
+
+sub min { return $_[0] < $_[1] ? $_[0] : $_[1] }
+
+sub now { return Time::HiRes::time() }
+
+sub rest { Time::HiRes::sleep( $_[0] * $TICK ) }
+
+sub broken { return -e "$RUN/broken.$_[0]" }
+
+# Everything here is bytes, as a log is.
+sub encoded { return JSON::PP->new->canonical->encode( $_[0] ) }
+
+sub utc { return strftime( '%FT%TZ', gmtime $_[0] ) }
+
+# Swapped in whole, so nobody reads the half of it.
+sub keep_json {
+    my ( $name, $value ) = @_;
+    write_file( "$RUN/$name.$$", encoded($value) ) && rename "$RUN/$name.$$", "$RUN/$name";
+}
+
+sub kept_json {
+    my $text = read_file("$RUN/$_[0]") // return;
+    return JSON::PP->new->decode($text);
+}
+
+# A line in a log, of now unless it's from before. On a full disk there's no log either, as in life.
+sub note {
+    my ( $id, $line, $at ) = @_;
+    my $log = "$HOME/logs/$id";
+    my $size = -s $log // 0;
+    if ( $size > $LOG ) {
+        rename $log, "$log.old";
+        $size = 0;
+    }
+    # Half a line would run into the next one.
+    truncate $log, $size unless write_file( $log, utc( $at // time ) . " $line\n", '>>' );
+}
+
+sub disk {
+    my ( undef, $line ) = split /\n/, `df -Pm "$HOME"`;
+    my ( undef, $size, $used ) = split ' ', $line // '';
+    return ( ( $size // 0 ) + 0, ( $used // 0 ) + 0 );
+}
+
+sub has_room {
+    my $there = write_file( "$HOME/room", 'r' x 4096 );
+    unlink "$HOME/room";
+    return $there;
+}
+
+sub read_file {
+    my ($path) = @_;
+    open my $file, '<', $path or return;
+    local $/;
+    return scalar <$file>;
+}
+
+# Whether all of it is on the disk. In one go, so lines of two programs don't mix.
+sub write_file {
+    my ( $path, $text, $how ) = @_;
+    open my $file, $how // '>', $path or return 0;
+    my $fits = length $text ? syswrite( $file, $text ) // 0 : 0;
+    return close($file) && $fits == length $text;
+}
