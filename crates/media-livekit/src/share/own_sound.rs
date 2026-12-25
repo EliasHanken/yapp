@@ -19,10 +19,12 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{CallEvent, CallEvents, CaptureEnd, ShareSoundState};
 
+use crate::announcing::Announcing;
 use crate::capture::Capture;
 use crate::capture::sound::{SoundOut, SoundSource};
 use crate::rights::allowed;
 use crate::sent::Sent;
+use crate::taking_out::UNTIL_GONE;
 
 /// Opus's ceiling for it, in bits per second: music in one channel. Both sides go in, and
 /// arrive as one: the SDK (0.13) has no way to tell the media server that a track has two,
@@ -33,6 +35,7 @@ const BITRATE: u64 = 96_000;
 #[derive(Clone)]
 pub(crate) struct OwnSound {
     sent: Sent,
+    pub(crate) announcing: Announcing,
     events: CallEvents,
     /// Held while deciding what goes into the room and while saying how it stands, so that a
     /// sound which has ended never goes in after it was taken out, nor is said to be on.
@@ -80,6 +83,7 @@ impl OwnSound {
     pub(crate) fn new(events: CallEvents) -> Self {
         OwnSound {
             sent: Sent::new(TrackSource::ScreenshareAudio),
+            announcing: Announcing::default(),
             events,
             now: Arc::default(),
         }
@@ -219,6 +223,21 @@ impl OwnSound {
         self.sent.tidy(room).await;
     }
 
+    /// The media server may never have been told of it: have it taken out of `room`, and
+    /// announced again.
+    pub(crate) fn announce_anew(&self, room: Arc<Room>) {
+        if !self.sent.is_wanted() {
+            return;
+        }
+        self.sent.forget();
+        let this = self.clone();
+        yapp_client_core::spawning::spawn(async move {
+            this.sent.tidy(&room).await;
+            tokio::time::sleep(UNTIL_GONE).await;
+            this.follow_rights(&room);
+        });
+    }
+
     /// Nothing of it goes into the room until you may send it again.
     fn wait_for_rights(&self) {
         let now = self.lock();
@@ -255,10 +274,12 @@ impl OwnSound {
         let (room, this) = (room.clone(), self.clone());
         // Not ended with the share: only when it's done is it known what to take out.
         yapp_client_core::spawning::spawn(async move {
+            let announced = this.announcing.begin();
             let published = this
                 .sent
                 .publish_expected(&room, track, publish_options())
                 .await;
+            drop(announced);
             let Err(e) = published else {
                 let now = this.lock();
                 if now.turn == turn && this.sent.is_in() {

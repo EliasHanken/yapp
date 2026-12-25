@@ -2,7 +2,7 @@
 //! what it answers, have what the call says come late, or read which size of a picture it
 //! asks for. Sound and video don't pass here.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,9 @@ use super::reconnect_tests::{livekit, pass};
 /// How a message from the server begins that answers an offer: field 2 of LiveKit's
 /// `SignalResponse`.
 const ANSWER: u8 = 0x12;
+
+/// And one that says that a track was announced: field 6.
+const ANNOUNCED: u8 = 0x32;
 
 /// How a message from the call begins that says how a track is wanted: field 7 of LiveKit's
 /// `SignalRequest`, an `UpdateTrackSettings`.
@@ -37,12 +40,26 @@ pub(super) struct Relay {
     cuts: watch::Sender<u64>,
 }
 
-#[derive(Default)]
 struct Answers {
     /// The next one isn't passed on.
     lose: AtomicBool,
     /// None is passed on for as long as this holds; everything else is.
     held: watch::Sender<bool>,
+    /// How many of those that say that a track was announced are passed on, and how many
+    /// came. More wait.
+    announced: watch::Sender<usize>,
+    announced_so_far: AtomicUsize,
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Answers {
+            lose: AtomicBool::new(false),
+            held: watch::Sender::new(false),
+            announced: watch::Sender::new(usize::MAX),
+            announced_so_far: AtomicUsize::new(0),
+        }
+    }
 }
 
 impl Relay {
@@ -94,6 +111,18 @@ impl Relay {
     /// Have the connection take nothing new until it's `held` no more: a slow server.
     pub(super) fn hold(&self, held: bool) {
         self.answers.held.send_replace(held);
+    }
+
+    /// From now on the call doesn't learn that a track it announced was, but for so `many`:
+    /// nothing of the others is sent yet, and what else it does goes on.
+    pub(super) fn hold_announced(&self, many: usize) {
+        self.answers.announced_so_far.store(0, Ordering::SeqCst);
+        self.answers.announced.send_replace(many);
+    }
+
+    /// So `many` of them may go on by now.
+    pub(super) fn let_announced(&self, many: usize) {
+        self.answers.announced.send_replace(many);
     }
 
     /// From now on one message in `one_in` from the call comes late, and those behind it
@@ -273,10 +302,23 @@ async fn pass_on(
         };
         let mut message = vec![0; length];
         from.read_exact(&mut message).await?;
-        let is_answer = message.first() == Some(&ANSWER);
+        let kind = message.first().copied();
+        let is_answer = kind == Some(ANSWER);
         frame.extend(message);
         if is_answer && answers.lose.swap(false, Ordering::SeqCst) {
             continue;
+        }
+        let mut announced = answers.announced.subscribe();
+        if kind == Some(ANNOUNCED) {
+            let before = answers.announced_so_far.fetch_add(1, Ordering::SeqCst);
+            let to = to.clone();
+            if *announced.borrow() <= before {
+                yapp_client_core::spawning::spawn(async move {
+                    let _ = announced.wait_for(|many| before < *many).await;
+                    to.lock().await.write_all(&frame).await
+                });
+                continue;
+            }
         }
         let mut held = answers.held.subscribe();
         if is_answer && *held.borrow() {

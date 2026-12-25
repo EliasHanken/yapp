@@ -86,6 +86,10 @@ bool AdmProxy::IsPlatformPlayoutActive() const {
 }
 
 webrtc::AudioDeviceModule* AdmProxy::RecordingAdm() const {
+  // YAPP patch: no device, whatever else holds.
+  if (recording_silent_) {
+    return synthetic_adm_.get();
+  }
   // Recording only available through platform ADM when enabled.
   // Synthetic mode doesn't support recording (no microphone).
   if (platform_adm_ && platform_adm_ref_count_ > 0 && recording_enabled_) {
@@ -258,6 +262,18 @@ bool AdmProxy::recording_enabled() const {
   });
 }
 
+// YAPP patch
+void AdmProxy::set_recording_silent(bool silent) {
+  RunOnWorker([this, silent] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    if (recording_silent_ == silent) {
+      return;
+    }
+    recording_silent_ = silent;
+    SwitchRecordingAdm();
+  });
+}
+
 void AdmProxy::set_playout_enabled(bool enabled) {
   RunOnWorker([this, enabled] {
     RTC_DCHECK_RUN_ON(worker_thread_);
@@ -308,6 +324,8 @@ void AdmProxy::SwitchRecordingAdm() {
 
   // Stop platform ADM recording (only one that supports recording)
   if (platform_adm_) platform_adm_->StopRecording();
+  // YAPP patch: and the silence in its place.
+  if (synthetic_adm_) synthetic_adm_->StopRecording();
 
   // Start if new ADM supports recording
   auto* adm = RecordingAdm();

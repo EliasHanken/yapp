@@ -426,6 +426,7 @@ impl Shell {
                 },
                 bot: &panel.bot,
                 label: &button.label,
+                row: Some(&shown.name),
                 style: button.style,
                 on: button.on.contains(&me),
                 off,
@@ -469,14 +470,14 @@ impl Shell {
                     .child(
                         div()
                             .min_w_0()
-                            .when(cut, |d| d.line_clamp(2))
+                            .when(cut, two_lines)
                             .child(shown.name.clone()),
                     )
                     .when(shown.yours, |d| d.child(you(&row.id, &t))),
             )
             .children(row.note.clone().map(|note| {
                 let note = div().mt(px(2.0)).child(note);
-                let note = note.when(cut, |d| d.line_clamp(2));
+                let note = note.when(cut, two_lines);
                 note.text_size(px(t.size.small)).text_color(c.muted)
             }))
             .children(share.map(|share| {
@@ -623,6 +624,11 @@ impl Shell {
             })
         })
     }
+}
+
+/// Its words on two lines at most, with "…" where more is cut off.
+pub(super) fn two_lines(words: gpui::Div) -> gpui::Div {
+    words.line_clamp(2).text_ellipsis()
 }
 
 /// The keyboard's ring round a row.

@@ -443,6 +443,14 @@ pub fn avatar_in(
         .into_any_element()
 }
 
+/// The colour `user` chose, as this app knows it: only yours. Others' colours come with their
+/// profile (on their card), not with the people a message or a list shows, so their faces,
+/// names and rings keep the app's own look until the server sends colours with them.
+pub(crate) fn chosen_colour(client: &ClientHandle, user: UserId) -> Option<ProfileColour> {
+    let mine = user == client.user_id();
+    mine.then(|| client.my_colour()).flatten()
+}
+
 impl Shell {
     /// `user`'s avatar at `size`, fetching their picture if needed.
     pub(crate) fn render_avatar(
@@ -451,33 +459,18 @@ impl Shell {
         size: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_avatar_in(user, size, None, cx)
-    }
-
-    /// The colour `user` chose, as this app knows it: only yours. Others' colours come
-    /// with their profile (on their card), not with the people a message or a list
-    /// shows, so their names and rings keep the app's own look until the server sends
-    /// colours with them.
-    pub(crate) fn chosen_paint(&self, user: UserId) -> Option<Paint> {
-        let mine = user == self.client.user_id();
-        Paint::chosen(mine.then(|| self.client.my_colour()).flatten())
-    }
-
-    /// [`Self::render_avatar`], the initials on `colour` when they chose one.
-    pub(crate) fn render_avatar_in(
-        &mut self,
-        user: &UserDto,
-        size: f32,
-        colour: Option<ProfileColour>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
         let picture = user.avatar.and_then(|id| {
             self.profile_images
                 .picture(id, size, &self.client, &self.rt, cx, |s| {
                     &mut s.profile_images
                 })
         });
-        avatar_in(user, picture, size, colour)
+        avatar_in(user, picture, size, chosen_colour(&self.client, user.id))
+    }
+
+    /// The paint of `user`'s [`chosen_colour`].
+    pub(crate) fn chosen_paint(&self, user: UserId) -> Option<Paint> {
+        Paint::chosen(chosen_colour(&self.client, user))
     }
 }
 
