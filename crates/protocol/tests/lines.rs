@@ -220,6 +220,18 @@ fn marks_that_draw_nothing_are_written_out_too() {
         ("✔\u{fe0f}‹U+FE0F› done".to_owned(), said),
         "one is the emoji's own, the next is nobody's"
     );
+    assert_eq!(
+        hidden("port = 1\u{fe0f}0"),
+        ("port = 1‹U+FE0F›0".to_owned(), vec![LineMended::Hidden]),
+        "a digit takes one only as a keycap"
+    );
+    assert_eq!(
+        hidden("葛\u{e0100}\u{e0101}城"),
+        (
+            "葛\u{e0100}‹U+E0101›城".to_owned(),
+            vec![LineMended::Hidden]
+        )
+    );
 }
 
 /// An emoji's selector right after it is how the emoji is spelled.
@@ -231,6 +243,24 @@ fn an_emoji_keeps_its_own_selector() {
         "1\u{fe0f}\u{20e3} first",
         "☎\u{fe0e} call",
         "❤\u{fe0f}\u{200d}🔥",
+        "🏳\u{fe0f}\u{200d}🌈 🕵🏽\u{200d}♂\u{fe0f} 👍🏽",
+        "🇳🇴 🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    ] {
+        assert_eq!(plain(line), (line.to_owned(), Vec::new()), "{line:?}");
+    }
+}
+
+/// Marks and joiners that a script is written with are its spelling.
+#[test]
+fn words_in_any_script_stay_as_written() {
+    let plain = |text: &str| mended(Line::plain(text));
+    for line in [
+        "blåbærsyltetøy e\u{301} ελληνικά кириллица",
+        "می\u{200c}خواهم שָׁלוֹם العربية",
+        "क्\u{200c}ष हिन्दी ไทย ខ្មែរ தமிழ்",
+        "한국어 \u{1112}\u{1161}\u{11ab} ひらがな 中文",
+        "葛\u{e0100}城市 辻\u{e0101}さん 今\u{fe00}",
+        "ᠮᠣᠩᠭᠣᠯ ᠪ\u{1822}\u{180b}",
     ] {
         assert_eq!(plain(line), (line.to_owned(), Vec::new()), "{line:?}");
     }

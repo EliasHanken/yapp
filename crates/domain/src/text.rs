@@ -318,6 +318,7 @@ const BLACK_FLAG: char = '\u{1F3F4}';
 const CANCEL_TAG: char = '\u{E007F}';
 const TEXT_PRESENTATION: char = '\u{FE0E}';
 const EMOJI_PRESENTATION: char = '\u{FE0F}';
+const KEYCAP: char = '\u{20E3}';
 
 /// Cc, Cf, Zl or Zp: the categories [`has_hidden_characters`] starts from.
 fn is_hidden_char(c: char) -> bool {
@@ -333,22 +334,45 @@ fn is_hidden_char(c: char) -> bool {
 
 /// Is the character at `i` one that Unicode says to draw nothing for, without being in the
 /// categories of [`is_hidden_char`]: a variation selector, the grapheme joiner, a filler? One
-/// selector right after a character that takes one (an emoji, or a keycap's digit) is that
-/// character's spelling, and isn't counted.
+/// selector right after a character that takes it ([`takes_selector`]) is that character's
+/// spelling, and isn't counted.
 fn draws_nothing(chars: &[char], i: usize) -> bool {
-    use unicode_properties::UnicodeEmoji;
     match chars[i] {
-        TEXT_PRESENTATION | EMOJI_PRESENTATION => !(i > 0 && chars[i - 1].is_emoji_char()),
+        '\u{180B}'..='\u{180D}'
+        | '\u{180F}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{E0100}'..='\u{E01EF}' => !takes_selector(chars, i),
         '\u{034F}'
         | '\u{115F}'..='\u{1160}'
         | '\u{17B4}'..='\u{17B5}'
-        | '\u{180B}'..='\u{180D}'
-        | '\u{180F}'
         | '\u{3164}'
-        | '\u{FE00}'..='\u{FE0D}'
         | '\u{FFA0}'
         | '\u{FFF0}'..='\u{FFF8}'
         | '\u{E0000}'..='\u{E0FFF}' => true,
+        _ => false,
+    }
+}
+
+/// Is the variation selector at `i` right after a character that is written with one: an
+/// emoji, a keycap's digit before its frame, a Chinese character (some names have a form of
+/// their own) or a Mongolian letter?
+fn takes_selector(chars: &[char], i: usize) -> bool {
+    let Some(before) = i.checked_sub(1).map(|i| chars[i]) else {
+        return false;
+    };
+    match chars[i] {
+        EMOJI_PRESENTATION if before.is_ascii() => {
+            matches!(before, '0'..='9' | '#' | '*') && chars.get(i + 1) == Some(&KEYCAP)
+        }
+        TEXT_PRESENTATION | EMOJI_PRESENTATION => is_pictographic(before),
+        '\u{180B}'..='\u{180D}' | '\u{180F}' => ('\u{1820}'..='\u{18AA}').contains(&before),
+        '\u{FE00}'..='\u{FE02}' | '\u{E0100}'..='\u{E01EF}' => matches!(
+            before,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{20000}'..='\u{3FFFF}'
+        ),
         _ => false,
     }
 }
