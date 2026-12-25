@@ -415,6 +415,21 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
+            // In a corner of its own: a small tile has no room for two names in a row.
+            .children(self.render_aside_mark(state).map(|mark| {
+                div()
+                    .absolute()
+                    .left(Theme::space(1))
+                    .top(Theme::space(1))
+                    .max_w(px(width - 8.0))
+                    .px(Theme::space(2))
+                    .py(px(2.0))
+                    .rounded(px(t.radius.sm))
+                    .bg(c.bg.opacity(0.85))
+                    .text_size(px(t.size.caption))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(mark)
+            }))
             .child(
                 div()
                     .absolute()
@@ -432,7 +447,6 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, mark_ink)))
-                    .children(self.render_aside_mark(state))
                     .children(self.volume_sign("camera", user, 12.0))
                     .child(name_and_delay(
                         &person,
