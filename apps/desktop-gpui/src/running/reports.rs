@@ -13,7 +13,7 @@ use yapp_protocol::reports::{
     ReportEntryDto, ReportGroupDto, ReportReason, ReportSnapshotDto, ResolveAction,
 };
 
-use super::RunPanel;
+use super::{RunPanel, entry_id};
 use crate::blocking::shown_name;
 use crate::confirm::{Ask, asks};
 use crate::form;
@@ -24,6 +24,7 @@ use crate::report_sheet::REASONS;
 use crate::settings::{self, helper_text};
 use crate::theme::Theme;
 use crate::ui::button;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 
 /// What resolving one group may do, for someone who stands at `me`: `them` is how high the
@@ -50,6 +51,15 @@ pub fn resolutions(group: &ReportGroupDto, me: Standing, them: LevelHere) -> Vec
         }
     }
     can
+}
+
+/// What tells `group` from the others for as long as it's there: the message or the person
+/// it's about. Another report of them joins it.
+fn group_key(group: &ReportGroupDto) -> String {
+    let about = (group.message_id.map(|id| id.to_string()))
+        .or_else(|| group.target.as_ref().map(|user| user.id.to_string()));
+    let first = || group.reports.first().map(|r| r.id.to_string());
+    about.or_else(first).unwrap_or_default()
 }
 
 /// One report, as a line: who, why, and their note.
@@ -179,11 +189,7 @@ impl RunPanel {
                 .text_color(c.muted)
                 .child("Nothing to look at. Reported messages and people show up here."),
             Remote::Loaded(list) => {
-                let groups: Vec<_> = list
-                    .iter()
-                    .enumerate()
-                    .map(|(i, g)| self.render_group(i, g, cx))
-                    .collect();
+                let groups: Vec<_> = list.iter().map(|g| self.render_group(g, cx)).collect();
                 div()
                     .flex()
                     .flex_col()
@@ -194,14 +200,10 @@ impl RunPanel {
         Some(body)
     }
 
-    fn render_group(
-        &self,
-        i: usize,
-        group: &ReportGroupDto,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    fn render_group(&self, group: &ReportGroupDto, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let c = t.colors;
+        let key = group_key(group);
         let them = self.target_level(group);
         let actions = resolutions(group, self.target.standing, them);
         // Known, but not someone you outrank: say why there's nothing to press.
@@ -211,7 +213,7 @@ impl RunPanel {
         let button = |action, cx: &mut Context<Self>| {
             let g = group.clone();
             let (label, name) = action_label(action, who);
-            let id = gpui::ElementId::Name(format!("report-{i}-{label}").into());
+            let id = entry_id(label, &key);
             // Keeping someone out is a step to think about: there, but not the first thing.
             let button = match action {
                 ResolveAction::Remove | ResolveAction::Ban => form::link(id, label, c.danger, &t),
@@ -227,7 +229,7 @@ impl RunPanel {
         let about_them: Vec<_> = about_them.into_iter().map(|a| button(a, cx)).collect();
         let title = about(group);
         settings::choice_card(&t)
-            .id(("report", i))
+            .id(entry_id("report", &key))
             .role(Role::Group)
             .aria_label(title.clone())
             .gap(Theme::space(2))
@@ -248,16 +250,15 @@ impl RunPanel {
                     .map(|r| helper_text(report_line(r), &t)),
             )
             .when(!about_it.is_empty() || !about_them.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(Theme::space(2))
-                        .children(about_it)
-                        .child(div().flex_1())
-                        .children(about_them),
-                )
+                let buttons = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(Theme::space(2))
+                    .children(about_it)
+                    .child(div().flex_1())
+                    .children(about_them);
+                d.child(in_view(entry_id("report-buttons", &key), buttons))
             })
             .when(above_you, |d| {
                 d.child(helper_text("Only someone above them can close this.", &t))
