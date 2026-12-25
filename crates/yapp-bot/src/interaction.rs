@@ -1,8 +1,20 @@
 //! An interaction: a person used one of the bot's commands or pressed one of its buttons
-//! (ADR-0016 section 7). The bot answers it **once**, within three seconds: in the
-//! channel, only to that person, or with a bare acknowledgement. Each way of answering
-//! takes the interaction by value, so answering twice doesn't compile, and each gives up
-//! (with [`Error::Expired`]) rather than send an answer that would arrive too late.
+//! (ADR-0016 section 7). The bot answers it **once**: in the channel, only to that person, or
+//! with a bare acknowledgement. Each way of answering takes the interaction by value, so
+//! answering twice doesn't compile, and each gives up (with [`Error::Expired`]) rather than
+//! send an answer that would arrive too late.
+//!
+//! **Take your time.** An answer is due within three seconds, but a handler needn't know: if
+//! it hasn't answered after two, the bot asks for more by itself. It then has two minutes
+//! from the use, and the app shows that the bot is at work. If the handler fails by then, the
+//! person is told; if it ends without an answer, the use is acknowledged.
+//! - That works for whatever waits with `.await`. A long computation belongs in
+//!   `tokio::task::spawn_blocking`, or nothing else in the bot gets a turn meanwhile.
+//! - A server from before this keeps to three seconds.
+//! - If you hand the interaction to a task of your own and return, call [`Interaction::later`]
+//!   first.
+
+use std::sync::Arc;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InteractionId, MessageId};
@@ -15,22 +27,36 @@ use yapp_protocol::interactions::{
 
 use crate::api::Client;
 use crate::error::{Error, Result};
+use crate::later::Answering;
 use crate::message::{Message, split_custom_id};
 
-/// What someone is told whose press would post something they may not start.
+/// What someone is told for whom the bot may not post: their role doesn't let them start
+/// things there, or they were timed out since.
 pub const PRIVATE_ONLY: &str =
-    "Only some roles may start things in this channel, so nothing was posted.";
+    "You can't start things in this channel right now, so nothing was posted.";
 
 /// One use of the bot, waiting for its answer.
 #[derive(Debug)]
 pub struct Interaction {
     data: InteractionData,
     client: Client,
+    answering: Arc<Answering>,
 }
 
 impl Interaction {
     pub(crate) fn new(data: InteractionData, client: Client) -> Interaction {
-        Interaction { data, client }
+        let answering = Arc::new(Answering::new(data.expires_at));
+        Interaction {
+            data,
+            client,
+            answering,
+        }
+    }
+
+    /// What it takes to ask for more time while a handler has it.
+    pub(crate) fn answering(&self) -> (Arc<Answering>, Client, InteractionData) {
+        let answering = Arc::clone(&self.answering);
+        (answering, self.client.clone(), self.data.clone())
     }
 
     /// Everything the event said.
@@ -52,9 +78,16 @@ impl Interaction {
         self.data.channel_id
     }
 
-    /// The answer must be in by then.
+    /// The answer must be in by then: later than at first, once the bot asked for more time.
     pub fn expires_at(&self) -> OffsetDateTime {
-        self.data.expires_at
+        self.answering.until()
+    }
+
+    /// Say that the answer takes longer than three seconds: it's due two minutes after the
+    /// use then. The bot does this by itself while a handler is at work; it's for a handler
+    /// that knows at once, or gives the interaction to a task of its own.
+    pub async fn later(&self) -> Result<()> {
+        self.answering.later(&self.client, &self.data).await
     }
 
     /// What follows a command's name (`2d6` in `/roll 2d6`); empty for a button.
@@ -174,10 +207,10 @@ impl Interaction {
         }
     }
 
-    /// Whoever pressed may look at this panel, but only some roles may start things in the
-    /// channel: what you'd post there with [`Self::reply`] or [`Self::reply_and_show`] is
-    /// refused, and they're told so privately. Ask before you begin something that needs a
-    /// message, a game say. [`Self::reply_private`] always works.
+    /// Whoever pressed may look at this widget or panel, but only some roles may start
+    /// things in the channel: what you'd post there with [`Self::reply`] or
+    /// [`Self::reply_and_show`] is refused, and they're told so privately. Ask before you
+    /// begin something that needs a message, a game say. [`Self::reply_private`] always works.
     pub fn private_only(&self) -> bool {
         matches!(
             self.data.action,
@@ -212,8 +245,8 @@ impl Interaction {
         let answer = BotAnswerRequest {
             body: Some(message.body),
             components: message.components,
-            ephemeral: false,
             take_there,
+            ..BotAnswerRequest::default()
         };
         match self.send(&answer).await {
             Ok(answered) => answered.message.ok_or(Error::OnlyTried),
@@ -232,9 +265,8 @@ impl Interaction {
     pub async fn reply_private(self, body: impl Into<String>) -> Result<()> {
         let answer = BotAnswerRequest {
             body: Some(body.into()),
-            components: Vec::new(),
             ephemeral: true,
-            take_there: false,
+            ..BotAnswerRequest::default()
         };
         self.send(&answer).await.map(drop)
     }
@@ -260,9 +292,7 @@ impl Interaction {
         &self,
         answer: &BotAnswerRequest,
     ) -> Result<yapp_protocol::interactions::BotAnswerResponse> {
-        self.client
-            .answer(self.data.interaction_id, self.data.expires_at, answer)
-            .await
+        self.answering.send(&self.client, &self.data, answer).await
     }
 }
 

@@ -81,9 +81,10 @@ pub enum AppError {
     /// A panel's page that can't be shown, and all that's wrong with it.
     #[error("{}", need_a_change(.0.len()))]
     InvalidPage(Vec<PageProblem>),
-    /// A bot's answer for the channel, to a press by someone who may only look there.
+    /// A bot's answer for the channel, to a press on a widget or panel by someone who
+    /// may only look there.
     #[error(
-        "whoever pressed may look at this panel, but not use commands in the channel: answer \
+        "whoever used the bot may not start things in this channel, or not any more: answer \
          them alone, with `ephemeral`"
     )]
     PrivateOnly,

@@ -307,6 +307,13 @@ pub const VOICE_ASIDE: &str = "voice.aside.v1";
 /// A bot finds it in `features` of `GET /v1/bot/me`.
 pub const PANELS: &str = "panels.v1";
 
+/// A bot that needs longer says so ([`crate::interactions::BotAnswerRequest::later`]), and
+/// has two minutes to answer a command or a press instead of three seconds. The
+/// `interaction.waiting` frame reaches only connections that name this. A bot finds it in
+/// `features` of `GET /v1/bot/me`; a server without it refuses `later`, and the bot can
+/// still answer in time.
+pub const ANSWER_LATER: &str = "answer.later.v1";
+
 /// The server makes an app for someone who has no manifest, and a code links the computer that
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
@@ -367,6 +374,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASIDE,
     GAMES,
     PANELS,
+    ANSWER_LATER,
     APPS_MAKE,
 ];
 

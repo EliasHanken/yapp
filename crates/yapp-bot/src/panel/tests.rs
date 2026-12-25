@@ -39,6 +39,11 @@ struct State {
     too_fast: usize,
     /// What it answers next, once each.
     fails: VecDeque<Error>,
+    /// It's down: how often it was asked all the same.
+    away: bool,
+    failed: usize,
+    /// It can't take any page there.
+    trips_over: Option<ChannelId>,
 }
 
 fn refused(status: u16, code: ErrorCode, wait: Option<u64>) -> Error {
@@ -75,6 +80,10 @@ impl Fake {
         let mut state = self.state();
         if let Some(e) = state.fails.pop_front() {
             return Err(e);
+        }
+        if state.away || state.trips_over == Some(channel) {
+            state.failed += 1;
+            return Err(refused(503, ErrorCode::Unknown, None));
         }
         let last = state.came.iter().rev().find(|(_, c, _)| *c == channel);
         let too_soon = last.is_some_and(|(at, ..)| now - *at < 2 * SECOND);
@@ -486,4 +495,262 @@ async fn in_real_time_a_page_is_there_at_once() {
     let _kept = keep(&server, says("one"));
     sleep(SECOND).await;
     assert_eq!(server.came(), 10);
+}
+
+/// Which page `draw` makes, and how long it takes: asked for by how many were begun before.
+fn drawn_in_turn(
+    id: &str,
+    draw: impl Fn(u32) -> (Duration, PanelPage) + Send + Sync + 'static,
+) -> Panel {
+    let begun = AtomicU32::new(0);
+    Panel::new(id, move |_, _| {
+        let (takes, page) = draw(begun.fetch_add(1, Ordering::Relaxed));
+        async move {
+            sleep(takes).await;
+            Ok(page)
+        }
+    })
+}
+
+/// These are about what happens in the middle of a draw.
+#[tokio::test(start_paused = true)]
+async fn a_change_while_a_bad_page_is_drawn_isnt_forgotten() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    // Bad by the server's rules alone, which may be stricter.
+    server.state().fails.push_back(Error::Page(Vec::new()));
+    let panel = drawn_in_turn("scores", |n| (SECOND, says(&format!("page {n}"))));
+    let (_bell, task) = run(&server, &panel);
+    sleep(SECOND / 2).await;
+    panel.changed(here);
+    sleep(10 * SECOND).await;
+    task.abort();
+    assert_eq!(server.shows(here), Some(says("page 1")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panel_added_again_during_a_draw_ends_with_the_newer_page() {
+    let here = ChannelId::new();
+    let server = Fake::new(&[here]);
+    let panel = drawn_in_turn("scores", |n| match n {
+        0 => (10 * SECOND, says("old")),
+        _ => (SECOND, says("new")),
+    });
+    let (bell, task) = run(&server, &panel);
+    sleep(SECOND).await;
+    let (rev, _) = server.state().there.remove(&here).unwrap();
+    bell.moved();
+    sleep(SECOND).await;
+    server.state().there.insert(here, (rev + 1, None));
+    bell.moved();
+    sleep(MINUTE).await;
+    task.abort();
+    let came: Vec<_> = server
+        .state()
+        .came
+        .iter()
+        .map(|(.., p)| p.clone())
+        .collect();
+    assert_eq!(came, [Some(says("new"))]);
+}
+
+/// The part of a panel before its `async` runs as much as the rest.
+#[tokio::test(start_paused = true)]
+async fn a_panel_that_panics_at_once_takes_nothing_with_it() {
+    let (bad, fine) = (ChannelId::new(), ChannelId::new());
+    let server = Fake::new(&[bad, fine]);
+    let panel = Panel::new("scores", move |_, channel| {
+        assert!(channel != bad, "this one is broken");
+        async { Ok(says("fine")) }
+    });
+    let (_bell, task) = run(&server, &panel);
+    sleep(5 * SECOND).await;
+    assert_eq!(server.shows(fine), Some(says("fine")));
+    assert!(!task.is_finished());
+    task.abort();
+}
+
+/// The server is away for five minutes, and everything changes meanwhile.
+#[tokio::test(start_paused = true)]
+async fn after_an_outage_the_pages_are_there_as_soon_as_the_server_is() {
+    for connects in [true, false] {
+        let channels: Vec<ChannelId> = (0..8).map(|_| ChannelId::new()).collect();
+        let server = Fake::new(&channels);
+        let kept = keep(&server, says("before"));
+        sleep(5 * SECOND).await;
+        server.state().away = true;
+        for n in 0..30 {
+            kept.set(Some(says(&format!("then {n}"))));
+            sleep(10 * SECOND).await;
+        }
+        let tried = server.state().failed;
+        assert!(tried < 60, "it isn't asked all the time: {tried}");
+        server.state().away = false;
+        let soon = if connects {
+            kept.bell.connected();
+            3 * SECOND
+        } else {
+            20 * SECOND
+        };
+        sleep(soon).await;
+        for channel in &channels {
+            assert_eq!(server.shows(*channel), Some(says("then 29")), "{connects}");
+        }
+    }
+}
+
+/// The same with pages made from what the bot keeps on the server: then it's the drawing
+/// that fails.
+#[tokio::test(start_paused = true)]
+async fn after_an_outage_pages_drawn_from_the_server_are_there_as_soon() {
+    for (connects, soon) in [(true, 3 * SECOND), (false, 32 * SECOND)] {
+        let channels: Vec<ChannelId> = (0..8).map(|_| ChannelId::new()).collect();
+        let server = Fake::new(&channels);
+        let kept = Arc::new(AtomicU32::new(0));
+        let (reads, stored) = (server.clone(), Arc::clone(&kept));
+        let panel = Panel::new("scores", move |_, _| {
+            let page = match reads.state().away {
+                true => Err(Error::Network("nobody there".into())),
+                false => Ok(says(&stored.load(Ordering::Relaxed).to_string())),
+            };
+            async move { page }
+        });
+        let (bell, task) = run(&server, &panel);
+        sleep(5 * SECOND).await;
+        server.state().away = true;
+        for n in 1..=60 {
+            kept.store(n, Ordering::Relaxed);
+            panel.changed_everywhere();
+            sleep(10 * SECOND).await;
+        }
+        server.state().away = false;
+        if connects {
+            bell.connected();
+        }
+        sleep(soon).await;
+        for channel in &channels {
+            assert_eq!(server.shows(*channel), Some(says("60")), "{connects}");
+        }
+        task.abort();
+    }
+}
+
+/// A page that was asking the server for something when the bot was connected again: that
+/// it failed is from before.
+#[tokio::test(start_paused = true)]
+async fn a_draw_that_fails_from_before_the_bot_was_back_is_done_again_at_once() {
+    let channel = ChannelId::new();
+    let server = Fake::new(&[channel]);
+    let reads = server.clone();
+    let panel = Panel::new("scores", move |_, _| {
+        let away = reads.state().away;
+        async move {
+            if away {
+                sleep(4 * SECOND).await;
+                return Err(Error::Network("nobody there".into()));
+            }
+            Ok(says("Here"))
+        }
+    });
+    server.state().away = true;
+    let (bell, task) = run(&server, &panel);
+    sleep(2 * SECOND).await;
+    server.state().away = false;
+    bell.connected();
+    sleep(5 * SECOND).await;
+    assert_eq!(server.shows(channel), Some(says("Here")));
+    task.abort();
+}
+
+/// One page the server trips over each time, at once, beside others that take a moment to
+/// draw: they get through, and it's tried less and less.
+#[tokio::test(start_paused = true)]
+async fn a_page_the_server_fails_at_holds_up_nobody_for_long() {
+    let mut channels: Vec<ChannelId> = (0..6).map(|_| ChannelId::new()).collect();
+    channels.sort_unstable();
+    let bad = channels[0];
+    let server = Fake::new(&channels);
+    server.state().trips_over = Some(bad);
+    let start = Instant::now();
+    let panel = Panel::new("scores", move |_, channel| async move {
+        if channel != bad {
+            sleep(SECOND / 5).await;
+        }
+        let minutes = start.elapsed().as_secs() / 60;
+        Ok(says(&minutes.to_string()))
+    });
+    let (_bell, task) = run(&server, &panel.every(20 * SECOND));
+    sleep(MINUTE + 50 * SECOND).await;
+    for channel in &channels[1..] {
+        assert_eq!(server.shows(*channel), Some(says("1")));
+    }
+    sleep(58 * MINUTE).await;
+    task.abort();
+    let state = server.state();
+    assert!(state.failed <= 14, "it failed {} times", state.failed);
+    // Whoever changes every minute is never a minute late because of it.
+    for channel in &channels[1..] {
+        let came = state.came.iter().filter(|(_, c, _)| c == channel);
+        assert!(came.count() >= 59);
+    }
+}
+
+/// The server tripped over a page once, and the bot is busy ever since with pages that stay
+/// as they are: it still gets its turn.
+#[tokio::test(start_paused = true)]
+async fn a_page_the_server_failed_at_once_gets_its_turn_from_a_busy_bot() {
+    let mut channels: Vec<ChannelId> = (0..16).map(|_| ChannelId::new()).collect();
+    channels.sort_unstable();
+    let tripped = channels[0];
+    let server = Fake::new(&channels);
+    let now = Arc::new(AtomicU32::new(0));
+    let version = Arc::clone(&now);
+    let panel = Panel::new("scores", move |_, channel| {
+        let page = match channel == tripped {
+            true => says(&version.load(Ordering::Relaxed).to_string()),
+            false => says("As ever"),
+        };
+        async move {
+            sleep(2 * SECOND).await;
+            Ok(page)
+        }
+    });
+    let panel = panel.every(5 * SECOND);
+    let (_bell, task) = run(&server, &panel);
+    sleep(MINUTE).await;
+    assert_eq!(server.shows(tripped), Some(says("0")));
+    now.store(1, Ordering::Relaxed);
+    server.state().trips_over = Some(tripped);
+    sleep(20 * SECOND).await;
+    server.state().trips_over = None;
+    sleep(MINUTE + 10 * SECOND).await;
+    assert_eq!(server.shows(tripped), Some(says("1")));
+    task.abort();
+}
+
+/// Pages up for renewal that are other ones by now need a turn among the new ones, and
+/// have the one they had.
+#[tokio::test(start_paused = true)]
+async fn a_renewed_page_that_changed_keeps_its_turn() {
+    let mut channels: Vec<ChannelId> = (0..60).map(|_| ChannelId::new()).collect();
+    channels.sort_unstable();
+    let renewed = channels[30];
+    let server = Fake::new(&channels);
+    let start = Instant::now();
+    let panel = Panel::new("scores", move |_, channel| {
+        let page = says(&start.elapsed().as_secs().to_string());
+        let holds = if channel >= renewed { 1 } else { 60 };
+        async move { Ok(page.fresh_for(holds * MINUTE)) }
+    });
+    let (_bell, task) = run(&server, &panel.every(5 * SECOND));
+    sleep(60 * MINUTE).await;
+    task.abort();
+    let state = server.state();
+    let waits = channels.iter().map(|of| {
+        let came = state.came.iter().filter(|(_, c, _)| c == of);
+        let came: Vec<Instant> = came.map(|(at, ..)| *at).collect();
+        came.windows(2).map(|two| two[1] - two[0]).max().unwrap()
+    });
+    let longest = waits.max().unwrap();
+    assert!(longest < 5 * MINUTE, "one waited {longest:?} for its turn");
 }

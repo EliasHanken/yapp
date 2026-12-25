@@ -162,7 +162,7 @@ interaction.answered    today's, and "take_there": the id of the message to open
 - **A press** is today's `widget_button`, both ways, with the panel's id as `widget_id` and a new `row` when the button is
   in one. No new kind, so today's SDKs understand it.
 - **An answer** (`POST /v1/bot/interactions/{id}/answer`) may say `take_there: true` with a message in the channel: the
-  one who pressed goes to it, if still on the panel. `later: true` comes in step 2.
+  one who pressed goes to it, if still on the panel. `later: true` asks for more time first ([ADR-0016](../adr/0016-extensions.md), section 7).
   The server keeps with each press whether it was on a panel (`app_interactions.from_panel`), and refuses `take_there` for
   any other. **In a trial every answer comes to the one who pressed alone** (`from_trial`), as private answers do: its
   words, without buttons, not kept, and `take_there` goes nowhere. The bot's `message` is left out of what it gets back.
@@ -327,9 +327,9 @@ a delivered webhook, at most one write a minute.
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules
 (60 seconds, never stored, `client-core/src/interactions.rs`). The newest shows, and the one before once it's closed. So
 do answers to a command or a widget, whose place is out of sight. If the reader has gone to Chat they show above the
-composer. The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes with a new
-frame, `interaction.waiting`. An older app says "didn't answer", and should still show the answer when it comes: a test
-for it.
+composer. The app gives up after 4 seconds (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes from the press with
+a new frame, `interaction.waiting`, and says "Scores is working on it…" in the same place. An older app says "didn't
+answer", and still shows the answer when it comes.
 
 ## 6. Keyboard and screen readers
 

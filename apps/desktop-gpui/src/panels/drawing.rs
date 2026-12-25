@@ -18,6 +18,7 @@ use yapp_protocol::widgets::WidgetNode;
 use super::closed;
 use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
+use crate::app_commands::working_line;
 use crate::app_nodes::Place;
 use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
@@ -292,7 +293,13 @@ impl Shell {
         let width = self.page_width();
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
         let line = self.render_panel_line(channel, &panel, page, window, cx);
-        let answers = self.render_answers_on(&PanelKey::from(&panel), cx);
+        let key = PanelKey::from(&panel);
+        // Where the answer to you comes then.
+        let working = (self.client.working_on(&key))
+            .map(|bot| note("panel-working", Icon::Pending, working_line(&bot), None, &t))
+            // Off what's scrolled under it.
+            .map(|line| line.pb(Theme::space(2)));
+        let answers = self.render_answers_on(&key, cx);
         let answers = answers.map(|cards| {
             let beside = div().flex_none().max_w(px(PAGE_WIDTH));
             beside.px(Theme::space(4)).pt(Theme::space(2)).child(cards)
@@ -344,6 +351,7 @@ impl Shell {
                 .children(over)
                 // What's under this line is the bot's.
                 .child(div().flex_none().h(px(1.0)).mt(Theme::space(2)).bg(c.line))
+                .children(working)
                 .children(answers)
                 .child(
                     scrolls(keeps_focus(page_area.id("panel-page")), &scroll)

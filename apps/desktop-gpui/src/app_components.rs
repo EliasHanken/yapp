@@ -342,10 +342,10 @@ impl Shell {
         job: crate::job::Answer<Result<(), yapp_client_core::ClientError>>,
         cx: &mut Context<Self>,
     ) {
-        self.redraw_when_interactions_change(cx);
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
+                s.redraw_when_interactions_change(cx);
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => s.show_failure(Some("Not sent to the app"), &e, cx),

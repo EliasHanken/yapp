@@ -1,6 +1,7 @@
 //! The bot behind Game night's panels, with one answer of each kind: words only for the one
-//! who pressed, a message in the chat it takes them to, and a page that changes. It fills
-//! those that people add while it runs. What it knows is gone when it stops.
+//! who pressed, at once or after a while, a message in the chat it takes them to, and a page
+//! that changes. It fills those that people add while it runs. What it knows is gone when
+//! it stops.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -77,6 +78,8 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<(Bot, Pages)> {
         .button("rules", |press| {
             press.reply_private("First to 11, and two ahead. Whoever loses makes the tea.")
         })
+        .button("referee", ask_the_referee)
+        .command("referee", ask_the_referee)
         .button("again", play_again)
         .button("in", of_thursday(|thursday, who, _| thursday.comes(who)))
         .button("bring", of_thursday(Thursday::brings))
@@ -125,6 +128,12 @@ impl Pages {
         }
         Ok(there)
     }
+}
+
+/// The referee takes their time.
+async fn ask_the_referee(asked: Interaction) -> yapp_bot::Result<()> {
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    (asked.reply_private("The referee says: that one was in.")).await
 }
 
 async fn play_again(press: Interaction) -> yapp_bot::Result<()> {

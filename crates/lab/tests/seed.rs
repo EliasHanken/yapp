@@ -232,7 +232,7 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
     is(
         shown(&good).await,
         &[
-            ("Scores", "5"),
+            ("Scores", "6"),
             ("Thursday", "5"),
             ("Machines", "5"),
             ("Ladder", "4"),
@@ -326,6 +326,6 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
     gone.await.unwrap();
     is(
         shown(&good).await,
-        &[("Scores", "5"), ("Machines", "5"), ("Ladder", "4")],
+        &[("Scores", "6"), ("Machines", "5"), ("Ladder", "4")],
     );
 }
