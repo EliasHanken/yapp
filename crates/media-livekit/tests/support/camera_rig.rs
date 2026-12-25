@@ -65,10 +65,12 @@ impl CameraSource for Busy {
 /// How many pictures there are before they come again: the sway is back where it began.
 const PAINTED: usize = 75;
 
+type Pictures = Arc<Vec<I420Buffer>>;
+
 /// The pictures at `size`, painted once for every camera of this process: painting them
 /// as they're sent would take an unoptimised test more time than encoding them.
-fn painted(size: FrameSize) -> Arc<Vec<I420Buffer>> {
-    static KEPT: Mutex<Vec<((u32, u32), Arc<Vec<I420Buffer>>)>> = Mutex::new(Vec::new());
+fn painted(size: FrameSize) -> Pictures {
+    static KEPT: Mutex<Vec<((u32, u32), Pictures)>> = Mutex::new(Vec::new());
     let mut kept = KEPT.lock().unwrap();
     let key = (size.width, size.height);
     if let Some((_, pictures)) = kept.iter().find(|(of, _)| *of == key) {
