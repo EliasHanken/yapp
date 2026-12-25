@@ -1,14 +1,15 @@
 //! Each person's delay in your call (fast voice slice 2b, docs/plans/2026-12-20-fast-voice.md
-//! "Ping on tiles"): a quiet figure on each tile of your call's stage, and a "Delay to
-//! you" section in Call details that shows what each figure is made of.
+//! "Ping on tiles"; the sign: docs/plans/2026-12-25-call-stage.md, "The label"): small bars
+//! on the tile of someone whose connection isn't good, and a "Delay to you" section in Call
+//! details that shows what each figure is made of.
 //!
 //! On your own tile it's your round trip to the media server; on someone else's, about
 //! how long their voice takes to reach you, network and buffer (client-core's
-//! [`VoiceDelays`]). Its dot is coloured on `CallQuality`'s lines, it's said in words for
-//! screen readers, and rounded and steady on the tiles so the number doesn't tick every
-//! second. A long one says which part of the way is slow, once that's sure
-//! ([`PersonDelay::mostly`]): beside a red dot in words, else on hover. Nothing shows on a server that doesn't pass round trips (`voice.ping.v1`), for
-//! a figure not measured yet, or on a tile without room to spare (`stage/tile_size.rs`).
+//! [`VoiceDelays`]). Tiles have no numbers: two of three bars or one, on `CallQuality`'s
+//! lines, once it has been so for a while (`steady.rs`), and "weak connection" for screen
+//! readers. The number, and which part of the way is slow once that's sure
+//! ([`PersonDelay::mostly`]), show on hover and as the last line of the tile's menu. Nothing
+//! shows on a server that doesn't pass round trips (`voice.ping.v1`).
 //!
 //! The call's numbers come about once a second (`CallStatsChanged`, then
 //! `VoiceDelaysChanged`). What the shell draws from them is one snapshot, [`CallFigures`],
@@ -16,22 +17,24 @@
 //! shell only when that changes, so in a call on a steady network the shell stays still
 //! (Call details, while open, shows the raw numbers and redraws with each sample).
 
-use std::time::Duration;
+mod steady;
+
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use yapp_client_core::call::{CallPath, CallQuality, DelayPart, PersonDelay, VoiceDelays};
 use yapp_domain::UserId;
-use yapp_protocol::http::UserDto;
 
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 use crate::ui::tooltip::Tooltip;
-use crate::voice::{Tone, signal, tone_color};
+use crate::voice::{signal, signal_bars};
+use steady::Steady;
 
 /// Whose figure a tile shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +45,13 @@ pub(crate) enum FigureKind {
     TheirDelay,
 }
 
-/// A figure on a tile, as drawn: rounded, with its quality read from the exact value
-/// (152 ms is fair even though it shows as 150). Words are made only when drawing.
+/// A tile's figure, as it's said on hover and in the menu: rounded, with its quality read
+/// from the exact value (152 ms is fair even though it says 150). Words are made only when
+/// drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Figure {
     pub kind: FigureKind,
-    /// Rounded for the tile ([`calm`]).
+    /// Rounded ([`calm`]).
     pub shown: Duration,
     pub quality: CallQuality,
     /// What most of a delay that isn't good is, if that's sure.
@@ -80,12 +84,24 @@ pub(crate) fn figure(
     })
 }
 
-/// Beside the figure on a tile.
-fn short_part(part: DelayPart) -> &'static str {
-    match part {
-        DelayPart::TheirConnection => "their side",
-        DelayPart::YourConnection => "your side",
-        DelayPart::Buffer => "buffering",
+/// `user`'s figure from `delays`, and what their tile says of it after what it said
+/// `before`. The figure behind a sign stays as long as the sign does.
+fn on_tile(
+    delays: &VoiceDelays,
+    user: UserId,
+    me: UserId,
+    before: Option<&StageFigures>,
+    now: Instant,
+) -> OnTile {
+    let before = before.and_then(|stage| stage.tile(user));
+    let last = before.and_then(|tile| tile.figure);
+    let measured = figure(delays, user, me, last);
+    let steady = before.map_or_else(Steady::default, |tile| tile.steady);
+    let steady = steady.next(measured.map(|figure| figure.quality), now);
+    OnTile {
+        user,
+        figure: measured.or(last.filter(|_| steady.sign().is_some())),
+        steady,
     }
 }
 
@@ -97,47 +113,46 @@ fn part_in_words(part: DelayPart) -> &'static str {
     }
 }
 
+/// How a connection is, in words, on a tile and in its menu.
+pub(crate) fn connection_words(quality: CallQuality) -> &'static str {
+    match quality {
+        CallQuality::Good => "good connection",
+        CallQuality::Fair => "weak connection",
+        CallQuality::Poor => "poor connection",
+    }
+}
+
 impl Figure {
-    /// As shown: "70 ms", and for a poor one, whose dot is red, what most of it is:
-    /// "470 ms · their side". Yours says what it is: "12 ms round trip".
+    /// The number: "70 ms". Yours says what it is: "12 ms round trip".
     pub fn text(&self) -> String {
         let figure = short(self.shown);
-        let mostly = self.mostly.filter(|_| self.quality == CallQuality::Poor);
-        match (self.kind, mostly) {
-            (FigureKind::YourRoundTrip, _) => format!("{figure} round trip"),
-            (FigureKind::TheirDelay, Some(part)) => format!("{figure} · {}", short_part(part)),
-            (FigureKind::TheirDelay, None) => figure,
-        }
-    }
-
-    /// Its dot's colour.
-    pub fn tone(&self) -> Tone {
-        signal(self.quality).tone
-    }
-
-    /// What a screen reader adds to the tile's name: "delay good". The number is in Call
-    /// details, so that a name doesn't change each time that does.
-    pub fn words(&self) -> String {
-        let quality = match self.quality {
-            CallQuality::Good => "good",
-            CallQuality::Fair => "fair",
-            CallQuality::Poor => "poor",
-        };
-        let mostly = (self.mostly).map_or(String::new(), |p| format!(", {}", part_in_words(p)));
         match self.kind {
-            FigureKind::YourRoundTrip => format!("round trip {quality}"),
-            FigureKind::TheirDelay => format!("delay {quality}{mostly}"),
+            FigureKind::YourRoundTrip => format!("{figure} round trip"),
+            FigureKind::TheirDelay => figure,
         }
     }
 
-    /// What it's made of, on hover, over `path`, and first what most of it is if it's long.
-    pub fn hover(&self, path: Option<CallPath>) -> String {
-        let made_of = self.made_of(path);
-        let Some(part) = self.mostly else {
-            return made_of.to_owned();
+    /// The last line of the tile's menu: "60 ms, a good connection", and for one that
+    /// isn't, what most of it is, if that's sure.
+    pub fn in_menu(&self) -> String {
+        let mostly = match self.mostly.filter(|_| self.quality != CallQuality::Good) {
+            Some(DelayPart::TheirConnection) => ", mostly theirs",
+            Some(DelayPart::YourConnection) => ", mostly yours",
+            Some(DelayPart::Buffer) => ", mostly buffering",
+            None => "",
         };
-        let (first, rest) = part_in_words(part).split_at(1);
-        format!("{}{rest}. {made_of}", first.to_uppercase())
+        let connection = connection_words(self.quality);
+        format!("{}, a {connection}{mostly}", self.text())
+    }
+
+    /// On hover, over `path`: the number, what most of it is if it's long, and what it's
+    /// made of.
+    pub fn hover(&self, path: Option<CallPath>) -> String {
+        let (number, made_of) = (self.text(), self.made_of(path));
+        match self.mostly.map(part_in_words) {
+            Some(mostly) => format!("{number}, {mostly}. {made_of}"),
+            None => format!("{number}. {made_of}"),
+        }
     }
 
     fn made_of(&self, path: Option<CallPath>) -> &'static str {
@@ -296,34 +311,61 @@ impl Waiting {
     }
 }
 
-/// A figure to draw, and the call's path, which its hover says.
+/// How someone's connection is, for their tile: what it says of it, the figure behind that,
+/// and the call's path, which the hover says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Drawn {
+pub(crate) struct Connection {
+    /// Not said of a good one.
+    pub sign: Option<CallQuality>,
     pub figure: Figure,
     path: Option<CallPath>,
 }
 
-/// The stage's figures: the path and each tile's figure, for your call's stage when it
-/// shows tiles large and the server passes round trips.
+impl Connection {
+    /// What a rest of the pointer on its sign says.
+    pub fn hover(&self) -> String {
+        self.figure.hover(self.path)
+    }
+}
+
+/// One person's figure, and what their tile says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OnTile {
+    user: UserId,
+    figure: Option<Figure>,
+    steady: Steady,
+}
+
+/// The stage's figures: the path and each tile's, for your call's stage while it's in view
+/// and the server passes round trips.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StageFigures {
     path: Option<CallPath>,
-    tiles: Vec<(UserId, Option<Figure>)>,
+    tiles: Vec<OnTile>,
 }
 
 impl StageFigures {
-    /// `user`'s figure, if they have one.
-    pub fn of(&self, user: UserId) -> Option<Drawn> {
-        let (_, figure) = self.tiles.iter().find(|(u, _)| *u == user)?;
-        Some(Drawn {
-            figure: (*figure)?,
+    fn tile(&self, user: UserId) -> Option<&OnTile> {
+        self.tiles.iter().find(|tile| tile.user == user)
+    }
+
+    /// How `user`'s connection is, if it's measured.
+    pub fn of(&self, user: UserId) -> Option<Connection> {
+        let tile = self.tile(user)?;
+        Some(Connection {
+            sign: tile.steady.sign(),
+            figure: tile.figure?,
             path: self.path,
         })
     }
 
-    /// Those with a place on screen (`placed`): what a new sample can change there.
-    fn on_screen(&self, placed: &[UserId]) -> Vec<Option<Drawn>> {
-        placed.iter().map(|user| self.of(*user)).collect()
+    /// The signs on the tiles, with what they say on hover: what a new sample can change
+    /// on screen.
+    fn signs(&self) -> Vec<(UserId, Connection)> {
+        (self.tiles.iter())
+            .filter_map(|tile| Some((tile.user, self.of(tile.user)?)))
+            .filter(|(_, connection)| connection.sign.is_some())
+            .collect()
     }
 }
 
@@ -343,7 +385,7 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(ms).unwrap_or(u64::MAX)
 }
 
-/// Rounded for a tile, so the figure moves only when the delay does: to the millisecond
+/// Rounded, so the figure moves only when the delay does: to the millisecond
 /// under 20 ms, to 5 ms under a second, to a tenth of a second past that.
 fn calm(d: Duration) -> Duration {
     let ms = millis(d);
@@ -388,53 +430,27 @@ fn tenths(ms: u64) -> String {
     }
 }
 
-/// A tile's figure: a small dot in its tone and the number, muted. Hover says what it's
-/// made of.
-pub(crate) fn render_figure(user: UserId, drawn: Drawn, t: &Theme) -> AnyElement {
-    let Drawn { figure, path } = drawn;
-    let c = t.colors;
-    div()
-        .id(SharedString::from(format!("delay-{user}")))
-        .debug_selector(move || format!("delay-{user}"))
-        .max_w_full()
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(t.size.caption))
-        .text_color(c.muted)
-        .tooltip(Tooltip::builder(figure.hover(path), *t))
-        .child(
-            div()
-                .flex_none()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(tone_color(figure.tone(), &c)),
-        )
-        .child(div().min_w_0().truncate().child(figure.text()))
-        .into_any_element()
-}
-
-/// On a camera's tile: whose it is, and their figure after it. The two are in rows of which
-/// only the first shows, so without room for both it's the figure that goes, whole.
-pub(crate) fn name_and_delay(person: &UserDto, delay: Option<Drawn>, t: &Theme) -> Div {
-    let line = px(t.size.caption * 1.4);
-    let user = person.id;
-    let name = div()
-        .debug_selector(move || format!("camera-name-{user}"))
+/// The sign on the tile of someone whose connection isn't good: bars as in the voice bar,
+/// `high` at most, with the number on hover. `place` tells it from another of theirs.
+pub(crate) fn render_sign(
+    place: &'static str,
+    user: UserId,
+    connection: Connection,
+    high: f32,
+    t: &Theme,
+) -> Option<AnyElement> {
+    let signal = signal(connection.sign?);
+    let id = format!("{place}-{user}");
+    let sign = div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || id)
         .flex_none()
-        .max_w_full()
-        .truncate()
-        .child(person.display_name.clone());
-    div()
-        .min_w_0()
-        .h(line)
-        .line_height(line)
-        .overflow_hidden()
         .flex()
-        .flex_wrap()
-        .gap_x(Theme::space(2))
-        .child(name)
-        .children(delay.map(|drawn| div().flex_none().child(render_figure(user, drawn, t))))
+        .items_end()
+        .gap(px(1.5))
+        .tooltip(Tooltip::builder(connection.hover(), *t))
+        .children(signal_bars(signal, high, t.colors));
+    Some(sign.into_any_element())
 }
 
 impl Shell {
@@ -447,7 +463,7 @@ impl Shell {
     }
 
     /// What would be drawn from the call's numbers now.
-    fn call_figures_now(&self) -> CallFigures {
+    fn call_figures_now(&self, now: Instant) -> CallFigures {
         let quality = self.connection_quality();
         // Without round trips from the others, nobody's figure but yours could ever come.
         if !self.client.server_has_voice_pings() {
@@ -458,12 +474,13 @@ impl Shell {
         }
         let delays = self.shown_delays().unwrap_or_default();
         let me = self.client.user_id();
-        let before = |user| Some(self.call_figures.stage.as_ref()?.of(user)?.figure);
+        // What the tiles said, until the call isn't connected: then it begins anew.
+        let before = (self.call_figures.stage.as_ref()).filter(|_| self.connected_here());
         let on_stage = self.channel.filter(|_| self.call_stage_in_view());
         let stage = on_stage.map(|channel| StageFigures {
             path: delays.path,
             tiles: (self.client.voice_in(channel).into_iter())
-                .map(|s| (s.user_id, figure(&delays, s.user_id, me, before(s.user_id))))
+                .map(|seat| on_tile(&delays, seat.user_id, me, before, now))
                 .collect(),
         });
         let rows = (self.call_details.is_open() && !delays.people.is_empty()).then(|| {
@@ -479,20 +496,24 @@ impl Shell {
     }
 
     /// Made once as the shell draws, and read by the stage and Call details.
-    pub(crate) fn make_call_figures(&mut self) {
-        self.call_figures = self.call_figures_now();
-        // The stage says which it has a place for as it's laid out.
-        self.figures_on_screen.clear();
+    pub(crate) fn make_call_figures(&mut self, now: Instant) {
+        self.call_figures = self.call_figures_now(now);
     }
 
-    /// The call's numbers changed: whether that changes anything on screen.
-    pub(crate) fn call_figures_changed(&self) -> bool {
-        let (now, drawn) = (self.call_figures_now(), &self.call_figures);
+    /// The call's numbers changed: whether that changes anything on screen. How long each
+    /// connection has been as it is goes on being counted either way.
+    pub(crate) fn call_figures_changed(&mut self, now: Instant) -> bool {
+        let next = self.call_figures_now(now);
+        let folded = self.stage_folded.is_some() && self.stage_folded == self.channel;
         let on_screen = |figures: &CallFigures| {
-            let stage = figures.stage.as_ref();
-            stage.map(|stage| stage.on_screen(&self.figures_on_screen))
+            let stage = figures.stage.as_ref().filter(|_| !folded);
+            stage.map(StageFigures::signs)
         };
-        (now.quality, &now.rows, on_screen(&now)) != (drawn.quality, &drawn.rows, on_screen(drawn))
+        let drawn = &self.call_figures;
+        let changed = (next.quality, &next.rows, on_screen(&next))
+            != (drawn.quality, &drawn.rows, on_screen(drawn));
+        self.call_figures = next;
+        changed
     }
 
     /// Call details' "Delay to you": a row per person with their figure and its parts,
@@ -582,14 +603,14 @@ mod tests {
         let delays = relay(12, vec![person(mira, 72, 100, 16)]);
         let mine = figure(&delays, me, me, None).expect("yours");
         assert_eq!(mine.text(), "12 ms round trip");
-        assert_eq!(mine.words(), "round trip good");
+        assert_eq!(mine.in_menu(), "12 ms round trip, a good connection");
         assert_eq!(
             mine.hover(delays.path),
-            "Your round trip to the media server"
+            "12 ms round trip. Your round trip to the media server"
         );
         let theirs = figure(&delays, mira, me, None).expect("theirs");
-        assert_eq!(theirs.text(), "70 ms", "rounded to 5 ms on a tile");
-        assert_eq!(theirs.words(), "delay good");
+        assert_eq!(theirs.text(), "70 ms", "rounded to 5 ms");
+        assert_eq!(theirs.in_menu(), "70 ms, a good connection");
         assert!(theirs.hover(delays.path).contains("devices add more"));
         assert_eq!(figure(&delays, UserId::new(), me, None), None, "not in it");
     }
@@ -613,24 +634,22 @@ mod tests {
     }
 
     #[test]
-    fn colour_and_words_come_from_the_exact_figure_not_the_rounded_one() {
+    fn how_it_is_comes_from_the_exact_figure_not_the_rounded_one() {
         let (me, mira) = (UserId::new(), UserId::new());
         let at = |delay| {
             let theirs = relay(10, vec![person(mira, delay, 100, 10)]);
             let f = figure(&theirs, mira, me, None).expect("shown");
-            (f.text(), f.tone(), f.words())
+            f.in_menu()
         };
-        let says = |text: &str, tone, words: &str| (text.to_owned(), tone, words.to_owned());
-        assert_eq!(at(150), says("150 ms", Tone::Good, "delay good"));
-        // Shows 150, is past the line.
-        assert_eq!(at(152), says("150 ms", Tone::Warn, "delay fair"));
-        assert_eq!(at(400).1, Tone::Warn);
-        assert_eq!(at(401), says("400 ms", Tone::Bad, "delay poor"));
-        assert_eq!(at(1240), says("1.2 s", Tone::Bad, "delay poor"));
+        assert_eq!(at(150), "150 ms, a good connection");
+        // Says 150, is past the line.
+        assert_eq!(at(152), "150 ms, a weak connection");
+        assert_eq!(at(400), "400 ms, a weak connection");
+        assert_eq!(at(401), "400 ms, a poor connection");
+        assert_eq!(at(1240), "1.2 s, a poor connection");
         // Your round trip, on the same lines.
         let mine = figure(&relay(152, Vec::new()), me, me, None).expect("yours");
-        assert_eq!(mine.text(), "150 ms round trip");
-        assert_eq!(mine.tone(), Tone::Warn);
+        assert_eq!(mine.in_menu(), "150 ms round trip, a weak connection");
     }
 
     #[test]
@@ -644,27 +663,62 @@ mod tests {
             figure(&relay(12, vec![theirs]), mira, me, None).expect("shown")
         };
         let (theirs, yours) = (DelayPart::TheirConnection, DelayPart::YourConnection);
-        assert_eq!(of(472, Some(theirs)).text(), "470 ms · their side");
-        assert_eq!(of(472, Some(yours)).text(), "470 ms · your side");
+        let says = |delay, mostly| of(delay, mostly).in_menu();
+        let poor = "470 ms, a poor connection";
+        assert_eq!(says(472, Some(theirs)), format!("{poor}, mostly theirs"));
+        assert_eq!(says(472, Some(yours)), format!("{poor}, mostly yours"));
         let uneven = of(462, Some(DelayPart::Buffer));
-        assert_eq!(uneven.text(), "460 ms · buffering");
+        assert_eq!(
+            uneven.in_menu(),
+            "460 ms, a poor connection, mostly buffering"
+        );
         let hover = uneven.hover(Some(CallPath::Relay));
-        assert!(hover.starts_with("Mostly buffering, as the "), "{hover}");
-        // Not sure: the number and its colour only.
-        let unsure = of(472, None);
-        assert_eq!((unsure.text(), unsure.tone()), ("470 ms".into(), Tone::Bad));
-        assert_eq!(unsure.words(), "delay poor");
-        assert!(unsure.hover(None).starts_with("Half their round trip"));
-        // Not red: the reason waits for the pointer.
-        let fair = of(172, Some(theirs));
-        assert_eq!(fair.text(), "170 ms");
-        assert_eq!(fair.words(), "delay fair, mostly their connection");
-        assert!(fair.hover(None).starts_with("Mostly their connection. "));
+        assert!(
+            hover.starts_with("460 ms, mostly buffering, as the "),
+            "{hover}"
+        );
+        // Not sure: the number and how it is only.
+        assert_eq!(says(472, None), poor);
+        let hover = of(472, None).hover(None);
+        assert!(
+            hover.starts_with("470 ms. Half their round trip"),
+            "{hover}"
+        );
+        let fair = of(172, Some(theirs)).hover(None);
+        assert!(
+            fair.starts_with("170 ms, mostly their connection. "),
+            "{fair}"
+        );
         // Yours says what it is, and blames nobody: the media server may be slow.
         let mine = figure(&relay(420, Vec::new()), me, me, None).expect("shown");
-        assert_eq!(mine.text(), "420 ms round trip");
-        assert_eq!(mine.words(), "round trip poor");
-        assert_eq!(mine.hover(None), "Your round trip to the media server");
+        assert_eq!(mine.in_menu(), "420 ms round trip, a poor connection");
+    }
+
+    /// Whoever was heard with a poor connection and then falls silent has no figure any
+    /// more; what's behind the sign stays with it.
+    #[test]
+    fn the_figure_behind_a_sign_stays_as_long_as_the_sign() {
+        let (me, mira) = (UserId::new(), UserId::new());
+        let start = Instant::now();
+        let slow = relay(12, vec![person(mira, 472, 900, 16)]);
+        let silent = relay(12, Vec::new());
+        let mut stage: Option<StageFigures> = None;
+        let mut after = |second, delays: &VoiceDelays| {
+            let now = start + Duration::from_secs(second);
+            let next = StageFigures {
+                path: delays.path,
+                tiles: vec![on_tile(delays, mira, me, stage.as_ref(), now)],
+            };
+            let connection = next.of(mira);
+            stage = Some(next);
+            connection.map(|c| (c.sign, c.figure.text()))
+        };
+        let number = || "470 ms".to_owned();
+        assert_eq!(after(0, &slow), Some((None, number())));
+        let poor = Some((Some(CallQuality::Poor), number()));
+        assert_eq!(after(3, &slow), poor);
+        assert_eq!(after(4, &silent), poor);
+        assert_eq!(after(14, &silent), None);
     }
 
     /// A steady network wavers a little every second.
@@ -689,7 +743,7 @@ mod tests {
 
     /// Only the number is held: what's said of it is as it is now.
     #[test]
-    fn a_figure_that_stays_says_the_colour_and_the_reason_afresh() {
+    fn a_figure_that_stays_says_how_it_is_and_the_reason_afresh() {
         let (me, mira) = (UserId::new(), UserId::new());
         let next = |delay, mostly, before| {
             let theirs = PersonDelay {
@@ -700,11 +754,14 @@ mod tests {
         };
         let theirs = Some(DelayPart::TheirConnection);
         let red = next(402, theirs, None);
-        assert_eq!(red.expect("shown").text(), "400 ms · their side");
+        assert_eq!(
+            red.expect("shown").in_menu(),
+            "400 ms, a poor connection, mostly theirs"
+        );
         let unsure = next(403, None, red).expect("shown");
-        assert_eq!((unsure.text(), unsure.tone()), ("400 ms".into(), Tone::Bad));
+        assert_eq!(unsure.in_menu(), "400 ms, a poor connection");
         let fair = next(398, theirs, red).expect("shown");
-        assert_eq!((fair.text(), fair.tone()), ("400 ms".into(), Tone::Warn));
+        assert_eq!(fair.in_menu(), "400 ms, a weak connection, mostly theirs");
     }
 
     #[test]
@@ -717,19 +774,19 @@ mod tests {
         let mine = figure(&direct, me, me, None).expect("yours");
         assert_eq!(
             mine.hover(direct.path),
-            "Your round trip, direct on your network"
+            "20 ms round trip. Your round trip, direct on your network"
         );
         assert_eq!(
             mine.hover(Some(CallPath::Direct {
                 same_network: false
             })),
-            "Your round trip, direct"
+            "20 ms round trip. Your round trip, direct"
         );
         let theirs = figure(&direct, mira, me, None).expect("theirs");
         assert!(
             theirs
                 .hover(direct.path)
-                .starts_with("Direct: half your round trip")
+                .starts_with("40 ms. Direct: half your round trip")
         );
         let row = delay_row(&direct, &direct.people[0]);
         assert_eq!(

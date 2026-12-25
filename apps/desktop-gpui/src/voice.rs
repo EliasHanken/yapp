@@ -174,6 +174,22 @@ pub(crate) fn signal(quality: CallQuality) -> Signal {
     Signal { bars, label, tone }
 }
 
+/// A signal's three bars, the last of them `high`: for a row with its children at the end.
+pub(crate) fn signal_bars(
+    s: Signal,
+    high: f32,
+    c: crate::theme::ThemeColors,
+) -> impl Iterator<Item = Div> {
+    let on = tone_color(s.tone, &c);
+    (1..=3u8).map(move |n| {
+        div()
+            .w(px((high * 3.0 / 13.0).max(2.0)))
+            .h(px(high * (4.0 + 3.0 * f32::from(n)) / 13.0))
+            .rounded(px(1.0))
+            .bg(if n <= s.bars { on } else { c.line })
+    })
+}
+
 /// What the voice bar says when the server never heard your mute or deafen.
 fn out_of_step_line(choice: VoiceChoice) -> &'static str {
     match choice.self_deaf {
@@ -695,14 +711,7 @@ impl Shell {
     fn render_signal(&self, s: Signal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let on = tone_color(s.tone, &c);
-        let bars = (1..=3u8).map(move |n| {
-            div()
-                .w(px(3.0))
-                .h(px(4.0 + 3.0 * f32::from(n)))
-                .rounded(px(1.0))
-                .bg(if n <= s.bars { on } else { c.line })
-        });
+        let bars = signal_bars(s, 13.0, c);
         let open = self.call_details.is_open();
         div()
             .relative()

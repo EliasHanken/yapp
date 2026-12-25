@@ -12,10 +12,9 @@ use gpui::{
 };
 use yapp_client_core::call::{CameraError, CameraView, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
-use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::http::UserDto;
 
 use crate::call_button;
-use crate::call_delay::{self, name_and_delay};
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
     previews_first, start_error,
@@ -26,7 +25,7 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::{Detail, TileSize, tile_label, tile_sign};
+use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -350,16 +349,13 @@ impl Shell {
     }
 
     /// `person`'s tile while their camera is drawn: the video in place of their face,
-    /// filling the tile; the speaking ring around it; their name and mute mark over a
-    /// corner. Pressing it enlarges it; a right-click opens their menu.
-    #[allow(clippy::too_many_arguments)]
+    /// filling the tile; the speaking ring around it; its label (`on_it`) over a corner. Pressing it enlarges it; a right-click opens their menu.
     pub(crate) fn render_camera_tile(
         &mut self,
         person: UserDto,
-        state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
-        delay: Option<call_delay::Drawn>,
+        on_it: Option<Div>,
         size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -385,11 +381,6 @@ impl Shell {
                 .justify_center()
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
-        };
-        let mark = self.mark_in_call(state);
-        let mark_ink = match user == self.client.user_id() {
-            true => c.danger,
-            false => c.muted,
         };
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
@@ -417,17 +408,7 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
-            .children(match size.detail() {
-                // Too small for a name: the one thing that matters most.
-                Detail::Sign => mark.map(|m| tile_sign(m, mark_ink, size, &t)),
-                Detail::Label | Detail::All => Some(
-                    tile_label(size, &t)
-                        .children(mark.map(|m| icon(m, 12.0, mark_ink)))
-                        .children(self.volume_sign("camera", user, 12.0))
-                        .child(name_and_delay(&person, delay.filter(|_| size.roomy()), &t))
-                        .children(self.played_sign("camera", user)),
-                ),
-            });
+            .children(on_it);
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }

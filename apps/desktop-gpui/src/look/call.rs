@@ -2,10 +2,14 @@
 //! made up too, with names of their own, so a tile looks as it does with someone in it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use yapp_client_core::call::{Picture, ShareFrame, ShareStarted, ShareTarget, YourCamera};
-use yapp_domain::UserId;
+use yapp_client_core::call::{
+    CallStats, PersonStats, Picture, Reception, ShareFrame, ShareStarted, ShareTarget, YourCamera,
+};
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::ping::VoicePingDto;
 
 use super::hands::Hands;
 use super::steps::MadeUpCall;
@@ -72,6 +76,9 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             let screen = ShareTarget::Screen(1);
             (shell.client).pretend_sharing(screen, ShareStarted::default());
         }
+        if call.weak {
+            pretend_weak(shell, channel);
+        }
         cx.notify();
         Some(with_camera)
     })
@@ -90,7 +97,49 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             cx.notify();
             Some(())
         })
-    })
+    })?;
+    if call.weak {
+        // A tile says so once it has been so for a while.
+        for _ in 0..4 {
+            hands.live(Duration::from_secs(1));
+            in_shell(hands, |_, cx| {
+                cx.notify();
+                Some(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Of those with you in `channel`, some have a weak connection and some a poor one.
+fn pretend_weak(shell: &Shell, channel: ChannelId) {
+    let client = &shell.client;
+    let me = client.user_id();
+    let others = client
+        .voice_in(channel)
+        .into_iter()
+        .map(|seat| seat.user_id);
+    let others: Vec<UserId> = others.filter(|user| *user != me).collect();
+    // The round trip of each, in milliseconds.
+    let pings = others.iter().zip([60, 400, 60, 1000].into_iter().cycle());
+    let pings = pings.map(|(user, rtt_ms)| VoicePingDto {
+        user_id: *user,
+        rtt_ms,
+    });
+    client.pretend_server_has_voice_pings(true);
+    client.pretend_voice_pings(channel, pings.collect());
+    let heard = |user: &UserId| PersonStats {
+        user: *user,
+        reception: Reception {
+            jitter_buffer: Some(Duration::from_millis(20)),
+            ..Reception::default()
+        },
+    };
+    client.pretend_call_sample(CallStats {
+        round_trip: Some(Duration::from_millis(12)),
+        people: others.iter().map(heard).collect(),
+        ..CallStats::default()
+    });
 }
 
 /// Does `change` to the chat, which must be there and say yes.
