@@ -242,8 +242,9 @@ impl Turns {
                 } else if !std::mem::replace(lost, true) {
                     self.microphone.take_turn(Turn::silent(On::Aside));
                 }
-                // If it goes on later, the room listens: nothing is left by then.
-                if stopped.is_so(gate.pieces(), now) || gate.is_quiet() {
+                // If it goes on later, the room listens: nothing is left by then. Nor is there
+                // for whoever gets this track the next time.
+                if stopped.is_so(gate.pieces(), now) || gate.is_settled() {
                     let until = *let_go + AGAIN;
                     self.microphone.take_turn(Turn::silent(On::Room));
                     self.step = Step::Back(until);

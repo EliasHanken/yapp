@@ -4,6 +4,7 @@
 //!
 //! `YAPP_ASIDE_SEED` runs one seed again, `YAPP_ASIDE_STEPS` as many steps as it says.
 
+use std::collections::VecDeque;
 use std::fmt;
 
 use super::*;
@@ -12,7 +13,7 @@ use super::*;
 const STEPS: usize = 60;
 
 /// One message to the media server in so many comes 0.3 s late.
-const ONE_LATE_IN: u64 = 2;
+const ONE_LATE_IN: u64 = 4;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
@@ -31,12 +32,16 @@ enum Step {
     Leaves,
     Reconnect,
     ReconnectInFull,
+    /// Once more before the first is over, or just after, as on a bad connection.
+    ReconnectTwice,
+    /// A window goes to all with its sound, or not any more.
+    Share,
     Mute,
     /// Your ordinary microphone is lost, and brought back.
     LoseMicrophone,
 }
 
-const ALL: [(Step, usize); 12] = [
+const ALL: [(Step, usize); 14] = [
     (Step::Choose, 12),
     (Step::Key, 14),
     (Step::Forgets, 2),
@@ -47,6 +52,8 @@ const ALL: [(Step, usize); 12] = [
     (Step::Leaves, 2),
     (Step::Reconnect, 2),
     (Step::ReconnectInFull, 2),
+    (Step::ReconnectTwice, 1),
+    (Step::Share, 2),
     (Step::Mute, 2),
     (Step::LoseMicrophone, 1),
 ];
@@ -69,11 +76,16 @@ fn number(name: &str) -> Option<u64> {
 
 struct Run {
     scene: Scene,
+    relay: Relay,
+    shares: bool,
     rng: fastrand::Rng,
     muted: bool,
     deaf: Vec<&'static str>,
     /// Those who left, and what they heard.
     gone: Vec<Listener>,
+    /// The last the call said of itself, and of talking aside.
+    told: VecDeque<CallEvent>,
+    way: AsideWay,
 }
 
 impl fmt::Display for Run {
@@ -172,30 +184,61 @@ impl Run {
                 // One may be under way.
                 let _ = self.scene.you.call.room.simulate_scenario(how).await;
             }
+            Step::ReconnectTwice => {
+                let room = self.scene.you.call.room.clone();
+                let in_full = || room.simulate_scenario(SimulateScenario::FullReconnect);
+                let _ = in_full().await;
+                let pause = self.rng.u64(..500);
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+                if in_full().await.is_err() {
+                    self.relay.cut();
+                }
+            }
+            Step::Share => {
+                let you = &self.scene.you.call;
+                self.shares = !self.shares;
+                if self.shares {
+                    // Not while it reconnects.
+                    self.shares = you.share(WINDOW).await.is_ok();
+                    you.share_sound(true);
+                } else {
+                    you.stop_sharing().await;
+                }
+            }
             Step::Mute => self.mute(!self.muted),
             Step::LoseMicrophone => {
-                let me = self.scene.you.call.room.local_participant();
-                for publication in me.track_publications().into_values() {
-                    if publication.source() == TrackSource::Microphone
-                        && !asides::is_ours(&publication)
-                    {
-                        crate::taking_out::take_out(&me, &publication.sid()).await;
-                    }
-                }
-                self.scene.you.call.bring_microphone_back();
+                self.scene.lose_the_microphone().await;
             }
         }
     }
 
-    /// The last the call said of itself.
-    fn told(&mut self) -> Vec<CallEvent> {
-        let mut told = Vec::new();
+    fn listen_to_the_call(&mut self) {
         while let Ok(event) = self.scene.you.heard.try_recv() {
+            if let CallEvent::Aside(way) = event {
+                self.way = way;
+            }
             if !matches!(event, CallEvent::Speakers(_) | CallEvent::YouSpeaking(_)) {
-                told.push(event);
+                self.told.push_back(event);
             }
         }
-        told.split_off(told.len().saturating_sub(15))
+        self.told.drain(..self.told.len().saturating_sub(15));
+    }
+
+    /// Until those chosen can hear you, and do if you talk, unless that takes too long.
+    async fn comes_to_rest(&mut self) {
+        let wanted = match self.scene.wish.held {
+            true => AsideWay::Open,
+            false => AsideWay::Ready,
+        };
+        let until = Instant::now() + Duration::from_secs(6);
+        while !self.scene.wish.to.is_empty() && Instant::now() < until {
+            self.listen_to_the_call();
+            if self.way == wanted {
+                tokio::time::sleep(ON_ITS_WAY).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// After all of it, talking aside still works, and the room hears you after.
@@ -216,7 +259,8 @@ impl Run {
                 deaf.push((one.who, one.gets().await));
             }
         }
-        assert!(deaf.is_empty(), "{deaf:?} at last: {:?}", self.told());
+        self.listen_to_the_call();
+        assert!(deaf.is_empty(), "{deaf:?} at last: {:?}", self.told);
         let up = self.scene.let_go().await;
         for (who, heard) in self.scene.all() {
             assert!(
@@ -237,21 +281,30 @@ async fn whatever_happens_nobody_overhears_you() {
     eprintln!("YAPP_ASIDE_SEED={seed} for {steps} steps");
     let mut run = Run {
         scene: Scene::begins(Some(&relay.url)).await.unwrap(),
+        relay,
+        shares: false,
         rng: fastrand::Rng::with_seed(seed),
         muted: false,
         deaf: Vec::new(),
         gone: Vec::new(),
+        told: VecDeque::new(),
+        way: AsideWay::Off,
     };
-    relay.slow_down(ONE_LATE_IN);
+    run.relay.slow_down(ONE_LATE_IN);
     let began = Instant::now();
     for n in 0..steps {
         let step = any(&mut run.rng);
         run.does(step).await;
-        eprintln!("{n} at {} ms: {step:?}: {run}", began.elapsed().as_millis());
+        let at = began.elapsed().as_millis();
+        eprintln!("{n} at {at} ms: {step:?}: {run}, {:?} before", run.way);
+        // Otherwise the next thing would come before anyone could hear you, nearly always.
+        if run.rng.u32(..3) == 0 {
+            run.comes_to_rest().await;
+        }
         let pause = run.rng.u64(..400);
         tokio::time::sleep(Duration::from_millis(pause)).await;
     }
-    relay.slow_down(0);
+    run.relay.slow_down(0);
     run.still_works().await;
     tokio::time::sleep(ON_ITS_WAY).await;
     run.scene.no_leaks();
@@ -259,5 +312,6 @@ async fn whatever_happens_nobody_overhears_you() {
         run.scene.not_overheard(one.who, &one.name, &one.heard);
     }
     let words = run.scene.said.words.lock().unwrap().len();
-    eprintln!("{words} words were said to a few, and nobody else heard one");
+    let heard = run.scene.words_heard().len();
+    eprintln!("{words} words were said to a few, who heard {heard}, and nobody else heard one");
 }

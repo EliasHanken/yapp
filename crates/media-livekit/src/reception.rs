@@ -14,9 +14,9 @@
 //! A track can also have no line to the server at all, as the SDK never offered it one.
 //! Nothing is sent then, as when it's muted, but a muted track has its line.
 //!
-//! Publishing the same track again doesn't put it right: LiveKit (1.14) keeps what came
-//! unasked and takes it for the track announced next under that id, dead or not. A new
-//! track of the same source has an id of its own.
+//! Publishing the same track again doesn't put it right: LiveKit (1.14) has kept what came
+//! unasked, and takes that for the track announced now, dead or not ([`crate::announcing`]).
+//! A new track of the same source has an id of its own.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -55,8 +55,10 @@ const ASKING: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Numbers {
     packets: u64,
-    reported: Option<i64>,
+    pub(crate) reported: Option<i64>,
     answered: u64,
+    /// The server was offered it.
+    pub(crate) offered: bool,
     /// It's to be sent, and the connection has no line for it.
     pub(crate) lineless: bool,
 }
@@ -93,6 +95,7 @@ impl Numbers {
             packets: streams.iter().map(|out| out.sent.packets_sent).sum(),
             reported: reports.max(),
             answered: answers(stats),
+            offered: !streams.is_empty(),
             lineless: !sources.is_empty() && streams.is_empty(),
         }
     }
@@ -162,7 +165,8 @@ pub(crate) async fn numbers_of(room: &Room) -> Option<Vec<RtcStats>> {
         .map(|stats| stats.publisher_stats)
 }
 
-async fn in_time<T>(asked: impl Future<Output = T>) -> Option<T> {
+/// What's `asked` of libwebrtc, unless it takes too long.
+pub(crate) async fn in_time<T>(asked: impl Future<Output = T>) -> Option<T> {
     tokio::time::timeout(ASKING, asked).await.ok()
 }
 
@@ -256,6 +260,7 @@ mod tests {
                 packets,
                 reported,
                 answered,
+                offered: true,
                 lineless: false,
             });
             std::future::ready(now)
@@ -443,13 +448,14 @@ mod tests {
         let sent = |packets, reported| Numbers {
             packets,
             reported,
+            offered: packets > 0,
             ..Numbers::default()
         };
         assert_eq!(Numbers::of(&stats, "microphone"), sent(3, None));
         assert_eq!(Numbers::of(&stats, "camera"), sent(90, Some(6)));
         assert_eq!(Numbers::of(&stats, "another"), sent(0, None));
         let share = Numbers::of(&[source("s1", "share")], "share");
-        assert!(share.lineless, "to be sent, over nothing");
+        assert!(share.lineless && !share.offered, "to be sent, over nothing");
     }
 
     #[test]

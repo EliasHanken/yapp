@@ -20,6 +20,10 @@ const PIECE: Duration = Duration::from_millis(10);
 /// So many pieces, the last to go out with them, may still be on their way.
 const ON_ITS_WAY: usize = 3;
 
+/// And so many that go out later in the same track carry it once more: each packet has the
+/// one before in it, twice over (RED, and what Opus adds itself).
+const CARRIED_ALONG: usize = 5;
+
 /// So many pieces after a mute may go out in full.
 const AFTER_A_MUTE: usize = 1;
 
@@ -79,10 +83,12 @@ impl You {
             patience: Patience::default(),
         });
         direct.send(send);
+        let aside = microphone.new_aside();
+        microphone.tried_aside();
         let (noise, _) = CaptureNoise::new(false);
         You {
             turns: Turns::new(microphone.clone(), direct.clone()),
-            aside: microphone.new_aside(),
+            aside,
             microphone,
             direct,
             gated: Gated::new(noise, gate),
@@ -197,6 +203,13 @@ impl You {
                     }
                 };
                 assert!(well, "piece {n}, said for {said_for:?}");
+            }
+            let For::Few(whom) = said_for else {
+                continue;
+            };
+            let after = self.out[n + 1..].iter().filter_map(|out| out.few);
+            for few in after.take(CARRIED_ALONG) {
+                assert_eq!(few, whom, "piece {n} is carried along to others");
             }
         }
     }

@@ -119,7 +119,7 @@ pub(crate) struct LiveKitCall {
     /// Whose talking aside you hear.
     for_you: Arc<ForYou>,
     /// Notices whose voice doesn't come.
-    unheard: JoinHandle<()>,
+    unheard: unheard::Looking,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
 }
@@ -309,14 +309,16 @@ impl LiveKitCall {
             microphone.0.clone().keep(room.clone(), events.clone()),
         );
         let for_you = Arc::new(ForYou::default());
+        let events_for_share = events.clone();
+        let sharer = Sharer::new(screens, events_for_share.clone());
         let aside = Aside::new(
             room.clone(),
             microphone.0.clone(),
+            sharer.sent.sound.clone(),
             direct.clone(),
             events.clone(),
         );
-        let unheard =
-            yapp_client_core::spawning::spawn(unheard::watch(room.clone(), events.clone()));
+        let unheard = unheard::Looking::new(room.clone(), events.clone());
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
             let for_you = for_you.clone();
@@ -325,8 +327,6 @@ impl LiveKitCall {
             };
             keep_claimed(move || wanted(&room, &is_wanted), silenced)
         });
-        let events_for_share = events.clone();
-        let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
         // Who comes or goes from here on, `follow` hears.
         for person in present(&room) {
@@ -403,7 +403,7 @@ impl LiveKitCall {
         self.follower.abort();
         self.keeper.abort();
         self.aside.stop();
-        self.unheard.abort();
+        self.unheard.look(false);
         self.direct.stop();
         self.sounds.end();
         self.sharer.drop_share();
@@ -450,6 +450,10 @@ impl Call for LiveKitCall {
 
     fn hear_asides(&self, of: HashSet<String>) {
         self.for_you.set(&self.room, of);
+    }
+
+    fn look_for_unheard(&self, on: bool) {
+        self.unheard.look(on);
     }
 
     fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {

@@ -76,6 +76,7 @@
 //!
 //! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
+mod announcing;
 mod arriving;
 mod asides;
 mod awake;

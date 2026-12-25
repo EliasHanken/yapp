@@ -6,8 +6,9 @@
 //! it:
 //!
 //! 1. A list by which everyone may have your usual tracks, and nothing else.
-//! 2. Once that holds, the second track, muted. It isn't on the list, so nobody gets it.
-//! 3. A list with it on, for those you chose. Once that holds, you can talk ([`turns`]).
+//! 2. Once that holds, the second track. It isn't on the list, so nobody gets it.
+//! 3. Once the media server is sure to have it for what it is ([`placing`]), and it's shut,
+//!    a list with it on, for those you chose. Once that holds, you can talk ([`turns`]).
 //!
 //! From the first list on there always is one, for the rest of the call: without, everyone
 //! may have everything. So whoever comes, and every new track of yours, has to go on it at
@@ -16,9 +17,10 @@
 //! Someone who isn't chosen any more goes off the list at once, and nothing goes into the
 //! second track until the media server is sure to know. Someone new comes on it only after
 //! a silence, so they get nothing that was said before. The same after a lost connection:
-//! the list first. The SDK puts the second track back into the room by itself then, for
+//! the list first, and twice, as the SDK may still send the one from before. The SDK puts the second track back into the room by itself then, for
 //! anyone to have until it has sent the list it had: that one goes, and another comes.
 
+mod placing;
 mod turns;
 
 use std::collections::BTreeSet;
@@ -30,13 +32,13 @@ use livekit::participant::ParticipantTrackPermission;
 use livekit::prelude::*;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use yapp_client_core::call::{Aside as Wish, AsideWay, BoxFuture, CallEvent, CallEvents};
+use yapp_client_core::call::{Aside as Wish, AsideWay, BoxFuture, CallEnd, CallEvent, CallEvents};
 
 use super::microphone::Microphone;
-use super::microphone_publish_options;
 use crate::asides;
 use crate::direct::Direct;
-use crate::taking_out::take_out;
+use crate::share::OwnSound;
+use placing::{Placed, Sounds};
 use turns::{Turns, Way};
 
 /// The waits before another try to send a list or the track, the last one again and again.
@@ -67,6 +69,7 @@ impl Aside {
     pub(super) fn new(
         room: Arc<Room>,
         microphone: Microphone,
+        share: OwnSound,
         direct: Direct,
         events: CallEvents,
     ) -> Self {
@@ -74,16 +77,21 @@ impl Aside {
         let turns = Arc::new(Mutex::new(Turns::new(microphone.clone(), direct)));
         let talk = Talk {
             turns: turns.clone(),
-            room,
-            microphone,
+            sounds: Sounds {
+                room,
+                microphone,
+                share,
+            },
             events,
             wish: Wish::default(),
+            is_needed: false,
             told: None,
             known: None,
             may_have: BTreeSet::new(),
             ours: None,
             telling: Job::default(),
             placing: Job::default(),
+            left_over: None,
             said: AsideWay::Off,
         };
         let task = yapp_client_core::spawning::spawn(talk.go_on(wished));
@@ -199,23 +207,13 @@ impl<T> Job<T> {
 /// How long the second track waits before it looks again whether it may come.
 const NOT_YET: Duration = Duration::from_millis(100);
 
-/// What became of the second track.
-enum Placed {
-    /// It's in the room, by this id, over that connection.
-    In(String, ParticipantSid),
-    NotIn,
-    /// The ordinary microphone comes first.
-    NotYet,
-    /// Those that had no business there were taken out.
-    Cleared,
-}
-
 struct Talk {
-    room: Arc<Room>,
-    microphone: Microphone,
+    sounds: Sounds,
     events: CallEvents,
     turns: SharedTurns,
     wish: Wish,
+    /// Someone was chosen in this call: from then on there's a list.
+    is_needed: bool,
     /// The last list sent over this connection. Before the first, none was needed.
     told: Option<List>,
     /// The one the media server is sure to go by.
@@ -225,16 +223,20 @@ struct Talk {
     ours: Option<Ours>,
     telling: Job<bool>,
     placing: Job<Placed>,
+    /// In which connection it was left over last.
+    left_over: Option<ParticipantSid>,
     said: AsideWay,
 }
 
 impl Talk {
     async fn go_on(mut self, mut wished: watch::Receiver<Wish>) {
+        let _end = EndsTheCall(self.events.clone());
         // Nothing to look after in a call where nobody is talked to aside.
-        if wished.wait_for(|wish| !wish.to.is_empty()).await.is_err() {
+        let begins = |wish: &Wish| !wish.to.is_empty() || wish.held;
+        if wished.wait_for(begins).await.is_err() {
             return;
         }
-        let mut happens = self.room.subscribe();
+        let mut happens = self.sounds.room.subscribe();
         loop {
             let wait = {
                 let turns = self.turns.clone();
@@ -278,8 +280,8 @@ impl Talk {
 
     /// Does what's next, as things stand. When to look again.
     fn look(&mut self, turns: &mut Turns, now: Instant) -> Duration {
-        let me = self.room.local_participant();
-        let connected = self.room.connection_state() == ConnectionState::Connected;
+        let me = self.sounds.room.local_participant();
+        let connected = self.sounds.room.connection_state() == ConnectionState::Connected;
         let here = me.track_publications();
         if let Some(ours) = &self.ours
             && connected
@@ -288,7 +290,8 @@ impl Talk {
             self.ours = None;
             self.may_have.clear();
         }
-        let wanted = !self.wish.to.is_empty() && self.microphone.may_speak();
+        let wanted = !self.wish.to.is_empty() && self.sounds.microphone.may_speak();
+        self.is_needed |= wanted;
         let way = self.way(connected && wanted && self.wish.may_talk);
         let mut wait = NOW_AND_THEN;
         // First, whatever else there is to do: it may have to fall silent.
@@ -302,7 +305,7 @@ impl Talk {
             ours.taken = true;
         }
         self.say(way, wanted, turns.is_aside());
-        if connected {
+        if connected && self.is_needed {
             self.tell(now, &me, turns.may_let_in());
             self.place(now, &me, wanted);
         }
@@ -347,7 +350,7 @@ impl Talk {
 
     /// Everyone's list as it should be now. Someone new comes on it only if they `may_come`.
     fn list(&self, me: &LocalParticipant, may_come: bool) -> List {
-        let people = self.room.remote_participants();
+        let people = self.sounds.room.remote_participants();
         let there = people.keys().map(|identity| identity.as_str().to_owned());
         let myself = me.identity();
         let everyone = there.chain(self.wish.everyone.iter().cloned());
@@ -376,11 +379,11 @@ impl Talk {
         self.may_have.extend(list.chosen());
         self.told = Some(list.clone());
         let me = me.clone();
+        // Until the first holds in this connection, the SDK may still send the one it had.
+        let times = if self.known.is_none() { 2 } else { 1 };
         self.telling.under_way = Some(Box::pin(async move {
-            let _ = me
-                .set_track_subscription_permissions(false, list.permissions())
-                .await;
-            has_heard(&me).await
+            let send = || me.set_track_subscription_permissions(false, list.permissions());
+            holds(times, send, || has_heard(&me)).await
         }));
     }
 
@@ -397,41 +400,20 @@ impl Talk {
         if self.placing.under_way.is_some() {
             return;
         }
-        let ours = self.ours.as_ref().filter(|_| wanted).map(|ours| &ours.sid);
+        let ours = self.ours.as_ref().map(|ours| ours.sid.clone());
+        let is_ours = |sid: &TrackSid| ours.as_deref() == Some(sid.as_str());
         let strays: Vec<TrackSid> = (me.track_publications().into_values())
             .filter(asides::is_ours)
             .map(|publication| publication.sid())
-            .filter(|sid| ours.is_none_or(|ours| sid.as_str() != ours))
+            .filter(|sid| !wanted || !is_ours(sid))
             .collect();
         if !strays.is_empty() {
             self.ours = self.ours.take().filter(|_| wanted);
-            let me = me.clone();
-            self.placing.under_way = Some(Box::pin(async move {
-                for sid in &strays {
-                    take_out(&me, sid).await;
-                }
-                Placed::Cleared
-            }));
+            // One that was in its own place leaves none behind.
+            let wait = !strays.iter().all(is_ours);
+            self.placing.under_way = Some(Box::pin(self.sounds.clone().clear(strays, wait)));
         } else if wanted && ours.is_none() && self.known.is_some() && self.placing.may_begin(now) {
-            let (me, session) = (me.clone(), me.sid());
-            let (room, microphone) = (self.room.clone(), self.microphone.clone());
-            self.placing.under_way = Some(Box::pin(async move {
-                if !microphone.is_announced(&room).await || me.sid() != session {
-                    return Placed::NotYet;
-                }
-                let track = LocalTrack::Audio(microphone.new_aside());
-                match me.publish_track(track, microphone_publish_options()).await {
-                    Ok(publication) if me.sid() == session => {
-                        Placed::In(publication.sid().to_string(), session)
-                    }
-                    // Reconnected meanwhile: it's a stray.
-                    Ok(_) => Placed::NotIn,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "couldn't publish the track for talking aside");
-                        Placed::NotIn
-                    }
-                }
-            }));
+            self.placing.under_way = Some(Box::pin(self.sounds.clone().place()));
         }
     }
 
@@ -439,7 +421,6 @@ impl Talk {
         match placed {
             Placed::In(sid, session) => {
                 self.placing.ended(true);
-                self.microphone.aside_is_in();
                 self.may_have.clear();
                 self.ours = Some(Ours {
                     sid,
@@ -448,6 +429,14 @@ impl Talk {
                 });
             }
             Placed::NotIn => self.placing.ended(false),
+            Placed::LeftOver(session) => {
+                self.placing.ended(false);
+                if self.left_over.as_ref() != Some(&session) {
+                    tracing::warn!("another took the place of what's for a few: all anew");
+                    self.left_over = Some(session);
+                    self.sounds.announce_anew();
+                }
+            }
             Placed::NotYet => {
                 self.placing.under_way = None;
                 self.placing.not_before = Some(Instant::now() + NOT_YET);
@@ -455,6 +444,38 @@ impl Talk {
             Placed::Cleared => self.placing.under_way = None,
         }
     }
+}
+
+/// If what looks after your turns fails, nothing would let the room hear you again, nor say
+/// so: the call ends, and another takes its place.
+struct EndsTheCall(CallEvents);
+
+impl Drop for EndsTheCall {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.send(CallEvent::Ended(CallEnd::Lost));
+        }
+    }
+}
+
+/// Sends a list so many `times`, each time until the media server has heard it. Whether it
+/// goes by it then.
+///
+/// After a reconnect the SDK (0.13) sends the list it had, in a task of its own: maybe only
+/// after the first new one. By when that has been answered it's sent, so the next is the
+/// last.
+async fn holds<S: Future, H: Future<Output = bool>>(
+    times: usize,
+    send: impl Fn() -> S,
+    has_heard: impl Fn() -> H,
+) -> bool {
+    for _ in 0..times {
+        send().await;
+        if !has_heard().await {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether the media server has gone by all that was sent to it before this. It takes what
@@ -467,5 +488,59 @@ async fn has_heard(me: &LocalParticipant) -> bool {
             tracing::debug!(error = %e, "no word whether the media server has the list");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// The SDK sends what it had from before when it gets to it.
+    #[tokio::test]
+    async fn after_a_reconnect_the_last_list_the_media_server_hears_is_ours() {
+        let heard = RefCell::new(Vec::new());
+        let send = || {
+            heard.borrow_mut().push("ours");
+            std::future::ready(())
+        };
+        let answers = || {
+            let mut heard = heard.borrow_mut();
+            if !heard.contains(&"before") {
+                heard.push("before");
+            }
+            std::future::ready(true)
+        };
+        assert!(holds(2, send, answers).await);
+        assert_eq!(heard.borrow().last(), Some(&"ours"));
+    }
+
+    #[tokio::test]
+    async fn one_the_media_server_didnt_answer_doesnt_hold() {
+        let sent = RefCell::new(0);
+        let send = || {
+            *sent.borrow_mut() += 1;
+            std::future::ready(())
+        };
+        assert!(!holds(2, send, || std::future::ready(false)).await);
+        assert_eq!(sent.into_inner(), 1);
+    }
+
+    #[tokio::test]
+    async fn if_your_turns_arent_looked_after_any_more_the_call_ends() {
+        let (events, mut said) = CallEvents::channel();
+        let fails = EndsTheCall(events.clone());
+        let failed = tokio::spawn(async move {
+            let _end = fails;
+            panic!("as a test");
+        });
+        assert!(failed.await.is_err());
+        assert!(matches!(
+            said.try_recv(),
+            Ok(CallEvent::Ended(CallEnd::Lost))
+        ));
+        drop(EndsTheCall(events));
+        assert!(said.try_recv().is_err(), "ended as it should");
     }
 }

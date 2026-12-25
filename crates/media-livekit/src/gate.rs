@@ -32,7 +32,11 @@ use line::Line;
 
 /// This many pieces of 10 ms in silence, and nothing said before is still on its way: two are
 /// a packet, and the last one given back may not be handed on yet.
-pub(crate) const SILENCE: u32 = 3;
+const SILENCE: u32 = 3;
+
+/// And after so many, nothing said before is carried along any more: each packet has the one
+/// before in it (RED), and what Opus adds of the one before that.
+const SETTLED: u32 = 6;
 
 /// What becomes of what your microphone picks up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,8 +71,7 @@ impl Feed {
     }
 }
 
-/// Opens and shuts it. Cheap to clone: all clones are the same gate. Whoever changes it does
-/// so one at a time.
+/// Opens and shuts it. Cheap to clone: all clones are the same gate.
 #[derive(Debug, Clone)]
 pub(crate) struct Gate(Arc<Shared>);
 
@@ -142,16 +145,19 @@ impl Gate {
         Order(self.0.order.load(Ordering::SeqCst))
     }
 
-    fn give(&self, order: Order) {
-        self.0.order.store(order.anew().0, Ordering::SeqCst);
+    /// Of two changes at once the one goes by the other.
+    fn change(&self, to: impl Fn(Order) -> Order) {
+        let anew = |now| {
+            let next = to(Order(now));
+            (next.0 != now).then(|| next.anew().0)
+        };
+        let order = Ordering::SeqCst;
+        let _ = self.0.order.try_update(order, order, anew);
     }
 
     /// What's said goes this way from the next piece on. One that isn't told yet is shut.
     pub(crate) fn set(&self, feed: Feed) {
-        let now = self.order();
-        if now.feed() != feed {
-            self.give(Order((now.0 & !0xff) | feed as u64));
-        }
+        self.change(|now| Order((now.0 & !0xff) | feed as u64));
     }
 
     /// Whether sound passes from now on, as it comes.
@@ -171,21 +177,30 @@ impl Gate {
 
     /// Whatever is held back so far is gone, unsaid.
     pub(crate) fn forget_line(&self) {
-        self.give(self.order().one_more(A_LINE, LINES));
+        self.change(|now| now.one_more(A_LINE, LINES));
     }
 
     /// What goes out from here on goes into another track: only once it's sure that nothing
     /// of it can still be in the one before.
     pub(crate) fn changed_tracks(&self) {
-        let now = self.order();
-        self.give(now.one_more(A_CHANGE_OF_TRACKS, CHANGES_OF_TRACKS));
+        self.change(|now| now.one_more(A_CHANGE_OF_TRACKS, CHANGES_OF_TRACKS));
     }
 
     /// Whether [`SILENCE`] went out since anything was last changed here, with nothing held
     /// back that is still to go.
     pub(crate) fn is_quiet(&self) -> bool {
+        self.was_silent_for(SILENCE)
+    }
+
+    /// The same with [`SETTLED`]: whoever gets the track from now on finds nothing in it of
+    /// what was said before.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.was_silent_for(SETTLED)
+    }
+
+    fn was_silent_for(&self, pieces: u32) -> bool {
         let went_out = self.0.went_out.load(Ordering::SeqCst);
-        went_out >> 32 == self.order().number() && went_out & 0xffff_ffff >= u64::from(SILENCE)
+        went_out >> 32 == self.order().number() && went_out & 0xffff_ffff >= u64::from(pieces)
     }
 
     /// How many pieces came so far: if that stays the same, the microphone has stopped.
@@ -284,7 +299,7 @@ impl Gated {
             Instead::Silence(from) => {
                 silence(samples, from);
                 self.settling = self.settling.saturating_sub(1);
-                self.silent = (self.silent + 1).min(SILENCE);
+                self.silent = (self.silent + 1).min(SETTLED);
             }
             Instead::Itself | Instead::Earlier => {
                 self.last = samples.last().copied().unwrap_or_default();
@@ -409,6 +424,18 @@ mod tests {
     fn largest_step(samples: &[f32]) -> f32 {
         let steps = samples.windows(2).map(|pair| (pair[1] - pair[0]).abs());
         steps.fold(0.0, f32::max)
+    }
+
+    /// Those who take turns and those who mute you change it at once now and then.
+    #[test]
+    fn of_two_changes_at_once_neither_is_lost() {
+        const EACH: u64 = 200_000;
+        let gate = Gate::default();
+        std::thread::scope(|threads| {
+            threads.spawn(|| (0..EACH).for_each(|_| gate.forget_line()));
+            threads.spawn(|| (0..EACH).for_each(|_| gate.changed_tracks()));
+        });
+        assert_eq!(gate.order().number(), 2 * EACH);
     }
 
     #[test]

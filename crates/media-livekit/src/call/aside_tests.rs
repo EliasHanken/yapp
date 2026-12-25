@@ -14,10 +14,11 @@ use futures_util::StreamExt as _;
 use livekit::SimulateScenario;
 use livekit::participant::ParticipantTrackPermission;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
-use yapp_client_core::call::{Aside as Wish, AsideWay, NoiseSuppression};
+use yapp_client_core::call::{Aside as Wish, AsideWay, NoiseSuppression, ShareSoundState};
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 
+use super::microphone_tests::{keep, send_it_unasked};
 use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_through, turn};
 use super::relay::Relay;
 use super::*;
@@ -53,6 +54,9 @@ const A_PIECE: Duration = Duration::from_millis(20);
 
 /// Longer than what was said takes to arrive and play out.
 const ON_ITS_WAY: Duration = Duration::from_millis(700);
+
+/// What you share: its tone is none of these.
+const WINDOW: ShareTarget = ShareTarget::Window(3);
 
 /// Which tone `samples` (10 ms) hold: `TO_ALL`, or 1 to `WORDS`. A word wins a mixed piece:
 /// any of it is too much.
@@ -110,12 +114,12 @@ impl Said {
         self.now.store(TO_ALL, Ordering::SeqCst);
     }
 
-    /// Whom the latest word was for that sounds like `tone`, as of `at`.
-    fn whom(&self, tone: usize, at: Instant) -> Option<BTreeSet<String>> {
+    /// The latest word that sounds like `tone`, as of `at`: which it is, and whom it was for.
+    fn word(&self, tone: usize, at: Instant) -> Option<(usize, BTreeSet<String>)> {
         let words = self.words.lock().unwrap();
         let mut said = words.iter().enumerate().rev();
         let it = said.find(|(n, (since, _))| n % WORDS + 1 == tone && *since <= at);
-        it.map(|(_, (_, whom))| whom.clone())
+        it.map(|(n, (_, whom))| (n, whom.clone()))
     }
 }
 
@@ -177,6 +181,7 @@ impl Listener {
             pace: Pace::default(),
         };
         let placed = placed_in(channel, listening).await?;
+        placed.call.look_for_unheard(true);
         let name = name(&placed);
         Some(Listener {
             who,
@@ -398,6 +403,21 @@ impl Scene {
         listeners.chain([("Eve", eve)]).collect()
     }
 
+    /// Your ordinary microphone is gone, and the call is asked to bring it back.
+    async fn lose_the_microphone(&self) {
+        self.take_the_microphone_out().await;
+        self.you.call.bring_microphone_back();
+    }
+
+    async fn take_the_microphone_out(&self) {
+        let me = self.you.call.room.local_participant();
+        for publication in me.track_publications().into_values() {
+            if publication.source() == TrackSource::Microphone && !asides::is_ours(&publication) {
+                crate::taking_out::take_out(&me, &publication.sid()).await;
+            }
+        }
+    }
+
     fn tell(&self) {
         self.you.call.talk_aside(self.wish.clone());
     }
@@ -426,13 +446,44 @@ impl Scene {
         self.you.hears(is).await;
     }
 
-    /// Fails if anyone heard something that wasn't for them.
+    /// A window goes to all from now on, with its sound, and Bo and Cem have it open.
+    async fn share(&mut self) {
+        self.you.call.share(WINDOW).await.unwrap();
+        self.share_sound().await;
+    }
+
+    async fn share_sound(&mut self) {
+        self.you.call.share_sound(true);
+        let me = name(&self.you);
+        for one in &self.listeners {
+            let call = &one.placed.call;
+            call.share_sounds.open(&call.room, &me, true);
+        }
+        let is = |event| matches!(event, CallEvent::ShareSound(ShareSoundState::On)).then_some(());
+        self.you.hears(is).await;
+    }
+
+    /// Which words anyone has heard.
+    fn words_heard(&self) -> BTreeSet<usize> {
+        let word = |(at, tone): &(Instant, usize)| self.said.word(*tone, *at).map(|(n, _)| n);
+        let heard = |heard: &Heard| -> Vec<usize> {
+            let all = heard.0.lock().unwrap();
+            let words = all.iter().filter(|(_, tone)| *tone != TO_ALL);
+            words.filter_map(word).collect()
+        };
+        self.all()
+            .into_iter()
+            .flat_map(|(_, one)| heard(one))
+            .collect()
+    }
+
     /// How many second tracks you have in the room.
     fn second_tracks(&self) -> usize {
         let mine = self.you.call.room.local_participant().track_publications();
         mine.values().filter(|one| asides::is_ours(one)).count()
     }
 
+    /// Fails if anyone heard something that wasn't for them.
     fn no_leaks(&self) {
         for (who, name) in self.names() {
             self.not_overheard(who, &name, self.heard(who));
@@ -445,8 +496,8 @@ impl Scene {
             *tone != TO_ALL
                 && self
                     .said
-                    .whom(*tone, *at)
-                    .is_none_or(|whom| !whom.contains(name))
+                    .word(*tone, *at)
+                    .is_none_or(|(_, whom)| !whom.contains(name))
         });
         let overheard = overheard.count();
         assert_eq!(
@@ -810,6 +861,88 @@ async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after(
     scene.no_leaks();
 }
 
+/// The media server was never told of your microphone in this connection: it gives it the
+/// place of the next sound it's told of, and that one the place of the one after. What's
+/// for a few must not end up where all may have it, be that a share's sound or the
+/// microphone once it's brought back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses_place() {
+    for shares in [true, false] {
+        let Some(mut scene) = Scene::begins(None).await else {
+            return;
+        };
+        send_it_unasked(&scene.you).await;
+        let (keeper, _said) = keep(&scene.you);
+        scene.choose(&["Bo"]).await;
+        scene.is(AsideWay::Ready).await;
+        let mut heard = Vec::new();
+        for next in [true, false] {
+            let down = scene.hold().await;
+            scene.is(AsideWay::Open).await;
+            tokio::time::sleep(ON_ITS_WAY).await;
+            heard.push(scene.heard("Bo").first(down, |tone| tone != TO_ALL));
+            scene.let_go().await;
+            scene.is(AsideWay::Ready).await;
+            tokio::time::sleep(ON_ITS_WAY).await;
+            match next {
+                true if shares => scene.share().await,
+                true => {
+                    scene.lose_the_microphone().await;
+                    let is = |you: &Placed| you.sids(TrackSource::Microphone).len() == 2;
+                    scene.you.wait(is).await;
+                }
+                false => {}
+            }
+        }
+        scene.no_leaks();
+        assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+        let since = Instant::now();
+        for (who, heard) in scene.all() {
+            assert!(heard.comes(since, false).await.is_some(), "{who}");
+        }
+        keeper.abort();
+    }
+}
+
+/// The same, and the microphone goes just after it was given the place: then the place is
+/// gone too by when what's for a few arrives, which gets that of your share's sound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
+    let Some(relay) = Relay::start().await else {
+        return;
+    };
+    let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
+    send_it_unasked(&scene.you).await;
+    scene.you.call.share(WINDOW).await.unwrap();
+    // The media server knows of what's announced from here on, and the call isn't told yet.
+    relay.hold_announced(0);
+    scene.choose(&["Bo"]).await;
+    tokio::time::sleep(ON_ITS_WAY).await;
+    scene.take_the_microphone_out().await;
+    tokio::time::sleep(ON_ITS_WAY).await;
+    let let_go_on = async {
+        tokio::time::sleep(ON_ITS_WAY).await;
+        relay.let_announced(1);
+        tokio::time::sleep(ON_ITS_WAY).await;
+        relay.let_announced(usize::MAX);
+    };
+    tokio::join!(scene.share_sound(), let_go_on);
+    let (keeper, _said) = keep(&scene.you);
+    let mut heard = Vec::new();
+    for _ in 0..2 {
+        let down = scene.hold().await;
+        scene.is(AsideWay::Open).await;
+        tokio::time::sleep(ON_ITS_WAY).await;
+        heard.push(scene.heard("Bo").first(down, |tone| tone != TO_ALL));
+        scene.let_go().await;
+        scene.is(AsideWay::Ready).await;
+        tokio::time::sleep(ON_ITS_WAY).await;
+    }
+    scene.no_leaks();
+    assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+    keeper.abort();
+}
+
 /// Deafened while you talk to them, and no more once you choose them again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn who_was_deafened_when_you_chose_someone_else_hears_you_the_next_time() {
@@ -855,7 +988,7 @@ async fn who_is_kept_from_hearing_you_is_told_so() {
         CallEvent::Unheard(who) => Some(who),
         _ => None,
     };
-    assert_eq!(cem.hears(unheard).await, [me]);
+    assert_eq!(cem.hears(unheard).await, [me.clone()]);
     (you.set_track_subscription_permissions(true, Vec::new())
         .await)
         .unwrap();
@@ -864,4 +997,10 @@ async fn who_is_kept_from_hearing_you_is_told_so() {
     while let Ok(event) = bo.try_recv() {
         assert!(unheard(event).is_none(), "he heard you all along");
     }
+    // Deafened, it's Cem's own doing.
+    let voice = async |cem: &Listener| unheard::voices(&cem.placed.call.room).await[&me];
+    let cem = &scene.listeners[1];
+    assert!(matches!(voice(cem).await, unheard::Voice::Here(_)));
+    cem.deafen(true);
+    assert_eq!(voice(cem).await, unheard::Voice::Muted);
 }

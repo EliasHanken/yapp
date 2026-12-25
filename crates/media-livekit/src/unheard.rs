@@ -7,13 +7,15 @@
 //! quiet sends a packet now and then, and someone muted says so.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use livekit::prelude::*;
 use livekit::webrtc::stats::RtcStats;
+use tokio::task::JoinHandle;
 use yapp_client_core::call::{CallEvent, CallEvents};
 
+use crate::reception::in_time;
 use crate::share::watch::always_heard;
 
 const LOOK: Duration = Duration::from_secs(2);
@@ -24,17 +26,48 @@ const PATIENCE: Duration = Duration::from_secs(8);
 
 /// How it stands with someone's voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Voice {
+pub(crate) enum Voice {
     /// It's here, with so many packets so far.
     Here(u64),
     /// It was asked for, and hasn't come.
     Missing,
-    /// It's muted, or was given back to be asked for anew: that says nothing.
+    /// It's muted, or you've silenced them or are deafened: there's nothing to hear.
+    Muted,
+    /// It was given back to be asked for anew, or can't be told: that says nothing.
     Unclear,
 }
 
+/// Looks whose voices in `room` don't come while it's told to, and tells `events`.
+pub(crate) struct Looking {
+    room: Arc<Room>,
+    events: CallEvents,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Looking {
+    pub(crate) fn new(room: Arc<Room>, events: CallEvents) -> Self {
+        Looking {
+            room,
+            events,
+            task: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn look(&self, on: bool) {
+        let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
+        if !on {
+            if let Some(task) = task.take() {
+                task.abort();
+            }
+        } else if task.is_none() {
+            let watch = watch(self.room.clone(), self.events.clone());
+            *task = Some(yapp_client_core::spawning::spawn(watch));
+        }
+    }
+}
+
 /// Tells `events` whose voice in `room` doesn't come, as that changes, until aborted.
-pub(crate) async fn watch(room: Arc<Room>, events: CallEvents) {
+async fn watch(room: Arc<Room>, events: CallEvents) {
     let mut unheard = Unheard::default();
     loop {
         tokio::time::sleep(LOOK).await;
@@ -51,13 +84,15 @@ pub(crate) async fn watch(room: Arc<Room>, events: CallEvents) {
 
 /// Each voice you should hear, and of how many tracks the one that sends most: while one
 /// takes the place of the other there are two.
-async fn voices(room: &Room) -> HashMap<String, Voice> {
+pub(crate) async fn voices(room: &Room) -> HashMap<String, Voice> {
     let mut voices = HashMap::new();
     for person in room.remote_participants().into_values() {
         let tracks = person.track_publications().into_values();
         for track in tracks.filter(always_heard) {
             let now = match track.track() {
-                _ if track.is_muted() || !track.is_desired() => Voice::Unclear,
+                _ if track.is_muted() => Voice::Muted,
+                _ if !track.is_desired() => Voice::Unclear,
+                Some(RemoteTrack::Audio(track)) if !track.is_enabled() => Voice::Muted,
                 Some(RemoteTrack::Audio(track)) => {
                     packets(&track).await.map_or(Voice::Unclear, Voice::Here)
                 }
@@ -76,7 +111,7 @@ async fn voices(room: &Room) -> HashMap<String, Voice> {
 
 /// How many packets of `track` arrived, if that can be told.
 pub(crate) async fn packets(track: &RemoteAudioTrack) -> Option<u64> {
-    let stats = track.get_stats().await.ok()?;
+    let stats = in_time(track.get_stats()).await?.ok()?;
     let each = stats.iter().filter_map(|stats| match stats {
         RtcStats::InboundRtp(seen) => Some(seen.received.packets_received),
         _ => None,
@@ -112,6 +147,7 @@ impl Unheard {
                 Voice::Here(_) | Voice::Missing => {
                     heard.since.get_or_insert(now);
                 }
+                Voice::Muted => heard.since = None,
                 Voice::Unclear => {}
             }
         }
@@ -140,7 +176,7 @@ mod tests {
             let said = unheard.look(began + Duration::from_secs(s), &voices);
             said.map(|who| who.into_iter().collect::<Vec<String>>())
         };
-        assert_eq!(look(0, Voice::Unclear), None, "muted from the start");
+        assert_eq!(look(0, Voice::Muted), None, "muted from the start");
         assert_eq!(look(60, Voice::Missing), None);
         // Asked for anew: it's as late as before.
         assert_eq!(look(64, Voice::Unclear), None);
@@ -153,5 +189,9 @@ mod tests {
         assert_eq!(look(78, Voice::Here(5)), None);
         assert_eq!(look(80, Voice::Here(5)), Some(vec!["ada".into()]));
         assert_eq!(look(82, Voice::Here(6)), Some(vec![]));
+        // You're deafened: however long that takes, it's not late.
+        assert_eq!(look(84, Voice::Here(6)), None);
+        assert_eq!(look(94, Voice::Muted), None);
+        assert_eq!(look(96, Voice::Here(6)), None);
     }
 }

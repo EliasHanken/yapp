@@ -36,12 +36,13 @@ use yapp_client_core::call::{CallEvent, CallEvents, MicrophoneState};
 
 use super::fresh_start::{FreshStarts, Next};
 use super::{microphone_publish_options, set_chain};
+use crate::announcing::Announcing;
 use crate::asides;
 use crate::gate::{Feed, Gate};
 use crate::noise::Chain;
 use crate::reception::{self, Numbers, Reception, Unanswered};
 use crate::rights::allowed;
-use crate::taking_out::take_out;
+use crate::taking_out::{UNTIL_GONE, take_out};
 
 /// The waits before each try to bring the microphone back.
 const WAITS: [Duration; 4] = [
@@ -54,11 +55,6 @@ const WAITS: [Duration; 4] = [
 /// No new try after this long: one the server doesn't answer takes the SDK 10 s alone, and
 /// you should soon hear that it's no use, and can try again yourself.
 const TRYING: Duration = Duration::from_secs(10);
-
-/// The wait after taking out one the server doesn't know, before another is published. The
-/// SDK tells of it 150 ms later. A track announced before that is taken for the one that
-/// goes: LiveKit (1.14) gives what came unasked to the next of its kind.
-const UNTIL_GONE: Duration = Duration::from_secs(1);
 
 /// The SDK (0.13) puts it back over the connection there is once the server answers, which it
 /// waits for as long as this. Another reconnect in between, and it's sent over a connection
@@ -85,10 +81,13 @@ pub(super) struct Microphone {
     /// It sent nothing when it was looked at, muted as a rule: whether the server receives
     /// it is still to be seen.
     unseen: Arc<AtomicBool>,
+    /// Tells [`Microphone::keep`] at once that it's to be announced anew.
+    to_announce: Arc<Notify>,
     /// For the connection there is now.
     pub(super) unanswered: Arc<Mutex<Unanswered>>,
     pub(super) fresh_starts: Arc<FreshStarts>,
     connection: Arc<Mutex<Connection>>,
+    pub(super) announcing: Announcing,
 }
 
 /// The connection it's sent over, as far as the end of each reconnect told.
@@ -98,8 +97,32 @@ struct Connection {
     session: Option<ParticipantSid>,
     /// When a reconnect ended last.
     since: Option<Instant>,
-    /// The server may never have been told of the microphone here.
-    is_doubtful: bool,
+    announced: Announced,
+}
+
+/// How it stands with telling the server of the microphone in this connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Announced {
+    /// It was told, as far as can be known.
+    #[default]
+    Yes,
+    /// It may never have been.
+    Doubtful,
+    /// So it's to be told anew, which [`Microphone::keep`] has yet to begin.
+    ToDo,
+    /// It's at it, until another is published.
+    UnderWay,
+}
+
+/// Whether the server was told of the microphone in this connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Told {
+    /// As far as can be known.
+    Yes,
+    /// It's not in the room or being announced anew, or a reconnect has only just ended.
+    NotYet,
+    /// Maybe never.
+    Doubtful,
 }
 
 impl Connection {
@@ -107,7 +130,11 @@ impl Connection {
         let before = self.since.replace(now);
         if self.session.as_ref() != Some(&session) {
             self.session = Some(session);
-            self.is_doubtful = before.is_some_and(|before| now - before < PUTTING_BACK);
+            let again = before.is_some_and(|before| now - before < PUTTING_BACK);
+            self.announced = match again {
+                true => Announced::Doubtful,
+                false => Announced::Yes,
+            };
         }
     }
 }
@@ -132,6 +159,9 @@ struct Now {
     was_on: On,
     /// A track of yours is being published, and which the SDK opens meanwhile isn't said.
     publishing: bool,
+    /// The second track is open though it isn't its turn, with the silence or the sound that
+    /// the room gets, to see whether the server receives it. Nobody may have it yet.
+    on_trial: bool,
     /// The call is over.
     over: bool,
 }
@@ -170,8 +200,11 @@ impl Now {
             _ if !may => Feed::Shut,
             None if usual => Feed::Live,
             None => Feed::Shut,
-            // The usual track may open for a moment, and this isn't for the room.
-            Some(turn) if self.publishing && turn.on == On::Aside => Feed::HeldBack,
+            // The usual track may open for a moment, and this isn't for the room. Nor may
+            // those it's for have a track that's on trial.
+            Some(turn) if (self.publishing || self.on_trial) && turn.on == On::Aside => {
+                Feed::HeldBack
+            }
             Some(turn) => turn.feed,
         };
         // Silence comes first, so what's said from here on isn't sent even if the server
@@ -186,7 +219,8 @@ impl Now {
             Feed::Shut | Feed::HeldBack | Feed::Silent => self.gate.set(feed),
         }
         // The one opens before the other closes: with both shut the microphone stops.
-        let aside = self.aside.as_ref().map(|track| (track, on == On::Aside));
+        let aside_is_open = on == On::Aside || self.on_trial;
+        let aside = self.aside.as_ref().map(|track| (track, aside_is_open));
         let tracks = [Some((&self.track, usual)), aside];
         let tracks = || {
             tracks
@@ -282,15 +316,18 @@ impl Microphone {
                 turn: None,
                 was_on: On::Room,
                 publishing: false,
+                on_trial: false,
                 over: false,
             })),
             silenced: Arc::default(),
             in_the_room,
             look: Arc::default(),
             unseen: Arc::default(),
+            to_announce: Arc::default(),
             unanswered: Arc::default(),
             fresh_starts: Arc::default(),
             connection: Arc::default(),
+            announcing: Announcing::default(),
         };
         microphone.send(send);
         microphone
@@ -330,10 +367,11 @@ impl Microphone {
         }
     }
 
-    /// Runs `f` with whether anyone should get it, which doesn't change meanwhile.
+    /// Runs `f` with whether a track of it is open, which doesn't change meanwhile.
     pub(super) fn with_sending<R>(&self, f: impl FnOnce(bool) -> R) -> R {
         let now = self.lock();
-        f(now.sending || now.turn.is_some())
+        let mut tracks = [Some(&now.track), now.aside.as_ref()].into_iter().flatten();
+        f(tracks.any(|track| !track.is_muted() && track.is_enabled()))
     }
 
     /// Your voice goes this way from now on, whoever would get it otherwise.
@@ -365,7 +403,8 @@ impl Microphone {
         now.may_speak && !now.over
     }
 
-    /// Another second track of the same sound, muted, in place of any before.
+    /// Another second track of the same sound, on trial until [`Self::tried_aside`], in place
+    /// of any before, which is closed for good.
     pub(super) fn new_aside(&self) -> LocalAudioTrack {
         let mut now = self.lock();
         if let Some(before) = &now.aside {
@@ -373,14 +412,16 @@ impl Microphone {
         }
         let track = LocalAudioTrack::create_audio_track(asides::NAME, now.track.rtc_source());
         now.aside = Some(track.clone());
+        now.on_trial = true;
         now.carry_out();
         now.set_chain();
         track
     }
 
-    /// The second track was published: as muted, and processed, as before.
-    pub(super) fn aside_is_in(&self) {
+    /// The second track's trial is over: it's shut until it's its turn.
+    pub(super) fn tried_aside(&self) {
         let mut now = self.lock();
+        now.on_trial = false;
         now.carry_out();
         now.set_chain();
     }
@@ -497,7 +538,16 @@ impl Microphone {
         {
             return self.without_a_line(room, &session).await;
         }
-        match reception::watch(sent, &self.unanswered).await {
+        let reception = tokio::select! {
+            biased;
+            () = self.is_to_announce() => {
+                tracing::info!("the media server may not know the microphone: announcing it anew");
+                self.make_way(room).await;
+                return self.standing(room);
+            }
+            reception = reception::watch(sent, &self.unanswered) => reception,
+        };
+        match reception {
             Reception::Received => self.fresh_starts.received(),
             Reception::Unknown => {
                 let there = self.standing(room) == Standing::InTheRoom;
@@ -505,8 +555,7 @@ impl Microphone {
             }
             Reception::NotReceived => {
                 tracing::warn!("the media server doesn't receive the microphone");
-                self.take_all_out(room).await;
-                tokio::time::sleep(UNTIL_GONE).await;
+                self.make_way(room).await;
             }
             Reception::NotSent => return self.without_a_line(room, &session).await,
         }
@@ -521,29 +570,51 @@ impl Microphone {
         there.then(|| Numbers::of(&stats, &self.lock().id()))
     }
 
-    /// Whether the server was told of it, as far as can be known, which the second track in
-    /// `room` waits for. One it wasn't told of would get that one's place ([`UNTIL_GONE`]):
-    /// those you talk aside to would hear nothing, and the room neither, after. So when in
-    /// doubt it's taken out, and published again.
-    pub(super) async fn is_announced(&self, room: &Room) -> bool {
+    /// Takes it out, and waits until another can be announced.
+    async fn make_way(&self, room: &Room) {
+        self.take_all_out(room).await;
+        tokio::time::sleep(UNTIL_GONE).await;
+    }
+
+    /// Whether the server was told of it, which the second track in `room` waits for: one it
+    /// wasn't told of would get that one's place ([`crate::announcing`]).
+    pub(super) fn is_announced(&self, room: &Room) -> Told {
         let session = room.local_participant().sid();
-        {
+        let announced = {
             let connection = self.connection();
             if (connection.session.as_ref()).is_some_and(|known| *known != session) {
-                // A reconnect has only just ended.
-                return false;
+                return Told::NotYet;
             }
-            if !connection.is_doubtful {
-                return true;
+            connection.announced
+        };
+        match announced {
+            Announced::Doubtful => Told::Doubtful,
+            Announced::Yes if self.standing(room) == Standing::InTheRoom => Told::Yes,
+            Announced::Yes | Announced::ToDo | Announced::UnderWay => Told::NotYet,
+        }
+    }
+
+    /// The server may never have been told of it: it's taken out, and published again.
+    pub(super) fn announce_anew(&self) {
+        self.connection().announced = Announced::ToDo;
+        self.look();
+        self.to_announce.notify_waiters();
+    }
+
+    /// Comes back once it's to be announced anew, one time each.
+    async fn is_to_announce(&self) {
+        loop {
+            // Before looking, so none is missed.
+            let asked = self.to_announce.notified();
+            {
+                let announced = &mut self.connection().announced;
+                if *announced == Announced::ToDo {
+                    *announced = Announced::UnderWay;
+                    return;
+                }
             }
+            asked.await;
         }
-        if self.standing(room) == Standing::InTheRoom {
-            tracing::info!("reconnected twice in a row: publishing the microphone again");
-            self.take_all_out(room).await;
-            tokio::time::sleep(UNTIL_GONE).await;
-            self.look();
-        }
-        false
     }
 
     fn connection(&self) -> MutexGuard<'_, Connection> {
@@ -621,9 +692,11 @@ impl Microphone {
         let track = self.renew();
         let id = track.rtc_track().id();
         self.publishing(true);
+        let announced = self.announcing.begin();
         let published = me
             .publish_track(LocalTrack::Audio(track), microphone_publish_options())
             .await;
+        drop(announced);
         self.publishing(false);
         // The SDK may have put the one before back meanwhile.
         self.take_out(room, |other| other != id).await;
@@ -645,7 +718,7 @@ impl Microphone {
                     .as_ref()
                     .is_none_or(|now| *now == session)
                 {
-                    connection.is_doubtful = false;
+                    connection.announced = Announced::Yes;
                 }
                 tracing::info!("the microphone is back in the room");
             }
@@ -856,7 +929,7 @@ mod tests {
         let (mut connection, began) = (Connection::default(), Instant::now());
         let mut doubtful = |n: u8, s: u64| {
             connection.reconnected(session(n), began + Duration::from_secs(s));
-            connection.is_doubtful
+            connection.announced == Announced::Doubtful
         };
         assert!(!doubtful(1, 0), "the first");
         assert!(!doubtful(2, 60), "long after");
@@ -892,6 +965,31 @@ mod tests {
             assert!(matches!(said.try_recv(), Ok(CallEvent::Microphone(s)) if s == state));
             assert_eq!(told.lock().unwrap().pop(), Some(state == InTheCall));
         }
+    }
+
+    /// A new device may record on after that: nobody sees that it does.
+    #[tokio::test]
+    async fn muted_it_records_only_while_a_track_is_open() {
+        let microphone = microphone(false);
+        let records = || microphone.with_sending(|sending| sending);
+        microphone.new_aside();
+        assert!(records(), "on trial");
+        microphone.tried_aside();
+        assert!(!records());
+        microphone.take_turn(Turn {
+            feed: Feed::HeldBack,
+            on: On::Room,
+        });
+        assert!(!records(), "the key is down, and nobody can hear you yet");
+        microphone.take_turn(Turn {
+            feed: Feed::Behind,
+            on: On::Aside,
+        });
+        assert!(records(), "those you chose hear you");
+        microphone.room_hears();
+        assert!(!records(), "muted again");
+        microphone.send(true);
+        assert!(records());
     }
 
     /// Whichever comes first, the unmute or the look that ends without having seen it send.
