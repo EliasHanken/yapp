@@ -53,7 +53,8 @@ pub struct Chart { pub label: String, pub unit: Option<String>, pub shape: Chart
 - `Run` has the same wire form as the terminal's `Run` (`crates/terminal/src/wire.rs`), without RGB, background or
   attributes.
 - `live` is on the wire from the start, so that no app ever drops it: a live sheet read as a kept one would look empty.
-  Until slice 6 the server refuses it, and an app from before slice 7 says that the sheet needs a newer YAPP.
+  The server takes it since slice 6, only from a bot that stays connected and only without lines.
+  An app from before slice 7 says that the sheet needs a newer YAPP.
 - An unknown ink or mark is drawn plain. An unknown chart shape is drawn as a line.
 
 | Limit | Value |
@@ -87,8 +88,9 @@ the bot knows.
 A page is stored in Postgres and in backups. **So live lines never go in a page.** What's in the page is kept, what's
 live isn't.
 
-1. **"I'm looking."** `GET /v1/channels/{c}/panels/{installation}/{panel}/lines/{sheet}?after=<seq>`. Answers `{ run,
-   first, lines, skipped, watching: [UserId], state }`. Same idea as `Lookers` (90 s, the app asks again after 60 s);
+1. **"I'm looking."** `GET /v1/channels/{c}/panels/{installation}/{panel}/lines/{sheet}?run=&after=`. Answers `{ state:
+   "live", run, parts: [{ first, skipped, lines }], watching: [UserId], watching_rev }`, or `not_for_you` or `full`.
+   Same idea as `Lookers` (90 s, the app asks again after 60 s);
    closing the tab sends `DELETE` on the same path. The sheet must be `live` on the panel's current page.
 2. **The bot hears.** A new transient `BotServerFrame` `panel.watching { channel_id, panel_id, sheet, on }`: only *that*
    somebody looks, never who or how many. **Not through the event outbox**: that is durable, ordered and retried, so a
@@ -99,11 +101,18 @@ live isn't.
    because a bot's own gateway frames are at most 4,096 bytes and `deny_unknown_fields`. `start: true` begins a new
    `run` (the program started again). First the last 200 lines, then what's new. Answers `409` with "nobody is looking"
    when so, and the SDK stops.
+   When it hears `on` it begins with `start` again, so a bot that reconnects never sends the same lines twice.
 4. **The server** checks and cuts the lines, numbers them, keeps the newest 500 or 128 KB per sheet **in memory only**,
    and lets go 30 s after the last person left. Never on disk, in the log, in a backup, in search or in a notification.
 5. **People get** the gateway frame `panel.lines { channel_id, installation_id, panel_id, sheet, run, first, lines,
-   skipped }`, only on devices that look, after the same re-check of readers as `tell_lookers`. New `Audience::Lines`
-   for connections that name the feature.
+   skipped, watching_rev }`, only on devices that look, after the same re-check of readers as `tell_lookers`. New
+   `Audience::Lines` for connections that name the feature. A second frame, `panel.watching`, says who looks as that
+   changes; one without you means that you don't any more, and the app asks why. Lists are numbered (`watching_rev`): the
+   highest is the newest, wherever it came from, and a higher one on a frame of lines says that the app missed one.
+6. **Numbers.** Lines are numbered from 1 in each run, those the bot skipped too. A part tells of the numbers from
+   `first - skipped` on: if that isn't the one after the last an app has, it missed a frame and asks again with `run` and
+   `after`. Parts, because lines may be missing in the middle of what's held. In an answer nothing was missed: what
+   comes before its first part was sent before the sheet was opened to them.
 
 **Back-pressure, the one thing to get right.** The hub's `deliver()` puts frames in a queue of 256 with `try_send`, and
 **a full queue ends that person's connection**. A log must never do that to somebody's chat. So: a second, droppable way
@@ -115,18 +124,22 @@ with `after`; what's gone is one line, "· 1,240 lines skipped ·", as in shared
 | Posts per sheet | 2 a second, 16 KB each | As in the plan; under the 65,536 byte gateway frame |
 | Posts per bot | 8 a second over all sheets | Four busy logs at once |
 | Lines a day per bot | 200 MB, apart from the pages' 50 MB | A bot at full speed hits it after 100 minutes on one sheet |
-| Watched sheets on a server | 200; people per sheet 50 | 25 MB of memory at most; 1.6 MB/s out for one full sheet |
+| Watched sheets on a server | 200, 40 of one community; people per sheet 50; sheets per person 8 | 25 MB of memory at most; 1.6 MB/s out for one full sheet |
+| Questions of one person | 120 a minute | Eight sheets once a minute, and those that fall behind again and again |
 
 The SDK gathers for 500 ms, drops the oldest when over, and counts them in `skipped`. Not measured: the server's cost.
 The nearest number is panels: 200 people on a 24 KB page every 3 s took 4 % of a core.
 
-**Who may watch.** The sheet's setting on the installation, per panel: *those with `ManageChannels`* (default) or
-*everyone who reads the channel*. Only a person with `ManageChannels` can change it, never the bot or its manifest.
+**Who may watch.** A setting of each sheet, kept with the panel in its channel: *those with `ManageChannels`* (default)
+or *everyone who reads the channel* (`PUT …/{panel}/lines/{sheet}`, in the audit log). Only a person with
+`ManageChannels` can change it, never the bot or its manifest. A sheet the bot adds later starts closed. Whoever it's
+opened to starts empty; those who manage channels keep what they have. The app shows the sheet's title where it's
+opened, as a bot may give another thing the same id. A time-out doesn't stop looking.
 Asked again on every delivery, so losing a role or leaving a private channel stops it within one frame. Others get
 `state: "not_for_you"` and one sentence of ours. Guests never by default.
 
-**Those who watch see each other** (`watching`, names the reader may see anyway). People should know they aren't alone.
-The panel's other readers don't see it.
+**Those who watch see each other** (`watching`), blocked and invisible people too. People should know they aren't alone,
+so the app says this before somebody looks. The panel's other readers don't see it.
 
 **What we promise, exactly:** kept nowhere; seen by our server on the way. Not end to end encrypted, and the panel says
 so in "About this panel".
@@ -152,13 +165,12 @@ is full of players' home addresses, so that's a new rule, on by default for line
 makes a leak rarer, not impossible. A bot that doesn't use our SDK hides nothing, so "hidden on the machine" is shown
 only as the maker's claim, in the bot's own words.
 
-**Threat rows** (T122 is the last on main, T123 and T124 are taken by games in channels; take the next free at merge):
-- **T127** Live lines leak a secret or a home address. Few watchers first, hidden on the machine, kept nowhere, names of
-  watchers.
-- **T128** A flood of lines hurts somebody's connection or the server. Droppable delivery, budgets, caps.
-- **T125** Lines pass for YAPP or hide code (bidirectional text). Our box, our colours, characters written out. With
-  slices 1 and 2; a chart adds to it. The rest come with live lines.
-- **T129** Somebody keeps watching after losing access. Asked again on every delivery.
+**Threat rows** (T123 and T124 are games in channels, T125 to T127 are kept for networked games):
+- **T128** Live lines leak a secret or a home address, or somebody keeps watching after losing access. Few watchers
+  first, hidden on the machine, kept nowhere, names of watchers, asked again with every line and whenever rights change.
+- **T129** A flood of lines hurts somebody's connection or the server. Droppable delivery, budgets, caps.
+- **T130** Lines pass for YAPP or hide code (bidirectional text). Our box, our colours, characters written out. With the
+  app's slice 2; a chart adds to it.
 
 ## 5. Drawing, keyboard, screen readers, copying
 

@@ -33,9 +33,9 @@ pub struct Sheet {
     pub id: String,
     /// On its tab: "server.rs", "Game log".
     pub title: String,
-    /// Its lines come apart from the page, while somebody looks, and aren't in `lines`. No
-    /// server takes this yet; an app that can't follow it says so, and never shows it as a
-    /// sheet with nothing on it.
+    /// Its lines come apart from the page, while somebody looks ([`crate::live_lines`]), and
+    /// aren't in `lines`. An app that can't follow them says so, and never shows it as a sheet
+    /// with nothing on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

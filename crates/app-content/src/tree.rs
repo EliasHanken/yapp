@@ -135,8 +135,11 @@ pub fn card_ok(content: &[WidgetNode], at: &str) -> Result<(), String> {
 
 /// All that's wrong with a panel's page, in reading order, [`MAX_PROBLEMS`] at most. Kinds
 /// it doesn't know only count: [`crate::page`] has refused them by then.
-pub(crate) fn page_problems(content: &[WidgetNode]) -> Vec<PageProblem> {
-    let mut check = Check::new(&PAGE);
+pub(crate) fn page_problems(content: &[WidgetNode], live: Live) -> Vec<PageProblem> {
+    let mut check = Check {
+        live,
+        ..Check::new(&PAGE)
+    };
     check.nodes(content, 1, "content");
     let told = check.problems.into_iter();
     told.map(|Problem { at, wrong }| PageProblem {
@@ -250,6 +253,15 @@ pub fn has_row_button(content: &[WidgetNode], row: &str, custom_id: &str) -> boo
     })
 }
 
+/// Whether the lines on a page's sheets may come live ([`yapp_protocol::live_lines`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Live {
+    /// Its bot can hear that somebody looks.
+    Can,
+    /// They can't, and this is why.
+    Cant(&'static str),
+}
+
 /// Something wrong, and where.
 struct Problem {
     at: String,
@@ -289,6 +301,7 @@ struct Check<'a> {
     /// The ids of the sheets, and their lines together.
     sheets: HashSet<&'a str>,
     in_sheets: usize,
+    live: Live,
     /// The totals already told of.
     over: HashSet<Total>,
     problems: Vec<Problem>,
@@ -306,6 +319,7 @@ impl<'a> Check<'a> {
             rows: HashSet::new(),
             sheets: HashSet::new(),
             in_sheets: 0,
+            live: Live::Cant("Only a panel has live lines."),
             over: HashSet::new(),
             problems: Vec::new(),
         }

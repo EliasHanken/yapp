@@ -2,7 +2,7 @@
 
 use yapp_protocol::lines::{Ink, LINES, Line, LineMark, SHEET_TITLE_CHARS, SHEETS, Sheet};
 
-use super::{Check, Total};
+use super::{Check, Live, Total};
 use crate::text::{Wrong, custom_ok, line_ok};
 
 /// The words on `sheets`, each line as it stands, under the sheet's title.
@@ -44,10 +44,18 @@ impl<'a> Check<'a> {
             line_ok(&sheet.title, SHEET_TITLE_CHARS),
         );
         self.text(&sheet.title, at);
-        if sheet.live {
-            let what = "Lines can't come live yet.";
-            let fix = "Put the last ones in `lines`.";
-            self.wrong(format!("{at}.live"), Wrong::new(what, what, fix));
+        match self.live {
+            Live::Cant(why) if sheet.live => {
+                let fix = "Put the last ones in `lines`.";
+                self.wrong(format!("{at}.live"), Wrong::new(why, why, fix));
+            }
+            // They'd be kept with the page.
+            Live::Can if sheet.live && !sheet.lines.is_empty() => {
+                let what = "Lines that come live don't stand on the page.";
+                let fix = "Leave `lines` out, and send them once somebody looks.";
+                self.wrong(format!("{at}.lines"), Wrong::new(what, what, fix));
+            }
+            _ => {}
         }
         for (i, line) in sheet.lines.iter().enumerate() {
             self.sheet_line(line, &format!("{at}.lines[{i}]"));
@@ -80,7 +88,7 @@ mod tests {
     use crate::tree::page_problems;
     use yapp_protocol::widgets::WidgetNode;
 
-    /// Shown as they are, they'd be a sheet with nothing on it, though the bot has lines.
+    /// Where they can't be followed they, they'd be a sheet with nothing on it, though the bot has lines.
     #[test]
     fn lines_that_come_live_are_refused_however_they_get_here() {
         let sheet = Sheet {
@@ -90,8 +98,10 @@ mod tests {
             lines: Vec::new(),
         };
         let sheets = vec![sheet];
-        let wrong = page_problems(&[WidgetNode::Lines { sheets }]);
+        let page = [WidgetNode::Lines { sheets }];
+        let wrong = page_problems(&page, Live::Cant("Not here."));
         assert_eq!(wrong[0].at, "content[0].sheets[0].live");
-        assert_eq!(wrong[0].what, "Lines can't come live yet.");
+        assert_eq!(wrong[0].what, "Not here.");
+        assert_eq!(page_problems(&page, Live::Can), []);
     }
 }

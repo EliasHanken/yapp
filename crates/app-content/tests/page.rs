@@ -74,7 +74,8 @@ fn every_example_passes_and_uses_every_field() {
 
 /// `from` has each of `fields`, in one of its things at least where there are many.
 fn all_used(from: &Value, fields: &[Field], at: &str) {
-    for field in fields {
+    // What nobody is told of yet isn't in an example either.
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let at = format!("{at}.{}", field.name);
         let value = &from[field.name];
         assert!(!value.is_null(), "{at} isn't in the example");

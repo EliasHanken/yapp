@@ -26,7 +26,7 @@ fn written_in<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
 #[test]
 fn the_guide_has_every_block_field_and_word() {
     fn all_there(fields: &[Field], section: &str) {
-        for field in fields {
+        for field in fields.iter().filter(|field| !field.unsaid) {
             assert!(section.contains(&format!("- `{}`: ", field.name)));
             assert!(section.contains(field.says), "{}", field.name);
             match field.holds {

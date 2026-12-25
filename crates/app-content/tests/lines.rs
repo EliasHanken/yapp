@@ -3,7 +3,7 @@
 //! A page's sheets of lines, read from raw JSON.
 
 use serde_json::{Value, json};
-use yapp_app_content::page::{Page, read};
+use yapp_app_content::page::{Live, Page, read, read_lines, read_with};
 use yapp_protocol::lines::{Ink, LINE_CHARS, LINES, Line, LineMark, Run, SHEETS};
 use yapp_protocol::panels::PageProblem;
 use yapp_protocol::widgets::WidgetNode;
@@ -145,11 +145,55 @@ fn a_page_has_200_lines_and_says_once_when_its_more() {
     assert!(said.contains("at most 200 lines"), "{said}");
 }
 
-/// The page is refused, rather than shown with nothing on that sheet.
+/// Where nobody can follow them the page is refused, rather than shown with nothing on that
+/// sheet; where they can, their lines are kept apart from it.
 #[test]
-fn lines_dont_come_live_yet() {
-    let mut live = sheet("log", json!([]));
-    live["live"] = json!(true);
-    let (at, _) = problem(page(json!([live])));
+fn a_sheet_comes_live_only_where_it_can_and_then_without_lines() {
+    let live = |lines| {
+        let mut sheet = sheet("log", lines);
+        sheet["live"] = json!(true);
+        json!({ "content": [{ "type": "lines", "sheets": [sheet] }] })
+    };
+    let (at, said) = problem(read(&live(json!([]))));
     assert_eq!(at, "content[0].sheets[0].live");
+    assert!(said.contains("yet"), "{said}");
+    let page = read_with(&live(json!([])), Live::Can).unwrap();
+    let WidgetNode::Lines { sheets } = &page.content[0] else {
+        panic!("sheets");
+    };
+    assert!(sheets[0].live && sheets[0].lines.is_empty());
+    let (at, said) = problem(read_with(&live(json!(["ready"])), Live::Can));
+    assert_eq!(at, "content[0].sheets[0].lines");
+    assert!(said.contains("don't stand on the page"), "{said}");
+    let mut odd = live(json!([]));
+    odd["content"][0]["sheets"][0]["live"] = json!("yes");
+    assert_eq!(
+        problem(read_with(&odd, Live::Can)).0,
+        "content[0].sheets[0].live"
+    );
+}
+
+/// No app follows them yet, so neither the guide, the schema nor a hint tells a bot of them.
+#[test]
+fn nobody_is_told_of_live_lines_yet() {
+    let schema = yapp_app_content::schema::page()["$defs"]["lines"].to_string();
+    assert!(
+        schema.contains("sheets") && !schema.contains("live"),
+        "{schema}"
+    );
+    assert!(!yapp_app_content::guide::text().contains("`live`"));
+    let mut odd = sheet("log", json!([]));
+    odd["lively"] = json!(true);
+    let (_, said) = problem(page(json!([odd])));
+    assert!(said.contains("What fits here: id, title, lines."), "{said}");
+}
+
+#[test]
+fn lines_sent_apart_from_a_page_are_read_like_those_on_it() {
+    let read = read_lines(&json!(["a\u{202e}b", { "text": "ready", "mark": "fine" }])).unwrap();
+    assert_eq!(read[0].words(), "a‹U+202E›b");
+    assert_eq!(read[1].mark, Some(LineMark::Fine));
+    let wrong = read_lines(&json!(["ready", { "text": [["a", "gren"]] }])).unwrap_err();
+    assert_eq!(wrong[0].at, "lines[1].text[0]");
+    assert!(read_lines(&json!("ready")).is_err());
 }

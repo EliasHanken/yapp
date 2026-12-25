@@ -11,12 +11,15 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use yapp_domain::{ChannelId, UserId, closest};
+use yapp_protocol::lines::Line;
 use yapp_protocol::panels::PageProblem;
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::blocks::{self, BLOCKS, Block, Empty, Field, Holds};
 use crate::text::{DASH, Mended, mend_line, mend_paragraph};
 use crate::tree::{MAX_PROBLEMS, page_problems};
+
+pub use crate::tree::Live;
 
 /// The most a page may weigh, as compact JSON: that's how it's stored.
 pub const PAGE_BYTES: usize = 24 * 1024;
@@ -33,8 +36,13 @@ pub struct Page {
 }
 
 /// Read what a bot sent for its panel. If it can't be shown: all that's wrong with it,
-/// [`MAX_PROBLEMS`] at most.
+/// [`MAX_PROBLEMS`] at most. None of its lines may come live.
 pub fn read(body: &Value) -> Result<Page, Vec<PageProblem>> {
+    read_with(body, Live::Cant("Lines can't come live yet."))
+}
+
+/// [`read`], where its lines may come `live`, or not.
+pub fn read_with(body: &Value, live: Live) -> Result<Page, Vec<PageProblem>> {
     let mut front = Front::default();
     let page = front.page(body);
     let Front {
@@ -46,7 +54,7 @@ pub fn read(body: &Value) -> Result<Page, Vec<PageProblem>> {
         .and_then(|page| page.get("content"))
         .and_then(|content| serde_json::from_value::<Vec<WidgetNode>>(content.clone()).ok());
     if let Some(content) = &content {
-        problems.extend(page_problems(content));
+        problems.extend(page_problems(content, live));
         problems.extend(too_heavy(content));
     }
     problems.sort_by_key(|problem| place(&problem.at));
@@ -66,6 +74,22 @@ pub fn read(body: &Value) -> Result<Page, Vec<PageProblem>> {
             "Compare it with the examples.",
         )]),
         _ => Err(problems),
+    }
+}
+
+/// Read the `lines` a bot sent for a live sheet: each mended, as on a page. If one can't be
+/// shown: all that's wrong, [`MAX_PROBLEMS`] at most.
+pub fn read_lines(lines: &Value) -> Result<Vec<Line>, Vec<PageProblem>> {
+    let mut front = Front::default();
+    let read = front.lines(lines, blocks::lines::LINE, "lines");
+    match read {
+        Read::Fine(lines) if front.problems.is_empty() => {
+            serde_json::from_value(lines).map_err(|_| {
+                let fix = "Compare them with the examples.";
+                vec![problem("lines", "These lines can't be read.", fix)]
+            })
+        }
+        _ => Err(front.problems),
     }
 }
 
@@ -190,7 +214,7 @@ impl Front {
             if fields.iter().any(|field| field.name == name) {
                 continue;
             }
-            let meant = meant(name, fields.iter().map(|f| (f.name, f.also)));
+            let meant = meant(name, said(fields).map(|f| (f.name, f.also)));
             let fix = match meant {
                 Some(field) => format!("Did you mean `{field}`?"),
                 None if fields.is_empty() => "Take it out.".to_owned(),
@@ -264,6 +288,13 @@ impl Front {
                 self.wrong(at, what, fix);
                 Read::Wrong
             }
+            Holds::YesOrNo => match value {
+                Value::Bool(_) => Read::Fine(value.clone()),
+                _ => {
+                    self.wrong(at, "This isn't yes or no.", "Write true or false.");
+                    Read::Wrong
+                }
+            },
             Holds::Time => {
                 let parsed =
                     (value.as_str()).and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
@@ -446,8 +477,13 @@ fn inside(at: &str, name: &str) -> String {
     }
 }
 
+/// Those we tell people of.
+fn said(fields: &[Field]) -> impl Iterator<Item = &Field> + Clone {
+    fields.iter().filter(|field| !field.unsaid)
+}
+
 fn names(fields: &[Field]) -> String {
-    let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+    let names: Vec<&str> = said(fields).map(|field| field.name).collect();
     names.join(", ")
 }
 

@@ -69,7 +69,7 @@ fn object(fields: &[Field], kind: Option<&str>) -> Value {
         properties.insert("type".into(), json!({ "const": kind }));
         required.push("type");
     }
-    for field in fields {
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let mut said = holds(&field.holds);
         said["description"] = field.says.into();
         properties.insert(field.name.into(), said);
@@ -95,6 +95,7 @@ fn holds(holds: &Holds) -> Value {
         Holds::Number(least, most) => {
             json!({ "type": "integer", "minimum": least, "maximum": most })
         }
+        Holds::YesOrNo => json!({ "type": "boolean" }),
         Holds::Time => json!({ "type": "string", "format": "date-time" }),
         Holds::Person | Holds::Channel => json!({ "type": "string", "format": "uuid" }),
         Holds::People => json!({
