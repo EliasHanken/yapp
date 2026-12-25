@@ -1,18 +1,17 @@
 //! The menu for a person (#144): what you can do with someone from a right-click on their
-//! row, or from its ⋯ button. Everyone gets Message, Copy username, the friend actions
-//! that fit where you stand with them (on a server with friends: Add friend, Cancel
-//! friend request, Accept or Decline, or Remove friend), Block (or Unblock) and, where
-//! the server takes reports, Report; the owner, admins and moderators also get the role,
-//! remove and ban actions their role allows. The menu only offers what the server would
-//! allow: the server still checks.
+//! row, or from its ⋯ button. Everyone gets Message, View profile, Copy username, the
+//! friend actions that fit where you stand with them (on a server with friends: Add
+//! friend, Cancel friend request, Accept or Decline, or Remove friend), Block (or
+//! Unblock) and, where the server takes reports, Report; the owner, admins and moderators
+//! also get the role, remove and ban actions their role allows. The menu only offers what
+//! the server would allow: the server still checks.
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
-//! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it, `by_keyboard` how the keys open it. From
-//! a message's author it has the moderation ones too (`moderating`). For someone in a
-//! workspace's voice room it also has what you may do with them there
-//! (`crate::voice_host`), and in any call how loud they are for you
-//! (`crate::person_volume`).
+//! same menu offers the everyday actions, [`everyday_actions`], plus Mention; `opening` is
+//! the shell's side of it, `by_keyboard` how the keys open it. From a message's author it
+//! has the moderation ones too (`moderating`). For someone in a workspace's voice room it
+//! also has what you may do with them there (`crate::voice_host`), and in any call how
+//! loud they are for you (`crate::person_volume`).
 
 mod by_keyboard;
 mod moderating;
@@ -114,8 +113,8 @@ fn friend_actions(friend: Option<FriendState>) -> impl Iterator<Item = PersonAct
 /// What `viewer` (who has `standing` in the workspace) may do with `member`, in menu
 /// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
 /// the server has moderators and reports, `friend` where you stand with them (`None`
-/// where friends aren't offered), `talk` how you can talk to them. Your own row offers only
-/// Copy username.
+/// where friends aren't offered), `talk` how you can talk to them. Your own row offers
+/// View profile and Copy username.
 pub fn person_actions(
     viewer: UserId,
     standing: Standing,
@@ -126,9 +125,10 @@ pub fn person_actions(
     talk: Talk,
 ) -> Vec<PersonAction> {
     if member.user.id == viewer {
-        return vec![PersonAction::CopyUsername];
+        return vec![PersonAction::ViewProfile, PersonAction::CopyUsername];
     }
     let mut actions: Vec<_> = talk.actions().collect();
+    actions.push(PersonAction::ViewProfile);
     actions.push(PersonAction::CopyUsername);
     actions.extend(friend_actions(friend));
     actions.push(if blocked {
@@ -409,6 +409,7 @@ mod tests {
             actions,
             [
                 PersonAction::Message,
+                PersonAction::ViewProfile,
                 PersonAction::CopyUsername,
                 PersonAction::Block,
                 PersonAction::Report
@@ -486,7 +487,7 @@ mod tests {
             Talk::default(),
         );
         assert_eq!(
-            &actions[4..],
+            &actions[5..],
             [
                 PersonAction::SetRole(Role::Admin),
                 PersonAction::SetRole(Role::Moderator),
@@ -542,7 +543,7 @@ mod tests {
             Talk::default(),
         );
         assert_eq!(
-            &on_member[4..],
+            &on_member[5..],
             [
                 PersonAction::TimeOut,
                 PersonAction::Remove,
@@ -561,7 +562,7 @@ mod tests {
                     Talk::default()
                 )
                 .len(),
-                4
+                5
             );
         }
     }
@@ -618,7 +619,7 @@ mod tests {
             join: None,
         };
         let people = person_actions(me, standing, &markus, false, false, None, call);
-        assert_eq!(people, [Message, Call, CopyUsername, Block]);
+        assert_eq!(people, [Message, Call, ViewProfile, CopyUsername, Block]);
     }
 
     #[test]
@@ -661,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn your_own_row_offers_only_copy_username() {
+    fn your_own_row_offers_your_profile_and_copy_username() {
         let mut myself = member(Role::Owner);
         let me = myself.user.id;
         myself.role = Role::Owner;
@@ -675,7 +676,7 @@ mod tests {
                 None,
                 Talk::default()
             ),
-            [PersonAction::CopyUsername]
+            [PersonAction::ViewProfile, PersonAction::CopyUsername]
         );
     }
 
@@ -859,6 +860,7 @@ mod tests {
             items,
             [
                 "Message",
+                "View profile",
                 "Copy username",
                 "Block",
                 "Report…",
@@ -895,11 +897,17 @@ mod tests {
             .filter_map(|i| i.label.clone())
             .collect();
         assert_eq!(
-            &items[..4],
-            ["Message", "Copy username", "Remove friend", "Block"]
+            &items[..5],
+            [
+                "Message",
+                "View profile",
+                "Copy username",
+                "Remove friend",
+                "Block"
+            ]
         );
-        // Message, Copy username, Remove friend.
-        cx.simulate_keystrokes("down down down enter");
+        // Message, View profile, Copy username, Remove friend.
+        cx.simulate_keystrokes("down down down down enter");
         assert_eq!(
             *heard.borrow(),
             [MenuEvent::Chose(PersonAction::Friend(FriendAction::Remove))]
