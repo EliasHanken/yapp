@@ -371,8 +371,7 @@ pub const FEATURES: &[&str] = &[
 /// direct calls, and relay the other side's addresses, to an app that never answers.
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-/// `panels.v1` leaves it when the app draws panels (app panels slice 1c).
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, PANELS];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

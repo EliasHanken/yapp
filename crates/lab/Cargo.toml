@@ -18,6 +18,8 @@ path = "src/main.rs"
 [dependencies]
 yapp-domain = { path = "../domain" }
 yapp-protocol = { path = "../protocol" }
+# The bot behind the panels (src/panels/bot.rs).
+yapp-bot = { path = "../yapp-bot" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }

@@ -8,6 +8,9 @@
 # Usage:
 #   scripts/lab.sh up                      build and start all of it; the first time, seed
 #   scripts/lab.sh app [person]            open the app as mira (the owner) or someone else
+#   scripts/lab.sh look <steps> <folder> [person]
+#                                          do a file of steps in the app without a window,
+#                                          and leave its pictures in the folder
 #   scripts/lab.sh status                  what's running, and how the machine is
 #   scripts/lab.sh break crash|hang|disk   the game server stops, hangs, or fills its disk
 #   scripts/lab.sh mend                    the machine is well again
@@ -221,6 +224,10 @@ case "${1:-}" in
     [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: scripts/lab.sh up"
     cargo build -q -p yapp-gpui
     open_app "${2:-$(lab owner)}"
+    ;;
+  look)
+    [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: scripts/lab.sh up"
+    look "${2:-}" "${3:-}" "${4:-$(lab owner)}"
     ;;
   *)
     usage "$0"

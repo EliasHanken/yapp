@@ -1,6 +1,7 @@
-//! Four small movements that say what just changed (idea 18): a new message settles into
-//! its place, a reaction's number rolls to the next, someone joining a call steps in, and
-//! a panel at the side slides from its edge. One set of timings, all under a fifth of a
+//! Five small movements that say what just changed (idea 18): a new message settles into
+//! its place, a reaction's number rolls to the next, someone joining a call steps in,
+//! a panel at the side slides from its edge, and a row that changed places glides to its new
+//! one ([`glide`]). One set of timings, all under a fifth of a
 //! second, and none at all where the system asks for less motion (GPUI's animations then
 //! draw their end at once).
 //!
@@ -21,6 +22,7 @@ use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use crate::composer::ComposeTarget;
 use crate::shell::Shell;
 
+pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
 
