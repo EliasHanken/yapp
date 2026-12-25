@@ -437,7 +437,8 @@ pub struct Shell {
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
     pub(crate) command_fetches: crate::app_commands::CommandFetches,
-    /// What you picked lately from the composer's suggestions: ranked higher next time.
+    /// What you picked lately from the composer's suggestions: ranked higher next time,
+    /// also after a restart (`Shell::keep_picks`).
     pub(crate) suggestion_recents: yapp_client_core::composer::Recents,
     /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
     pub(crate) answer_cards_held: bool,
@@ -650,6 +651,7 @@ impl Shell {
         let your_share_hidden = client.your_share_hidden();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
+        let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let mut shell = Shell {
@@ -755,7 +757,7 @@ impl Shell {
             nodes: Default::default(),
             channel_commands: HashMap::new(),
             command_fetches: Default::default(),
-            suggestion_recents: Default::default(),
+            suggestion_recents,
             channel_widgets: HashMap::new(),
             panels: crate::panels::Panels::new(cx),
             open_select: None,
