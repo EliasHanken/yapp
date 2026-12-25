@@ -302,3 +302,36 @@ fn a_program_that_cant_start_is_named() {
         window.rows()
     );
 }
+
+/// Where each row that isn't empty is, from the first that starts with `first` on.
+fn placed(rows: &[String], first: &str) -> Vec<(usize, String)> {
+    let rows = rows.iter().cloned().enumerate();
+    rows.filter(|(_, row)| !row.is_empty())
+        .skip_while(|(_, row)| !row.starts_with(first))
+        .collect()
+}
+
+#[test]
+fn the_shells_first_lines_are_where_the_window_has_them() {
+    const BANNER: &str = "Microsoft Windows";
+    let home = Home::new();
+    let script = format!("for /l %%i in (1,1,6) do @echo before %%i\r\n{}", told(CMD));
+    let (_listener, window, app) = shared(&home, &script);
+    let same = |what: &str| {
+        until(what, || {
+            let here = placed(&window.rows(), BANNER);
+            // Nothing else, so also nothing twice.
+            !here.is_empty() && here == placed(&app.rows(), "")
+        });
+    };
+    same("the viewers have the first lines where the window has them");
+    window.types(b"echo af^ter\r");
+    app.wait_for("after");
+    same("and what comes after them");
+    // No wider: the window would join the line of ours that it wrapped, and move up.
+    window.resize(80, 30);
+    until("the viewers have the new size", || app.rows().len() == 30);
+    window.types(b"echo tal^ler\r");
+    app.wait_for("taller");
+    same("also in a taller window");
+}

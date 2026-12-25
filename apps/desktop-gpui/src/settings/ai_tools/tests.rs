@@ -69,6 +69,15 @@ fn has_label(tree: &A11yTree, label: &str) -> bool {
     tree.nodes.iter().any(|n| n.label.as_deref() == Some(label))
 }
 
+/// The names of the page's Revoke buttons, in order.
+fn revoke_buttons(tree: &A11yTree) -> Vec<String> {
+    tree.with_role("Button")
+        .into_iter()
+        .filter_map(|n| n.label.clone())
+        .filter(|label| label.starts_with("Revoke"))
+        .collect()
+}
+
 // ---- Settings › You › AI tools ----------------------------------------------------------
 
 struct Mine<'a> {
@@ -240,7 +249,7 @@ fn without_ai_tools_on_the_server_your_tokens_can_still_be_revoked(cx: &mut Test
     let tree = m.tree();
     assert_eq!(tree.labelled(NO_MAKING).role, "Note");
     assert!(!has_label(&tree, "Make a token"));
-    for action in ["Revoke", "Revoke all"] {
+    for action in ["Revoke Claude", "Revoke all"] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
     // Nothing is sent from a form that isn't offered.
@@ -550,6 +559,20 @@ fn each_token_shows_what_it_reads_and_last_use_and_revoking_asks_first(cx: &mut 
     assert_eq!(asked, ["Revoke “Claude”?", "Revoke all your AI tokens?"]);
 }
 
+#[gpui::test]
+fn each_revoke_button_is_announced_with_its_tokens_name(cx: &mut TestAppContext) {
+    let mut m = mine(cx);
+    let ws = WorkspaceId::new();
+    m.loaded(
+        vec![ws],
+        vec![token("My assistant", ws), token("Cursor", ws)],
+    );
+    assert_eq!(
+        revoke_buttons(&m.tree()),
+        ["Revoke My assistant", "Revoke Cursor", "Revoke all"]
+    );
+}
+
 // ---- The workspace's own AI tools page ---------------------------------------------------
 
 struct Admin<'a> {
@@ -708,7 +731,7 @@ fn without_ai_tools_on_the_server_an_admin_can_still_switch_off_and_revoke(
         Some("True"),
         "on, it can still be turned off"
     );
-    assert_eq!(tree.labelled("Revoke").role, "Button");
+    assert_eq!(tree.labelled("Revoke Bob's token “Claude”").role, "Button");
     a.view.update(a.cx, |p, cx| p.flip(cx));
     assert_eq!(a.asked.borrow().len(), 1, "turning off asks first");
 
@@ -763,7 +786,7 @@ fn switched_on_it_lists_members_tokens_without_them_and_asks_before_ending_any(
     }));
     let tree = a.tree();
     tree.labelled("Bob's token “Claude”, last used 21 Dec, 14:05");
-    assert_eq!(tree.labelled("Revoke").role, "Button");
+    assert_eq!(tree.labelled("Revoke Bob's token “Claude”").role, "Button");
     assert_eq!(leaks(&tree), 0);
 
     a.view.update(a.cx, |p, cx| p.ask_to_revoke(&bobs, cx));
@@ -775,6 +798,22 @@ fn switched_on_it_lists_members_tokens_without_them_and_asks_before_ending_any(
             "Revoke Bob's token “Claude”?",
             "Turn AI tools off in Friends?"
         ]
+    );
+}
+
+#[gpui::test]
+fn each_members_revoke_button_is_announced_with_whose_token_it_is(cx: &mut TestAppContext) {
+    let mut a = admin(cx);
+    let bobs = member_token("Claude");
+    let mut anns = member_token("Claude");
+    anns.user.display_name = "Ann".into();
+    a.show(Remote::Loaded(AiToolsResponse {
+        enabled: true,
+        tokens: vec![bobs, anns],
+    }));
+    assert_eq!(
+        revoke_buttons(&a.tree()),
+        ["Revoke Bob's token “Claude”", "Revoke Ann's token “Claude”"]
     );
 }
 

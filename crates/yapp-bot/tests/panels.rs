@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use yapp_bot::types::{ChannelId, DeliveryId, EventEnvelope, InteractionId, UserId};
-use yapp_bot::{Bot, BotToken, Client, Dispatched, Error, PanelPage, Row, Sheet};
+use yapp_bot::{Bot, BotToken, Chart, Client, Dispatched, Error, PanelPage, Row, Sheet};
 
 /// A server that answers one request with `status` and `body`; the request comes back.
 async fn once(status: &str, body: Value) -> (Client, tokio::task::JoinHandle<String>) {
@@ -93,20 +93,50 @@ fn me(features: Value) -> Value {
     me
 }
 
+/// The kinds of the blocks on the page a request sets.
+fn kinds(request: &str) -> Vec<String> {
+    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    let blocks = body["content"].as_array().unwrap().iter();
+    blocks
+        .map(|b| b["type"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_server_from_before_charts_gets_the_rest_of_the_page() {
+    let set = json!({ "rev": 7, "changed": true });
+    let page = || {
+        let from = time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(11_000);
+        let every = std::time::Duration::from_secs(60);
+        let chart = Chart::line("Memory", from, every).series("All", [1, 2]);
+        PanelPage::new().heading("Server").chart(chart).text("Up")
+    };
+    let (client, seen) = one_by_one(vec![
+        ("200 OK", me(json!(["panels.v1", "lines.v1"]))),
+        ("200 OK", set.clone()),
+        // Updated meanwhile.
+        ("200 OK", me(json!(["panels.v1", "lines.v1", "chart.v1"]))),
+        ("200 OK", set.clone()),
+        ("200 OK", set),
+    ])
+    .await;
+    for _ in 0..3 {
+        let set = client.set_panel(ChannelId::new(), "server", page()).await;
+        set.unwrap();
+    }
+    let seen = seen.await.unwrap();
+    assert_eq!(kinds(&seen[1]), ["heading", "text"]);
+    assert_eq!(kinds(&seen[3]), ["heading", "chart", "text"]);
+    assert_eq!(kinds(&seen[4]), ["heading", "chart", "text"]);
+}
+
 #[tokio::test]
 async fn a_server_from_before_lines_gets_the_rest_of_the_page() {
     let set = json!({ "rev": 7, "changed": true });
     let page = || {
         let log = Sheet::new("log", "Game log").lines(["ready"]);
         PanelPage::new().heading("Server").lines([log])
-    };
-    let kinds = |request: &str| -> Vec<String> {
-        let (_, body) = request.split_once("\r\n\r\n").unwrap();
-        let body: Value = serde_json::from_str(body).unwrap();
-        let blocks = body["content"].as_array().unwrap().iter();
-        blocks
-            .map(|b| b["type"].as_str().unwrap().to_owned())
-            .collect()
     };
     let (client, seen) = one_by_one(vec![
         ("200 OK", me(json!(["panels.v1"]))),

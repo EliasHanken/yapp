@@ -51,7 +51,7 @@ pub use error::{Error, Result};
 pub use interaction::Interaction;
 pub use later::WENT_WRONG;
 pub use message::Message;
-pub use panel::{Line, LinesWriter, LiveLines, Panel, PanelPage, Row, Sheet};
+pub use panel::{Chart, Line, LinesWriter, LiveLines, Panel, PanelPage, Point, Row, Sheet};
 pub use secret::{BotToken, WebhookSecret};
 pub use webhook::{WebhookRequest, WebhookVerifier};
 

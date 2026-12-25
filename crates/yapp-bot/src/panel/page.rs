@@ -9,9 +9,10 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
 };
-use yapp_protocol::version::{LINES, LINES_LIVE};
+use yapp_protocol::version::{LINES, LINES_LIVE, PANEL_CHARTS};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use super::chart::Chart;
 use super::runs::still_bar;
 use super::{Sheet, check};
 
@@ -157,6 +158,11 @@ impl PanelPage {
             true => self,
             false => self.block(WidgetNode::Lines { sheets }),
         }
+    }
+
+    /// Numbers over time.
+    pub fn chart(self, chart: Chart) -> PanelPage {
+        self.block(WidgetNode::Chart(chart.0))
     }
 
     /// A button. Pressing it runs the [`crate::Bot::button`] of its route: `custom_id`, or
@@ -371,12 +377,12 @@ impl Row {
 
 /// The features a server must have for this block, if it's newer than panels.
 fn needs(block: &WidgetNode) -> impl Iterator<Item = &'static str> {
-    let (lines, live) = match block {
-        WidgetNode::Lines { sheets } => (true, sheets.iter().any(|sheet| sheet.live)),
-        _ => (false, false),
+    let (first, live) = match block {
+        WidgetNode::Lines { sheets } => (Some(LINES), sheets.iter().any(|sheet| sheet.live)),
+        WidgetNode::Chart(_) => (Some(PANEL_CHARTS), false),
+        _ => (None, false),
     };
-    let lines = lines.then_some(LINES);
-    lines.into_iter().chain(live.then_some(LINES_LIVE))
+    first.into_iter().chain(live.then_some(LINES_LIVE))
 }
 
 fn each_once(ids: impl IntoIterator<Item = UserId>) -> Vec<UserId> {
@@ -385,7 +391,7 @@ fn each_once(ids: impl IntoIterator<Item = UserId>) -> Vec<UserId> {
 }
 
 /// The same moment, as every zone can be written.
-fn in_utc(at: OffsetDateTime) -> OffsetDateTime {
+pub(super) fn in_utc(at: OffsetDateTime) -> OffsetDateTime {
     at.checked_to_offset(UtcOffset::UTC).unwrap_or(at)
 }
 

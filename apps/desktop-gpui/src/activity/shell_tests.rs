@@ -295,13 +295,13 @@ fn without_activity_on_the_server_all_is_as_it_was(cx: &mut TestAppContext) {
     (o.cx).update(|window, cx| shell.update(cx, |s, cx| s.open_activity(window, cx)));
     assert!(!o.read(|s| s.page_open()), "nothing to open");
     assert_eq!(o.red(), 2);
-    assert!(o.has("Workspace Acme, 2 mentioning you"));
+    assert!(o.has("Workspace Acme, open, 2 mentioning you"));
 }
 
 #[gpui::test]
 fn a_tile_has_its_plain_dot_where_activity_has_the_number(cx: &mut TestAppContext) {
     let mut o = open(cx, true);
-    assert!(o.has("Workspace Acme, unread"));
+    assert!(o.has("Workspace Acme, open, unread"));
     assert_eq!(o.red(), 2, "the channel has its red number");
 }
 
