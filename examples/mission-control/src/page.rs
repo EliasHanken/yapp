@@ -1,12 +1,11 @@
 //! What the panel shows.
 
-use std::time::Instant;
-
+use time::OffsetDateTime;
 use yapp_bot::types::RowTone;
 use yapp_bot::{PanelPage, Row};
 
 use crate::Log;
-use crate::flight::{Flight, Landing, Phase, Reading, STATIONS, TOP};
+use crate::flight::{COUNT, Flight, Landing, Phase, Reading, STATIONS, TOP};
 
 /// What the buttons are called ([`yapp_bot::Bot::button`]).
 pub const GO: &str = "go";
@@ -21,17 +20,17 @@ pub const NEXT: &str = "next";
 const FAST: u64 = 1_200;
 
 /// The page for `flight`, with the flights so far.
-pub fn page(flight: &Flight, log: &Log, now: Instant) -> PanelPage {
+pub fn page(flight: &Flight, log: &Log, now: OffsetDateTime) -> PanelPage {
     let number = match flight.phase() {
         // It's in the log already.
         Phase::Landed(_) => log.flown,
         _ => log.next(),
     };
     let page = PanelPage::new().heading(format!("Flight {number}"));
-    let page = match (flight.phase(), flight.count(now), flight.reading(now)) {
-        (_, Some(left), _) => counting(page, flight, left),
-        (_, _, Some(reading)) => flying(page, reading),
-        (Phase::Landed(landing), ..) => landed(page, landing),
+    let page = match (flight.phase(), flight.reading(now)) {
+        (Phase::Counting { since }, _) => counting(page, flight, since),
+        (_, Some(reading)) => flying(page, reading),
+        (Phase::Landed(landing), _) => landed(page, landing),
         _ => asking(page, flight),
     };
     so_far(page, log)
@@ -72,19 +71,12 @@ fn crew(flight: &Flight, asking: bool) -> impl Iterator<Item = Row> + '_ {
     })
 }
 
-fn counting(page: PanelPage, flight: &Flight, left: u64) -> PanelPage {
-    page.row(
-        Row::new("count")
-            .title("Liftoff in")
-            .value(match left {
-                1 => "1 second".to_owned(),
-                left => format!("{left} seconds"),
-            })
-            .tone(RowTone::Busy)
-            .bar(left, crate::flight::COUNT.as_secs()),
-    )
-    .danger(HOLD, "Hold the count")
-    .rows(crew(flight, false))
+/// One page for the whole count: the apps move the bar and say how long it is.
+fn counting(page: PanelPage, flight: &Flight, since: OffsetDateTime) -> PanelPage {
+    let count = Row::new("count").title("Liftoff");
+    page.row(count.tone(RowTone::Busy).runs(since, since + COUNT))
+        .danger(HOLD, "Hold the count")
+        .rows(crew(flight, false))
 }
 
 fn flying(page: PanelPage, r: Reading) -> PanelPage {
@@ -196,7 +188,7 @@ mod tests {
     #[test]
     fn every_page_of_a_flight_is_one_yapp_takes() {
         let mut log = Log::default();
-        let now = Instant::now();
+        let now = OffsetDateTime::now_utc();
         let mut flight = Flight::default();
         is_fine(&page(&flight, &log, now));
         for (station, ..) in STATIONS {
@@ -220,15 +212,35 @@ mod tests {
         is_fine(&page(&flight, &log, now));
     }
 
+    /// It's the same page however late it is, so it's sent once.
     #[test]
-    fn an_engine_that_gave_up_isnt_climbing() {
-        let start = Instant::now();
+    fn the_count_is_one_page() {
+        let start = OffsetDateTime::now_utc();
         let mut flight = Flight::default();
         for (station, ..) in STATIONS {
             flight.say(station, UserId::new(), true).unwrap();
         }
         flight.start(start).unwrap();
-        let liftoff = start + crate::flight::COUNT;
+        let at = |seconds| {
+            page(
+                &flight,
+                &Log::default(),
+                start + Duration::from_secs(seconds),
+            )
+        };
+        assert_eq!(at(0), at(7));
+        assert!(format!("{:?}", at(0)).contains("Runs"));
+    }
+
+    #[test]
+    fn an_engine_that_gave_up_isnt_climbing() {
+        let start = OffsetDateTime::now_utc();
+        let mut flight = Flight::default();
+        for (station, ..) in STATIONS {
+            flight.say(station, UserId::new(), true).unwrap();
+        }
+        flight.start(start).unwrap();
+        let liftoff = start + COUNT;
         flight.go_on(liftoff);
         let says = |seconds, what: &str| {
             let now = liftoff + Duration::from_secs(seconds);

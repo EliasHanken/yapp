@@ -255,6 +255,7 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
             ("Ladder", "4"),
         ],
     );
+    is(shown(&channel(panels::MOVING)).await, &[("Printers", "4")]);
     is(
         shown(&channel(panels::STATES)).await,
         &[

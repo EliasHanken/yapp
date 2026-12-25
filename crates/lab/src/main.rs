@@ -168,7 +168,10 @@ async fn main() -> Result<()> {
             let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
             let how = if made { "" } else { " already" };
             let (good, states, private) = (panels::GOOD, panels::STATES, panels::PRIVATE);
-            println!("panels: in #{good} and #{states}, and some to add in {private}{how}");
+            let moving = panels::MOVING;
+            println!(
+                "panels: in #{good}, #{moving} and #{states}, and some to add in {private}{how}"
+            );
         }
         Cmd::PanelsBot { at } => {
             panels::bot::run(&cli.server, &at.owner, &at.workspace).await?;

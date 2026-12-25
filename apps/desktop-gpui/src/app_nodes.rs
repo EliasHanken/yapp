@@ -82,6 +82,7 @@ impl Shell {
             channels: workspace.map_or(&[], |w| w.channels.as_slice()),
             you: self.client.user_id(),
             now: OffsetDateTime::now_utc(),
+            ahead: self.server_ahead(),
             zone: &self.tz,
         }
     }
@@ -395,7 +396,8 @@ fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
 
 /// A bar filled as far as `share` of it, in the colour `fill`.
 pub(crate) fn bar(share: f32, fill: gpui::Hsla, t: &Theme) -> gpui::Div {
-    let full = div().h_full().w(relative(share)).rounded(px(3.0));
+    let full = div().debug_selector(|| "bar-full".into());
+    let full = full.h_full().w(relative(share)).rounded(px(3.0));
     div()
         .h(px(6.0))
         .w_full()

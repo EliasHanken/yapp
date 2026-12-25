@@ -87,6 +87,7 @@ pub struct PanelRow {
     pub at: Option<OffsetDateTime>,          // a moment, in the reader's own zone: below
     pub tone: Option<RowTone>,               // good, busy, warning, bad, off, unsure: a shape and a colour on the value
     pub bar: Option<u8>,                     // 0 to 100. The bot decides what full means
+    pub runs: Option<Runs>,                  // from and until, a year apart at most: below
     pub button: Option<RowButton>,           // custom_id, label, style, on: below
 }
 ```
@@ -98,6 +99,10 @@ pub struct PanelRow {
 - **`on`** lists the people the button is on for. For them it's drawn as pressed in, with a tick, and read as "pressed".
   The bot decides what the next press does. "I'm in", "I'm on it", a vote, a seat. The ids are as open as those in
   `people`.
+- **`runs`** is for something with a known end: a print, a song, a break, a countdown. The app moves the bar and counts
+  down by itself, so the whole of it is one page. The time left stands where `at` would, the value if there's none, else
+  under it. After the end it's "any moment now", never "done": only the bot knows. An app from before it drops the field
+  and shows `bar`, standing still, so a bot sends both, and the SDK does that by itself.
 - **A press names its row,** so every row's button may be called "in".
 
 **The 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
@@ -149,7 +154,7 @@ GET /v1/channels/{id}/panels                        state: shown, trying. why (i
 GET /v1/channels/{id}/panels/available              left: how many more fit
     {"panels": [{"installation_id", "panel_id", "title", "bot": {...}, "bot_reads": true}], "left": 3}
 GET /v1/channels/{id}/panels/{installation}/{panel}?rev=42
-    {"type": "page", "rev": 42, "content": [...], "changed_at", "sent_at", "quiet_since"}
+    {"type": "page", "rev": 42, "content": [...], "changed_at", "sent_at", "quiet_since", "now"}
     {"type": "unchanged", "rev": 42, "sent_at", "quiet_since"}       you have it already
     {"type": "nothing", "rev": 43}                                   nothing sent yet, or cleared
 
@@ -322,6 +327,10 @@ a delivered webhook, at most one write a minute.
 - Without: quiet when the bot hasn't been heard from for an hour. A webhook bot has no reason to call, so for it only when
   the latest delivery also failed (`last_delivery_error`).
 - One function on the server decides (`apps/panels/quiet.rs`), and sends `quiet_since`. A stopped panel has none. Apps don't compare clocks.
+- Only for `runs`: a page comes with `now`, the time on the server, and the app counts by that clock, since its own may be
+  wrong. A server from before doesn't say, and then its own has to do.
+- What runs is drawn again when it looks different, at most once a second, only while it's in view in a window that shows
+  (`panels/moving.rs`). A screen reader hears the time left when the keys come to the row, not each second.
 - Gone for good? The age is always shown, and an admin removes it. We don't delete by ourselves.
 
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules
