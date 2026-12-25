@@ -291,6 +291,13 @@ missing_rooms() {
 # Add these rooms to Northside, with their people and panels.
 make_rooms() {
   local made
+  # Two of the rooms' panels are Python programs. Looked for first, so that nothing is begun
+  # that can't be finished.
+  if ! command -v python3 >/dev/null; then
+    echo "$name: Northside's new rooms wait: their panels need python3, which isn't here." \
+      "Nothing was changed; \"$command up\" adds them once it is" >&2
+    return 0
+  fi
   echo "Northside's new rooms" >"$dir/making"
   # Not one whose name was taken: that's somebody's own.
   made="$(lab --story northside add-rooms --utc-offset "$(date +%z)" "$@" | paste -sd ' ' -)"
@@ -363,7 +370,14 @@ up() {
   rooms="$(missing_rooms)"
   if [[ -f "$dir/making" ]]; then
     echo "$name: $(paste -sd ' ' "$dir/making"): only half made, so it's left as it is." \
-      "The rest is fine. \"$command reset\" starts all of it over" >&2
+      "The rest is fine." >&2
+    if grep -q 'new rooms' "$dir/making"; then
+      # Rooms that are there are skipped by name, so trying again loses nothing.
+      echo "$name: to try again, delete $dir/making and run \"$command up\"." \
+        "\"$command reset\" starts all of it over, and what's in it is gone" >&2
+    else
+      echo "$name: \"$command reset\" starts all of it over" >&2
+    fi
     new="" rooms=""
   fi
   if [[ -f "$dir/seeded" ]]; then start_watch; fi

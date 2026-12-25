@@ -18,7 +18,8 @@ def read_notes():
     try:
         with open(NOTES, encoding="utf-8") as file:
             return json.load(file)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
+        # None yet, or not ones this program can read: begin anew.
         return None
 
 

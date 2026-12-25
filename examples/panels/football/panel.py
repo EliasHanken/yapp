@@ -28,7 +28,8 @@ def read_notes():
     try:
         with open(NOTES, encoding="utf-8") as file:
             return json.load(file)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
+        # None yet, or not ones this program can read: begin anew.
         return {}
 
 
@@ -75,7 +76,9 @@ def this_week(notes, channel, day):
 def leave_the_cars(week, who):
     for car in week["cars"].values():
         if car["driver"] == who:
+            # Nobody stays sitting in a car that isn't going.
             car["driver"] = None
+            car["seats"] = []
         if who in car["seats"]:
             car["seats"].remove(who)
 

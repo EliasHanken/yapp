@@ -2,7 +2,9 @@
 //! press what's on their panels, and the panels say what came of it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(unix)]
 use std::io::Write as _;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -510,10 +512,12 @@ async fn the_tour_sees_what_it_can_and_believes_the_rest(pool: PgPool) {
 }
 
 /// The program of a panel in examples/panels, run as `yapp-panel` does, without a server.
+#[cfg(unix)]
 struct Program {
     folder: tempfile::TempDir,
 }
 
+#[cfg(unix)]
 impl Program {
     fn of(name: &str) -> Program {
         let folder = tempfile::tempdir().unwrap();
