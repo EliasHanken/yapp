@@ -664,7 +664,8 @@ pub async fn change(
         return Err(AppError::Forbidden);
     }
     sqlx::query(
-        "UPDATE app_panels SET trying = false, placement = gen_random_uuid() \
+        "UPDATE app_panels \
+         SET trying = false, placement = gen_random_uuid(), open_sheets = '{}' \
          WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     )
     .bind(channel.as_uuid())
@@ -673,6 +674,8 @@ pub async fn change(
     .execute(&mut *tx)
     .await?;
     placed.trying = false;
+    // Its live sheets are other lines from now on: whoever opened one meant those of the trial.
+    placed.open_sheets.clear();
     placed
         .record(&mut tx, actor, AuditAction::PanelShown)
         .await?;

@@ -105,6 +105,9 @@ struct Sheet {
     rev: u64,
     /// Since when nobody looks.
     left: Option<Instant>,
+    /// Goes up as it's opened to everyone or closed: what was sent in another turn than this
+    /// one is for those who manage channels alone.
+    turn: u64,
     lines: Held,
 }
 
@@ -373,6 +376,7 @@ impl Watched {
             by: HashMap::new(),
             rev: number_after(0),
             left: None,
+            turn: number_after(0),
             lines: Held::anew(0),
         });
         sheet.by.insert(device, (person, now));
@@ -450,9 +454,21 @@ impl Watched {
         changed
     }
 
-    pub(super) fn is_watched(&self, at: &SheetAt) -> bool {
+    /// The [turn](Sheet::turn) that `at` is in, if somebody looks at it.
+    pub(super) fn turn(&self, at: &SheetAt) -> Option<u64> {
         let sheets = &self.lock().sheets;
-        (sheets.iter()).any(|(sheet, looked)| sheet.at == *at && !looked.by.is_empty())
+        let looked = (sheets.iter()).find(|(sheet, one)| sheet.at == *at && !one.by.is_empty());
+        looked.map(|(_, sheet)| sheet.turn)
+    }
+
+    /// `at` is about to be opened to everyone who reads the channel, or closed: what's held of
+    /// it stays with those who manage channels.
+    pub(super) fn turned(&self, at: &SheetAt) {
+        let mut looking = self.lock();
+        for (_, sheet) in looking.sheets.iter_mut().filter(|(one, _)| one.at == *at) {
+            sheet.turn += 1;
+            sheet.lines.for_managers = sheet.lines.next - 1;
+        }
     }
 
     /// Those who look at a sheet, with it, that `which` picks.
@@ -502,14 +518,14 @@ impl Watched {
     }
 
     /// Hold the `lines` of `sheet`, in a new run if they `start` one: for everyone who looks
-    /// later too if it's `open` to them.
+    /// later too, if it was `open` to them in `turn` and that's still the one it's in.
     pub(super) fn add(
         &self,
         sheet: &LiveSheet,
+        (turn, open): (u64, bool),
         start: bool,
         skipped: u32,
         lines: Vec<Line>,
-        open: bool,
     ) -> Result<Added, Nobody> {
         let mut looking = self.lock();
         let watched = looking.sheets.get_mut(sheet);
@@ -518,7 +534,7 @@ impl Watched {
             sheet.lines = Held::anew(sheet.lines.run);
         }
         let part = sheet.lines.add(u64::from(skipped), lines);
-        if !open {
+        if !open || turn != sheet.turn {
             sheet.lines.for_managers = sheet.lines.next - 1;
         }
         Ok(Added {
@@ -582,7 +598,8 @@ mod tests {
 
         /// Lines on a sheet that's open to everyone.
         fn adds(&self, sheet: &LiveSheet, lines: Vec<Line>) -> Result<Added, Nobody> {
-            self.add(sheet, false, 0, lines, true)
+            let turn = self.turn(&sheet.at).ok_or(Nobody)?;
+            self.add(sheet, (turn, true), false, 0, lines)
         }
 
         /// The run, and what's held of it after a line.
@@ -625,7 +642,7 @@ mod tests {
         assert_eq!(watched.looks(&log, bo, after(start, 31)), Ok(true));
         assert_eq!(watched.sweep(after(start, 120)), []);
         assert_eq!(watched.sweep(after(start, 121)), std::slice::from_ref(&log));
-        assert!(!watched.is_watched(&log.at));
+        assert!(watched.turn(&log.at).is_none());
         assert_eq!(watched.held(&log, None, 0).unwrap().0, run);
         watched.sweep(after(start, 151));
         assert!(watched.held(&log, None, 0).is_none());
@@ -650,7 +667,7 @@ mod tests {
         assert_eq!(watched.watching(&again).unwrap().people, [bo.0]);
         watched.forget(before.placement);
         assert!(watched.held(&before, None, 0).is_none());
-        assert!(watched.is_watched(&again.at));
+        assert!(watched.turn(&again.at).is_some());
     }
 
     #[test]
@@ -752,7 +769,11 @@ mod tests {
     fn lines_are_numbered_and_every_gap_is_told() {
         let (watched, now, log) = (Watched::default(), Instant::now(), sheet("log"));
         watched.looks(&log, device(), now).unwrap();
-        let add = |start, skipped, lines| watched.add(&log, start, skipped, lines, true).unwrap();
+        let turn = watched.turn(&log.at).unwrap();
+        let add = |start, skipped, lines| {
+            let added = watched.add(&log, (turn, true), start, skipped, lines);
+            added.unwrap()
+        };
         let first = add(true, 0, said(["a", "b", "c"]));
         assert_eq!(told(&[first.part]), [(0, 1, 4)]);
         assert_eq!(told(&[add(false, 10, said(["d"])).part]), [(10, 14, 15)]);
@@ -775,8 +796,9 @@ mod tests {
         let (watched, now, log) = (Watched::default(), Instant::now(), sheet("log"));
         let bo = device();
         watched.looks(&log, bo, now).unwrap();
+        let turn = watched.turn(&log.at).unwrap();
         let add = |start, skipped, line, open| {
-            let added = watched.add(&log, start, skipped, said([line]), open);
+            let added = watched.add(&log, (turn, open), start, skipped, said([line]));
             added.unwrap().run
         };
         let parts = |run, after, all| {
@@ -808,6 +830,31 @@ mod tests {
         );
         add(true, 0, "e", true);
         assert_eq!(parts(None, 0, false), [(0, 1, 2)]);
+    }
+
+    /// It was open when the bot's lines came, and closed and opened again by the time they're
+    /// held: who it's opened to gets what's sent from then on.
+    #[test]
+    fn a_line_from_before_it_was_closed_is_for_managers_alone() {
+        let (watched, now, log) = (Watched::default(), Instant::now(), sheet("log"));
+        let bo = device();
+        watched.looks(&log, bo, now).unwrap();
+        let sees = || {
+            let answer = watched.answer(&log, bo.0, (None, 0), false).unwrap();
+            let LinesAnswer::Live { parts, .. } = answer else {
+                panic!("{answer:?}")
+            };
+            told(&parts)
+        };
+        watched.adds(&log, said(["held"])).unwrap();
+        let before = watched.turn(&log.at).unwrap();
+        watched.turned(&log.at);
+        assert_eq!(sees(), [(0, 2, 2)], "nor what was held");
+        (watched.add(&log, (before, true), false, 0, said(["late"]))).unwrap();
+        assert_eq!(sees(), [(0, 3, 3)]);
+        watched.adds(&log, said(["after"])).unwrap();
+        assert_eq!(sees(), [(0, 3, 4)]);
+        assert_eq!(watched.turn(&sheet("other").at), None);
     }
 
     #[test]
