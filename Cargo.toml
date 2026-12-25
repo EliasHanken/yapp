@@ -293,9 +293,11 @@ opt-level = "z"
 panic = "abort"
 
 # What keeps a panel going waits nearly all of its time, so it's for size too, and built by
-# itself. If it breaks it ends, which its window shows, rather than go on without a part.
+# itself. If it breaks, it still ends the program it runs, and one press that breaks something
+# gets an answer.
 [profile.dist-panel]
 inherits = "dist-game"
+panic = "unwind"
 
 # A Play box game (crates/play-pack): small, as it's fetched and compiled before it's played.
 [profile.game]

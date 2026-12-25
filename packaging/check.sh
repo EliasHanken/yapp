@@ -141,6 +141,8 @@ assert workflow.count("-p yapp-desktop -p yapp-term") == 2, "Windows and Linux a
 for name, text in (("desktop-release.yml", workflow), ("release-macos.sh", open("scripts/release-macos.sh").read())):
     assert "-p yapp-gpui" not in text, f"{name}: a release is built as yapp-desktop"
 assert workflow.count("--locked -p yapp-game\n") == 1, "Windows is built with yapp-game"
+panel = re.search(r"^\[profile\.dist-panel\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
+assert 'panic = "unwind"' in panel, "a yapp-panel that breaks still ends the program it runs"
 assert workflow.count("--profile dist-panel --locked -p yapp-panel --bin yapp-panel\n") == 2, "both are built with yapp-panel"
 assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
 assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
@@ -148,7 +150,17 @@ assert 'Source: "{#GameExe}"; DestDir: "{app}"; DestName: "yapp-game.exe"' in is
 assert '"/DGameExe=$PWD\\dist\\windows\\yapp-game.exe"' in workflow
 assert 'Source: "{#PanelExe}"; DestDir: "{app}"; DestName: "yapp-panel.exe"' in iss, "the installer has yapp-panel"
 assert '"/DPanelExe=$PWD\\dist\\windows\\yapp-panel.exe"' in workflow
-assert "YAPP.exe yapp-term.exe yapp-game.exe yapp-panel.exe)" in workflow, "the zip has them all"
+# An update takes from the zip what the updater's list says and nothing else, and an app that's
+# out already has the list it was built with.
+swap = open("crates/client-core/src/updater/swap.rs").read()
+listed = re.search(r"^const BESIDE: &\[&str\] = &\[([^\]]*)\];$", swap, re.M)
+zipped = re.search(r'7z a [^\n]* "\.\./\$asset" ([^\n)]*)\)', workflow)
+assert listed and zipped, "the updater's list and the line that makes the Windows zip"
+listed, zipped = re.findall(r'"([^"]+)"', listed.group(1)), zipped.group(1).split()
+assert sorted(zipped) == sorted(["YAPP.exe", *listed]), \
+    f"the Windows zip has {zipped}, and an update takes YAPP.exe and {listed} (BESIDE in swap.rs)"
+installed = re.findall(r'DestName: "([^"]+\.exe)"', iss)
+assert sorted(installed) == sorted(zipped), f"the installer has {installed}, the zip {zipped}"
 assert '-czf "$asset" yapp yapp-term yapp-panel\n' in workflow, "the Linux archive has both"
 assert '"$appdir/usr/bin/yapp-panel"' in workflow, "the AppImage has yapp-panel"
 for helper in ("yapp-term", "yapp-game", "yapp-panel"):
