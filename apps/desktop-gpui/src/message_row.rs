@@ -9,6 +9,8 @@
 mod cursor;
 mod keyboard;
 mod model;
+#[cfg(test)]
+mod shell_tests;
 mod toolbar;
 
 use gpui::{

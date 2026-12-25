@@ -226,13 +226,11 @@ pub struct Shell {
     /// The poll menu's highlight and keys.
     pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
     /// The message whose More menu is open (#166).
-    pub(crate) row_menu: Option<crate::message_row::RowMenu>,
+    pub(crate) row_menu: crate::ui::menu::ContextMenu<crate::message_row::RowMenu>,
     /// The row the keyboard is on (#238), in the channel's list or the thread's.
     pub(crate) row_cursor: Option<crate::message_row::RowCursor>,
     /// Which message list has focus, if one does: its keyboard row shows its bar.
     pub(crate) rows_focused: Option<ComposeTarget>,
-    /// The message menu's highlight and keys.
-    pub(crate) row_menu_keys: crate::ui::menu::MenuState,
     /// On its Remind me page: "Only if nobody replies" is on.
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
@@ -674,11 +672,10 @@ impl Shell {
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
-            row_menu: None,
+            row_menu: crate::ui::menu::ContextMenu::new(cx),
             row_cursor: None,
             rows_focused: None,
             remind_unless_replied: false,
-            row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
             catch_up: crate::catch_up::CatchUp::new(cx),
             composer_focus: cx.focus_handle(),
@@ -1517,7 +1514,7 @@ impl Shell {
 
     /// Going somewhere else: the menus open belong to what's left or covered.
     pub(crate) fn close_menus(&mut self) {
-        self.row_menu = None;
+        self.row_menu.dismiss();
         self.person_menu.dismiss();
         self.channel_menu.dismiss();
         for menu in [
@@ -1818,6 +1815,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.card_gives_way(window, cx);
+        self.close_menus();
         window.focus(&view.focus_handle(cx), cx);
         self.modal = Some(Modal {
             kind,

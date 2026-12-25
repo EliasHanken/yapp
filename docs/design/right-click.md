@@ -196,7 +196,7 @@ Right-click on empty space in the sidebar: New channel · New voice channel · N
 One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the first; this generalises it), opened by right-click, ⋯ and the Menu key or ⇧F10 on the focused row. Each object gives it a list of rows from its own model, so a test checks each object's rows without drawing. Slices, smallest first:
 
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
-2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More moves onto `ContextMenu` once #245 lands.
+2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More is a `ContextMenu` too, so it takes the keys and gives them back as the others do.
 3. Conversation and workspace menus.
 4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md).
 5. Voice channel details: people limit, audio quality.
