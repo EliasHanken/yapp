@@ -286,6 +286,7 @@ impl RunPanel {
                                 person_row(
                                     &ban.user,
                                     None,
+                                    None,
                                     Some(self.client.status_of(id)),
                                     &self.images,
                                     false,
