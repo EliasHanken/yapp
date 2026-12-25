@@ -212,11 +212,11 @@ impl Two {
         let (ada, bob) = (self.ada.id.to_string(), self.bob.id.to_string());
         let mut offer = self.ada.direct.offer(TRY, &bob).await.unwrap();
         if wired {
-            offer = self.wire.plug(0, &offer).await;
+            offer = self.wire.plug(0, &offer);
         }
         let mut answer = self.bob.direct.answer(TRY, &ada, offer).await.unwrap();
         if wired {
-            answer = self.wire.plug(1, &answer).await;
+            answer = self.wire.plug(1, &answer);
         }
         self.ada.direct.accept(TRY, answer).await.unwrap();
         assert_eq!(self.ada.news().await, DirectNews::Works);

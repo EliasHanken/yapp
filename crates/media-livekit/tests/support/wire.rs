@@ -4,20 +4,26 @@
 //!
 //! It works on what the two tell each other: each one's address is replaced by one of the
 //! wire's, on this computer.
+//!
+//! It has threads of its own. On the test's runtime it would stand still whenever that is
+//! busy, which the media server's way doesn't: the direct way would then come later than the
+//! other for most of a minute, until the jitter buffer trusts the network again.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use tokio::net::UdpSocket;
-use tokio::task::JoinHandle;
+/// How often a thread with nothing to carry looks whether it's still needed.
+const LOOKS: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Wire {
     cut: Arc<AtomicBool>,
+    /// The test is over, and the threads with it.
+    over: Arc<AtomicBool>,
     /// Each end, once plugged in: the socket that stands for a device, and the device.
     ends: [Arc<Mutex<Option<End>>>; 2],
-    carrying: Mutex<Vec<JoinHandle<()>>>,
 }
 
 type End = (Arc<UdpSocket>, SocketAddr);
@@ -25,7 +31,7 @@ type End = (Arc<UdpSocket>, SocketAddr);
 impl Wire {
     /// `text`, what device `end` (0 or 1) says of itself, for the other one: with one
     /// address, which is the wire's.
-    pub async fn plug(&self, end: usize, text: &str) -> String {
+    pub fn plug(&self, end: usize, text: &str) -> String {
         let mut stands_for = None;
         let mut out = String::new();
         for line in text.lines() {
@@ -37,7 +43,8 @@ impl Wire {
                 if stands_for.is_some() {
                     continue;
                 }
-                let socket = UdpSocket::bind((ip, 0)).await.unwrap();
+                let socket = UdpSocket::bind((ip, 0)).unwrap();
+                socket.set_read_timeout(Some(LOOKS)).unwrap();
                 let device = SocketAddrV4::new(ip, words[5].parse().unwrap());
                 words[5] = socket.local_addr().unwrap().port().to_string();
                 stands_for = Some((Arc::new(socket), SocketAddr::V4(device)));
@@ -50,19 +57,24 @@ impl Wire {
         }
         let (socket, device) = stands_for.expect("a device with an IPv4 address");
         *self.ends[end].lock().unwrap() = Some((socket.clone(), device));
-        let (cut, other) = (self.cut.clone(), self.ends[1 - end].clone());
-        self.carrying.lock().unwrap().push(tokio::spawn(async move {
+        let (cut, over) = (self.cut.clone(), self.over.clone());
+        let other = self.ends[1 - end].clone();
+        std::thread::spawn(move || {
             let mut packet = [0; 2048];
-            while let Ok((length, _)) = socket.recv_from(&mut packet).await {
+            while !over.load(Ordering::SeqCst) {
+                // Nothing came, or, on Windows, one it sent before found nobody.
+                let Ok((length, _)) = socket.recv_from(&mut packet) else {
+                    continue;
+                };
                 // Sent to `end`, so from the other: it goes on from the other's socket.
                 let from = other.lock().unwrap().clone();
                 if let Some((from, _)) = from
                     && !cut.load(Ordering::SeqCst)
                 {
-                    let _ = from.send_to(&packet[..length], device).await;
+                    let _ = from.send_to(&packet[..length], device);
                 }
             }
-        }));
+        });
         out
     }
 
@@ -74,8 +86,6 @@ impl Wire {
 
 impl Drop for Wire {
     fn drop(&mut self) {
-        for task in self.carrying.lock().unwrap().drain(..) {
-            task.abort();
-        }
+        self.over.store(true, Ordering::SeqCst);
     }
 }

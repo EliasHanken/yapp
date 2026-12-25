@@ -206,9 +206,9 @@ impl Call {
     /// They connect directly.
     async fn connect(&mut self) {
         let offer = self.ada.offer(TRY, "bob").await.unwrap();
-        let offer = self.wire.plug(0, &offer).await;
+        let offer = self.wire.plug(0, &offer);
         let answer = self.bob.answer(TRY, "ada", offer).await.unwrap();
-        let answer = self.wire.plug(1, &answer).await;
+        let answer = self.wire.plug(1, &answer);
         self.ada.accept(TRY, answer).await.unwrap();
         assert_eq!(news(&mut self.bob_news).await, DirectNews::Works);
         assert_eq!(news(&mut self.ada_news).await, DirectNews::Works);
@@ -841,6 +841,26 @@ async fn an_answer_with_a_codec_nobody_offered_is_refused() {
         assert!(call.ada.accept(TRY, answer).await.is_err(), "{codec}");
     }
     call.end();
+}
+
+/// The network between the two doesn't wait for this computer's other work.
+#[tokio::test]
+async fn the_wire_carries_while_the_runtime_stands_still() {
+    let wire = Wire::default();
+    let device = |end| {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(T)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let said = format!("a=candidate:1 1 udp 1 127.0.0.1 {port} typ host");
+        let words: Vec<String> = (wire.plug(end, &said).split(' ').map(str::to_owned)).collect();
+        (socket, words[5].parse::<u16>().unwrap())
+    };
+    let ((ada, _to_ada), (bob, to_bob)) = (device(0), device(1));
+    // Nothing is awaited from here on, so nothing else runs on this runtime.
+    ada.send_to(b"hello", ("127.0.0.1", to_bob)).unwrap();
+    let mut heard = [0; 5];
+    bob.recv(&mut heard).unwrap();
+    assert_eq!(&heard, b"hello");
 }
 
 /// The app says nobody hears you then, which has to be true.
