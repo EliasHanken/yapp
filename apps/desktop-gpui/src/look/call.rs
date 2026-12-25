@@ -84,6 +84,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         shell
             .client
             .pretend_in_call(channel, seats, YourCamera::Off);
+        shell.stage_folded = call.folded.then_some(channel);
         if call.share {
             let screen = ShareTarget::Screen(1);
             (shell.client).pretend_sharing(screen, ShareStarted::default());
