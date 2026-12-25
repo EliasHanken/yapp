@@ -574,12 +574,14 @@ async fn a_program_under_way_finishes_when_the_link_ends(pool: PgPool) {
 }
 
 /// One helper for each folder.
-#[test]
-fn a_folder_is_held_by_one() {
+#[tokio::test]
+async fn a_folder_is_held_by_one() {
     let folder = tempfile::tempdir().unwrap();
     let held = Folder::hold(folder.path(), Computer::somewhere()).unwrap();
     let second = Folder::hold(folder.path(), Computer::somewhere()).unwrap_err();
     assert!(second.to_string().contains("running already"), "{second}");
     drop(held);
-    Folder::hold(Path::new(folder.path()), Computer::somewhere()).unwrap();
+    // Not at once: a program that another test starts right now has the lock too, for a moment.
+    let again = async || Folder::hold(folder.path(), Computer::somewhere()).is_ok();
+    eventually("free again", again).await;
 }
