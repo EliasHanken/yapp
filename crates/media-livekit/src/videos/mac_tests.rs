@@ -111,6 +111,18 @@ fn a_jump_lands_in_step() {
     assert!((tone - 0.5).abs() < 0.025, "the tone begins at {tone}");
 }
 
+/// Apple's encoder puts 48 ms of silence before the sound, and the file says so: twice what
+/// others do.
+#[test]
+fn an_encoders_lead_in_isnt_heard() {
+    let video = prepared("lead-in.mov");
+    for from in [Duration::ZERO, Duration::from_millis(300)] {
+        let mut decoder = video.open(from, Some(RATE)).expect("open");
+        let tone = tone_at(sound(&mut *decoder));
+        assert!((tone - 0.5).abs() < 0.02, "the tone begins at {tone}");
+    }
+}
+
 #[test]
 fn a_turned_video_comes_out_upright() {
     let video = prepared("turned.mov");

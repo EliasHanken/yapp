@@ -41,9 +41,11 @@ Every frame was the `420f` buffer GPUI's `surface` draws without a copy. The fir
 (2.2 s the very first time); a jump took 40 to 50 ms, 190 at worst. **GPUI's shader reads BT.601, and HD video
 is mostly BT.709:** red 200,40,40 came out as 185,21,41. Asked for BT.601, the reader gave 199,38,39.
 
-**Windows** draws through `img`, so we ask for BGRA at the size shown; its cost is **to verify**. HEVC, which
-iPhones record by default, needs an add-on many PCs lack: the card says so and offers Save…. **Linux** has
-nothing to count on: picture, length and Save….
+**Windows** draws through `img`, so we ask for BGRA at the size shown, 960 pixels along the longer side at
+most; its cost is **to verify**. GitHub's Windows machines decode H.264 and AAC, so the tests play videos there.
+No real PC has yet: until one did, videos stay files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`.
+HEVC, which iPhones record by default, needs an add-on many PCs lack: the card says so and offers Save….
+**Linux** has nothing to count on: picture, length and Save….
 
 ## 2. Safety
 
@@ -117,7 +119,7 @@ the index last. 25 MB takes 4 s at 50 Mbit/s.
 | 3 | The still, in composer and message | Server tests as for pictures; old and new apps |
 | 4 | Bigger videos (decision 1) | Length and size, before and after |
 | 5 | The call's mixer, volume, full window | `PlayoutMix`, without a device |
-| 6 | The Windows process without rights. **A condition for public servers** | It tries to open a file and a connection, and can't |
+| 6 | The Windows process without rights, and with a list of the handles it gets (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), now every one that can be passed on. **A condition for public servers** | It tries to open a file and a connection, and can't |
 
 In 2 the Mac half can merge first, with Save… on Windows meanwhile. Each slice updates the threat model.
 

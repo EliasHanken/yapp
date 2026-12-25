@@ -8,6 +8,7 @@
 //! message.
 
 mod card;
+pub(crate) mod decoder;
 mod film;
 mod playing;
 #[cfg(test)]
@@ -28,7 +29,6 @@ use gpui::{App, Context, Entity, Task, Window};
 use yapp_client_core::ClientError;
 use yapp_client_core::cache::MessageView;
 use yapp_domain::{AttachmentId, ChannelId, MessageId};
-use yapp_media_livekit::videos;
 use yapp_protocol::http::AttachmentDto;
 use yapp_protocol::videos::{VideoCodec, VideoDto};
 
@@ -68,7 +68,7 @@ fn length(video: VideoDto) -> Duration {
 
 /// Whether videos like this one play on this system.
 fn plays_here(video: VideoDto) -> bool {
-    (videos::PLAYS || cfg!(test)) && video.codec != VideoCodec::Unknown
+    (decoder::plays() || cfg!(test)) && video.codec != VideoCodec::Unknown
 }
 
 /// A video in a message as one of the panes shows it.
@@ -290,13 +290,6 @@ impl VideoPlayer {
             }
         });
         std::mem::replace(&mut self.shown, shown) != shown
-    }
-}
-
-/// Deletes what a YAPP that crashed left of the videos it played, on a thread of its own.
-pub(crate) fn sweep() {
-    if videos::PLAYS {
-        std::thread::spawn(videos::sweep);
     }
 }
 
