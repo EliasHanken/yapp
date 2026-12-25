@@ -38,6 +38,16 @@ pub(crate) enum DirectWord {
     CallOff(Option<UserId>),
 }
 
+/// What the answer with a seat means for a direct connection.
+/// Without an offer in it there is none any more, unless one came by the gateway since the
+/// seat was asked for: the other person took theirs right after.
+pub(super) fn said_by_answer(
+    answer: Option<DirectOffer>,
+    offered_since: bool,
+) -> Option<DirectOffer> {
+    answer.or((!offered_since).then_some(DirectOffer::Withdrawn))
+}
+
 /// One try at a direct connection, counted within a call by client-core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DirectTry(pub u64);
@@ -106,4 +116,18 @@ pub trait DirectWay: Send + Sync {
     /// End the one with `identity` (`None`: with whoever it is) without a wait: from here on
     /// nothing of you goes to them directly, nor by one that [`DirectWay::close`] is ending.
     fn cut(&self, identity: Option<&str>);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_join_answered_without_an_offer_ends_the_one_before_it_only() {
+        let offered = Some(DirectOffer::Offered);
+        assert_eq!(said_by_answer(offered, false), offered);
+        assert_eq!(said_by_answer(None, false), Some(DirectOffer::Withdrawn));
+        // The other person joined right after, and that reached us before the answer.
+        assert_eq!(said_by_answer(None, true), None);
+    }
 }
