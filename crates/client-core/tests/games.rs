@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sqlx::PgPool;
-use support::{Env, eventually, server_config};
+use support::{Env, back_online, eventually, gone_offline, server_config};
 use yapp_client_core::game_inside::{Act, At, Held, Mouse, PictureId, Place, ToPage};
-use yapp_client_core::{ClientError, ClientEvent, ClientHandle, GameNow, GameStop, GameWindow};
-use yapp_domain::GameId;
+use yapp_client_core::{
+    ClientError, ClientEvent, ClientHandle, GameNow, GamePlace, GameStop, GameWindow, NotShown,
+};
+use yapp_domain::{ChannelId, GameId, UserId};
 use yapp_protocol::games::GameKind;
 use yapp_server::app::Config;
 use yapp_server::games::operator;
@@ -32,7 +34,7 @@ case "$start" in
 *'"play"'*)
   head -c "$(field size)" > "$stores/$store/seen" || exit 1
   echo opened
-  read ask; echo ended closed;;
+  while read -r ask && [ "$ask" = show ]; do :; done; echo ended closed;;
 *'"forget"'*)
   [ -e "$stores/stuck" ] && { echo ended failed; exit; }
   echo "$store" >> "$stores/forgotten.txt"; echo forgotten;;
@@ -403,4 +405,149 @@ async fn signing_out_closes_the_game_and_forgets_what_it_kept(pool: PgPool) {
     alice.logout().await.unwrap();
     here.window.forget_lost().await.unwrap();
     assert_eq!(names(&here.stores()), ["forgotten.txt"]);
+}
+
+// ---- played together (`games.together.v1`) ---------------------------------------------
+
+/// Who sits at which game in `channel`, by `client`.
+fn seen(client: &ClientHandle, channel: ChannelId) -> Vec<(GameId, Vec<UserId>)> {
+    let games = client.games_played_in(channel).into_iter();
+    games.map(|g| (g.game.id, g.players)).collect()
+}
+
+async fn sees(client: &ClientHandle, channel: ChannelId, wanted: &[(GameId, Vec<UserId>)]) {
+    let there = eventually(T, || async { seen(client, channel) == wanted }).await;
+    assert!(there, "{:?}, not {wanted:?}", seen(client, channel));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_friend_sees_that_you_play_and_plays_too(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&alice).await;
+    let channel = here.env.s.a_general;
+    let place = GamePlace { game, channel };
+    let [a, b] = [alice.user_id(), bob.user_id()];
+
+    // By yourself: nobody hears.
+    alice.play_game(game, here.window.clone()).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    sees(&bob, channel, &[]).await;
+
+    // It's open already: now it's shown.
+    alice
+        .play_game_in(place, here.window.clone())
+        .await
+        .unwrap();
+    sees(&bob, channel, &[(game, vec![a])]).await;
+    sees(&alice, channel, &[(game, vec![a])]).await;
+    the_game(&bob).await;
+    let bobs = GameWindow {
+        data_dir: here.env.dir.path().join("bob"),
+        ..here.window.clone()
+    };
+    bob.play_game_in(place, bobs).await.unwrap();
+    sees(&alice, channel, &[(game, vec![a, b])]).await;
+
+    // Kept to yourself, it goes on.
+    alice.keep_game_to_yourself();
+    sees(&bob, channel, &[(game, vec![b])]).await;
+    assert_eq!(alice.game_now(game), GameNow::Open);
+    // Closed, it's gone there too.
+    bob.stop_game(game);
+    sees(&alice, channel, &[]).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_the_server_was_away_you_sit_again_by_yourself(pool: PgPool) {
+    let mut here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&alice).await;
+    let channel = here.env.s.a_general;
+    let place = GamePlace { game, channel };
+    alice
+        .play_game_in(place, here.window.clone())
+        .await
+        .unwrap();
+    let both = [(game, vec![alice.user_id()])];
+    sees(&bob, channel, &both).await;
+
+    here.env.stop_server().await;
+    gone_offline(&[&alice, &bob]).await;
+    assert_eq!(seen(&bob, channel), [], "nobody is known of meanwhile");
+    here.env.start_server().await;
+    back_online(&[&alice, &bob]).await;
+    sees(&bob, channel, &both).await;
+    assert_eq!(alice.shown_game(), Some(place));
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn turned_off_everyone_gets_up_and_nobody_sits_again(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&bob).await;
+    let channel = here.env.s.a_general;
+    let place = GamePlace { game, channel };
+    let mut told = bob.events();
+    bob.play_game_in(place, here.window.clone()).await.unwrap();
+    let bobs = [(game, vec![bob.user_id()])];
+    sees(&alice, channel, &bobs).await;
+
+    let community = here.env.s.ws_a;
+    alice.set_games(community, false).await.unwrap();
+    assert!(!alice.games_on_in(community));
+    sees(&alice, channel, &[]).await;
+    let kept = eventually(T, || async { bob.shown_game().is_none() }).await;
+    assert!(kept, "it's only bob's now");
+    assert_eq!(bob.game_now(game), GameNow::Open);
+    assert!(eventually(T, || async { !bob.games_on_in(community) }).await);
+
+    // Asked for all the same, the server says no, and why.
+    bob.play_game_in(place, here.window.clone()).await.unwrap();
+    let why = tokio::time::timeout(T, async {
+        loop {
+            if let ClientEvent::GameNotShown { why, .. } = told.recv().await.unwrap() {
+                return why;
+            }
+        }
+    });
+    let NotShown::Other(why) = why.await.unwrap() else {
+        panic!("the server's own words")
+    };
+    assert!(why.contains("turned off"), "{why}");
+
+    alice.set_games(community, true).await.unwrap();
+    assert!(eventually(T, || async { bob.games_on_in(community) }).await);
+    bob.play_game_in(place, here.window.clone()).await.unwrap();
+    sees(&alice, channel, &bobs).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn who_isnt_in_the_channel_sees_nothing_until_they_are(pool: PgPool) {
+    let here = Here::new(pool, WINDOW).await;
+    here.add("Snake", "<p>snake").await;
+    let (alice, bob) = (here.env.client("alice").await, here.env.client("bob").await);
+    back_online(&[&alice, &bob]).await;
+    let game = the_game(&alice).await;
+    let den = here.env.s.a_private;
+    let place = GamePlace { game, channel: den };
+    alice
+        .play_game_in(place, here.window.clone())
+        .await
+        .unwrap();
+    let hers = [(game, vec![alice.user_id()])];
+    sees(&alice, den, &hers).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(seen(&bob, den), []);
+    assert_eq!(bob.game_of(alice.user_id()), None);
+
+    alice.add_channel_member(den, bob.user_id()).await.unwrap();
+    sees(&bob, den, &hers).await;
 }

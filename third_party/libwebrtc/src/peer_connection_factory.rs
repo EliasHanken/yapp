@@ -286,6 +286,8 @@ pub mod native {
         /// YAPP patch: while `silent`, a device track sends silence and the microphone's
         /// device stays closed. Whatever records when that ends goes on with the device.
         fn set_adm_recording_silent(&self, silent: bool);
+        /// YAPP patch: whether that's asked for now.
+        fn adm_recording_silent(&self) -> bool;
 
         // ADM playout control
         // When disabled (default), playout uses synthetic mode - remote audio is
@@ -435,6 +437,10 @@ pub mod native {
 
         fn set_adm_recording_silent(&self, silent: bool) {
             self.handle.set_adm_recording_silent(silent)
+        }
+
+        fn adm_recording_silent(&self) -> bool {
+            self.handle.adm_recording_silent()
         }
 
         fn set_adm_playout_enabled(&self, enabled: bool) {
