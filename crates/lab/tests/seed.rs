@@ -231,7 +231,12 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
     let good = channel(panels::GOOD);
     is(
         shown(&good).await,
-        &[("Scores", "5"), ("Thursday", "6"), ("Machines", "5")],
+        &[
+            ("Scores", "5"),
+            ("Thursday", "5"),
+            ("Machines", "5"),
+            ("Ladder", "4"),
+        ],
     );
     is(
         shown(&channel(panels::STATES)).await,
@@ -263,8 +268,8 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
     let press = yapp_protocol::interactions::InteractRequest::WidgetButton {
         installation_id: thursday.installation_id,
         widget_id: thursday.panel_id.clone(),
-        custom_id: "out".into(),
-        row: None,
+        custom_id: "in".into(),
+        row: Some("coming".into()),
     };
     let everyone = async || {
         let page = alice.get::<PanelAnswer>(&path).await.unwrap();
@@ -296,5 +301,8 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
 
     let gone = panels::take_out(&address, "alice", "Dev Collective", "Thursday");
     gone.await.unwrap();
-    is(shown(&good).await, &[("Scores", "5"), ("Machines", "5")]);
+    is(
+        shown(&good).await,
+        &[("Scores", "5"), ("Machines", "5"), ("Ladder", "4")],
+    );
 }

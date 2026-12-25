@@ -7,6 +7,7 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "yapp-gpui"
 
 # All of the app and its tests: `cargo test -p yapp-gpui --lib`. The programs, the one below
 # and `apps/desktop`, only start it.
@@ -17,6 +18,12 @@ doctest = false
 [[bin]]
 name = "yapp-gpui"
 path = "src/bin/yapp-gpui.rs"
+
+# The app without a window, driven and photographed (src/look.rs). For development alone.
+[[bin]]
+name = "yapp-look"
+path = "src/bin/yapp-look.rs"
+required-features = ["drawing-bench"]
 
 [dependencies]
 # Official crate published by the zed-industries crates.io team (see
@@ -80,6 +87,8 @@ yapp-ogg-opus = { path = "../../crates/ogg-opus" }
 yapp-fixtures = { path = "../../crates/fixtures" }
 # GPUI's headless test platform, for tests that drive real elements.
 gpui = { version = "0.3", features = ["test-support"] }
+# And its renderer that draws into a picture (src/look/).
+gpui_platform = { version = "0.3", features = ["test-support"] }
 # Dates written as literals in tests.
 time = { version = "0.3", features = ["macros"] }
 # Already in the tree through GPUI (usvg); MIT. Shapes the bundled flags font in its tests.
@@ -127,7 +136,8 @@ raw-window-handle = "0.6"
 # --no-default-features once `xcodebuild -downloadComponent MetalToolchain` is installed.
 default = ["runtime-shaders"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
-# What a frame costs, without a window (src/drawing_bench.rs). Never in what we ship.
+# The app without a window: what a frame costs (src/drawing_bench.rs), and how it looks
+# (src/look.rs). Never in what we ship: with this it has no microphone and no speakers.
 drawing-bench = ["gpui/test-support", "gpui_platform/test-support"]
 
 [lints]

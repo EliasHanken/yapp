@@ -102,7 +102,8 @@ know would fail the whole page (`kinds.rs` reads a known block strictly). So `Ro
 The app lines up the columns, marks the reader's own row, and moves a row that changed place, unless motion is
 reduced. It never sorts or counts. A person the reader can't see is "Someone else", with no picture, by the rule `people`
 follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
-"You" in `lead` or `title`, so the word alone says nothing.
+"You" in `lead` or `title`, so the word alone says nothing. It's a tinted ground across the row with a bar in the page's
+margin, where no block reaches, and "You" in a filled shape.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
@@ -195,7 +196,7 @@ layers:
   the mending. Blocks that read well go on to the core.
 
 The crate is AGPL, so what's Apache or MIT can't use it: not `yapp-bot`, not our examples. Its own tests check the
-examples' pages.
+examples' pages, and that `yapp-bot` finds the same problems, in the same words, before a page is sent.
 
 One table holds each block, its fields, limits, one line on what it's for, and an example. The front, the JSON Schema and
 the page for AIs (section 7) come from it, and a test fails when a `WidgetNode` kind is missing.
@@ -256,7 +257,11 @@ showing and removing go in the audit log with `record_in_channel` and `name_in_l
 there. Pages don't.
 
 **A press** takes today's road, `InteractRequest::WidgetButton`: `pressable()` looks in `app_panels` too, by row and
-button. The right to press is the right to see, plus `peace::ensure_may_act`. **In steps 1 and 2 there are no roles on
+button. The right to press is the right to see, plus `peace::ensure_may_act`. **What a press has the bot say in the channel needs
+the right to use commands there** (`ChannelUse::Commands`), or a button would be the way around it. The event says
+`private_only: true` when the one who pressed lacks it, so a bot can know before it begins something, and the right is
+asked again when the answer comes: one for the channel is then refused (`403` `private_only`), one for them alone isn't.
+**In steps 1 and 2 there are no roles on
 buttons, and the guide says so: a plain button is for harmless things.** Step 3 brings roles. If the button is gone from
 the newest page, the app says "That just changed" and fetches.
 
@@ -326,7 +331,7 @@ for it.
 |---|---|---|
 | Tabs | One Tab stop, ← → Home End (`ui/tabs.rs`). **Ctrl+Page Down** and **Ctrl+Page Up** go to the next and last tab from the message box, on Windows and Linux (Ctrl+Tab is taken: the last place you were). On a Mac, and everywhere: ⌘K finds the open channel's panels by name (only those, since we load no others). They go in `keys/table.rs` | "Scores, tab, 2 of 3". Chat adds "3 unread" |
 | Page | Tab from the tabs. Arrows, Page Up and Down, Home and End scroll (`ui/scroll_keys.rs`). Esc goes to Chat, with focus in the message box. A part of its own for F6, once F6 is built ([keyboard plan](2026-12-23-keyboard-and-accessibility.md)) | A region: "Scores, from Game night, a bot" |
-| Rows | **One Tab stop for the list,** ↑ ↓ to move, → to a row's button, ← back. 50 buttons aren't 50 stops | A list. "1, Ada, you, 14, 4 wins, 100 percent". The tone as a word: "Warning: 3.6 of 4 GB" |
+| Rows | **One Tab stop for the list,** ↑ ↓ Home End and the page keys to move, → or Enter to a row's button, ← back. Enter then presses it. 50 buttons aren't 50 stops | A list. "1, Ada, you, 14, 4 wins, 100 percent". The tone as a word: "Warning: 3.6 of 4 GB" |
 | Buttons | Tab, then Enter or Space | Label, then "waiting for Team sheet", then the answer |
 | Link | Tab, Enter | "Map, link to example.com" |
 | Progress, time, people | Not a stop | As today on cards (`spoken` in `client-core/src/cards.rs`) |
@@ -334,7 +339,9 @@ for it.
 
 - **A new page is never read aloud** by itself, or a live page would talk all day. A private answer is, politely.
 - **Focus holds on to the row's `id`** when a new page comes, not to its place. If the row is gone, the nearest one gets
-  it. The scroll place stays too. A button waiting for an answer stays the same button.
+  it: the row, not its button, so Enter can't press what nobody chose. The scroll place stays too. A button waiting for an answer stays the same button.
+- **A press is for the row it began on.** A row may move away between down and up: held still, the pointer has pressed
+  that row, wherever it is by then.
 - A row must have a name, so the checker refuses one with neither `title` nor `person`.
 
 ## 7. Make your own, with your own AI (step 2)
@@ -551,8 +558,8 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **3f** | What happened, Stop everything, `ask` in the SDK and the contract | Step 3 is whole | M | Stop everything while asks are open |
 
 **1d:** the mark on the reader's own row is the app's own shape, not only a word (section 2). **1f:** `yapp-bot` and Game
-night can't use `crates/app-content` (section 3). `Panel` and `Row` only build JSON, what's wrong comes from the server's
-answer, and a test in `crates/app-content` checks the pages they make.
+night can't use `crates/app-content` (section 3). The SDK checks a page itself, with rules of its own, and a test in
+`crates/app-content` sends made-up pages through both: they must say the same.
 
 1c can start against the golden files once 1a is in, and runs against a server from 1b-1: without frames it asks every 60
 seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.

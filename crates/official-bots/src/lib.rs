@@ -18,7 +18,7 @@ mod whos_in;
 #[cfg(feature = "probe")]
 pub mod probe;
 
-pub use game_night::GAME_NIGHT;
+pub use game_night::{GAME_NIGHT, a_month_of_games};
 pub use run::{Options, run};
 pub use whos_in::WHOS_IN;
 
