@@ -15,11 +15,11 @@ use crate::apps::bot::BotPrincipal;
 
 /// Someone who asked for a page looks at it for this long. Their app asks again every minute
 /// while it's on screen.
-const LOOKS_FOR: Duration = Duration::from_secs(90);
+pub(super) const LOOKS_FOR: Duration = Duration::from_secs(90);
 
 /// A panel in a channel.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct Place {
+pub struct Place {
     pub channel: ChannelId,
     pub installation: InstallationId,
     pub panel: String,

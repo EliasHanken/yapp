@@ -10,6 +10,7 @@ use yapp_domain::Seq;
 
 use super::{ImageViewer, Note};
 use crate::errors;
+use crate::gallery::Sent;
 use crate::image_zoom::Zoom;
 use crate::job::Job;
 use crate::shell::Shell;
@@ -75,6 +76,11 @@ impl Beyond {
             newer: end(),
             wanted: None,
         }
+    }
+
+    /// The channel or thread they're in, unless the image is seen by itself.
+    pub(super) fn timeline(&self) -> Option<Timeline> {
+        self.timeline
     }
 
     /// Whether there may be images the viewer doesn't have.
@@ -235,7 +241,7 @@ impl Shell {
                 if more.end || loaded {
                     note = Some(Note::Said(none_found(toward, more.end).into()));
                 }
-                let files = more.rows.into_iter().flat_map(|row| row.attachments);
+                let files = more.rows.into_iter().flat_map(Sent::in_message);
                 viewer.gallery.extend(toward, files);
             }
             Err(e) => {

@@ -19,8 +19,10 @@ use super::playing::CantShow;
 use super::{Seen, Standing};
 use crate::attachments::{IMAGE_MAX_H, IMAGE_MAX_W, fit_within};
 use crate::composer::ComposeTarget;
+use crate::file_menu::{Named, Thing};
 use crate::icons::{Icon, icon};
 use crate::keys;
+use crate::message_row::RowMenu;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -36,11 +38,19 @@ const DAMAGED: &str = "This video is damaged and can't be played.";
 const NOT_HERE: &str = "This computer can't play it. Save it to open it in another app.";
 
 /// What the button that plays it shows, and its name.
-fn watch_button(standing: Standing) -> (Icon, &'static str) {
+fn watch_button(standing: Standing) -> Named {
     match standing {
         Standing::Playing => (Icon::Pause, "Pause"),
         Standing::Fetching { .. } => (Icon::Stop, "Stop loading"),
         Standing::Stopped | Standing::Paused => (Icon::Play, "Play"),
+    }
+}
+
+/// The same for the button of its sound.
+fn sound_button(muted: bool) -> Named {
+    match muted {
+        true => (Icon::Silent, "Sound on"),
+        false => (Icon::Voice, "Sound off"),
     }
 }
 
@@ -56,6 +66,25 @@ fn label(seen: &Seen, standing: Standing) -> String {
 }
 
 impl Shell {
+    /// `file` in `row` for a menu, if it's a video that plays here: its buttons as they are
+    /// now.
+    pub(crate) fn video_thing(
+        &self,
+        row: &MessageView,
+        pane: ComposeTarget,
+        file: &AttachmentDto,
+    ) -> Option<Thing> {
+        let seen = self.video_in(row, pane, file)?;
+        let refused = self.video_player.refused.get(&file.id);
+        Some(match refused == Some(&CantShow::Damaged) {
+            true => Thing::File,
+            false => Thing::Video {
+                watch: watch_button(self.video_player.standing(&seen)),
+                sound: sound_button(self.video_player.muted),
+            },
+        })
+    }
+
     /// `file` in `row` as `pane` shows it, if it's a video that plays here.
     pub(crate) fn render_video_message(
         &self,
@@ -97,9 +126,10 @@ impl Shell {
             })
             .when(refused == Some(&CantShow::Damaged), |d| d.justify_end())
             .child(self.render_video_save(file, cx));
+        let card = div().id(SharedString::from(format!("video-{}", file.id)));
+        let menu = RowMenu::of_file(row.local_id, pane, file.id);
         Some(
-            div()
-                .id(SharedString::from(format!("video-{}", file.id)))
+            Self::with_file_menu(card, Some(menu), cx)
                 .role(Role::Group)
                 .aria_label(label(&seen, standing))
                 // From any of what's in it.
@@ -284,10 +314,7 @@ impl Shell {
     }
 
     fn render_video_sound(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (glyph, label) = match self.video_player.muted {
-            true => (Icon::Silent, "Sound on"),
-            false => (Icon::Voice, "Sound off"),
-        };
+        let (glyph, label) = sound_button(self.video_player.muted);
         IconButton::new("video-sound", glyph, label)
             .build(&self.theme)
             .on_click(cx.listener(|this, _, _, cx| {

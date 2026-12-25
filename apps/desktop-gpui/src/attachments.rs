@@ -22,6 +22,7 @@ use crate::file_dialog;
 use crate::files_said::files_said;
 use crate::gif_play;
 use crate::icons::{Icon, icon};
+use crate::message_row::RowMenu;
 use crate::shell::Shell;
 use crate::text_input::PastedFile;
 use crate::theme::Theme;
@@ -511,7 +512,10 @@ impl Shell {
                 f.voice
                     .and_then(|voice| self.render_voice_message(row, pane, f, voice, cx))
                     .or_else(|| self.render_video_message(row, pane, f, cx))
-                    .unwrap_or_else(|| self.render_attachment(f, &t, cx))
+                    .unwrap_or_else(|| {
+                        let menu = RowMenu::of_file(row.local_id, pane, f.id);
+                        self.render_attachment(f, Some(menu), &t, cx)
+                    })
             })
             .collect();
         div()
@@ -543,7 +547,7 @@ impl Shell {
             if removed.contains(&f.id) {
                 continue;
             }
-            let item = self.render_attachment(f, &t, cx);
+            let item = self.render_attachment(f, None, &t, cx);
             let id = f.id;
             items.push(
                 div()
@@ -601,23 +605,25 @@ impl Shell {
     }
 
     /// One file: an image at its fitted size (a sticker smaller, without a frame), or
-    /// anything else as a name, size and "Save…".
+    /// anything else as a name, size and "Save…". `menu` is what a right-click on it
+    /// opens; without one it opens the message's.
     fn render_attachment(
         &mut self,
         file: &AttachmentDto,
+        menu: Option<RowMenu>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match file.image {
             Some(info) if file.sticker => {
                 let (w, h) = fit_within(info.width, info.height, STICKER_MAX, STICKER_MAX);
-                self.render_image(file, w, h, false, cx)
+                self.render_image(file, menu, (w, h), false, cx)
             }
             Some(info) => {
                 let (w, h) = fit_within(info.width, info.height, IMAGE_MAX_W, IMAGE_MAX_H);
-                self.render_image(file, w, h, true, cx)
+                self.render_image(file, menu, (w, h), true, cx)
             }
-            None => self.render_file(file, None, t, cx),
+            None => self.render_file(file, menu, None, t, cx),
         }
     }
 
@@ -625,16 +631,18 @@ impl Shell {
     fn render_image(
         &mut self,
         file: &AttachmentDto,
-        w: f32,
-        h: f32,
+        menu: Option<RowMenu>,
+        (w, h): (f32, f32),
         framed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let id = file.id;
+        let selector = format!("picture-{}", file.name);
         let frame = div()
             .id(SharedString::from(format!("att-{id}")))
+            .debug_selector(move || selector.clone())
             .w(px(w))
             .h(px(h))
             // A preview card: rounded, a hairline frame, a backdrop while it loads.
@@ -647,6 +655,7 @@ impl Shell {
             })
             .cursor_pointer()
             .focus_visible(|s| s.border_2().border_color(c.focus_ring));
+        let frame = Self::with_file_menu(frame, menu, cx);
         let opened = file.clone();
         match (self.local_file(file, cx), self.local_files.get(&id)) {
             // Clickable frames are buttons, so assistive technology can find and press them.
@@ -696,7 +705,7 @@ impl Shell {
                     cx.notify();
                 }))
                 .into_any_element(),
-            (None, Some(LocalFile::Damaged)) => self.render_file(file, Some(DAMAGED), &t, cx),
+            (None, Some(LocalFile::Damaged)) => self.render_file(file, menu, Some(DAMAGED), &t, cx),
             (None, _) => frame.into_any_element(),
         }
     }
@@ -718,14 +727,17 @@ impl Shell {
     fn render_file(
         &self,
         file: &AttachmentDto,
+        menu: Option<RowMenu>,
         wrong: Option<&'static str>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = t.colors;
         let save = file.clone();
-        div()
-            .id(SharedString::from(format!("file-{}", file.id)))
+        let selector = format!("file-{}", file.name);
+        let card = div().id(SharedString::from(format!("file-{}", file.id)));
+        Self::with_file_menu(card, menu, cx)
+            .debug_selector(move || selector.clone())
             .when_some(wrong, |d, wrong| {
                 d.role(Role::Group)
                     .aria_label(format!("{}. {wrong}", file.name))

@@ -1558,6 +1558,10 @@ pub enum AuditAction {
     PanelAdded,
     PanelShown,
     PanelRemoved,
+    /// A panel's live lines were opened to everyone who reads the channel, or closed to those who
+    /// may manage channels (`lines.live.v1`), with the same `target` and `detail`.
+    PanelLinesOpened,
+    PanelLinesClosed,
     /// Playing together in the workspace's channels was turned on, or off
     /// (`games.together.v1`).
     GamesEnabled,

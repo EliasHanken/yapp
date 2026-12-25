@@ -194,7 +194,7 @@ pub async fn logout(
 ) -> Result<StatusCode, AppError> {
     to_the_end(async move {
         auth::revoke(&state.pool, session.session_id).await?;
-        state.hub.revoke_session(session.session_id);
+        state.revoke_session(session.session_id);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -216,7 +216,7 @@ pub async fn revoke_session(
     let id: SessionId = id.parse().map_err(|_| AppError::NotFound)?;
     to_the_end(async move {
         auth::revoke_own(&state.pool, session.user.id, id).await?;
-        state.hub.revoke_session(id);
+        state.revoke_session(id);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -258,7 +258,7 @@ pub async fn delete_account(
         )
         .await?;
         for id in ended {
-            state.hub.revoke_session(SessionId::from_uuid(id));
+            state.revoke_session(SessionId::from_uuid(id));
         }
         Ok(Json(DeleteAccountResponse { delete_at }))
     })
@@ -291,7 +291,7 @@ pub async fn change_password(
         )
         .await?;
         for id in changed.ended {
-            state.hub.revoke_session(id);
+            state.revoke_session(id);
         }
         if changed.passkeys_removed {
             crate::passkeys::http::changed(&state, session.user.id);
@@ -661,7 +661,7 @@ pub async fn recover(
         )
         .await?;
         for id in recovered.ended {
-            state.hub.revoke_session(id);
+            state.revoke_session(id);
         }
         // The account's sign-in delay was for its old password.
         state

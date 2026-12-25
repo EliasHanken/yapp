@@ -1093,6 +1093,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         ServerFrame::GameSnapshot { .. }
         | ServerFrame::GameJoined(_)
         | ServerFrame::GameLeft { .. } => {}
+        // The app names `lines.live.v1` once it follows them; until then a server sends none.
+        ServerFrame::PanelLines { .. } | ServerFrame::PanelWatching { .. } => {}
         ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;

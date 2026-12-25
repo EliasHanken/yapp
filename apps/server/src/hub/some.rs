@@ -29,15 +29,29 @@ impl Hub {
         frame: &ServerFrame,
         audience: Audience,
     ) -> PublishStats {
-        self.publish_to_some(frame, |inner| {
-            let of = |(user, session): &(UserId, SessionId)| {
-                let session = *session;
-                subscribed(inner, channel, *user, audience).filter(move |(id, _)| {
-                    inner.conns.get(id).is_some_and(|e| e.session == session)
-                })
-            };
-            devices.iter().flat_map(of).collect()
-        })
+        self.publish_to_some(frame, |inner| on_devices(inner, channel, devices, audience))
+    }
+
+    /// [`Hub::publish_to_devices`], but only to those with room for it: a quarter of each
+    /// connection's queue stays free for everything else, as a full one ends the connection.
+    /// For a flow of frames that a device can do without, and ask for again.
+    pub fn publish_if_room(
+        &self,
+        channel: ChannelId,
+        devices: &[(UserId, SessionId)],
+        frame: &ServerFrame,
+        audience: Audience,
+    ) {
+        let Some(text) = encode(frame) else {
+            return;
+        };
+        let keeps_free = self.queue_capacity / 4;
+        for (_, conn) in on_devices(&self.read(), channel, devices, audience) {
+            if conn.tx.capacity() >= keeps_free {
+                // Full by now, or gone: whoever sends it something it needs finds out.
+                let _ = conn.tx.try_send(text.clone());
+            }
+        }
     }
 
     fn publish_to_some(
@@ -54,6 +68,21 @@ impl Hub {
         };
         self.finish(stats, dead)
     }
+}
+
+/// Those of `devices`' connections that are subscribed to `channel` and that `audience` admits.
+fn on_devices<'a>(
+    inner: &'a Inner,
+    channel: ChannelId,
+    devices: &[(UserId, SessionId)],
+    audience: Audience,
+) -> Vec<(&'a ConnId, &'a Conn)> {
+    let of = |(user, session): &(UserId, SessionId)| {
+        let session = *session;
+        subscribed(inner, channel, *user, audience)
+            .filter(move |(id, _)| inner.conns.get(id).is_some_and(|e| e.session == session))
+    };
+    devices.iter().flat_map(of).collect()
 }
 
 /// `user`'s connections that are subscribed to `channel` and that `audience` admits.
