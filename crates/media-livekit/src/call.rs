@@ -27,10 +27,11 @@ use yapp_client_core::call::{
 };
 
 use crate::arriving::{keep_claimed, silenced, silent_until_ours, wanted};
+use crate::asides::{self, ForYou};
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::direct::{Beside, Direct, Patience, Present, SetTrackChain};
-use crate::even::{EvenVoices, is_voice};
+use crate::even::EvenVoices;
 use crate::gate::{Gate, Gated};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
@@ -41,18 +42,21 @@ use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
-use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone, is_a_voice};
 use crate::share::{OwnSound, Sharer};
 use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
+use crate::unheard;
 use crate::{Audio, LiveKitEngine};
 
+mod aside;
 mod fresh_start;
 mod held_rights;
 mod leaving;
 mod microphone;
 
+use aside::Aside;
 use held_rights::{After, HeldRights, May};
 use microphone::{InCall, Microphone};
 
@@ -110,6 +114,12 @@ pub(crate) struct LiveKitCall {
     own_volumes: Arc<OwnVolumes>,
     /// A direct connection beside the room, if client-core asks for one.
     direct: Direct,
+    /// What you say to a few alone.
+    aside: Aside,
+    /// Whose talking aside you hear.
+    for_you: Arc<ForYou>,
+    /// Notices whose voice doesn't come.
+    unheard: JoinHandle<()>,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
 }
@@ -298,10 +308,20 @@ impl LiveKitCall {
         let keeper = yapp_client_core::spawning::spawn(
             microphone.0.clone().keep(room.clone(), events.clone()),
         );
+        let for_you = Arc::new(ForYou::default());
+        let aside = Aside::new(
+            room.clone(),
+            microphone.0.clone(),
+            direct.clone(),
+            events.clone(),
+        );
+        let unheard =
+            yapp_client_core::spawning::spawn(unheard::watch(room.clone(), events.clone()));
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
+            let for_you = for_you.clone();
             let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
-                always_heard(track) || share_sounds.wants(track, by)
+                always_heard(track) || for_you.wants(track, by) || share_sounds.wants(track, by)
             };
             keep_claimed(move || wanted(&room, &is_wanted), silenced)
         });
@@ -327,6 +347,8 @@ impl LiveKitCall {
                     listening: ears.clone(),
                 }),
                 direct: direct.clone(),
+                for_you: for_you.clone(),
+                voices: voices.clone(),
                 own_volumes: own_volumes.clone(),
                 share_sounds: share_sounds.clone(),
             },
@@ -354,6 +376,9 @@ impl LiveKitCall {
             }),
             own_volumes,
             direct,
+            aside,
+            for_you,
+            unheard,
             room,
             microphone,
             follower,
@@ -377,6 +402,8 @@ impl LiveKitCall {
         // First: they'd still tell it what happens in the room.
         self.follower.abort();
         self.keeper.abort();
+        self.aside.stop();
+        self.unheard.abort();
         self.direct.stop();
         self.sounds.end();
         self.sharer.drop_share();
@@ -415,6 +442,14 @@ impl Call for LiveKitCall {
 
     fn set_person_volume(&self, identity: &str, volume: PersonVolume) {
         self.own_volumes.set(&self.room, identity, volume);
+    }
+
+    fn talk_aside(&self, aside: yapp_client_core::call::Aside) {
+        self.aside.set(aside);
+    }
+
+    fn hear_asides(&self, of: HashSet<String>) {
+        self.for_you.set(&self.room, of);
     }
 
     fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
@@ -736,8 +771,7 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
 /// Whether `person` has a microphone in the room other than `publication`: a new one may
 /// come before the old one goes.
 fn speaks_besides(person: &RemoteParticipant, publication: &RemoteTrackPublication) -> bool {
-    (person.track_publications().values())
-        .any(|p| is_voice(p.source()) && p.sid() != publication.sid())
+    (person.track_publications().values()).any(|p| always_heard(p) && p.sid() != publication.sid())
 }
 
 /// Who is in the room.
@@ -745,7 +779,7 @@ fn present(room: &Room) -> Vec<Present> {
     let people = room.remote_participants().into_values();
     let present = people.map(|person| Present {
         identity: person.identity().to_string(),
-        microphone: (person.track_publications().values()).any(|p| is_voice(p.source())),
+        microphone: (person.track_publications().values()).any(always_heard),
     });
     present.collect()
 }
@@ -755,6 +789,9 @@ struct Hearing {
     ears: Option<Ears>,
     /// Which of their two ways a voice is heard, evened out.
     direct: Direct,
+    /// Whose talking aside is.
+    for_you: Arc<ForYou>,
+    voices: Arc<EvenVoices>,
     own_volumes: Arc<OwnVolumes>,
     share_sounds: Arc<ShareSounds>,
 }
@@ -815,7 +852,10 @@ async fn follow(
             RoomEvent::TrackPublished {
                 publication,
                 participant,
-            } => watchers.published(&publication, &participant),
+            } => {
+                watchers.published(&publication, &participant);
+                hearing.for_you.published(&publication, &participant);
+            }
             // A voice too may be given back, to be asked for anew ([`keep_claimed`]): they
             // still have it in the room.
             RoomEvent::TrackUnsubscribed {
@@ -828,7 +868,7 @@ async fn follow(
                 participant,
             } => {
                 watchers.unsubscribed(&publication, &participant);
-                if is_voice(publication.source()) && !speaks_besides(&participant, &publication) {
+                if always_heard(&publication) && !speaks_besides(&participant, &publication) {
                     hearing.direct.gone(participant.identity().as_str());
                 }
             }
@@ -849,9 +889,13 @@ async fn follow(
                 if let RemoteTrack::Audio(track) = track {
                     let identity = participant.identity().to_string();
                     let own = hearing.own_volumes.arrived(&publication, &identity);
-                    let voice = is_voice(publication.source());
+                    let voice = always_heard(&publication);
                     if voice {
                         hearing.direct.relayed(&identity, &track.rtc_track(), own);
+                    } else if is_a_voice(&publication) {
+                        // Theirs too, beside the other: it never comes directly.
+                        let voice = hearing.voices.voice(&identity, own);
+                        track.rtc_track().set_playout_processor(Box::new(voice));
                     }
                     if let Some(ears) = &hearing.ears {
                         let hear = ears.hear.clone();
@@ -871,7 +915,8 @@ async fn follow(
                 hearing.direct.left(person.identity().as_str());
             }
             RoomEvent::LocalTrackRepublished { publication, .. } => {
-                if publication.source() == TrackSource::Microphone {
+                if publication.source() == TrackSource::Microphone && !asides::is_ours(&publication)
+                {
                     microphone.republished(&room, &publication).await;
                 }
                 for sent in &sent {
@@ -1098,6 +1143,8 @@ fn without(message: &str, secret: &str) -> String {
     message.replace(secret, "<redacted>")
 }
 
+#[cfg(test)]
+mod aside_tests;
 #[cfg(test)]
 mod fresh_start_tests;
 #[cfg(test)]

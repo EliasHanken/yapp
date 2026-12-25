@@ -77,6 +77,7 @@
 //! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
 mod arriving;
+mod asides;
 mod awake;
 mod call;
 mod camera;
@@ -104,6 +105,7 @@ mod signalling;
 pub mod soundboard;
 mod stats;
 mod taking_out;
+mod unheard;
 
 use std::fmt;
 use std::sync::Arc;
