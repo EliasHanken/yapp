@@ -222,10 +222,12 @@ pub(crate) mod witness {
 
     use super::*;
 
-    /// One frame of the first channel, as it came and as it was played.
+    /// One frame of the first channel, as it came and as it was played, and the last one
+    /// (the right of two) as it came.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Frame {
         pub(crate) came: Vec<i16>,
+        pub(crate) right: Vec<i16>,
         pub(crate) played: Vec<i16>,
     }
 
@@ -270,10 +272,16 @@ pub(crate) mod witness {
                 samples.iter().step_by(channels.max(1)).copied().collect()
             };
             let came = first(samples);
+            let right = samples.iter().skip(channels.max(1) - 1);
+            let right = right.step_by(channels.max(1)).copied().collect();
             self.processor.process(rate, channels, samples);
             if loudest(&came) > 100 {
                 let played = first(samples);
-                self.by.0.lock().unwrap().push(Frame { came, played });
+                self.by.0.lock().unwrap().push(Frame {
+                    came,
+                    right,
+                    played,
+                });
             }
         }
     }
