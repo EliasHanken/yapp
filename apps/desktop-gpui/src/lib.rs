@@ -5,7 +5,9 @@
 //! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
 //! and write `YAPP_BENCH_OUT`.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "drawing-bench"))]
+// Without a window only some of it is used.
+#[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
 mod alone;
@@ -122,6 +124,8 @@ mod lit_faces;
 mod live_call;
 mod local_time;
 mod logs;
+#[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+pub mod look;
 mod member_roles;
 mod mention_pills;
 mod mentions;
@@ -254,9 +258,14 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 
+/// Whether this build may use the microphone, the speakers and what else is the computer's
+/// own. Tests and the app without a window (`look.rs`, `drawing_bench.rs`) never do, on
+/// whosever machine they run.
+pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"));
+
 /// The app, from its start to its end.
 pub fn run() {
-    logs::start();
+    logs::start("warn");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
     yapp_marks::init();

@@ -12,14 +12,15 @@ use yapp_client_core::may_log;
 /// What libwebrtc's own log comes as.
 const LIBWEBRTC: &str = "libwebrtc";
 
-pub fn start() {
-    let said = EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into());
+/// Starts the log: with what `RUST_LOG` asks for, or else what `usually` does.
+pub fn start(usually: &str) {
+    let said = EnvFilter::try_from_default_env().unwrap_or_else(|_| usually.into());
     writing(std::io::stderr, said).init();
 }
 
-/// Writes what is `said` to be written, as far as an app may ([`may_log`]). Of libwebrtc's log that's warnings and errors at most,
-/// even when more is asked for: below that it writes down the addresses it connects to, which
-/// in a direct call are the other person's.
+/// Writes what is `said` to be written, as far as an app may ([`may_log`]). Of libwebrtc's
+/// log that's warnings and errors at most, even when more is asked for: below that it writes
+/// down the addresses it connects to, which in a direct call are the other person's.
 fn writing<W>(to: W, said: EnvFilter) -> impl SubscriberInitExt
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
