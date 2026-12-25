@@ -67,6 +67,8 @@ impl RunPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Where the menu was, for the card View profile opens there.
+        let at = self.person_menu.point();
         let member = self.person_menu.close(window, cx);
         cx.notify();
         let (MenuEvent::Chose(action), Some(member)) = (event, member) else {
@@ -75,6 +77,9 @@ impl RunPanel {
         let user = member.user;
         match action {
             PersonAction::Message => self.message(user.id, cx),
+            PersonAction::ViewProfile => {
+                cx.emit(RunEvent::ViewProfile(user, at.unwrap_or_default()))
+            }
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
             }
@@ -102,11 +107,10 @@ impl RunPanel {
                     cx.emit(RunEvent::KeepOutFor(user, here, term));
                 }
             }
-            // Not offered in the panel: its rows have no profile card or composer.
+            // Not offered in the panel: its rows have no composer.
             // Joining them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
-            PersonAction::ViewProfile
-            | PersonAction::Join(_)
+            PersonAction::Join(_)
             | PersonAction::Mention
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)

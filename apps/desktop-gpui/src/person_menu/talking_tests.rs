@@ -1,6 +1,6 @@
 //! Calling and joining someone from their menu: one rule wherever it opens.
 
-use gpui::{Point, TestAppContext};
+use gpui::{Focusable as _, Point, TestAppContext};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::{DirectDto, UserDto, WorkspaceDto};
 
@@ -215,10 +215,33 @@ fn the_people_page_calls_too_and_gives_way(cx: &mut TestAppContext) {
         page.update(cx, |page, cx| page.open_menu_for_tests(mira, window, cx));
     });
     h.o.cx.run_until_parked();
-    assert_eq!(h.rows()[..3], ["Message", "Call", "Copy username"]);
+    assert_eq!(
+        h.rows()[..4],
+        ["Message", "Call", "View profile", "Copy username"]
+    );
     choose(&mut h.o, "Call");
     assert!(h.o.shell(|s, _, _| s.run_panel().is_none()));
     assert!(h.notice("Couldn't call Mira: "));
+}
+
+#[gpui::test]
+fn the_people_page_gives_way_to_the_profile_you_asked_for(cx: &mut TestAppContext) {
+    let mut h = home(cx);
+    let mira = h.mira.clone();
+    let page = (h.o).shell(|s, window, cx| s.open_run(0, RunPage::People, window, cx));
+    let page = page.expect("the page");
+    h.o.cx.update(|window, cx| {
+        page.update(cx, |page, cx| page.open_menu_for_tests(mira, window, cx));
+    });
+    h.o.cx.run_until_parked();
+    choose(&mut h.o, "View profile");
+    let card = |h: &mut Home<'_>| crate::a11y_tree::tree(h.o.cx).has("Dialog", "Profile of Mira");
+    assert!(h.o.shell(|s, _, _| s.run_panel().is_none()));
+    assert!(card(&mut h));
+    h.o.cx.simulate_keystrokes("escape");
+    assert!(!card(&mut h));
+    let writing = (h.o).shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window));
+    assert!(writing, "the keys are in the message box");
 }
 
 #[gpui::test]

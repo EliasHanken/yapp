@@ -106,7 +106,7 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 |---|---|---|
 | Message · Call | ✅ | ✅ |
 | Join, or Switch to, the voice room they're in | ✅ | left out |
-| View profile | ✅ | to build |
+| View profile | ✅ | ✅ The page closes for the card |
 | Mention (puts @name in the composer) | ✅ where there's a composer | left out: there's none |
 | Copy username | ✅ | ✅ |
 | Add friend, and the rest of being friends | ✅ | ✅ |
