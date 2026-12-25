@@ -590,7 +590,11 @@ class Trial:
         with self.window("inside", inside=place, TRIAL_LOCKS_AFTER=4000) as window:
             window.tell("out")
             out = window.wait("own-window", 3)
-            seen = self.in_sight(window)
+            # It says so a moment before the system has put it on the screen.
+            seen, wait = self.in_sight(window), time.perf_counter() + 2
+            while not seen and time.perf_counter() < wait:
+                time.sleep(0.05)
+                seen = self.in_sight(window)
             window.tell("in " + json.dumps(place))
             # It went in once when it opened: the second time is this one.
             wait = time.perf_counter() + 3
