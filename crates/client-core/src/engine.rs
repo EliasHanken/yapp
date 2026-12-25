@@ -1086,6 +1086,11 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             by,
             sound_id,
         } => crate::soundboard::played(sh, channel_id, by, sound_id),
+        // The app names `games.together.v1` once it shows who plays; until then a server
+        // sends none of these.
+        ServerFrame::GameSnapshot { .. }
+        | ServerFrame::GameJoined(_)
+        | ServerFrame::GameLeft { .. } => {}
         ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;

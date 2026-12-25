@@ -391,9 +391,9 @@ Raw: [raw/mac-m5pro/2026-12-25-camera-first-picture.txt](raw/mac-m5pro/2026-12-2
   largest, unless `rtc.pli_throttle` says otherwise.
 - **"Small layer asked for sooner"** is that setting at 100 ms for the small layer alone
   (`low_quality: 100ms`). Shares and large pictures keep LiveKit's own limits. The app's change is
-  what makes tiles ask for the small layer. Our servers don't have this setting. Its rows were
-  measured after the others, not in turn with them, and what it costs when a watcher loses
-  packets isn't measured.
+  what makes tiles ask for the small layer. Our server's LiveKit config has this setting. Its
+  rows were measured after the others, not in turn with them. What it costs when watchers lose
+  packets is in the next section.
 - **LiveKit may still begin with the largest layer**, if a key frame of it comes first, and
   changes to the small one 0.6 to 1.3 s later.
 - **Conditions**: as above, but one build for both, with a switch in it. Load averages of 5 to 12,
@@ -403,6 +403,36 @@ Raw: [raw/mac-m5pro/2026-12-25-camera-first-picture.txt](raw/mac-m5pro/2026-12-2
   their picture against their sound, as all do. That isn't about the camera. Since then: the
   server had asked LiveKit to take them out as they left by themselves, and that reached them
   once they were back (ADR-0009). It no longer does.
+
+### Watchers who lose packets (2026-12-25)
+
+What asking for key frames sooner costs (`rtc.pli_throttle.low_quality: 100ms`, LiveKit's own
+is 500 ms): one sender with their camera on, and 2 or 8 people who watch it small, 320×180.
+Everyone is 40 ms from LiveKit and back. Three runs of each setting, 20 s for each line of a run.
+Each cell is the lowest and highest of its runs, for 2 and 8 watchers together.
+
+| Lost | LiveKit | Key frames a second | Sender sends | Sender's CPU | Freezes a minute, each | Of the time frozen |
+|---|---|---|---|---|---|---|
+| 1 to 5 % | as it comes | 0 | 93 to 100 kbit/s | 23 to 36 % | 0 to 0.4 | 0 to 0.2 % |
+| 1 to 5 % | 100 ms | 0 | 94 to 97 kbit/s | 23 to 30 % | 0 to 0.4 | 0 to 0.2 % |
+| 20 % | as it comes | 0 | 94 to 101 kbit/s | 23 to 31 % | 6.0 to 7.9 | 3.2 to 4.1 % |
+| 20 % | 100 ms | 0 | 95 to 97 kbit/s | 23 to 33 % | 4.9 to 7.5 | 2.2 to 4.0 % |
+
+Raw: [raw/mac-m5pro/2026-12-25-camera-watchers-losing-packets.txt](raw/mac-m5pro/2026-12-25-camera-watchers-losing-packets.txt).
+
+- **The setting costs nothing we could measure here.** Lost packets are sent again in time, so
+  in the runs counted nobody asked for a key frame, and how often they may be asked for never
+  mattered. The key frames it speeds up are the first ones, as someone joins. So our server has it.
+- **What this doesn't show**: what it costs when key frames are asked for all the time. By the
+  setting that's at most ten a second instead of two, of the small layer alone. Nor packets lost
+  in bursts (these are lost at random), nor packets lost on the sender's side.
+- **Left out**: two lines of run 3 (100 ms; 5 % with 8 watchers and 20 % with 2), where the
+  sender sent 2.2 Mbit/s. That was a fault in the app, which could ask for the largest picture for
+  a small tile once packets were lost. It came with both settings when looked for by itself, and
+  is fixed in runs 5 and 6.
+- **Conditions**: a painted camera that moves and has grain, H.264 from the Mac's encoder,
+  everyone on one Mac, load averages of 4 to 17. CPU is of one core, for the sender's whole call.
+  Key frames are those that watchers decoded.
 
 ### Muting and unmuting (loopback, 2026-12-23)
 

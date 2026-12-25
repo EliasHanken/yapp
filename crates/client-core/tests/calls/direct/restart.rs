@@ -3,6 +3,7 @@
 //! may, so each side ends it as its seat comes back, or doesn't, and makes it anew once the
 //! server says so.
 
+use yapp_protocol::http::VoiceStateDto;
 use yapp_server::app::Config;
 
 use super::*;
@@ -64,27 +65,46 @@ impl Two {
         assert_eq!([self.sent_by(&self.low), self.sent_by(&self.high)], [0, 0]);
     }
 
-    /// They hear each other directly in the call from before the restart, by a new try.
+    /// What each engine was asked, and whom each app sees in the call.
+    fn as_seen(&self) -> String {
+        let of = |side: &Side| {
+            let seats = side.app.voice_in(self.room);
+            let sees: Vec<_> = seats.iter().map(|seat| seat.user_id).collect();
+            (side.id, side.asked(0), sees)
+        };
+        format!("low {:?}, high {:?}", of(&self.low), of(&self.high))
+    }
+
+    /// They hear each other directly in the call from before the restart, by a new try. The
+    /// server offers it to each as their seat comes back, so the first new one may give way
+    /// to another.
     async fn directly_again(&self) {
-        let low = || async {
-            let asked = self.low.asked(0);
-            matches!(asked[..], [.., Asked::Offer(..), Asked::Accept(..)])
-        };
-        assert!(eventually(T * 3, low).await, "{:?}", self.low.asked(0));
+        for side in [&self.low, &self.high] {
+            let told = Mutex::new(None);
+            let listens = || async {
+                match side.asked(0).last() {
+                    Some(Asked::Listen(of, true)) => *of > FIRST,
+                    Some(Asked::Accept(of, _) | Asked::Answer(of, ..)) => {
+                        let news = told.lock().unwrap().replace(*of) != Some(*of);
+                        if news {
+                            side.says(0, *of, DirectNews::Works);
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            };
+            assert!(eventually(T * 3, listens).await, "{}", self.as_seen());
+        }
         let (low, high) = (self.low.asked(0), self.high.asked(0));
-        let Some(Asked::Accept(of, answer)) = low.last() else {
-            unreachable!()
+        let [.., Asked::Accept(of, answer), Asked::Listen(..)] = &low[..] else {
+            panic!("{low:?}");
         };
-        let Some(Asked::Answer(theirs, _, offer)) = high.last() else {
+        let [.., Asked::Answer(theirs, _, offer), Asked::Listen(..)] = &high[..] else {
             panic!("{high:?}");
         };
         assert_eq!(offer, &format!("offer 0/{}", of.0), "the new one");
         assert_eq!(answer, &format!("answer 0/{}", theirs.0));
-        for (side, of) in [(&self.low, of), (&self.high, theirs)] {
-            side.says(0, *of, DirectNews::Works);
-            let listens = || async { side.asked(0).last() == Some(&Asked::Listen(*of, true)) };
-            assert!(eventually(T * 2, listens).await, "{:?}", side.asked(0));
-        }
     }
 }
 
@@ -118,6 +138,39 @@ async fn whoever_is_back_first_ends_it_until_the_other_is(pool: PgPool) {
 
     two.high.proxy.set_accepting(true);
     two.is_back(&two.high).await;
+    two.directly_again().await;
+    two.env.stop_server().await;
+}
+
+/// The answer that gives the first one their seat back says that nobody else is there. It comes
+/// once the other is back and the server has said by the gateway that they may: it's old.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_answer_from_before_the_other_was_back_doesnt_end_it_again(pool: PgPool) {
+    let mut two = Two::new(pool).await;
+    two.directly().await;
+    two.high.proxy.set_accepting(false);
+    let reclaim = format!("PUT /v1/channels/{}/voice/reclaim", two.room);
+    two.low.proxy.hold_answers(Some(&reclaim));
+    two.server_goes("").await;
+    two.server_comes(LONG).await;
+    let seated = || async { two.env.hub.voice_channel_of(two.low.id) == Some(two.room) };
+    assert!(eventually(BACK_ONLINE, seated).await);
+    two.high.proxy.set_accepting(true);
+    two.is_back(&two.high).await;
+    let sees = || async { two.low.app.voice_in(two.room).len() == 2 };
+    assert!(eventually(T, sees).await, "{}", two.as_seen());
+
+    // Told to the server only once the answer was taken in.
+    two.low.app.set_self_mute(true).await.unwrap();
+    let muted = || async {
+        let seats = two.env.hub.voice_states(&[two.room]);
+        let low = |seat: &&VoiceStateDto| seat.user_id == two.low.id;
+        seats.iter().find(low).is_some_and(|seat| seat.self_mute)
+    };
+    assert!(!muted().await, "the answer is still on its way");
+    two.low.proxy.hold_answers(None);
+    assert!(eventually(T, muted).await, "{}", two.low.app.voice_debug());
+    assert!(sees().await, "{}", two.as_seen());
     two.directly_again().await;
     two.env.stop_server().await;
 }

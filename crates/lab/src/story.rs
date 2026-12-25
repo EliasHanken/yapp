@@ -14,10 +14,11 @@ use yapp_domain::{
 /// The story as it's shipped.
 pub const STORY: &str = include_str!("../story.toml");
 /// All of them, by the name `yapp-lab --story` takes. One person owns every place.
-pub const STORIES: [(&str, &str); 3] = [
+pub const STORIES: [(&str, &str); 4] = [
     ("club", STORY),
     ("workplace", include_str!("../stories/workplace.toml")),
     ("dev", include_str!("../stories/dev.toml")),
+    ("northside", include_str!("../stories/northside.toml")),
 ];
 
 /// The sounds in `stories/sounds/`, made for this from sine waves and noise: a kettle that

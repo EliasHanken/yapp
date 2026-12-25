@@ -463,8 +463,8 @@ pub async fn put_welcome(
             // Whether rules wait for them is in the workspace list.
             state.directory_changed(&saved.members);
             // In a call they only listen until they agree, or speak again if there are no
-            // rules any more.
-            crate::voice::recheck(&state, &saved.members).await;
+            // rules any more. Nobody plays with others there until they agree.
+            state.recheck_seats(&saved.members).await;
         }
         Ok(StatusCode::NO_CONTENT)
     })

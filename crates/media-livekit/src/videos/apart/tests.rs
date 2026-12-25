@@ -51,6 +51,26 @@ fn it_runs() -> Program {
     }
 }
 
+/// Two parts with something left out between them. That will be so the next time too, so it's
+/// not called a failure, which can be tried again.
+#[test]
+fn one_joined_from_parts_cant_play_here() {
+    use yapp_video_file::samples::{Recipe, Trim};
+    let video = Recipe {
+        trim: Some(Trim {
+            gaps: &[[12, 100]],
+            delays: &[[12, 0]],
+            plays: &[[300, 0], [300, 600]],
+            starts: 1,
+        }),
+        ..Recipe::MP4
+    };
+    let file = tempfile::NamedTempFile::new().expect("a file");
+    std::fs::write(file.path(), video.video()).expect("written");
+    let refused = crate::videos::Prepared::apart(file.path(), it_runs()).err();
+    assert!(matches!(refused, Some(Refused::Here(_))), "{refused:?}");
+}
+
 /// What it has open, once it's asked for it.
 fn opened(process: Process) -> Remote {
     let kept = Kept::new(it_runs(), Changes::default());

@@ -310,8 +310,8 @@ fn length(minutes: u32) -> String {
 /// The bots kept out with them lose it too, and their panels stop there.
 async fn lost(state: &AppState, user: UserId, channel: ChannelId) {
     state.hub.channel_lost(user, channel);
-    // For one who was joining its call meanwhile.
-    crate::voice::recheck(state, &[user]).await;
+    // For one who was joining its call, or a game there, meanwhile.
+    state.recheck_seats(&[user]).await;
     inbox::announce(state, &[user]);
     let moved = Moved::in_one(channel, Vec::new(), vec![user]);
     moved.for_the_others(state).await;

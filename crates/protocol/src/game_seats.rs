@@ -1,0 +1,72 @@
+//! Playing together in a channel (`games.together.v1`,
+//! docs/plans/2026-12-25-play-together.md): a person sits at one of the server's games
+//! ([`crate::games`]) in a channel, and everyone who reads it sees that they play. The game
+//! itself runs on their own computer: nothing about how it goes comes through here.
+//!
+//! - `PUT /v1/games/seat` ([`TakeGameSeatRequest`]): sit down, for whoever may write in the
+//!   channel, from a device with a gateway connection. A person has one seat, so this leaves
+//!   the one they had; the same seat again changes nothing. Answers [`GameSeatResponse`].
+//!   `not_found`: no such channel for you, or no such game. `forbidden`: you may not write
+//!   there, or its community turned games off. `invalid_request`: a forum, no connection, or
+//!   overtaken: since asking, this device got up or you sat down again. `conflict`: the
+//!   channel is full.
+//! - `DELETE /v1/games/seat`: get up. `204`, also without a seat; a seat another device of
+//!   yours holds stays. It counts for every `PUT` this device sent before it, also one that
+//!   is still on its way.
+//! - `PUT /v1/workspaces/{id}/games` ([`SetGamesRequest`]): whoever manages the workspace.
+//!   What holds now is in [`WorkspaceDto::games_off`](crate::http::WorkspaceDto::games_off).
+//!
+//! `game.snapshot` comes on connecting, and again when you gain a channel: each replaces
+//! everything held. `game.joined` and `game.left` come as it changes.
+//! Nobody's seat is stored: a server that starts again has none. An app isn't told which
+//! device holds your seat. It knows what it shows itself, so after each snapshot it says so
+//! again: `PUT` or `DELETE`.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, GameId, GameLabel, UserId};
+
+use crate::games::GameKind;
+
+/// Someone at a game in a channel. An app shows those at the same game there as one line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSeatDto {
+    pub user_id: UserId,
+    pub channel_id: ChannelId,
+    pub game: SeatGameDto,
+    /// When they sat down: the order their names stand in.
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+}
+
+/// The game somebody sits at, with all that's needed to name it: not every app can play
+/// games, and the server's list may have changed meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatGameDto {
+    pub id: GameId,
+    /// From the server's own list, never from the app that sat down.
+    pub name: GameLabel,
+    pub kind: GameKind,
+}
+
+/// `PUT /v1/games/seat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeGameSeatRequest {
+    pub channel_id: ChannelId,
+    pub game_id: GameId,
+}
+
+/// The answer to `PUT /v1/games/seat`: the seat as everyone sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSeatResponse {
+    pub seat: GameSeatDto,
+}
+
+/// `PUT /v1/workspaces/{id}/games`: whether people play together in its channels. Turning
+/// it off ends every seat there; everyone still plays on their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetGamesRequest {
+    pub enabled: bool,
+}

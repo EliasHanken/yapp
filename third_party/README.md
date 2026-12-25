@@ -118,6 +118,9 @@ Fixes to upstream code, to offer to LiveKit each as its own PR:
   the whole app (#41). Tested in `crates/media-livekit/tests/stats_report.rs`. Offered as
   [livekit/rust-sdks#1828](https://github.com/livekit/rust-sdks/pull/1828): drop ours once
   a release has it.
+- libwebrtc's `src/stats.rs`: how long a picture froze and paused is read by the names
+  libwebrtc gives them (`totalFreezesDuration`, `totalPausesDuration`). Upstream looks for
+  other names and always says 0. Tested in the same file. Not offered yet.
 - `src/vaapi/h264_encoder_impl.cpp` and `src/nvidia/h264_encoder_impl.cpp` read the
   remote SDP's `profile-level-id` with `parameters.at(...)`, which throws (and, uncaught,
   crashes the app) when a peer's SDP leaves it out. Both now use
