@@ -77,6 +77,7 @@
 
 mod check;
 pub(crate) mod keeper;
+mod lines;
 mod page;
 #[cfg(test)]
 mod tests;
@@ -91,6 +92,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use yapp_domain::ChannelId;
 
+pub use lines::{Line, Sheet};
 pub use page::{PanelPage, Row};
 
 use crate::api::Client;
