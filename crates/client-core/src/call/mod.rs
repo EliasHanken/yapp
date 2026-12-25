@@ -73,7 +73,7 @@ pub use backgrounds::{
 };
 pub use camera::{
     CameraError, CameraStop, CameraView, MAX_CAMERAS, MAX_LARGE, SelfView, TileSize, TileSizes,
-    YourCamera,
+    YourCamera, sizes_asked,
 };
 use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};

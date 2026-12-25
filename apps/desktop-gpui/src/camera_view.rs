@@ -26,7 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::{Detail, TileSize, tile_label};
+use crate::stage::{Detail, TileSize, tile_label, tile_sign};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -419,11 +419,7 @@ impl Shell {
             .child(video)
             .children(match size.detail() {
                 // Too small for a name: the one thing that matters most.
-                Detail::Sign => mark.map(|m| {
-                    tile_label(size, &t)
-                        .px(px(3.0))
-                        .child(icon(m, 12.0, mark_ink))
-                }),
+                Detail::Sign => mark.map(|m| tile_sign(m, mark_ink, &t)),
                 Detail::Label | Detail::All => Some(
                     tile_label(size, &t)
                         .children(mark.map(|m| icon(m, 12.0, mark_ink)))

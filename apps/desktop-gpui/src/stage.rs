@@ -192,6 +192,19 @@ const LABEL_INSET: f32 = 6.0;
 /// The room a label takes at the bottom of a tile, which a face stands clear of.
 const LABEL_ROOM: f32 = 22.0;
 
+/// The one sign of a tile too small for a label, in its corner: small, so the face or the
+/// picture under it still shows.
+pub(crate) fn tile_sign(sign: crate::icons::Icon, ink: gpui::Hsla, t: &Theme) -> Div {
+    div()
+        .absolute()
+        .left(px(2.0))
+        .bottom(px(2.0))
+        .p(px(2.0))
+        .rounded(px(t.radius.sm))
+        .bg(t.colors.bg.opacity(0.9))
+        .child(icon(sign, 10.0, ink))
+}
+
 /// The label at a tile's bottom left, the same on every kind of tile: on a backing of its
 /// own, so it reads on any picture. `size` is its tile's.
 pub(crate) fn tile_label(size: TileSize, t: &Theme) -> Div {
@@ -686,11 +699,11 @@ impl Shell {
                 true => c.danger,
                 false => c.muted,
             };
-            icon(mark, 12.0, ink)
+            (mark, ink)
         });
         let label = match detail {
             // Too small for a name: the one thing that matters most.
-            Detail::Sign => mark.map(|mark| tile_label(size, &t).px(px(3.0)).child(mark)),
+            Detail::Sign => mark.map(|(mark, ink)| tile_sign(mark, ink, &t)),
             Detail::Label | Detail::All => {
                 // Only while they're in the call: until then there's nothing to hear.
                 let volume = (tile.ghost.is_none())
@@ -706,7 +719,7 @@ impl Shell {
                 let delay = tile.delay.filter(|_| size.roomy());
                 Some(
                     tile_label(size, &t)
-                        .children(mark)
+                        .children(mark.map(|(mark, ink)| icon(mark, 12.0, ink)))
                         .children(volume)
                         .child(name_and_delay(&tile.person, delay, &t))
                         .children(why)

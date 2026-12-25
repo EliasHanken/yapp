@@ -875,11 +875,11 @@ mod tests {
         assert_eq!(tile(201.0, 113.0).buttons, 1);
         let small = tile(120.0, 68.0);
         assert_eq!((small.icon, small.name, small.buttons), (false, true, 1));
-        assert_eq!(tile(100.0, 56.0).name, false);
+        assert!(!tile(100.0, 56.0).name);
         // Too small for a button: the tile is pressed instead.
         let tiny = tile(72.0, 44.0);
         assert_eq!((tiny.icon, tiny.buttons), (true, 0));
-        assert_eq!(tile(24.0, 18.0).icon, false);
+        assert!(!tile(24.0, 18.0).icon);
     }
 
     #[test]

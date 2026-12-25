@@ -127,10 +127,10 @@ fn a_tile_too_small_for_a_button_is_the_button(cx: &mut TestAppContext) {
     o.shell(|s, _, cx| {
         let lounge = s.channel.expect("the lounge");
         let mut seats = s.client.voice_in(lounge);
-        let you = seats[0].clone();
+        let you = seats[0];
         seats.extend((0..40).map(|_| yapp_protocol::http::VoiceStateDto {
             user_id: yapp_domain::UserId::new(),
-            ..you.clone()
+            ..you
         }));
         s.client.pretend_in_voice(lounge, seats);
         cx.notify();

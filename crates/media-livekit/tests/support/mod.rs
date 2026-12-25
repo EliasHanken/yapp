@@ -4,6 +4,7 @@
 //! tests/calls.rs.
 #![allow(dead_code)] // Each test binary uses part of it.
 
+pub mod camera_rig;
 pub mod netem;
 pub mod onset;
 pub mod relay;

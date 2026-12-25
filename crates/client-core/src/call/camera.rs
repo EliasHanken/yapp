@@ -271,10 +271,17 @@ pub(crate) fn to_receive(
             picked.push(user);
         }
     }
-    let pictures: Vec<(UserId, TileSize)> = (picked.into_iter())
-        .map(|user| (user, picture_in(tiles.of(user))))
+    sizes_asked(&tiles, &picked)
+}
+
+/// The size to ask the media server for, for each of `cameras` in `tiles`: at most
+/// [`MAX_LARGE`] of them the large layer, the biggest tiles first and then as they're
+/// listed.
+pub fn sizes_asked(tiles: &TileSizes, cameras: &[UserId]) -> HashMap<UserId, TileSize> {
+    let pictures: Vec<(UserId, TileSize)> = (cameras.iter())
+        .map(|user| (*user, picture_in(tiles.of(*user))))
         .collect();
-    // The biggest first; among tiles of one size, as picked: whoever spoke last.
+    // The biggest first; among tiles of one size, as listed: whoever spoke last.
     let mut wanting: Vec<(UserId, u32)> = (pictures.iter())
         .filter(|(_, picture)| layer_of(*picture) == Layer::Large)
         .map(|(user, picture)| (*user, picture.width))

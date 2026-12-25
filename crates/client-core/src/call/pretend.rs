@@ -67,6 +67,14 @@ impl ClientHandle {
         calls.set_camera(camera);
     }
 
+    /// The cameras of `users` are the ones received now, as [`Self::pretend_in_call`] has
+    /// them at first. For where a driver runs beside the made-up call (the picture tool),
+    /// which takes them for unwanted with no call of its own.
+    pub fn pretend_cameras_received(&self, users: impl IntoIterator<Item = UserId>) {
+        let users = users.into_iter().collect();
+        self.shared.calls.set_received_cameras(users);
+    }
+
     /// The connection of the call you're in is `state` now.
     pub fn pretend_call_state(&self, state: CallState) {
         self.shared.calls.set_state(state);
