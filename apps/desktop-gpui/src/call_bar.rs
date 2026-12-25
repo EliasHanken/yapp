@@ -60,6 +60,10 @@ pub(crate) struct Has {
     /// There are microphones and speakers to choose between, and cameras.
     pub devices: bool,
     pub cameras: bool,
+    /// The call has sounds to play.
+    pub sounds: bool,
+    /// There's a game to play.
+    pub games: bool,
     /// The call can be folded away.
     pub folds: bool,
 }
@@ -68,6 +72,9 @@ pub(crate) struct Has {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Waiting {
     Headphones,
+    /// Always here, however much room there is: it's nothing that runs.
+    Sounds,
+    Games,
     Terminal,
     StopEverything,
     Fold,
@@ -109,6 +116,8 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
     let crowded = room == Room::Narrow && has.deafened && has.terminal == Terminal::Runs;
     let more: Vec<Waiting> = [
         (headphones_wait, Waiting::Headphones),
+        (has.sounds, Waiting::Sounds),
+        (has.games, Waiting::Games),
         (has.terminal == Terminal::AtRest, Waiting::Terminal),
         (has.several, Waiting::StopEverything),
         (has.folds && crowded, Waiting::Fold),
@@ -149,7 +158,7 @@ mod tests {
     fn all() -> impl Iterator<Item = Has> {
         let terminals = [Terminal::NotHere, Terminal::AtRest, Terminal::Runs];
         terminals.into_iter().flat_map(|terminal| {
-            (0..128).map(move |bits| Has {
+            (0..512).map(move |bits| Has {
                 deafened: bits & 1 != 0,
                 camera: bits & 2 != 0,
                 screen: bits & 4 != 0,
@@ -157,6 +166,8 @@ mod tests {
                 several: bits & 16 != 0,
                 devices: bits & 32 != 0,
                 cameras: bits & 64 != 0,
+                sounds: bits & 128 != 0,
+                games: bits & 256 != 0,
                 terminal,
             })
         })
@@ -170,6 +181,8 @@ mod tests {
             terminal: Terminal::AtRest,
             devices: true,
             cameras: true,
+            sounds: true,
+            games: true,
             ..Has::default()
         };
         for room in [Room::Words, Room::Icons] {
@@ -188,6 +201,8 @@ mod tests {
             assert_eq!(
                 bar.more,
                 [
+                    Waiting::Sounds,
+                    Waiting::Games,
                     Waiting::Terminal,
                     Waiting::Microphones,
                     Waiting::Speakers,

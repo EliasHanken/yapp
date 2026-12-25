@@ -615,9 +615,13 @@ fn revoke_during_registration_window_is_honoured() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_terminals: false,
+        wants_asides: false,
         wants_passkeys: false,
         wants_events: false,
+        wants_panels: false,
+        wants_later: false,
     });
     assert!(kill.is_killed());
 }
@@ -661,9 +665,13 @@ fn access_changed_after_reading_channels_resyncs_on_register() {
             wants_direct_calls: false,
             wants_inbox: false,
             wants_voice_host: false,
+            wants_soundboard: false,
             wants_terminals: false,
+            wants_asides: false,
             wants_passkeys: false,
             wants_events: false,
+            wants_panels: false,
+            wants_later: false,
         });
         kill.is_killed()
     };
@@ -1160,9 +1168,13 @@ fn a_grant_older_than_a_loss_of_access_resyncs_instead_of_subscribing() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_terminals: false,
+        wants_asides: false,
         wants_passkeys: false,
         wants_events: false,
+        wants_panels: false,
+        wants_later: false,
     });
     assert!(!kill.is_killed());
     hub.access_grew(&[user], &[channel], grant_as_of);

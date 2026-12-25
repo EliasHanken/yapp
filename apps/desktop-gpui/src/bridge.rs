@@ -52,6 +52,11 @@ pub fn source_from_env() -> Result<Source, String> {
     let servers = Servers::new(told, data_dir()?)
         .keeping_sessions_in(token_store())
         .calling_with(Arc::new(engine));
+    #[cfg(debug_assertions)]
+    let servers = {
+        let alone = std::env::var(crate::dev_alone::VAR).ok();
+        servers.staying_alone_for(crate::dev_alone::times(alone.as_deref())?)
+    };
     Ok(Source::Live { servers })
 }
 
@@ -118,8 +123,8 @@ fn test_camera_engine(
 
 /// Calls that open no device at all: silence is said, nothing is played, and shares send a
 /// test pattern.
-#[cfg(debug_assertions)]
-fn silent_engine() -> LiveKitEngine {
+#[cfg(any(debug_assertions, feature = "drawing-bench"))]
+pub(crate) fn silent_engine() -> LiveKitEngine {
     LiveKitEngine::headless(yapp_media_livekit::Headless {
         say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
         hear: None,

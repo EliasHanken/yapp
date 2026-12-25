@@ -107,7 +107,7 @@ impl Opened<'_> {
 }
 
 /// Something that covers the whole window: its name, and how it's opened.
-type Cover = (
+pub(crate) type Cover = (
     &'static str,
     fn(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>),
 );
@@ -137,7 +137,7 @@ pub(crate) fn open(
         cache.apply_messages(messages).await.expect("messages kept");
     });
     let cache = client.cache_for_tests();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
     });
@@ -197,6 +197,7 @@ pub(crate) fn workspace(name: &str, role: Role, channels: &[&str]) -> WorkspaceD
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: None,
         sections: Vec::new(),
         look: Default::default(),

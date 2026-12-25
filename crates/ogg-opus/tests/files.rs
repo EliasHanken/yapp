@@ -411,3 +411,112 @@ fn many_tiny_pages_and_packets_are_read_in_one_go() {
         count as usize
     );
 }
+
+/// What a file made by another program reads as.
+fn elsewhere(pages: &[Page]) -> Result<u64, Error> {
+    Recording::read_from_elsewhere(&file(pages), MINUTE).map(|r| r.samples())
+}
+
+#[test]
+fn a_file_from_elsewhere_may_be_stereo_and_loose_about_what_we_dont_need() {
+    let good = pages(&[2, 2], 100);
+    let length = 4 * FRAME - 100 - u64::from(PRE_SKIP);
+    assert_eq!(elsewhere(&good), Ok(length), "what ours reads, it reads");
+
+    let mut stereo = good.clone();
+    stereo[0] = Page::new(FIRST, 0, 0, &[head(2, 300, 0)]);
+    assert_eq!(elsewhere(&stereo), Ok(length), "two channels and a gain");
+
+    // A cover picture among the comments, over several pages.
+    let cover = "a picture".repeat(20_000);
+    let comments = tags("someone's program", &[&cover]);
+    let mut covered = vec![good[0].clone()];
+    let whole = Page::new(0, 1, 0, &[comments]);
+    let mut body = whole.body.as_slice();
+    for (i, segments) in whole.segments.chunks(255).enumerate() {
+        let (here, rest) = body.split_at(segments.iter().map(|s| usize::from(*s)).sum());
+        body = rest;
+        covered.push(Page {
+            flags: if i == 0 { 0 } else { CONTINUED },
+            number: 1 + i as u32,
+            segments: segments.to_vec(),
+            body: here.to_vec(),
+            ..whole.clone()
+        });
+    }
+    for page in &good[2..] {
+        let number = covered.len() as u32;
+        covered.push(Page {
+            number,
+            ..page.clone()
+        });
+    }
+    assert_eq!(elsewhere(&covered), Ok(length), "a cover picture");
+
+    // Cut out of something longer, so it counts from there; and it never says it's over.
+    let mut cut = good.clone();
+    cut[2].position += 1_000_000;
+    cut[3].position += 1_000_000;
+    cut[3].flags = 0;
+    let all = 4 * FRAME - u64::from(PRE_SKIP);
+    assert_eq!(elsewhere(&cut), Ok(all));
+}
+
+#[test]
+fn a_file_from_elsewhere_is_still_one_stream_of_opus_that_isnt_too_long() {
+    let good = pages(&[2, 2], 0);
+    let with_head = |head: Vec<u8>| {
+        let mut p = good.clone();
+        p[0] = Page::new(FIRST, 0, 0, &[head]);
+        elsewhere(&p)
+    };
+    for channels in [0, 3, 255] {
+        assert_eq!(
+            with_head(head(channels, 0, 0)),
+            Err(Error::Channels(channels))
+        );
+    }
+    let surround = [head(6, 0, 1), vec![4, 2, 0, 4, 1, 2, 3, 5]].concat();
+    assert_eq!(with_head(surround), Err(Error::Channels(6)));
+    assert_eq!(with_head(head(2, 0, 1)), Err(Error::Header), "a mapping");
+    assert_eq!(with_head(b"\x01vorbis".to_vec()), Err(Error::NotOpus));
+    assert_eq!(elsewhere(&good[..2]), Err(Error::Empty), "only headers");
+    let chained = [good.clone(), good.clone()].concat();
+    assert_eq!(elsewhere(&chained), Err(Error::SeveralStreams));
+    let mut gap = good.clone();
+    gap.remove(2);
+    assert_eq!(elsewhere(&gap), Err(Error::Order));
+    assert_eq!(elsewhere(&pages(&[50; 62], 0)), Err(Error::TooLong));
+}
+
+#[test]
+fn packets_of_any_codec_come_out_whole_and_in_order() {
+    let packets = [vec![1; 30], vec![2; 700], vec![3; 255], vec![]];
+    let given = |bytes: &[u8]| {
+        let mut given = Vec::new();
+        yapp_ogg_opus::packets::<Error>(bytes, |packet| {
+            given.push(packet.to_vec());
+            Ok(())
+        })
+        .map(|position| (position, given))
+    };
+    let pages = [
+        Page::new(FIRST, 0, 0, &packets[..1]),
+        Page::new(0, 1, 5, &packets[1..3]),
+        Page::new(LAST, 2, 9, &packets[3..]),
+    ];
+    let good = file(&pages);
+    assert_eq!(given(&good), Ok((9, packets.to_vec())));
+    // As with any file from elsewhere, nothing needs to say that it ends.
+    assert_eq!(given(&file(&pages[..2])).unwrap().0, 5);
+
+    assert_eq!(given(&[]), Err(Error::Truncated));
+    assert_eq!(given(&good[..good.len() - 1]), Err(Error::Truncated));
+    assert_eq!(given(&file(&pages[1..])), Err(Error::Page));
+    let missing = [pages[0].clone(), pages[2].clone()];
+    assert_eq!(given(&file(&missing)), Err(Error::Order));
+    let twice = [pages.clone(), pages].concat();
+    assert_eq!(given(&file(&twice)), Err(Error::SeveralStreams));
+    let stopped = yapp_ogg_opus::packets(&good, |_| Err(Error::TooLong));
+    assert_eq!(stopped, Err(Error::TooLong));
+}

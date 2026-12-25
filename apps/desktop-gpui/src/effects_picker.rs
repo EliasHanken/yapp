@@ -9,9 +9,8 @@ use std::sync::{Arc, OnceLock};
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, PathPromptOptions, Render, RenderImage, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, RenderImage, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
@@ -19,6 +18,7 @@ use yapp_client_core::call::{
 };
 
 use crate::errors::sentence;
+use crate::file_dialog;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::focus::reachable;
@@ -78,7 +78,7 @@ fn art(picture: &BackgroundPicture) -> Option<Arc<RenderImage>> {
 
 pub(crate) struct EffectsPicker {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     /// Your picture, small, if you have one.
     yours: Option<Arc<RenderImage>>,
@@ -91,7 +91,7 @@ pub(crate) struct EffectsPicker {
 
 impl EffectsPicker {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -145,17 +145,9 @@ impl EffectsPicker {
 
     /// Ask for a picture with the system's file dialog, then use it.
     fn choose_image(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            if let Some(path) = paths.into_iter().next() {
+            if let Some(path) = picked.await {
                 let _ = this.update(cx, |this, cx| this.use_image(path, cx));
             }
         })
@@ -354,7 +346,7 @@ mod tests {
 
     fn picker(cx: &mut TestAppContext) -> Open<'_> {
         let (rt, client, dir) = offline_client();
-        let (handle, shown) = (rt.handle().clone(), client.clone());
+        let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (picker, cx) = cx
             .add_window_view(move |_, cx| EffectsPicker::new(handle, shown, Theme::load(true), cx));
         Open {

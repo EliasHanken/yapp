@@ -33,6 +33,7 @@ mod camera_preview;
 mod camera_settings;
 mod delay;
 mod devices;
+mod direct;
 mod driver;
 mod effects;
 mod even_voices;
@@ -43,9 +44,11 @@ pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod quiet;
+pub(crate) mod ready;
 mod report;
 pub(crate) mod share;
 mod share_volume;
+mod sound;
 mod speaking;
 mod stats;
 pub(crate) mod terminals;
@@ -53,11 +56,15 @@ pub(crate) mod terminals;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use yapp_domain::{ChannelUse, UserId};
+use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
+use yapp_protocol::share::ShareDto;
 
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
@@ -72,12 +79,14 @@ pub use camera_preview::{
 };
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
 pub(crate) use delay::received_pings;
-pub use delay::{CallPath, PersonDelay, VoiceDelays, delay_of};
+pub use delay::{CallPath, DelayPart, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
 };
-pub(crate) use driver::run;
+pub use direct::{DirectNews, DirectTry, DirectWay};
+pub(crate) use direct::{DirectWord, known as direct_calls_known, signal::Signal};
+pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
     CameraEffectFallback, CameraLook,
@@ -88,18 +97,21 @@ pub use noise::{NoiseFallback, NoiseSuppression, NoiseSuppressionState};
 pub use own_share_sound::PretendShareSound;
 pub use own_share_sound::{OwnShareSound, ShareSoundState, SoundOf};
 use person_volume::Choices;
+pub(crate) use person_volume::heard_at;
 pub use person_volume::{PersonVolume, PersonVolumes};
 #[cfg(feature = "testing")]
 pub use pretend::PretendCall;
 pub use quiet::{CallQuiet, QuietCall};
+use share::ShareAsk;
 pub use share::{
     CaptureEnd, PICK_WAIT, Picture, PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames,
     SharePicking, ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget,
 };
 pub use share_volume::ShareVolume;
+pub use sound::{SoundRoute, SoundToPlay, StopSound};
 pub use stats::{
-    CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
-    Reception, ShareRecovery, ShareStats, ShareVideo,
+    CallContact, CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames,
+    PersonStats, Reception, ShareRecovery, ShareStats, ShareVideo,
 };
 #[cfg(feature = "testing")]
 pub use terminals::PretendAnswers;
@@ -170,6 +182,22 @@ pub trait CallEngine: Send + Sync + fmt::Debug {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Do ahead what the first call in a run would otherwise wait for. Client-core asks once,
+    /// a while after you came online. Must not touch a device (not even list them), ask for a
+    /// permission, or send anything to anyone. Nothing by default.
+    fn get_ready(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    /// You've just asked for a seat, and the call will likely be on the media server at
+    /// `url`: the engine may open the connection the call will want, as long as it sends
+    /// nothing over it. Only a hint, from the last pass: the call may go elsewhere, or not
+    /// come at all, and must come up all the same if the connection doesn't. `None`: no call
+    /// comes, so let go of it. Must return at once. Nothing by default.
+    fn expect_call(&self, url: Option<&str>) {
+        let _ = url;
+    }
+
     /// Join the room `pass` lets you into, publish the microphone, and play what others
     /// send. `controls`, `people` and `devices` hold from the first moment: a muted join
     /// never sends a sound, someone muted for you is never heard, and a picked microphone
@@ -204,6 +232,17 @@ pub trait Call: Send {
     /// or not. Takes effect at once, without reconnecting.
     fn apply(&self, controls: CallControls);
 
+    /// Play `sound` with the voices, made as loud as every other sound and a little under
+    /// them, in place of one still playing; it ends with the call. The file is anyone's: one
+    /// that isn't a sound, or is longer than [`LONGEST`], is refused. Done once it plays, or
+    /// says that it doesn't here ([`SoundRoute::Speakers`]).
+    ///
+    /// [`LONGEST`]: yapp_protocol::soundboard::LONGEST
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        let _ = sound;
+        Box::pin(async { Err(CallError::Sound("this app plays no sounds in calls".into())) })
+    }
+
     /// Switch the microphone or the speakers to `device` (`None`: the system default)
     /// without reconnecting. On an error the call keeps the device it had. May run long
     /// (the sound card restarts) and is given up on after a while; an engine must make
@@ -224,6 +263,11 @@ pub trait Call: Send {
     /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
     fn bring_microphone_back(&self) {}
 
+    /// Direct connections beside this call, if the engine makes them. None by default.
+    fn direct(&self) -> Option<Arc<dyn DirectWay>> {
+        None
+    }
+
     /// The way to send packets of a terminal ([`terminals`]) to people in the call. What
     /// others send comes as [`CallEvent::Packet`]. `None` where the engine can't (the
     /// default).
@@ -231,7 +275,8 @@ pub trait Call: Send {
         None
     }
 
-    /// Leave the room and release the microphone and speakers. Stops any share.
+    /// Leave the room and release the microphone and speakers. Stops any share, and ends
+    /// any direct connection.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
 
     /// Capture `target` and send it into the call as a screen share, in place of
@@ -255,6 +300,13 @@ pub trait Call: Send {
     /// picture goes on either way.
     fn share_sound(&self, on: bool) {
         let _ = on;
+    }
+
+    /// Whether our server says you may not speak in the call. The microphone is off then
+    /// anyway ([`CallControls::send`]); this keeps the sound of your shares out of the call
+    /// too, whatever the media server would let you send, and until it's said otherwise.
+    fn hold_back(&self, held: bool) {
+        let _ = held;
     }
 
     /// Receive the screen share of `identity` (the media server's name for them), now
@@ -437,6 +489,8 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// What became of the direct connection of that try ([`Call::direct`]).
+    Direct(DirectTry, DirectNews),
     /// A packet of a terminal that `from` shares, by the media server's own word for who
     /// sent it ([`PacketLine`]).
     Packet {
@@ -474,10 +528,12 @@ impl CallEvents {
 /// after [`CallError::Devices`] ([`CallState::NoDevices`]).
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
-    /// The media server couldn't be reached, turned the pass down, or the connection
-    /// failed partway.
+    /// The media server couldn't be reached, or the connection failed partway.
     #[error("couldn't connect to the media server: {0}")]
     Connect(String),
+    /// The media server is there and turned the pass down: another may do.
+    #[error("the media server refused the pass: {0}")]
+    PassRefused(String),
     /// The microphone or speakers couldn't be opened.
     #[error("couldn't open the microphone or speakers: {0}")]
     Devices(String),
@@ -498,6 +554,12 @@ pub enum CallError {
     /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
     #[error("{0}")]
     Camera(String),
+    /// No direct connection came of it; the call goes on without.
+    #[error("couldn't connect directly: {0}")]
+    Direct(String),
+    /// A soundboard's sound couldn't be played.
+    #[error("{0}")]
+    Sound(String),
     /// The system doesn't let this app use the camera.
     #[error("this app may not use the camera")]
     CameraDenied,
@@ -515,7 +577,7 @@ pub enum CallState {
     Connecting,
     /// Connected: sending (unless muted) and hearing (unless deafened).
     Connected,
-    /// The connection dropped or failed; trying again.
+    /// The connection dropped or failed, or nothing comes over it any more; trying again.
     Reconnecting,
     /// You hold a seat but there's no audio for it: the server has no media service,
     /// or one this app can't speak to. Checked again now and then.
@@ -555,11 +617,17 @@ pub(crate) struct Calls {
     pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
     pub(crate) quiet: quiet::Quiet,
+    /// What direct connections wait for.
+    calling_off: direct::CallingOff,
+    /// How many offers of a direct connection came by the gateway.
+    direct_offers: AtomicU64,
+    /// Where the next call will likely be.
+    last_server: ready::LastServer,
 }
 
 /// What the app asks of the driver.
 pub(crate) enum CallCommand {
-    Start(ShareTarget, oneshot::Sender<Result<(), ShareError>>),
+    Start(ShareAsk, oneshot::Sender<Result<(), ShareError>>),
     Stop(oneshot::Sender<()>),
     /// Send the sound of your share too, or not.
     ShareSound(bool),
@@ -569,11 +637,16 @@ pub(crate) enum CallCommand {
     CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
+    Direct(DirectWord),
+    /// Play it, if that's no later than this.
+    PlaySound(SoundToPlay, tokio::time::Instant),
 }
 
 #[derive(Debug, Default)]
 struct CallsInner {
     state: CallState,
+    /// The room of the call that is up.
+    up_in: Option<ChannelId>,
     speakers: Vec<Speaker>,
     /// Whether your microphone is in the call.
     microphone: MicrophoneState,
@@ -595,6 +668,10 @@ struct CallsInner {
     person_volumes: Option<Arc<Choices>>,
     /// Your own share.
     share: ScreenShare,
+    /// Since when others last saw it on, as of the last lost connection.
+    share_since: Option<OffsetDateTime>,
+    /// Counts taking back what was asked of it ([`share::ShareAsk`]).
+    shares_taken_back: u64,
     /// Its sound, if it's on and can have any.
     own_share_sound: Option<OwnShareSound>,
     /// The shares you asked to watch (see [`share::still_watchable`]).
@@ -628,9 +705,23 @@ struct CallsInner {
 }
 
 impl Calls {
+    pub(crate) fn state(&self) -> CallState {
+        self.lock().state
+    }
+
     /// Returns whether it changed.
     pub(crate) fn set_state(&self, state: CallState) -> bool {
         std::mem::replace(&mut self.lock().state, state) != state
+    }
+
+    pub(crate) fn set_up_in(&self, room: Option<ChannelId>) {
+        self.lock().up_in = room;
+    }
+
+    /// The room of the call that is up: connected, or getting its connection back by
+    /// itself. A call that stopped isn't, though another may be on its way.
+    pub(crate) fn up_in(&self) -> Option<ChannelId> {
+        self.lock().up_in
     }
 
     /// Returns whether it changed.
@@ -768,11 +859,34 @@ impl Calls {
         rx
     }
 
+    /// Have the call that is up play `sound`, by `latest`; without one, nothing plays.
+    pub(crate) fn play_sound(&self, sound: SoundToPlay, latest: tokio::time::Instant) {
+        self.command(CallCommand::PlaySound(sound, latest));
+    }
+
     /// Hand `command` to the driver; false without one.
     fn command(&self, command: CallCommand) -> bool {
         self.commands
             .get()
             .is_some_and(|commands| commands.send(command).is_ok())
+    }
+
+    /// The server said this of `room`'s call by the gateway.
+    pub(crate) fn direct_said(&self, room: ChannelId, direct: DirectOffer) {
+        if direct == DirectOffer::Offered {
+            self.direct_offers.fetch_add(1, Ordering::Relaxed);
+        }
+        self.direct_word(DirectWord::Said(room, direct));
+    }
+
+    /// How many offers came by the gateway so far.
+    pub(crate) fn direct_offers(&self) -> u64 {
+        self.direct_offers.load(Ordering::Relaxed)
+    }
+
+    /// Tell the driver, if there is one.
+    pub(crate) fn direct_word(&self, word: DirectWord) {
+        self.command(CallCommand::Direct(word));
     }
 
     /// Returns whether it changed. `started` says what a share that is on captures.
@@ -789,10 +903,29 @@ impl Calls {
         let changed = inner.share != share
             || inner.share_started != started
             || inner.own_share_sound != sound;
+        if share.target().is_none() {
+            inner.share_since = None;
+        }
         inner.share = share;
         inner.share_started = started;
         inner.own_share_sound = sound;
         changed
+    }
+
+    /// Others last saw your share on since then, if it's on.
+    pub(crate) fn share_seen_since(&self, since: OffsetDateTime) {
+        let mut inner = self.lock();
+        if inner.share.target().is_some() {
+            inner.share_since = Some(since);
+        }
+    }
+
+    /// Your share as others saw it last, if it's still the same one: switching to another
+    /// window doesn't make it a new one, stopping and starting does.
+    pub(crate) fn share_going_on(&self) -> Option<ShareDto> {
+        let inner = self.lock();
+        let kind = inner.share.target()?.kind();
+        inner.share_since.map(|since| ShareDto { kind, since })
     }
 
     /// As [`Self::set_share`], for the share that is on: its sound stays as it is.
@@ -917,16 +1050,31 @@ impl ClientHandle {
     /// sees that you share ([`crate::ClientEvent::VoiceChanged`]) and may watch it. It
     /// stops when you stop it, leave or move, the call drops, or the window closes;
     /// [`Self::screen_share`] says which ([`crate::ClientEvent::ShareChanged`]).
-    pub async fn share_screen(&self, target: ShareTarget) -> Result<(), ShareError> {
+    ///
+    /// Asked for when this is called, not once the future is awaited, so that
+    /// [`Self::stop_screen_share`] called next always comes after it.
+    pub fn share_screen(
+        &self,
+        target: ShareTarget,
+    ) -> impl Future<Output = Result<(), ShareError>> + Send + use<> {
+        let asked = self.ask_to_share(target);
+        async move { asked?.await.unwrap_or(Err(ShareError::Stopped)) }
+    }
+
+    fn ask_to_share(
+        &self,
+        target: ShareTarget,
+    ) -> Result<oneshot::Receiver<Result<(), ShareError>>, ShareError> {
         (self.ensure_not_trying_out()).map_err(|_| ShareError::TryingOut)?;
         if !self.may_here(ChannelUse::Share) {
             return Err(ShareError::NotAllowed);
         }
+        let calls = &self.shared.calls;
         let (reply, answer) = oneshot::channel();
-        if !self.shared.calls.command(CallCommand::Start(target, reply)) {
+        if !calls.command(CallCommand::Start(calls.share_ask(target), reply)) {
             return Err(ShareError::Failed("this app can't share a screen".into()));
         }
-        answer.await.unwrap_or(Err(ShareError::Stopped))
+        Ok(answer)
     }
 
     /// What this device can share, and how the person picks it (from the app's call
@@ -950,14 +1098,22 @@ impl ClientHandle {
             .map_err(|e| ShareError::Failed(e.to_string()))
     }
 
-    /// Stop sharing. Done once capture has stopped; fine if you weren't sharing.
-    pub async fn stop_screen_share(&self) {
+    /// Stop sharing, or take back asking for it, wherever that got to; fine if you did
+    /// neither. No share starts any more from when this is called. The future returned is
+    /// done once capture has stopped.
+    pub fn stop_screen_share(&self) -> impl Future<Output = ()> + Send + use<> {
+        self.shared.calls.take_back_share();
         let (reply, done) = oneshot::channel();
-        if self.shared.calls.command(CallCommand::Stop(reply)) {
-            let _ = done.await;
+        let told = self.shared.calls.command(CallCommand::Stop(reply));
+        let client = self.clone();
+        async move {
+            if told {
+                let _ = done.await;
+            }
+            client
+                .until(|c| c.screen_share() != ScreenShare::Stopping)
+                .await;
         }
-        self.until(|c| c.screen_share() != ScreenShare::Stopping)
-            .await;
     }
 
     /// Your own share on this device: off (and why the last one stopped), starting,

@@ -112,6 +112,7 @@ pub enum Symbol {
     Event,
     Voice,
     PrivateVoice,
+    Game,
 }
 
 /// What picking an action does to the draft.

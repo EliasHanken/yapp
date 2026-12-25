@@ -10,17 +10,24 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 use yapp_protocol::http::MessageDto;
-use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest, OptionInputDto};
+use yapp_protocol::interactions::{
+    CommandDto, EphemeralMessage, InteractRequest, LATER_SECONDS, OptionInputDto,
+};
 use yapp_protocol::widgets::WidgetDto;
 
 use crate::client::{ClientEvent, ClientHandle};
-use crate::error::Result;
+use crate::error::{ClientError, Result};
+use crate::panels::PanelKey;
 
 /// How long to wait for a bot's answer: the server gives it 3 s, and the answer a moment
 /// to travel.
 pub const WAIT_FOR_ANSWER: Duration = Duration::from_secs(4);
+/// What an answer may take from the server to here.
+const TO_TRAVEL: Duration = Duration::from_secs(1);
 /// How long a failed interaction shows as failed.
 pub const FAILED_SHOWN: Duration = Duration::from_secs(5);
+/// Bots' words about uses this app doesn't know yet; the oldest go first.
+const EARLY_KEPT: usize = 16;
 /// Answers only for you kept per channel; the oldest go first.
 pub const EPHEMERAL_KEPT: usize = 20;
 /// Answers only for you shown at once: the newest.
@@ -42,13 +49,30 @@ pub enum InteractionTarget {
         message: MessageId,
         custom_id: String,
     },
-    /// A button in an app's widget in a channel (M3 slice 6).
-    WidgetButton {
-        channel: ChannelId,
-        installation: InstallationId,
-        widget: String,
-        custom_id: String,
-    },
+    /// A button in an app's widget (M3 slice 6) or panel in a channel.
+    WidgetButton(WidgetButton),
+}
+
+/// A button in an app's widget or panel.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WidgetButton {
+    pub channel: ChannelId,
+    pub installation: InstallationId,
+    /// The widget's id in the app's manifest, or the panel's.
+    pub widget: String,
+    pub custom_id: String,
+    /// The row it's on, by the bot's name for it.
+    pub row: Option<String>,
+}
+
+impl WidgetButton {
+    /// The widget or panel it's in.
+    pub fn place(&self) -> PanelKey {
+        PanelKey {
+            installation: self.installation,
+            panel: self.widget.clone(),
+        }
+    }
 }
 
 /// How an interaction is going.
@@ -66,6 +90,8 @@ pub struct PendingView {
     /// The bot's name, for "Waiting for Poll…".
     pub bot: String,
     pub state: InteractionState,
+    /// While waiting: the bot said that it's at work on it and needs longer.
+    pub at_work: bool,
 }
 
 /// A bot's answer only you see.
@@ -78,6 +104,8 @@ pub struct EphemeralView {
     /// The message whose button or select it answers: it shows under that message.
     /// `None` for a command's answer, or if this app no longer knew.
     pub under: Option<MessageId>,
+    /// The widget or panel whose button it answers, likewise.
+    pub place: Option<PanelKey>,
     /// When it goes by itself: [`CARD_LIFETIME`] after it came or was last held, sooner
     /// once the message it sits under changed ([`OUTDATED_SHOWN`]).
     until: Instant,
@@ -98,6 +126,11 @@ struct Pending {
     cause: String,
     /// When it counts as failed.
     deadline: Instant,
+    /// The bot said that it needs longer.
+    at_work: bool,
+    /// It doesn't show any more: the same was used again, or the connection was lost. An
+    /// answer to it still says what it answers.
+    hidden: bool,
 }
 
 #[derive(Default)]
@@ -106,6 +139,41 @@ struct Inner {
     /// Failed before an id came back (the request itself failed): by target, since.
     refused: HashMap<InteractionTarget, (ChannelId, String, Instant)>,
     ephemeral: HashMap<ChannelId, VecDeque<EphemeralView>>,
+    /// What came about uses not known here: from another device, or quicker than the
+    /// server's answer to the use itself.
+    early: VecDeque<(InteractionId, Early)>,
+}
+
+#[derive(Clone, Copy)]
+enum Early {
+    /// The bot is at work on it, and has until then.
+    AtWork(Instant),
+    Answered,
+}
+
+impl Inner {
+    /// What's going on where `target` is stops showing.
+    fn hide(&mut self, target: &InteractionTarget) {
+        for pending in self.pending.values_mut().filter(|p| p.target == *target) {
+            pending.hidden = true;
+        }
+    }
+
+    /// What shows.
+    fn shown(&self) -> impl Iterator<Item = &Pending> {
+        self.pending.values().filter(|p| !p.hidden)
+    }
+
+    /// What's kept about a use this app doesn't know.
+    fn early(&self, id: InteractionId) -> Option<Early> {
+        let early = self.early.iter().find(|(of, _)| *of == id);
+        early.map(|(_, what)| *what)
+    }
+
+    fn keep_early(&mut self, id: InteractionId, what: Early) {
+        self.early.push_front((id, what));
+        self.early.truncate(EARLY_KEPT);
+    }
 }
 
 #[derive(Default)]
@@ -122,7 +190,12 @@ impl Interactions {
         let mut inner = self.lock();
         inner.refused.remove(&target);
         // A new use replaces an older one still shown for the same thing.
-        inner.pending.retain(|_, p| p.target != target);
+        inner.hide(&target);
+        let (deadline, at_work) = match inner.early(id) {
+            None => (now + WAIT_FOR_ANSWER, false),
+            Some(Early::AtWork(deadline)) => (deadline, true),
+            Some(Early::Answered) => return,
+        };
         inner.pending.insert(
             id,
             Pending {
@@ -130,7 +203,9 @@ impl Interactions {
                 channel,
                 bot,
                 cause,
-                deadline: now + WAIT_FOR_ANSWER,
+                deadline,
+                at_work,
+                hidden: false,
             },
         );
     }
@@ -138,13 +213,20 @@ impl Interactions {
     /// The request for `target` failed outright: show it failed from `now`.
     fn refused(&self, target: InteractionTarget, channel: ChannelId, bot: String, now: Instant) {
         let mut inner = self.lock();
-        inner.pending.retain(|_, p| p.target != target);
+        inner.hide(&target);
         inner.refused.insert(target, (channel, bot, now));
     }
 
-    /// The bot answered `id`: the channel it was in, if it was still shown.
-    pub(crate) fn answered(&self, id: InteractionId) -> Option<ChannelId> {
-        self.lock().pending.remove(&id).map(|p| p.channel)
+    /// The bot answered `id`: the channel it was in and where it started, if it was still
+    /// shown.
+    pub(crate) fn answered(&self, id: InteractionId) -> Option<(ChannelId, InteractionTarget)> {
+        let mut inner = self.lock();
+        let answered = inner.pending.remove(&id);
+        if answered.is_none() {
+            inner.keep_early(id, Early::Answered);
+        }
+        let shown = answered.filter(|p| !p.hidden);
+        shown.map(|p| (p.channel, p.target))
     }
 
     /// How the latest interaction for `target` is going at `now`, if it's still shown.
@@ -155,20 +237,87 @@ impl Interactions {
             return Some(PendingView {
                 bot: bot.clone(),
                 state: InteractionState::Failed,
+                at_work: false,
             });
         }
-        inner
-            .pending
-            .values()
-            .find(|p| p.target == *target)
-            .map(|p| PendingView {
+        inner.shown().find(|p| p.target == *target).map(|p| {
+            let waiting = now < p.deadline;
+            PendingView {
                 bot: p.bot.clone(),
-                state: if now < p.deadline {
-                    InteractionState::Waiting
-                } else {
-                    InteractionState::Failed
+                state: match waiting {
+                    true => InteractionState::Waiting,
+                    false => InteractionState::Failed,
                 },
+                at_work: waiting && p.at_work,
+            }
+        })
+    }
+
+    /// The bot said at `now` that `id` takes longer, `seconds` at most: the channel it's in,
+    /// if it's still shown.
+    pub(crate) fn at_work(
+        &self,
+        id: InteractionId,
+        seconds: u32,
+        now: Instant,
+    ) -> Option<ChannelId> {
+        // Whatever the server says, nothing waits for an hour.
+        let seconds = Duration::from_secs(seconds.min(LATER_SECONDS).into());
+        let deadline = now + seconds + TO_TRAVEL;
+        let mut inner = self.lock();
+        let Some(pending) = inner.pending.get_mut(&id) else {
+            // It may have answered already.
+            if !matches!(inner.early(id), Some(Early::Answered)) {
+                inner.keep_early(id, Early::AtWork(deadline));
+            }
+            return None;
+        };
+        (pending.at_work, pending.deadline) = (true, deadline);
+        (!pending.hidden).then_some(pending.channel)
+    }
+
+    /// The bot at work at `now` on a press on `place`, a widget or panel, if one is.
+    fn working_on(&self, place: &PanelKey, now: Instant) -> Option<String> {
+        let inner = self.lock();
+        let here = inner.shown().filter(|p| {
+            let on_it = matches!(&p.target,
+                InteractionTarget::WidgetButton(button) if button.place() == *place);
+            on_it && p.at_work && now < p.deadline
+        });
+        here.max_by_key(|p| p.deadline).map(|p| p.bot.clone())
+    }
+
+    /// Connected anew: whether what bots were at work on is answered isn't known any more, so
+    /// it stops showing. The channels it was in. An answer that still comes shows as always.
+    pub(crate) fn reconnected(&self) -> Vec<ChannelId> {
+        let mut inner = self.lock();
+        let working = inner
+            .pending
+            .values_mut()
+            .filter(|p| p.at_work && !p.hidden);
+        working
+            .map(|p| {
+                p.hidden = true;
+                p.channel
             })
+            .collect()
+    }
+
+    /// How long after `now` something shown here changes by itself: it counts as failed, or
+    /// has shown that for long enough.
+    fn next_change(&self, now: Instant) -> Option<Duration> {
+        let mut inner = self.lock();
+        prune(&mut inner, now);
+        let pending = inner.shown().map(|p| match now < p.deadline {
+            true => p.deadline,
+            false => p.deadline + FAILED_SHOWN,
+        });
+        let refused = inner
+            .refused
+            .values()
+            .map(|(.., since)| *since + FAILED_SHOWN);
+        let next = pending.chain(refused).min()?;
+        Some(next.saturating_duration_since(now))
     }
 
     /// An answer only for you came at `now`: the channel it's in.
@@ -182,6 +331,10 @@ impl Interactions {
             InteractionTarget::Component { message, .. } => Some(message),
             _ => None,
         });
+        let place = pending.and_then(|p| match &p.target {
+            InteractionTarget::WidgetButton(button) => Some(button.place()),
+            _ => None,
+        });
         let kept = inner.ephemeral.entry(channel).or_default();
         if kept.len() == EPHEMERAL_KEPT {
             kept.pop_front();
@@ -191,6 +344,7 @@ impl Interactions {
             message: e.message,
             cause,
             under,
+            place,
             until: now + CARD_LIFETIME,
         });
         channel
@@ -347,28 +501,19 @@ impl ClientHandle {
         Ok(self.shared.api.widgets(channel).await?)
     }
 
-    /// Press button `custom_id` (shown as `label`) in `widget`, shown in `channel`. Its
-    /// state shows under [`InteractionTarget::WidgetButton`].
-    pub async fn press_widget(
-        &self,
-        channel: ChannelId,
-        widget: &WidgetDto,
-        custom_id: &str,
-        label: &str,
-    ) -> Result<()> {
+    /// Press `button` (shown as `label`), which `bot` answers. Its state shows under
+    /// [`InteractionTarget::WidgetButton`].
+    pub async fn press_widget(&self, button: WidgetButton, bot: &str, label: &str) -> Result<()> {
         let req = InteractRequest::WidgetButton {
-            installation_id: widget.installation_id,
-            widget_id: widget.widget_id.clone(),
-            custom_id: custom_id.to_owned(),
+            installation_id: button.installation,
+            widget_id: button.widget.clone(),
+            custom_id: button.custom_id.clone(),
+            row: button.row.clone(),
         };
+        let channel = button.channel;
         let what = Use {
-            target: InteractionTarget::WidgetButton {
-                channel,
-                installation: widget.installation_id,
-                widget: widget.widget_id.clone(),
-                custom_id: custom_id.to_owned(),
-            },
-            bot: widget.bot.display_name.clone(),
+            target: InteractionTarget::WidgetButton(button),
+            bot: bot.to_owned(),
             cause: format!("You pressed {label}"),
         };
         self.interact(channel, what, req).await
@@ -383,21 +528,82 @@ impl ClientHandle {
                     .started(started.interaction_id, what, channel, Instant::now())
             }
             Err(e) => {
+                let e = ClientError::from(e);
+                // Something with buttons changed under the click: the bot wasn't asked, so
+                // it isn't one that didn't answer.
+                let not_there = matches!(e, ClientError::NotFound);
+                if not_there && matches!(what.target, InteractionTarget::WidgetButton(_)) {
+                    return Err(e);
+                }
                 sh.interactions
                     .refused(what.target, channel, what.bot, Instant::now());
                 changed(&sh.events, channel);
-                return Err(e.into());
+                return Err(e);
             }
         }
         changed(&sh.events, channel);
         Ok(())
     }
 
+    /// As if you had pressed `button` of `bot` just now, and with `answer` it answered only
+    /// you, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_pressed(&self, button: WidgetButton, bot: &str, answer: Option<MessageDto>) {
+        let (id, now, channel) = (InteractionId::new(), Instant::now(), button.channel);
+        let what = Use {
+            cause: format!("You pressed {}", button.custom_id),
+            target: InteractionTarget::WidgetButton(button),
+            bot: bot.to_owned(),
+        };
+        let interactions = &self.shared.interactions;
+        interactions.started(id, what, channel, now);
+        if let Some(message) = answer {
+            let answer = EphemeralMessage {
+                interaction_id: id,
+                message,
+            };
+            interactions.ephemeral(answer, now);
+            interactions.answered(id);
+        }
+    }
+
+    /// As if you had pressed `button` of `bot`, and it had said just now that it needs longer.
+    #[cfg(feature = "testing")]
+    pub fn pretend_at_work(&self, button: WidgetButton, bot: &str) {
+        self.pretend_pressed(button.clone(), bot, None);
+        let mut inner = self.shared.interactions.lock();
+        let target = InteractionTarget::WidgetButton(button);
+        for pending in inner.pending.values_mut().filter(|p| p.target == target) {
+            pending.at_work = true;
+            pending.deadline = Instant::now() + Duration::from_secs(LATER_SECONDS.into());
+        }
+    }
+
+    /// As if a bot had answered only you just now, not to a press: to a command, say.
+    #[cfg(feature = "testing")]
+    pub fn pretend_answered(&self, message: MessageDto) {
+        let answer = EphemeralMessage {
+            interaction_id: InteractionId::new(),
+            message,
+        };
+        self.shared.interactions.ephemeral(answer, Instant::now());
+    }
+
     /// How the latest interaction started at `target` is going, while it's shown: ask
-    /// again after [`ClientEvent::InteractionsChanged`], after [`WAIT_FOR_ANSWER`] (it
-    /// may have failed) and after [`FAILED_SHOWN`] more (it's gone).
+    /// again after [`ClientEvent::InteractionsChanged`], and after
+    /// [`Self::next_interaction_change`] (it may have failed, or be gone).
     pub fn interaction(&self, target: &InteractionTarget) -> Option<PendingView> {
         self.shared.interactions.state_of(target, Instant::now())
+    }
+
+    /// The bot that needs longer for your press on `place`, a widget or panel, while it does.
+    pub fn working_on(&self, place: &PanelKey) -> Option<String> {
+        self.shared.interactions.working_on(place, Instant::now())
+    }
+
+    /// How long until an interaction shown somewhere changes by itself, if any is.
+    pub fn next_interaction_change(&self) -> Option<Duration> {
+        self.shared.interactions.next_change(Instant::now())
     }
 
     /// Bots' answers only you see in `channel`, to show now: the newest
@@ -541,9 +747,139 @@ mod tests {
 
         let answered = InteractionId::new();
         i.started(answered, used(button(m)), ch, t0);
-        assert_eq!(i.answered(answered), Some(ch));
+        assert_eq!(i.answered(answered), Some((ch, button(m))));
         assert_eq!(state(&i, &button(m), t0), None);
         assert_eq!(i.answered(answered), None, "once");
+    }
+
+    #[test]
+    fn a_bot_at_work_has_longer_and_fails_after_that() {
+        let i = Interactions::default();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let second = Duration::from_secs(1);
+        let id = InteractionId::new();
+        assert_eq!(i.next_change(t0), None);
+        i.started(id, used(button(m)), ch, t0);
+        assert_eq!(i.next_change(t0), Some(WAIT_FOR_ANSWER));
+        assert!(!i.state_of(&button(m), t0).unwrap().at_work);
+
+        assert_eq!(i.at_work(InteractionId::new(), 118, t0), None, "not ours");
+        let said = t0 + 2 * second;
+        assert_eq!(i.at_work(id, 118, said), Some(ch));
+        let view = |at| i.state_of(&button(m), at).map(|p| (p.state, p.at_work));
+        let long = t0 + 119 * second;
+        assert_eq!(view(long), Some((InteractionState::Waiting, true)));
+        assert_eq!(i.next_change(long), Some(2 * second));
+        let late = said + 119 * second;
+        assert_eq!(view(late), Some((InteractionState::Failed, false)));
+        assert_eq!(i.next_change(late), Some(FAILED_SHOWN));
+        assert_eq!(view(late + FAILED_SHOWN), None);
+        assert_eq!(i.next_change(late + FAILED_SHOWN), None);
+
+        // Whatever a server says, it isn't for ever.
+        let id = InteractionId::new();
+        i.started(id, used(button(m)), ch, t0);
+        i.at_work(id, u32::MAX, t0);
+        assert!(i.next_change(t0).unwrap() <= 121 * second);
+    }
+
+    /// The gateway may be quicker than the answer to the press itself.
+    #[test]
+    fn what_a_bot_said_before_the_press_was_confirmed_counts() {
+        let i = Interactions::default();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let id = InteractionId::new();
+        assert_eq!(i.at_work(id, 118, t0), None);
+        i.started(id, used(button(m)), ch, t0);
+        let view = i.state_of(&button(m), t0 + 2 * WAIT_FOR_ANSWER).unwrap();
+        assert_eq!(
+            (view.state, view.at_work),
+            (InteractionState::Waiting, true)
+        );
+
+        let id = InteractionId::new();
+        assert_eq!(i.at_work(id, 118, t0), None);
+        assert_eq!(i.answered(id), None);
+        i.started(id, used(button(m)), ch, t0);
+        assert_eq!(state(&i, &button(m), t0), None, "it's answered already");
+
+        let id = InteractionId::new();
+        assert_eq!(i.answered(id), None);
+        assert_eq!(i.at_work(id, 118, t0), None, "its frame was slower");
+        i.started(id, used(button(m)), ch, t0);
+        assert_eq!(state(&i, &button(m), t0), None);
+
+        // Mostly it's about something used on another device: not kept for long.
+        for _ in 0..100 {
+            i.answered(InteractionId::new());
+        }
+        assert!(i.lock().early.len() <= EARLY_KEPT);
+    }
+
+    /// Used again, or after a reconnect, the first doesn't show any more. Its answer still
+    /// says what it answers.
+    #[test]
+    fn a_late_answer_says_what_it_answers_whatever_came_between() {
+        let t0 = Instant::now();
+        for used_again in [true, false] {
+            let i = Interactions::default();
+            let (ch, m) = (ChannelId::new(), MessageId::new());
+            let answer = ephemeral(ch, "Here it is.");
+            let slow = answer.interaction_id;
+            i.started(slow, used(button(m)), ch, t0);
+            i.at_work(slow, 118, t0);
+            if used_again {
+                let quick = InteractionId::new();
+                i.started(quick, used(button(m)), ch, t0);
+                assert!(!i.state_of(&button(m), t0).unwrap().at_work);
+                assert!(i.answered(quick).is_some());
+            } else {
+                assert_eq!(i.reconnected(), [ch]);
+            }
+            assert_eq!(state(&i, &button(m), t0), None);
+            assert_eq!(i.next_change(t0), None);
+            let late = t0 + 60 * Duration::from_secs(1);
+            i.ephemeral(answer, late);
+            let cards = i.cards(ch, late, false);
+            assert_eq!(cards[0].under, Some(m), "used again: {used_again}");
+            assert!(cards[0].cause.is_some());
+            assert_eq!(i.answered(slow), None, "it takes nobody anywhere");
+        }
+    }
+
+    #[test]
+    fn after_a_reconnect_only_what_a_bot_was_at_work_on_stops_showing() {
+        let i = Interactions::default();
+        let (ch, slow, quick) = (ChannelId::new(), MessageId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let id = InteractionId::new();
+        i.started(id, used(button(slow)), ch, t0);
+        i.started(InteractionId::new(), used(button(quick)), ch, t0);
+        i.at_work(id, 118, t0);
+        assert_eq!(i.reconnected(), [ch]);
+        assert_eq!(state(&i, &button(slow), t0), None);
+        assert_eq!(
+            state(&i, &button(quick), t0),
+            Some(InteractionState::Waiting)
+        );
+    }
+
+    /// As in an app from before `later`, where "didn't answer" shows after four seconds.
+    #[test]
+    fn an_answer_after_it_counted_as_failed_still_shows() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let answer = ephemeral(ch, "Here it is.");
+        let id = answer.interaction_id;
+        i.started(id, used(button(m)), ch, t0);
+        let late = t0 + Duration::from_secs(60);
+        assert_eq!(state(&i, &button(m), late), None);
+        i.ephemeral(answer, late);
+        i.answered(id);
+        assert_eq!(bodies(i.cards(ch, late, false)), ["Here it is."]);
     }
 
     #[test]
@@ -664,6 +1000,25 @@ mod tests {
         i.ephemeral(ephemeral(ch, "unknown"), t0);
         let under: Vec<_> = i.cards(ch, t0, false).iter().map(|c| c.under).collect();
         assert_eq!(under, [Some(m), None, None], "a command's has no message");
+    }
+
+    #[test]
+    fn an_answer_to_a_panels_button_knows_the_panel() {
+        let i = Interactions::default();
+        let (t0, ch) = (Instant::now(), ChannelId::new());
+        let press = WidgetButton {
+            channel: ch,
+            installation: InstallationId::new(),
+            widget: "scores".into(),
+            custom_id: "rules".into(),
+            row: None,
+        };
+        let answer = ephemeral(ch, "First to 11.");
+        let target = InteractionTarget::WidgetButton(press.clone());
+        i.started(answer.interaction_id, used(target), ch, t0);
+        i.ephemeral(answer, t0);
+        let shown = i.cards(ch, t0, false).remove(0);
+        assert_eq!((shown.under, shown.place), (None, Some(press.place())));
     }
 
     #[test]

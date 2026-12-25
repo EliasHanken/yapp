@@ -1,0 +1,564 @@
+//! Lives the story again: the owner makes the community, everyone signs up with an
+//! invite, and each says their lines in the order they were said, through the public API.
+//!
+//! **What the API can't do, and what does it instead:** the very first account needs the
+//! operator's `yapp-server admin create-user` (scripts/lab.sh), and nothing may say that it
+//! was written two weeks ago ([`crate::backdate`]).
+
+use std::collections::HashMap;
+
+use anyhow::{Context as _, Result, anyhow};
+use reqwest::Method;
+use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
+use yapp_domain::{
+    ChannelId, ChannelKind, ClientMessageId, MessageId, PollChoice, Presence, RemindBefore, Role,
+    RoleId, SectionId, Seq, WorkspaceId,
+};
+use yapp_protocol::channel_events::{
+    EventInput, EventTimeDto, GoingRequest, InterestRequest, NewEvent,
+};
+use yapp_protocol::forum::CreatePostRequest;
+use yapp_protocol::http::{
+    CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, FollowedThreadsResponse,
+    ListWorkspacesResponse, MarkReadRequest, MessageDto, PostMessageRequest, RegisterRequest,
+    SetPresenceRequest, SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
+};
+use yapp_protocol::inbox::{InboxResponse, SetInboxDoneRequest};
+use yapp_protocol::look::{BannerDto, IconDto, LookDto};
+use yapp_protocol::polls::NewPoll;
+use yapp_protocol::roles::{CreateRoleRequest, RoleDto};
+use yapp_protocol::sections::{PlaceChannelRequest, SectionDto, SectionNameRequest};
+use yapp_protocol::soundboard::SetSoundboardRequest;
+use yapp_protocol::welcome::SetWelcomeRequest;
+
+use crate::api::{Api, Session};
+use crate::backdate::{self, Said};
+use crate::story::{Channel, Event, Look, Message, Now, Person, Reply, Story};
+
+/// How far back everyone has read: what came after is new when the app opens.
+const UNREAD: Duration = Duration::HOUR;
+/// The clocks the event is written for.
+const EVENT_ZONE: &str = "Europe/London";
+
+/// `password-<name>-dev`, as the demo accounts have.
+pub fn password(name: &str) -> String {
+    format!("password-{name}-dev")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// So many messages were said, replies included.
+    Seeded(usize),
+    AlreadyThere,
+}
+
+/// Seed `story` on `server`, whose database is `db`. The owner's account must be there
+/// and an instance admin, and nobody else's of this story.
+pub async fn seed(server: &str, db: &PgPool, story: &Story, now: Now) -> Result<Outcome> {
+    let api = Api::new(server)?;
+    let owner = story.owner();
+    let owner = api.login(&owner.name, &password(&owner.name)).await?;
+    if community(&owner, story).await?.is_some() {
+        return Ok(Outcome::AlreadyThere);
+    }
+    let began = backdate::clock(db).await?;
+    let mut town = Town::make(api, owner, story, now).await?;
+    town.live().await?;
+    town.catch_up().await?;
+    backdate::backdate(db, began, &town.said).await?;
+    Ok(Outcome::Seeded(town.said.len()))
+}
+
+/// The story's community, if `session`'s person is in it.
+pub async fn community(session: &Session, story: &Story) -> Result<Option<WorkspaceDto>> {
+    let all: ListWorkspacesResponse = session.get(&["v1", "workspaces"]).await?;
+    let mut all = all.workspaces.into_iter();
+    Ok(all.find(|w| w.name == story.community.name))
+}
+
+/// The community while it's made.
+struct Town<'a> {
+    story: &'a Story,
+    now: Now,
+    workspace: String,
+    people: HashMap<&'a str, Session>,
+    channels: HashMap<&'a str, ChannelId>,
+    /// The messages a later one answers.
+    named: HashMap<&'a str, MessageId>,
+    said: Vec<Said>,
+    /// The newest message of each channel that everyone has read.
+    read: HashMap<&'a str, Seq>,
+}
+
+/// Something someone says in a channel, not in a thread.
+enum Line<'a> {
+    Message(&'a Message),
+    Event(&'a Event),
+    /// In the thread under the message with this place in the story.
+    Reply(usize, &'a Message, &'a Reply),
+}
+
+impl<'a> Town<'a> {
+    /// The place itself: people, roles, channels, sections.
+    async fn make(api: Api, owner: Session, story: &'a Story, now: Now) -> Result<Town<'a>> {
+        let req = CreateWorkspaceRequest {
+            name: story.community.name.clone(),
+            template: None,
+            look: Some(look(&story.community.look)),
+        };
+        let made: CreateWorkspaceResponse = owner.post(&["v1", "workspaces"], &req).await?;
+        let workspace = made.workspace;
+        let mut town = Town {
+            story,
+            now,
+            workspace: workspace.id.to_string(),
+            people: HashMap::from([(story.owner().name.as_str(), owner)]),
+            channels: HashMap::new(),
+            named: HashMap::new(),
+            said: Vec::new(),
+            read: HashMap::new(),
+        };
+        town.sign_everyone_up(&api, workspace.id).await?;
+        town.give_roles().await?;
+        town.make_channels(&workspace).await?;
+        town.write_welcome().await?;
+        town.add_sounds().await?;
+        Ok(town)
+    }
+
+    async fn write_welcome(&self) -> Result<()> {
+        let welcome = &self.story.community.welcome;
+        let to_do = welcome.suggested.iter();
+        let to_do = to_do.map(|s| (self.channels[s.channel.as_str()], s.to_do.clone()));
+        let req = SetWelcomeRequest {
+            description: welcome.description.clone(),
+            rules: String::new(),
+            suggested: to_do.clone().map(|(channel, _)| channel).collect(),
+            to_do: Some(to_do.collect()),
+        };
+        let path = ["v1", "workspaces", &self.workspace, "welcome"];
+        self.owner().put(&path, &req).await
+    }
+
+    async fn add_sounds(&self) -> Result<()> {
+        let path = ["v1", "workspaces", &self.workspace, "sounds"];
+        for sound in &self.story.sounds {
+            let label = [("name", &sound.name), ("emoji", &sound.emoji)];
+            (self.owner().upload(&path, &label, sound.bytes()?).await)
+                .with_context(|| format!("adding the sound {}", sound.name))?;
+        }
+        // Off until whoever runs a place wants it.
+        let path = ["v1", "workspaces", &self.workspace, "soundboard"];
+        let on = SetSoundboardRequest { enabled: true };
+        self.owner().put(&path, &on).await
+    }
+
+    fn owner(&self) -> &Session {
+        self.person(&self.story.owner().name)
+    }
+
+    /// Checked: the story names only its own people.
+    fn person(&self, name: &str) -> &Session {
+        &self.people[name]
+    }
+
+    async fn sign_everyone_up(&mut self, api: &Api, workspace: WorkspaceId) -> Result<()> {
+        let others = u32::try_from(self.story.people.len() - 1)?;
+        let req = CreateInviteRequest {
+            workspace_id: Some(workspace),
+            max_uses: Some(others),
+            expires_in_hours: Some(1),
+        };
+        let invite: CreateInviteResponse = self.owner().post(&["v1", "invites"], &req).await?;
+        for person in &self.story.people {
+            if person.role != Role::Owner {
+                let req = RegisterRequest {
+                    invite: invite.code.clone(),
+                    username: person.name.clone(),
+                    display_name: person.shown.clone(),
+                    password: password(&person.name),
+                };
+                let session = api.register(&req).await?;
+                self.people.insert(&person.name, session);
+            }
+            self.introduce(person).await?;
+        }
+        Ok(())
+    }
+
+    /// Fill in someone's profile.
+    async fn introduce(&self, person: &Person) -> Result<()> {
+        let req = UpdateProfileRequest {
+            display_name: Some(person.shown.clone()),
+            bio: person.bio.clone(),
+            status_text: person.status.clone().map(Some),
+            colour: person.colour.map(Some),
+            ..UpdateProfileRequest::default()
+        };
+        let path = ["v1", "account", "profile"];
+        let me = self.person(&person.name);
+        me.send(Method::PATCH, &path, Some(&req)).await?;
+        if person.presence == Presence::Online {
+            return Ok(());
+        }
+        let req = SetPresenceRequest {
+            presence: person.presence,
+        };
+        me.put(&["v1", "account", "presence"], &req).await
+    }
+
+    async fn give_roles(&self) -> Result<()> {
+        let owner = self.owner();
+        let mut own: HashMap<&str, RoleId> = HashMap::new();
+        for role in &self.story.roles {
+            let req = CreateRoleRequest {
+                name: role.name.clone(),
+                icon: role.icon,
+                colour: Some(role.colour),
+                mentionable: true,
+                switches: role.switches.clone(),
+            };
+            let path = ["v1", "workspaces", &self.workspace, "roles"];
+            let made: RoleDto = owner.post(&path, &req).await?;
+            own.insert(&role.name, made.id);
+        }
+        for person in &self.story.people {
+            let id = self.person(&person.name).user.to_string();
+            let member = ["v1", "workspaces", &self.workspace, "members", &id];
+            if !matches!(person.role, Role::Owner | Role::Member) {
+                let req = SetRoleRequest { role: person.role };
+                owner.put(&[&member[..], &["role"]].concat(), &req).await?;
+            }
+            for role in &person.roles {
+                let role = own[role.as_str()].to_string();
+                owner
+                    .set(&[&member[..], &["roles", &role]].concat())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn make_channels(&mut self, workspace: &WorkspaceDto) -> Result<()> {
+        for channel in &self.story.channels {
+            // The workspace came with one.
+            let there = workspace.channels.iter().find(|c| c.name == channel.name);
+            let id = match there {
+                Some(there) => there.id,
+                None => self.make_channel(channel).await?,
+            };
+            if let Some(topic) = &channel.topic {
+                let req = SetTopicRequest {
+                    topic: topic.clone(),
+                };
+                let path = ["v1", "channels", &id.to_string(), "topic"];
+                self.owner_of(channel).put(&path, &req).await?;
+            }
+            self.channels.insert(&channel.name, id);
+        }
+        for section in &self.story.sections {
+            let req = SectionNameRequest {
+                name: section.name.clone(),
+            };
+            let path = ["v1", "workspaces", &self.workspace, "sections"];
+            let made: SectionDto = self.owner().post(&path, &req).await?;
+            for name in &section.channels {
+                self.place(name, made.id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Who runs `channel`: the owner can't see into a private one they aren't in.
+    fn owner_of(&self, channel: &Channel) -> &Session {
+        let owner = &self.story.owner().name;
+        match &channel.only {
+            Some(only) if !only.contains(owner) => self.person(&only[0]),
+            _ => self.owner(),
+        }
+    }
+
+    async fn make_channel(&self, channel: &Channel) -> Result<ChannelId> {
+        let kind = match channel.only {
+            Some(_) => ChannelKind::Private,
+            None => ChannelKind::Public,
+        };
+        let req = CreateChannelRequest {
+            name: channel.name.clone(),
+            kind,
+            medium: channel.medium,
+        };
+        let path = ["v1", "workspaces", &self.workspace, "channels"];
+        let maker = self.owner_of(channel);
+        let made: CreateChannelResponse = maker.post(&path, &req).await?;
+        let id = made.channel.id;
+        for name in channel.only.iter().flatten() {
+            let user = self.person(name).user;
+            if user != maker.user {
+                let (id, user) = (id.to_string(), user.to_string());
+                let path = ["v1", "channels", &id, "members", &user];
+                maker.set(&path).await?;
+            }
+        }
+        Ok(id)
+    }
+
+    async fn place(&self, name: &str, section: SectionId) -> Result<()> {
+        let channel = (self.story.channel(name)).with_context(|| format!("no #{name}"))?;
+        let id = self.channels[name].to_string();
+        let req = PlaceChannelRequest {
+            section: Some(section),
+            before: None,
+        };
+        let path = ["v1", "channels", &id, "place"];
+        self.owner_of(channel).put(&path, &req).await
+    }
+
+    /// Two weeks, in the order they happened.
+    async fn live(&mut self) -> Result<()> {
+        let story = self.story;
+        let mut lines: Vec<(OffsetDateTime, Line<'a>)> = Vec::new();
+        lines.push((self.now.moment(story.event.at), Line::Event(&story.event)));
+        for (place, m) in story.messages.iter().enumerate() {
+            lines.push((self.now.moment(m.at), Line::Message(m)));
+            for reply in &m.thread {
+                lines.push((self.now.moment(reply.at), Line::Reply(place, m, reply)));
+            }
+        }
+        // Stable: what was said in the same minute stays in the story's order.
+        lines.sort_by_key(|(at, _)| *at);
+        let mut roots: HashMap<usize, MessageId> = HashMap::new();
+        for (at, line) in lines {
+            let sent = match line {
+                Line::Message(m) => {
+                    let sent = self.say(m).await?;
+                    let place = story
+                        .messages
+                        .iter()
+                        .position(|other| std::ptr::eq(other, m));
+                    roots.extend(place.map(|place| (place, sent.id)));
+                    sent
+                }
+                Line::Event(e) => self.hold(e).await?,
+                Line::Reply(place, m, reply) => {
+                    let root = roots[&place];
+                    self.reply(m, root, reply).await?
+                }
+            };
+            let id = sent.id;
+            self.said.push(Said { id, at });
+            let channel = match line {
+                Line::Message(m) => m.channel.as_str(),
+                Line::Event(e) => e.channel.as_str(),
+                Line::Reply(..) => continue,
+            };
+            if let Some(seq) = sent.seq
+                && at < self.now.0 - UNREAD
+            {
+                self.read.insert(channel, seq);
+            }
+        }
+        Ok(())
+    }
+
+    async fn say(&mut self, m: &'a Message) -> Result<MessageDto> {
+        let channel = self.channels[m.channel.as_str()].to_string();
+        let by = self.person(&m.by);
+        let sent: MessageDto = match &m.title {
+            Some(title) => {
+                let req = CreatePostRequest {
+                    client_message_id: ClientMessageId::new(),
+                    title: title.clone(),
+                    body: m.text.clone(),
+                    attachment_ids: Vec::new(),
+                    reply_to: None,
+                    gif: None,
+                };
+                by.post(&["v1", "channels", &channel, "posts"], &req).await
+            }
+            None => {
+                let req = PostMessageRequest {
+                    reply_to: m.re.as_deref().map(|re| self.named[re]),
+                    poll: m.poll.as_ref().map(|poll| NewPoll {
+                        question: poll.question.clone(),
+                        options: poll.options.clone(),
+                        choice: PollChoice::default(),
+                        ends_in_secs: None,
+                    }),
+                    ..words(&m.text)
+                };
+                by.post(&["v1", "channels", &channel, "messages"], &req)
+                    .await
+            }
+        }
+        .with_context(|| format!("{}: {:?}", m.by, m.text))?;
+        if let Some(id) = &m.id {
+            self.named.insert(id, sent.id);
+        }
+        self.respond(&channel, m, &sent).await?;
+        Ok(sent)
+    }
+
+    /// The reactions to `m`, and its votes.
+    async fn respond(&self, channel: &str, m: &Message, sent: &MessageDto) -> Result<()> {
+        let id = sent.id.to_string();
+        let message = ["v1", "channels", channel, "messages", &id];
+        for (emoji, people) in &m.reactions {
+            for name in people {
+                let path = [&message[..], &["reactions", emoji]].concat();
+                self.person(name).set(&path).await?;
+            }
+        }
+        if let Some(poll) = &m.poll {
+            let options = &sent
+                .poll
+                .as_ref()
+                .context("a poll without its poll")?
+                .options;
+            for (name, option) in &poll.votes {
+                let option = options[*option].id.to_string();
+                let path = [&message[..], &["poll", "votes", &option]].concat();
+                self.person(name).set(&path).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn reply(&self, m: &Message, root: MessageId, reply: &Reply) -> Result<MessageDto> {
+        let channel = self.channels[m.channel.as_str()].to_string();
+        let req = PostMessageRequest {
+            thread_root: Some(root),
+            ..words(&reply.text)
+        };
+        let path = ["v1", "channels", &channel, "messages"];
+        self.person(&reply.by)
+            .post(&path, &req)
+            .await
+            .with_context(|| format!("{}: {:?}", reply.by, reply.text))
+    }
+
+    async fn hold(&self, e: &Event) -> Result<MessageDto> {
+        let channel = self.channels[e.channel.as_str()].to_string();
+        let starts = self.now.moment(e.starts);
+        let req = NewEvent {
+            client_message_id: ClientMessageId::new(),
+            event: EventInput {
+                name: e.name.clone(),
+                text: e.text.clone(),
+                starts: EventTimeDto {
+                    day: starts.date(),
+                    clock: starts.time(),
+                    zone: EVENT_ZONE.to_owned(),
+                },
+                minutes: e.minutes,
+                voice_channel: Some(self.channels[e.room.as_str()]),
+            },
+        };
+        let events = ["v1", "channels", &channel, "events"];
+        let sent: MessageDto = self.person(&e.by).post(&events, &req).await?;
+        let event = sent.event.as_ref().context("an event without its event")?;
+        let date = event.dates.first().context("an event without a date")?;
+        let (id, day) = (event.id.to_string(), starts.date().to_string());
+        for name in &e.interested {
+            let req = InterestRequest {
+                interested: true,
+                remind: RemindBefore::default(),
+            };
+            let path = [&events[..], &[&id, "interest"]].concat();
+            self.person(name).put(&path, &req).await?;
+        }
+        for name in &e.going {
+            let req = GoingRequest {
+                going: true,
+                starts_at: date.starts_at,
+            };
+            let path = [&events[..], &[&id, "going", &day]].concat();
+            self.person(name).put(&path, &req).await?;
+        }
+        Ok(sent)
+    }
+
+    /// Everyone has read all but the last hour, and is done with what needed them before.
+    async fn catch_up(&self) -> Result<()> {
+        let old: Vec<MessageId> = (self.said.iter())
+            .filter(|said| said.at < self.now.0 - UNREAD)
+            .map(|said| said.id)
+            .collect();
+        for person in &self.story.people {
+            let me = self.person(&person.name);
+            for channel in &self.story.channels {
+                let read = self.read.get(channel.name.as_str());
+                let (Some(seq), true) = (read, self.story.reads(&person.name, channel)) else {
+                    continue;
+                };
+                let id = self.channels[channel.name.as_str()].to_string();
+                let req = MarkReadRequest { seq: *seq };
+                me.put(&["v1", "channels", &id, "read"], &req).await?;
+            }
+            let threads: FollowedThreadsResponse = me.get(&["v1", "account", "threads"]).await?;
+            for root in threads.threads.into_iter().map(|t| t.root) {
+                let (channel, id) = (root.channel_id.to_string(), root.id.to_string());
+                let seq = root
+                    .thread
+                    .context("a thread without its summary")?
+                    .last_seq;
+                let path = ["v1", "channels", &channel, "threads", &id, "read"];
+                me.put(&path, &MarkReadRequest { seq }).await?;
+            }
+            let inbox: InboxResponse = me.get(&["v1", "inbox"]).await?;
+            let ids = inbox.items.iter().map(|i| i.message.id);
+            let message_ids: Vec<MessageId> = ids.filter(|id| old.contains(id)).collect();
+            if !message_ids.is_empty() {
+                let done = SetInboxDoneRequest {
+                    message_ids,
+                    done: true,
+                };
+                me.put(&["v1", "inbox", "done"], &done).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn look(look: &Look) -> LookDto {
+    LookDto {
+        colour: Some(look.colour),
+        shape: Some(look.shape),
+        icon: IconDto::Emoji {
+            emoji: look.emoji.clone(),
+        },
+        banner: match look.banner {
+            true => BannerDto::Drawn,
+            false => BannerDto::None,
+        },
+    }
+}
+
+/// `text` as a message of its own.
+pub fn words(text: &str) -> PostMessageRequest {
+    PostMessageRequest {
+        client_message_id: ClientMessageId::new(),
+        body: text.to_owned(),
+        attachment_ids: Vec::new(),
+        reply_to: None,
+        gif: None,
+        thread_root: None,
+        also_in_channel: false,
+        poll: None,
+        silent: false,
+        thread_read_seq: None,
+    }
+}
+
+/// Channel `name` of the story's community, as `session`'s person sees it.
+pub async fn channel_named(session: &Session, story: &Story, name: &str) -> Result<ChannelId> {
+    let community = community(session, story).await?;
+    let community = community.context("the lab isn't seeded")?;
+    let mut channels = community.channels.into_iter();
+    let found = channels.find(|c| c.name == name);
+    found
+        .map(|c| c.id)
+        .ok_or_else(|| anyhow!("there's no #{name} here"))
+}

@@ -96,7 +96,7 @@ pub enum ButtonStyle {
 }
 
 impl ButtonStyle {
-    fn is_secondary(&self) -> bool {
+    pub(crate) fn is_secondary(&self) -> bool {
         *self == ButtonStyle::Secondary
     }
 }
@@ -278,11 +278,15 @@ pub enum InteractRequest {
         custom_id: String,
         value: String,
     },
-    /// Press button `custom_id` in an app's widget in this channel (M3 slice 6).
+    /// Press button `custom_id` in an app's widget in this channel (M3 slice 6), or on its
+    /// panel there ([`crate::panels`]), whose id is then `widget_id`.
     WidgetButton {
         installation_id: InstallationId,
         widget_id: String,
         custom_id: String,
+        /// The row it's on, if it's a row's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
 }
 
@@ -333,10 +337,17 @@ pub enum InteractionAction {
         custom_id: String,
         value: String,
     },
-    /// Pressed button `custom_id` in widget `widget_id` in the channel (M3 slice 6).
+    /// Pressed button `custom_id` in widget or panel `widget_id` in the channel (M3 slice 6).
     WidgetButton {
         widget_id: String,
         custom_id: String,
+        /// The row it's on, if it's a row's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
+        /// They may look at it, but not use commands in the channel. An answer
+        /// for the channel is refused (`private_only`), one for them alone isn't.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_only: bool,
     },
     /// Something a newer server lets people do: answered by no handler. Never sent.
     #[serde(other)]
@@ -346,7 +357,8 @@ pub enum InteractionAction {
 /// `POST /v1/bot/interactions/{id}/answer` (`commands`): answer once. With a `body`, a
 /// message: in the channel (it may carry components), or with `ephemeral` only to the
 /// person, never stored and never sent to anyone else (text only). Without one, the
-/// click is just acknowledged (say, after editing the message it was on).
+/// click is just acknowledged (say, after editing the message it was on). `later` alone
+/// asks for more time first (`answer.later.v1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotAnswerRequest {
@@ -356,7 +368,19 @@ pub struct BotAnswerRequest {
     pub components: Vec<ComponentDto>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// Take the person who pressed to this message, if they're still on the panel they
+    /// pressed on (`panels.v1`). Only with a message in the channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_there: bool,
+    /// This isn't the answer yet: it takes longer, up to [`LATER_SECONDS`] from the use
+    /// (`answer.later.v1`). Nothing else may be said with it. Once: said again, it changes
+    /// nothing. A bot reached by webhook answers that with `200` first, and works on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub later: bool,
 }
+
+/// How long a bot that said `later` has, from when someone used it.
+pub const LATER_SECONDS: u32 = 120;
 
 impl BotAnswerRequest {
     /// Whether it only acknowledges: no message, to anyone.
@@ -366,10 +390,17 @@ impl BotAnswerRequest {
 }
 
 /// The answer to [`BotAnswerRequest`]: the message posted in the channel, if it was.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotAnswerResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<BotMessageDto>,
+    /// To `later`: the answer must be in by then.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expires_at: Option<OffsetDateTime>,
 }
 
 /// What the `message.ephemeral` gateway frame carries: a bot's answer only you see.

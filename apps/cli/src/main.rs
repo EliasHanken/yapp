@@ -16,13 +16,19 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use panel_helper::{shown, terminal_safe};
 use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use url::Url;
 use yapp_app_manifest::ManifestId;
 use yapp_client_core::cache::{DeliveryState, MessageView};
+use yapp_client_core::paths::instance_dir;
 use yapp_client_core::server_address::read_with_path;
-use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
+use yapp_client_core::{
+    ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, LeftHere,
+};
 use yapp_domain::ChannelId;
 
 #[derive(Parser)]
@@ -32,7 +38,8 @@ struct Cli {
     /// and http:// only for a server on this computer.
     #[arg(long, env = "YAPP_SERVER", default_value = "http://127.0.0.1:7171", value_parser = read_with_path)]
     server: Url,
-    /// Where accounts' caches and sessions live (default: the platform data directory).
+    /// Where accounts' caches and sessions live (default: `yapp-cli` in the platform's data
+    /// directory).
     #[arg(long, env = "YAPP_DATA_DIR")]
     data_dir: Option<PathBuf>,
     /// How long to wait for the server before giving up or using cached data.
@@ -132,12 +139,18 @@ fn state_name(s: &DeliveryState) -> &'static str {
     }
 }
 
+/// Beside the app's folder and not in it: signed in apart, neither ever takes what the
+/// other keeps.
+const OWN_FOLDER: &str = "yapp-cli";
+/// The app's, where older versions of this program kept their sign-in too.
+const APPS_FOLDER: &str = "yapp";
+
 fn config(cli: &Cli) -> Result<ClientConfig> {
     let data_dir = match &cli.data_dir {
         Some(d) => d.clone(),
         None => dirs::data_dir()
             .context("no platform data directory; pass --data-dir")?
-            .join("yapp"),
+            .join(OWN_FOLDER),
     };
     let mut c = ClientConfig::new(cli.server.clone(), data_dir);
     c.request_timeout = Duration::from_secs(cli.wait_s.clamp(1, 60));
@@ -145,8 +158,36 @@ fn config(cli: &Cli) -> Result<ClientConfig> {
     Ok(c)
 }
 
+/// Until the first login on this server, if a sign-in is saved for it in the app's folder:
+/// that may be this program's from before, or the app's own. So it's left alone.
+fn say_if_moved(cli: &Cli) {
+    let platform = dirs::data_dir().filter(|_| cli.data_dir.is_none());
+    let Some(platform) = platform else { return };
+    let at = |folder| instance_dir(&platform.join(folder), &cli.server);
+    if at(OWN_FOLDER).exists() || !at(APPS_FOLDER).join("session.token").exists() {
+        return;
+    }
+    eprintln!(
+        "note: yapp-cli is signed in apart from the app now. If you were logged in, log in \
+         once more, and sign the old \"YAPP CLI\" out in the app under Settings › Devices. \
+         If the app isn't signed in to that account: \
+         `yapp-cli --server {} --data-dir \"{}\" logout`",
+        shown(&cli.server),
+        platform.join(APPS_FOLDER).display()
+    );
+}
+
+/// The account this CLI is logged in as, if any.
+async fn logged_in(cli: &Cli) -> Result<Option<ClientHandle>> {
+    let found = ClientHandle::restore(config(cli)?).await?;
+    if found.is_none() {
+        say_if_moved(cli);
+    }
+    Ok(found)
+}
+
 async fn restore(cli: &Cli) -> Result<ClientHandle> {
-    ClientHandle::restore(config(cli)?)
+    logged_in(cli)
         .await?
         .ok_or_else(|| anyhow!("not logged in; run `yapp-cli login <username>`"))
 }
@@ -154,7 +195,7 @@ async fn restore(cli: &Cli) -> Result<ClientHandle> {
 /// The username of the account this CLI is logged in as, read from the saved session
 /// (no network needed): a new bot's id starts with it.
 async fn signed_in_username(cli: &Cli) -> Result<String> {
-    let Some(c) = ClientHandle::restore(config(cli)?).await? else {
+    let Some(c) = logged_in(cli).await? else {
         bail!(
             "a bot's id starts with your username: log in first (`yapp-cli login \
              <username>`), or pass --id"
@@ -222,29 +263,6 @@ fn all_rows(c: &ClientHandle, channel: ChannelId) -> Result<Vec<MessageView>> {
     Ok(v.rows(0..v.len())?)
 }
 
-/// Make server-supplied text safe to print to a terminal: control characters and bidi
-/// overrides are shown escaped, and continuation lines are indented so a message body
-/// cannot forge another row.
-fn terminal_safe(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\n' => out.push_str("\n    "),
-            '\t' => out.push('\t'),
-            '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{61c}' => {
-                out.push_str(&c.escape_unicode().to_string());
-            }
-            c if c.is_control() => out.push_str(&c.escape_unicode().to_string()),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// Rows (in seq order) whose seq has not been printed yet; marks them printed.
 fn unprinted<'a>(rows: &'a [MessageView], printed: &mut HashSet<i64>) -> Vec<&'a MessageView> {
     rows.iter()
@@ -292,6 +310,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 Ok(p) => p,
                 Err(_) => rpassword::prompt_password("password: ")?,
             };
+            say_if_moved(&cli);
             let c = login(&cli, username, &password).await?;
             let synced = wait_synced(&c, wait).await?;
             println!("logged in as {}", c.user().username);
@@ -387,12 +406,19 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ReportsChanged { .. }
                         | ClientEvent::VoiceChanged
                         | ClientEvent::VoiceDisconnected { .. }
+                        | ClientEvent::CallLostToRestart { .. }
                         | ClientEvent::CallChanged
                         | ClientEvent::SpeakingChanged
                         | ClientEvent::CallStatsChanged
                         | ClientEvent::VoiceDelaysChanged
                         | ClientEvent::AudioDevicesChanged
                         | ClientEvent::NoiseSuppressionChanged
+                        | ClientEvent::SoundboardPrefsChanged
+                        | ClientEvent::RoomBellsChanged
+                        | ClientEvent::PlaySound(_)
+                        | ClientEvent::SoundPlayed { .. }
+                        | ClientEvent::CallSoundsChanged
+                        | ClientEvent::SoundsChanged { .. }
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
@@ -407,6 +433,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::ScheduledChanged { .. }
                         | ClientEvent::RemindersChanged { .. }
                         | ClientEvent::EventsChanged { .. }
+                        | ClientEvent::GamesChanged
+                        | ClientEvent::GameNowChanged { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
@@ -421,6 +449,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::TypingChanged { .. }
                         | ClientEvent::InteractionsChanged { .. }
                         | ClientEvent::WidgetsChanged { .. }
+                        | ClientEvent::PanelsChanged { .. }
+                        | ClientEvent::PanelChanged { .. }
+                        | ClientEvent::TakeThere { .. }
                         // The channel's own messages only: replies in threads aren't tailed.
                         | ClientEvent::ThreadChanged { .. }
                         | ClientEvent::ThreadFollowsChanged,
@@ -478,13 +509,25 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::App(cmd) => return run_app(&cli, cmd, wait).await,
         Cmd::Mcp => return mcp::run(&cli.server).await,
-        Cmd::Logout => match ClientHandle::restore(config(&cli)?).await? {
-            Some(c) => {
-                c.logout().await?;
-                println!("logged out; local data deleted");
-            }
-            None => println!("not logged in"),
-        },
+        Cmd::Logout => {
+            let left = match logged_in(&cli).await? {
+                Some(c) => c.logout().await.map(Some),
+                None => ClientHandle::logout_ended(config(&cli)?).await,
+            };
+            let said = match left.context("logging out left something here")? {
+                Some(LeftHere::Nothing) => "logged out; local data deleted",
+                Some(LeftHere::SignedInSince) => {
+                    "logged out; local data stays: another copy of YAPP signed in to this \
+                     account since"
+                }
+                Some(LeftHere::ForAnotherClient) => {
+                    "logged out; local data stays: this account is open in another copy of \
+                     YAPP; sign out there too to delete it"
+                }
+                None => "not logged in",
+            };
+            println!("{said}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -528,7 +571,10 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         app::AppCmd::Install { workspace, dir } => {
             let c = restore(cli).await?;
             if !wait_synced(&c, wait).await? {
-                bail!("couldn't reach {}; is the server running?", cli.server);
+                bail!(
+                    "couldn't reach {}; is the server running?",
+                    shown(&cli.server)
+                );
             }
             let done = app::install::install(&c, dir, workspace).await;
             c.shutdown().await;
@@ -539,6 +585,14 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         }
         app::AppCmd::Dev { dir } => {
             return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
+        }
+        app::AppCmd::Check { folder, json } => {
+            return panel_helper::check::run(folder, *json).await;
+        }
+        app::AppCmd::Run { folder, at, link } => {
+            let server = at.as_ref().unwrap_or(&cli.server);
+            let link = link.as_deref().map(|code| (server, code));
+            return panel_helper::run::run(folder, link).await;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -701,11 +755,16 @@ async fn main() -> ExitCode {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            yapp_client_core::may_log,
+        ))
         .init();
     match run(Cli::parse()).await {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            // It can hold words of a server or of a file.
+            eprintln!("error: {}", terminal_safe(&format!("{e:#}")));
             ExitCode::FAILURE
         }
     }
@@ -719,7 +778,7 @@ mod tests {
     use yapp_domain::{Seq, UserId};
     use yapp_protocol::http::UserDto;
 
-    use super::{terminal_safe, unprinted};
+    use super::unprinted;
 
     fn row(seq: i64) -> MessageView {
         MessageView {
@@ -772,23 +831,5 @@ mod tests {
             "backfill + new"
         );
         assert!(unprinted(&[row(2), row(5), row(6), row(7)], &mut printed).is_empty());
-    }
-
-    #[test]
-    fn terminal_safe_neutralises_controls_and_forged_rows() {
-        // OSC 52 clipboard write, CSI colour, bell, bidi override, forged next row.
-        let hostile = "hi\u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[31mred\u{202e}txt.exe\n21 alice: forged";
-        let out = terminal_safe(hostile);
-        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
-        assert!(!out.contains('\u{202e}'));
-        assert!(out.contains("\\u{1b}]52"), "escapes stay visible: {out:?}");
-        assert!(
-            out.contains("\n    21 alice: forged"),
-            "continuation lines are indented: {out:?}"
-        );
-        assert_eq!(
-            terminal_safe("héllo 👋🏽 世界 مرحبا\ttab"),
-            "héllo 👋🏽 世界 مرحبا\ttab"
-        );
     }
 }

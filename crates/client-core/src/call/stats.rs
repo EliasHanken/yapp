@@ -34,6 +34,14 @@ const LOSS: (f32, f32) = (0.01, 0.05);
 /// to twice that: our judgment of where the jitter buffer's added delay is heard.
 const JITTER: (Duration, Duration) = (Duration::from_millis(30), Duration::from_millis(60));
 
+/// After so many samples in a row to which nothing at all came, the connection is dead: three
+/// seconds. While someone is heard, something comes several times a second, silences included.
+const QUIET: u32 = 3;
+/// The same while nobody is, as when you're alone or they're all muted: then there's only the
+/// two ends asking each other whether they're there, every 2 to 2.5 s, and one of those may be
+/// lost on the way.
+const QUIET_WHEN_IDLE: u32 = 6;
+
 /// How often a call is sampled, at most: a sample starts this long after the last ended.
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// Past this an engine isn't answering; the last sample stands.
@@ -121,10 +129,17 @@ pub struct ShareRecovery {
 /// never zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasuredStats {
-    /// To the media server and back; in a direct call, to the other person and back.
+    /// To the media server and back; while they're heard directly, to the other person
+    /// and back.
     pub round_trip: Option<Duration>,
-    /// Which way the audio goes, if the engine knows.
+    /// To the media server and back, whichever way is heard.
+    pub server_round_trip: Option<Duration>,
+    /// Which way what you hear comes, if the engine knows.
     pub path: Option<CallPath>,
+    /// All that has come from the other end so far, sound or not: packets, its answers whether
+    /// it's there, and its asking whether you are. It only ever grows while the connection is
+    /// the same one, and never for long without, however quiet the call. `None`: not known.
+    pub arrived: Option<u64>,
     /// Audio sent, in bits per second, since the last sample.
     pub sent_bitrate: Option<u32>,
     /// What you hear, from everyone together.
@@ -163,10 +178,16 @@ pub struct MeasuredPerson {
 /// are `None`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CallStats {
-    /// To the media server and back; in a direct call, to the other person and back.
+    /// To the media server and back; while they're heard directly, to the other person
+    /// and back.
     pub round_trip: Option<Duration>,
-    /// Which way the audio goes, if known.
+    /// To the media server and back, whichever way is heard: what others are told, since
+    /// each hears you their own way.
+    pub server_round_trip: Option<Duration>,
+    /// Which way what you hear comes, if known.
     pub path: Option<CallPath>,
+    /// Whether anything still comes from the other end.
+    pub contact: CallContact,
     /// Audio sent, in bits per second.
     pub sent_bitrate: Option<u32>,
     /// What you hear, from everyone together.
@@ -201,6 +222,54 @@ pub struct PersonStats {
     pub reception: Reception,
 }
 
+/// Whether a call's connection is alive, by what comes over it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CallContact {
+    /// Not measured, or not yet.
+    #[default]
+    Unknown,
+    Alive,
+    /// Nothing at all comes any more: you hear nobody, and nobody hears you.
+    Dead,
+}
+
+/// Follows a call's [`CallContact`] from sample to sample. It counts samples, not time: after the
+/// computer slept, or was too busy to look, nothing was looked at either.
+#[derive(Debug, Default)]
+pub(super) struct Contacts {
+    arrived: Option<u64>,
+    /// Samples in a row to which nothing came.
+    quiet: u32,
+    /// Someone was heard as something last came.
+    heard: bool,
+}
+
+impl Contacts {
+    fn after(&mut self, sample: &MeasuredStats) -> CallContact {
+        let Some(arrived) = sample.arrived else {
+            *self = Contacts::default();
+            return CallContact::Unknown;
+        };
+        // Less than before is a new connection's, or one that gave up a way it had tried: that
+        // shows life once it grows.
+        if self
+            .arrived
+            .replace(arrived)
+            .is_none_or(|before| before < arrived)
+        {
+            self.heard = sample.received.bitrate.is_some_and(|bits| bits > 0);
+            self.quiet = 0;
+            return CallContact::Alive;
+        }
+        self.quiet = self.quiet.saturating_add(1);
+        let most = if self.heard { QUIET } else { QUIET_WHEN_IDLE };
+        match self.quiet >= most {
+            true => CallContact::Dead,
+            false => CallContact::Alive,
+        }
+    }
+}
+
 /// How a call sounds, roughly: what a coloured dot shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CallQuality {
@@ -211,11 +280,24 @@ pub enum CallQuality {
     Poor,
 }
 
+impl CallQuality {
+    /// How a delay reads on the round trip's lines (`ROUND_TRIP`): a round trip, or how
+    /// long someone's voice takes to reach you ([`super::PersonDelay::delay`]). For the
+    /// second the lines are G.114's own, which are about one-way delay.
+    pub fn of_delay(delay: Duration) -> CallQuality {
+        rate(delay, ROUND_TRIP)
+    }
+}
+
 impl CallStats {
     /// The worst of what round trip, loss and jitter say (the lines are drawn and
     /// sourced in this module's `ROUND_TRIP`, `LOSS` and `JITTER`); `None` while none of
-    /// them is measured.
+    /// them is measured. On a dead connection they stand as they last were, so that says
+    /// more than any of them.
     pub fn quality(&self) -> Option<CallQuality> {
+        if self.contact == CallContact::Dead {
+            return Some(CallQuality::Poor);
+        }
         [
             self.round_trip.map(|v| rate(v, ROUND_TRIP)),
             self.received.loss.map(|v| rate(v, LOSS)),
@@ -256,7 +338,9 @@ impl CallStats {
         let cameras = ours(measured.cameras);
         CallStats {
             round_trip: measured.round_trip,
+            server_round_trip: measured.server_round_trip,
             path: measured.path,
+            contact: CallContact::Unknown,
             sent_bitrate: measured.sent_bitrate,
             received: measured.received,
             codec: measured.codec,
@@ -283,6 +367,8 @@ fn rate<T: PartialOrd>(value: T, (good, fair): (T, T)) -> CallQuality {
 /// Samples a call about once a second. Owned by the call it samples, so dropping that
 /// call ends the sampling.
 pub(super) struct Sampler {
+    contacts: Contacts,
+    contact: CallContact,
     next: Instant,
     pending: Option<BoxFuture<'static, Result<MeasuredStats, String>>>,
 }
@@ -298,9 +384,22 @@ pub(super) enum Sampling {
 impl Sampler {
     pub(super) fn new() -> Self {
         Sampler {
+            contacts: Contacts::default(),
+            contact: CallContact::Unknown,
             next: Instant::now() + SAMPLE_EVERY,
             pending: None,
         }
+    }
+
+    /// Whether the call's connection is alive, as of the last sample.
+    pub(super) fn contact(&self) -> CallContact {
+        self.contact
+    }
+
+    /// The engine has connected anew: what was seen before says nothing of that.
+    pub(super) fn connected_anew(&mut self) {
+        self.contacts = Contacts::default();
+        self.contact = CallContact::Unknown;
     }
 
     /// Resolves when a sample is due, or one under way is done. Cancel-safe: a sample
@@ -338,11 +437,24 @@ pub(super) fn ended(sh: &Shared) {
     set(sh, None);
 }
 
-/// A sample came in; a failed one leaves the last standing.
-pub(super) fn sampled(sh: &Shared, sample: Result<MeasuredStats, String>) {
+/// A sample came in from `sampler`; a failed one leaves the last standing, and doesn't say that
+/// the connection is alive.
+pub(super) fn sampled(sh: &Shared, sampler: &mut Sampler, sample: Result<MeasuredStats, String>) {
     match sample {
-        Ok(measured) => set(sh, Some(CallStats::of(measured))),
-        Err(e) => tracing::debug!(error = %e, "couldn't measure the call"),
+        Ok(measured) => {
+            sampler.contact = sampler.contacts.after(&measured);
+            let stats = CallStats {
+                contact: sampler.contact,
+                ..CallStats::of(measured)
+            };
+            set(sh, Some(stats));
+        }
+        Err(e) => {
+            if sampler.contact == CallContact::Alive {
+                sampler.contact = CallContact::Unknown;
+            }
+            tracing::debug!(error = %e, "couldn't measure the call");
+        }
     }
 }
 
@@ -391,12 +503,80 @@ mod tests {
         assert_eq!(quality(None, None, None), None);
     }
 
+    /// What comes of a sample each second: all that `arrived` until then, with sound or not.
+    fn contacts(samples: &[(Option<u64>, bool)]) -> Vec<CallContact> {
+        let mut contacts = Contacts::default();
+        let sample = |(arrived, sound): &(Option<u64>, bool)| {
+            contacts.after(&MeasuredStats {
+                arrived: *arrived,
+                received: Reception {
+                    bitrate: Some(if *sound { 30_000 } else { 0 }),
+                    ..Reception::default()
+                },
+                ..MeasuredStats::default()
+            })
+        };
+        samples.iter().map(sample).collect()
+    }
+
+    #[test]
+    fn a_call_nothing_comes_from_any_more_is_dead_in_three_seconds() {
+        use CallContact::{Alive, Dead};
+        let talking = [(Some(10), true), (Some(60), true)];
+        let silence = [(Some(60), false); 4];
+        let after = contacts(&[&talking[..], &silence, &[(Some(61), true)]].concat());
+        assert_eq!(after, [Alive, Alive, Alive, Alive, Dead, Dead, Alive]);
+    }
+
+    /// Everyone is muted, or you're alone: only every third second or so something comes, and
+    /// it may be lost once.
+    #[test]
+    fn a_quiet_call_isnt_dead() {
+        let comes = |second: u64| Some(10 + second / 3 - u64::from(second / 3 == 5));
+        let samples: Vec<_> = (0..40).map(|second| (comes(second), false)).collect();
+        assert!(contacts(&samples).iter().all(|c| *c == CallContact::Alive));
+        let silence = contacts(&[(Some(1), false); 7]);
+        assert_eq!(silence[5..], [CallContact::Alive, CallContact::Dead]);
+    }
+
+    #[test]
+    fn a_connection_made_anew_is_alive_and_one_that_isnt_measured_unknown() {
+        let after = contacts(&[(Some(900), true), (Some(3), true), (None, false)]);
+        assert_eq!(
+            after,
+            [CallContact::Alive, CallContact::Alive, CallContact::Unknown]
+        );
+        let never = contacts(&[(None, false); 9]);
+        assert!(never.iter().all(|c| *c == CallContact::Unknown));
+    }
+
+    #[test]
+    fn a_dead_call_is_poor_whatever_was_measured_last() {
+        let stats = CallStats {
+            round_trip: ms(1),
+            contact: CallContact::Dead,
+            ..CallStats::default()
+        };
+        assert_eq!(stats.quality(), Some(CallQuality::Poor));
+    }
+
     #[test]
     fn round_trip_follows_g114() {
         assert_eq!(quality(ms(150), None, None), Some(CallQuality::Good));
         assert_eq!(quality(ms(151), None, None), Some(CallQuality::Fair));
         assert_eq!(quality(ms(400), None, None), Some(CallQuality::Fair));
         assert_eq!(quality(ms(401), None, None), Some(CallQuality::Poor));
+        let of = |v| CallQuality::of_delay(Duration::from_millis(v));
+        assert_eq!(
+            [of(150), of(151), of(400), of(401)],
+            [
+                CallQuality::Good,
+                CallQuality::Fair,
+                CallQuality::Fair,
+                CallQuality::Poor
+            ],
+            "a delay reads on the same lines"
+        );
     }
 
     #[test]

@@ -83,6 +83,7 @@ pub(crate) fn two_workspaces(
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: None,
         sections: Vec::new(),
         look: Default::default(),
@@ -116,7 +117,7 @@ impl<'a> Opened<'a> {
     ) -> (Self, ListWorkspacesResponse) {
         cx.update(crate::keys::bind_keys);
         let list = list(client.user_id());
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });
@@ -249,6 +250,7 @@ fn what_waited_to_be_sent_in_it_is_on_the_page_too(cx: &mut TestAppContext) {
                 name: "cat.png".into(),
                 bytes: 4,
                 image: true,
+                approved: None,
             };
             s.composer.model_mut().attach(file, 10);
         })

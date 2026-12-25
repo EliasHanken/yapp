@@ -1,0 +1,15 @@
+# Build line's manifest. Install it with `yapp-cli app install "<workspace>"` from this
+# folder; see README.md.
+manifest = 1
+id = "dev.yapp.build-line"
+name = "Build line"
+version = "0.1.0"
+description = "What's being tested and who fixes what's red. The builds are pretend ones."
+host_api = "^1"
+scopes = ["commands", "messages:write", "widgets"]
+events = []
+
+[[widgets]]
+id = "builds"
+slot = "channel.panel"
+title = "Build line"

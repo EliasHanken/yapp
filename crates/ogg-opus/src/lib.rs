@@ -8,13 +8,18 @@
 //! - work out the length from the packets, and refuse a file that claims another;
 //! - refuse whatever a voice message has no use for, though Ogg allows it: several
 //!   streams, more channels, a gain (a way to be very loud), bytes after the end.
+//!   [`Recording::read_from_elsewhere`] lets some of it pass, for someone's own file that
+//!   ours is made from on their device.
 //!
 //! Of a packet's inside, how it is divided into frames is checked, by the decoder's own
 //! rules: every packet taken here is one it takes. What the frames hold is the decoder's
 //! to read.
 //!
+//! [`packets`] gives those of any other codec in Ogg, by the same rules.
+//!
 //! [RFC 7845]: https://www.rfc-editor.org/rfc/rfc7845
 
+mod any;
 mod crc;
 mod packet;
 mod page;
@@ -23,6 +28,7 @@ mod write;
 
 use std::time::Duration;
 
+pub use any::packets;
 pub use read::{Recording, check};
 pub use write::Writer;
 

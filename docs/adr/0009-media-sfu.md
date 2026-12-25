@@ -26,14 +26,34 @@
   whoever holds them (`RemoveParticipant` with `revokeTokenTs`, measured on 1.14: it works
   for someone who isn't in the room too, and covers the tokens LiveKit renewed). It counts
   in whole seconds and renews a token within moments of its holder connecting, so the
-  server names the next second: whoever is let back in the same one is refused until it
-  has passed, and the call gets in by itself on its next try. So whoever stays connected
+  server names the next second, and dates a pass it makes in what's left of this one from
+  then (LiveKit takes one dated a few seconds ahead). A removal can meet someone in the
+  moment they leave by themselves: LiveKit then finds nobody to tell, and tells whoever is
+  there under that name one to three seconds later, who may be the same person back
+  again. So the server hangs up after 300 ms, which stops that, and asks anew; a pass asked
+  for meanwhile waits for it. An app whose pass is refused all the same asks for another at
+  once, the first time. So whoever stays connected
   is left alone, and once they're gone or connect anew their older tokens are voided.
 - Data messages in a room are for shared terminals only (`terminal.v1`, T91). No token
   allows them. The app server lets one person send them while they share, by the same
   `UpdateParticipant`, always with the full set: LiveKit switches off what is left out.
   It counts as shared only once LiveKit has said yes. The sharer addresses each message to
   those the app server lists, and LiveKit hands it to nobody else.
+- Side talk (`voice.aside.v1`, T99) is a second microphone track, closed by LiveKit's track
+  permissions to all but a few. Only the speaker's app sets that list, and LiveKit's API
+  doesn't show it, so the app server can't check it. The server says who may be on it and
+  tells everyone in the call who is, and whoever publishes such a track without the server
+  being told is taken out. A listener's app is to play one only if the server names its person;
+  until the app's part is built it plays any. A changed app can also keep its usual microphone
+  to a few, now as before, and nothing here notices.
+  The rights are LiveKit's for microphones: taken away, both tracks go.
+- The app opens signalling's connection itself and hands it to the SDK
+  (`livekit_net::set_ws_client`, `media-livekit/src/signalling.rs`): it checks certificates
+  as the rest of the app does (ADR-0006), and it can be opened on the click, while the seat
+  is being asked for. The SDK's own reads the system's certificates anew for each
+  connection (docs/benchmarks/voice.md, T115). It stays in use where a proxy is named in
+  the environment. The web request by which the SDK asks why a call was refused is ours too
+  (`set_http_client`). An SDK update must be checked against the list at the top of that file.
 - Transport encryption (DTLS-SRTP) is not E2EE, and we will not describe it as such.
 - No recording by default.
 - **str0m** (MIT OR Apache-2.0, sans-IO) is a research track for a custom Rust SFU,

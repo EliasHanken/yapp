@@ -121,7 +121,7 @@ fn shown(cx: &mut TestAppContext, medium: ChannelMedium) -> Shown<'_> {
     let client = ClientHandle::open_offline_at(&cache, me, origin.parse().unwrap()).unwrap();
     client.pretend_roles();
     client.pretend_channel_access();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let target = AccessTarget {
         workspace: WorkspaceId::new(),
         channel: ChannelId::new(),

@@ -23,8 +23,10 @@ commands, and know nothing about the wire protocol or storage.
   queries.
 - **One cache file per (instance origin, user):**
   `<platform data dir>/yapp/instances/<hex(sha256(origin))[0..16]>/<user_id>.sqlite3`,
-  created with user-only permissions on Unix. Logout deletes it. This prevents account
-  mixing and keeps multi-instance support simple.
+  created with user-only permissions on Unix. Logout deletes it, once no other client on
+  this computer uses it (threat model T9). This prevents account mixing and keeps
+  multi-instance support simple. `yapp-cli` has a folder of its own, `yapp-cli` beside
+  `yapp`: with one for both, signing out of one deleted what the other kept.
 - **Schema migrations** use `PRAGMA user_version` plus forward-only embedded SQL. An
   incompatible cache is deleted and rebuilt from the server. The cache is a cache, not a
   source of truth, except for unsent outbox rows. Those are exported to a sidecar JSON
@@ -33,7 +35,8 @@ commands, and know nothing about the wire protocol or storage.
   overlay. Server search is M1.
 - **HTTP:** `reqwest` with rustls. **WebSocket:** `tokio-tungstenite` with rustls.
   Reconnect uses backoff from 250 ms to 30 s with full jitter, so a server restart doesn't
-  cause a thundering herd.
+  cause a thundering herd. In a call it waits at most 3 s: after a restart the server gives
+  seats back only for a moment (ADR-0013), and few are in a call at once.
 
 ## Alternatives considered
 

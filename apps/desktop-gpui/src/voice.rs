@@ -9,7 +9,7 @@ use std::future::Future;
 use gpui::{
     Anchor, AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
     IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div, point,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::ChannelSummary;
@@ -468,6 +468,7 @@ impl Shell {
                 d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(self.played_sign("list", person.id))
             .children(self.volume_sign("list", person.id, 13.0))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))
             .children(self.render_person_menu(place, cx))
@@ -531,12 +532,19 @@ impl Shell {
     /// How the connection is, once there are numbers: only for a call up on this device.
     /// The voice bar's connection bars, and the call details over them, show only then.
     pub(crate) fn connection_quality(&self) -> Option<CallQuality> {
-        let channel = self.client.my_voice_channel()?;
-        let up = self.client.voice_here() == Some(channel)
-            && self.client.call_state() == CallState::Connected;
-        up.then(|| self.client.call_stats())
+        self.connected_here()
+            .then(|| self.client.call_stats())
             .flatten()
             .and_then(|s| s.quality())
+    }
+
+    /// Whether a call is up on this device, and not reconnecting: only then do its numbers
+    /// say how it is now.
+    pub(crate) fn connected_here(&self) -> bool {
+        let here = self.client.voice_here();
+        here.is_some()
+            && here == self.client.my_voice_channel()
+            && self.client.call_state() == CallState::Connected
     }
 
     /// A call by the place it's in: its voice channel's name, or a conversation's people.
@@ -554,7 +562,11 @@ impl Shell {
     /// The top of your bar while you're in voice: where, how the connection is, and Leave;
     /// what's wrong, if something is; then the microphone, the headphones, the camera and
     /// your screen.
-    pub(crate) fn render_voice_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(crate) fn render_voice_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let channel = self.client.my_voice_channel()?;
         let t = self.theme;
         let c = t.colors;
@@ -564,6 +576,10 @@ impl Shell {
         let microphone = self.client.microphone_state();
         let mut line =
             microphone_line(here, call, microphone).unwrap_or_else(|| call_line(here, call, &name));
+        // In no good colour yet, and in words once it lasts.
+        if here && call == CallState::Connecting && !self.says_connecting() {
+            line.detail = None;
+        }
         // Someone else keeps you quiet: that says more than what it does to the call.
         let held = (here && call == CallState::Connected)
             .then(|| self.client.microphone_held_back())
@@ -611,7 +627,9 @@ impl Shell {
                     .when(!explain, |d| d.truncate())
                     .child(line.heading),
             )
-            .children((self.connection_quality()).map(|q| self.render_signal(signal(q), cx)))
+            .children(
+                (self.connection_quality()).map(|q| self.render_signal(signal(q), window, cx)),
+            )
             .child(leave);
         let more = div()
             .debug_selector(|| "voice-bar-words".to_owned())
@@ -634,6 +652,8 @@ impl Shell {
                 here.then(|| self.render_call_rules_note(channel, cx))
                     .flatten(),
             );
+        let leaving = here.then(|| self.render_leaving_alone(cx)).flatten();
+        let more = leaving.unwrap_or(more);
         let controls = [
             self.render_microphone("voice-bar", cx),
             self.render_headphones("voice-bar", cx),
@@ -666,7 +686,7 @@ impl Shell {
     }
 
     /// Bars for the connection; pressing them shows the call's details above the bar.
-    fn render_signal(&self, s: Signal, cx: &mut Context<Self>) -> AnyElement {
+    fn render_signal(&self, s: Signal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
         let on = tone_color(s.tone, &c);
@@ -687,6 +707,8 @@ impl Shell {
                     .aria_label(SharedString::from(format!("{}, call details", s.label)))
                     .aria_expanded(open)
                     .map(reachable)
+                    .track_focus(&self.call_details.bars)
+                    .debug_selector(|| "voice-signal".into())
                     .tooltip(Tooltip::builder(s.label, t))
                     .flex()
                     .items_end()
@@ -701,10 +723,8 @@ impl Shell {
                         false => d.hover(|st| st.bg(c.hover)),
                     })
                     .focus_visible(|st| st.bg(c.hover))
-                    .on_click(cx.listener(|this, click, _, cx| {
-                        this.call_details.clicked(popover::pressed_at(click));
-                        this.call_report_copied = false;
-                        cx.notify();
+                    .on_click(cx.listener(|this, click, window, cx| {
+                        this.press_connection_bars(click, window, cx)
                     }))
                     .children(bars),
             )
@@ -716,7 +736,7 @@ impl Shell {
                                 .anchor(Anchor::BottomRight)
                                 .offset(point(px(0.0), px(-6.0)))
                                 .snap_to_window_with_margin(px(8.0))
-                                .child(self.render_call_details(cx)),
+                                .child(self.render_call_details(window, cx)),
                         )
                         .with_priority(1),
                     ),
@@ -887,6 +907,7 @@ mod tests {
             camera: false,
             muted_by_staff: true,
             terminal: None,
+            aside: None,
         };
         assert_eq!(describe("Kim", &seat(false)), "Kim, muted by a moderator");
         assert_eq!(
@@ -1096,6 +1117,7 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         };
         assert_eq!(describe("Ada", &state(false, false)), "Ada");
         assert_eq!(describe("Ada", &state(true, false)), "Ada, muted");

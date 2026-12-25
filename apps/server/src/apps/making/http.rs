@@ -1,0 +1,87 @@
+//! HTTP handlers for making an app and linking its computer. What's allowed is in [`super`].
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use yapp_domain::{ChannelId, InstallationId};
+use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::making::{
+    AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest, TradeCodeRequest,
+    TradeCodeResponse,
+};
+
+use crate::app::AppState;
+use crate::auth::AuthedSession;
+use crate::client_addr::Client;
+use crate::error::AppError;
+use crate::finish::to_the_end;
+use crate::http::{json_error, parse_id};
+
+pub async fn make(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(channel): Path<String>,
+    body: Result<Json<MakePanelRequest>, JsonRejection>,
+) -> Result<Json<MadePanelResponse>, AppError> {
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move { super::make(&state, actor, channel, &req).await })
+        .await
+        .map(Json)
+}
+
+pub async fn link(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<AppLinkDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    super::link(&state, session.user.id, installation)
+        .await
+        .map(Json)
+}
+
+pub async fn new_code(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<LinkCodeDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    super::new_code(&state, session.user.id, installation)
+        .await
+        .map(Json)
+}
+
+pub async fn let_write(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    Path(installation): Path<String>,
+) -> Result<Json<InstallationDto>, AppError> {
+    let installation = parse_id::<InstallationId>(&installation)?;
+    state.limit_change(session.user.id)?;
+    super::let_write(&state, session.user.id, installation)
+        .await
+        .map(Json)
+}
+
+/// Nobody is signed in here: the code is all there is. Each try counts, right or wrong.
+pub async fn trade(
+    State(state): State<AppState>,
+    client: Client,
+    body: Result<Json<TradeCodeRequest>, JsonRejection>,
+) -> Result<Json<TradeCodeResponse>, AppError> {
+    let key = client.limit_key().to_string();
+    state
+        .link_code_limiter
+        .check(&key)
+        .map_err(|r| AppError::RateLimited {
+            retry_after_s: r.0,
+            limit: None,
+        })?;
+    let Json(req) = body.map_err(json_error)?;
+    to_the_end(async move { super::trade(&state, &req).await })
+        .await
+        .map(Json)
+}

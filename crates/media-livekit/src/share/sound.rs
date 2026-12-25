@@ -170,7 +170,7 @@ impl ShareSounds {
     fn settle(self: &Arc<Self>, room: &Arc<Room>, identity: &str) {
         let (sounds, room) = (Arc::downgrade(self), Arc::downgrade(room));
         let identity = identity.to_owned();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             tokio::time::sleep(FADED).await;
             // As it is by then: opened again, perhaps.
             if let (Some(sounds), Some(room)) = (sounds.upgrade(), room.upgrade()) {

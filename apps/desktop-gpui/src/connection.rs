@@ -113,6 +113,7 @@ impl Shell {
             self.load_channel_widgets(channel, cx);
             self.look_again_at_links(channel);
         }
+        self.panels_after_reconnect(cx);
         self.channel_people_changed(cx);
     }
 }
@@ -148,7 +149,7 @@ mod tests {
     fn online_before_the_shell_listens_is_still_noticed(cx: &mut TestAppContext) {
         let (rt, client, _dir) = offline_client();
         client.pretend_connection(ConnectionState::Online);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });

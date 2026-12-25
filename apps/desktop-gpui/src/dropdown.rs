@@ -24,6 +24,7 @@ use gpui::{
 pub use model::{DropdownModel, DropdownOption};
 
 use crate::icons::{Icon, icon};
+use crate::paged::find::Findable as _;
 use crate::popover;
 use crate::theme::Theme;
 
@@ -317,6 +318,7 @@ impl Render for Dropdown {
                 c.muted,
             ))
             .when(open, |d| d.child(self.render_list(cx)))
+            .takes_found_keys()
     }
 }
 

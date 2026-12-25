@@ -8,6 +8,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::paged::find::Findable as _;
 use crate::theme::Theme;
 use crate::ui::tooltip::Tooltip;
 
@@ -105,6 +106,7 @@ fn choice(
                 .hover(|s| s.bg(c.hover).text_color(c.text)),
         })
         .focus_visible(|s| s.border_color(c.focus_ring))
+        .when(chosen, |d| d.takes_found_keys())
 }
 
 #[cfg(test)]

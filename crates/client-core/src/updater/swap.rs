@@ -10,8 +10,8 @@
 //!   download link instead: never a password prompt.
 //! - **Windows:** the zip is unpacked beside the exe as `.YAPP.exe.new`; the running
 //!   `YAPP.exe` is renamed aside (Windows allows that for a running exe) and the new
-//!   one renamed in. Then `yapp-term.exe`, which shares a terminal and belongs beside it,
-//!   the same way; without it the app still works, so that failing undoes nothing.
+//!   one renamed in. Then each program that belongs beside it ([`BESIDE`]) the same way, if
+//!   the zip has it; without one the app still works, so that failing undoes nothing.
 //! - **Linux:** the download is the new AppImage: made executable, then renamed over
 //!   the old one in one step (the running process keeps the old file open).
 //!
@@ -172,12 +172,17 @@ impl Install {
         self.spares("old")
     }
 
-    /// The program that comes beside the app in the same download, as if it were an app of
-    /// its own. In a macOS bundle and an AppImage it's inside.
-    fn helper(&self) -> Option<Install> {
-        (self.kind == InstallKind::WindowsExe).then(|| Install {
-            app: self.dir().join(HELPER),
-            ..self.clone()
+    /// The programs that come beside the app in the same download, by name, each as if it
+    /// were an app of its own. In a macOS bundle and an AppImage they're inside.
+    fn beside_it(&self) -> impl Iterator<Item = (&'static str, Install)> {
+        let names = match self.kind {
+            InstallKind::WindowsExe => BESIDE,
+            InstallKind::MacBundle | InstallKind::LinuxAppImage => &[],
+        };
+        names.iter().map(|name| {
+            let app = self.dir().join(name);
+            let install = self.clone();
+            (*name, Install { app, ..install })
         })
     }
 
@@ -213,8 +218,11 @@ impl Install {
     }
 }
 
-/// Windows' `yapp-term`, beside the app and in the zip.
-const HELPER: &str = "yapp-term.exe";
+/// Windows: the programs beside the app and in the zip, and nothing else is taken from it.
+/// `yapp-term` shares a terminal. `yapp-game` is the window of web games. `yapp-panel` keeps a
+/// panel going that someone made. An app updates itself with the list it was built with, so a
+/// program has to be here one release before the one that first brings it.
+const BESIDE: &[&str] = &["yapp-term.exe", "yapp-game.exe", "yapp-panel.exe"];
 
 /// How many names a staged or set-aside app may take (`.YAPP.app.old`, then
 /// `.YAPP.app.old-1` …), so one leftover that can't be removed doesn't block updates.
@@ -272,8 +280,8 @@ pub trait System {
     fn is_translocated(&self, app: &Path) -> bool;
     /// Put the new app from `download` at `into` (a bundle or an exe).
     fn unpack(&self, download: &Path, kind: InstallKind, into: &Path) -> Result<(), String>;
-    /// Windows: put the program that comes beside the app from `download` at `into`.
-    fn unpack_helper(&self, download: &Path, into: &Path) -> Result<(), String>;
+    /// Windows: put the program `name`, which comes beside the app, from `download` at `into`.
+    fn unpack_beside(&self, download: &Path, name: &str, into: &Path) -> Result<(), String>;
     /// macOS: `codesign --verify --strict` on `bundle`, and `required`'s designated
     /// requirement if it has one.
     fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String>;
@@ -327,10 +335,12 @@ pub fn swap(sys: &dyn System, install: &Install, download: &Path) -> Result<(), 
         InstallKind::LinuxAppImage => swap_appimage(sys, install, download),
         InstallKind::MacBundle | InstallKind::WindowsExe => swap_aside(sys, install, download),
     });
-    if let Some(helper) = install.helper().filter(|_| result.is_ok())
-        && let Err(e) = swap_helper(sys, &helper, download)
-    {
-        tracing::warn!("the update is in, but without its yapp-term: {e}");
+    if result.is_ok() {
+        for (name, program) in install.beside_it() {
+            if let Err(e) = swap_beside(sys, name, &program, download) {
+                tracing::warn!("the update is in, but without its {name}: {e}");
+            }
+        }
     }
     // A fresh download is fetched for the next try; this one is done with, unless it
     // became the app (an AppImage).
@@ -401,18 +411,24 @@ fn swap_aside(sys: &dyn System, install: &Install, download: &Path) -> Result<()
     move_in(sys, install, &staged, aside)
 }
 
-/// The same for what comes beside the app, which an older version may not have brought.
-fn swap_helper(sys: &dyn System, helper: &Install, download: &Path) -> Result<(), SwapError> {
-    let staged = free_name(sys, helper.staged())?;
-    let aside = free_name(sys, helper.aside())?;
-    if let Err(e) = sys.unpack_helper(download, &staged) {
+/// The same for the program `name` beside the app, which an older version may not have
+/// brought.
+fn swap_beside(
+    sys: &dyn System,
+    name: &str,
+    program: &Install,
+    download: &Path,
+) -> Result<(), SwapError> {
+    let staged = free_name(sys, program.staged())?;
+    let aside = free_name(sys, program.aside())?;
+    if let Err(e) = sys.unpack_beside(download, name, &staged) {
         let _ = sys.remove(&staged);
         return Err(SwapError::Unpack(e));
     }
-    if sys.exists(&helper.app) {
-        return move_in(sys, helper, &staged, aside);
+    if sys.exists(&program.app) {
+        return move_in(sys, program, &staged, aside);
     }
-    sys.rename(&staged, &helper.app).map_err(|e| {
+    sys.rename(&staged, &program.app).map_err(|e| {
         let _ = sys.remove(&staged);
         SwapError::Io(e.to_string())
     })
@@ -446,7 +462,7 @@ pub fn finish_previous(sys: &dyn System, install: &Install) {
     if install.kind == InstallKind::LinuxAppImage {
         return;
     }
-    for app in std::iter::once(install.clone()).chain(install.helper()) {
+    for app in std::iter::once(install.clone()).chain(install.beside_it().map(|(_, app)| app)) {
         // Without the app itself, one set aside is all there is.
         if !sys.exists(&app.app) {
             continue;
@@ -573,8 +589,8 @@ impl System for RealSystem {
         }
     }
 
-    fn unpack_helper(&self, download: &Path, into: &Path) -> Result<(), String> {
-        unpack_zip(download, HELPER, into)
+    fn unpack_beside(&self, download: &Path, name: &str, into: &Path) -> Result<(), String> {
+        unpack_zip(download, name, into)
     }
 
     fn verify_signature(&self, bundle: &Path, required: &CodeRequirement) -> Result<(), String> {
@@ -614,7 +630,7 @@ fn run(cmd: &mut std::process::Command) -> Result<(), String> {
 fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
     let mount = into.with_extension("mount");
     std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
-    run(std::process::Command::new("/usr/bin/hdiutil")
+    let copied = run(std::process::Command::new("/usr/bin/hdiutil")
         .args([
             "attach",
             "-nobrowse",
@@ -623,13 +639,16 @@ fn unpack_dmg(dmg: &Path, into: &Path) -> Result<(), String> {
             "-mountpoint",
         ])
         .arg(&mount)
-        .arg(dmg))?;
-    let copied = run(std::process::Command::new("/usr/bin/ditto")
-        .arg(mount.join("YAPP.app"))
-        .arg(into));
-    let _ = run(std::process::Command::new("/usr/bin/hdiutil")
-        .args(["detach", "-quiet"])
-        .arg(&mount));
+        .arg(dmg))
+    .and_then(|()| {
+        let copied = run(std::process::Command::new("/usr/bin/ditto")
+            .arg(mount.join("YAPP.app"))
+            .arg(into));
+        let _ = run(std::process::Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&mount));
+        copied
+    });
     let _ = std::fs::remove_dir(&mount);
     copied
 }

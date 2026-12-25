@@ -15,10 +15,19 @@ Set up as [development.md](development.md) says, with the database running. Then
 scripts/sandbox.sh up            # build, start a server on :7292, seed, open the app as alice
 scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob or carol)
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
+scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
+scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
+scripts/sandbox.sh panels        # made-up panels and their bot, in three channels of their own
+scripts/sandbox.sh panel-goes    # take one out while the app shows it
+scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
 scripts/sandbox.sh reset         # stop, and delete its database and data
 ```
 
+- `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
+  long names that change places (Mix them, Up one, and Play for a minute by itself).
+  `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
+  channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
   a file instead of the keychain. Your server on 7171 and your own account aren't touched.
 - The demo accounts are alice (instance admin), bob and carol, in the Dev Collective
@@ -37,19 +46,71 @@ takes write access to the repository.
    to have `.github/workflows/windows-test-build.yml`; if it's older, merge `main` into it
    first.
 2. When the run is done, download `yapp-windows-<commit>` from the bottom of its page, and
-   unzip it into `target/windows-build` in your clone. Or with [gh](https://cli.github.com):
-   `gh run download <run id> -n yapp-windows-<commit> -D target/windows-build`.
+   unzip it into `target/debug` in your clone, over what's there. Or, once the old ones are
+   deleted, with [gh](https://cli.github.com):
+   `gh run download <run id> -n yapp-windows-<commit> -D target/debug`.
 3. Check out the same branch, start the database as in [development.md](development.md), and
    in Git Bash:
 
 ```sh
-export YAPP_SANDBOX_BIN=target/windows-build
+export YAPP_BUILT=1              # run what's in target/debug as it is
 scripts/sandbox.sh up
 ```
+
+It has the app, the server and the CLI. What needs another program, such as sharing a
+terminal, a web game or `sandbox.sh panels`, still takes a build.
 
 The programs run with your rights and aren't signed, so read the change first, as you would
 before building it yourself. GitHub deletes the download after three days; run it again if
 you need it later. **Settings → About** says which commit you're looking at.
+
+## The test lab
+
+The sandbox is small and tidy: three people and a few messages. The **lab** is a throwaway
+YAPP that looks lived in, with a machine to watch over that you can break on purpose. Use
+it for what only shows with many people and much history, and for bots.
+
+```sh
+scripts/lab.sh up                # build and start all of it; the first time, seed
+scripts/lab.sh app               # open the app as mira, the owner (or: app tamsin)
+scripts/lab.sh look a.txt b      # as the sandbox's: "Without a window", below
+scripts/lab.sh status            # what's running, and how the machine is
+scripts/lab.sh break crash       # the game server dies (or: hang, disk)
+scripts/lab.sh mend              # and is well again
+scripts/lab.sh down              # stop; the next up goes on from there
+scripts/lab.sh reset             # stop, and delete its database and files
+```
+
+- **The people.** The Tin Kettle Club has ten: mira (owner), tamsin (admin), ines
+  (moderator), bram and lumi (with a role of their own, Event crew), kofi, pavel, rosa,
+  silas and wren. Passwords are `password-<name>-dev`. All of them are made up.
+- **The place.** Three sections with open and private channels, a voice room, a forum, and
+  two weeks of messages with replies, threads, reactions, a poll and an event. Mira has a
+  few unread messages. It's the same every time, counted back from today, and is written
+  down in `crates/lab/story.toml`: add a line there when you need something to look at.
+- **YAPP's own bots** are added and running.
+- **The machine** is a small Linux container, `yapp-lab-machine`, that runs a pretend game
+  server called Mossgate: players come and go, it uses memory, saves its world and writes a
+  log. `break` does it for real: `crash` kills the program, `hang` freezes it, `disk` fills
+  its 32 MB. It can use 256 MB of memory and one processor, has no rights, sees nothing of
+  your computer but a copy of its own script, and is gone when it stops.
+- **#control-room** has a bot, [Server watch](../examples/server-watch), that shows how the
+  machine is in one message and keeps it true. Break the machine and look there; a change
+  takes up to ten seconds. Mira is named while it's broken, so it shows in her Activity.
+- Beside the game, a pretend greenhouse answers on `http://127.0.0.1:7296`: something to
+  watch that isn't a game.
+- It's isolated like the sandbox: port 7295, database `yapp_lab`, files in
+  `target/yapp_lab/`. Both can run at once. It downloads nothing: the machine runs on the
+  image your dev database has.
+
+The seeder (`crates/lab`) does everything through the public API, as the people themselves,
+so it also shows when a route breaks. Two things the API can't do: make the very first
+account (`yapp-server admin create-user` does), and say that a message was written last
+week (a few lines of SQL do, in `crates/lab/src/backdate.rs`). `scripts/check-lab.sh` runs
+the whole lab under other names, breaks and mends it, and says PASS or FAIL.
+
+A container isn't a whole machine: it has no systemd and can't really reboot. What needs
+those is tested on a virtual machine; `scripts/lab/machine/mossgate` says which parts.
 
 ## Letting Claude test it (macOS)
 
@@ -93,10 +154,139 @@ anyone writing UI:
   instead, or type yourself:
   `target/debug/yapp-cli --server http://127.0.0.1:7292 --data-dir target/sandbox/bob send
   "Dev Collective/general" "hello"` (bob's folder exists once `sandbox.sh app bob` ran).
+- **The system's file dialogs** aren't part of the app, so the tools don't reach them. Start
+  the app with `YAPP_TEST_PICK=/path/a:/path/b` and it picks those files instead (all of them
+  for a message, else the next one each time); with `YAPP_TEST_SAVE=/folder` it saves there.
+  Debug builds only; see [running.md](running.md).
 - **Keys go to the app only while it has focus**; in the background some keys are lost.
 - **Two sandbox windows share the app's identity**, so tools may find only one. Test one
   account at a time, or capture a window by its process id (the pid files in
   `target/sandbox/`).
+
+## The showcase
+
+Three made-up places to walk through, with bots in them that really do something: to see what
+YAPP can do, and to show it to somebody.
+
+```sh
+scripts/showcase.sh                    # up, then app
+scripts/showcase.sh app tamsin         # a second person, to be in a call with
+scripts/showcase.sh break crash        # as the lab's: the game server dies (mend: well again)
+scripts/showcase.sh people off         # the made-up people stop talking (on: they go on)
+scripts/showcase.sh status             # what's running
+scripts/showcase.sh build              # only build; YAPP_BUILT=1 up then starts without cargo
+scripts/showcase.sh down               # stop; the next up goes on from there
+scripts/showcase.sh reset              # stop, and delete its database and files
+```
+
+- **Where to begin:** the **Start here** tab in the Tin Kettle Club's #general. It ticks itself or
+  has a button.
+- **The places.** The Tin Kettle Club is the lab's. Vane & Crane makes umbrellas: a private
+  channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
+  mission control, a workshop and a build line. mira owns all three.
+- **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
+  little machine in Docker; the others pretend, and say so in their descriptions.
+- **The people** are there while an app is open, about half of each place. They talk now and
+  then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the
+  crew takes the other stations once you took one, and Hana prints something every 20 minutes.
+  For pictures without a window: `YAPP_SHOWCASE_PEOPLE=always scripts/showcase.sh people on`.
+- **Calls** go over a LiveKit of its own on this machine, with new keys each time. Use
+  headphones: two windows on one computer hear each other.
+- **Games.** Lantern is ours. Others aren't in this repository: put each in a folder with its
+  `yapp-game.toml` ([self-hosting.md](self-hosting.md)) and name the folder around them:
+  `YAPP_SHOWCASE_GAMES=~/games scripts/showcase.sh up`. They need macOS 15 or later.
+- Port 7305 and the four after it, database `yapp_showcase`, files in `target/yapp_showcase/`.
+  A second copy of the repository leaves the first one's alone: give it a `YAPP_SHOWCASE_PORT`
+  and a `YAPP_SHOWCASE_DB` of its own.
+
+## A server update under a call
+
+`scripts/lab/update.sh` practises a server update before a release does it: made-up people, some
+on the released app and some on this checkout's, talk in a room while the released server is backed
+up, stopped and replaced by this checkout's; then once more from new to new; then it goes back. It
+prints who lost the server, the call or a voice and for how long, and ends with an error if someone
+lost what a release must keep. It takes about four minutes once both releases are built, uses no
+microphone or speakers, and deletes its database afterwards.
+
+## Bad internet
+
+`scripts/lab/internet.sh` puts four made-up people in one call, two of them behind an internet that
+loses packets, is slow, or goes away for 2, 10 and 40 seconds; then the server is behind it. It
+prints what each person heard and what their app showed, and ends with an error if somebody muted
+was heard or a microphone opened by itself. It takes eleven minutes and installs nothing: what
+makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
+put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
+
+## Without a window
+
+`look` runs the real app against the sandbox's server, with no window and nothing on
+screen: it does what a file of steps says and leaves pictures. It works while the screen is
+locked or someone is using the computer, and it can do what the tools can't from the
+background: hover, right-click, type, and press keys with any modifiers.
+
+```sh
+scripts/sandbox.sh serve                                  # or lab.sh up, or showcase.sh up
+scripts/sandbox.sh look /tmp/menu.txt /tmp/menu bob       # alice, unless you say who
+```
+
+```
+# The menu of a message, in the smallest window.
+size 560x400
+dark
+open #general
+right-click 420 200
+picture menu.png
+key escape
+```
+
+| Step | What it does |
+|---|---|
+| `size 1200x800` | The inside of the window: without the system's title bar |
+| `light`, `dark` | The app's appearance, for this look alone |
+| `open #general` | Opens the channel, once the chat is there |
+| `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
+| `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
+| `move x y` | The pointer goes there and stays (or `move @selector`) |
+| `scroll x y 300` | The wheel over that point, down; up for `-300` |
+| `key cmd-k` | Keys as GPUI writes them, several with spaces between |
+| `type some words` | Into what has the keys |
+| `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter |
+| `wait 500` | That many milliseconds |
+| `until some words` | Until a screen reader would find them, 20 seconds at most |
+| `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
+| `picture menu.png` | A picture at twice the size, as on a Mac's own screen |
+
+A point is counted from the top left and is half of what it is in the picture. A selector is
+what the code calls something for its tests (`debug_selector`). After each step the app has
+0.4 seconds; use `until` or `wait` for what takes longer, and `frames` for what's over by
+then, as most movements are. A step that fails ends it with the line's number, and
+`stopped.png` shows how it was then.
+
+A place outside the window fails, and so does an `@selector` the mouse doesn't get to:
+something lies over it, or it's scrolled out of its row. It says where in the code what's in
+front is drawn. At `x y` you get what's there, as with a mouse.
+
+The first look of an account is a first install, so What's new doesn't open. It's in
+Settings › About, or opens by itself as after an update once `whats-new-seen` is gone from
+the account's folder (`target/sandbox/look-alice`).
+
+Time, the network and animations are real. The rest of the computer isn't there: no
+microphone, speakers, camera or screen capture, no keychain, and the clipboard,
+notifications and file dialogs are GPUI's pretend ones. So copying and pasting works within
+one look, and a link that's opened goes nowhere. `YAPP_TEST_PICK` answers a file dialog here
+too. Updates, the icon by the clock, quick capture, web games, Play and sharing a terminal
+aren't started, so what offers them is missing or says so.
+
+It **adds** to a walk and doesn't replace the last look on a real screen. It can't show:
+
+- the system's title bar and its buttons, the menu bar, the Dock and the icon by the clock;
+- writing with an input method, and what VoiceOver really says;
+- how fast it feels: the times aren't those of a screen;
+- how the window behaves as one: covered, hidden, moved to another display, full screen;
+- Windows: only a Mac and a Linux machine with a graphics card can draw this way.
+
+It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
+alone and never in a release.
 
 ## What it's for
 

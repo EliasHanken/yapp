@@ -49,6 +49,7 @@ fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     }
 }
 
@@ -90,7 +91,7 @@ fn open(cx: &mut TestAppContext, me: Role) -> Rooms<'_> {
     let [lounge, studio, office] = [channels[0].id, channels[1].id, channels[2].id];
     client.pretend_hosting(workspace, me, false);
     client.pretend_my_seat(seat(kim, lounge));
-    let (handle, for_shell) = (rt.handle().clone(), client.clone());
+    let (handle, for_shell) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, for_shell, false, None, Rc::default(), window, cx)
     });
@@ -348,6 +349,41 @@ fn a_member_is_offered_nothing_to_do_to_others(cx: &mut TestAppContext) {
     for row in ["Move to", "Mute for everyone", "Disconnect…"] {
         assert!(!rows.iter().any(|r| r == row), "{row}");
     }
+}
+
+/// The rows about someone's sounds in Kim's menu, opened anew; `choose` picks the first.
+fn sound_rows(r: &mut Rooms<'_>, choose: bool) -> Vec<String> {
+    let kim = r.kim_at();
+    (r.cx).simulate_mouse_down(kim, MouseButton::Right, Modifiers::none());
+    (r.cx).simulate_mouse_up(kim, MouseButton::Right, Modifiers::none());
+    r.cx.run_until_parked();
+    let rows = r.labels("MenuItem");
+    let about_sounds = |row: &String| row.ends_with("their sounds");
+    let rows: Vec<String> = rows.into_iter().filter(about_sounds).collect();
+    match rows.first().filter(|_| choose) {
+        Some(row) => r.choose(row),
+        None => r.cx.simulate_keystrokes("escape"),
+    }
+    r.cx.run_until_parked();
+    rows
+}
+
+#[gpui::test]
+fn the_sounds_of_someone_in_your_call_can_be_muted(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.client.pretend_server_has_soundboard(true);
+    assert!(sound_rows(&mut r, false).is_empty(), "you're in no call");
+    let (me, kim) = (r.client.user_id(), r.kim);
+    let seats = vec![seat(me, r.lounge), seat(kim, r.lounge)];
+    r.client.pretend_in_voice(r.lounge, seats);
+
+    assert_eq!(sound_rows(&mut r, true), ["Mute their sounds"]);
+    assert!(r.client.soundboard_prefs().muted.contains(&kim));
+    assert_eq!(sound_rows(&mut r, true), ["Unmute their sounds"]);
+    assert!(r.client.soundboard_prefs().muted.is_empty());
+
+    r.client.pretend_server_has_soundboard(false);
+    assert!(sound_rows(&mut r, false).is_empty(), "on an older server");
 }
 
 /// You, in the lounge with an open microphone, moved to the studio by Kim.
@@ -622,4 +658,70 @@ fn why_nobody_hears_you_has_the_bars_width_over_its_buttons(cx: &mut TestAppCont
     let buttons = r.cx.debug_bounds("voice-bar-buttons").expect("in a call");
     assert!(words.bottom() <= buttons.top());
     assert!(words.size.width > bar.size.width - gpui::px(12.0));
+}
+
+const LOST: &str = "The call ended because the server restarted";
+
+fn lose_the_call(r: &mut Rooms<'_>) {
+    let (shell, lounge) = (r.shell.clone(), r.lounge);
+    r.cx.update(|_, cx| shell.update(cx, |s, cx| s.tell_of_lost_call(lounge, cx)));
+    r.cx.run_until_parked();
+}
+
+fn shows(r: &mut Rooms<'_>, role: &str, start: &str) -> bool {
+    r.labels(role).iter().any(|l| l.starts_with(start))
+}
+
+#[gpui::test]
+fn a_call_lost_to_a_restart_is_said_with_a_way_to_join_again(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.with_notifications();
+    lose_the_call(&mut r);
+    assert_eq!(r.notified(), [LOST], "behind another app");
+    r.wait(60);
+    r.come_back();
+    assert!(shows(&mut r, "Status", LOST), "still to read");
+    assert!(!r.client.mic_open());
+    // Offline it can't work, and says why right there.
+    let join = r.at("call-lost-join".into());
+    r.cx.simulate_click(join, Modifiers::none());
+    let failed = run_jobs_until(&r.rt, r.cx, |cx| {
+        let tree = a11y_tree::tree(cx);
+        let said = tree.with_role("Status");
+        (said.iter().filter_map(|n| n.label.clone()))
+            .any(|l| l.starts_with(LOST) && l.contains("Couldn't join. "))
+    });
+    assert!(failed, "{:?}", r.labels("Status"));
+    r.wait(21);
+    assert!(!shows(&mut r, "Status", LOST), "read by now");
+}
+
+#[gpui::test]
+fn theres_no_joining_again_in_a_room_that_is_gone(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    lose_the_call(&mut r);
+    assert!(shows(&mut r, "Button", "Join again"));
+    let shell = r.shell.clone();
+    r.cx.update(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.workspaces.clear();
+            cx.notify();
+        })
+    });
+    r.cx.run_until_parked();
+    assert!(shows(&mut r, "Status", LOST));
+    assert!(!shows(&mut r, "Button", "Join again"));
+}
+
+#[gpui::test]
+fn back_in_a_call_the_lost_one_is_no_news(cx: &mut TestAppContext) {
+    let mut r = open(cx, Role::Member);
+    r.come_back();
+    lose_the_call(&mut r);
+    r.client.pretend_my_seat(seat(r.client.user_id(), r.studio));
+    let shell = r.shell.clone();
+    r.cx.update(|_, cx| shell.update(cx, |s, cx| s.lost_call_follows_voice(cx)));
+    r.cx.run_until_parked();
+    assert!(!shows(&mut r, "Status", LOST));
 }

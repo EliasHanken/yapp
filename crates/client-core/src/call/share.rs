@@ -33,7 +33,7 @@ use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
-use super::SoundOf;
+use super::{Calls, SoundOf};
 use crate::engine::Shared;
 
 /// How long an engine waits for the person in the system's picker before giving up.
@@ -349,6 +349,32 @@ impl FrameSlots {
     }
 }
 
+/// One time you asked to share. Between your press and the driver getting round to it, you
+/// may have taken that back: then nothing is captured, not even for a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShareAsk {
+    pub(crate) target: ShareTarget,
+    /// What was taken back by then.
+    taken_back: u64,
+}
+
+impl Calls {
+    pub(super) fn share_ask(&self, target: ShareTarget) -> ShareAsk {
+        let taken_back = self.lock().shares_taken_back;
+        ShareAsk { target, taken_back }
+    }
+
+    /// Take back whatever was asked until now. The driver, told next, stops what came of it.
+    pub(super) fn take_back_share(&self) {
+        self.lock().shares_taken_back += 1;
+    }
+
+    /// Whether you still want what `ask` asked for.
+    pub(super) fn wants_share(&self, ask: &ShareAsk) -> bool {
+        self.lock().shares_taken_back == ask.taken_back
+    }
+}
+
 /// The shares you asked to watch: whose, and since when it has been on (`None`: that
 /// wasn't known yet as you opened it).
 pub(crate) type Watching = HashMap<UserId, Option<OffsetDateTime>>;
@@ -358,20 +384,27 @@ pub(crate) type Watching = HashMap<UserId, Option<OffsetDateTime>>;
 /// with cameras. The rest are forgotten, so a share that ends isn't received again when its
 /// sharer shares next, not even if you weren't told of the end (you were offline), nor one
 /// of someone you unblock; you open that one yourself.
+/// While others are `coming_back` after a restart of the server, one whose sharer isn't back
+/// in their seat may go on; they take it back with their share.
 pub(crate) fn still_watchable(
     wanted: &Watching,
     room: &[VoiceStateDto],
     me: UserId,
     blocked: impl Fn(UserId) -> bool,
+    coming_back: bool,
 ) -> Watching {
-    let still = |seat: &VoiceStateDto| {
+    let still = |(user, opened): (&UserId, &Option<OffsetDateTime>)| {
+        if *user == me || blocked(*user) {
+            return None;
+        }
+        let Some(seat) = room.iter().find(|seat| seat.user_id == *user) else {
+            return coming_back.then_some((*user, *opened));
+        };
         let since = seat.sharing?.since;
-        let opened = wanted.get(&seat.user_id).copied()?;
         let same = opened.is_none_or(|opened| opened == since);
-        let theirs = seat.user_id != me && !blocked(seat.user_id);
-        (same && theirs).then_some((seat.user_id, Some(since)))
+        same.then_some((*user, Some(since)))
     };
-    room.iter().filter_map(still).collect()
+    wanted.iter().filter_map(still).collect()
 }
 
 /// Whom you've blocked changed: their shares close. Before
@@ -470,6 +503,7 @@ mod tests {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         };
         let nobody = |_| false;
         let on = Some(OffsetDateTime::UNIX_EPOCH);
@@ -479,6 +513,7 @@ mod tests {
             &[seat(me, true), seat(ada, true), seat(bob, false)],
             me,
             nobody,
+            false,
         );
         assert_eq!(
             watchable,
@@ -489,7 +524,7 @@ mod tests {
         let earlier = Some(OffsetDateTime::UNIX_EPOCH - Duration::from_secs(60));
         let of_ada = |opened| {
             let wanted = Watching::from([(ada, opened)]);
-            still_watchable(&wanted, &[seat(ada, true)], me, nobody)
+            still_watchable(&wanted, &[seat(ada, true)], me, nobody, false)
         };
         assert!(
             of_ada(earlier).is_empty(),
@@ -502,8 +537,27 @@ mod tests {
         );
         let blocked = |user| user == ada;
         assert!(
-            still_watchable(&wanted, &[seat(ada, true)], me, blocked).is_empty(),
+            still_watchable(&wanted, &[seat(ada, true)], me, blocked, false).is_empty(),
             "you blocked ada"
+        );
+
+        let restarted = |room: &[VoiceStateDto], blocked: &dyn Fn(UserId) -> bool| {
+            still_watchable(&wanted, room, me, blocked, true)
+        };
+        assert_eq!(
+            restarted(&[seat(ada, true)], &nobody),
+            Watching::from([(ada, on), (bob, on), (cy, on)]),
+            "bob and cy may still be on their way back"
+        );
+        assert_eq!(
+            restarted(&[seat(ada, true), seat(bob, false)], &nobody),
+            Watching::from([(ada, on), (cy, on)]),
+            "bob is back, and stopped"
+        );
+        assert_eq!(
+            restarted(&[], &blocked),
+            Watching::from([(bob, on), (cy, on)]),
+            "nor may someone you blocked come back"
         );
     }
 }

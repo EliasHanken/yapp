@@ -1,0 +1,16 @@
+{
+  "d": {
+    "features": [
+      "voice.reclaim.v1"
+    ],
+    "protocol": 1,
+    "run": "4f1c8a52-7d0e-4a39-9b1e-2f6d5c3a8e70",
+    "session_expires_at": "2026-12-20T10:00:00Z",
+    "user": {
+      "display_name": "Alice",
+      "id": "01900000-0000-7000-8000-000000000001",
+      "username": "alice"
+    }
+  },
+  "t": "ready"
+}

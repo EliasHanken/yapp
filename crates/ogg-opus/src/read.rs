@@ -8,7 +8,7 @@ use crate::{Error, MAX_PACKET_BYTES, duration, packet, samples_in};
 /// How long the voice message in `bytes` plays, if that's what it is and it plays no
 /// longer than `longest`.
 pub fn check(bytes: &[u8], longest: Duration) -> Result<Duration, Error> {
-    let found = walk(bytes, longest, |_| {})?;
+    let found = walk(bytes, longest, Maker::Yapp, |_| {})?;
     Ok(duration(found.samples))
 }
 
@@ -25,8 +25,19 @@ pub struct Recording {
 impl Recording {
     /// The recording in `bytes`, by the same rules as [`check`].
     pub fn read(bytes: &[u8], longest: Duration) -> Result<Recording, Error> {
+        Self::made_by(Maker::Yapp, bytes, longest)
+    }
+
+    /// The recording in a file any program may have made, to make one of ours from: it may
+    /// have two channels, and be wrong about its length. Its gain is passed over, so what is
+    /// done with it must not depend on how loud it is.
+    pub fn read_from_elsewhere(bytes: &[u8], longest: Duration) -> Result<Recording, Error> {
+        Self::made_by(Maker::Elsewhere, bytes, longest)
+    }
+
+    fn made_by(maker: Maker, bytes: &[u8], longest: Duration) -> Result<Recording, Error> {
         let (mut data, mut ends) = (Vec::new(), Vec::new());
-        let found = walk(bytes, longest, |packet| {
+        let found = walk(bytes, longest, maker, |packet| {
             data.extend_from_slice(packet);
             ends.push(data.len());
         })?;
@@ -73,14 +84,28 @@ struct Found {
     samples: u64,
 }
 
+/// Whose file it should be, which says how much has to be right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    /// One as [`crate::Writer`] makes them, to be kept and given to others.
+    Yapp,
+    /// Any program's.
+    Elsewhere,
+}
+
 /// Goes through the file, giving `each` every packet of sound.
-fn walk(bytes: &[u8], longest: Duration, mut each: impl FnMut(&[u8])) -> Result<Found, Error> {
+fn walk(
+    bytes: &[u8],
+    longest: Duration,
+    maker: Maker,
+    mut each: impl FnMut(&[u8]),
+) -> Result<Found, Error> {
     let longest = samples_in(longest);
     if !bytes.starts_with(b"OggS") {
         return Err(Error::NotOpus);
     }
     let (first, mut rest) = Page::read(bytes)?;
-    let pre_skip = read_head(&first)?;
+    let pre_skip = read_head(&first, maker)?;
     let mut packets = Packets::default();
     let mut number = first.number;
     let mut commented = false;
@@ -88,7 +113,10 @@ fn walk(bytes: &[u8], longest: Duration, mut each: impl FnMut(&[u8])) -> Result<
     let (mut position, mut last_packet) = (0_u64, 0);
     loop {
         if rest.is_empty() {
-            return Err(Error::Truncated);
+            return match maker {
+                Maker::Elsewhere if !packets.open => found(pre_skip, position, longest),
+                _ => Err(Error::Truncated),
+            };
         }
         let (page, after) = Page::read(rest)?;
         rest = after;
@@ -100,6 +128,11 @@ fn walk(bytes: &[u8], longest: Duration, mut each: impl FnMut(&[u8])) -> Result<
             return Err(Error::Order);
         }
         let comments_page = !commented;
+        packets.most = match maker {
+            // A cover picture may be in there. It isn't kept.
+            Maker::Elsewhere if comments_page => bytes.len(),
+            _ => MAX_PACKET_BYTES,
+        };
         let ended = packets.of(&page, |packet| {
             // The comments end their page: sound starts on the next (section 3).
             if comments_page {
@@ -121,7 +154,7 @@ fn walk(bytes: &[u8], longest: Duration, mut each: impl FnMut(&[u8])) -> Result<
             if ended && packets.open {
                 return Err(Error::Header);
             }
-        } else if !page.last {
+        } else if !page.last && maker == Maker::Yapp {
             let expected = if ended { position } else { NO_PACKET_ENDS };
             if page.position != expected {
                 return Err(Error::Length);
@@ -134,16 +167,23 @@ fn walk(bytes: &[u8], longest: Duration, mut each: impl FnMut(&[u8])) -> Result<
             if !rest.is_empty() {
                 return Err(Error::SeveralStreams);
             }
-            let samples = match last_packet {
-                0 => 0,
-                _ => played(page.position, position, last_packet)?.saturating_sub(pre_skip.into()),
+            let until = match (played(page.position, position, last_packet), maker) {
+                _ if last_packet == 0 => 0,
+                (Ok(until), _) => until,
+                (Err(_), Maker::Elsewhere) => position,
+                (Err(e), Maker::Yapp) => return Err(e),
             };
-            return match samples {
-                0 => Err(Error::Empty),
-                _ if samples > longest => Err(Error::TooLong),
-                _ => Ok(Found { pre_skip, samples }),
-            };
+            return found(pre_skip, until, longest);
         }
+    }
+}
+
+/// What plays `until` there, if it's something and not too long.
+fn found(pre_skip: u16, until: u64, longest: u64) -> Result<Found, Error> {
+    match until.saturating_sub(pre_skip.into()) {
+        0 => Err(Error::Empty),
+        samples if samples > longest => Err(Error::TooLong),
+        samples => Ok(Found { pre_skip, samples }),
     }
 }
 
@@ -157,7 +197,7 @@ fn played(claimed: u64, position: u64, last_packet: u64) -> Result<u64, Error> {
 }
 
 /// The first page: the Opus header (section 5.1), alone. Returns how much to skip.
-fn read_head(page: &Page) -> Result<u16, Error> {
+fn read_head(page: &Page, maker: Maker) -> Result<u16, Error> {
     let Some(head) = page.body.strip_prefix(b"OpusHead") else {
         return Err(Error::NotOpus);
     };
@@ -176,17 +216,18 @@ fn read_head(page: &Page) -> Result<u16, Error> {
         gain_low,
         gain_high,
         mapping,
+        ref more @ ..,
     ] = head
     else {
         return Err(Error::Header);
     };
-    if channels != 1 {
+    if channels != 1 && !(channels == 2 && maker == Maker::Elsewhere) {
         return Err(Error::Channels(channels));
     }
-    let gain = [gain_low, gain_high];
+    let gain = [gain_low, gain_high] != [0, 0] && maker == Maker::Yapp;
     let alone = page.segments.len() == 1;
     // Any version below 16 reads as version 1.
-    if version >= 16 || gain != [0, 0] || mapping != 0 || !alone || page.last {
+    if !more.is_empty() || version >= 16 || gain || mapping != 0 || !alone || page.last {
         return Err(Error::Header);
     }
     Ok(u16::from_le_bytes([skip_low, skip_high]))
@@ -212,22 +253,31 @@ fn check_comments(packet: &[u8]) -> Result<(), Error> {
 
 /// Puts packets together from pages' segments.
 #[derive(Default)]
-struct Packets {
+pub(crate) struct Packets {
     /// What earlier pages held of a packet that goes on.
     begun: Vec<u8>,
     /// Whether a packet goes on in the next page.
-    open: bool,
+    pub open: bool,
+    /// The most bytes one that goes on over pages may have.
+    pub most: usize,
 }
 
 impl Packets {
+    pub fn of_up_to(most: usize) -> Packets {
+        Packets {
+            most,
+            ..Packets::default()
+        }
+    }
+
     /// Gives `each` every packet that ends in `page`; says whether any did.
-    fn of(
+    pub fn of<E: From<Error>>(
         &mut self,
         page: &Page,
-        mut each: impl FnMut(&[u8]) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+        mut each: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
         if page.continued != self.open {
-            return Err(Error::Page);
+            return Err(Error::Page.into());
         }
         let (mut body, mut size, mut ended) = (page.body, 0, false);
         for segment in page.segments {
@@ -251,7 +301,7 @@ impl Packets {
     }
 
     fn go_on(&mut self, part: &[u8]) -> Result<(), Error> {
-        if self.begun.len() + part.len() > MAX_PACKET_BYTES {
+        if self.begun.len() + part.len() > self.most {
             return Err(Error::Packet);
         }
         self.begun.extend_from_slice(part);

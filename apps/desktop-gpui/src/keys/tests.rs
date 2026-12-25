@@ -25,13 +25,15 @@ const TOGETHER: &[&[&str]] = &[
     &["Form", "Search"],
     &["Form", "Paged"],
     &["Form", "SignIn"],
-    &["Form", "WelcomePage"],
+    &["Form", "ScrollKeys"],
+    &["Form", "Sounds"],
     &["Requests", "ReadingRequest"],
+    &["Tabs", "Toolbar"],
 ];
 
 /// What an element must be to have a context whose keys act on what's lit in it.
 const IS: &[(&str, &[&str])] = &[
-    (crate::ui::grid::KEY_CONTEXT, &["Grid"]),
+    (crate::ui::grid::KEY_CONTEXT, &["Grid", "List"]),
     (crate::ui::tabs::KEY_CONTEXT, &["RadioGroup", "TabList"]),
 ];
 
@@ -227,7 +229,7 @@ fn both_command_and_control_are_bound() {
 
 /// The composer's own actions, described in client-core with their keys, and what does the
 /// same here.
-const THE_COMPOSERS: [(Builtin, Option<Key>); 16] = [
+const THE_COMPOSERS: [(Builtin, Option<Key>); 17] = [
     (builtins::ATTACH, Some(ATTACH)),
     // The picker opens by key on its GIFs only.
     (builtins::INSERT_EMOJI, None),
@@ -243,6 +245,7 @@ const THE_COMPOSERS: [(Builtin, Option<Key>); 16] = [
     (builtins::CREATE_EVENT, None),
     (builtins::START_ROOM, None),
     (builtins::START_PRIVATE_ROOM, None),
+    (builtins::PLAY_GAME, None),
     (builtins::SEND_LATER, None),
     (builtins::SEND_SILENTLY, None),
 ];
@@ -276,6 +279,9 @@ const NOT_IN_THE_SEARCH: &[&str] = &[
     "The right-click menu",
     "The next thing",
     "The thing before",
+    // It finds the panels by their names.
+    "The next tab, in a channel with panels",
+    "The tab before, in a channel with panels",
     "Close one thing",
 ];
 

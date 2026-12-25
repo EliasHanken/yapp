@@ -1,14 +1,15 @@
 //! A picture picked on this computer, tried before it can be saved. The server takes
-//! larger pictures than the app draws ([`rendition`]), and one nobody would see is
+//! larger pictures than the app draws ([`yapp_rendition`]), and one nobody would see is
 //! better refused where it's picked.
 
 use std::path::PathBuf;
 
 use image::ImageError;
 use yapp_client_core::ProfileImage;
+use yapp_picture_size::{MAX_PIXELS, NotShown, shown};
+use yapp_rendition::{MAX_SOURCE_PIXELS, MAX_SOURCE_SIDE, RenditionError};
 
 use super::DECODES;
-use super::rendition::{self, MAX_SOURCE_PIXELS, MAX_SOURCE_SIDE, RenditionError};
 
 /// The side a picked profile picture is tried at: any will do.
 const TRIED_SIDE: u32 = 64;
@@ -21,10 +22,13 @@ pub async fn refusal(path: PathBuf, which: ProfileImage) -> Option<String> {
     let tried = tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("That file can't be read: {e}"))?;
         let made = match which {
-            ProfileImage::Avatar => rendition::rendition(&bytes, TRIED_SIDE).map(drop),
-            ProfileImage::Banner => rendition::upright(&bytes).map(drop),
+            ProfileImage::Avatar => yapp_rendition::rendition(&bytes, TRIED_SIDE).map(drop),
+            ProfileImage::Banner => yapp_rendition::upright(&bytes).map(drop),
         };
-        made.map_err(|e| in_words(&e))
+        made.map_err(|e| in_words(&e))?;
+        // The editor shows the file itself, every frame of it.
+        let whole = shown(std::io::Cursor::new(&bytes), MAX_PIXELS);
+        whole.map(drop).map_err(why_not_whole)
     });
     match tried.await {
         Ok(tried) => tried.err(),
@@ -51,15 +55,32 @@ pub(super) fn in_words(e: &RenditionError) -> String {
             "That picture is too large to show: {MAX_SOURCE_SIDE} pixels a side and {most} \
              megapixels are the most. Make it smaller, or pick another."
         ),
-        RenditionError::Decode(_) | RenditionError::Empty => {
-            "That picture can't be opened. It may be damaged: pick another.".to_owned()
+        RenditionError::Damaged | RenditionError::Decode(_) | RenditionError::Empty => {
+            DAMAGED.to_owned()
         }
     }
 }
 
+const DAMAGED: &str = "That picture can't be opened. It may be damaged: pick another.";
+
+/// What's wrong with a picture that can be made into a card's, and not shown whole.
+fn why_not_whole(why: NotShown) -> String {
+    match why {
+        NotShown::OtherKind | NotShown::Damaged => DAMAGED,
+        NotShown::TooLarge => {
+            "That picture moves for too long to show. Make it shorter or smaller, or pick another."
+        }
+        NotShown::OutOfTime => "That picture took too long to open. Try again, or pick another.",
+        NotShown::Unreadable(_) => "That picture couldn't be read. Try again, or pick another.",
+    }
+    .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::rendition::tests::{png, png_claiming};
+    use yapp_picture_notes::{Kind, samples::cut_off};
+    use yapp_rendition::samples::{png, png_claiming};
+
     use super::*;
 
     const BOTH: [ProfileImage; 2] = [ProfileImage::Avatar, ProfileImage::Banner];
@@ -73,6 +94,16 @@ mod tests {
             .build()
             .expect("a runtime");
         rt.block_on(refusal(path, which))
+    }
+
+    /// A small GIF of so many frames.
+    fn with_frames(frames: u16) -> Vec<u8> {
+        use image::codecs::gif::GifEncoder;
+        let mut gif = Vec::new();
+        let frames = (0..frames).map(|_| image::Frame::new(image::RgbaImage::new(2, 2)));
+        let written = GifEncoder::new(&mut gif).encode_frames(frames);
+        written.expect("a GIF");
+        gif
     }
 
     #[test]
@@ -101,6 +132,18 @@ mod tests {
             assert!(words.contains("PNG, JPEG, GIF or WebP"), "{words}");
             let broken = said(&png_claiming(300, 200), which).expect("refused");
             assert!(broken.contains("damaged"), "{broken}");
+            let broken = said(&cut_off(Kind::Gif), which).expect("refused");
+            assert!(broken.contains("damaged"), "{which:?}: {broken}");
+            let long = said(&with_frames(10_001), which).expect("refused");
+            assert!(long.contains("too long to show"), "{which:?}: {long}");
+            assert_eq!(said(&with_frames(150), which), None, "{which:?}");
+        }
+        for (why, words) in [
+            (NotShown::TooLarge, "too long to show"),
+            (NotShown::OutOfTime, "Try again"),
+            (NotShown::Unreadable(std::io::ErrorKind::Other), "Try again"),
+        ] {
+            assert!(why_not_whole(why).contains(words), "{why:?}");
         }
     }
 }

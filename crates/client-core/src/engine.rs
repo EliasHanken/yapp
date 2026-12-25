@@ -17,19 +17,21 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
-    FRIENDS, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PASSKEYS,
-    PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, TERMINAL, THREADS,
-    THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
-    WEBHOOKS, WELCOME, WELCOME_TO_DO, app_features,
+    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
+    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION,
+    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
+    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE,
+    TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
+use crate::call::{DirectWord, Signal};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
@@ -38,6 +40,9 @@ use crate::session::SessionStorage;
 
 const RECONNECT_BASE_MS: u64 = 250;
 const RECONNECT_CAP_MS: u64 = 30_000;
+/// In a call: after a restart the server gives seats back only for a moment (its
+/// `voice::restart::MOMENT` counts on this), and until then nobody can see who's there.
+const RECONNECT_CAP_IN_CALL_MS: u64 = 3_000;
 const SEND_RETRY_BASE_MS: i64 = 500;
 const SEND_RETRY_CAP_MS: i64 = 30_000;
 const HOLE_TICK: Duration = Duration::from_secs(2);
@@ -51,6 +56,8 @@ pub(crate) struct Shared {
     pub(crate) cache_was_here: std::sync::atomic::AtomicBool,
     /// Writes the files kept beside the cache.
     pub kept_files: crate::kept_files::KeptFiles,
+    /// Which of them are pictures that can be shown.
+    pub(crate) looked: crate::shown::Looked,
     pub(crate) api: Api,
     pub(crate) cache: Cache,
     pub(crate) user: UserDto,
@@ -112,8 +119,15 @@ pub(crate) struct Shared {
     pub(crate) declines: crate::declines::Declines,
     /// The audio call for the seat this device holds, and who is speaking in it.
     pub(crate) calls: crate::call::Calls,
+    /// Your time alone in it, after which you leave.
+    pub(crate) alone: crate::alone::Alone,
     /// Workspaces' custom emoji, as fetched.
     pub(crate) custom_emoji: crate::custom_emoji::CustomEmojis,
+    /// Sounds in your call.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
+    pub(crate) room_bells: crate::room_bells::RoomBells,
+    /// The server's games, and those open here.
+    pub(crate) games: crate::games::Games,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -171,10 +185,20 @@ pub(crate) struct Shared {
     pub(crate) server_official_apps: std::sync::atomic::AtomicBool,
     /// Whether it takes voice messages (`voice_messages.v1`).
     pub(crate) server_voice_messages: std::sync::atomic::AtomicBool,
+    /// Whether it has a soundboard (`soundboard.v1`).
+    pub(crate) server_soundboard: std::sync::atomic::AtomicBool,
+    /// Whether it has games (`games.v1`).
+    pub(crate) server_games: std::sync::atomic::AtomicBool,
+    /// Whether it has panels (`panels.v1`).
+    pub(crate) server_panels: std::sync::atomic::AtomicBool,
+    /// Whether it makes apps for people (`apps.make.v1`).
+    pub(crate) server_makes_apps: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
     pub(crate) server_friends: std::sync::atomic::AtomicBool,
+    /// Whether calls may go direct, as this app and the server have it (`calls.direct.v1`).
+    pub(crate) server_direct_calls: std::sync::atomic::AtomicBool,
     /// Who may move whom in voice.
     pub(crate) hosting: crate::voice_host::Hosting,
     /// Your friends and friend requests, as the server last said (or the cache kept).
@@ -233,6 +257,10 @@ impl Shared {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
             }
             if s != ConnectionState::Online {
+                // Your share goes on as the same one if the server restarted.
+                if let Some(share) = self.voice.my_share_here(self.user.id) {
+                    self.calls.share_seen_since(share.since);
+                }
                 if self.voice.forget() {
                     let _ = self.events.send(ClientEvent::VoiceChanged);
                 }
@@ -334,6 +362,7 @@ impl Shared {
         self.looks.take_directory(&self.cache, &dir);
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
+        self.soundboard.take_directory(&dir);
         self.access.take_directory(&dir);
         self.take_events_directory(&dir);
         let ahead = self
@@ -387,6 +416,7 @@ pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
                 return;
             }
             Outcome::Retry => {
+                sh.api.way_was_lost();
                 attempt = attempt.saturating_add(1);
                 attempt - 1
             }
@@ -402,9 +432,13 @@ pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
         sh.renewing
             .store(false, std::sync::atomic::Ordering::Relaxed);
         // Full jitter: uniform in [0, min(cap, base * 2^failures)].
+        let cap = match sh.voice.here() {
+            Some(_) => RECONNECT_CAP_IN_CALL_MS,
+            None => RECONNECT_CAP_MS,
+        };
         let ceiling = RECONNECT_BASE_MS
             .saturating_mul(1 << failures.min(8))
-            .min(RECONNECT_CAP_MS);
+            .min(cap);
         let delay = fastrand::u64(0..=ceiling);
         sh.set_state(ConnectionState::Offline { retry_in_ms: delay });
         tokio::select! {
@@ -463,7 +497,9 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: sh.api.token().expose().to_owned(),
-        features: app_features().into_iter().map(str::to_owned).collect(),
+        features: (sh.api.features().iter())
+            .map(|f| (*f).to_owned())
+            .collect(),
         resume,
         revisions,
     });
@@ -559,6 +595,12 @@ impl SkippedFrames {
     }
 }
 
+/// `frame`, as if the server had just said it.
+#[cfg(feature = "testing")]
+pub(crate) async fn pretend_said(sh: &Arc<Shared>, frame: ServerFrame) {
+    handle_frame(sh, frame, &mut 0).await;
+}
+
 async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -> Option<Outcome> {
     // Someone's new message ends their typing there.
     if let ServerFrame::MessageCreated { message } = &frame
@@ -575,6 +617,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             *attempt = 0;
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
+            crate::voice::ready(sh, ready.run.as_deref());
+            for channel in sh.interactions.reconnected() {
+                crate::interactions::changed(&sh.events, channel);
+            }
             sh.server_threads.store(
                 ready.features.iter().any(|f| f == THREADS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -670,6 +716,26 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 ready.features.iter().any(|f| f == VOICE_MESSAGES),
                 std::sync::atomic::Ordering::Relaxed,
             );
+            sh.server_soundboard.store(
+                ready.features.iter().any(|f| f == SOUNDBOARD),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            // They may have changed while we weren't listening.
+            crate::soundboard::look_again(sh, None);
+            let games = ready.features.iter().any(|f| f == GAMES);
+            sh.server_games
+                .store(games, std::sync::atomic::Ordering::Relaxed);
+            if games {
+                crate::games::look_again(sh);
+            }
+            sh.server_panels.store(
+                ready.features.iter().any(|f| f == PANELS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_makes_apps.store(
+                ready.features.iter().any(|f| f == APPS_MAKE),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
@@ -705,6 +771,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             // And passkeys: one added meanwhile is told.
             crate::passkeys::connected(sh, ready.features.iter().any(|f| f == PASSKEYS));
             let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
@@ -734,7 +801,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // Every device starts out active on the server: say so if this one isn't.
             if sh.presence.idle() {
                 let sh = sh.clone();
-                tokio::spawn(async move {
+                crate::spawning::spawn(async move {
                     let req = SetActivityRequest { idle: true };
                     if let Err(e) = sh.api.set_activity(&req).await {
                         tracing::debug!(error = %e, "re-sending idle after connecting failed");
@@ -761,7 +828,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::channel_events::connected(sh, ready.features.iter().any(|f| f == EVENTS));
             // Scheduled messages changed meanwhile weren't heard: fetch them.
             let scheduled_sh = sh.clone();
-            tokio::spawn(async move {
+            crate::spawning::spawn(async move {
                 if let Err(e) = scheduled_sh.refresh_scheduled().await {
                     tracing::debug!(error = %e, "fetching scheduled messages after connecting failed");
                 }
@@ -948,13 +1015,53 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
-        ServerFrame::InteractionAnswered { interaction_id } => {
-            if let Some(channel) = sh.interactions.answered(interaction_id) {
+        ServerFrame::InteractionAnswered {
+            interaction_id,
+            take_there,
+        } => {
+            // On your other devices nothing was pressed, so they stay where they are.
+            if let Some((channel_id, target)) = sh.interactions.answered(interaction_id) {
+                crate::interactions::changed(&sh.events, channel_id);
+                if let (Some(message), InteractionTarget::WidgetButton(button)) =
+                    (take_there, target)
+                {
+                    let _ = sh.events.send(ClientEvent::TakeThere {
+                        channel_id,
+                        panel: button.place(),
+                        message,
+                    });
+                }
+            }
+        }
+        ServerFrame::InteractionWaiting {
+            interaction_id,
+            seconds,
+        } => {
+            let now = std::time::Instant::now();
+            if let Some(channel) = sh.interactions.at_work(interaction_id, seconds, now) {
                 crate::interactions::changed(&sh.events, channel);
             }
         }
         ServerFrame::WidgetsChanged { channel_id } => {
             let _ = sh.events.send(ClientEvent::WidgetsChanged { channel_id });
+        }
+        ServerFrame::PanelsChanged { channel_id, went } => {
+            let _ = (sh.events).send(ClientEvent::PanelsChanged { channel_id, went });
+        }
+        ServerFrame::PanelChanged {
+            channel_id,
+            installation_id,
+            panel_id,
+            rev,
+        } => {
+            let _ = sh.events.send(ClientEvent::PanelChanged {
+                channel_id,
+                panel: crate::panels::PanelKey {
+                    installation: installation_id,
+                    panel: panel_id,
+                },
+                rev,
+            });
         }
         ServerFrame::EphemeralMessage(answer) => {
             let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
@@ -974,6 +1081,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             });
             let _ = sh.events.send(ClientEvent::StickersChanged(which));
         }
+        ServerFrame::VoiceSound {
+            channel_id,
+            by,
+            sound_id,
+        } => crate::soundboard::played(sh, channel_id, by, sound_id),
+        ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;
             match sh.cache.apply_reaction_change(change, sh.user.id).await {
@@ -1035,7 +1148,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::declines::recheck(sh);
         }
         ServerFrame::VoiceSeat { channel_id } => {
-            sh.voice.set_here(channel_id);
+            crate::voice::seat_said(sh, channel_id);
+            crate::voice::give_up_seat(sh);
             let _ = sh.events.send(ClientEvent::VoiceChanged);
             // Muted, if the seat went where nobody said it would.
             crate::voice::tell_kept(sh);
@@ -1061,10 +1175,22 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, [user_id]);
             crate::declines::declined(sh, channel_id, user_id);
         }
-        // Direct calls (`calls.direct.v1`): this app doesn't name the feature yet
-        // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
-        // these; one that did is ignored, and the call stays on the relay.
-        ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::CallDirect { channel_id, direct } => {
+            sh.calls.direct_said(channel_id, direct);
+        }
+        ServerFrame::CallSignal {
+            channel_id,
+            from,
+            signal,
+        } => match Signal::read(&signal.0) {
+            Some(signal) => sh.calls.direct_word(DirectWord::Signal {
+                room: channel_id,
+                from,
+                signal,
+            }),
+            // Not what it says: it's from the other person, and may name addresses.
+            None => tracing::debug!("a direct call's signal this app doesn't read; ignored"),
+        },
         ServerFrame::EventChanged(change) => {
             if let Err(e) = crate::channel_events::changed(sh, *change).await {
                 tracing::warn!(error = %e, "storing who's going to an event failed");
@@ -1467,5 +1593,22 @@ mod skipped_frames_tests {
             skipped.first_time(&format!(r#"{{"t":"x.{n}","d":{{}}}}"#));
         }
         assert_eq!(skipped.0.len(), SkippedFrames::MAX);
+    }
+}
+
+#[cfg(test)]
+mod way_back_tests {
+    use super::*;
+
+    /// The longest wait between two tries in a call, one try that hangs, and time to sign
+    /// in and ask.
+    #[test]
+    fn the_servers_moment_covers_the_slowest_way_back_into_a_call() {
+        let wait = Duration::from_millis(RECONNECT_CAP_IN_CALL_MS);
+        let hangs =
+            crate::ClientConfig::new(url::Url::parse("http://localhost").unwrap(), PathBuf::new())
+                .request_timeout;
+        let moment = yapp_server::voice::restart::MOMENT;
+        assert!(moment >= wait + hangs + Duration::from_secs(5));
     }
 }

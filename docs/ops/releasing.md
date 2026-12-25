@@ -10,7 +10,7 @@ Each vendor fact is either cited or marked *to verify*.
 | Platform | Built by | What ships | Signed |
 |---|---|---|---|
 | macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
-| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe` and `yapp-term.exe`, which shares a terminal | **No, not yet** (see "Windows signing") |
+| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe`, `yapp-term.exe`, which shares a terminal, and `yapp-game.exe`, the window of web games | **No, not yet** (see "Windows signing") |
 | Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
@@ -140,11 +140,13 @@ Each vendor fact is either cited or marked *to verify*.
    - builds `--profile dist` with the precompiled shaders (never a binary handed to it:
      `YAPP_RELEASE_BINARY` is for `--dry-run` only);
    - bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is
-     `dev.yapp.desktop.dev`), with `yapp-term` beside the app's binary in `Contents/MacOS`;
+     `dev.yapp.desktop.dev`), with `yapp-term`, `yapp-game` and `yapp-panel` beside the app's binary in
+     `Contents/MacOS`,
+     and refuses a `yapp-game` built for its trial;
    - **fails over the size budget**;
    - signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the
      microphone only) and a secure timestamp, then runs
-     `codesign --verify --deep --strict`; `yapp-term` is signed first, without entitlements;
+     `codesign --verify --deep --strict`; the three beside the app are signed first, without entitlements;
    - notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading
      the verdict from its JSON), staples it, and runs `stapler validate` and
      `spctl --assess -vv`;
@@ -214,8 +216,8 @@ The shipped binaries carry no symbols. Each release keeps them, never as public
 release assets:
 - **macOS:** `target/release-macos/YAPP-<version>-macos-arm64.dSYM`, on the founder's
   Mac, beside the DMG. Back it up with the release (where: *to decide with slice 8*).
-- **Windows:** `yapp_gpui.pdb`, the workflow artifact `symbols-<version>-windows-x86_64`.
-- **Linux:** `yapp-gpui.dwp`, the artifact `symbols-<version>-linux-x86_64`.
+- **Windows:** `yapp_desktop.pdb`, the workflow artifact `symbols-<version>-windows-x86_64`.
+- **Linux:** `yapp-desktop.dwp`, the artifact `symbols-<version>-linux-x86_64`.
 
 Both artifacts are kept 90 days. Download them with
 `gh run download <run id> --name symbols-<version>-<platform>`. Slice 8 must move them
@@ -225,7 +227,7 @@ is missing*).
 
 ## Windows signing (not chosen: a hook is waiting)
 
-The Windows build (`YAPP.exe` and `yapp-term.exe`) ships **unsigned** until this is decided, so SmartScreen warns people.
+The Windows build (`YAPP.exe` and the programs beside it) ships **unsigned** until this is decided, so SmartScreen warns people.
 The workflow has a step marked `HOOK: Windows signing`. It is off unless the repository
 variable `YAPP_WINDOWS_SIGNING` is `on`. If it is switched on before a signing command is
 written, the build fails rather than ship unsigned by surprise.
@@ -305,6 +307,26 @@ something new:
   slice 4.
 - **The beta plan's check** that a release grows less than 10 % over the last one
   without a note: there is no "last release" yet.
+
+## `yapp-cli` as a download (looked into, not built)
+
+Making and installing a bot needs `yapp-cli`, and today that means Rust and this
+repository. Neither release workflow builds it. What a download would need:
+
+- **A job per system**: `cargo build --profile dist --locked -p yapp-cli`, packed as
+  `yapp-cli-<version>-<arch>-<system>` with its SHA-256 in the summary, as the server's is.
+  It's a small job: the CLI doesn't use libwebrtc or GPUI. Bots run on servers and small
+  boxes, so Linux on x86_64 **and** aarch64 comes first (`server-release.yml` has both
+  runners); then Windows and Apple silicon.
+- **A version.** The CLI says 0.0.1 and isn't released with anything. The least work is to
+  ship it with the server: it's the server's API it speaks, and one release has both.
+- **Linux:** built on Ubuntu 24.04 it needs that glibc (2.39) or newer, so not Debian 12 or
+  Raspberry Pi OS before trixie. An older build image or a static build would fix that.
+- **macOS:** signed and notarized on the founder's Mac like the app, or macOS stops it.
+  **Windows:** unsigned, so SmartScreen asks once.
+- **Before it ships:** `app new` without a checkout at hand takes the Rust SDK from the
+  repository's newest commit. A released CLI should name the tag it was built from, or a
+  bot made today may not build tomorrow.
 
 ## To verify on the first real release
 

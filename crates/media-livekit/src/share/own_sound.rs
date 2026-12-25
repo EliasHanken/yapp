@@ -3,7 +3,8 @@
 //! Captured apart from the picture ([`crate::capture::sound`]), which goes on whatever
 //! happens to it.
 //!
-//! It goes out only while you may speak in the room. A mute for everyone takes it out, by the
+//! It goes out only while you may speak in the room, which both our server
+//! ([`OwnSound::hold_back`]) and the media server have to allow. A mute for everyone takes it out, by the
 //! server's doing, and the SDK (0.13) still counts it as published; so it's taken out here
 //! too, and a new track of the same sound goes in once you may again, as the microphone's
 //! does ([`crate::call`]).
@@ -46,6 +47,8 @@ struct Now {
     /// counts only for the time it was started for.
     turn: u64,
     playing: Option<Playing>,
+    /// Our server says you may not speak in the call.
+    held_back: bool,
 }
 
 impl Now {
@@ -111,7 +114,7 @@ impl OwnSound {
             (source, now.turn)
         };
         let this = self.clone();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             let (ended_in, ended_for) = (room.clone(), this.clone());
             let runtime = Handle::current();
             let (out, audio, feeding) = SoundOut::new(move |why| {
@@ -152,7 +155,7 @@ impl OwnSound {
             self.say(&now, ShareSoundState::Off);
         }
         let sent = self.sent.clone();
-        tokio::spawn(async move { sent.tidy(&room).await });
+        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
     }
 
     /// The share is over, and its sound with it.
@@ -188,13 +191,22 @@ impl OwnSound {
     /// What you may send into `room` changed: whether you `may` send this, as it was said
     /// then. By now that may have changed again, but then this is called again.
     pub(crate) async fn rights_changed(&self, room: &Arc<Room>, may: bool) {
-        match may {
+        match may && !self.is_held_back() {
             true => self.put_in(room),
             false => {
                 self.wait_for_rights();
                 self.sent.tidy(room).await;
             }
         }
+    }
+
+    /// Our server says you may not speak in the call, or that you may again. The media
+    /// server is told too, and either is enough to keep it out of `room`.
+    pub(crate) fn hold_back(&self, room: Arc<Room>, held: bool) {
+        self.lock().held_back = held;
+        self.follow_rights(&room);
+        let sent = self.sent.clone();
+        yapp_client_core::spawning::spawn(async move { sent.tidy(&room).await });
     }
 
     /// A reconnect is over: put it back if it was left out of `room`, and take it out if it
@@ -218,7 +230,8 @@ impl OwnSound {
 
     /// Send what's captured now into `room`, if you may.
     fn follow_rights(&self, room: &Arc<Room>) {
-        match allowed(&room.local_participant(), self.sent.source()) {
+        let let_in = allowed(&room.local_participant(), self.sent.source());
+        match let_in && !self.is_held_back() {
             true => self.put_in(room),
             false => self.wait_for_rights(),
         }
@@ -228,7 +241,8 @@ impl OwnSound {
     fn put_in(&self, room: &Arc<Room>) {
         let (track, turn) = {
             let now = self.lock();
-            let Some(playing) = now.playing.as_ref().filter(|_| !self.sent.is_wanted()) else {
+            let free = !now.held_back && !self.sent.is_wanted();
+            let Some(playing) = now.playing.as_ref().filter(|_| free) else {
                 return;
             };
             // A new one each time: the server takes one it dropped no more.
@@ -240,7 +254,7 @@ impl OwnSound {
         };
         let (room, this) = (room.clone(), self.clone());
         // Not ended with the share: only when it's done is it known what to take out.
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             let published = this
                 .sent
                 .publish_expected(&room, track, publish_options())
@@ -262,6 +276,10 @@ impl OwnSound {
                 this.ended(&room, turn, why).await;
             }
         });
+    }
+
+    fn is_held_back(&self) -> bool {
+        self.lock().held_back
     }
 
     /// `now`: how it stands doesn't change while it's said.

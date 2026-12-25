@@ -240,7 +240,7 @@ impl<S: Speakers> Follower<S> {
 
 /// Looks every [`POLL`] while the call lasts, and reports on `events`.
 pub(crate) fn watch<S: Speakers>(mut follower: Follower<S>, events: CallEvents) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    yapp_client_core::spawning::spawn(async move {
         let mut tick = tokio::time::interval(POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;

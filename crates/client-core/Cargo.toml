@@ -18,23 +18,32 @@ base64 = "0.23"
 yapp-protocol = { path = "../protocol" }
 yapp-crash = { path = "../crash" }
 yapp-picture-notes = { path = "../picture-notes" }
+yapp-picture-size = { path = "../picture-size" }
 # Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.
 yapp-terminal = { path = "../terminal" }
+yapp-server-address = { path = "../server-address" }
 yapp-updater = { path = "../updater" }
+yapp-video-file = { path = "../video-file" }
+# Games: a package's digest, and what the app and the game window say to each other.
+yapp-web-game = { path = "../web-game" }
+yapp-box-game = { path = "../box-game" }
 # Update downloads and the update serials: unique temporary files beside their
 # targets, removed if dropped (beta slice 3).
 tempfile = "3"
 # 0.43: libsqlite3-sys 0.40 must satisfy sqlx-sqlite's `links` range (<0.41) even though the server
 # does not enable sqlx's sqlite backend (cargo resolves `links` across optional deps).
 rusqlite = { version = "0.43", features = ["bundled"] }
+# What reqwest sends: one file's bytes, both sent and kept without copying them.
+bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 time = "0.3"
-# `net` and `io-util`: hearing a passkey page hand back, on this computer only.
-tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs", "net", "io-util"] }
-tokio-util = "0.7"
+# `net` and `io-util`: hearing a passkey page hand back, on this computer only. `process`: the
+# game window.
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs", "net", "io-util", "process"] }
+tokio-util = { version = "0.7", features = ["codec"] }
 # M0 speaks plain HTTP/WS to loopback servers only; TLS (rustls + ring, licence-vetted)
 # arrives with the first non-loopback deployment (see docs/plans ledger ruling).
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
@@ -75,6 +84,7 @@ yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-client-core = { path = ".", features = ["testing"] }
 yapp-ogg-opus = { path = "../ogg-opus" }
 yapp-picture-notes = { path = "../picture-notes", features = ["samples"] }
+yapp-video-file = { path = "../video-file", features = ["samples"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
 rusqlite = "0.43"
 anyhow = "1"

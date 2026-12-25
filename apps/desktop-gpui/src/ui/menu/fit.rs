@@ -1,12 +1,13 @@
 //! How wide a menu is: as its widest row, so no words in it are cut. Measured before it's
 //! drawn, so a submenu's side is chosen by the width it will have.
 
-use gpui::{App, Pixels, SharedString, TextRun, WindowTextSystem, px};
+use gpui::{App, Pixels, SharedString, WindowTextSystem};
 
+use super::owner::Action;
 use super::{Entry, Menu, MenuItem, row};
 use crate::theme::Theme;
 use crate::ui::shortcut;
-use crate::ui_font::ui_font;
+use crate::ui_font::{ui_font, width_of};
 
 /// The widest words make a menu; longer ones (a long channel name in them) are cut.
 pub(super) const MAX_WIDTH: f32 = 340.0;
@@ -19,20 +20,11 @@ struct Ruler<'a> {
 
 impl Ruler<'_> {
     fn words(&self, words: &SharedString, size: f32) -> Pixels {
-        let run = TextRun {
-            len: words.len(),
-            font: ui_font(),
-            color: self.t.colors.text,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = self.text.layout_line(words.clone(), px(size), &[run], None);
-        line.width.ceil()
+        width_of(&self.text, words, size, ui_font())
     }
 
     /// What `item` needs, with its icon, and the shortcut or hint and the marks after it.
-    fn item<A>(&self, item: &MenuItem<A>) -> Pixels {
+    fn item(&self, item: &MenuItem<Action>) -> Pixels {
         let size = self.t.size;
         let label = self.words(&item.label, size.body);
         let detail = item.detail.as_ref().map(|d| self.words(d, size.caption));
@@ -49,7 +41,7 @@ impl Ruler<'_> {
     }
 }
 
-impl<A> Menu<A> {
+impl Menu<Action> {
     /// This menu and its submenus, each wide enough for its items, up to [`MAX_WIDTH`] or
     /// what its owner asked for.
     pub(super) fn fitted(mut self, t: &Theme, cx: &App) -> Self {

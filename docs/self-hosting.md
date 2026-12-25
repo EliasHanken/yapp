@@ -238,8 +238,9 @@ YAPP comes with a few bots of its own, which a workspace's admin adds with one c
 run beside the server as a second process of the same program, `yapp-server bots`, with a
 user of its own, so a bot that fails can't stop chat. They are **Who's in?**, which gathers
 people for a game or a call (`/whosin Valorant 21:00 5`), and **Game night**, with a duel
-(`/duel`), a quiz (`/quiz`) and scores (`/scores`) in a channel. Without this, the server
-runs as before, and a workspace's Apps page says it isn't running them.
+(`/duel`), a quiz (`/quiz`), scores (`/scores`) and results of daily puzzles played elsewhere
+(`/daily`) in a channel. Without this, the server runs as before, and a workspace's Apps page
+says it isn't running them.
 
 At each start the server writes a new key to a file, and the bots' process reads it. The key
 lets its holder act as every one of those bots, so only the two users may read the file.
@@ -348,6 +349,31 @@ what the workspace looks like then, and names pictures it couldn't delete or did
 `--allow` lets them choose both again. The running server notices within 10 seconds and tells
 everyone's app. What a report kept is deleted 90 days after it closes.
 
+People can play only the games you approve. A web game is a folder with an `index.html`, everything it
+loads, and a `yapp-game.toml`. It runs in a window of its own without internet, so whatever it would fetch
+from elsewhere is missing. **Look before you add one:** its files, its licence, and who made its pictures, sounds and
+fonts. A folder can say "MIT" and hold a font that isn't free to pass on.
+
+```toml
+name = "2048"
+maker = "Gabriele Cirulli"
+version = "478b6ec"
+licence = "MIT"
+# You played it with the keyboard alone.
+by_keyboard = true
+```
+
+```sh
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games add <folder>'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games list'
+sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin games remove <name>'
+```
+
+`add` prints what it left out: hidden files, links, and kinds a page has no use for. A game has at most 64 MB and 2,000
+files, a server 50 games. Adding one with the same name and maker replaces it, and what people had saved in it stays.
+Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
+`remove` they go: each app deletes them when it next looks at the list.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no
@@ -383,9 +409,11 @@ signed in, also those a passkey signed in: they sign out the ones they don't kno
 Settings › Devices.
 
 Pictures are kept without their hidden notes (place, time, camera): the app takes them out
-of photos before it sends them, and the server out of profile pictures, banners, stickers
-and custom emoji. Profile pictures and banners stored by an older server are cleaned once
-with this, which must run as the server's own user:
+of photos and videos before it sends them, and the server out of profile pictures, banners,
+stickers and custom emoji. The server leaves files in messages as they came, so those from
+older apps and from bots can still have theirs, and what a camera writes into a video's
+pictures themselves stays. Profile pictures and banners stored by an older server are cleaned
+once with this, which must run as the server's own user:
 
 ```sh
 sudo sh -c 'set -a; . /etc/yapp/yapp.env; runuser -u yapp -- yapp-server admin clean-pictures --look-only'
@@ -484,6 +512,10 @@ Back up, install the new binary, then `sudo systemctl restart yapp`. `--migrate`
 unit applies database changes on start. Desktop apps reconnect by themselves. Your unit
 file keeps working as it is: YAPP's own bots need [a second one](#yapps-own-bots-optional),
 and without it the server runs without them.
+
+Calls go on through the restart if the server may finish what it's doing, which takes up to
+15 s. systemd waits long enough. If you run it in Docker, give it more than Docker's 10 s:
+`docker run --stop-timeout 30`, or `stop_grace_period: 30s` in a compose file.
 
 Going back to an older binary after a migration means restoring the backup you made
 first: an older binary refuses the newer schema. That matters for one release in

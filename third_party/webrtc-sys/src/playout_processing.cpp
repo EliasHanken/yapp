@@ -137,6 +137,9 @@ bool PlayoutMixer::AddSource(Source* audio_source) {
 }
 
 void PlayoutMixer::RemoveSource(Source* audio_source) {
+  // Here and below: dropped once the lock is let go of, as what it holds may call
+  // back in as it goes.
+  std::unique_ptr<Source> cut_off;
   webrtc::MutexLock lock(&mutex_);
   auto it = sources_.find(audio_source);
   if (it == sources_.end()) {
@@ -145,6 +148,39 @@ void PlayoutMixer::RemoveSource(Source* audio_source) {
   // Waits for a mix in progress, so nobody uses the wrapper once it's erased.
   mixer_->RemoveSource(it->second.get());
   sources_.erase(it);
+  if (sources_.empty()) {
+    // Nobody mixes from here on. What's left of it would come out when someone
+    // next comes.
+    cut_off = TakeOwnSource();
+  }
+}
+
+bool PlayoutMixer::SetOwnSource(std::unique_ptr<Source> source) {
+  std::unique_ptr<Source> before;
+  webrtc::MutexLock lock(&mutex_);
+  if (sources_.empty()) {
+    return false;
+  }
+  before = TakeOwnSource();
+  if (!mixer_->AddSource(source.get())) {
+    return false;
+  }
+  own_source_ = std::move(source);
+  return true;
+}
+
+void PlayoutMixer::ClearOwnSource() {
+  std::unique_ptr<Source> before;
+  webrtc::MutexLock lock(&mutex_);
+  before = TakeOwnSource();
+}
+
+std::unique_ptr<PlayoutMixer::Source> PlayoutMixer::TakeOwnSource() {
+  if (own_source_) {
+    // Waits for a mix in progress, as above.
+    mixer_->RemoveSource(own_source_.get());
+  }
+  return std::move(own_source_);
 }
 
 void PlayoutMixer::Mix(size_t number_of_channels,

@@ -196,7 +196,10 @@ macro_rules! select_messages {
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker, 'voice', CASE WHEN a.voice_ms IS NULL THEN NULL ELSE \
-             json_build_object('duration_ms', a.voice_ms, 'waveform', a.voice_waveform) END) \
+             json_build_object('duration_ms', a.voice_ms, 'waveform', a.voice_waveform) END, \
+             'video', CASE WHEN a.video_ms IS NULL THEN NULL ELSE \
+             json_build_object('duration_ms', a.video_ms, 'width', a.video_width, \
+             'height', a.video_height, 'codec', a.video_codec) END) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \
@@ -1580,6 +1583,7 @@ struct WorkspaceRow {
     event_makers: String,
     link_cards: bool,
     tone: String,
+    soundboard: bool,
     #[sqlx(flatten)]
     look: looks::Stored,
 }
@@ -1632,7 +1636,8 @@ pub async fn list_workspaces(
          CASE WHEN w.rules = '' THEN 0 ELSE w.rules_version END AS rules_version, \
          m.rules_accepted_version AS rules_accepted, m.welcome_waits AND ",
         crate::welcome::has_words!("w"),
-        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.tone, ",
+        " AS welcome_waits, w.room_makers, w.event_makers, w.link_cards, w.tone, \
+         w.soundboard, ",
         looks::look_columns!("k"),
         ", \
          ARRAY(SELECT mr.role_id FROM member_roles mr \
@@ -1769,6 +1774,7 @@ pub async fn list_workspaces(
                 kept_out: (kept_out.remove(&WorkspaceId::from_uuid(id))).unwrap_or_default(),
                 // An unknown spelling can't be stored (a CHECK).
                 tone: Tone::parse(&w.tone).unwrap_or_default(),
+                soundboard: w.soundboard,
                 standing: roles.then(|| yapp_protocol::roles::StandingDto {
                     level: who.level(),
                     switches: who.switches().iter().collect(),

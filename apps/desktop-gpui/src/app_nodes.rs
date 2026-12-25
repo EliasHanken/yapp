@@ -1,5 +1,5 @@
 //! What a bot shows as a tree of nodes, drawn by us, in our style: a widget in the
-//! Details panel and a card in a message share this code. Nothing is fetched from the bot
+//! Details panel, a card in a message and a panel's page share this code. Nothing is fetched from the bot
 //! and nothing it sends is markup: text is text. `people` and `channel` come as ids, and
 //! what's drawn for them is only what this app already holds for its reader
 //! ([`yapp_client_core::cards::Reader`]).
@@ -15,10 +15,13 @@ use gpui::{
 use time::OffsetDateTime;
 use yapp_client_core::cache::ChannelSummary;
 use yapp_client_core::cards::{self, NO_CHANNEL, Reader};
+use yapp_client_core::interactions::WidgetButton;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::UserDto;
+use yapp_protocol::panels::PanelDto;
 use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 
+use crate::app_widgets::{BotButton, Reach};
 use crate::icons::icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -40,6 +43,8 @@ pub(crate) enum Place<'a> {
     Widget { n: usize, widget: &'a WidgetDto },
     /// The card in the message with this local id.
     Card { message: i64 },
+    /// The open panel's page. While `off`line its buttons don't work.
+    Panel { panel: &'a PanelDto, off: bool },
 }
 
 impl Place<'_> {
@@ -48,6 +53,7 @@ impl Place<'_> {
         match self {
             Place::Widget { n, .. } => format!("widget-{n}"),
             Place::Card { message } => format!("card-{message}"),
+            Place::Panel { .. } => "panel".to_owned(),
         }
     }
 }
@@ -74,6 +80,7 @@ impl Shell {
         Reader {
             people: self.channel_people.get(&channel).map(Vec::as_slice),
             channels: workspace.map_or(&[], |w| w.channels.as_slice()),
+            you: self.client.user_id(),
             now: OffsetDateTime::now_utc(),
             zone: &self.tz,
         }
@@ -128,13 +135,40 @@ impl Shell {
                     custom_id,
                     label,
                     style,
-                } => match place {
-                    Place::Widget { widget, .. } => {
-                        self.render_widget_button(channel, id, widget, custom_id, label, *style, cx)
-                    }
-                    // A card holds none (its message does), whatever a newer server lets by.
-                    Place::Card { .. } => continue,
-                },
+                } => {
+                    let (id, installation, widget, bot, off) = match place {
+                        Place::Widget { widget, .. } => {
+                            let (installation, bot) = (widget.installation_id, &widget.bot);
+                            (id, installation, &widget.widget_id, bot, false)
+                        }
+                        // Named for what it does, so the keys stay on it when the page changes.
+                        Place::Panel { panel, off } => {
+                            let id = SharedString::from(format!("panel-button-{custom_id}"));
+                            let (installation, bot) = (panel.installation_id, &panel.bot);
+                            (id, installation, &panel.panel_id, bot, off)
+                        }
+                        // A card holds none (its message does), whatever a newer server
+                        // lets by.
+                        Place::Card { .. } => continue,
+                    };
+                    let button = BotButton {
+                        id,
+                        at: WidgetButton {
+                            channel,
+                            installation,
+                            widget: widget.clone(),
+                            custom_id: custom_id.clone(),
+                            row: None,
+                        },
+                        bot,
+                        label,
+                        style: *style,
+                        on: false,
+                        off,
+                        reach: Reach::Tab,
+                    };
+                    self.render_bot_button(button, cx)
+                }
                 WidgetNode::Divider => div().h(px(1.0)).w_full().bg(c.line).into_any_element(),
                 WidgetNode::Time { label, at } => {
                     self.keep_times_fresh(cx);
@@ -146,7 +180,11 @@ impl Shell {
                     labelled(label.as_deref(), people, &t)
                 }
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
-                // Kinds this build doesn't know: left out.
+                // Only a panel's page has them, which draws them itself (`panels/rows.rs`),
+                // whatever a newer server lets by elsewhere.
+                WidgetNode::Rows { .. } => continue,
+                // A panel says that there's something (`panels/drawing.rs`); elsewhere it's
+                // left out.
                 WidgetNode::Unknown(_) => continue,
             };
             out.push(element);
@@ -226,13 +264,18 @@ impl Shell {
 
     /// Fetch who can read `channel` again if `ids` name someone we don't know there: they
     /// may have joined since.
-    fn ask_who_they_are(&mut self, channel: ChannelId, ids: &[UserId], cx: &mut Context<Self>) {
+    pub(crate) fn ask_who_they_are(
+        &mut self,
+        channel: ChannelId,
+        ids: &[UserId],
+        cx: &mut Context<Self>,
+    ) {
         let unknown = self.node_reader(channel).unknown(ids);
         self.unknown_people_named(channel, &unknown, cx);
     }
 
     /// Redraw as each minute starts, for as long as a `time` is on screen.
-    fn keep_times_fresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_times_fresh(&mut self, cx: &mut Context<Self>) {
         self.nodes.time_drawn = true;
         if self.nodes.clock_runs || self.fixture {
             return;
@@ -267,7 +310,6 @@ fn labelled(label: Option<&str>, what: gpui::Div, t: &Theme) -> AnyElement {
     };
     div()
         .flex()
-        .items_baseline()
         .gap(Theme::space(2))
         .child(
             div()
@@ -347,21 +389,19 @@ fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
                         .child(format!("{value} / {max}")),
                 ),
         )
-        .child(
-            div()
-                .h(px(6.0))
-                .w_full()
-                .rounded(px(3.0))
-                .bg(c.hover)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(share))
-                        .rounded(px(3.0))
-                        .bg(c.accent),
-                ),
-        )
+        .child(bar(share, c.accent, t))
         .into_any_element()
+}
+
+/// A bar filled as far as `share` of it, in the colour `fill`.
+pub(crate) fn bar(share: f32, fill: gpui::Hsla, t: &Theme) -> gpui::Div {
+    let full = div().h_full().w(relative(share)).rounded(px(3.0));
+    div()
+        .h(px(6.0))
+        .w_full()
+        .rounded(px(3.0))
+        .bg(t.colors.selected)
+        .child(full.bg(fill))
 }
 
 /// The button that opens `channel`: its icon and name.

@@ -115,6 +115,7 @@ pub(crate) mod tests {
                 kept_out: Vec::new(),
                 sections: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 look: Default::default(),
             }],
@@ -136,7 +137,7 @@ pub(crate) mod tests {
             landing: None,
             page: crate::running::RunPage::People,
         };
-        let (handle, shown) = (rt.handle().clone(), client.clone());
+        let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (panel, cx) = cx.add_window_view(|window, cx| {
             RunPanel::new(handle, shown, Theme::load(false), target, window, cx)
         });

@@ -16,6 +16,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::authz;
 use crate::client_addr::{Client, ClientKey};
+use crate::direct_calls;
 use crate::error::AppError;
 use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
@@ -189,10 +190,15 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_friends = features.iter().any(|f| f == version::FRIENDS);
     let wants_direct_calls = features.iter().any(|f| f == version::CALLS_DIRECT);
     let wants_inbox = features.iter().any(|f| f == version::INBOX);
+    let wants_reclaim = features.iter().any(|f| f == version::VOICE_RECLAIM);
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
+    let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
+    let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
     let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let wants_events = features.iter().any(|f| f == version::EVENTS);
+    let wants_panels = features.iter().any(|f| f == version::PANELS);
+    let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -236,9 +242,13 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_direct_calls,
         wants_inbox,
         wants_voice_host,
+        wants_soundboard,
         wants_terminals,
+        wants_asides,
         wants_passkeys,
         wants_events,
+        wants_panels,
+        wants_later,
     });
     let result = async {
         // Everything sent before the live pump.
@@ -264,6 +274,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 max_attachment_bytes: Some(state.config.max_attachment_bytes),
                 public_origin: state.config.public_origin.clone(),
                 server_version: Some(crate::version::text()),
+                run: wants_reclaim.then(|| state.voice_restart.run().to_owned()),
             });
             send_frame(socket, &ready, state.config.send_timeout)
                 .await
@@ -319,6 +330,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 // What holds you back in it, if anything does; queued like any change.
                 if wants_voice_host {
                     hub.tell_rights_again(user, session.session_id);
+                }
+                if wants_direct_calls {
+                    direct_calls::connected(state, user, session.session_id);
                 }
                 if wants_terminals {
                     hub.tell_watchers_again(user, session.session_id);

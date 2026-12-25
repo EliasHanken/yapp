@@ -23,7 +23,7 @@ use crate::ui::problem::problem;
 
 /// Which kinds of the log are shown, by [`LOG_KINDS`]' index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LogKinds(usize);
+pub struct LogKinds(pub(super) usize);
 
 /// The log's views: a label, and the actions it shows (none: all of them).
 pub const LOG_KINDS: [(&str, &[AuditAction]); 5] = [
@@ -65,27 +65,23 @@ impl LogKinds {
     }
 }
 
-/// What a page of the log was asked for: its view, and the entry it's older than
-/// (`None`: the newest page).
+/// What an older page of the log was asked for: its view, and the entry it's older than.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogPage {
     kinds: LogKinds,
-    before: Option<i64>,
+    before: i64,
 }
 
 impl LogPage {
-    /// Whether the page still belongs in `log`, shown as `shown`: the same view and,
-    /// for an older page, still older than the list's last entry. Otherwise it's from
-    /// before another view was picked (or the log reloaded), and is dropped.
+    /// Whether the page still belongs in `log`, shown as `shown`: the same view, and still
+    /// older than the list's last entry. Otherwise it's from before another view was picked
+    /// (or the log reloaded), and is dropped.
     pub fn fits(self, shown: LogKinds, log: Option<&Remote<AuditLogResponse>>) -> bool {
         self.kinds == shown
-            && match self.before {
-                None => true,
-                Some(before) => matches!(
-                    log,
-                    Some(Remote::Loaded(l)) if l.entries.last().map(|e| e.id) == Some(before)
-                ),
-            }
+            && matches!(
+                log,
+                Some(Remote::Loaded(l)) if l.entries.last().map(|e| e.id) == Some(self.before)
+            )
     }
 }
 
@@ -99,11 +95,12 @@ impl RunPanel {
             self.log.is_some(),
             self.reports.is_some(),
         );
-        let page = LogPage {
-            kinds: self.log_kinds,
-            before: None,
-        };
-        let kinds = page.kinds.actions(self.client.server_has_channel_bans());
+        self.moderation_asks += 1;
+        self.log_asks += 1;
+        let (this_ask, log_ask) = (self.moderation_asks, self.log_asks);
+        let kinds = self
+            .log_kinds
+            .actions(self.client.server_has_channel_bans());
         let job = self.rt.spawn(async move {
             (
                 match bans {
@@ -123,10 +120,14 @@ impl RunPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if this_ask != this.moderation_asks {
+                    return;
+                }
                 match result {
                     Ok((bans, log, reports)) => {
                         standing::fill(&mut this.bans, bans);
-                        if page.fits(this.log_kinds, this.log.as_ref()) {
+                        // Not if another view of it was picked meanwhile.
+                        if log_ask == this.log_asks {
                             standing::fill(&mut this.log, log);
                         }
                         standing::fill(&mut this.reports, reports);
@@ -139,16 +140,14 @@ impl RunPanel {
     }
 
     /// Show the log's `kinds` view.
-    fn pick_log_kinds(&mut self, kinds: LogKinds, cx: &mut Context<Self>) {
+    pub(super) fn pick_log_kinds(&mut self, kinds: LogKinds, cx: &mut Context<Self>) {
         if kinds == self.log_kinds {
             return;
         }
         self.log_kinds = kinds;
         let (client, ws) = (self.client.clone(), self.target.workspace);
-        let page = LogPage {
-            kinds,
-            before: None,
-        };
+        self.log_asks += 1;
+        let this_ask = self.log_asks;
         let actions = kinds.actions(self.client.server_has_channel_bans());
         self.log = Some(Remote::Loading);
         let job = self
@@ -157,10 +156,10 @@ impl RunPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                if page.fits(this.log_kinds, this.log.as_ref()) {
+                if this_ask == this.log_asks {
                     this.log = Some(Remote::from_result(result));
+                    cx.notify();
                 }
-                cx.notify();
             });
         }));
         cx.notify();
@@ -228,7 +227,7 @@ impl RunPanel {
         let (client, ws) = (self.client.clone(), self.target.workspace);
         let asked = LogPage {
             kinds: self.log_kinds,
-            before: Some(before),
+            before,
         };
         let kinds = asked.kinds.actions(self.client.server_has_channel_bans());
         let job = self
@@ -439,6 +438,13 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        // The soundboard: the detail is the sound's name, or on or off.
+        AuditAction::SoundAdded => format!("{actor} added the sound “{}”", entry.detail),
+        AuditAction::SoundRenamed => format!("{actor} renamed a sound: {}", entry.detail),
+        AuditAction::SoundRemoved => format!("{actor} removed the sound “{}”", entry.detail),
+        AuditAction::SoundboardChanged => {
+            format!("{actor} turned the soundboard {}", entry.detail)
+        }
         // Custom roles: the detail is the role, and what was turned on or off.
         AuditAction::RoleCreated => format!("{actor} made the role {}", entry.detail),
         AuditAction::RoleEdited => format!("{actor} changed the role {}", entry.detail),
@@ -498,6 +504,16 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             format!("{actor} changed who can use {}", entry.detail)
         }
         AuditAction::ChannelClosed => format!("{actor} closed {}", entry.detail),
+        // Panels: the target is the bot, the detail "Scores in #games", maybe "…, to try".
+        AuditAction::PanelAdded => {
+            format!("{actor} added {target}'s panel {}", entry.detail)
+        }
+        AuditAction::PanelShown => {
+            format!("{actor} showed everyone {target}'s panel {}", entry.detail)
+        }
+        AuditAction::PanelRemoved => {
+            format!("{actor} removed {target}'s panel {}", entry.detail)
+        }
         AuditAction::RoleChanged => {
             let role = match entry.detail.as_str() {
                 "admin" => "an admin",
@@ -542,6 +558,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppDisabled => format!("{actor} disabled {target}"),
         AuditAction::AppEnabled => format!("{actor} enabled {target}"),
         AuditAction::AppTokenRotated => format!("{actor} gave {target} a new token"),
+        AuditAction::AppLinked => format!("{actor} linked {target} to a computer"),
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
         AuditAction::AppUnkilled => format!("{actor} let {target} run on this server again"),
@@ -727,6 +744,10 @@ mod tests {
                 "Alice gave Poll a new token",
             ),
             (
+                entry(AppLinked, Some("Poll"), "Poll"),
+                "Alice linked Poll to a computer",
+            ),
+            (
                 entry(AppKilled, Some("Poll"), "com.example.poll"),
                 "Alice switched Poll off on this server",
             ),
@@ -757,27 +778,18 @@ mod tests {
     #[test]
     fn a_log_page_lands_only_in_the_view_it_was_asked_for() {
         let (all, bans) = (LogKinds(0), LogKinds(1));
-        let first = |kinds| LogPage {
-            kinds,
-            before: None,
-        };
         let mut shown = AuditLogResponse {
             entries: vec![entry(AuditAction::MemberBanned, Some("Bob"), "")],
             has_more: true,
         };
         shown.entries[0].id = 7;
         let loaded = Some(Remote::Loaded(shown));
-        assert!(first(all).fits(all, loaded.as_ref()));
+        let older = |kinds, before| LogPage { kinds, before };
+        assert!(older(all, 7).fits(all, loaded.as_ref()));
         assert!(
-            !first(bans).fits(all, loaded.as_ref()),
+            !older(bans, 7).fits(all, loaded.as_ref()),
             "picked another view since"
         );
-        let older = |kinds, before| LogPage {
-            kinds,
-            before: Some(before),
-        };
-        assert!(older(all, 7).fits(all, loaded.as_ref()));
-        assert!(!older(bans, 7).fits(all, loaded.as_ref()));
         assert!(
             !older(all, 3).fits(all, loaded.as_ref()),
             "older than what no longer ends the list"

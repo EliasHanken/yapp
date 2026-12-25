@@ -81,16 +81,25 @@ impl Queued {
     }
 }
 
+/// The columns of a [`Queued`], from its event `e` and app `a`.
+macro_rules! queued_columns {
+    () => {
+        concat!(
+            "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, \
+             e.occurred_at, e.attempts, a.webhook_url, ",
+            secret_columns!(),
+            ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), \
+             false) AS developer_admin "
+        )
+    };
+}
+
 /// Event `$1`, if its installation may still receive it: enabled, its app neither killed
 /// nor paused, the event subscribed and scoped (`$2`, the scope it needs), and in a channel its
 /// bot may still read.
 const SENDABLE: &str = concat!(
-    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, ",
-    secret_columns!(),
-    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
-     AS developer_admin \
-     FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
+    queued_columns!(),
+    "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND ",
     installation_live!(),
@@ -104,31 +113,25 @@ const SENDABLE: &str = concat!(
 /// `app.uninstalled` outlives its installation: it needs only its app live, and goes by
 /// webhook only, since the bot's token went with the installation.
 const SENDABLE_UNINSTALLED: &str = concat!(
-    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, \
-     e.type, e.data, e.occurred_at, e.attempts, a.webhook_url, ",
-    secret_columns!(),
-    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
-     AS developer_admin \
-     FROM app_events e JOIN apps a ON a.id = e.app_id \
+    queued_columns!(),
+    "FROM app_events e JOIN apps a ON a.id = e.app_id \
      WHERE e.id = $1 AND e.dead_at IS NULL AND a.webhook_url IS NOT NULL AND ",
     app_live!(),
     " AND NOT EXISTS \
      (SELECT 1 FROM app_installations i WHERE i.id = e.installation_id)"
 );
 
-/// An interaction (`$1`), if its bot may still get it: not yet answered or expired, its
-/// installation enabled, its app neither killed nor paused, the scope it came by still approved,
-/// and its bot still able to read the channel.
+/// An interaction (`$1`), if its bot may still get it: not yet answered or expired, nor being
+/// worked on (the bot said `later`, so it has it), its installation enabled, its app
+/// neither killed nor paused, the scope it came by still approved, and its bot still able
+/// to read the channel.
 const SENDABLE_INTERACTION: &str = concat!(
-    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, ",
-    secret_columns!(),
-    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
-     AS developer_admin \
-     FROM app_events e JOIN app_interactions x ON x.id = e.id \
+    queued_columns!(),
+    "FROM app_events e JOIN app_interactions x ON x.id = e.id \
      JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
-     WHERE e.id = $1 AND e.dead_at IS NULL AND x.answered_at IS NULL AND x.expires_at > now() \
+     WHERE e.id = $1 AND e.dead_at IS NULL AND x.answered_at IS NULL AND NOT x.later \
+     AND x.expires_at > now() \
      AND ",
     installation_live!(),
     " AND x.scope = ANY(v.scopes) \
@@ -140,14 +143,25 @@ const SENDABLE_INTERACTION: &str = concat!(
 /// A test event (`app.ping`), if its installation may still act: enabled, its app
 /// neither killed nor paused. No subscription or scope: it says nothing happened.
 const SENDABLE_PING: &str = concat!(
-    "SELECT e.id, e.installation_id, e.app_id, e.workspace_id, e.type, e.data, e.occurred_at, \
-     e.attempts, a.webhook_url, ",
-    secret_columns!(),
-    ", coalesce((SELECT u.instance_admin FROM users u WHERE u.id = a.developer_id), false) \
-     AS developer_admin \
-     FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
+    queued_columns!(),
+    "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id WHERE e.id = $1 AND e.dead_at IS NULL AND ",
     installation_live!()
+);
+
+/// An event about its own panel (`panel.added`, `panel.removed`), if its installation may
+/// still hear of it: it runs, with `widgets`, and its bot may read the channel. No
+/// subscription, and only a hint: `GET /v1/bot/panels` is what's true.
+const SENDABLE_PANEL: &str = concat!(
+    queued_columns!(),
+    "FROM app_events e JOIN app_installations i ON i.id = e.installation_id \
+     JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
+     WHERE e.id = $1 AND e.dead_at IS NULL AND ",
+    installation_live!(),
+    " AND 'widgets' = ANY(v.scopes) \
+     AND EXISTS (SELECT 1 FROM channels c WHERE c.id = e.channel_id AND ",
+    readable_predicate!("i.bot_id"),
+    ")"
 );
 
 /// The event type of interactions: not one a manifest subscribes to, since the
@@ -157,6 +171,9 @@ pub const INTERACTION: &str = "interaction";
 /// The event type of test events: not one a manifest subscribes to either; every
 /// installation may be sent one.
 pub const PING: &str = "app.ping";
+
+/// The event types about an app's own panels: every app with panels gets them.
+const PANEL: [&str; 2] = ["panel.added", "panel.removed"];
 
 /// Which lane an event waits in, as SQL over `app_events e`: an interaction has its own
 /// (its id), so it never waits behind the channel's events; anything else its
@@ -260,6 +277,12 @@ pub async fn take(pool: &PgPool, id: Uuid, via: Via) -> anyhow::Result<Taken> {
                 .fetch_optional(pool)
                 .await?
         }
+        None if PANEL.contains(&kind.as_str()) => {
+            sqlx::query_as(SENDABLE_PANEL)
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
         None => None,
         Some(yapp_app_manifest::EventType::AppUninstalled) if via == Via::Webhook => {
             sqlx::query_as(SENDABLE_UNINSTALLED)
@@ -338,8 +361,8 @@ pub async fn delivered(pool: &PgPool, event: &Queued, took: Duration) -> anyhow:
         .await?;
     if gone.rows_affected() > 0 {
         sqlx::query(
-            "UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
-             WHERE id = $1",
+            "UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL, \
+             heard_at = now() WHERE id = $1",
         )
         .bind(event.installation_id)
         .execute(pool)

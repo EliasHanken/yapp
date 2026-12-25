@@ -2,6 +2,7 @@
 //! window, from the places that open it, and while where they stand changes.
 
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
+use tokio::sync::oneshot;
 use yapp_domain::{Switch, Switches};
 
 use super::*;
@@ -11,9 +12,11 @@ use crate::paged::at_the_edge::AtTheEdge;
 use crate::paged::find::testing::{Drawn, unlisted};
 use crate::shell_fixture::{Opened, open, workspace};
 
+mod half_made;
 mod inside;
 mod look;
 mod secrets;
+mod sound_form;
 mod walk;
 
 /// Someone with only `switches`.
@@ -61,7 +64,7 @@ fn page_of(
         landing: None,
         page: first,
     };
-    let (handle, theirs) = (rt.handle().clone(), client.clone());
+    let (handle, theirs) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (view, cx) = cx.add_window_view(|window, cx| {
         let page = RunPanel::new(handle, theirs, Theme::load(true), target, window, cx);
         // As the shell opens it.
@@ -119,14 +122,16 @@ fn each_switch_opens_its_pages_and_no_others() {
     for switch in Switch::ALL {
         let theirs: &[RunPage] = match switch {
             Switch::InvitePeople => &[People, Invites],
-            Switch::AddEmoji => &[People, Emoji],
+            Switch::AddEmoji => &[People, Emoji, Sounds],
             Switch::HandleReports => &[Reports, Held, People],
             Switch::ReadAuditLog => &[People, Log],
             Switch::RemovePeople => &[People, Bans],
             Switch::ManageChannels => &[People, Channels],
             Switch::ManageApps => &[People, Apps, Webhooks],
             Switch::ChangeLook => &[People, Look],
-            Switch::ManageWorkspace => &[Held, People, Channels, AiTools, GitHub, Look, Welcome],
+            Switch::ManageWorkspace => &[
+                Held, People, Channels, AiTools, GitHub, Look, Welcome, Sounds,
+            ],
             Switch::ManageRoles => &[People, Roles],
             // On People, from someone's menu or in Keep the peace, or not here at all.
             _ => &[People],
@@ -562,23 +567,56 @@ fn someone_kept_out_of_the_open_channel_is_let_back_in_from_their_row(cx: &mut T
 struct Said {
     note: &'static str,
     asked: Vec<String>,
+    /// It answers nothing it's asked now.
+    broken: bool,
+    /// What it's asked about next that it answers late: once the other end is dropped.
+    late: Option<(&'static str, oneshot::Receiver<()>)>,
+}
+
+impl Said {
+    /// What it says about `what`, the last part of an address. There's nothing in its lists.
+    fn answer(&self, what: &str) -> (u16, String) {
+        let answer = match what {
+            _ if self.broken => return (500, "{}".into()),
+            "word-filter" => serde_json::json!({ "entries": [], "note": self.note }),
+            "audit" => serde_json::json!({ "entries": [], "has_more": false }),
+            "reports" => serde_json::json!({ "groups": [] }),
+            "bans" | "emoji" | "held" | "invites" | "members" | "timeouts" => {
+                serde_json::json!({ what: [] })
+            }
+            _ => return (500, "{}".into()),
+        };
+        (200, answer.to_string())
+    }
+
+    /// The next time it's asked about `what` it answers as it would then, but only once
+    /// what this returns is dropped.
+    fn is_late_with(&mut self, what: &'static str) -> oneshot::Sender<()> {
+        let (go, wait) = oneshot::channel();
+        self.late = Some((what, wait));
+        go
+    }
 }
 
 type Server = std::sync::Arc<std::sync::Mutex<Said>>;
 
-/// [`page`], over that server. It knows the word filter and who is here, and no more.
+/// [`page`], over that server.
 fn page_served(cx: &mut TestAppContext, me: Standing, first: RunPage) -> (Page<'_>, Server) {
     let server = Server::default();
     let at = server.clone();
     let served = crate::form::testing::client_served(move |asked| {
         let mut said = at.lock().unwrap();
-        said.asked.push(asked.path.clone());
-        let answer = match asked.path.rsplit('/').next() {
-            Some("word-filter") => serde_json::json!({ "entries": [], "note": said.note }),
-            Some("members") => serde_json::json!({ "members": [] }),
-            _ => return std::future::ready((500, "{}".to_owned())),
-        };
-        std::future::ready((200, answer.to_string()))
+        let path = asked.path.split('?').next().unwrap_or_default();
+        let what = path.rsplit('/').next().unwrap_or_default();
+        let answer = said.answer(what);
+        let late = said.late.take_if(|(late, _)| *late == what);
+        said.asked.push(asked.path);
+        async move {
+            if let Some((_, go)) = late {
+                let _ = go.await;
+            }
+            answer
+        }
     });
     (page_of(cx, served, me, first, true), server)
 }
@@ -588,6 +626,100 @@ impl Page<'_> {
         let view = self.view.clone();
         crate::form::testing::run_jobs_until(&self._kept.0, self.cx, |cx| view.read_with(cx, &done))
     }
+
+    /// Wait until the server was asked about what it is late with.
+    fn asked_what_is_late(&mut self, server: &Server) {
+        assert!(self.until(|_, _| server.lock().unwrap().late.is_none()));
+    }
+
+    /// Wait for every answer that's on its way.
+    fn all_answered(&mut self) {
+        assert!(self.until(|p, _| p._tasks.iter().all(gpui::Task::is_ready)));
+    }
+}
+
+fn is_here<T>(section: &Option<Remote<T>>) -> bool {
+    section.as_ref().is_some_and(|s| s.loaded().is_some())
+}
+
+/// Fetched again while the first answer is still on its way: that one comes last.
+#[gpui::test]
+fn an_older_answer_never_replaces_a_newer_one(cx: &mut TestAppContext) {
+    type Shown = fn(&RunPanel) -> bool;
+    let sections: [(&'static str, Shown); 9] = [
+        ("members", |p| p.members.loaded().is_some()),
+        ("invites", |p| is_here(&p.invites)),
+        ("emoji", |p| is_here(&p.emoji)),
+        ("bans", |p| is_here(&p.bans)),
+        ("audit", |p| is_here(&p.log)),
+        ("reports", |p| is_here(&p.reports)),
+        ("timeouts", |p| is_here(&p.peace.timeouts)),
+        ("held", |p| is_here(&p.peace.held)),
+        ("word-filter", |p| is_here(&p.peace.filter)),
+    ];
+    let mut replaced = Vec::new();
+    for (what, shown) in sections {
+        let (mut p, server) = page_served(cx, Standing::built_in(Role::Owner), RunPage::People);
+        let go = {
+            let mut said = server.lock().unwrap();
+            said.broken = true;
+            said.is_late_with(what)
+        };
+        p.asked_what_is_late(&server);
+        server.lock().unwrap().broken = false;
+        p.view.update(p.cx, |p, cx| p.load(cx));
+        assert!(p.until(|p, _| shown(p)), "{what}");
+        drop(go);
+        p.all_answered();
+        if !p.view.read_with(p.cx, |p, _| shown(p)) {
+            replaced.push(what);
+        }
+    }
+    assert!(replaced.is_empty(), "{replaced:?}");
+}
+
+/// The same for the log, also when another view of it was picked meanwhile, and the first one
+/// again.
+#[gpui::test]
+fn the_log_shows_the_newest_answer_of_the_view_picked(cx: &mut TestAppContext) {
+    for picks in [&[1][..], &[1, 0]] {
+        let (mut p, server) = page_served(cx, Standing::built_in(Role::Owner), RunPage::Log);
+        let go = {
+            let mut said = server.lock().unwrap();
+            said.broken = true;
+            said.is_late_with("audit")
+        };
+        p.asked_what_is_late(&server);
+        server.lock().unwrap().broken = false;
+        for kinds in picks {
+            p.view.update(p.cx, |p, cx| {
+                p.pick_log_kinds(moderation::LogKinds(*kinds), cx)
+            });
+            assert!(p.until(|p, _| is_here(&p.log)), "{picks:?}");
+        }
+        drop(go);
+        p.all_answered();
+        assert!(p.view.read_with(p.cx, |p, _| is_here(&p.log)), "{picks:?}");
+    }
+}
+
+#[gpui::test]
+fn an_older_note_never_replaces_a_newer_one(cx: &mut TestAppContext) {
+    let (mut p, server) = page_served(cx, only(&[Switch::ManageWorkspace]), RunPage::Held);
+    let go = {
+        let mut said = server.lock().unwrap();
+        said.note = "Be kind";
+        said.is_late_with("word-filter")
+    };
+    p.asked_what_is_late(&server);
+    server.lock().unwrap().note = "Be nice";
+    p.view.update(p.cx, |p, cx| p.load_peace(cx));
+    assert!(p.until(|p, _| is_here(&p.peace.filter)));
+    drop(go);
+    p.all_answered();
+    let field = p.view.read_with(p.cx, |p, _| p.peace.filter_note.clone());
+    let note = field.read_with(p.cx, |i, _| i.text().to_owned());
+    assert_eq!(note, "Be nice");
 }
 
 /// Anything that changes here fetches the page again, while you may be typing.
@@ -595,17 +727,10 @@ impl Page<'_> {
 fn a_note_being_written_outlasts_a_reload(cx: &mut TestAppContext) {
     let (mut p, server) = page_served(cx, only(&[Switch::ManageWorkspace]), RunPage::Held);
     let reload = |p: &mut Page<'_>, note: &'static str| {
-        let before = {
-            let mut said = server.lock().unwrap();
-            said.note = note;
-            said.asked.len()
-        };
-        p.view.update(p.cx, |p, cx| {
-            p.peace.filter = Some(Remote::Loading);
-            p.load_peace(cx);
-        });
-        assert!(p.until(|p, _| matches!(p.peace.filter, Some(Remote::Loaded(_)))));
-        assert!(server.lock().unwrap().asked.len() > before);
+        server.lock().unwrap().note = note;
+        p.view.update(p.cx, |p, cx| p.load_peace(cx));
+        p.all_answered();
+        assert!(p.view.read_with(p.cx, |p, _| is_here(&p.peace.filter)));
         let field = p.view.read_with(p.cx, |p, _| p.peace.filter_note.clone());
         field.read_with(p.cx, |i, _| i.text().to_owned())
     };

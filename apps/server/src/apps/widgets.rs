@@ -14,7 +14,8 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_manifest::Scope;
+use yapp_app_content::tree::{WidgetTree, has_button};
+use yapp_app_manifest::{Scope, WidgetSlot};
 use yapp_domain::{ChannelId, InstallationId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode, WidgetsResponse};
@@ -24,7 +25,6 @@ use crate::apps::api::{count, may_post, require};
 use crate::apps::bot::BotPrincipal;
 use crate::apps::commands::{self, Reachable};
 use crate::apps::limits::Use;
-use crate::apps::widget_tree::{WidgetTree, has_button};
 use crate::authz;
 use crate::error::AppError;
 
@@ -47,7 +47,10 @@ async fn declaring(
 ) -> Result<Reachable, AppError> {
     commands::reachable_one(conn, channel, Scope::Widgets, installation)
         .await?
-        .filter(|r| r.manifest.widgets().iter().any(|w| w.id == widget))
+        .filter(|r| {
+            let mut widgets = r.manifest.widgets_in(WidgetSlot::ChannelDetails);
+            widgets.any(|w| w.id == widget)
+        })
         .ok_or(AppError::NotFound)
 }
 
@@ -61,7 +64,7 @@ pub async fn set(
 ) -> Result<WidgetDto, AppError> {
     count(state, bot, Use::Write(channel))?;
     require(bot, Scope::Widgets)?;
-    let tree = WidgetTree::parse(req.content)?;
+    let tree = WidgetTree::parse(req.content).map_err(AppError::InvalidRequest)?;
     let mut conn = state.pool.acquire().await?;
     may_post(&mut conn, bot, channel).await?;
     let to = declaring(&mut conn, channel, bot.installation, widget).await?;
@@ -137,7 +140,7 @@ pub async fn list(
     .await?;
     let mut widgets = Vec::new();
     for r in &reachable {
-        for declared in r.manifest.widgets() {
+        for declared in r.manifest.widgets_in(WidgetSlot::ChannelDetails) {
             let found = rows.iter().position(|row| {
                 row.installation_id == r.to.installation.as_uuid() && row.widget_id == declared.id
             });

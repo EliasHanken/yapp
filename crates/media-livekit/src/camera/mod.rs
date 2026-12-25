@@ -47,7 +47,7 @@ pub(crate) use turn::{Cameras, Wanted};
 pub(crate) const FPS: u32 = 30;
 
 /// The layers a camera goes out in, smallest first.
-static LAYERS: [VideoPreset; 3] = [
+pub(crate) static LAYERS: [VideoPreset; 3] = [
     VideoPreset::new(320, 180, 160_000, 15.0),
     VideoPreset::new(640, 360, 450_000, 20.0),
     VideoPreset::new(1280, 720, 1_700_000, FPS as f64),
@@ -147,7 +147,7 @@ impl CameraSender {
             segmenter: self.segmenter.clone(),
             turn,
         };
-        let starting = tokio::spawn(async move {
+        let starting = yapp_client_core::spawning::spawn(async move {
             let mut now = now.lock().await;
             take_down(&mut now, &room, &sent).await;
             if now.is_some() {
@@ -180,7 +180,7 @@ impl CameraSender {
         let device = self.call_off();
         let (now, sent) = (self.now.clone(), self.sent.clone());
         // Detached: it runs to its end whoever waits.
-        drop(tokio::spawn(async move {
+        drop(yapp_client_core::spawning::spawn(async move {
             take_down(&mut *now.lock().await, &room, &sent).await;
         }));
         async move {

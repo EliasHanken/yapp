@@ -9,6 +9,7 @@ use yapp_domain::{ChannelId, ChannelMedium};
 
 use super::{ChannelAction, ChannelFacts, MuteFor, Notify, Seat, channel_menu};
 use crate::confirm::{Confirmation, asks};
+use crate::errors;
 use crate::sections::Part;
 use crate::shell::Shell;
 use crate::ui::menu::MenuEvent;
@@ -66,7 +67,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn channel_summary(&self, channel: ChannelId) -> Option<&ChannelSummary> {
+    pub(crate) fn channel_summary(&self, channel: ChannelId) -> Option<&ChannelSummary> {
         self.workspaces
             .iter()
             .flat_map(|w| w.channels.iter())
@@ -74,7 +75,7 @@ impl Shell {
     }
 
     /// What `channel`'s menu needs to know.
-    fn channel_facts(&self, ch: &ChannelSummary) -> Option<ChannelFacts> {
+    pub(crate) fn channel_facts(&self, ch: &ChannelSummary) -> Option<ChannelFacts> {
         let standing = self.standing_in_workspace_of(ch.id)?;
         let seat = match (self.client.voice_here(), self.client.my_voice_channel()) {
             (Some(here), _) if here == ch.id => Seat::Here,
@@ -97,8 +98,10 @@ impl Shell {
             timed_mute: self.client.server_has_timed_mute(),
             seat,
             may_join: self.client.may_use(ch.id, yapp_domain::ChannelUse::Join),
+            bell: self.client.has_room_bell(ch.id),
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
+            panels: self.manages_panels(ch.id),
             kept_out: self.sees_kept_out(ch.id),
             arrange: self.arrange_facts(ch.id),
         })
@@ -128,6 +131,7 @@ impl Shell {
             ChannelAction::JoinVoice => self.join_voice(channel, cx),
             ChannelAction::JoinMuted => self.join_voice_muted(channel, cx),
             ChannelAction::LeaveVoice => self.leave_call(cx),
+            ChannelAction::RoomBell => self.put_room_bell(channel, !facts.bell),
             // Only where the server mutes on and off: otherwise Mute has a submenu.
             ChannelAction::Mute => self.mute_channel(channel, MuteFor::Unmuted, cx),
             ChannelAction::MuteFor(how_long) => self.mute_channel(channel, how_long, cx),
@@ -142,6 +146,7 @@ impl Shell {
             ChannelAction::InvitePeople => self.open_members_for(channel, true, window, cx),
             ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
             ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
+            ChannelAction::AddPanel => self.add_panel_to(channel, window, cx),
             ChannelAction::KeptOut => self.open_kept_out(channel, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
             ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
@@ -151,6 +156,13 @@ impl Shell {
             ChannelAction::MoveToNew => self.new_section(Some(channel), window, cx),
             // They have submenus.
             ChannelAction::NotifyAbout | ChannelAction::Move => {}
+        }
+    }
+
+    /// Put a bell on the voice room `channel`, or take it off.
+    fn put_room_bell(&mut self, channel: ChannelId, on: bool) {
+        if let Err(e) = self.client.set_room_bell(channel, on) {
+            self.show_problem(errors::user_message(&e, "this device"));
         }
     }
 
@@ -240,11 +252,14 @@ impl Shell {
             self.person_menu.dismiss();
         }
         self.person_menu.settle(window, cx);
+        self.row_menu.settle(window, cx);
         self.settle_call_bar(window, cx);
         self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
+        self.settle_panel_menu(window, cx);
+        self.settle_panel_sheet(window, cx);
         self.settle_list_keys(window, cx);
     }
 

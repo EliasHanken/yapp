@@ -170,7 +170,7 @@ impl Shell {
 
     /// What people get from you besides your voice: your camera, screen and terminal, each
     /// on or on its way.
-    fn sending(&self) -> [bool; 3] {
+    pub(crate) fn sending(&self) -> [bool; 3] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
         let screen = self.client.screen_share().target().is_some();
         [camera, screen, self.terminal_runs()]
@@ -405,6 +405,8 @@ impl Shell {
             several: self.sending().into_iter().filter(|on| *on).count() > 1,
             devices: self.client.has_audio_devices(),
             cameras: self.camera_offered(),
+            sounds: self.client.call_sounds().is_some(),
+            games: crate::games::offered(&self.client, cx),
             folds: !empty,
         };
         let layout = layout(has, room);
@@ -492,7 +494,7 @@ impl Shell {
         }
     }
 
-    /// More, which opens what waits in it.
+    /// More, which opens what waits in it. The call's sounds, chosen there, open in its place.
     fn render_bar_more(&self, waiting: &[Waiting], cx: &mut Context<Self>) -> AnyElement {
         let button = IconButton::new("stage-more", Icon::More, "More")
             .look(Look::open(
@@ -509,6 +511,7 @@ impl Shell {
             .flex_none()
             .child(self.call_bar.keys.button(Button::More, button))
             .children(self.render_call_menu(Button::More, waiting, cx))
+            .children(self.render_sound_panel(cx))
             .into_any_element()
     }
 

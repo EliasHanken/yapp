@@ -20,12 +20,16 @@
 //!
 //! Events arrive at least once, so [`Bot::dispatch`] runs each `delivery_id` once
 //! (remembered for ten minutes) and forgets it again if its handler fails, so the
-//! server's retry runs it. An interaction nothing handles is answered privately with a
+//! server's retry runs it. A handler that takes more than two seconds to answer an
+//! interaction goes on by itself, with two minutes from the use: see [`crate::interaction`].
+//! An interaction nothing handles is answered privately with a
 //! short notice, so the person isn't left waiting for nothing.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -34,12 +38,14 @@ use yapp_protocol::interactions::InteractionAction;
 
 use crate::api::Client;
 use crate::dedup::Seen;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::interaction::Interaction;
 use crate::message::split_custom_id;
+use crate::panel::keeper::{Keeper, NOT_KEPT};
+use crate::panel::{Bell, Panel};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
-type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type InteractionHandler = Arc<dyn Fn(Interaction) -> BoxFuture + Send + Sync>;
 type EventHandler = Arc<dyn Fn(Client, EventEnvelope) -> BoxFuture + Send + Sync>;
 
@@ -51,8 +57,13 @@ pub struct Bot {
     client: Client,
     commands: HashMap<String, InteractionHandler>,
     buttons: HashMap<String, InteractionHandler>,
+    other_buttons: Option<InteractionHandler>,
     selects: HashMap<String, InteractionHandler>,
     events: Option<EventHandler>,
+    panels: Vec<Panel>,
+    bell: Arc<Bell>,
+    /// Something keeps the panels, or the log said that nothing does.
+    kept: AtomicBool,
     seen: Mutex<Seen>,
 }
 
@@ -74,8 +85,12 @@ impl Bot {
             client,
             commands: HashMap::new(),
             buttons: HashMap::new(),
+            other_buttons: None,
             selects: HashMap::new(),
             events: None,
+            panels: Vec::new(),
+            bell: Arc::default(),
+            kept: AtomicBool::new(false),
             seen: Mutex::new(Seen::default()),
         }
     }
@@ -90,14 +105,25 @@ impl Bot {
         self
     }
 
-    /// Handle buttons whose `custom_id` is `route` or `route:data`, on the bot's messages
-    /// and in its widgets alike.
+    /// Handle buttons whose `custom_id` is `route` or `route:data`, on the bot's messages,
+    /// panels and widgets alike.
     pub fn button<F, Fut>(mut self, route: &str, handler: F) -> Bot
     where
         F: Fn(Interaction) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.buttons.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle every button no [`Self::button`] takes: for a bot that only learns what buttons
+    /// there are while it runs.
+    pub fn other_buttons<F, Fut>(mut self, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.other_buttons = Some(boxed(handler));
         self
     }
 
@@ -108,6 +134,14 @@ impl Bot {
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.selects.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Keep `panel` wherever people add it ([`crate::panel`]). The bot keeps it by itself
+    /// while it [runs](Self::run); behind webhooks, see [`Self::keep_panels`].
+    pub fn panel(mut self, panel: &Panel) -> Bot {
+        panel.belongs_to(&self.bell);
+        self.panels.push(panel.clone());
         self
     }
 
@@ -123,6 +157,19 @@ impl Bot {
         self
     }
 
+    /// Keep the bot's panels up to date, for as long as this runs. [`Self::run`] does it
+    /// already: a bot that gets its events as webhooks spawns it beside its HTTP server, or
+    /// its panels stay empty.
+    pub async fn keep_panels(&self) -> Infallible {
+        self.kept.store(true, Ordering::Relaxed);
+        if self.panels.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        Keeper::new(&self.panels, &self.bell, &self.client, &self.client)
+            .run()
+            .await
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -133,13 +180,22 @@ impl Bot {
         crate::gateway::run(Arc::new(self), crate::gateway::Options::default()).await
     }
 
+    /// The gateway is ready, for the first time or again.
+    pub(crate) fn connected(&self) {
+        self.bell.connected();
+    }
+
     /// Give `event` to its handler, once per `delivery_id`.
     pub async fn dispatch(&self, event: EventEnvelope) -> Result<Dispatched> {
         let id = event.delivery_id;
         if !self.seen().first_time(id, Instant::now()) {
             return Ok(Dispatched::Duplicate);
         }
-        let result = self.route(event).await;
+        let result = match self.route(event).await {
+            // They saw the answer: running it again would only repeat it.
+            Err(Error::OnlyTried | Error::PrivateOnly) => Ok(Dispatched::Handled),
+            result => result,
+        };
         if result.is_err() {
             self.seen().forget(id);
         }
@@ -161,6 +217,9 @@ impl Bot {
                 return e.status();
             }
         };
+        if !self.panels.is_empty() && !self.kept.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{NOT_KEPT}");
+        }
         let (id, kind) = (event.delivery_id, event.event.type_name());
         match self.dispatch(event).await {
             Ok(_) => 200,
@@ -172,14 +231,20 @@ impl Bot {
     }
 
     async fn route(&self, event: EventEnvelope) -> Result<Dispatched> {
-        let Event::Interaction(data) = &event.event else {
-            return self.fallback(event).await;
+        let data = match &event.event {
+            Event::Interaction(data) => data,
+            Event::PanelAdded(_) | Event::PanelRemoved(_) if !self.panels.is_empty() => {
+                self.bell.moved();
+                return self.fallback(event).await.map(|_| Dispatched::Handled);
+            }
+            _ => return self.fallback(event).await,
         };
         let handler = match &data.action {
             InteractionAction::Command { name, .. } => self.commands.get(name),
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => {
-                self.buttons.get(split_custom_id(custom_id).0)
+                let known = self.buttons.get(split_custom_id(custom_id).0);
+                known.or(self.other_buttons.as_ref())
             }
             InteractionAction::Select { custom_id, .. } => {
                 self.selects.get(split_custom_id(custom_id).0)
@@ -192,7 +257,9 @@ impl Bot {
                 let Event::Interaction(data) = event.event else {
                     unreachable!("matched above")
                 };
-                handler(Interaction::new(data, self.client.clone())).await?;
+                let handler = Arc::clone(handler);
+                let i = Interaction::new(data, self.client.clone());
+                crate::later::run(move |i| handler(i), i).await?;
                 Ok(Dispatched::Handled)
             }
             None if self.events.is_some() => self.fallback(event).await,
@@ -230,6 +297,7 @@ impl std::fmt::Debug for Bot {
             .field("commands", &self.commands.keys().collect::<Vec<_>>())
             .field("buttons", &self.buttons.keys().collect::<Vec<_>>())
             .field("selects", &self.selects.keys().collect::<Vec<_>>())
+            .field("panels", &self.panels)
             .finish_non_exhaustive()
     }
 }

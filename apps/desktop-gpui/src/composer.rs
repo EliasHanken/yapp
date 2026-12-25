@@ -14,7 +14,7 @@ use gpui::{
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{OptionForm, PickedCommand, command_text};
 use yapp_client_core::composer::{Answer, Chip, Composer, Suggesting};
-use yapp_client_core::{ClientError, SendOptions, TRYING_OUT, name_of};
+use yapp_client_core::{ClientError, SendOptions, StuckFile, TRYING_OUT, name_of};
 use yapp_domain::{InstallationId, MessageBody, MessageId};
 
 use std::path::PathBuf;
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::confirm::{Confirmation, asks};
 use crate::draft_gif::DraftGif;
+use crate::drafts::left_of;
 use crate::icons::{Icon, icon};
 use crate::message_list::PENDING_GRACE_MS;
 use crate::shell::Shell;
@@ -235,6 +236,8 @@ impl ComposerState {
 
 /// What a send with files took from the draft, to clear once it's sent.
 pub(crate) struct Sent {
+    /// The whole draft as it was, its text only.
+    pub(crate) text: String,
     pub(crate) files: Vec<PathBuf>,
     pub(crate) gif: Option<DraftGif>,
     /// The message it answered.
@@ -294,13 +297,17 @@ impl Shell {
         self.writing_in
     }
 
-    /// Put the caret in `target`'s composer.
+    /// Put the caret in `target`'s composer. A panel over the channel's takes the keys in its
+    /// place: nobody sees what's written under it.
     pub(crate) fn focus_composer_of(
         &self,
         target: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == ComposeTarget::Channel && self.focus_panel(window, cx) {
+            return;
+        }
         if let Some(composer) = self.composer(target) {
             window.focus(&composer.input.focus_handle(cx), cx);
         }
@@ -340,19 +347,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.submit_with(target, silent, Vec::new(), window, cx);
-    }
-
-    /// [`Self::submit_in`]; the pictures `approved` may go with hidden notes that can't be
-    /// taken out.
-    fn submit_with(
-        &mut self,
-        target: ComposeTarget,
-        silent: bool,
-        approved: Vec<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let (Some(timeline), Some(composer)) = (self.timeline_of(target), self.composer(target))
         else {
             return;
@@ -377,7 +371,7 @@ impl Shell {
         }
         // In a forum, the channel's composer writes a new post (forum slice 1b).
         if target == ComposeTarget::Channel && self.forum.is_some() {
-            return self.submit_post(silent, approved, window, cx);
+            return self.submit_post(silent, window, cx);
         }
         let draft = composer.draft_text(cx);
         let Some(text) = self.command_or_message(target, &draft, window, cx) else {
@@ -411,7 +405,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                self.send_now(target, timeline, text, gif, silent, approved, window, cx);
+                self.send_now(target, timeline, text, gif, silent, window, cx);
             }
         }
     }
@@ -438,6 +432,7 @@ impl Shell {
         let Some(composer) = self.composer_mut(target) else {
             return;
         };
+        let draft = composer.draft_text(cx);
         composer.input.update(cx, |c, cx| c.clear(window, cx));
         let replying_to = composer.take_reply();
         // Undo Send: held as long as this device says, with Undo meanwhile.
@@ -467,6 +462,7 @@ impl Shell {
                     Ok(Err(e)) => s.show_failure_in(at, "Not queued", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not queued: {e}")),
                 }
+                s.put_back_draft(timeline, &draft, cx);
                 // Keep answering, unless another reply was begun or the composer moved
                 // on meanwhile (a reply answers a message in its own timeline).
                 if let Some(composer) = s.composer_showing(timeline).and_then(|t| s.composer_mut(t))
@@ -496,7 +492,6 @@ impl Shell {
         text: String,
         gif: Option<DraftGif>,
         silent: bool,
-        approved: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -509,7 +504,9 @@ impl Shell {
         let files: Vec<PathBuf> = (composer.model().attachments().iter())
             .map(|f| f.path.clone())
             .collect();
+        let approved = composer.model().approved();
         let answered = composer.replying_to().map(|r| r.message.id);
+        let sent_text = composer.draft_text(cx);
         let goes = self.goes(target);
         self.sending.insert(timeline);
         self.drop_problem_in(target);
@@ -525,9 +522,10 @@ impl Shell {
             hold: None,
         };
         let sent_gif = gif.clone();
-        let may_go = approved.clone();
         let job = self.rt.spawn(async move {
-            let uploaded = client.upload_attachments(channel, &files, &may_go).await?;
+            let uploaded = client
+                .upload_attachments(channel, &files, &approved)
+                .await?;
             match gif {
                 Some(gif) => {
                     let message = gif.message(&text, uploaded, options);
@@ -549,6 +547,7 @@ impl Shell {
                 match result {
                     Ok(Ok(())) => {
                         let sent = Sent {
+                            text: sent_text,
                             files: sent_files,
                             gif: sent_gif,
                             answered,
@@ -561,7 +560,7 @@ impl Shell {
                     Ok(Err(ClientError::NotesStay { files }))
                         if s.composer_showing(timeline) == Some(target) =>
                     {
-                        s.ask_to_send_with_notes(files, approved, target, silent, window, cx);
+                        s.ask_to_send_with_notes(files, target, silent, window, cx);
                     }
                     Ok(Err(e)) => s.show_failure_in(at, "Not sent", &e, cx),
                     Err(e) => s.show_problem_in(at, format!("Not sent: {e}")),
@@ -572,13 +571,12 @@ impl Shell {
         .detach();
     }
 
-    /// The pictures `files` in `target`'s draft have hidden notes that can't be taken out:
-    /// ask whether they may go as they are, and then send the draft. A yes is about these
-    /// and those `approved` before, not about what else is in the draft by then.
+    /// The files `files` in `target`'s draft have hidden notes that can't be taken out:
+    /// ask whether they may go as they are, and then send the draft. A yes is about these,
+    /// not about what else is in the draft by then.
     pub(crate) fn ask_to_send_with_notes(
         &mut self,
-        files: Vec<PathBuf>,
-        approved: Vec<PathBuf>,
+        files: Vec<StuckFile>,
         target: ComposeTarget,
         silent: bool,
         window: &mut Window,
@@ -590,22 +588,25 @@ impl Shell {
             return self.show_failure_in(target, "Not sent", &why, cx);
         }
         let timeline = self.timeline_of(target);
-        let names: Vec<_> = files.iter().map(|f| name_of(f)).collect();
+        let names: Vec<_> = files.iter().map(|f| name_of(&f.path)).collect();
         let ask = asks::send_with_notes(&names);
-        let approved = [approved, files].concat();
         let confirmation = Confirmation::new(ask, cx, move |s: &mut Self, window, cx| {
             // The answer is about this draft, not another that took its place.
-            if s.timeline_of(target) == timeline {
-                s.submit_with(target, silent, approved.clone(), window, cx);
+            if s.timeline_of(target) != timeline {
+                return;
             }
+            if let Some(composer) = s.composer_mut(target) {
+                composer.model_mut().approve(files.clone());
+            }
+            s.submit_in(target, silent, window, cx);
         });
         // An Enter meant for the composer must not say yes.
         self.ask(confirmation.or_stay("Cancel"), window, cx);
     }
 
     /// The draft just sent from `timeline` goes: its files, its GIF and the reply (each
-    /// only if it's still the one sent), and its text. In the composer showing it, or in
-    /// the draft kept for it if you moved on meanwhile.
+    /// only if it's still the one sent), and its text, but not what was written since. In
+    /// the composer showing it, or in the draft kept for it if you moved on meanwhile.
     pub(crate) fn clear_sent(
         &mut self,
         timeline: Timeline,
@@ -614,6 +615,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Sent {
+            text,
             files,
             gif,
             answered,
@@ -632,7 +634,15 @@ impl Shell {
                 if answered.is_some() && composer.replying_to().map(|r| r.message.id) == answered {
                     composer.take_reply();
                 }
-                composer.input.update(cx, |c, cx| c.clear(window, cx));
+                let now = composer.draft_text(cx);
+                let left = left_of(&now, &text);
+                if left != now {
+                    composer.drop_command(cx);
+                    composer.input.update(cx, |c, cx| match left {
+                        "" => c.clear(window, cx),
+                        _ => c.set_text(left.to_owned(), cx),
+                    });
+                }
             }
             None => {
                 self.parked_drafts.forget_files(timeline, &files);
@@ -644,7 +654,7 @@ impl Shell {
                     self.parked_drafts.forget_chip(timeline);
                 }
                 // Its text was saved as its draft: it has gone out.
-                self.forget_draft(timeline);
+                self.forget_sent(timeline, &text);
             }
         }
     }
@@ -989,6 +999,9 @@ fn showing(
 pub(crate) fn notice_line(showing: Option<ComposeTarget>) -> ComposeTarget {
     showing.unwrap_or(ComposeTarget::Channel)
 }
+
+#[cfg(test)]
+mod meanwhile_tests;
 
 #[cfg(test)]
 mod tests {

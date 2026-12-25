@@ -33,7 +33,7 @@ impl Shell {
         }
     }
 
-    /// Go somewhere with `open`. When that puts a page away (Activity, Requests, Friends),
+    /// Go somewhere with `open`. When that puts a page or a panel away,
     /// the keys go to the message box, where they stay going from channel to channel.
     pub(crate) fn go_and_write(
         &mut self,
@@ -41,9 +41,9 @@ impl Shell {
         cx: &mut Context<Self>,
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
-        let from_page = self.page_open();
+        let put_away = self.chat_put_away();
         open(self, cx);
-        if from_page && !self.page_open() {
+        if put_away && !self.chat_put_away() {
             self.focus_composer(window, cx);
         }
     }

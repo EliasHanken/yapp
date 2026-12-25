@@ -1,0 +1,125 @@
+//! The page's files, from the package, and where the page may go: nowhere else.
+
+use std::borrow::Cow;
+
+use wry::http::{Request, Response, Uri};
+use yapp_web_game::package::Package;
+use yapp_web_game::page as made_of;
+
+/// The page's address is `game://play/…`. On Windows wry turns that into `http://game.play/…`,
+/// which never leaves the web view, but only for the address a view is made with.
+pub const SCHEME: &str = "game";
+pub const START: &str = match cfg!(windows) {
+    true => "http://game.play/index.html",
+    false => "game://play/index.html",
+};
+
+/// The content policy: the page may use its own files, and nothing else.
+const POLICY: &str = "default-src 'none'; \
+    script-src 'self' game: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; \
+    style-src 'self' game: 'unsafe-inline'; img-src 'self' game: data: blob:; \
+    font-src 'self' game: data:; media-src 'self' game: data: blob:; \
+    connect-src 'self' game: data: blob:; worker-src 'self' game: blob:; \
+    frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; \
+    webrtc 'block'; sandbox allow-scripts allow-same-origin";
+
+/// What the page may connect to, once more, in a newer header that only WebView2 knows. It's
+/// there for the calls: Chromium takes no notice of `webrtc 'block'` above.
+const CONNECTIONS: &str = "(response-origin);webrtc=block";
+
+/// The answer to what the page asks for.
+pub fn answer(
+    package: &Package,
+    request: &Request<Vec<u8>>,
+    policy: bool,
+) -> Response<Cow<'static, [u8]>> {
+    let name = request.uri().path().trim_start_matches('/');
+    let name = if name.is_empty() {
+        made_of::START
+    } else {
+        name
+    };
+    let file = package.file(name).zip(made_of::kind_of(name));
+    let mut answer = Response::builder()
+        .status(if file.is_some() { 200 } else { 404 })
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer");
+    if policy {
+        answer = answer
+            .header("Content-Security-Policy", POLICY)
+            .header("Connection-Allowlist", CONNECTIONS);
+    }
+    let (bytes, kind) = file.unwrap_or((b"", "text/plain"));
+    answer
+        .header("Content-Type", kind)
+        .body(Cow::Owned(bytes.to_vec()))
+        .expect("only fixed headers")
+}
+
+/// Whether the page, or with `whole` false a frame in it, may go to `url`; if not, why.
+pub fn may_go(url: &str, whole: bool) -> Result<(), &'static str> {
+    if matches!(url, "about:blank" | "about:srcdoc") {
+        return Ok(());
+    }
+    if !whole && (url.starts_with("blob:") || url.starts_with("data:")) {
+        return Ok(());
+    }
+    let Ok(uri) = url.parse::<Uri>() else {
+        return Err("unreadable-address");
+    };
+    let at = (uri.scheme_str(), uri.authority().map(|a| a.as_str()));
+    let ours = at == (Some(SCHEME), Some("play"))
+        || cfg!(windows) && at == (Some("http"), Some("game.play"));
+    ours.then_some(()).ok_or("leaving")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use yapp_web_game::package::pack;
+
+    use super::*;
+
+    fn package() -> Package {
+        let folder = std::path::Path::new("pages/hostile");
+        let packed = pack(folder, &made_of::RULES).unwrap();
+        Package::read(packed.bytes, &made_of::RULES).unwrap()
+    }
+
+    #[test]
+    fn every_answer_carries_the_policy() {
+        for (address, status) in [
+            (START, 200),
+            ("game://play/", 200),
+            ("game://play/worker.js?http%3A%2F%2Fx", 200),
+            ("game://play/missing.js", 404),
+            ("game://play/%2e%2e/secret.txt", 404),
+            ("game://play//etc/hosts", 404),
+        ] {
+            let request = Request::get(address).body(Vec::new()).unwrap();
+            let answer = answer(&package(), &request, true);
+            assert_eq!(answer.status(), status, "{address}");
+            assert_eq!(answer.headers()["Content-Security-Policy"], POLICY);
+            assert_eq!(answer.headers()["Connection-Allowlist"], CONNECTIONS);
+        }
+    }
+
+    #[test]
+    fn the_page_goes_nowhere_else() {
+        assert_eq!(may_go(START, true), Ok(()));
+        assert_eq!(may_go("blob:game://play/1", false), Ok(()));
+        for url in [
+            "https://games.example/",
+            "http://127.0.0.1:80/",
+            "game://other/index.html",
+            "game://play:80/index.html",
+            "file:///etc/hosts",
+            "data:text/html,x",
+            "blob:game://play/1",
+            "mailto:a@b.example",
+            "",
+        ] {
+            assert!(may_go(url, true).is_err(), "{url}");
+        }
+    }
+}

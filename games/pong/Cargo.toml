@@ -1,0 +1,23 @@
+[package]
+name = "yapp-pong"
+version = "0.0.1"
+description = "Pong, the first game for YAPP's Play box."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+# `yapp-play-pack games/pong pong.yappgame` builds it twice, once for each half.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+rules = ["dep:wit-bindgen"]
+screen = ["dep:wit-bindgen"]
+
+[dependencies]
+wit-bindgen = { version = "0.60", optional = true, default-features = false, features = ["macros", "realloc", "std"] }
+
+[lints]
+workspace = true

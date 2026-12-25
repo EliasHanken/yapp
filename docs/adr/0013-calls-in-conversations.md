@@ -133,14 +133,8 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   in the same conversation is announced). A ring can outlive its end while the device is
   offline, until it reconnects. Declining stops the ring on this device only once the
   server has it, so all your devices agree.
-- A call in progress doesn't survive a server restart (as voice seats don't). A graceful
-  shutdown ends each call going on and writes its record before the server stops, as if
-  everyone had left then ("Missed call" if nobody answered). That happens once the
-  server has drained its requests (so none can still start or answer a call), when the
-  connections are already closed: rings end without a frame, and apps learn it on
-  reconnecting. It waits up to 5 s for the records, so shutdown can't hang on the
-  database. A crash still loses the calls going on
-  and their records; nothing half-written is left behind.
+- A call in progress outlives a restart of the server (changed 2026-12-22; it used to end
+  there). See "Calls outlive a restart" below.
 - Those in a call learn who declined as it happens; it isn't repeated on reconnecting,
   nor to someone who joins later. client-core keeps it per call (`declined_in`,
   `ClientEvent::DeclinesChanged`) while you're in it: it goes when you leave, when the
@@ -148,3 +142,135 @@ and a `body` that summarises it in plain words ("Missed call", "Call, 45 s",
   blocked. The stage says "Bob declined", "Bob and Carol declined".
 - The ring sound and OS notifications are the app's (later). The 30 s ring timeout and
   the rate limit are `Config` fields (`ring_timeout`, `calls_per_user`).
+
+## Calls outlive a restart (2026-12-22)
+
+The media server is its own process: when YAPP's server restarts, the call itself goes on.
+Until now the new server knew of no seats and took everyone out at once.
+
+- **The moment.** For 20 s after a start (`voice_reclaim`, `voice::restart::MOMENT`) the
+  server takes nobody out for having no seat. An app that comes back with its call still up
+  asks for its seat: `PUT /v1/channels/{id}/voice/reclaim` (`voice.reclaim.v1`). It knows of
+  the restart from `run` in `ready`, a random name for each run of the server. 20 s is an
+  app's slowest way back: in a call it waits at most 3 s between tries (ADR-0005), one try
+  may hang for 10 s, and it signs in and asks. Then the usual check of rooms against seats
+  begins, and takes out whoever hasn't asked. The 20 s are per start: a server that keeps
+  crashing begins them again each time, and that check waits as long.
+- **Who gets it.** Someone the media server has in that room now, who may join it now, and
+  who sits nowhere else. Everything is read afresh, as on joining; if the second reading
+  fails they're held to the first, so a database that stumbles ends no call. Whoever was
+  disconnected or moved away isn't in the room any more: the server carries such changes
+  out before it stops, for at most 5 s. Until someone has their seat back, moderators can't
+  disconnect or move them; a time-out, a ban or removing them works within seconds. During
+  the moment too, every 2 s, people in rooms without a seat are held to what they may do:
+  out if they may not join, have sat down in another room since, send a track that isn't
+  what it says, have no device signed in any more, or had one signed out since the start. The
+  media server knows the person and not the device, so that last one ends the call of a
+  device that stays signed in too, if it isn't back yet: rare, and one press to join again.
+  Whoever stays is without microphone, camera or share if they may not use them, and without
+  data, which is for terminals. That only ever takes away. Once they have their seat, their app is always told their rights
+  and the media server holds them to exactly those, so a time-out or a mute that ended
+  around the restart is over.
+- **An answer that comes late.** An app that got no answer in time asks again, or its person
+  leaves; the first request still runs to its end here. So each takes a turn as it comes in,
+  and gives no seat if theirs was settled since: they sat down, had it back by a later one,
+  left, or were taken out. The app doesn't rely on that: out of the call, a seat in the room
+  it asked for opens nothing and is given up, however often one comes.
+- **Not there yet.** The media server may have restarted too (both run on one machine), and
+  a call finds its way back to it by itself. Someone who may take a seat but isn't in the
+  room is answered `503`, and their app asks again, for as long as its call goes on and the
+  moment lasts. A `404` or `403` is final. After anything else, `400` and `429` included,
+  the app asks again. Someone who joined meanwhile may have the last place in a room with a
+  limit, and then whoever comes back late is out. Asking is limited to 60 times a minute per
+  person, several times what an app does.
+- **What a restart keeps.** In the database: time-outs, mutes for everyone, lockdowns,
+  bans, being kept out of a channel, roles, membership, private channels, blocks. Someone
+  kept out meanwhile is out for good, and so is someone who lost the role that let them join.
+  Whoever lost any other role has their seat back, held to what they may do without it. Lost: seats, whether someone is muted or
+  deafened, that they share or have a camera on, rings, rate limits, and which passes still
+  out say more than their holder may do. The app says the first ones again as it returns;
+  a pass from before is treated as if it said everything, for whoever takes their seat back
+  and for whoever joins afresh with their call from before still up.
+- **The microphone.** The app asks with the mute and deafen it has, and the call isn't
+  touched. What kept someone's sound out of the call (a mute for everyone) goes on doing so
+  in the app until the server says what holds now, which it does with the seat. If the call
+  stopped, or the answer is no, the app is out, says that the call
+  ended because the server restarted, and joining again takes a press. A seat that comes
+  after you left opens nothing, and the app gives it up.
+- **A share** goes on too. The app says it with its claim, with the time it began as others
+  last saw it, so whoever watches it still does. Until its sharer is back a share someone
+  watches is received, silent and off screen; once they're back without it, it's over. Only the sharer's app knows whether it's
+  the same share: one stopped and started again meanwhile gets a new time, and is opened
+  anew. The server takes no time ahead of its own clock, and no share from someone who may
+  not share.
+- **A terminal** someone shares ends, and both sides are told. Who may see it is known only
+  to the server, so the sharer's app stops as soon as it's gone, and viewers' screens are
+  cleared: the rule for any lost connection (T91), which going on through a restart would
+  have to break. The call goes on, the media server takes back the right to send, and
+  sharing again is the person's to do.
+- **A direct connection** between two people (`calls.direct.v1`) goes on while the server is
+  away. It ends as either has their seat back, on the media server's copy, and is offered anew
+  once both have: only the server can say that it still may be.
+- **Side talk** ends (`voice.aside.v1`, T99): who may hear it was on the seat. The second
+  microphone track may stay up through the moment, as an honest app had it when the server
+  stopped. Once the app's part is built, no listener's app plays it until its speaker has
+  chosen again. After the moment the usual checks take out whoever keeps one they haven't
+  said.
+- **Temporary rooms.** None ends while people may be on their way back; then an empty one
+  has the whole wait again.
+- **Trying out a role** refuses what you press, not this: the app asks for the seat all the
+  same, and says that a camera or share of yours is still on, as after any lost connection.
+- **Conversations.** A call someone had answered is kept over a graceful stop
+  (`calls_kept`) and goes on as the same call, with one record from its real start; nobody
+  is rung again. Past the moment it's no longer kept, so a crash later doesn't record it
+  with the length it had at the restart. During the moment it goes on with nobody in it, so
+  the first one back who hangs up ends it for nobody else. If nobody else asks for a seat,
+  it ended then; if nobody asked at all, when the server stopped. One kept more than a day
+  ago, from a restored backup say, is recorded at once and waited for by nobody.
+  An unanswered one ends as "Missed call": its rings are gone.
+- **Stopping.** The server now also stops gracefully on SIGTERM, which is what systemd and
+  Docker send. Requests are drained first, for at most 10 s; then seat changes are carried
+  out and calls dealt with, side by side, for at most 5 s. So stopping takes 15 s at most, and
+  whatever stops the server must allow for that (Docker's own limit is 10 s).
+- **Alone in a call** you leave it by yourself after a while. Whoever is back first isn't
+  alone: that clock stands still while others may be on their way back.
+- **Two devices:** the seat is the device's that sat down last. One that joins after the
+  restart keeps it, and the other hangs up without a word about a lost call. **An older
+  app** doesn't ask: it hears that it has no seat, hangs up, and is taken out when the
+  moment is over. **An older server** names no `run`: the app is out as before.
+- **What still ends calls:** a crash loses conversations' calls and their records (voice
+  rooms can be returned to), and so does an outage longer than the media server keeps the
+  call or the moment allows.
+
+Considered: keeping the seats in the database. It would bring back people who left
+meanwhile, and the app has to say anyway how it's muted now; the media server knows who is
+really there.
+
+## A join that comes through late (2026-12-24)
+
+An app waits 10 s for the answer to a join and then says it couldn't join. The server may
+have given the seat all the same: the answer was lost with the network, or is late.
+
+- **Nothing opens by itself after "couldn't join".** Out of a call, only a seat in the room
+  its person asked for, with that join on its way or answered, puts the app in one. This
+  also covers a seat from before a crash, one moved elsewhere before the app heard of it,
+  and a request that comes through after its person has been in another room.
+- **It's given back,** again and again until the server has it, so that nobody goes on
+  seeing them in the room: for 5 minutes after a join without an answer. A seat with no such
+  reason is left alone; it may be the other copy's of the app on that computer. Leaving ends
+  a person's seat on whichever device has it, so the app gives back only what this
+  connection says is still its own, and waits a quarter of a second first: what the server
+  said while the network was stuck comes all at once.
+- **The other device's seat is always heard,** and can be muted from here, also in a room
+  this one couldn't join, and once it has taken a call over from this one.
+- **Pressing counts.** Joining again, there or elsewhere, ends that; the older join gives no
+  seat any more (it took its turn earlier, as when a seat is asked back), and starts no call.
+- **In time without the answer.** If the seat's word came before the app gave up, it's in,
+  and doesn't say otherwise; the call fetches its own pass.
+- **From another call** its person can't stay where they were, since the server has moved
+  them: they're in the room they asked for, muted. Already on their way to a third room,
+  they only pass through: the microphone stays closed until they're there, and is then as
+  they had it. Not getting there, they're muted where they are.
+- *Weak spot:* leaving isn't bound to a device, so a seat taken on another device in the
+  very moment this one gives its own back ends too. *Look again* if leaving gets to name the
+  device.

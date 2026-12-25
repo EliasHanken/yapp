@@ -22,7 +22,9 @@ OUT="docs/benchmarks/raw/$MACHINE"
 SPEC="${SPEC:-v1}"
 MODES="${MODES:-launch scroll switch}"
 FIXTURE="$PWD/benchmarks/out/fixture-$SPEC.sqlite3"
-GPUI="$PWD/target/release/yapp-gpui"
+# What ships (Cargo.toml, `[profile.dist]`). Reports up to 2026-12-24 are of `yapp-gpui` built
+# with `--release`, all of it for speed.
+GPUI="$PWD/target/dist/yapp-desktop"
 BENCH="$PWD/target/release/yapp-bench"
 
 if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'; then
@@ -42,10 +44,10 @@ else
   SHADERS="runtime (default feature)"; GPUI_FEATURES=()
 fi
 
-echo "==> build (release), gpui shaders: $SHADERS"
+echo "==> build (as released), gpui shaders: $SHADERS"
 cargo build --release -p yapp-bench -p yapp-cli
 [ -f "$FIXTURE" ] || ./target/release/yapp-cli fixture build --spec "$SPEC" --out "$FIXTURE"
-cargo build --release -p yapp-gpui ${GPUI_FEATURES[@]+"${GPUI_FEATURES[@]}"}
+cargo build --profile dist -p yapp-desktop ${GPUI_FEATURES[@]+"${GPUI_FEATURES[@]}"}
 
 mkdir -p "$OUT"
 ENV="$OUT/$DATE-environment.txt"

@@ -17,16 +17,16 @@
 
 mod bar;
 mod bubble;
-mod devices;
+pub(crate) mod devices;
 mod listening;
-mod patience;
+pub(crate) mod patience;
 mod playing;
 #[cfg(any(test, debug_assertions))]
-mod pretend;
+pub(crate) mod pretend;
 mod recording;
 mod sending;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -47,6 +47,9 @@ use crate::escape::Layer;
 use crate::mic_test::streams;
 use crate::shell::Shell;
 use crate::ui::toast::OnUndo;
+
+pub(crate) use bar::{clock, in_words, total};
+pub(crate) use listening::keyed_place;
 
 use devices::Devices;
 use listening::Listener;
@@ -76,7 +79,7 @@ const CALL_FADES: Duration = Duration::from_millis(150);
 
 /// What just stopped playing is in the air for this long yet, and in what the microphone
 /// is about to give.
-const LAST_SOUND: Duration = Duration::from_millis(300);
+pub(crate) const LAST_SOUND: Duration = Duration::from_millis(300);
 
 /// What to do about a microphone that gives nothing.
 const NOTHING_HEARD: &str = "No sound came from your microphone. Check that YAPP may use it in \
@@ -275,7 +278,7 @@ impl Shell {
             && (self.is_open(Layer::EnlargedShare, cx) || self.thread_covers_the_chat());
         window.is_visible()
             && !self.window_covered()
-            && !self.page_open()
+            && !self.chat_put_away()
             && !replaced
             && self.timeline_of(target).is_some()
             && self.may_write_here()
@@ -351,7 +354,7 @@ impl Shell {
             return self.show_problem_in(target, why);
         }
         let stage = match devices::permission() {
-            Permission::Granted => self.open_microphone(pressed),
+            Permission::Granted => self.open_microphone(pressed, cx),
             Permission::NotAsked => {
                 devices::ask();
                 Stage::Asking(Asking {
@@ -372,9 +375,11 @@ impl Shell {
     }
 
     /// The microphone, open or about to be, and what goes with it.
-    fn open_microphone(&mut self, pressed: Option<Instant>) -> Stage {
+    fn open_microphone(&mut self, pressed: Option<Instant>, cx: &mut Context<Self>) -> Stage {
         // What played isn't to be recorded either.
-        let sounded = self.voice_messages.listener.stop();
+        let video_sounded = self.video_player.sounds();
+        self.video_player.pause(cx);
+        let sounded = self.voice_messages.listener.stop() || video_sounded;
         let wait = match self.client.my_voice_channel() {
             None if !sounded => Duration::ZERO,
             _ => CALL_FADES,
@@ -641,10 +646,11 @@ impl Shell {
         }
     }
 
-    /// Have any call as quiet as the voice message needs. What you choose there yourself
-    /// (muting, another room) is left alone, and acts once this is over.
-    fn keep_call_quiet(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.voice_messages.call_quiet();
+    /// Have any call as quiet as the voice message, or the video, needs. What you choose
+    /// there yourself (muting, another room) is left alone, and acts once this is over.
+    pub(crate) fn keep_call_quiet(&mut self, cx: &mut Context<Self>) {
+        let video = (self.video_player.sounds()).then_some(CallQuiet::Microphone);
+        let wanted = self.voice_messages.call_quiet().or(video);
         let has = self.voice_messages.quiet.as_ref().map(QuietCall::what);
         if has == Some(CallQuiet::Microphone) && wanted.is_none() {
             if self.voice_messages.fading.is_none() {
@@ -675,9 +681,10 @@ impl Shell {
         }
     }
 
-    /// Why unmuting doesn't let the call hear you yet, if it doesn't.
+    /// Why unmuting doesn't let the call hear you yet, if it doesn't: a voice message, or a
+    /// sound you hear for yourself.
     pub(crate) fn unmuted_for_later(&self) -> Option<&'static str> {
-        Some(match self.voice_messages.call_quiet()? {
+        Some(match self.client.call_quiet()? {
             CallQuiet::Everything => "The call can't hear you until you stop recording",
             CallQuiet::Microphone => "The call can't hear you until you stop listening",
         })

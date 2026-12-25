@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>not yet</title><p>This page keeps more and more.
+<script>
+// Numbers nobody can squeeze. A megabyte at a time, until it's told no.
+const part = new Uint32Array(256 * 1024);
+let seed = 1;
+const next = () => { for (let i = 0; i < part.length; i++) part[i] = seed = Math.imul(seed ^ (seed >>> 15), 2246822519) + 1; return part };
+const open = indexedDB.open('full', 1);
+open.onupgradeneeded = () => open.result.createObjectStore('parts', { autoIncrement: true });
+open.onsuccess = () => {
+  let kept = 0;
+  (function more() {
+    const change = open.result.transaction('parts', 'readwrite');
+    change.objectStore('parts').add(next());
+    change.oncomplete = () => { document.title = `kept ${++kept}`; more() };
+    change.onabort = () => { document.title = `full ${kept} ${change.error?.name}` };
+  })();
+};
+</script>

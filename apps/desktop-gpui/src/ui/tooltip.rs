@@ -3,12 +3,15 @@
 //! from the page in both themes. Use it on every control that shows only an icon.
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, px,
+    AnyView, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 
 use crate::theme::Theme;
 use crate::ui::shortcut;
+
+/// Longer words than this go on to another line.
+const WIDEST: f32 = 340.0;
 
 pub struct Tooltip {
     text: SharedString,
@@ -61,6 +64,7 @@ impl Render for Tooltip {
         let t = self.theme;
         let c = t.colors;
         div()
+            .debug_selector(|| "tooltip".into())
             .flex()
             .items_center()
             .gap(Theme::space(2))
@@ -72,7 +76,7 @@ impl Render for Tooltip {
             .font_weight(FontWeight::MEDIUM)
             .text_color(c.toast_text)
             .shadow_md()
-            .child(self.text.clone())
+            .child(div().min_w_0().max_w(px(WIDEST)).child(self.text.clone()))
             .children(self.keys.clone().map(|keys| keys_hint(keys, &t)))
     }
 }

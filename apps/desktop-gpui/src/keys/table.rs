@@ -6,12 +6,12 @@ use crate::running::look;
 use crate::running::roles::keys as roles;
 use crate::shell::{self, CloseTopmost};
 use crate::ui::way_back::GoBack;
-use crate::ui::{day_grid, grid, menu, tabs, toolbar};
+use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
-    paged, quick_capture, search, settings, sign_in, tabbing, terminal_screen, text_input,
-    voice_message, watch_and_talk, welcome_page,
+    paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing, terminal_screen,
+    text_input, voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -146,6 +146,21 @@ const fn on_arranged(
     Key::new(keys, does, channel_sections::ARRANGED, action).goes_on()
 }
 
+pub const NEXT_TAB: Key = Key::new(
+    &["ctrl-pagedown"],
+    "The next tab, in a channel with panels",
+    SHELL,
+    || Box::new(panels::NextTab),
+)
+.goes_on();
+pub const PREVIOUS_TAB: Key = Key::new(
+    &["ctrl-pageup"],
+    "The tab before, in a channel with panels",
+    SHELL,
+    || Box::new(panels::PreviousTab),
+)
+.goes_on();
+
 pub const MOVE_UP: Key = on_arranged(&["mod-shift-up"], "Move the channel or section up", || {
     Box::new(channel_sections::MoveUp)
 });
@@ -182,6 +197,8 @@ const CHANNELS: &[Key] = &[
         || Box::new(shell::LastPlace),
     )
     .on_sheet(Sheet::Channels, 3),
+    NEXT_TAB,
+    PREVIOUS_TAB,
     MOVE_UP,
     MOVE_DOWN,
 ];
@@ -241,7 +258,7 @@ const ON_A_MESSAGE: &[Key] = &[
     on_message(&["mod-e"], "Edit", || Box::new(message_row::EditRow)),
     COPY_MESSAGE,
     DELETE,
-    on_message(&["space"], "Play a voice message", || {
+    on_message(&["space"], "Play a voice message or video", || {
         Box::new(message_row::PlayRow)
     }),
     on_message(&["m"], "More", || Box::new(message_row::RowMore)).on_sheet(Sheet::Messages, 8),
@@ -392,6 +409,14 @@ pub const ONLY_PICTURE: Key = Key::new(&["mod-shift-f"], "Only the picture", SHE
     Box::new(watch_and_talk::ToggleOnlyPicture)
 })
 .on_sheet(Sheet::Call, 6);
+/// P for "Play a sound": S is the screen's.
+pub const SOUNDS: Key = Key::new(
+    &["mod-shift-p"],
+    "Open or close the call's sounds",
+    SHELL,
+    || Box::new(soundboard::ToggleSounds),
+)
+.on_sheet(Sheet::Call, 7);
 
 const IN_A_CALL: &[Key] = &[
     MUTE,
@@ -400,6 +425,7 @@ const IN_A_CALL: &[Key] = &[
     SHARE,
     STOP_EVERYTHING,
     ONLY_PICTURE,
+    SOUNDS,
     Key::new(
         &["down"],
         "The choices of a button, in a call's bar",
@@ -417,6 +443,8 @@ pub const CATCH_UP_DONE: Key = Key::heard(&["e"], "Done with it, catching up");
 pub const CATCH_UP_REPLY: Key = Key::heard(&["r"], "Reply, catching up");
 pub const CATCH_UP_LATER: Key = Key::heard(&["l"], "Later, catching up");
 pub const CATCH_UP_MUTE: Key = Key::heard(&["m"], "Mute it, catching up");
+
+pub const VIDEO_SOUND: Key = Key::heard(&["m"], "Sound off or on, in a video");
 
 pub const PICTURE_BEFORE: Key = Key::heard(&["left"], "The picture before");
 pub const PICTURE_AFTER: Key = Key::heard(&["right"], "The picture after");
@@ -458,6 +486,7 @@ const READING: &[Key] = &[
     CATCH_UP_REPLY,
     CATCH_UP_LATER,
     CATCH_UP_MUTE,
+    VIDEO_SOUND,
     Key::new(
         &["space", "pagedown"],
         "Read on, catching up",
@@ -617,6 +646,14 @@ const fn in_grid(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, grid::KEY_CONTEXT, action)
 }
 
+const fn in_row_button(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, crate::panels::BUTTON_CONTEXT, action).goes_on()
+}
+
 const fn in_tabs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, tabs::KEY_CONTEXT, action).goes_on()
 }
@@ -654,8 +691,9 @@ const fn in_roles(keys: &'static [&'static str], does: &'static str, action: sup
     Key::new(keys, does, roles::KEY_CONTEXT, action)
 }
 
-const fn in_welcome(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
-    Key::new(keys, does, welcome_page::KEY_CONTEXT, action)
+/// What scrolls and has nothing else to go through with the arrows.
+const fn scrolled(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, scroll_keys::KEY_CONTEXT, action)
 }
 
 const fn in_requests(
@@ -702,6 +740,9 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_grid(&["end"], "The last", || Box::new(grid::Last)).goes_on(),
     in_grid(&["pageup"], "A page up", || Box::new(grid::PageUp)).goes_on(),
     in_grid(&["pagedown"], "A page down", || Box::new(grid::PageDown)).goes_on(),
+    in_row_button(&["left"], "Back to its row", || Box::new(grid::Left)),
+    in_row_button(&["up"], "The row above", || Box::new(grid::Up)),
+    in_row_button(&["down"], "The row below", || Box::new(grid::Down)),
     in_tabs(&["left"], "The one before", || Box::new(tabs::Before)),
     in_tabs(&["right"], "The next one", || Box::new(tabs::After)),
     in_tabs(&["home"], "The first", || Box::new(tabs::First)),
@@ -796,16 +837,17 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_roles(&["down"], "Down", || Box::new(roles::NextRole)).goes_on(),
     in_roles(&["right"], "Open the role", || Box::new(roles::OpenRole)),
     in_roles(&["left"], "Back to the roles", || Box::new(GoBack)),
-    in_welcome(&["up"], "Up", || Box::new(welcome_page::LineUp)).goes_on(),
-    in_welcome(&["down"], "Down", || Box::new(welcome_page::LineDown)).goes_on(),
-    in_welcome(&["pageup"], "A page up", || {
-        Box::new(welcome_page::ScreenUp)
+    scrolled(&["up"], "Up", || Box::new(scroll_keys::LineUp)).goes_on(),
+    scrolled(&["down"], "Down", || Box::new(scroll_keys::LineDown)).goes_on(),
+    scrolled(&["pageup"], "A page up", || Box::new(scroll_keys::ScreenUp)).goes_on(),
+    scrolled(&["pagedown"], "A page down", || {
+        Box::new(scroll_keys::ScreenDown)
     })
     .goes_on(),
-    in_welcome(&["pagedown"], "A page down", || {
-        Box::new(welcome_page::ScreenDown)
-    })
-    .goes_on(),
+    scrolled(&["home"], "To the top", || Box::new(scroll_keys::ToTop)),
+    scrolled(&["end"], "To the bottom", || {
+        Box::new(scroll_keys::ToBottom)
+    }),
     in_requests(&["up"], "Up", || Box::new(dm_requests::Previous)).goes_on(),
     in_requests(&["down"], "Down", || Box::new(dm_requests::Next)).goes_on(),
     in_requests(&["right"], "Open the request", || {
@@ -828,6 +870,8 @@ const USUAL_IN_LISTS: &[Key] = &[
     found_below(paged::FINDER_CONTEXT),
     found_above(quick_capture::CARD_CONTEXT),
     found_below(quick_capture::CARD_CONTEXT),
+    found_above(soundboard::KEY_CONTEXT),
+    found_below(soundboard::KEY_CONTEXT),
     PALETTE_UP,
     PALETTE_DOWN,
     PALETTE_FILL_IN,

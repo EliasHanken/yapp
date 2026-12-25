@@ -141,7 +141,7 @@ impl OwnVolumes {
         }
         let (volumes, room) = (Arc::downgrade(self), Arc::downgrade(room));
         let identity = identity.to_owned();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             if silent {
                 tokio::time::sleep(FADED).await;
                 // As they are by then: heard again, perhaps.
@@ -171,6 +171,11 @@ impl OwnVolumes {
             receiving::set(publication, false);
         }
         state.person(identity).plays_at.clone()
+    }
+
+    /// What the voice of `identity` plays at, however it arrives.
+    pub(crate) fn plays_at(&self, identity: &str) -> Arc<AtomicU8> {
+        self.lock().person(identity).plays_at.clone()
     }
 
     /// Until this is dropped nothing here goes on, as on a machine too busy to.

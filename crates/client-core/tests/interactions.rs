@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Env, PW, eventually, http};
 use uuid::Uuid;
-use yapp_client_core::interactions::{InteractionState, InteractionTarget};
+use yapp_client_core::interactions::{InteractionState, InteractionTarget, WidgetButton};
 use yapp_client_core::{ClientHandle, ConnectionState};
 use yapp_protocol::interactions::ComponentDto;
 
@@ -246,15 +246,17 @@ async fn a_widget_is_fetched_when_it_changes_and_its_button_waits_for_the_bot(po
     assert_eq!(widgets.len(), 1);
     assert_eq!(widgets[0].title, "Current poll");
 
-    bob.press_widget(ch, &widgets[0], "vote", "Vote")
-        .await
-        .unwrap();
-    let target = InteractionTarget::WidgetButton {
+    let button = WidgetButton {
         channel: ch,
         installation: widgets[0].installation_id,
         widget: "poll".into(),
         custom_id: "vote".into(),
+        row: None,
     };
+    bob.press_widget(button.clone(), "Poll", "Vote")
+        .await
+        .unwrap();
+    let target = InteractionTarget::WidgetButton(button);
     assert_eq!(
         bob.interaction(&target).map(|p| p.state),
         Some(InteractionState::Waiting)

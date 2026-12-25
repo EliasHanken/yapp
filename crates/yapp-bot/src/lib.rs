@@ -7,10 +7,12 @@
 //! - [`Bot`]: handlers for commands, buttons, selects and other events, and
 //!   [`Bot::run`] to run them on the gateway ([`gateway`]: resumes after a drop and
 //!   reconnects with backoff) or [`Bot::handle_webhook`] behind any HTTP server.
-//! - [`Interaction`]: someone used the bot; answer once, within three seconds, in the
-//!   channel or only to them.
+//! - [`Interaction`]: someone used the bot; answer once, in the channel or only to them. A
+//!   handler that takes longer than three seconds gets two minutes by itself.
 //! - [`Message`] and [`Card`]: what the bot says, with buttons, and a card that can show
 //!   a time, a progress bar or who's in.
+//! - [`Panel`], [`PanelPage`] and [`Row`]: a page the bot keeps on a tab beside a channel's
+//!   chat ([`panel`]).
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
 //!   keep small values between runs).
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
@@ -35,7 +37,9 @@ pub mod dedup;
 pub mod error;
 pub mod gateway;
 pub mod interaction;
+mod later;
 pub mod message;
+pub mod panel;
 pub mod secret;
 pub mod tls;
 pub mod webhook;
@@ -45,7 +49,9 @@ pub use bot::{Bot, Dispatched};
 pub use card::Card;
 pub use error::{Error, Result};
 pub use interaction::Interaction;
+pub use later::WENT_WRONG;
 pub use message::Message;
+pub use panel::{Panel, PanelPage, Row};
 pub use secret::{BotToken, WebhookSecret};
 pub use webhook::{WebhookRequest, WebhookVerifier};
 
@@ -65,6 +71,9 @@ pub mod types {
     pub use yapp_protocol::interactions::{
         ButtonStyle, CardDto, ChannelRefDto, ComponentDto, InteractionAction, InteractionData,
         NoteDto, OptionValue, OptionValueDto, SelectDto, SelectOptionDto,
+    };
+    pub use yapp_protocol::panels::{
+        BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
     pub use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 }

@@ -16,7 +16,7 @@ fn names(n: usize) -> Vec<String> {
         .collect()
 }
 
-fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
+pub(crate) fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
     VoiceStateDto {
         user_id: UserId::new(),
         channel_id: room,
@@ -29,6 +29,7 @@ fn seat(room: ChannelId, sharing: Option<ShareKind>) -> VoiceStateDto {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     }
 }
 

@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use livekit::prelude::RemoteAudioTrack;
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
+use livekit::webrtc::audio_track::RtcAudioTrack;
 use tokio::task::JoinHandle;
 use tokio::time::interval;
 
@@ -89,7 +89,7 @@ pub(crate) fn speak(
     pace: Pace,
     mut processor: Gated,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    yapp_client_core::spawning::spawn(async move {
         let mut samples = vec![0i16; SAMPLES_PER_FRAME];
         let mut scaled = vec![0f32; SAMPLES_PER_FRAME];
         let mut tick = (pace == Pace::Live).then(|| interval(Duration::from_millis(10)));
@@ -120,9 +120,9 @@ pub(crate) fn speak(
 }
 
 /// Hands each frame of `track` to `hear`, until the track ends.
-pub(crate) fn listen(track: &RemoteAudioTrack, identity: String, hear: Hear) -> JoinHandle<()> {
-    let mut stream = NativeAudioStream::new(track.rtc_track(), SAMPLE_RATE as i32, 1);
-    tokio::spawn(async move {
+pub(crate) fn listen(track: RtcAudioTrack, identity: String, hear: Hear) -> JoinHandle<()> {
+    let mut stream = NativeAudioStream::new(track, SAMPLE_RATE as i32, 1);
+    yapp_client_core::spawning::spawn(async move {
         while let Some(frame) = stream.next().await {
             hear(&identity, &frame.data);
         }

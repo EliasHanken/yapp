@@ -69,6 +69,7 @@ impl Hub {
         let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
             return self.access_changed(users);
         };
+        self.access_moved(users, Some(channels));
         let now = Instant::now();
         let mut guard = self.write();
         let inner = &mut *guard;

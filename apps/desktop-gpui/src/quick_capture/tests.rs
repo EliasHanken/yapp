@@ -93,6 +93,7 @@ fn belongs(
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: None,
         sections: Vec::new(),
         look: Default::default(),
@@ -140,7 +141,7 @@ impl App {
         let capture = cx.update(|cx| {
             crate::keys::bind_keys(cx);
             install(ports, cx);
-            let capture = begin(client.clone(), rt.handle().clone(), cx).unwrap();
+            let capture = begin(client.clone(), crate::job::Jobs::on(rt.handle()), cx).unwrap();
             let shown = shown.clone();
             cx.subscribe(&capture, move |_, event, _| {
                 let QuickCaptureEvent::Show(channel) = *event;
@@ -750,7 +751,7 @@ fn it_ends_the_moment_signing_out_begins(cx: &mut TestAppContext) {
     app.keys_then_idle(cx, "enter");
     app.card(cx);
     let hold = cx.read(|cx| app.capture.read(cx).sending[0].hold.clone());
-    let (rt, client) = (app.rt.handle().clone(), app.client.clone());
+    let (rt, client) = (crate::job::Jobs::on(app.rt.handle()), app.client.clone());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         crate::shell::Shell::new(rt, client, false, None, Rc::default(), window, cx)
     });
@@ -833,7 +834,7 @@ fn without_ports_there_is_no_quick_capture(cx: &mut TestAppContext) {
             UserId::new(),
         ))
         .unwrap();
-    let none = cx.update(|cx| begin(client, rt.handle().clone(), cx).is_none());
+    let none = cx.update(|cx| begin(client, crate::job::Jobs::on(rt.handle()), cx).is_none());
     assert!(none);
     assert!(!cx.read(available));
 }
@@ -857,7 +858,13 @@ fn the_shortcut_is_off_until_turned_on_and_only_yours_while_signed_in(cx: &mut T
     cx.update(end);
     assert!(app.keys.registered().is_empty(), "signed out");
     app.kept(|prefs| prefs.shortcut);
-    let again = cx.update(|cx| begin(app.client.clone(), app.rt.handle().clone(), cx));
+    let again = cx.update(|cx| {
+        begin(
+            app.client.clone(),
+            crate::job::Jobs::on(app.rt.handle()),
+            cx,
+        )
+    });
     assert!(again.is_some());
     assert_eq!(app.keys.registered(), [SUGGESTED], "kept on this device");
 }

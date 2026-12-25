@@ -1,0 +1,198 @@
+//! `yapp-lab`: what scripts/lab.sh and scripts/showcase.sh do through the API. See
+//! docs/testing-on-screen.md.
+
+use anyhow::{Context as _, Result};
+use clap::{Parser, Subcommand};
+use time::UtcOffset;
+use time::macros::format_description;
+use yapp_lab::panels;
+use yapp_lab::seed::{self, Outcome};
+use yapp_lab::story::{Now, Story};
+
+#[derive(Parser)]
+#[command(name = "yapp-lab", about = "Seeds the test lab (scripts/lab.sh)")]
+struct Cli {
+    /// The lab's server, on this machine.
+    #[arg(long, env = "YAPP_SERVER")]
+    server: String,
+    /// Whose place: club, workplace or dev.
+    #[arg(long, default_value = "club")]
+    story: String,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Make the community and its two weeks of messages. The owner's account must exist.
+    Seed {
+        /// The lab's own database, to date the messages.
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        /// The clocks the story's times are on, as `date +%z` says them: `+0100`.
+        #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
+        utc_offset: UtcOffset,
+    },
+    /// Print the username of the community's owner.
+    Owner,
+    /// Print the community's name.
+    Place,
+    /// Add YAPP's own bots.
+    Bots,
+    /// Make two channels of made-up panels for the sandbox: good ones, and one in each state
+    /// without a page.
+    Panels {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[command(flatten)]
+        at: Place,
+    },
+    /// Answer presses on Game night's panels, until stopped.
+    PanelsBot {
+        #[command(flatten)]
+        at: Place,
+    },
+    /// Take one of the good ones out, to see it go in an open app.
+    RemovePanel {
+        /// Its name on the tab.
+        title: String,
+        #[command(flatten)]
+        at: Place,
+    },
+    /// Put an installed app's panels in a channel.
+    AddPanels {
+        /// The app's id, as in its manifest.
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+    },
+    /// Let the made-up people go about their day while an app of the showcase is open, until
+    /// stopped.
+    People {
+        /// The showcase's folder, with the pid files of its apps.
+        dir: std::path::PathBuf,
+        /// Also while no app is open, for pictures without a window.
+        #[arg(long)]
+        always: bool,
+    },
+    /// Have some of the club play Game night's games, for its Scores.
+    Games {
+        /// As for `seed`: which day it is.
+        #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
+        utc_offset: UtcOffset,
+    },
+    /// Ask the front desk for a few things, as the people of the workplace.
+    Requests,
+    /// Let an installed app into a channel and use one of its commands there as the owner,
+    /// until it says something new.
+    Use {
+        /// The app's id, as in its manifest.
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+        command: String,
+        text: String,
+    },
+}
+
+/// A workspace that's there already, and its owner.
+#[derive(clap::Args)]
+struct Place {
+    #[arg(long, default_value = "alice")]
+    owner: String,
+    #[arg(long, default_value = "Dev Collective")]
+    workspace: String,
+}
+
+fn offset(text: &str) -> Result<UtcOffset, String> {
+    let format = format_description!("[offset_hour sign:mandatory][offset_minute]");
+    UtcOffset::parse(text, format).map_err(|e| e.to_string())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let story = Story::called(&cli.story)?;
+    match cli.cmd {
+        Cmd::Seed {
+            database_url,
+            utc_offset,
+        } => {
+            let db = sqlx::PgPool::connect(&database_url)
+                .await
+                .context("the lab's database")?;
+            let name = &story.community.name;
+            match seed::seed(&cli.server, &db, &story, Now::at(utc_offset)).await? {
+                Outcome::Seeded(messages) => println!(
+                    "{name}: {} people, {} channels, {messages} messages",
+                    story.people.len(),
+                    story.channels.len()
+                ),
+                Outcome::AlreadyThere => println!("{name} is there already"),
+            }
+        }
+        Cmd::Owner => println!("{}", story.owner().name),
+        Cmd::Place => println!("{}", story.community.name),
+        Cmd::Use {
+            app,
+            channel,
+            command,
+            text,
+        } => {
+            let said =
+                yapp_lab::bots::use_command(&cli.server, &story, &app, &channel, &command, &text);
+            println!("#{channel}: {}", said.await?);
+        }
+        Cmd::AddPanels { app, channel } => {
+            let added = yapp_lab::bots::add_panels(&cli.server, &story, &app, &channel).await?;
+            println!("#{channel}: {} on a tab", added.join(", "));
+        }
+        Cmd::People { dir, always } => {
+            yapp_lab::people::live(&cli.server, &dir, always).await?;
+        }
+        Cmd::Games { utc_offset } => {
+            let today = Now::at(utc_offset).day(0);
+            let played = yapp_lab::bots::play_games(&cli.server, &story, today).await?;
+            println!("#mossgate: {played} games played");
+        }
+        Cmd::Requests => {
+            let asked = yapp_lab::bots::ask_the_front_desk(&cli.server, &story).await?;
+            println!("#front-desk: {asked} requests");
+        }
+        Cmd::Panels { database_url, at } => {
+            let db = sqlx::PgPool::connect(&database_url)
+                .await
+                .context("the sandbox's database")?;
+            let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
+            let how = if made { "" } else { " already" };
+            let (good, states, private) = (panels::GOOD, panels::STATES, panels::PRIVATE);
+            println!("panels: in #{good} and #{states}, and some to add in {private}{how}");
+        }
+        Cmd::PanelsBot { at } => {
+            panels::bot::run(&cli.server, &at.owner, &at.workspace).await?;
+        }
+        Cmd::RemovePanel { title, at } => {
+            panels::take_out(&cli.server, &at.owner, &at.workspace, &title).await?;
+            println!("panels: {title} is out of #{}", panels::GOOD);
+        }
+        Cmd::Bots => {
+            let bots = yapp_lab::bots::add_official(&cli.server, &story).await?;
+            println!("bots: {}", bots.join(", "));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_read_as_date_prints_them() {
+        assert_eq!(offset("+0100"), Ok(time::macros::offset!(+1)));
+        assert_eq!(offset("-0330"), Ok(time::macros::offset!(-3:30)));
+        assert!(offset("CET").is_err());
+    }
+}

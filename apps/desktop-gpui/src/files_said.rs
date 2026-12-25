@@ -6,11 +6,11 @@ use yapp_protocol::http::AttachmentDto;
 /// The longest file name said, in characters: the ending of a longer one stays.
 const NAME_CHARS: usize = 60;
 
-/// Endings of the common kinds of video. The server says nothing of them, and here it's
-/// only a word.
+/// Endings of the common kinds of video, for one that doesn't play here: the server says
+/// nothing of it, and here it's only a word.
 const VIDEO: [&str; 6] = ["mp4", "mov", "m4v", "webm", "mkv", "avi"];
 
-/// "Photo", "Voice message, 0:12", "Video" or the file's name; "3 photos" or "3 files" for
+/// "Photo", "Voice message, 0:12", "Video, 0:24", "Video" or the file's name; "3 photos" or "3 files" for
 /// several. `None` without any.
 pub(crate) fn files_said(files: &[AttachmentDto]) -> Option<String> {
     let all = |is: fn(&AttachmentDto) -> bool| files.iter().all(is);
@@ -20,6 +20,9 @@ pub(crate) fn files_said(files: &[AttachmentDto]) -> Option<String> {
             AttachmentDto {
                 voice: Some(voice), ..
             } => crate::voice_message::said(*voice),
+            AttachmentDto {
+                video: Some(video), ..
+            } => crate::video_message::said(*video),
             _ if one.sticker => "Sticker".into(),
             _ if is_photo(one) => "Photo".into(),
             _ if is_video(one) => "Video".into(),
@@ -37,7 +40,8 @@ fn is_photo(file: &AttachmentDto) -> bool {
 
 fn is_video(file: &AttachmentDto) -> bool {
     let ending = file.name.rsplit_once('.').map(|(_, end)| end);
-    file.content_type.starts_with("video/")
+    file.video.is_some()
+        || file.content_type.starts_with("video/")
         || ending.is_some_and(|end| VIDEO.iter().any(|v| end.eq_ignore_ascii_case(v)))
 }
 
@@ -71,6 +75,7 @@ pub(crate) mod testing {
             image: None,
             sticker: false,
             voice: None,
+            video: None,
         }
     }
 

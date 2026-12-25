@@ -65,8 +65,9 @@ pub async fn forward(
     // fails (or replays an earlier one), they're swept like any upload never sent.
     let mut copies: Vec<AttachmentId> = Vec::with_capacity(original.files.len());
     for file in original.files.iter() {
-        let copy = stickers::copy_sticker(state, &file.id.to_string(), to, user, file.name.clone())
-            .await?;
+        let (key, name) = (file.id.to_string(), file.name.clone());
+        let needed = "a sticker in that message";
+        let copy = stickers::copy_sticker(state, &key, needed, to, user, name).await?;
         copies.push(copy.id);
     }
     let mut content = Content::new(&original.body, copies)?;

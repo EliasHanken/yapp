@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use yapp_protocol::http::ErrorCode;
+use yapp_protocol::panels::PageProblem;
 
 /// An SDK error.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +39,19 @@ pub enum Error {
     /// message to change.
     #[error("only a message's button or select can update its message")]
     NotOnAMessage,
+    /// A panel's page can't be shown as it is: where, what's wrong, and what to do.
+    #[error("{}", page_problems(.0))]
+    Page(Vec<PageProblem>),
+    /// The panel is only being tried: what the bot would have posted went to the person who
+    /// pressed alone, so there's no message. Return it from the handler: that's fine.
+    #[error("this panel is being tried: only the person who pressed saw the answer")]
+    OnlyTried,
+    /// Whoever used the bot may not start things in that channel: their role doesn't let them
+    /// press this widget or panel for everyone, or they were timed out or left since. So
+    /// nothing was posted, and they were told so privately. Return it from the handler: that's
+    /// fine. [`crate::Interaction::private_only`] says the first before.
+    #[error("whoever used the bot may not start things in this channel: only they were told")]
+    PrivateOnly,
     /// The server sent something this SDK can't read.
     #[error("unexpected answer from the server: {0}")]
     Decode(String),
@@ -48,6 +62,19 @@ impl Error {
     pub fn is(&self, code: ErrorCode) -> bool {
         matches!(self, Error::Api { code: c, .. } if *c == code)
     }
+
+    /// The server can't be reached or fails, whatever it's asked.
+    pub(crate) fn is_trouble(&self) -> bool {
+        matches!(self, Error::Network(_) | Error::Api { status: 500.., .. })
+    }
+}
+
+fn page_problems(problems: &[PageProblem]) -> String {
+    let told = problems
+        .iter()
+        .map(|PageProblem { at, what, fix }| format!("\n  {at}: {what} {fix}"));
+    let told: String = told.collect();
+    format!("this page can't be shown (content[0] is its first block):{told}")
 }
 
 /// A `Result` with this crate's [`Error`].

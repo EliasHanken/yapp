@@ -9,10 +9,11 @@
 //!   never runs it as a page.
 //! - A voice message is a file that passed a check of its own ([`crate::voice_messages`]);
 //!   it is served as any other.
+//! - A video that plays in a message ([`crate::videos`]) is only said to be one; it, too,
+//!   is served as any other file.
 //! - An unsent upload is visible only to its uploader, and is swept after a day.
 
-use std::io::{Seek as _, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -21,16 +22,19 @@ use sqlx::{PgConnection, PgPool};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use yapp_domain::{AttachmentId, ChannelId, UserId, clean_file_name};
+use yapp_picture_size::{NotShown, Picture};
 use yapp_protocol::http::{AttachmentDto, ImageInfo};
+use yapp_protocol::videos::VideoDto;
 use yapp_protocol::voice_messages::{self, VoiceDto, Waveform};
 
 use crate::app::AppState;
 use crate::authz::{self, readable_predicate};
 use crate::db;
 use crate::error::AppError;
-use crate::frames::frame_count;
+use crate::picture_check::{at_the_file, picture_in, refusal};
 use crate::picture_notes;
 use crate::storage::PutLimits;
+use crate::videos;
 
 /// How long an upload may wait to be sent before it is swept.
 pub const UNSENT_TTL_HOURS: i32 = 24;
@@ -42,13 +46,6 @@ const STALE_STAGING: Duration = Duration::from_secs(3600);
 /// How long an upload may pause between chunks before it is cut off.
 pub const UPLOAD_IDLE: Duration = Duration::from_secs(30);
 
-/// Images larger than this are offered as plain files: clients decode every frame
-/// into memory, so a huge or long animation could exhaust it. The pixel budget counts
-/// every frame at the canvas size.
-const MAX_PREVIEW_SIDE: u64 = 8192;
-const MAX_PREVIEW_PIXELS: u64 = 40_000_000;
-const MAX_ANIMATED_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
-
 pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
 /// What the screen decided about an upload.
@@ -59,85 +56,58 @@ pub(crate) struct Screened {
     /// It's an image of one frame.
     pub still: bool,
     pub voice: Option<VoiceDto>,
+    pub video: Option<VideoDto>,
 }
 
-/// Look at the bytes: a previewable image, or a plain file.
-pub(crate) fn screen(path: &Path, size: u64) -> Screened {
-    let image = std::fs::File::open(path).ok().and_then(|f| {
-        let mut reader = std::io::BufReader::new(f);
-        let kind = imagesize::reader_type(&mut reader).ok()?;
-        let content_type = match kind {
-            imagesize::ImageType::Png => "image/png",
-            imagesize::ImageType::Jpeg => "image/jpeg",
-            imagesize::ImageType::Gif => "image/gif",
-            imagesize::ImageType::Webp => "image/webp",
-            _ => return None,
-        };
-        let dims = kind.reader_size(&mut reader).ok()?;
-        let (w, h) = (dims.width as u64, dims.height as u64);
-        let animated = matches!(content_type, "image/gif" | "image/webp");
-        if w == 0 || h == 0 || w > MAX_PREVIEW_SIDE || h > MAX_PREVIEW_SIDE {
-            return None;
-        }
-        if animated && size > MAX_ANIMATED_PREVIEW_BYTES {
-            return None;
-        }
-        reader.seek(SeekFrom::Start(0)).ok()?;
-        let frames = frame_count(content_type, &mut reader, (w, h))?;
-        let previewable = frames.saturating_mul(w * h) <= MAX_PREVIEW_PIXELS;
-        previewable.then_some((
-            content_type,
-            ImageInfo {
-                width: u32::try_from(w).ok()?,
-                height: u32::try_from(h).ok()?,
-            },
-            frames == 1,
-        ))
-    });
-    match image {
-        Some((content_type, info, still)) => Screened {
+impl Screened {
+    /// A file of `size` bytes that is `picture`, or any file.
+    pub(crate) fn file(size: u64, picture: Option<Picture>) -> Screened {
+        Screened {
             size,
-            content_type,
-            image: Some(info),
-            still,
+            content_type: picture.map_or(OCTET_STREAM, |p| p.kind.content_type()),
+            image: picture.map(|p| ImageInfo {
+                width: p.width,
+                height: p.height,
+            }),
+            still: picture.is_some_and(|p| p.frames == 1),
             voice: None,
-        },
-        None => Screened {
-            size,
-            content_type: OCTET_STREAM,
-            image: None,
-            still: false,
-            voice: None,
-        },
+            video: None,
+        }
     }
+}
+
+/// Look at the bytes of `user`'s upload: a previewable image, a video, or a plain file.
+pub(crate) async fn screen(path: &Path, size: u64, user: UserId) -> Result<Screened, AppError> {
+    let picture = picture_in(path, size, user).await?;
+    let mut screened = Screened::file(size, picture.ok());
+    if screened.image.is_none() {
+        screened.video = videos::video_in(path, user).await?;
+    }
+    Ok(screened)
 }
 
 /// As [`screen`], for what must be an image: anything else is refused, saying `needed`. The
 /// image loses its hidden notes here, whichever app sent it.
-pub(crate) fn screen_image(
-    path: &Path,
-    size: u64,
+pub(crate) async fn screen_image(
+    path: PathBuf,
+    mut size: u64,
+    user: UserId,
     needed: &str,
 ) -> Result<(Screened, ImageInfo), AppError> {
-    let check = |size| {
-        let screened = screen(path, size);
-        let image = screened.image.ok_or_else(|| {
-            AppError::InvalidRequest(format!("{needed} must be a PNG, JPEG, GIF or WebP image"))
-        })?;
-        Ok((screened, image))
-    };
-    let as_sent = check(size)?;
-    let cleaned = picture_notes::take_out(path).map_err(|e| AppError::Internal(e.into()))?;
-    let cleaned = cleaned.map_err(|_| {
-        AppError::InvalidRequest(format!(
-            "{needed} must be a whole image: this one is damaged"
-        ))
-    })?;
-    match cleaned {
+    let refused = |why| refusal(needed, why);
+    let mut picture = picture_in(&path, size, user).await?.map_err(refused)?;
+    let file = path.clone();
+    let cleaned = at_the_file(move || picture_notes::take_out(&file)).await?;
+    if let Some(cleaned) = cleaned.map_err(|_| refused(NotShown::Damaged))? {
         // What's stored is what counts, and that's another file now.
-        Some(size) => check(size),
-        None => Ok(as_sent),
+        size = cleaned;
+        picture = picture_in(&path, size, user).await?.map_err(refused)?;
     }
+    let (width, height) = (picture.width, picture.height);
+    Ok((
+        Screened::file(size, Some(picture)),
+        ImageInfo { width, height },
+    ))
 }
 
 /// What an upload is to be.
@@ -194,9 +164,11 @@ pub async fn upload(
             &id.to_string(),
             body.into_data_stream(),
             limits,
-            move |path, size| match waveform {
-                None => Ok(screen(path, size)),
-                Some(waveform) => crate::voice_messages::screen(path, size, waveform),
+            move |path, size| async move {
+                match waveform {
+                    None => screen(&path, size, user).await,
+                    Some(waveform) => crate::voice_messages::screen(path, size, waveform).await,
+                }
             },
         )
         .await?;
@@ -218,8 +190,8 @@ pub(crate) async fn record_upload(
 ) -> Result<AttachmentDto, AppError> {
     sqlx::query(
         "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height, sticker, \
-         voice_ms, voice_waveform) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+         voice_ms, voice_waveform, video_ms, video_width, video_height, video_codec) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -232,6 +204,10 @@ pub(crate) async fn record_upload(
     .bind(sticker)
     .bind(screened.voice.map(|v| v.duration_ms as i32))
     .bind(screened.voice.map(|v| v.waveform.to_string()))
+    .bind(screened.video.map(|v| v.duration_ms as i32))
+    .bind(screened.video.map(|v| v.width as i32))
+    .bind(screened.video.map(|v| v.height as i32))
+    .bind(screened.video.map(|v| v.codec.as_str()))
     .execute(&state.pool)
     .await
     .map_err(db::not_found_if_gone)?;
@@ -243,6 +219,7 @@ pub(crate) async fn record_upload(
         image: screened.image,
         sticker,
         voice: screened.voice,
+        video: screened.video,
     })
 }
 
@@ -431,18 +408,20 @@ mod tests {
     }
 
     /// `bytes` as a profile picture: how large it's said to be, or that it's refused.
-    fn measured(bytes: &[u8]) -> Option<(u32, u32)> {
+    async fn measured(bytes: &[u8]) -> Option<(u32, u32)> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("picture");
         std::fs::write(&path, bytes).unwrap();
-        let (screened, image) = screen_image(&path, bytes.len() as u64, "it").ok()?;
+        let size = bytes.len() as u64;
+        let looked = screen_image(path.clone(), size, UserId::new(), "it").await;
+        let (screened, image) = looked.ok()?;
         assert_eq!(screened.size, std::fs::metadata(&path).unwrap().len());
         Some((image.width, image.height))
     }
 
     /// The first part of a file says how large the picture is, so it must be one that stays.
-    #[test]
-    fn a_picture_is_measured_as_it_is_stored() {
+    #[tokio::test]
+    async fn a_picture_is_measured_as_it_is_stored() {
         use yapp_picture_notes::Kind;
         use yapp_picture_notes::samples::{plain, png_chunk, webp, webp_chunk};
         let large = |side: u32| {
@@ -453,16 +432,21 @@ mod tests {
         let other = webp_chunk(b"ABCX", &large(1));
         let pixels = plain(Kind::WebP)[12..].to_vec();
         let small = webp(&[other.clone(), pixels.clone()]);
-        assert_eq!(measured(&small), Some((6, 4)));
+        assert_eq!(measured(&small).await, Some((6, 4)));
         let huge = webp(&[other, webp_chunk(b"VP8X", &large(1 << 24)), pixels]);
-        assert_eq!(measured(&huge), None);
+        assert_eq!(measured(&huge).await, None);
 
         let (start, rest) = plain(Kind::Png).split_at(8);
         let one = [0, 0, 0, 1, 0, 0, 0, 1];
         for name in [b"abCd", b"gAMA"] {
             let photo = [start, &png_chunk(name, &one), rest].concat();
-            assert_eq!(measured(&photo), None, "{}", String::from_utf8_lossy(name));
+            assert_eq!(
+                measured(&photo).await,
+                None,
+                "{}",
+                String::from_utf8_lossy(name)
+            );
         }
-        assert_eq!(measured(plain(Kind::Png)), Some((6, 4)));
+        assert_eq!(measured(plain(Kind::Png)).await, Some((6, 4)));
     }
 }

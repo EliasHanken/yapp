@@ -9,10 +9,18 @@
 //!   whose bot can read the channel. A command must be in the approved version; a click
 //!   must name a component the bot's message carries. Each person's interactions count
 //!   against their own limit.
+//! - **A panel's buttons** come as a widget's do, with the panel's id and the row. Whoever
+//!   sees the page may press them ([`panels::pressable`]).
+//! - **What a widget's or panel's button has the bot say in the channel** needs the right to
+//!   use commands there, as `/quiz` would: the bot hears at the press whether the person has
+//!   it, and it's asked again when the answer comes. Not a message's button: whoever posted
+//!   it put it before everyone who reads there.
 //! - **Who may answer**: only that installation's bot, with the scope still approved,
-//!   once, before the interaction expires. An answer in the channel needs what posting
+//!   once, before the interaction expires. A bot that needs longer says `later` first: that
+//!   gives it two minutes from the use, once, and tells the person that it's at work. An answer in the channel needs what posting
 //!   needs; an answer only to the person is sent to their connections alone and never
-//!   stored.
+//!   stored. So is any answer to a press on a panel someone is trying: nobody else knows of
+//!   the panel.
 
 use sqlx::PgConnection;
 use time::OffsetDateTime;
@@ -37,10 +45,12 @@ use crate::apps::commands::{self, Reachable};
 use crate::apps::components::Components;
 use crate::apps::limits::Use;
 use crate::apps::outbox;
+use crate::apps::panels;
 use crate::apps::widgets;
 use crate::authz;
 use crate::chat;
 use crate::error::AppError;
+use crate::hub::Audience;
 use crate::messaging::Content;
 
 /// `GET /v1/channels/{id}/commands`: the commands `person` may use in `channel`.
@@ -83,6 +93,7 @@ pub async fn interact(
         _ => authz::ensure_can_read(&mut tx, person.id, channel).await?,
     }
     crate::peace::ensure_may_act(&mut tx, person.id, channel).await?;
+    let (mut from_panel, mut from_trial) = (false, false);
     let (target, action, scope) = match req {
         InteractRequest::Command {
             installation_id,
@@ -116,7 +127,7 @@ pub async fn interact(
                 text,
                 options,
             };
-            (target, action, Scope::Commands)
+            (target.to, action, Scope::Commands)
         }
         InteractRequest::Button {
             message_id,
@@ -133,7 +144,7 @@ pub async fn interact(
                 message_id,
                 custom_id,
             };
-            (target, action, Scope::Commands)
+            (target.to, action, Scope::Commands)
         }
         InteractRequest::Select {
             message_id,
@@ -150,33 +161,61 @@ pub async fn interact(
                 custom_id,
                 value,
             };
-            (target, action, Scope::Commands)
+            (target.to, action, Scope::Commands)
         }
         InteractRequest::WidgetButton {
             installation_id,
             widget_id,
             custom_id,
+            row,
         } => {
-            let target =
-                widgets::pressable(&mut tx, channel, installation_id, &widget_id, &custom_id)
-                    .await?;
+            let panel = (installation_id, widget_id.as_str());
+            let pressed = panels::pressable(
+                &mut tx,
+                person.id,
+                channel,
+                panel,
+                &custom_id,
+                row.as_deref(),
+            )
+            .await?;
+            from_panel = pressed.is_some();
+            from_trial = pressed.as_ref().is_some_and(|pressed| pressed.trying);
+            let target = match pressed {
+                Some(pressed) => pressed.to,
+                // Only panels have rows.
+                None if row.is_some() => return Err(AppError::NotFound),
+                None => {
+                    widgets::pressable(&mut tx, channel, installation_id, &widget_id, &custom_id)
+                        .await?
+                        .to
+                }
+            };
+            let private_only = !may_start(&mut tx, person.id, channel).await?;
             let action = InteractionAction::WidgetButton {
                 widget_id,
                 custom_id,
+                row,
+                private_only,
             };
             (target, action, Scope::Widgets)
         }
     };
+    outbox::hold_app(&mut tx, target.installation).await?;
     let id = InteractionId::new();
     let expires_at: OffsetDateTime = sqlx::query_scalar(
-        "INSERT INTO app_interactions (id, installation_id, user_id, channel_id, scope, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6)) RETURNING expires_at",
+        "INSERT INTO app_interactions \
+         (id, installation_id, user_id, channel_id, scope, from_panel, from_trial, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8)) \
+         RETURNING expires_at",
     )
     .bind(id.as_uuid())
-    .bind(target.to.installation.as_uuid())
+    .bind(target.installation.as_uuid())
     .bind(person.id.as_uuid())
     .bind(channel.as_uuid())
     .bind(scope.as_str())
+    .bind(from_panel)
+    .bind(from_trial)
     .bind(state.config.delivery.interaction_timeout.as_secs_f64())
     .fetch_one(&mut *tx)
     .await?;
@@ -193,7 +232,7 @@ pub async fn interact(
         expires_at,
         action,
     };
-    outbox::interaction(&mut tx, target.to, &data).await?;
+    outbox::interaction(&mut tx, target, &data).await?;
     tx.commit().await?;
     state.events_queued();
     Ok(InteractResponse {
@@ -237,6 +276,10 @@ struct Pending {
     user_id: Uuid,
     channel_id: Uuid,
     scope: String,
+    /// It was a press on a panel, which may take the person to the answer.
+    from_panel: bool,
+    /// By someone trying that panel, the only one who knows of it.
+    from_trial: bool,
 }
 
 /// `POST /v1/bot/interactions/{id}/answer`, checked in the bot API's order: the limit,
@@ -247,7 +290,7 @@ pub async fn answer(
     id: InteractionId,
     req: BotAnswerRequest,
 ) -> Result<BotAnswerResponse, AppError> {
-    let counted = if req.is_bare() {
+    let counted = if req.is_bare() || req.later {
         Use::Acknowledge
     } else {
         Use::Answer
@@ -255,7 +298,7 @@ pub async fn answer(
     crate::apps::api::count(state, bot, counted)?;
     // Another installation's interaction is the same 404 as none at all.
     let pending: Pending = sqlx::query_as(
-        "SELECT user_id, channel_id, scope FROM app_interactions \
+        "SELECT user_id, channel_id, scope, from_panel, from_trial FROM app_interactions \
          WHERE id = $1 AND installation_id = $2",
     )
     .bind(id.as_uuid())
@@ -267,7 +310,16 @@ pub async fn answer(
     if !bot.scopes.contains(&scope) {
         return Err(AppError::MissingScope(scope));
     }
-    let reply = Reply::parse(bot, req)?;
+    if req.take_there && !pending.from_panel {
+        return Err(AppError::InvalidRequest(
+            "take_there: only for a press on a panel".into(),
+        ));
+    }
+    let take_there = req.take_there;
+    let reply = match Said::parse(bot, req)? {
+        Said::Later => return later(state, bot, id, UserId::from_uuid(pending.user_id)).await,
+        Said::Answer(reply) => reply,
+    };
     // Posting is posting: an answer in the channel needs `messages:write`, whatever the
     // interaction came under. Only to the person, or a bare acknowledgement, needs only
     // the interaction's scope.
@@ -276,16 +328,25 @@ pub async fn answer(
     }
     let channel = ChannelId::from_uuid(pending.channel_id);
     let person = UserId::from_uuid(pending.user_id);
-    {
+    if matches!(reply, Reply::InChannel { .. }) {
         let mut conn = state.pool.acquire().await?;
-        match &reply {
-            Reply::InChannel { .. } => {
-                authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
-            }
-            Reply::OnlyTo(_) if !authz::can_read(&mut conn, person, channel).await? => {
-                return Err(AppError::NotFound);
-            }
-            Reply::OnlyTo(_) | Reply::Acknowledge => {}
+        authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
+        // Only widgets and panels come under this scope.
+        let may_say = scope != Scope::Widgets || may_start(&mut conn, person, channel).await?;
+        if !may_say || !may_act_still(&mut conn, person, channel).await? {
+            return Err(AppError::PrivateOnly);
+        }
+    }
+    // Refused as it would be once the panel is shown, so trying it finds what's missing.
+    let reply = match pending.from_trial {
+        true => reply.only_to_the_person(),
+        false => reply,
+    };
+    if let Reply::OnlyTo(_) = reply {
+        let both =
+            reads(state, bot.user.id, channel).await? && reads(state, person, channel).await?;
+        if !both {
+            return Err(AppError::NotFound);
         }
     }
     let claimed: Option<bool> = sqlx::query_scalar(
@@ -328,12 +389,105 @@ pub async fn answer(
             None
         }
     };
+    // Only to a message they may read. It's posted by now: not knowing is no.
+    let take_there = match posted.as_ref().filter(|_| take_there) {
+        Some(message) if reads(state, person, channel).await.unwrap_or(false) => Some(message.id),
+        _ => None,
+    };
     state.hub.send_to_user(
         person,
-        &ServerFrame::InteractionAnswered { interaction_id: id },
+        &ServerFrame::InteractionAnswered {
+            interaction_id: id,
+            take_there,
+        },
     );
     let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
-    Ok(BotAnswerResponse { message })
+    Ok(BotAnswerResponse {
+        message,
+        expires_at: None,
+    })
+}
+
+/// The bot needs longer than the first few seconds. Said again, it changes nothing: the time
+/// counts from the use, so nobody waits for ever.
+async fn later(
+    state: &AppState,
+    bot: &BotPrincipal,
+    id: InteractionId,
+    person: UserId,
+) -> Result<BotAnswerResponse, AppError> {
+    let delivery = &state.config.delivery;
+    let more = (delivery.later_timeout).saturating_sub(delivery.interaction_timeout);
+    let given: Option<(OffsetDateTime, i32)> = sqlx::query_as(
+        "UPDATE app_interactions \
+         SET later = true, expires_at = expires_at + make_interval(secs => $3) \
+         WHERE id = $1 AND installation_id = $2 AND answered_at IS NULL AND expires_at > now() \
+         AND NOT later \
+         RETURNING expires_at, ceil(extract(epoch FROM expires_at - now()))::int4",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .bind(more.as_secs_f64())
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some((expires_at, left)) = given {
+        state.bot_limiter.acknowledged(bot.installation);
+        let waiting = ServerFrame::InteractionWaiting {
+            interaction_id: id,
+            seconds: u32::try_from(left).unwrap_or(0),
+        };
+        (state.hub).send_to_user_as(person, &waiting, Audience::Later);
+        return Ok(until(expires_at));
+    }
+    let before: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT expires_at FROM app_interactions WHERE id = $1 AND installation_id = $2 \
+         AND later AND answered_at IS NULL AND expires_at > now()",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .fetch_optional(&state.pool)
+    .await?;
+    before.map(until).ok_or(AppError::InteractionExpired)
+}
+
+/// To `later`: the answer has to be there by then.
+fn until(expires_at: OffsetDateTime) -> BotAnswerResponse {
+    BotAnswerResponse {
+        message: None,
+        expires_at: Some(expires_at),
+    }
+}
+
+/// Whether `person` may have an app say something in `channel`: use its commands there.
+async fn may_start(
+    conn: &mut PgConnection,
+    person: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    let may = authz::uses(conn, person, channel).await?;
+    Ok(may.is_some_and(|may| may.has(ChannelUse::Commands)))
+}
+
+/// Whether `person` may still do in `channel` what they could when they used the app: an
+/// answer can come two minutes later. Removed, banned or timed out since, they may not.
+async fn may_act_still(
+    conn: &mut PgConnection,
+    person: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    if !authz::can_read(conn, person, channel).await? {
+        return Ok(false);
+    }
+    match crate::peace::ensure_may_act(conn, person, channel).await {
+        Ok(()) => Ok(true),
+        Err(AppError::TimedOut(_) | AppError::Forbidden | AppError::RulesNotAccepted) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+async fn reads(state: &AppState, person: UserId, channel: ChannelId) -> Result<bool, AppError> {
+    let mut conn = state.pool.acquire().await?;
+    Ok(authz::can_read(&mut conn, person, channel).await?)
 }
 
 /// Undo the claim on interaction `id` after its answer failed to post.
@@ -347,6 +501,31 @@ async fn release(state: &AppState, bot: &BotPrincipal, id: InteractionId) {
     .await;
     if let Err(e) = released {
         tracing::warn!(error = %e, "releasing an interaction whose answer failed");
+    }
+}
+
+/// What a bot says to an interaction.
+enum Said {
+    /// It needs longer.
+    Later,
+    Answer(Reply),
+}
+
+impl Said {
+    fn parse(bot: &BotPrincipal, req: BotAnswerRequest) -> Result<Said, AppError> {
+        if !req.later {
+            return Reply::parse(bot, req).map(Said::Answer);
+        }
+        let alone = BotAnswerRequest {
+            later: true,
+            ..BotAnswerRequest::default()
+        };
+        if req != alone {
+            return Err(AppError::InvalidRequest(
+                "later: nothing else with it; send the answer when it's ready".into(),
+            ));
+        }
+        Ok(Said::Later)
     }
 }
 
@@ -364,7 +543,20 @@ enum Reply {
 }
 
 impl Reply {
+    /// The same words, for the person alone. Such an answer has no components.
+    fn only_to_the_person(self) -> Reply {
+        match self {
+            Reply::InChannel { body, .. } => Reply::OnlyTo(body),
+            other => other,
+        }
+    }
+
     fn parse(bot: &BotPrincipal, req: BotAnswerRequest) -> Result<Reply, AppError> {
+        if req.take_there && (req.ephemeral || req.body.is_none()) {
+            return Err(AppError::InvalidRequest(
+                "take_there: only with a message everyone in the channel sees".into(),
+            ));
+        }
         // As on any message: components need `commands`, whatever the interaction's
         // scope, since clicks on them come back as interactions.
         let components = crate::apps::api::components(bot, req.components)?;

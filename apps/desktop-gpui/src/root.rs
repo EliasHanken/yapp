@@ -55,7 +55,7 @@ enum Screen {
 }
 
 pub struct Root {
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     bench: Option<bench::Mode>,
     /// How to sign in; `None` for a fixture, which has no server.
     servers: Option<Servers>,
@@ -82,7 +82,7 @@ pub struct Root {
 
 impl Root {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         source: Source,
         bench: Option<bench::Mode>,
         mut links: tokio::sync::mpsc::UnboundedReceiver<Arrival>,
@@ -133,8 +133,7 @@ impl Root {
                 while let Some(arrival) = links.recv().await {
                     let delivered = this.update_in(cx, |this, window, cx| match arrival {
                         Arrival::Show => {
-                            window.activate_window();
-                            cx.activate(true);
+                            crate::lifecycle::come_forward(window, cx);
                         }
                         Arrival::Invite(invite) => this.invite_arrived(invite, window, cx),
                     });
@@ -143,6 +142,22 @@ impl Root {
                     }
                 }
             }),
+        }
+    }
+
+    /// As if "Later" was said to the recovery codes, before there's a chat they'd cover.
+    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    pub(crate) fn without_codes(mut self) -> Self {
+        self.codes_put_off = true;
+        self
+    }
+
+    /// The chat, while that's the screen.
+    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    pub(crate) fn chat(&self) -> Option<&Entity<Shell>> {
+        match &self.screen {
+            Screen::Chat { view, .. } => Some(view),
+            _ => None,
         }
     }
 
@@ -162,7 +177,7 @@ impl Root {
                 self.screen = Screen::Failed(e);
                 cx.notify();
             }
-            Ok(Opened::Ready(client)) => self.signed_in(client, false, window, cx),
+            Ok(Opened::Ready(client)) => self.signed_in(client, self.codes_put_off, window, cx),
             Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
         }
     }
@@ -239,6 +254,9 @@ impl Root {
     fn show_chat(&mut self, client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, bench, probe) = (self.rt.clone(), self.bench, self.probe.clone());
         let fixture = self.servers.is_none();
+        if !fixture {
+            crate::games::forget_lost(&self.rt, cx);
+        }
         appearance::choose(client.appearance(), cx);
         let shell = cx.new(|cx| Shell::new(rt, client.clone(), fixture, bench, probe, window, cx));
         shell.update(cx, |s, cx| {
@@ -249,6 +267,9 @@ impl Root {
         let sub = cx.subscribe_in(&shell, window, |this, _, e: &SignedOut, window, cx| {
             this.show_sign_in(Some(e.username.clone()), e.notice.clone(), window, cx)
         });
+        if !fixture {
+            crate::staying::follow(&shell, cx);
+        }
         // A fixture is in no call.
         crate::terminal_door::leads_to((!fixture).then(|| client.clone()), cx);
         // A fixture has nowhere to send a picture.
@@ -261,8 +282,7 @@ impl Root {
                 if let Screen::Chat { view, .. } = &this.screen {
                     view.update(cx, |v, cx| v.select_channel(channel, cx));
                 }
-                window.activate_window();
-                cx.activate(true);
+                crate::lifecycle::come_forward(window, cx);
             })
         });
         self.screen = Screen::Chat {
@@ -283,6 +303,8 @@ impl Root {
     ) {
         quick_capture::end(cx);
         crate::terminal_door::leads_to(None, cx);
+        crate::staying::signed_out(cx);
+        crate::games::forget_lost(&self.rt, cx);
         let Some(servers) = self.servers.clone() else {
             self.screen = Screen::Failed("Signed out.".into());
             cx.notify();

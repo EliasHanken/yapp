@@ -478,7 +478,7 @@ async fn a_block_doesnt_hide_pings_in_a_shared_room(pool: PgPool) {
 #[test]
 fn a_batch_that_went_out_lets_the_next_report_start_another() {
     use std::time::Instant;
-    use yapp_server::hub::{Hub, KillSwitch, PingReported, Registration};
+    use yapp_server::hub::{Arrival, Hub, KillSwitch, PingReported, Registration};
     let hub = Hub::new(16);
     let (user, session) = (UserId::new(), yapp_domain::SessionId::new());
     let room = ChannelId::new();
@@ -512,11 +512,16 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_direct_calls: false,
         wants_inbox: false,
         wants_voice_host: false,
+        wants_soundboard: false,
         wants_terminals: false,
+        wants_asides: false,
         wants_passkeys: false,
         wants_events: false,
+        wants_panels: false,
+        wants_later: false,
     });
-    hub.join_voice(user, session, room, false, false).unwrap();
+    let arrival = Arrival::new(hub.seat_turn(), false, false);
+    hub.join_voice(user, session, room, arrival).unwrap();
     let max_age = Duration::from_secs(15);
     let now = Instant::now();
     assert_eq!(

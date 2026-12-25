@@ -121,6 +121,8 @@ pub(crate) enum ChannelAction {
     /// The same, with your microphone off.
     JoinMuted,
     LeaveVoice,
+    /// A bell on a voice room: be told when someone comes while it's empty, or not.
+    RoomBell,
     /// Mute: the choice of how long, or at once where the server only mutes on and off.
     Mute,
     MuteFor(MuteFor),
@@ -131,6 +133,8 @@ pub(crate) enum ChannelAction {
     InvitePeople,
     CopyLink,
     Edit,
+    /// Choose a bot's panel to have beside its chat.
+    AddPanel,
     /// Who is kept out of it, for those who may let them back in.
     KeptOut,
     /// Leave a private channel (asks first).
@@ -178,10 +182,14 @@ pub(crate) struct ChannelFacts {
     pub seat: Seat,
     /// You may join its call.
     pub may_join: bool,
+    /// You have a bell on it (voice channels).
+    pub bell: bool,
     /// The server is at an address a `yapp://` link can name.
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
     pub room: Option<RoomPowers>,
+    /// You may add a bot's panel to it.
+    pub panels: bool,
     /// You may see who is kept out of it (`crate::keeping_out`).
     pub kept_out: bool,
     /// Where you may move it in the list, if you may.
@@ -204,6 +212,7 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
             _ if !f.may_join => {}
             _ => rows.extend([JoinVoice, JoinMuted]),
         }
+        rows.push(RoomBell);
     } else {
         if f.unread > 0 {
             rows.push(MarkRead);
@@ -224,6 +233,9 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
         .map_or(f.standing.may(Power::ManageChannels), |r| r.rename)
     {
         rows.push(Edit);
+    }
+    if f.panels {
+        rows.push(AddPanel);
     }
     if f.kept_out {
         rows.push(KeptOut);
@@ -297,8 +309,10 @@ fn group(action: ChannelAction) -> Group {
     match action {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
-        MoveUp | MoveDown => Group::Everyday,
-        CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
+        RoomBell | MoveUp | MoveDown => Group::Everyday,
+        CopyLink | Edit | AddPanel | KeptOut | Move | MoveTo(_) | MoveToNew => {
+            Group::CopyAndSettings
+        }
         Leave | EndRoom => Group::Danger,
     }
 }
@@ -351,6 +365,7 @@ fn item(
         JoinVoice => (Icon::Call, join_label(f.seat).into()),
         JoinMuted => (Icon::Muted, "Join muted".into()),
         LeaveVoice => (Icon::LeaveVoice, "Leave voice".into()),
+        RoomBell => (Icon::Bell, "Tell me when someone's here".into()),
         Mute if f.timed_mute => (Icon::BellOff, "Mute…".into()),
         Mute => (Icon::BellOff, "Mute".into()),
         Unmute => (Icon::Bell, "Unmute".into()),
@@ -364,6 +379,7 @@ fn item(
         Edit if f.room.is_some() => (Icon::Edit, "Rename the room".into()),
         Edit if voice => (Icon::Edit, "Edit voice channel".into()),
         Edit => (Icon::Edit, "Edit channel".into()),
+        AddPanel => (Icon::Apps, "Add a panel…".into()),
         KeptOut => (Icon::Ban, "Who's kept out…".into()),
         Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
@@ -380,6 +396,7 @@ fn item(
         None => item,
     };
     match action {
+        RoomBell => item.checked(f.bell).detail("Only you can see this"),
         NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
         Unmute => match &f.muted_until {
             Some(until) => item.detail(format!("Muted until {until}")),
@@ -448,8 +465,10 @@ mod tests {
             timed_mute: true,
             seat: Seat::None,
             may_join: true,
+            bell: false,
             linkable: true,
             room: None,
+            panels: false,
             kept_out: false,
             arrange: None,
         }
@@ -546,21 +565,32 @@ mod tests {
         let public = ChannelKind::Public;
         assert_eq!(
             rows(Role::Member, public, true),
-            [LeaveVoice, CopyLink, Edit, EndRoom]
+            [LeaveVoice, RoomBell, CopyLink, Edit, EndRoom]
         );
-        assert_eq!(rows(Role::Member, public, false), [LeaveVoice, CopyLink]);
+        assert_eq!(
+            rows(Role::Member, public, false),
+            [LeaveVoice, RoomBell, CopyLink]
+        );
         assert_eq!(
             rows(Role::Moderator, public, false),
-            [LeaveVoice, CopyLink, EndRoom]
+            [LeaveVoice, RoomBell, CopyLink, EndRoom]
         );
         assert_eq!(
             rows(Role::Admin, public, false),
-            [LeaveVoice, CopyLink, Edit, EndRoom],
+            [LeaveVoice, RoomBell, CopyLink, Edit, EndRoom],
             "no invite of its own: it would outlive the room"
         );
         assert_eq!(
             rows(Role::Member, ChannelKind::Private, true),
-            [LeaveVoice, InvitePeople, CopyLink, Edit, Leave, EndRoom]
+            [
+                LeaveVoice,
+                RoomBell,
+                InvitePeople,
+                CopyLink,
+                Edit,
+                Leave,
+                EndRoom
+            ]
         );
     }
 
@@ -616,9 +646,12 @@ mod tests {
     #[test]
     fn a_voice_channel_offers_join_and_join_muted_then_its_link() {
         let rows = channel_actions(&voice(Role::Member, Seat::None));
-        assert_eq!(rows, [JoinVoice, JoinMuted, CopyLink]);
+        assert_eq!(rows, [JoinVoice, JoinMuted, RoomBell, CopyLink]);
         let admin = channel_actions(&voice(Role::Admin, Seat::None));
-        assert_eq!(admin, [JoinVoice, JoinMuted, InvitePeople, CopyLink, Edit]);
+        assert_eq!(
+            admin,
+            [JoinVoice, JoinMuted, RoomBell, InvitePeople, CopyLink, Edit]
+        );
     }
 
     #[test]
@@ -627,14 +660,17 @@ mod tests {
             may_join: false,
             ..voice(Role::Member, seat)
         };
-        assert_eq!(channel_actions(&closed(Seat::None)), [CopyLink]);
-        assert_eq!(channel_actions(&closed(Seat::Here)), [LeaveVoice, CopyLink]);
+        assert_eq!(channel_actions(&closed(Seat::None)), [RoomBell, CopyLink]);
+        assert_eq!(
+            channel_actions(&closed(Seat::Here)),
+            [LeaveVoice, RoomBell, CopyLink]
+        );
     }
 
     #[test]
     fn in_the_call_here_a_voice_channel_offers_leave_instead() {
         let rows = channel_actions(&voice(Role::Member, Seat::Here));
-        assert_eq!(rows, [LeaveVoice, CopyLink]);
+        assert_eq!(rows, [LeaveVoice, RoomBell, CopyLink]);
         assert_eq!(join_label(Seat::OtherDevice), "Join here");
         assert_eq!(join_label(Seat::OtherCall), "Switch to this call");
         assert_eq!(join_label(Seat::None), "Join voice");
@@ -765,6 +801,7 @@ mod tests {
             [
                 "Switch to this call",
                 "Join muted",
+                "Tell me when someone's here",
                 "Invite people",
                 "Copy link to the call",
                 "Edit voice channel"

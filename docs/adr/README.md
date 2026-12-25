@@ -25,7 +25,8 @@ evidence), **deferred** (direction recorded, decided at a later milestone),
 | [0016](0016-extensions.md) | The extension model | accepted (founder, 2026-12-16) |
 | [0017](0017-public-server-operations.md) | Operating the public server | proposed (host approved by the founder, 2026-12-17) |
 | [0018](0018-auto-updater.md) | The auto-updater: our own, signed manifest, rollback and freeze protection | accepted (2026-12-17) |
-| [0019](0019-play-runtime.md) | YAPP Play, the game runtime | proposed (draft, 2026-12-18) |
+| [0019](0019-play-runtime.md) | YAPP Play, the game runtime | accepted (founder, 2026-12-24) |
 | [0020](0020-personal-ai-tokens-and-mcp.md) | Personal AI tokens and the MCP server (the AI decision record, part 1) | accepted (founder, 2026-12-20) |
+| [0021](0021-web-games.md) | Web games run in a window of their own | accepted (founder, 2026-12-24) |
 
 Template: [0000-template.md](0000-template.md).

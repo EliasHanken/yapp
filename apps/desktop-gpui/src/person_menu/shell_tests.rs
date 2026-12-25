@@ -121,7 +121,7 @@ fn the_menu_key_on_a_message_opens_more_as_a_right_click_does(cx: &mut TestAppCo
     let (mut o, ..) = with_mira(cx, Role::Member);
     o.shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
     o.cx.simulate_keystrokes("shift-f10");
-    assert!(o.shell(|s, _, _| s.row_menu.is_some()));
+    assert!(o.shell(|s, _, _| s.row_menu.target().is_some()));
 }
 
 #[gpui::test]
@@ -150,6 +150,7 @@ pub(super) fn seat(user_id: UserId, channel_id: ChannelId) -> VoiceStateDto {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     }
 }
 

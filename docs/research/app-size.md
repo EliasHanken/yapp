@@ -1,8 +1,92 @@
 # The app's size: what it is made of, and what can go
 
-Status: measured on 2026-12-23, on the version meant for 0.0.4 (`8c526aca`). The first four
-cuts are built: AV1 and VP9 on `perf/app-size`, for the 0.0.4 release, the other three on
-`perf/app-size-later`. MB is 1,000,000 bytes, as in `packaging/size-budget.env`.
+Status: the first part is what was done for 0.0.7. The rest was measured on 2026-12-23, on
+the version meant for 0.0.4 (`8c526aca`), and its first four cuts are built: AV1 and VP9 on
+`perf/app-size`, for the 0.0.4 release, the other three on `perf/app-size-later`. MB is
+1,000,000 bytes, as in `packaging/size-budget.env`.
+
+## For 0.0.7: made smaller without a slower part anyone meets
+
+Measured on 2026-12-24, on a trial join of what 0.0.7 was to have: side talk, web games, calls
+straight between two people and videos. 0.0.6 was 109.9 MB on Windows, and 0.0.7 brings more. A Mac can build the app's Rust code for Windows, only not
+what is C and C++ in it (libwebrtc, SQLite, about 17 MB, which none of this touches). So
+these are real builds of all the Rust code, not yet the release itself:
+
+| Windows, the Rust code alone | MB | |
+|---|---|---|
+| Before | 97.1 | |
+| Generic code made once | 88.9 | **-8.2** |
+| All of it: the last of the generic code, and the app's windows for size | 78.6 | **-18.5 in all** |
+
+On the Mac, the released app itself: 79.9 MB before and 71.0 after, **-8.9**, without `yapp-term`.
+
+### What was done
+
+**Generic code made once.** Rust makes a generic function anew for each type it's used with,
+and a function on Windows carries its unwind data along. Four places did that a lot for
+little:
+
+- **Starting a job on tokio.** Its code for running one is 5 to 10 KB on Windows, for each
+  kind of future and each of the two runtimes, and the app has over 300 kinds. They go to it in
+  a box now (`apps/desktop-gpui/src/job.rs`, `crates/client-core/src/spawning.rs`): tokio's
+  part went from 4.8 to 1.2 MB, and what's left is mostly LiveKit's. It costs an allocation
+  or two for a job, each of which asks a server, a disk or a call for something.
+- **Menus.** All a menu does was made for each kind of view that opens one, about 150 KB. It
+  reaches its owner through a trait now (`ui/menu/owner.rs`).
+- **Opening a sound device** for ten sample formats, for each that opens one. A block of
+  sound costs one more call by pointer.
+- **Reading the cache again until it holds something** (`fetching.rs`).
+
+**The app's own windows for size** (`yapp-gpui`, `opt-level = "s"`): its own functions half
+as big, 7.7 MB for 15.4 with the cut above. Two things had to move for it to be free:
+
+- **The program is put together by a package of its own**, `apps/desktop`. The package a
+  program is built in decides how hard the compiler works on everything when it links with
+  LTO. With the program in `yapp-gpui`, "for size" would have reached GPUI, calls and the
+  neural networks too.
+- **What goes over every pixel of a large picture is a crate of its own**, `crates/rendition`,
+  still built for speed: making pictures small, cutting out a part of a display (14.7 million
+  pixels at 5K) and making files of them. With the windows, a profile picture took 14.6 ms where
+  it was 11.9. The profile pictures alone gave back 0.5 MB; the rest came after the numbers here.
+
+### What it costs
+
+`drawing` (docs/benchmarks/README.md, "Drawing without a window"), the same code with the
+app's windows built for speed and for size, 20 rounds in turns on a busy M-series Mac. The
+middle of the rounds, in ms:
+
+| | For speed | For size |
+|---|---|---|
+| A frame while scrolling: middle, 95th percentile, slowest | 0.76, 1.08, 2.1 | 0.78, 1.12, 2.2 |
+| The whole window again: the same | 0.76, 1.08, 2.7 | 0.77, 1.10, 2.3 |
+| Switching channels: the same | 5.4, 27.7, 36.1 | 5.3, 27.6, 34.7 |
+| A profile picture made small: middle, 95th percentile | 11.9, 13.3 | 11.3, 12.8 |
+| Instructions for all of it, in billions | 36.32 | 36.58 (+0.7%) |
+
+The slowest frames vary far more between rounds than between the two (1.2 to 39 ms), so they
+only say that nothing stands out. A frame at 120 Hz has 8.3 ms.
+
+### Looked at and left
+
+| What | Would save | Why not |
+|---|---|---|
+| Tokio, client-core, GPUI, serde and tract for size as well | About 10 MB more on Windows, measured before the last two cuts | Not needed now. Each needs its own timing first: they're in calls, drawing and reading the cache |
+| What runs the neural networks for size (cut 6 below) | About 2.7 MB of that | Not needed now: it makes blur and Strong slower |
+| Reading JSON from text and from bytes in one way | About 0.4 MB | Checks text from the cache again, while scrolling |
+| LiveKit's own jobs in boxes | About 0.3 MB | Our own copy of its code |
+| Debug and trace logging out | 0.3 MB | Loses `RUST_LOG=debug` with a tester |
+| EXR and TIFF out of GPUI | About 0.7 MB | Our own copy of GPUI |
+
+The noise model at half precision (cut 1 below) would add 3.9 MB, once somebody has listened.
+
+### Not checked
+
+- **The release itself on Windows and Linux.** The next rehearsal gives the numbers. On
+  Linux the same cuts apply, but nothing was built.
+- **Frames on a real screen** (`--bench-scroll`), and anything on x86.
+- A call, a share or a sound test by ear with these builds.
+
+## 0.0.4, as it was
 
 | | Installed | |
 |---|---|---|
@@ -88,8 +172,9 @@ Nearly all of it is code: 25 MB more.
 | 1 | **Noise model at half precision** (built, waits for a listen) | **3.9 MB everywhere**, measured | Done | A difference in sound 77.5 dB below the sound itself | Low |
 | 2 | **AV1 and VP9 out of our codec lists** (built) | **6.1 MB on Linux and 6.7 on Windows**, measured in the rehearsal; nothing on macOS yet | Done | Nothing: the app sends H.264, and VP8 is the fallback | Low. Sending AV1 later needs a version everyone has first |
 | 3 | **Size over speed for code that runs now and then** (built) | **1.7 MB**, measured; about 1 MB more on Linux (D-Bus, estimate) | Done | Nothing noticed: SQLite within about 5%, the rest waits for network or runs once | Low |
+| 3b | **The same for what talks to the server and keeps the local cache** (built, 0.0.6) | **1.7 MB on Windows, 1.6 on Linux**, from the release builds (111.6 → 109.9 and 105.7 → 104.1) | Done | Opening a channel of 100,000 messages takes about 20 ms instead of 17, on a Mac busy with builds | Low |
 | 4 | **Identical functions once, on Linux** (built) | About 1.5 MB on Linux, counted in the 0.0.3 file | Done, never linked there | In a crash report, a function can show the name of another with the same code | Low; other linkers do it already |
-| 5 | **Packed relocations on Linux** (`-z pack-relative-relocs`) | **3.5 MB on Linux**, worked out exactly from the 0.0.3 file | One line in `apps/desktop-gpui/build.rs` | **Ubuntu 22.04** and other systems with glibc 2.35: the app wouldn't start (it needs 2.36) | A decision, not a technical risk |
+| 5 | **Packed relocations on Linux** (`-z pack-relative-relocs`) | **3.5 MB on Linux**, worked out exactly from the 0.0.3 file | One line in `apps/desktop/build.rs` | **Ubuntu 22.04** and other systems with glibc 2.35: the app wouldn't start (it needs 2.36) | A decision, not a technical risk |
 | 6 | **Size over speed for what runs the neural networks** (tract-core, tract-data) | **2.9 MB**, measured; likely more on x86 | Two lines | Blur about 6 to 13% slower, Strong 3 to 11% slower; the output is the same bit for bit | Medium: slow Windows machines have the least room. Measure there first |
 | 7 | **Debug and trace logging out of released apps** | 0.3 MB, measured (down to `info`) | Two lines | `RUST_LOG=debug` on a released app, which helps with a tester's problem | Low |
 | 8 | AV1 and VP9 out on macOS too | 3.9 MB, measured | A day | Nothing | Medium: it takes a trick with link order, and macOS has the most room |
@@ -113,7 +198,7 @@ Nearly all of it is code: 25 MB more.
 ## How each was measured
 
 - **Builds.** `cargo build --profile dist --locked -p yapp-gpui -p yapp-term`, the
-  release's own command, on an M-series Mac with Rust 1.100, shaders compiled at launch.
+  release's own command until 0.0.7 (now `-p yapp-desktop`), on an M-series Mac with Rust 1.100, shaders compiled at launch.
   A wrapper around the linker kept its map and inputs.
 
   | Build | `yapp-gpui` | With `yapp-term` |

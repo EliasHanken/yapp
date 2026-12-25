@@ -1,0 +1,24 @@
+[package]
+name = "yapp-app-content"
+version = "0.0.1"
+description = "What bots may show in YAPP: the blocks of widgets, cards and panels, checked the same way everywhere."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"
+time = { version = "0.3", features = ["macros", "parsing"] }
+yapp-domain = { path = "../domain" }
+yapp-protocol = { path = "../protocol" }
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+# To hold what bots build against what the server takes.
+yapp-bot = { path = "../yapp-bot" }
+
+[lints]
+workspace = true

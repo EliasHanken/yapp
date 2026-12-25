@@ -15,11 +15,13 @@ use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_button;
+use crate::call_delay::{self, name_and_delay};
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
     previews_first, start_error,
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
+use crate::ended_unseen::Shown;
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
@@ -67,7 +69,7 @@ impl Shell {
 
     /// Whether the stage of your call is on screen: in view, not folded away, and
     /// nothing enlarged over it.
-    fn call_stage_in_view(&self) -> bool {
+    pub(crate) fn call_stage_in_view(&self) -> bool {
         self.call_in_view()
             && self.stage_folded != self.channel
             && self.enlarged_camera.is_none()
@@ -266,6 +268,12 @@ impl Shell {
         cx.notify();
     }
 
+    /// Your camera got further, or stopped.
+    pub(crate) fn your_camera_changed(&mut self) {
+        let now = self.client.camera();
+        self.your_camera.changed(now, &mut self.ended_unseen);
+    }
+
     /// The app went `away` from your sight: turn your camera off, and say so when you're
     /// back. A preview closes too; it says so itself.
     pub(crate) fn camera_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
@@ -275,9 +283,10 @@ impl Shell {
         if let Some(settings) = self.settings_panel() {
             settings.update(cx, |settings, cx| settings.close_camera_preview(cx));
         }
-        let now = self.client.camera();
-        if matches!(now, YourCamera::On | YourCamera::Starting) {
-            self.your_camera.put_away(away, now);
+        if matches!(self.client.camera(), YourCamera::On | YourCamera::Starting) {
+            // The news of it may not have been here yet.
+            self.your_camera_changed();
+            self.ended_unseen.ending(Shown::Camera, away);
         }
         // Whatever shows: this also takes back what is on its way.
         self.stop_camera(cx);
@@ -340,12 +349,14 @@ impl Shell {
     /// `person`'s tile while their camera is drawn: the video in place of their face,
     /// filling the tile; the speaking ring around it; their name and mute mark over a
     /// corner. Pressing it enlarges it; a right-click opens their menu.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_camera_tile(
         &mut self,
         person: UserDto,
         state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
+        delay: Option<call_delay::Drawn>,
         size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -422,7 +433,12 @@ impl Shell {
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, mark_ink)))
                     .children(self.volume_sign("camera", user, 12.0))
-                    .child(div().min_w_0().truncate().child(person.display_name)),
+                    .child(name_and_delay(
+                        &person,
+                        delay.filter(|_| size.camera_says_delay()),
+                        &t,
+                    ))
+                    .children(self.played_sign("camera", user)),
             );
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()

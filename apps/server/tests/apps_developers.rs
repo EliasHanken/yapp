@@ -520,6 +520,12 @@ async fn reserved_words_and_other_peoples_id_prefixes_are_refused_for_non_admins
     // A new version's name is checked too.
     let renamed = app("bob.poll", "1.1.0").replace("name = \"Poll\"", "name = \"YAPP Staff\"");
     refused_manifest(c.upload(&bob, made, &renamed).await, "name: ").await;
+    // So is a panel's title, which stands beside YAPP's own tabs.
+    let panel = format!(
+        "{}\n[[widgets]]\nid = \"help\"\nslot = \"channel.panel\"\ntitle = \"YAPP help\"\n",
+        manifest_for("bob.poll", "1.1.0", &["widgets"], "")
+    );
+    refused_manifest(c.upload(&bob, made, &panel).await, "a panel's title").await;
     let mine: Vec<Value> = sqlx::query_scalar::<_, String>("SELECT manifest_id FROM apps")
         .fetch_all(&c.pool)
         .await

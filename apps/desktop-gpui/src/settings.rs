@@ -36,6 +36,7 @@ mod capture;
 mod check;
 mod delete_account;
 mod developer;
+mod direct_calls;
 pub(crate) mod find;
 mod friend_requests;
 mod in_view;
@@ -46,7 +47,7 @@ pub(crate) mod privacy;
 mod recovery;
 mod safety;
 mod sharing;
-mod sounds;
+pub(crate) mod sounds;
 mod two_factor;
 mod video;
 mod voice;
@@ -219,6 +220,8 @@ pub enum SettingsEvent {
     RestartToUpdate,
     /// Show this version's notes again (Settings › About and updates).
     WhatsNew,
+    /// Play a game from a file (development builds, `play.rs`).
+    TryAGame,
     /// Deleting the account was asked for: the server ends this session as it answers,
     /// so the shell waits for that answer before signing out.
     DeletingAccount,
@@ -240,7 +243,7 @@ const INVITE_USES: u32 = 1;
 
 pub struct SettingsPanel {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// The workspace invites made here join (the one open in the chat).
@@ -277,8 +280,13 @@ pub struct SettingsPanel {
     sounds_result: Option<String>,
     /// Why the last notification setting didn't save.
     notifications_result: Option<String>,
+    /// Just before the rooms with a bell: the keys go there when one's bell goes, and its
+    /// button with it.
+    before_bells: FocusHandle,
     /// Why the last appearance choice didn't save.
     appearance_result: Option<String>,
+    /// About's "What's new", which has the keys again once the notes are closed.
+    whats_new: FocusHandle,
     /// Crash reports on this device (beta slice 8).
     privacy: privacy::PrivacyPage,
     /// Why the last Undo Send choice didn't save.
@@ -344,7 +352,7 @@ fn apply_admin_lookup(
 
 impl SettingsPanel {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: Option<(WorkspaceId, String)>,
@@ -390,6 +398,7 @@ impl SettingsPanel {
                         cx.emit(SettingsEvent::Confirm(c.clone()))
                     }
                     developer::DeveloperEvent::Opened => this.frame.inner.opened(),
+                    developer::DeveloperEvent::TryAGame => cx.emit(SettingsEvent::TryAGame),
                 },
             ));
         }
@@ -478,11 +487,13 @@ impl SettingsPanel {
             recovery,
             your_data,
             delete_account,
+            whats_new: cx.focus_handle().tab_stop(true),
             voice,
             capture: capture::CaptureSection::new(cx),
             video,
             sounds_result: None,
             notifications_result: None,
+            before_bells: cx.focus_handle(),
             appearance_result: None,
             undo_send_result: None,
             privacy: privacy::PrivacyPage::new(),
@@ -501,6 +512,7 @@ impl SettingsPanel {
         panel.load_blocked(cx);
         panel.load_dm_from(cx);
         panel.load_requests_from(cx);
+        panel.load_direct_calls(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         if let Some(page) = &panel.ai_tools {
@@ -1427,8 +1439,8 @@ mod tests {
         }
     }
 
-    /// Settings open at `tab` in a window, with an offline client, and the runtime
-    /// its jobs run on (never driven: nothing reaches a server).
+    /// Settings open at `tab` in a window, with an offline client in a workspace with two
+    /// voice rooms, and the runtime its jobs run on (never driven: nothing reaches a server).
     pub(super) fn panel(
         cx: &mut TestAppContext,
         tab: SettingsTab,
@@ -1450,7 +1462,18 @@ mod tests {
                 yapp_domain::UserId::new(),
             ))
             .unwrap();
-        let (handle, panel_client) = (rt.handle().clone(), client.clone());
+        let mut home = crate::shell_fixture::workspace(
+            "Home",
+            yapp_domain::Role::Member,
+            &["hangout", "studio"],
+        );
+        for room in &mut home.channels {
+            room.medium = yapp_domain::ChannelMedium::Voice;
+        }
+        let cache = client.cache_for_tests();
+        rt.block_on(cache.upsert_directory(vec![home], Vec::new()))
+            .unwrap();
+        let (handle, panel_client) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (view, cx) = cx.add_window_view(move |window, cx| {
             SettingsPanel::new(handle, panel_client, Theme::load(false), None, window, cx)
         });
@@ -1556,6 +1579,26 @@ mod tests {
         .unwrap();
         redraw(&view, cx);
         assert!(has_label(cx, "Sample notification: Notifications are off"));
+    }
+
+    #[gpui::test]
+    fn yapp_staying_by_the_clock_is_turned_off_and_on_where_it_can(cx: &mut TestAppContext) {
+        let (view, cx, rt, client) = panel(cx, SettingsTab::Notifications);
+        let row = |cx: &mut VisualTestContext| {
+            let tree = a11y_tree::tree(cx);
+            let labels = tree.nodes.iter().filter_map(|n| n.label.clone());
+            labels.into_iter().find(|l| l.starts_with(find::STAYS))
+        };
+        assert_eq!(row(cx), None, "nothing to choose where it can't");
+        cx.update(|_, cx| crate::staying::tests::pretend(cx));
+        redraw(&view, cx);
+        assert!(row(cx).is_some());
+        for on in [false, true] {
+            view.update(cx, |panel, cx| panel.choose_to_stay(on, cx));
+            let kept =
+                crate::form::testing::run_jobs_until(&rt, cx, |_| client.stay_prefs().on == on);
+            assert!(kept, "{on}");
+        }
     }
 
     #[gpui::test]
@@ -1751,8 +1794,14 @@ mod tests {
             cover: |_| None,
         };
         crate::quick_capture::install(ports, cx);
-        crate::quick_capture::begin(client.clone(), rt.handle().clone(), cx).unwrap();
+        crate::quick_capture::begin(client.clone(), crate::job::Jobs::on(rt.handle()), cx).unwrap();
         keys
+    }
+
+    /// The first voice room has a bell on it, or not.
+    fn pretend_room_bell(client: &ClientHandle, on: bool) {
+        let room = client.workspaces().unwrap()[0].channels[0].id;
+        client.set_room_bell(room, on).unwrap();
     }
 
     /// Your profile loaded, and what `has` says on the server and this computer.
@@ -1764,10 +1813,13 @@ mod tests {
         has: find::tests::Has,
     ) {
         client.pretend_server_has(has.friends, has.dm_requests);
+        client.pretend_server_has_direct_calls(has.direct_calls);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
+        client.pretend_server_has_soundboard(has.soundboard);
         client.pretend_audio_devices(has.devices());
+        pretend_room_bell(client, has.room_bell);
         has.pretend_camera(client, cx);
         cx.update(|_, cx| match has.capture {
             true => drop(pretend_capture(client, rt, cx)),
@@ -1781,6 +1833,8 @@ mod tests {
                 p.profile.update(cx, |e, cx| e.pretend_saved(me, cx));
                 p.privacy.requests_from = (has.friends)
                     .then_some(Remote::Loaded(yapp_domain::FriendRequestsFrom::Everyone));
+                p.privacy.direct = (has.direct_calls)
+                    .then_some(Remote::Loaded(yapp_domain::DirectConnections::Talk));
                 p.privacy.dm_from =
                     (has.dm_requests).then_some(Remote::Loaded(yapp_domain::DmFrom::Workspaces));
                 cx.notify();
@@ -1920,6 +1974,65 @@ mod tests {
         let want = format!("Couldn't save that: {}", crate::friends::OFFLINE);
         let tree = a11y_tree::tree(cx);
         assert_eq!(tree.labelled(&want).role, "Alert");
+    }
+
+    /// Privacy where calls can go direct, with `choice` loaded.
+    fn privacy_with_direct_calls(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+        choice: yapp_domain::DirectConnections,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |p, cx| {
+                p.client.pretend_server_has_direct_calls(true);
+                p.privacy.direct = Some(Remote::Loaded(choice));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn direct_shown(
+        view: &Entity<SettingsPanel>,
+        cx: &mut VisualTestContext,
+    ) -> Option<yapp_domain::DirectConnections> {
+        cx.update(|_, cx| view.read(cx).privacy.direct.as_ref()?.loaded().copied())
+    }
+
+    /// Whatever else the server has: this app doesn't speak it, so nothing is asked of it.
+    #[gpui::test]
+    fn who_can_connect_to_me_directly_hides_where_calls_cant(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Privacy);
+        client.pretend_server_has(true, true);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.connected(cx)));
+        cx.run_until_parked();
+        assert!(!has_label(cx, "Who can connect to me directly"));
+        assert!(cx.update(|_, cx| view.read(cx).privacy.direct.is_none()));
+        client.pretend_server_has_direct_calls(true);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.connected(cx)));
+        cx.run_until_parked();
+        assert!(has_card(cx, "Who can connect to me directly"));
+    }
+
+    #[gpui::test]
+    fn who_can_connect_to_me_directly_is_picked_and_offline_goes_back(cx: &mut TestAppContext) {
+        use yapp_domain::DirectConnections;
+        let (view, cx, rt, _client) = panel(cx, SettingsTab::Privacy);
+        privacy_with_direct_calls(&view, cx, DirectConnections::Talk);
+        assert_eq!(
+            options_of(cx, "Who can connect to me directly"),
+            ["Friends and people I talk to", "Friends only", "Never"]
+        );
+        let friend = "A friend: Straight between your computers, where the network allows it";
+        assert!(has_label(cx, friend));
+        click_at(cx, "direct-calls-never");
+        assert_eq!(direct_shown(&view, cx), Some(DirectConnections::Never));
+        assert!(has_label(cx, "A friend: Through the server"));
+        let refused = crate::form::testing::run_jobs_until(&rt, cx, |cx| {
+            cx.update(|_, cx| view.read(cx).privacy.direct_error.is_some())
+        });
+        assert!(refused, "client-core answered");
+        assert_eq!(direct_shown(&view, cx), Some(DirectConnections::Talk));
     }
 
     #[gpui::test]
@@ -2065,6 +2178,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_sounds_people_play_can_be_quieter_or_off_on_their_own(cx: &mut TestAppContext) {
+        let (view, cx, _rt, client) = panel(cx, SettingsTab::Sounds);
+        client.pretend_server_has_soundboard(true);
+        // It's the last card: scroll to it, as the search does.
+        let card = find::Found::on(SettingsTab::Sounds, find::SOUNDBOARD);
+        cx.update(|_, cx| view.update(cx, |p, cx| p.show_found(card, cx)));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let apps_own = client.sound_prefs();
+        click_at(cx, "soundboard-volume-50");
+        assert_eq!(client.soundboard_prefs().volume, 50);
+        click_at(cx, "soundboard-on");
+        assert!(!client.soundboard_prefs().on);
+        assert_eq!(
+            client.sound_prefs(),
+            apps_own,
+            "the app's own stay as they are"
+        );
+    }
+
+    #[gpui::test]
     fn all_of_it_is_in_the_smallest_window(cx: &mut TestAppContext) {
         let (_view, cx, _rt, _client) = panel(cx, SettingsTab::Sounds);
         let room = size(px(crate::NARROWEST_WINDOW), px(400.0));
@@ -2130,7 +2265,7 @@ mod tests {
     #[gpui::test]
     fn leaving_developer_forgets_a_secret_on_screen(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         view.update(cx, |p, cx| {
             let page = cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
@@ -2155,7 +2290,7 @@ mod tests {
     #[gpui::test]
     fn the_header_leads_back_from_an_app_to_your_apps(cx: &mut TestAppContext) {
         let (view, cx, rt, client) = panel(cx, SettingsTab::Profile);
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         view.update(cx, |p, cx| {
             p.developer = Some(cx.new(|cx| {
                 let mut d = developer::DeveloperPage::new(handle, client, Theme::load(false), cx);
@@ -2407,7 +2542,7 @@ mod tests {
         rt: &tokio::runtime::Runtime,
         client: &ClientHandle,
     ) -> Entity<ai_tools::mine::AiToolsPage> {
-        let (handle, client) = (rt.handle().clone(), client.clone());
+        let (handle, client) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let page = view.update(cx, |p, cx| {
             let page = cx.new(|cx| {
                 let mut page =

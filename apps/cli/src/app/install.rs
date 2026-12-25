@@ -12,12 +12,11 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
+use panel_helper::secrets;
 use yapp_app_manifest::Manifest;
 use yapp_client_core::ClientHandle;
 use yapp_domain::WorkspaceId;
 use yapp_protocol::apps::{AppDto, Approval};
-
-use super::secrets;
 
 /// The manifest's file name in a project.
 pub const MANIFEST: &str = "yapp-app.toml";

@@ -28,7 +28,7 @@ pub fn forget_server(host: &str) -> Ask {
     }
 }
 
-/// Before pictures go whose hidden notes can't be taken out.
+/// Before pictures or videos go whose hidden notes can't be taken out.
 pub fn send_with_notes(names: &[String]) -> Ask {
     let (it, was) = match names {
         [_] => ("it", "it was"),
@@ -37,9 +37,10 @@ pub fn send_with_notes(names: &[String]) -> Ask {
     Ask {
         title: format!("Send {} with hidden notes?", names.join(", ")),
         detail: format!(
-            "A picture can carry notes you don't see, such as where {was} taken. YAPP takes \
-             them out of JPEG, PNG, GIF and WebP pictures, but couldn't here. To send {it} \
-             without, save {it} as one of those first."
+            "A picture or video can carry notes you don't see, such as where {was} taken. \
+             YAPP takes them out of most, but couldn't here. To send {it} without, save {it} \
+             as a new JPEG, PNG or MP4 first. A file's name is always sent, and so is what's \
+             written into the pictures of a video."
         ),
         action: "Send as it is",
     }
@@ -110,6 +111,89 @@ pub fn delete_section(name: &str) -> Ask {
         detail: "Its channels stay, with everything in them. They're listed above the sections."
             .into(),
         action: "Delete section",
+    }
+}
+
+/// A bot's panel on its way out of a channel.
+pub struct PanelGoes<'a> {
+    pub title: &'a str,
+    pub place: &'a str,
+    pub bot: &'a str,
+    pub seen_by: SeenBy,
+    /// The channel is private, and the bot is in it.
+    pub bot_inside: Option<BotInside>,
+}
+
+/// Who sees a panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SeenBy {
+    You,
+    WhoTriesIt,
+    Everyone,
+}
+
+/// A bot in a private channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BotInside {
+    /// You let it in to try the panel, so it can go with it.
+    LetInByYou,
+    Stays {
+        /// Whether it may read what's written there, if that's known.
+        reads: Option<bool>,
+        /// Whether you may take it out.
+        may_take_out: bool,
+    },
+}
+
+/// Taking a bot's panel out of a channel.
+pub fn remove_panel(panel: PanelGoes<'_>) -> Ask {
+    let PanelGoes {
+        title,
+        place,
+        bot,
+        seen_by,
+        bot_inside,
+    } = panel;
+    let goes = match seen_by {
+        SeenBy::You => "Only you see it, so nobody else misses it.",
+        SeenBy::WhoTriesIt => "It goes for whoever is trying it, too.",
+        SeenBy::Everyone => "Its tab goes for everyone who sees it, with the page on it.",
+    };
+    let stays = match bot_inside {
+        None => format!(
+            "{bot} stays, and so does the chat. You can add the panel again, and {bot} fills it \
+             anew."
+        ),
+        Some(BotInside::LetInByYou) => format!(
+            "You let {bot} into {place} to try it. Remove both, or only the panel: then {bot} \
+             stays in {place}."
+        ),
+        Some(BotInside::Stays {
+            reads,
+            may_take_out,
+        }) => {
+            let reads = match reads {
+                Some(true) => " and can read everything written there, also from before",
+                Some(false) => ", and still can't read what people write there",
+                None => "",
+            };
+            let out = match may_take_out {
+                true => {
+                    "To take it out, choose Invite people in the channel's menu: it lists who's \
+                     in."
+                }
+                false => "Someone who manages channels can take it out.",
+            };
+            format!("{bot} is still in {place}{reads}. {out}")
+        }
+    };
+    Ask {
+        title: format!("Remove {title} from {place}?"),
+        detail: format!("{goes} {stays}"),
+        action: match bot_inside {
+            Some(BotInside::LetInByYou) => "Remove both",
+            _ => "Remove",
+        },
     }
 }
 
@@ -187,13 +271,22 @@ pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
     }
 }
 
-/// Uninstalling the app whose bot is `name` from `workspace`.
-pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
+/// Uninstalling the app whose bot is `name` from `workspace`. `made` here, it goes with the last
+/// workspace that has it.
+pub fn uninstall_app(name: &str, workspace: &str, made: bool) -> Ask {
+    let detail = match made {
+        true => {
+            "Its bot leaves at once, and its computer can't send pages here any more. Its \
+             messages stay. If no other workspace has it, it's gone for good."
+        }
+        false => {
+            "Its bot leaves at once and its token stops working. Its messages stay. Installing \
+             it again makes a new bot, approved again."
+        }
+    };
     Ask {
         title: format!("Uninstall {name} from {workspace}?"),
-        detail: "Its bot leaves at once and its token stops working. Its messages stay. \
-                 Installing it again makes a new bot, approved again."
-            .into(),
+        detail: detail.into(),
         action: "Uninstall",
     }
 }
@@ -352,6 +445,35 @@ pub fn delete_emoji(name: &str, workspace: &str) -> Ask {
     }
 }
 
+/// Leaving a sound that's being made.
+pub fn discard_sound() -> Ask {
+    Ask {
+        title: "Discard this sound?".into(),
+        detail: "It hasn't been added yet.".into(),
+        action: "Discard",
+    }
+}
+
+/// Leaving a sound that got another name or emoji.
+pub fn discard_sound_changes(name: &str) -> Ask {
+    Ask {
+        title: format!("Discard your changes to {name}?"),
+        detail: "They haven't been saved yet.".into(),
+        action: "Discard",
+    }
+}
+
+/// Deleting the sound `name` from `workspace`'s soundboard.
+pub fn delete_sound(name: &str, workspace: &str) -> Ask {
+    Ask {
+        title: format!("Delete {name} from {workspace}?"),
+        detail: "It stops at once if it's playing, and nobody can play it any more. This can't \
+                 be undone."
+            .into(),
+        action: "Delete",
+    }
+}
+
 /// Deleting the sticker `name`: the workspace's (`shared`) or your own.
 pub fn delete_sticker(name: &str, shared: bool) -> Ask {
     let detail = match shared {
@@ -412,6 +534,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_panel_goes_and_its_bot_may_stay() {
+        let ask = |seen_by, bot_inside| {
+            let (title, place, bot) = ("Plan", "plans", "Days");
+            let panel = PanelGoes {
+                title,
+                place,
+                bot,
+                seen_by,
+                bot_inside,
+            };
+            remove_panel(panel).detail
+        };
+        let stays = |reads, may_take_out| {
+            Some(BotInside::Stays {
+                reads,
+                may_take_out,
+            })
+        };
+        let all = ask(SeenBy::Everyone, None);
+        assert!(all.contains("everyone who sees it") && all.contains("Days stays"));
+        let all = ask(SeenBy::You, stays(Some(true), true));
+        assert!(!all.contains("everyone"), "{all}");
+        assert!(all.contains("can read everything written there, also from before"));
+        assert!(all.contains("Invite people"));
+        let all = ask(SeenBy::WhoTriesIt, stays(Some(false), false));
+        assert!(all.contains("still can't read") && !all.contains("Invite people"));
+    }
+
+    #[test]
     fn every_question_names_who_or_what() {
         let link = open_link("bank.example", "evil.example", "https://evil.example/x");
         assert!(link.title.contains("evil.example"));
@@ -437,6 +588,11 @@ mod tests {
                 .contains("macos")
         );
         assert!(delete_emoji("party", "Gamers").title.contains(":party:"));
+        assert!(
+            delete_sound("Horn", "Gamers")
+                .title
+                .contains("Horn from Gamers")
+        );
         assert!(delete_sticker("cat", false).title.contains("cat"));
         assert!(delete_message("hello there").title.contains("hello there"));
     }
@@ -446,7 +602,10 @@ mod tests {
         let one = send_with_notes(&["a.heic".into()]);
         assert_eq!(one.title, "Send a.heic with hidden notes?");
         assert!(one.detail.contains("where it was taken"));
-        assert!(one.detail.contains("save it as one of those first"));
+        assert!(
+            one.detail
+                .contains("save it as a new JPEG, PNG or MP4 first")
+        );
         let two = send_with_notes(&["a.heic".into(), "b.tif".into()]);
         assert_eq!(two.title, "Send a.heic, b.tif with hidden notes?");
         assert!(two.detail.contains("where they were taken"));

@@ -2,14 +2,16 @@
 //! extras (status sentence, local time, colour) are in [`crate::profile_extras`].
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use yapp_domain::{Bio, DisplayName, ProfileImageId, UserId};
-use yapp_protocol::http::{ProfileDto, UpdateProfileRequest};
+use yapp_protocol::http::{ProfileDto, UpdateProfileRequest, UserDto};
 
 use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
 use crate::error::ClientError;
+use crate::hidden_notes::read_picture;
 use crate::paths::attachments_dir;
-use crate::picture_notes::read_picture;
 
 type Result<T> = std::result::Result<T, ClientError>;
 
@@ -25,6 +27,27 @@ impl ProfileImage {
         match self {
             ProfileImage::Avatar => "avatar",
             ProfileImage::Banner => "banner",
+        }
+    }
+}
+
+impl Shared {
+    /// Keep `people` as the server just listed them (asked at `asked`): some may have changed
+    /// their name or picture while this device was away. Everyone is shown from the cache,
+    /// so they change everywhere at once.
+    pub(crate) async fn learn_people<'a>(
+        &self,
+        people: impl IntoIterator<Item = &'a UserDto>,
+        asked: Instant,
+    ) {
+        let people = people.into_iter().cloned().collect();
+        match self.cache.learn_users(people, asked).await {
+            Ok(changed) => {
+                for user_id in changed {
+                    let _ = self.events.send(ClientEvent::UserChanged { user_id });
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "storing people failed"),
         }
     }
 }
@@ -95,12 +118,9 @@ impl ClientHandle {
     /// never changes under its id).
     pub async fn profile_image_file(&self, id: ProfileImageId) -> Result<PathBuf> {
         let path = attachments_dir(&self.shared.cache_path).join(format!("profile-{id}"));
-        if tokio::fs::try_exists(&path).await? {
-            return Ok(path);
-        }
-        let bytes = self.shared.api.download_profile_image(id).await?;
-        self.shared.kept_files.write(&path, bytes).await?;
-        Ok(path)
+        let fetch = async { Ok(self.shared.api.download_profile_image(id).await?) };
+        let path = self.shared.kept_files.get(path, fetch).await?;
+        self.shared.looked.picture_at(path).await
     }
 
     /// Your change shows here at once, without waiting for the gateway's echo.

@@ -293,7 +293,8 @@ mod tests {
         let cameras = Cameras::new(Arc::new(slow));
         let turn = Turn::default();
         let (into, closed) = (into(&turn), turn.hold.closed());
-        let opening = tokio::spawn(async move { cameras.open(None, into, &turn).await });
+        let opening =
+            yapp_client_core::spawning::spawn(async move { cameras.open(None, into, &turn).await });
         while tried.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -318,7 +319,10 @@ mod tests {
         let cameras = Cameras::new(Arc::new(slow));
         let turn = Turn::default();
         let (into, opened) = (into(&turn), turn.clone());
-        let opening = tokio::spawn(async move { cameras.open(None, into, &opened).await });
+        let opening =
+            yapp_client_core::spawning::spawn(
+                async move { cameras.open(None, into, &opened).await },
+            );
         while tried.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

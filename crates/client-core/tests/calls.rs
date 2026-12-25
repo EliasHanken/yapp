@@ -9,11 +9,20 @@
 //! The media server is outside our control, so both ends of it are fakes behind their
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
-//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`.
+//! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`,
+//! leaving by yourself once you're alone `calls/alone.rs`, and going direct
+//! `calls/direct.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod alone;
+mod direct;
+mod expecting;
+mod fresh_start;
 mod hosted;
+mod late_join;
 mod person_volume;
+mod restart;
+mod sounds;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -29,9 +38,10 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection,
+    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
     HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
-    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, Speaker, VoiceDelays,
+    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, SoundRoute, SoundToPlay,
+    Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -49,7 +59,13 @@ const MEDIA_URL: &str = "wss://media.example.test";
 struct FakeMediaServer {
     minted: AtomicU32,
     /// Where the passes point; [`MEDIA_URL`] unless set.
-    url: Option<&'static str>,
+    url: Mutex<Option<&'static str>>,
+    /// Those it gave a pass to and hasn't taken out: in their rooms, as it sees it.
+    present: Mutex<Vec<Occupant>>,
+    /// While true, who is in a room isn't answered.
+    slow: AtomicBool,
+    /// Those questions waiting.
+    waiting: AtomicU32,
 }
 
 impl MediaBackend for FakeMediaServer {
@@ -57,10 +73,14 @@ impl MediaBackend for FakeMediaServer {
         MediaEngine::LiveKit
     }
 
-    fn admit(&self, _: &Pass) -> Credential {
+    fn admit(&self, pass: &Pass) -> Credential {
+        let who = Occupant::of(pass.user, pass.channel);
+        let mut present = self.present.lock().unwrap();
+        present.retain(|p| *p != who);
+        present.push(who);
         let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
         Credential {
-            url: self.url.unwrap_or(MEDIA_URL).into(),
+            url: self.url.lock().unwrap().unwrap_or(MEDIA_URL).into(),
             token: format!("pass-{n}"),
         }
     }
@@ -68,7 +88,22 @@ impl MediaBackend for FakeMediaServer {
     fn occupants(
         &self,
     ) -> yapp_server::media::BoxFuture<'_, anyhow::Result<Vec<yapp_server::media::Present>>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let present = self.present.lock().unwrap().clone();
+        let present = present.into_iter().map(|who| yapp_server::media::Present {
+            connection: yapp_server::media::Connection(who.identity.clone()),
+            who,
+            may_send: None,
+            sends: Vec::new(),
+        });
+        let present = present.collect();
+        Box::pin(async {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            Ok(present)
+        })
     }
 
     fn restrict<'a>(
@@ -82,8 +117,9 @@ impl MediaBackend for FakeMediaServer {
 
     fn evict<'a>(
         &'a self,
-        _: &'a Occupant,
+        who: &'a Occupant,
     ) -> yapp_server::media::BoxFuture<'a, anyhow::Result<()>> {
+        self.present.lock().unwrap().retain(|p| p != who);
         Box::pin(async { Ok(()) })
     }
 }
@@ -99,12 +135,18 @@ struct Placed {
     /// Each switch asked for, whether it worked or not.
     switches: Vec<(DeviceKind, Option<String>)>,
     hung_up: bool,
+    /// A sound of its own wasn't stopped when it was hung up.
+    left_sounding: bool,
     /// Times it was asked to bring the microphone back.
     brought_back: u32,
+    /// The soundboard's sounds it was given.
+    sounds: Vec<SoundToPlay>,
     /// How loud it was told to play whom before it heard anyone.
     people: Vec<(String, PersonVolume)>,
     /// The same, and each change.
     volumes: Vec<(String, PersonVolume)>,
+    /// What it was asked of direct connections, in order.
+    direct: Vec<direct::Asked>,
     events: CallEvents,
 }
 
@@ -115,6 +157,8 @@ struct Placed {
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
     refuse: AtomicU32,
+    /// How many passes are turned down.
+    refuse_passes: AtomicU32,
     /// Connects started, including refused and abandoned ones.
     attempts: AtomicU32,
     /// While set, connects wait for [`FakeEngine::release`].
@@ -137,8 +181,18 @@ struct FakeEngine {
     /// While set, switches wait for [`FakeEngine::finish_switches`].
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    /// While set, nobody else is heard in calls.
+    alone: AtomicBool,
+    /// While set, a sound is still being read when its call is hung up.
+    slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// While set, offers and answers for a direct connection aren't ready.
+    slow_direct: Arc<AtomicBool>,
+    /// Whether the other person is on their way into the room still.
+    on_their_way: direct::OnTheirWay,
+    /// Where it was told a call would be, and `None` for no call after all.
+    expected: Mutex<Vec<Option<String>>>,
 }
 
 /// What the fake's calls measure, and how often they were asked.
@@ -188,6 +242,11 @@ impl CallEngine for FakeEngine {
         })
     }
 
+    fn expect_call(&self, url: Option<&str>) {
+        let mut expected = self.expected.lock().unwrap();
+        expected.push(url.map(str::to_owned));
+    }
+
     fn connect(
         &self,
         pass: MediaPass,
@@ -210,12 +269,15 @@ impl CallEngine for FakeEngine {
             if self.no_devices.load(Ordering::SeqCst) {
                 return Err(CallError::Devices("the fake has no microphone".into()));
             }
-            let refused = self
-                .refuse
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok();
-            if refused {
+            let one_of = |left: &AtomicU32| {
+                left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+            };
+            if one_of(&self.refuse) {
                 return Err(CallError::Connect("the fake refuses this one".into()));
+            }
+            if one_of(&self.refuse_passes) {
+                return Err(CallError::PassRefused("the fake wants another".into()));
             }
             let people = people
                 .into_iter()
@@ -228,9 +290,12 @@ impl CallEngine for FakeEngine {
                 devices: vec![ids_of(&devices)],
                 switches: Vec::new(),
                 hung_up: false,
+                left_sounding: false,
                 brought_back: 0,
+                sounds: Vec::new(),
                 volumes: people.clone(),
                 people,
+                direct: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -241,7 +306,11 @@ impl CallEngine for FakeEngine {
                 stuck_speakers: self.stuck_speakers.clone(),
                 slow_switches: self.slow_switches.clone(),
                 switches_finish: self.switches_finish.clone(),
+                alone: self.alone.load(Ordering::SeqCst),
+                slow_sounds: self.slow_sounds.clone(),
                 stats: self.stats.clone(),
+                slow_direct: self.slow_direct.clone(),
+                on_their_way: self.on_their_way.clone(),
             });
             Ok(Connected {
                 call,
@@ -260,10 +329,18 @@ struct FakeCall {
     stuck_speakers: Arc<AtomicBool>,
     slow_switches: Arc<AtomicBool>,
     switches_finish: Arc<Notify>,
+    alone: bool,
+    slow_sounds: Arc<AtomicBool>,
     stats: Arc<Stats>,
+    slow_direct: Arc<AtomicBool>,
+    on_their_way: direct::OnTheirWay,
 }
 
 impl Call for FakeCall {
+    fn direct(&self) -> Option<Arc<dyn DirectWay>> {
+        Some(Arc::new(direct::FakeDirect::of(self)))
+    }
+
     fn apply(&self, controls: CallControls) {
         self.calls.lock().unwrap()[self.index]
             .controls
@@ -309,6 +386,22 @@ impl Call for FakeCall {
         })
     }
 
+    fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
+        self.calls.lock().unwrap()[self.index].sounds.push(sound);
+        let route = match self.alone {
+            true => SoundRoute::Speakers,
+            false => SoundRoute::Call,
+        };
+        let slow = self.slow_sounds.load(Ordering::SeqCst);
+        let (calls, index) = (self.calls.clone(), self.index);
+        Box::pin(async move {
+            while slow && !calls.lock().unwrap()[index].hung_up {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(route)
+        })
+    }
+
     fn bring_microphone_back(&self) {
         self.calls.lock().unwrap()[self.index].brought_back += 1;
     }
@@ -329,7 +422,11 @@ impl Call for FakeCall {
     }
 
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()> {
-        self.calls.lock().unwrap()[self.index].hung_up = true;
+        let mut calls = self.calls.lock().unwrap();
+        let placed = &mut calls[self.index];
+        placed.hung_up = true;
+        placed.left_sounding = placed.sounds.iter().any(|s| !s.stop.is_stopped());
+        drop(calls);
         let forever = self.hang_up_forever.load(Ordering::SeqCst);
         Box::pin(async move {
             if forever {
@@ -483,6 +580,10 @@ async fn device_via(
         call_engine: Some(engine.clone()),
         ..env.config(origin, device)
     };
+    signed_in(config, user).await
+}
+
+async fn signed_in(config: ClientConfig, user: &str) -> ClientHandle {
     let c = ClientHandle::login(config, user, PW, None).await.unwrap();
     let up = || async { c.connection() == ConnectionState::Online };
     assert!(eventually(T, up).await);
@@ -750,11 +851,62 @@ async fn a_dropped_call_comes_back_with_a_fresh_pass(pool: PgPool) {
     assert!(engine.call(0).unwrap().2, "the old call was let go");
 }
 
+/// Nothing that was closed is open in the call that comes back, not for a moment.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_that_comes_back_opens_nothing(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    let comes_back = async |n: usize, as_before: CallControls| {
+        let was = || async { engine.call(n - 1).is_some_and(|(_, c, _)| c == as_before) };
+        assert!(eventually(T, was).await);
+        engine.report(n - 1, CallEvent::Ended(CallEnd::Lost));
+        let again =
+            || async { engine.placed() == n + 1 && alice.call_state() == CallState::Connected };
+        assert!(eventually(T, again).await, "connected again");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let all = engine.calls.lock().unwrap()[n].controls.clone();
+        assert!(all.iter().all(|c| *c == as_before), "{all:?}");
+    };
+
+    alice.set_self_deaf(true).await.unwrap();
+    let deaf = CallControls {
+        deafened: true,
+        ..MUTED
+    };
+    comes_back(1, deaf).await;
+    alice.unmute_and_undeafen().await.unwrap();
+
+    // Push-to-talk, let go of; and pressed no more by the time it's back.
+    alice.set_voice_input(VoiceInput::PushToTalk).await.unwrap();
+    comes_back(2, MUTED).await;
+    alice.set_talking(true);
+    let open = || async { engine.call(2).is_some_and(|(_, c, _)| c == OPEN) };
+    assert!(eventually(T, open).await);
+    alice.set_talking(false);
+    comes_back(3, MUTED).await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_call_that_fails_to_connect_is_tried_again(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;
     let engine = Arc::new(FakeEngine::default());
     engine.refuse.store(2, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.call(0).unwrap().0, "pass-3", "a fresh pass each try");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_pass_that_is_refused_is_replaced(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.refuse_passes.store(2, Ordering::SeqCst);
     let alice = device(&env, "alice", "alice", &engine).await;
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();
@@ -2090,6 +2242,7 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
     };
     MeasuredStats {
         round_trip: Some(ms(40)),
+        server_round_trip: Some(ms(40)),
         sent_bitrate: Some(31_000),
         received: Reception {
             bitrate: Some(40_000),
@@ -2170,6 +2323,7 @@ async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPo
         stats,
         CallStats {
             round_trip: Some(ms(40)),
+            server_round_trip: Some(ms(40)),
             sent_bitrate: Some(31_000),
             received: mine.received,
             codec: Some("opus".into()),
@@ -2223,6 +2377,51 @@ async fn a_calls_stats_are_announced_at_most_once_a_second(pool: PgPool) {
     }
 }
 
+/// The connection is gone and nothing says so: the engine finds out after some ten seconds. What
+/// comes over it tells sooner, both that it's gone and that it's back.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_nothing_comes_from_any_more_shows_at_once_and_so_does_its_return(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = going_well(env.s.bob);
+    let comes = Arc::new(AtomicBool::new(true));
+    let (stats, coming) = (engine.stats.clone(), comes.clone());
+    let line = tokio::spawn(async move {
+        loop {
+            if coming.load(Ordering::SeqCst) {
+                *stats.now.lock().unwrap().arrived.get_or_insert(0) += 1;
+            }
+            tokio::time::sleep(ms(100)).await;
+        }
+    });
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(measured(&alice).await);
+    alice.set_self_mute(true).await.unwrap();
+    let muted = || async { engine.call(0).is_some_and(|(_, c, _)| c == MUTED) };
+    assert!(eventually(T, muted).await);
+
+    comes.store(false, Ordering::SeqCst);
+    let since = tokio::time::Instant::now();
+    assert!(state_becomes(&alice, CallState::Reconnecting).await);
+    let took = since.elapsed();
+    assert!(took > ms(1_900) && took < ms(5_000), "said after {took:?}");
+    let quality = alice.call_stats().unwrap().quality();
+    assert_eq!(quality, Some(CallQuality::Poor));
+
+    // The engine is on it by now, and isn't sure yet when sound is back.
+    engine.report(0, CallEvent::Reconnecting);
+    comes.store(true, Ordering::SeqCst);
+    let since = tokio::time::Instant::now();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(since.elapsed() < ms(2_500), "{:?}", since.elapsed());
+    assert!(muted().await, "still muted");
+    assert_eq!(engine.placed(), 1, "the same call");
+    line.abort();
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn sampling_stops_when_the_call_ends(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;
@@ -2257,7 +2456,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     // A media server's address can carry an IP address, the room and the pass.
     const SECRET_URL: &str = "wss://203.0.113.7:7880/rtc?room=lounge-room&access_token=tok-in-url";
     let media = FakeMediaServer {
-        url: Some(SECRET_URL),
+        url: Mutex::new(Some(SECRET_URL)),
         ..FakeMediaServer::default()
     };
     let (env, _) = env_with(pool, media).await;
@@ -2283,6 +2482,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     for said in [
         "Call: Connected",
         "Quality: Good",
+        "Path: not measured",
         "Round trip: 40 ms",
         "Jitter: 4 ms",
         "Packet loss: 0.2%",
@@ -2558,6 +2758,7 @@ async fn env_with_pings(pool: PgPool, batch: Duration) -> Env {
 fn relayed(round_trip: u64, heard: yapp_domain::UserId, buffer: Option<u64>) -> MeasuredStats {
     MeasuredStats {
         round_trip: Some(ms(round_trip)),
+        server_round_trip: Some(ms(round_trip)),
         path: Some(CallPath::Relay),
         people: vec![MeasuredPerson {
             identity: heard.to_string(),
@@ -2604,6 +2805,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         delay: Some(ms(80)),
         their_round_trip: Some(ms(60)),
         jitter_buffer: Some(ms(30)),
+        mostly: None,
     };
     assert!(
         eventually(T, || async {
@@ -2631,7 +2833,7 @@ async fn each_persons_delay_is_both_round_trips_and_the_buffer(pool: PgPool) {
         "and the other way: 40 / 2 + 60 / 2 + 20"
     );
 
-    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds.
+    // Bob goes quiet: there's nothing in the buffer to measure, so the last reading holds a while.
     *alice_engine.stats.now.lock().unwrap() = relayed(40, env.s.bob, None);
     let samples = alice_engine.stats.samples.load(Ordering::SeqCst);
     assert!(
@@ -2798,6 +3000,7 @@ async fn figures_go_with_the_call_and_with_whoever_leaves(pool: PgPool) {
             delay: None,
             their_round_trip: None,
             jitter_buffer: None,
+            mostly: None,
         }),
         "a rejoiner starts without figures"
     );

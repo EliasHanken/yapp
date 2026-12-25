@@ -374,11 +374,14 @@ async fn logout_deletes_cache(pool: PgPool) {
     );
 }
 
-/// The files with something of the account's in them: not the lock that says a client is
-/// open, which is empty and stays.
+/// The files with something of the account's in them: not the server's locks, which are
+/// empty and stay.
 fn count_files(dir: &std::path::Path) -> usize {
     let files = walk(dir).into_iter();
-    files.filter(|f| !f.ends_with("client.lock")).count()
+    let locks = ["client.lock", "session.lock"];
+    files
+        .filter(|f| !locks.iter().any(|l| f.ends_with(l)))
+        .count()
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -533,4 +536,39 @@ async fn a_link_that_goes_silent_is_noticed_and_reconnected(pool: PgPool) {
     proxy.set_blackhole_downstream(false);
     proxy.cut_all().await;
     online(&alice).await;
+}
+
+/// Another network, or a router that started anew: what was connected is dead and nothing says
+/// so, and new connections work. The app keeps a few connections for its requests, and mustn't
+/// try them one after the other, each for as long as a request may take.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn on_another_network_it_is_back_without_trying_the_dead_connections(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let proxy = FaultProxy::start(env.addr).await;
+    let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let config = ClientConfig {
+        link_check: Duration::from_secs(1),
+        request_timeout: Duration::from_secs(10),
+        ..env.config(origin, "alice")
+    };
+    let alice = ClientHandle::login(config, "alice", PW, None)
+        .await
+        .unwrap();
+    online(&alice).await;
+    // Three at once, so three connections are kept.
+    let (a, b, c) = tokio::join!(alice.sessions(), alice.sessions(), alice.sessions());
+    assert!(a.is_ok() && b.is_ok() && c.is_ok());
+
+    proxy.forget_all();
+    support::gone_offline(&[&alice]).await;
+    let since = std::time::Instant::now();
+    online(&alice).await;
+    let took = since.elapsed();
+    println!("back after {took:?}");
+    assert!(took < Duration::from_secs(3), "back only after {took:?}");
+    alice
+        .send_message(env.s.a_general, "from the train")
+        .await
+        .unwrap();
+    assert!(eventually(T, || async { all_sent(&alice, env.s.a_general, 1) }).await);
 }

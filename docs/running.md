@@ -77,12 +77,14 @@ password. Your username is made from the name; **Change** beside it picks anothe
 Signing out revokes the session and deletes this device's data, all but the server's
 address: the sign-in screen starts with the last server used and lists the others under
 the arrow in its field, where **Forget** removes one, with
-anything a session that ran out left here. A device whose session is
+anything a session that ran out left here. While the same account is open in another copy
+of YAPP, messages, drafts and files stay until that one signs out too, and the sign-in
+screen says so. What couldn't be deleted, it says too. A device whose session is
 revoked elsewhere does the same and returns to sign-in. **Settings** open with ⌘, (Ctrl+,
 elsewhere) and have a search box; ⌘K finds channels, people and actions.
 
 - `YAPP_SERVER`: the server to start with. Without it the app starts with the last one it signed in to, and asks for one the first time.
-- `YAPP_DATA_DIR`: as for the CLI below.
+- `YAPP_DATA_DIR`: where it keeps its data (default: `yapp` in the platform's data directory).
 - `YAPP_TOKEN_STORE=file`: keep the session in a user-only file instead of the keychain.
 - `YAPP_SOUNDS=off`: play no sounds (rings, joins, mute); handy on a machine that may be on a call. In a debug build the sound of a share you open isn't played either, but written to stderr (`share sound: about 330 Hz at 3 %`), whoever sends it; voices are.
 - `YAPP_DISPLAY=<n>`: open the window centered on display `n` (1 is the first in the system's list; the app logs them at start with `RUST_LOG=yapp_gpui=info`). Handy for keeping a test window on a spare screen.
@@ -94,6 +96,10 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
 - `YAPP_TEST_SCREEN=1` (debug builds only): never the real screen, and macOS isn't asked for permission. Quick capture (⌘K › "Send part of your screen", macOS) gets drawn pictures of the displays. Sharing in a call offers two drawn displays and a drawn window in the app's own list, on every system: 2560 × 1440 at 60 frames a second (sent at 1080p), an upright 1080 × 1920 and a 960 × 640 window at 30. Each shows its number, a running clock, the frame's number, and lines, stripes and a circle to judge sharpness and scaling by. `denied` behaves as if the permission had been refused and `fails` as if no picture came. Each has a quiet tone of its own for its sound (330, 440 and 550 Hz), sent to whoever opens the share once you turn it on in the bar at the top. With `YAPP_SOUNDS=off` or `YAPP_TEST_CAMERA=1` too, calls open no microphone or speakers. Use a server of your own: apps up to 0.0.3 play any sound in a call without being asked, so on a server other people use, the tone reaches everyone in the call.
 - `YAPP_SHARE_SOUND=1` (debug builds only, macOS): the sound of the app or screen you share can go along, once you turn it on in the bar at the top. It's captured for real, so try it with a server of your own: apps up to 0.0.3 play any sound in a call without being asked. No release reads this. Close every other copy of YAPP on this Mac first, and listen on another computer: only the copy that shares is left out, so with a whole screen another's call would go round.
 - `YAPP_TEST_UPDATE=ready` (debug builds only): says a made-up version 99.0.0 is ready, to walk the notice over your bar and Settings › About and updates. `download` says one has to be downloaded by hand. No update server is asked and nothing restarts: Restart to update says it couldn't.
+- `YAPP_TEST_ALONE=<seconds>` (debug builds only): you leave a call this long after you're alone in it, whether or not anyone was there, and your bar says so for the last half of that (30 seconds at most). For walking what otherwise takes 2 or 10 minutes.
+- `YAPP_TEST_PICK=/a.wav:/b.png` (debug builds only; `;` between them on Windows): no file dialog opens, these are picked instead, wherever the app asks for a file. A message takes all of them; what takes one gets the next each time, and the first again after the last. Empty is a dialog that's closed.
+- `YAPP_TEST_SAVE=/folder` (debug builds only): what you save goes into that folder, under the name that was offered and over what's there, and no dialog opens.
+- `YAPP_TRY_VIDEOS=1` (Windows, any build): videos play in their message there too. Off until somebody has seen it work on a real PC; without it they're files to save.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio
@@ -159,9 +165,11 @@ Global options:
 
 - `--server URL`: default `http://127.0.0.1:7171`, or the `YAPP_SERVER` environment
   variable.
-- `--data-dir DIR`: default is the platform data directory plus `yapp`, or
-  `YAPP_DATA_DIR`. Each (server, user) pair gets its own cache file under
-  `DIR/instances/<hash of origin>/`.
+- `--data-dir DIR`, or `YAPP_DATA_DIR`: default is `yapp-cli` in the platform's data
+  directory, beside the app's `yapp`. Each (server, user) pair gets its own cache file under
+  `DIR/instances/<hash of origin>/`. Give it a folder of its own: in one shared with the
+  app the two are still signed in apart, and signing out of one deletes what the other
+  keeps for that account, also what wasn't sent yet, unless the other is open.
 - `--wait-s N`: how long to wait for the server.
 
 `send` exits with:
@@ -170,6 +178,12 @@ Global options:
 - `1` if the server rejects it;
 - `2` if it is still queued when `--wait-s` runs out. A queued message is delivered the
   next time this account runs.
+
+Up to December 2026 the CLI kept its sign-in in the app's folder. That one isn't used any
+more: log in once more, and sign the old "YAPP CLI" out in the app under **Settings** ›
+**Devices**, or it runs out by itself within a week. If the app isn't signed in to that
+account, `yapp-cli --data-dir <the app's folder> logout` ends it and deletes what it kept.
+The CLI says so until you log in.
 
 `inbox` works offline too: it shows what was there last, and `done` and `back` exit with
 `2` when what they changed is saved but not sent yet. `inbox --json` is for scripts.
@@ -215,7 +229,7 @@ CI runs the same on Linux and Windows for each pull request that's ready for rev
 | Job | What it runs |
 |---|---|
 | Linux lint, Windows lint | fmt, `cargo deny` and the release files' checks (Linux only), clippy |
-| Linux tests (media) | The call engine's tests with a LiveKit, every library's unit tests, and the measurements over a bad network |
+| Linux tests (media) | The call engine's tests with a LiveKit, every library's unit tests, the desktop app's too, and the measurements over a bad network |
 | Linux tests (server) | The server's and the client's tests |
 | Linux tests (app) | The programs' unit tests and every other crate's tests; then the app opens its window |
 | Windows tests (server), (media app) | The same parts, two of them in one job as there's no LiveKit |

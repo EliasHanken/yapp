@@ -43,6 +43,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AppDisabled => "app_disabled",
         AuditAction::AppEnabled => "app_enabled",
         AuditAction::AppTokenRotated => "app_token_rotated",
+        AuditAction::AppLinked => "app_linked",
         AuditAction::AppUninstalled => "app_uninstalled",
         AuditAction::AppKilled => "app_killed",
         AuditAction::AppUnkilled => "app_unkilled",
@@ -80,6 +81,10 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::LinkCardsHidden => "link_cards_hidden",
         AuditAction::ChannelBanAdded => "channel_ban_added",
         AuditAction::ChannelBanLifted => "channel_ban_lifted",
+        AuditAction::SoundAdded => "sound_added",
+        AuditAction::SoundRenamed => "sound_renamed",
+        AuditAction::SoundRemoved => "sound_removed",
+        AuditAction::SoundboardChanged => "soundboard_changed",
         AuditAction::RoleCreated => "role_created",
         AuditAction::RoleEdited => "role_edited",
         AuditAction::RoleDeleted => "role_deleted",
@@ -96,6 +101,9 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::NameRemoved => "name_removed",
         AuditAction::ChannelAccessChanged => "channel_access_changed",
         AuditAction::ChannelClosed => "channel_closed",
+        AuditAction::PanelAdded => "panel_added",
+        AuditAction::PanelShown => "panel_shown",
+        AuditAction::PanelRemoved => "panel_removed",
         AuditAction::Unknown => "unknown",
     }
 }

@@ -13,7 +13,7 @@ use support::{Env, eventually};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, UploadKind};
 use yapp_domain::ChannelId;
-use yapp_protocol::http::ImageInfo;
+use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 const T: Duration = Duration::from_secs(5);
 /// The test server's attachment limit (its default).
@@ -187,6 +187,37 @@ async fn a_file_over_the_limit_is_refused_with_a_reason(pool: PgPool) {
     );
 }
 
+/// Whatever the server allows, and whatever it says of its size.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_more_of_a_video_is_fetched_than_one_can_be(pool: PgPool) {
+    let config = yapp_server::app::Config {
+        max_attachment_bytes: 2 * LIMIT,
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let long = file(&env, "long.mp4", &vec![1; LIMIT as usize + 1]);
+    let long = alice.upload_attachment(ch, &long).await.unwrap();
+    alice
+        .send_message_with(ch, "", vec![long.clone()])
+        .await
+        .unwrap();
+    for size in [LIMIT + 1, 9] {
+        let said = AttachmentDto {
+            size,
+            ..long.clone()
+        };
+        // Until it's sent, Bob may not fetch it at all.
+        let given_up = eventually(T, || async {
+            let asked = bob.video_file(&said).await;
+            matches!(asked, Err(ClientError::FileTooLarge { .. }))
+        });
+        assert!(given_up.await, "said to be {size}");
+    }
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_file_over_the_servers_limit_is_refused_before_sending(pool: PgPool) {
     let mut env = Env::new(pool).await;
@@ -253,4 +284,47 @@ async fn editing_adds_text_to_files_and_removes_files(pool: PgPool) {
             .await,
         Err(ClientError::Refused(_))
     ));
+}
+
+/// Whatever a server sends.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_damaged_picture_is_kept_but_not_shown(pool: PgPool) {
+    use yapp_client_core::{ProfileImage, Stickers};
+    let env = Env::new(pool).await;
+    let alice = env.client("alice").await;
+    online(&alice).await;
+    let png = file(&env, "cat.png", PNG);
+    let (ws, ch) = (env.s.ws_a, env.s.a_general);
+    let photo = alice.upload_attachment(ch, &png).await.unwrap();
+    let sticker = (alice.add_sticker(Stickers::Mine, "Cat", &png).await).unwrap();
+    let emoji = alice.add_custom_emoji(ws, "our_cat", &png).await.unwrap();
+    let profile = (alice.set_profile_image(ProfileImage::Avatar, &png).await).unwrap();
+    let avatar = profile.user.avatar.unwrap();
+
+    let kept = [
+        alice.picture_file(&photo).await.unwrap(),
+        alice.sticker_file(&sticker).await.unwrap(),
+        alice.custom_emoji_file(&emoji).await.unwrap(),
+        alice.profile_image_file(avatar).await.unwrap(),
+    ];
+    // Bob gets others in their place.
+    use yapp_picture_notes::samples::cut_off;
+    let bob = env.client("bob").await;
+    online(&bob).await;
+    (alice.send_message_with(ch, "", vec![photo.clone()]).await).unwrap();
+    let sent = || async { rows(&alice, ch).first().is_some_and(|r| r.seq.is_some()) };
+    assert!(eventually(T, sent).await);
+    let folder = bob.attachment_file(&photo).await.unwrap();
+    for path in kept {
+        let path = folder.with_file_name(path.file_name().unwrap());
+        std::fs::write(path, cut_off(yapp_picture_notes::Kind::WebP)).unwrap();
+    }
+    let refused = |shown| matches!(shown, Err(ClientError::NotShown));
+    assert!(refused(bob.picture_file(&photo).await));
+    assert!(refused(bob.sticker_file(&sticker).await));
+    assert!(refused(bob.custom_emoji_file(&emoji).await));
+    assert!(refused(bob.profile_image_file(avatar).await));
+    let saved = env.dir.path().join("saved.png");
+    bob.save_attachment(&photo, saved.clone()).await.unwrap();
+    assert!(saved.exists(), "it can still be saved");
 }

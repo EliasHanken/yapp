@@ -19,9 +19,9 @@ use std::path::PathBuf;
 use changes::{Changed, ImageChange, Shown, StatusChange};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _, FontWeight, Global,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render,
-    Role, StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window,
-    div, img, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Render, Role,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, Window, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::{ClientError, ClientHandle, ProfileImage};
 use yapp_domain::{ProfileColour, ProfileImageId, UserId};
@@ -30,6 +30,7 @@ use yapp_protocol::profile::StatusTextDto;
 
 use crate::avatar::{self, BannerFile, Paint, ProfileImages, Ring, corner};
 use crate::errors;
+use crate::file_dialog;
 use crate::icons::{Icon, icon};
 use crate::profile_card::{self, BANNER_ROOM, PICTURE, Under};
 use crate::remote::Remote;
@@ -126,7 +127,7 @@ const BANNER_GROUP: &str = "profile-banner";
 
 pub struct ProfileEditor {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     profile: Remote<ProfileDto>,
     name: Entity<TextInput>,
@@ -263,7 +264,7 @@ async fn save_all(
 
 impl ProfileEditor {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         window: &mut Window,
@@ -544,17 +545,9 @@ impl ProfileEditor {
         if self.busy {
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
+        let picked = file_dialog::one("Choose", cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = picked.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| this.picked(which, path, cx));
@@ -1054,7 +1047,7 @@ mod tests {
                 UserId::new(),
             ))
             .unwrap();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(move |window, cx| {
             ProfileEditor::new(handle, client, Theme::load(dark), window, cx)
         });
@@ -1382,7 +1375,7 @@ mod tests {
 
     #[gpui::test]
     fn a_picture_nobody_would_see_is_refused_where_its_picked(cx: &mut TestAppContext) {
-        use crate::avatar::rendition::tests::{png, png_claiming};
+        use yapp_rendition::samples::{png, png_claiming};
         let (view, cx, rt) = editor(cx, false);
         // The runtime is driven here, so let the profile it asked for fail first.
         assert!(form::testing::run_jobs_until(&rt, cx, |cx| {

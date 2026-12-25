@@ -12,6 +12,7 @@ mod friends;
 mod images;
 mod inbox;
 mod link_cards;
+mod people;
 mod played;
 mod polls;
 mod prefs;
@@ -28,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use time::OffsetDateTime;
@@ -56,8 +58,15 @@ pub use view::{DeliveryState, MessageView, Quote, Quoted, ThreadSummary, Timelin
 /// unique per author. Pre-release versions are rebuilt from the server, not migrated.
 const SCHEMA_VERSION: i64 = 38;
 
+/// How long a read or a write waits for another program that has the cache.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The same for opening it, which can meet the last one to close it: that one keeps
+/// everyone out until the disk has it all, and a disk can stand still for many seconds.
+const OPENING_PATIENCE: Duration = Duration::from_secs(30);
+
 /// Every table that holds this account's data on this device, children first:
-/// [`Cache::delete_all`] empties them all, so a logout whose file removal fails leaves
+/// [`Cache::empty`] empties them all, so a logout whose file removal fails leaves
 /// nothing behind. `messages_fts` follows `messages` through its trigger. A test checks
 /// this list against the schema, so a new table can't be missed.
 const DEVICE_TABLES: &[&str] = &[
@@ -104,6 +113,7 @@ pub(crate) struct Inner {
     reads: read::ReadPool,
     /// What wasn't sent in channels that went.
     left: unsent::Left,
+    people_changed: people::ChangedAt,
 }
 
 /// Handle to one account's cache. Cheap to clone.
@@ -1011,7 +1021,7 @@ impl Cache {
     pub fn open(path: &Path) -> Result<Cache> {
         create_private_file(path)?;
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(OPENING_PATIENCE)?;
         // Ask to write from the start: a transaction that reads first and then writes is
         // refused at once, without waiting, if another program is writing by then.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
@@ -1019,11 +1029,13 @@ impl Cache {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&conn)?;
+        conn.busy_timeout(PATIENCE)?;
         Ok(Cache {
             inner: Arc::new(Inner {
                 writer: writer::Writer::spawn(conn)?,
                 reads: read::ReadPool::new(path.to_path_buf()),
                 left: unsent::Left::default(),
+                people_changed: people::ChangedAt::default(),
             }),
         })
     }
@@ -1248,15 +1260,6 @@ impl Cache {
             .await
     }
 
-    /// Store a user's current name and picture (they changed, or we learned them).
-    pub async fn store_user(&self, user: UserDto) -> Result<()> {
-        self.inner
-            .writer
-            .run(move |conn| upsert_user(conn, &user))
-            .await
-    }
-
-    /// A cached user, if known.
     /// The cached person with this username (any case), if any.
     pub fn user_id_by_username(&self, username: &str) -> Result<Option<UserId>> {
         self.inner.reads.with(|conn| {
@@ -1268,26 +1271,6 @@ impl Cache {
                 )
                 .optional()?;
             Ok(id.map(UserId::from_uuid))
-        })
-    }
-
-    pub fn user(&self, id: yapp_domain::UserId) -> Result<Option<UserDto>> {
-        self.inner.reads.with(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT username, display_name, avatar_id, bot FROM users WHERE id = ?1",
-                    [blob(id.as_uuid())],
-                    |r| {
-                        Ok(UserDto {
-                            id,
-                            username: r.get(0)?,
-                            display_name: r.get(1)?,
-                            avatar: opt_uuid_at(r, 2)?.map(ProfileImageId::from_uuid),
-                            bot: r.get(3)?,
-                        })
-                    },
-                )
-                .optional()?)
         })
     }
 
@@ -1670,20 +1653,15 @@ impl Cache {
         self.inner.writer.close().await;
     }
 
-    /// Delete every row of every table in [`DEVICE_TABLES`], in one transaction
-    /// (before deleting the file on logout).
-    pub async fn delete_all(&self) -> Result<()> {
-        self.inner
-            .writer
-            .run(|conn| {
-                let tx = conn.transaction()?;
-                for table in DEVICE_TABLES {
-                    tx.execute(&format!("DELETE FROM {table}"), [])?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await
+    /// Delete every row of every table in [`DEVICE_TABLES`] of the closed cache at `path`,
+    /// in one transaction: for when its file can't be deleted.
+    pub fn empty(path: &Path) -> Result<()> {
+        let mut conn = Connection::open(path)?;
+        let tx = conn.transaction()?;
+        for table in DEVICE_TABLES {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        Ok(tx.commit()?)
     }
 
     // ---- reads --------------------------------------------------------------------
@@ -2827,14 +2805,43 @@ mod forget_tests {
             )
             .unwrap();
         }
-        cache.delete_all().await.unwrap();
+        cache.close().await;
+        Cache::empty(&path).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
         for table in DEVICE_TABLES {
             let n: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(n, 0, "{table} kept rows after delete_all");
+            assert_eq!(n, 0, "{table} kept rows");
         }
-        cache.close().await;
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    /// Closing, the last to have a cache open keeps everyone out until the disk has it all.
+    #[tokio::test]
+    async fn a_cache_whose_last_user_takes_long_to_close_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.sqlite3");
+        Cache::open(&path).unwrap().close().await;
+        let (held, holds) = std::sync::mpsc::channel();
+        let last = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let conn = Connection::open(&path).unwrap();
+                // The lock closing takes, for longer than a write waits.
+                conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+                    .unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(PATIENCE + Duration::from_secs(1));
+            }
+        });
+        holds.recv().unwrap();
+        let opened = Cache::open(&path);
+        last.join().unwrap();
+        opened.expect("it waited").close().await;
     }
 }

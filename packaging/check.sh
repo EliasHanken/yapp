@@ -11,8 +11,9 @@ bash -n scripts/release-macos.sh
 bash -n scripts/publish-update.sh
 bash -n scripts/check-update-env.sh
 bash -n scripts/linux-window-smoke.sh
+sh -n install.sh
 if command -v shellcheck >/dev/null; then
-    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh
+    shellcheck -x -S warning scripts/release-macos.sh scripts/publish-update.sh scripts/check-update-env.sh scripts/linux-window-smoke.sh packaging/check.sh install.sh
     say "shellcheck: ok"
 fi
 
@@ -25,8 +26,9 @@ assert dev != info["CFBundleIdentifier"], "the release and dev builds need diffe
 assert info["NSMicrophoneUsageDescription"].strip(), "the microphone's usage string"
 assert info["CFBundleShortVersionString"] == "@@VERSION@@" == info["CFBundleVersion"]
 assert info["NSCameraUsageDescription"].strip(), "the camera's usage string"
+assert info["NSLocalNetworkUsageDescription"].strip(), "why a call reaches for the local network"
 dev_app = open("scripts/dev-app.sh").read()
-for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription"):
+for key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
     assert f"<key>{key}</key><string>{info[key]}</string>" in dev_app, f"the dev build says the same {key}"
 
 ent = plistlib.load(open("packaging/macos/YAPP.entitlements", "rb"))
@@ -69,7 +71,7 @@ assert "YAPP_RELEASE_BINARY" in real and "git status --porcelain" in real, \
 assert "targetCommitish" in code and "git rev-parse HEAD" in code, "the DMG's commit is compared with the draft's"
 # Symbols for crash reports: kept as workflow artifacts, with a retention period.
 steps = workflow.split("\n      - ")
-for path in ("target/dist/yapp_gpui.pdb", "target/dist/yapp-gpui.dwp"):
+for path in ("target/dist/yapp_desktop.pdb", "target/dist/yapp-desktop.dwp"):
     found = [st for st in steps if f"path: {path}\n" in st]
     assert len(found) == 1 and re.search(r"uses: actions/upload-artifact@[0-9a-f]{40} ", found[0]) \
         and re.search(r"retention-days: \d+", found[0]), f"{path} is kept as an artifact with a retention period"
@@ -132,12 +134,38 @@ assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
-# The app looks for yapp-term beside itself, whichever way it came.
-assert workflow.count("-p yapp-gpui -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+# The app looks for yapp-term, yapp-game and yapp-panel beside itself, whichever way it came.
+# No game opens on Linux yet, so that one isn't there.
+assert workflow.count("-p yapp-desktop -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
+# Built as yapp-gpui, all of it would be made small, what a call sounds like too (Cargo.toml).
+for name, text in (("desktop-release.yml", workflow), ("release-macos.sh", open("scripts/release-macos.sh").read())):
+    assert "-p yapp-gpui" not in text, f"{name}: a release is built as yapp-desktop"
+assert workflow.count("--locked -p yapp-game\n") == 1, "Windows is built with yapp-game"
+panel = re.search(r"^\[profile\.dist-panel\]\n(.*?)(?:\n\n|\Z)", cargo, re.S | re.M).group(1)
+assert 'panic = "unwind"' in panel, "a yapp-panel that breaks still ends the program it runs"
+assert workflow.count("--profile dist-panel --locked -p yapp-panel --bin yapp-panel\n") == 2, "both are built with yapp-panel"
 assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
 assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
-assert "YAPP.exe yapp-term.exe)" in workflow, "the zip has yapp-term"
-assert "stat -c %s dist/windows/yapp-term.exe" in workflow, "yapp-term counts for the size"
+assert 'Source: "{#GameExe}"; DestDir: "{app}"; DestName: "yapp-game.exe"' in iss, "the installer has yapp-game"
+assert '"/DGameExe=$PWD\\dist\\windows\\yapp-game.exe"' in workflow
+assert 'Source: "{#PanelExe}"; DestDir: "{app}"; DestName: "yapp-panel.exe"' in iss, "the installer has yapp-panel"
+assert '"/DPanelExe=$PWD\\dist\\windows\\yapp-panel.exe"' in workflow
+# An update takes from the zip what the updater's list says and nothing else, and an app that's
+# out already has the list it was built with.
+swap = open("crates/client-core/src/updater/swap.rs").read()
+listed = re.search(r"^const BESIDE: &\[&str\] = &\[([^\]]*)\];$", swap, re.M)
+zipped = re.search(r'7z a [^\n]* "\.\./\$asset" ([^\n)]*)\)', workflow)
+assert listed and zipped, "the updater's list and the line that makes the Windows zip"
+listed, zipped = re.findall(r'"([^"]+)"', listed.group(1)), zipped.group(1).split()
+assert sorted(zipped) == sorted(["YAPP.exe", *listed]), \
+    f"the Windows zip has {zipped}, and an update takes YAPP.exe and {listed} (BESIDE in swap.rs)"
+installed = re.findall(r'DestName: "([^"]+\.exe)"', iss)
+assert sorted(installed) == sorted(zipped), f"the installer has {installed}, the zip {zipped}"
+assert '-czf "$asset" yapp yapp-term yapp-panel\n' in workflow, "the Linux archive has both"
+assert '"$appdir/usr/bin/yapp-panel"' in workflow, "the AppImage has yapp-panel"
+for helper in ("yapp-term", "yapp-game", "yapp-panel"):
+    assert f"stat -c %s dist/windows/{helper}.exe" in workflow, f"{helper} counts for the size"
+assert "features trial" not in workflow + open("scripts/release-macos.sh").read(), "yapp-game's walls stay up"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
 PY
 say "packaging files: ok"
@@ -181,11 +209,41 @@ update_env_check fail YAPP_UPDATE_KEY=$good_key
 update_env_check fail YAPP_UPDATE_SOURCE=https://updates.example.org/desktop/ YAPP_UPDATE_KEY=$good_key YAPP_UPDATE_NEXT_KEY=nope
 say "check-update-env.sh: ok"
 
+# The folder install.sh makes for an app that can't make it itself, in a home made here.
+homes=$(mktemp -d)
+update_folder() { # home, version
+    mkdir -p "$homes/$1"
+    HOME="$homes/$1" sh -euc "$(sed -n '/^make_update_folder() {$/,/^}$/p' install.sh); make_update_folder \"\$1\"" sh "$2"
+}
+app_data="Library/Application Support/yapp"
+update_folder new 0.0.5
+for made in "" /updates /updates/downloads; do
+    case $(ls -ld "$homes/new/$app_data$made") in
+        drwx------*) ;;
+        *) echo "install.sh: $app_data$made isn't there for this user only" >&2; exit 1 ;;
+    esac
+done
+[ "$(cat "$homes/new/$app_data/whats-new-seen")" = 0.0.5 ] ||
+    { echo "install.sh: a first install would be told what's new" >&2; exit 1; }
+mkdir -p "$homes/used/$app_data"
+update_folder used 0.0.4
+[ -d "$homes/used/$app_data/updates/downloads" ] && [ ! -e "$homes/used/$app_data/whats-new-seen" ] ||
+    { echo "install.sh: an app used before needs its folder and nothing else" >&2; exit 1; }
+update_folder later 0.0.6
+[ ! -e "$homes/later/Library" ] || { echo "install.sh: 0.0.6 makes its own folder" >&2; exit 1; }
+mkdir -p "$homes/odd/Library"
+touch "$homes/odd/Library/Application Support"
+update_folder odd 0.0.5 || { echo "install.sh: the folder failing stopped the install" >&2; exit 1; }
+rm -rf "$homes"
+say "install.sh's folder for updates: ok"
+
 if [ "$(uname)" = Darwin ]; then
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     cp /usr/bin/true "$tmp/yapp-gpui"
     cp /usr/bin/true "$tmp/yapp-term"
+    cp /usr/bin/true "$tmp/yapp-game"
+    cp /usr/bin/true "$tmp/yapp-panel"
     YAPP_RELEASE_BINARY="$tmp/yapp-gpui" YAPP_RELEASE_OUT="$tmp/ok" \
         scripts/release-macos.sh --dry-run > "$tmp/ok.log" 2>&1 \
         || { cat "$tmp/ok.log"; echo "release-macos.sh --dry-run failed" >&2; exit 1; }
@@ -193,11 +251,24 @@ if [ "$(uname)" = Darwin ]; then
         || { echo "the dry run made no DMG" >&2; exit 1; }
     grep -q '^\[dry run, not run\] xcrun notarytool submit .* --keychain-profile yapp-notary --wait$' "$tmp/ok.log" \
         || { echo "the dry run didn't show the notarytool command" >&2; exit 1; }
-    helper="$tmp/ok/YAPP.app/Contents/MacOS/yapp-term"
-    [ -x "$helper" ] || { echo "the app has no yapp-term" >&2; exit 1; }
-    codesign --verify --strict "$helper"
-    [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
-        || { echo "yapp-term is signed with entitlements it doesn't need" >&2; exit 1; }
+    for name in yapp-term yapp-game yapp-panel; do
+        helper="$tmp/ok/YAPP.app/Contents/MacOS/$name"
+        [ -x "$helper" ] || { echo "the app has no $name" >&2; exit 1; }
+        codesign --verify --strict "$helper"
+        [ -z "$(codesign --display --entitlements - --xml "$helper" 2>/dev/null)" ] \
+            || { echo "$name is signed with entitlements it doesn't need" >&2; exit 1; }
+    done
+    # The game window's trial build has its walls behind switches: it never goes out.
+    mkdir "$tmp/trial"
+    cp /usr/bin/true "$tmp/trial/yapp-gpui"
+    cp /usr/bin/true "$tmp/trial/yapp-term"
+    cp /usr/bin/true "$tmp/trial/yapp-panel"
+    { cat /usr/bin/true; echo "yapp-game: a trial, never for a release"; } > "$tmp/trial/yapp-game"
+    if YAPP_RELEASE_BINARY="$tmp/trial/yapp-gpui" YAPP_RELEASE_OUT="$tmp/trial-out" \
+        scripts/release-macos.sh --dry-run > "$tmp/trial.log" 2>&1; then
+        echo "a trial build got into the app" >&2; exit 1
+    fi
+    grep -q "is a trial build" "$tmp/trial.log" || { cat "$tmp/trial.log"; exit 1; }
     # Over the budget: a sparse file is as big as it says, without using the disk.
     # shellcheck source=size-budget.env
     . packaging/size-budget.env

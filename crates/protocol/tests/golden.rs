@@ -188,6 +188,7 @@ fn golden_workspaces() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -312,6 +313,8 @@ fn golden_error() {
                 code: ErrorCode::NotFound,
                 message: "not found".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -322,6 +325,8 @@ fn golden_error() {
                 code: ErrorCode::RateLimited,
                 message: "rate limited".into(),
                 limit: Some(RateLimitKind::Calls),
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -360,6 +365,7 @@ fn golden_gateway_frames() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -373,6 +379,7 @@ fn golden_gateway_frames() {
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: None,
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -386,6 +393,7 @@ fn golden_gateway_frames() {
             max_attachment_bytes: Some(25 * 1024 * 1024),
             public_origin: Some("https://chat.example.org".into()),
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -399,6 +407,21 @@ fn golden_gateway_frames() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: Some("0.0.1".into()),
+            run: None,
+        }),
+    );
+    check(
+        "frame_ready_with_run",
+        &ServerFrame::Ready(Ready {
+            protocol: 1,
+            features: vec!["voice.reclaim.v1".into()],
+            user: user(),
+            session_expires_at: datetime!(2026-12-20 10:00:00 UTC),
+            presence: Presence::Online,
+            max_attachment_bytes: None,
+            public_origin: None,
+            server_version: None,
+            run: Some("4f1c8a52-7d0e-4a39-9b1e-2f6d5c3a8e70".into()),
         }),
     );
     check(
@@ -495,7 +518,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::WELCOME_TO_DO),
+        Some(&yapp_protocol::version::APPS_MAKE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -512,6 +535,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
     assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
     assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
+    assert_eq!(yapp_protocol::version::VIDEOS, "videos.v1");
     assert_eq!(yapp_protocol::version::CHANNEL_BANS, "channel.bans.v1");
     assert_eq!(
         yapp_protocol::version::FILES_AND_LINKS,
@@ -519,6 +543,10 @@ fn negotiation() {
     );
     assert_eq!(yapp_protocol::version::TONE, "tone.v1");
     assert_eq!(yapp_protocol::version::WAVES, "waves.v1");
+    assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
+    assert_eq!(yapp_protocol::version::GAMES, "games.v1");
+    assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
+    assert_eq!(yapp_protocol::version::APPS_MAKE, "apps.make.v1");
 }
 
 #[test]
@@ -558,6 +586,8 @@ fn golden_sessions_and_password_change() {
                 code: ErrorCode::WrongPassword,
                 message: "current password is wrong".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -679,6 +709,8 @@ fn golden_invites_and_registration() {
                     code,
                     message: message.into(),
                     limit: None,
+                    user_id: None,
+                    problems: Vec::new(),
                 },
             },
         );
@@ -823,6 +855,7 @@ fn workspace_management_types() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -849,6 +882,7 @@ fn workspace_management_types() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),
@@ -886,6 +920,8 @@ fn workspace_management_types() {
                 code: ErrorCode::NameTaken,
                 message: "a channel with that name exists".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -1131,6 +1167,7 @@ fn presence_types() {
             max_attachment_bytes: None,
             public_origin: None,
             server_version: None,
+            run: None,
         }),
     );
     check(
@@ -1265,6 +1302,7 @@ fn attachment_types() {
         }),
         sticker: false,
         voice: None,
+        video: None,
     };
     let file = AttachmentDto {
         id: AttachmentId::from_uuid(uid(9)),
@@ -1274,6 +1312,7 @@ fn attachment_types() {
         image: None,
         sticker: false,
         voice: None,
+        video: None,
     };
     let mut with_files = message();
     with_files.attachments = vec![photo.clone(), file];
@@ -1311,10 +1350,46 @@ fn voice_message_types() {
             duration_ms: 23_480,
             waveform,
         }),
+        video: None,
     };
     let mut sent = message();
     sent.attachments = vec![voice];
     check("message_with_voice", &sent);
+}
+
+/// A video that plays in the message (`videos.v1`).
+#[test]
+fn video_types() {
+    use yapp_protocol::videos::{VideoCodec, VideoDto};
+    let video = VideoDto {
+        duration_ms: 24_133,
+        width: 1080,
+        height: 1920,
+        codec: VideoCodec::Hevc,
+    };
+    let file = AttachmentDto {
+        id: AttachmentId::from_uuid(uid(8)),
+        name: "beach.mov".into(),
+        size: 18_403_112,
+        content_type: "application/octet-stream".into(),
+        image: None,
+        sticker: false,
+        voice: None,
+        video: Some(video),
+    };
+    let mut sent = message();
+    sent.attachments = vec![file];
+    check("message_with_video", &sent);
+
+    for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+        assert_eq!(serde_json::to_value(codec).unwrap(), codec.as_str());
+    }
+    let newer: VideoCodec = serde_json::from_str("\"av9\"").unwrap();
+    assert_eq!(
+        newer,
+        VideoCodec::Unknown,
+        "still a video, if one we can't play"
+    );
 }
 
 /// What an app from before voice messages makes of one: a file to save, under a name
@@ -1491,6 +1566,17 @@ fn voice_types() {
             self_deaf: false,
         },
     );
+    check(
+        "reclaim_voice_request",
+        &ReclaimVoiceRequest {
+            self_mute: true,
+            self_deaf: false,
+            sharing: Some(yapp_protocol::share::ShareDto {
+                kind: Some(yapp_protocol::share::ShareKind::Window),
+                since: datetime!(2026-12-22 18:00:00 UTC),
+            }),
+        },
+    );
     let muted = VoiceStateDto {
         user_id: alice,
         channel_id: lounge,
@@ -1500,6 +1586,7 @@ fn voice_types() {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     };
     check(
         "join_voice_response",
@@ -1611,6 +1698,7 @@ fn share_types() {
             camera: false,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         }),
     );
     check(
@@ -1646,6 +1734,7 @@ fn camera_types() {
             camera: true,
             muted_by_staff: false,
             terminal: None,
+            aside: None,
         }),
     );
     check(
@@ -1671,6 +1760,8 @@ fn camera_types() {
                 code: ErrorCode::CamerasFull,
                 message: "12 cameras are on in this call: that's as many as a call may have".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -1692,6 +1783,7 @@ fn a_camera_that_is_off_is_left_out() {
         camera: false,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     };
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("camera"), "{text}");
@@ -1803,9 +1895,11 @@ fn voice_host_types() {
             camera: false,
             muted_by_staff: true,
             terminal: None,
+            aside: None,
         }),
     );
     check("rate_limit_voice_host", &RateLimitKind::VoiceHost);
+    check("rate_limit_server_busy", &RateLimitKind::ServerBusy);
     check(
         "error_voice_muted",
         &ErrorBody {
@@ -1813,6 +1907,8 @@ fn voice_host_types() {
                 code: ErrorCode::VoiceMuted,
                 message: "a moderator muted you here until 2026-12-22 15:40".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -1833,6 +1929,9 @@ fn voice_host_types() {
         app_features().contains(&VOICE_HOST),
         "the app says who moved you before your microphone opens"
     );
+    use yapp_protocol::version::VOICE_RECLAIM;
+    assert_eq!(VOICE_RECLAIM, "voice.reclaim.v1");
+    assert!(FEATURES.contains(&VOICE_RECLAIM) && app_features().contains(&VOICE_RECLAIM));
 }
 
 // Terminals shared in calls (`terminal.v1`).
@@ -1857,6 +1956,7 @@ fn terminal_types() {
         camera: false,
         muted_by_staff: false,
         terminal: Some(share),
+        aside: None,
     };
     check(
         "frame_voice_joined_terminal",
@@ -2093,6 +2193,7 @@ fn sticker_types() {
             image: Some(image),
             sticker: true,
             voice: None,
+            video: None,
         },
     );
 }
@@ -2572,6 +2673,8 @@ fn poll_types() {
                 code: ErrorCode::PollClosed,
                 message: "this poll has ended".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -2680,6 +2783,7 @@ fn an_older_servers_ready_has_no_version() {
         panic!("expected ready");
     };
     assert_eq!(ready.server_version, None);
+    assert_eq!(ready.run, None);
 }
 
 #[test]
@@ -2792,6 +2896,8 @@ fn report_types() {
                 code: ErrorCode::Conflict,
                 message: "this report was closed already".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -3005,6 +3111,7 @@ fn keep_the_peace_types() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),
@@ -3246,6 +3353,7 @@ fn golden_welcome() {
             link_cards_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
+            soundboard: false,
             standing: None,
             sections: Vec::new(),
             look: Default::default(),
@@ -3260,6 +3368,8 @@ fn golden_welcome() {
                           can't see them)"
                     .into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -3492,6 +3602,8 @@ fn dm_safety_types_are_frozen() {
                 code: ErrorCode::DmClosed,
                 message: "Bob only takes messages from people they already talk to".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -3813,6 +3925,8 @@ fn friends_types_are_frozen() {
                     code,
                     message: message.into(),
                     limit: None,
+                    user_id: None,
+                    problems: Vec::new(),
                 },
             },
         );
@@ -3891,14 +4005,49 @@ fn direct_call_types() {
             signal: "v=0".into(),
         },
     );
+    check(
+        "frame_call_direct_withdrawn",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Withdrawn,
+        },
+    );
+    check(
+        "frame_call_direct_still_offered",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::StillOffered,
+        },
+    );
     check("rate_limit_call_signals", &RateLimitKind::CallSignals);
 }
 
 #[test]
+fn a_signal_is_never_printed() {
+    use yapp_protocol::direct_calls::CallSignalRequest;
+    let signal = "candidate 192.0.2.7";
+    let request = CallSignalRequest {
+        signal: signal.into(),
+    };
+    let frame = ServerFrame::CallSignal {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        from: UserId::from_uuid(uid(6)),
+        signal: signal.into(),
+    };
+    for shown in [format!("{request:?}"), format!("{frame:#?}")] {
+        assert!(!shown.contains("192.0.2.7"), "{shown}");
+        assert!(shown.contains("<19 bytes>"), "{shown}");
+    }
+}
+
+#[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
-    use yapp_protocol::version::{CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, app_features};
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    use yapp_protocol::version::{
+        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+    };
+    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, VOICE_ASIDE]);
     let named = app_features();
+    assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
@@ -3906,6 +4055,102 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
         .filter(|f| !SERVER_ONLY_FEATURES.contains(f))
         .collect();
     assert_eq!(named, rest, "everything else, in the same order");
+}
+
+#[test]
+fn golden_games() {
+    use yapp_domain::{GameDigest, GameId, GameLabel};
+    use yapp_protocol::games::{GameDto, GameKind, GameListResponse};
+    let label = |text| GameLabel::parse(text).unwrap();
+    let list = GameListResponse {
+        games: vec![GameDto {
+            id: GameId::from_uuid(uid(9)),
+            kind: GameKind::Web,
+            name: label("2048"),
+            maker: label("Gabriele Cirulli"),
+            version: label("478b6ec"),
+            licence: label("MIT"),
+            by_keyboard: true,
+            size: 301_422,
+            digest: GameDigest::parse(&"0f".repeat(32)).unwrap(),
+        }],
+    };
+    check("game_list", &list);
+    let mut newer = serde_json::to_value(&list).unwrap();
+    newer["games"][0]["kind"] = "box".into();
+    let read: GameListResponse = serde_json::from_value(newer).unwrap();
+    assert_eq!(
+        read.games[0].kind,
+        GameKind::Unknown,
+        "one it can leave out"
+    );
+}
+
+#[test]
+fn golden_soundboard() {
+    use yapp_domain::{SoundId, SoundName};
+    use yapp_protocol::soundboard::{
+        EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
+    };
+    let workspace_id = WorkspaceId::from_uuid(uid(2));
+    let sound_id = SoundId::from_uuid(uid(9));
+    let horn = SoundDto {
+        id: sound_id,
+        workspace_id,
+        name: SoundName::parse("Airhorn").unwrap(),
+        emoji: Some(ReactionEmoji::parse("📯").unwrap()),
+        duration_ms: 1_480,
+        created_by: Some(UserId::from_uuid(uid(1))),
+    };
+    let bare = SoundDto {
+        id: SoundId::from_uuid(uid(10)),
+        name: SoundName::parse("Bo's laugh").unwrap(),
+        emoji: None,
+        created_by: None,
+        ..horn.clone()
+    };
+    check(
+        "sound_list",
+        &SoundListResponse {
+            sounds: vec![horn, bare],
+        },
+    );
+    check(
+        "edit_sound_request",
+        &EditSoundRequest {
+            name: SoundName::parse("Horn").unwrap(),
+            emoji: Some(ReactionEmoji::parse("📯").unwrap()),
+        },
+    );
+    check(
+        "set_soundboard_request",
+        &SetSoundboardRequest { enabled: true },
+    );
+    check("play_sound_request", &PlaySoundRequest { sound_id });
+    check(
+        "frame_voice_sound",
+        &ServerFrame::VoiceSound {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            by: UserId::from_uuid(uid(1)),
+            sound_id,
+        },
+    );
+    check(
+        "frame_sounds_changed",
+        &ServerFrame::SoundsChanged { workspace_id },
+    );
+    check("rate_limit_sounds", &RateLimitKind::Sounds);
+    check(
+        "audit_actions_sounds",
+        &[
+            AuditAction::SoundAdded,
+            AuditAction::SoundRenamed,
+            AuditAction::SoundRemoved,
+            AuditAction::SoundboardChanged,
+        ],
+    );
+    assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":"a","x":1}"#).is_err());
+    assert!(serde_json::from_str::<EditSoundRequest>(r#"{"name":" "}"#).is_err());
 }
 
 #[test]
@@ -3966,7 +4211,7 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         ServerFrame::CallSignal {
             channel_id: ChannelId::from_uuid(uid(3)),
             from: UserId::from_uuid(uid(6)),
-            signal: String::new(),
+            signal: "".into(),
         },
     ] {
         let text = serde_json::to_string(&frame).unwrap();
@@ -4044,6 +4289,8 @@ fn golden_passkeys() {
                 code: ErrorCode::PasskeyRefused,
                 message: "that passkey didn't work: start again".into(),
                 limit: None,
+                user_id: None,
+                problems: Vec::new(),
             },
         },
     );
@@ -4845,4 +5092,85 @@ fn golden_channel_events() {
     assert_eq!(EventDay::parse("2027-02-30"), None);
     let day = EventDay::parse("2027-01-08").unwrap();
     assert_eq!(day.to_string(), "2027-01-08");
+}
+
+// Side talk (`voice.aside.v1`).
+
+#[test]
+fn aside_types() {
+    use yapp_protocol::aside::*;
+    let (kim, mira, alex) = (
+        UserId::from_uuid(uid(1)),
+        UserId::from_uuid(uid(6)),
+        UserId::from_uuid(uid(7)),
+    );
+    check(
+        "aside_request",
+        &AsideRequest {
+            to: vec![mira, alex],
+        },
+    );
+    check("aside_talking_request", &AsideTalkingRequest { on: true });
+    check("aside_settings", &AsideSettingsDto { reachable: true });
+    check(
+        "update_aside_settings_request",
+        &UpdateAsideSettingsRequest { reachable: false },
+    );
+    let chosen = AsideDto {
+        to: [alex, mira, alex].into_iter().collect(),
+        talking: false,
+    };
+    let state = |aside| VoiceStateDto {
+        user_id: kim,
+        channel_id: ChannelId::from_uuid(uid(3)),
+        self_mute: false,
+        self_deaf: false,
+        sharing: None,
+        camera: false,
+        muted_by_staff: false,
+        terminal: None,
+        aside,
+    };
+    check(
+        "frame_voice_joined_aside",
+        &ServerFrame::VoiceJoined(state(Some(chosen))),
+    );
+    check(
+        "frame_voice_joined_talking_aside",
+        &ServerFrame::VoiceJoined(state(Some(AsideDto {
+            talking: true,
+            ..chosen
+        }))),
+    );
+    let nobody = serde_json::to_string(&state(None)).unwrap();
+    assert!(!nobody.contains("aside"), "left out when not: {nobody}");
+    check("rate_limit_asides", &RateLimitKind::Asides);
+    check(
+        "error_aside_unreachable",
+        &ErrorBody {
+            error: ErrorDetail {
+                code: ErrorCode::AsideUnreachable,
+                message: "Mira can't be reached aside".into(),
+                limit: None,
+                user_id: Some(mira),
+                problems: Vec::new(),
+            },
+        },
+    );
+}
+
+#[test]
+fn whom_someone_talks_aside_to_is_a_few_people_each_once() {
+    use yapp_protocol::aside::*;
+    let ids: Vec<UserId> = (1..=5).map(|n| UserId::from_uuid(uid(n))).collect();
+    let to: AsideTo = [ids[2], ids[0], ids[2]].into_iter().collect();
+    assert_eq!(to.people().collect::<Vec<_>>(), [ids[0], ids[2]]);
+    assert!(to.has(ids[0]) && !to.has(ids[1]) && !to.is_empty());
+    // From a server that allows more: whoever is cut hears nothing.
+    let list = serde_json::to_string(&ids).unwrap();
+    let cut: AsideTo = serde_json::from_str(&list).unwrap();
+    assert_eq!(cut.people().collect::<Vec<_>>(), ids[..MAX_ASIDE]);
+    let none: AsideTo = serde_json::from_str("[]").unwrap();
+    assert!(none.is_empty());
+    assert!(serde_json::from_str::<AsideRequest>(r#"{"to":[],"room":1}"#).is_err());
 }

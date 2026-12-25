@@ -14,15 +14,14 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
+use yapp_client_core::cache::Timeline;
 use yapp_client_core::commands::{
     BuiltinCommand, Command, Commands, Completion, Enter, Offered, OptionForm, PickedCommand,
     args_of, builtin_commands, complete, name_range, on_enter, unknown_command,
 };
 use yapp_client_core::composer::sources::{app_command_action, builtin_command_action};
 use yapp_client_core::composer::{Action, Effect, Section, Session, Suggesting, Trigger};
-use yapp_client_core::interactions::{
-    FAILED_SHOWN, InteractionState, InteractionTarget, WAIT_FOR_ANSWER,
-};
+use yapp_client_core::interactions::{InteractionState, InteractionTarget};
 use yapp_domain::ChannelId;
 use yapp_protocol::interactions::CommandDto;
 
@@ -139,6 +138,11 @@ mod tests;
 fn is_command(text: &str) -> bool {
     let after = text.trim_start().strip_prefix('/');
     after.is_some_and(|rest| !rest.starts_with(|c: char| c == '/' || c.is_whitespace()))
+}
+
+/// What's said while `bot` needs longer than its first seconds.
+pub(crate) fn working_line(bot: &str) -> String {
+    format!("{bot} is working on it…")
 }
 
 impl Shell {
@@ -489,6 +493,11 @@ impl Shell {
         // With pills, the text is what they say (the draft's place-keepers left out).
         let args =
             (self.composer(target).and_then(|c| c.options.as_ref())).map_or(args, OptionForm::line);
+        // Gone at once, as a message is: the next one can be written, and run, meanwhile.
+        if let Some(composer) = self.composer_mut(target) {
+            composer.drop_command(cx);
+            composer.input.update(cx, |c, cx| c.clear(window, cx));
+        }
         let offset = crate::local_time::offset_minutes();
         let sent = text.to_owned();
         let client = self.client.clone();
@@ -496,40 +505,31 @@ impl Shell {
             client
                 .use_command(channel, &command, &args, options, offset)
                 .await
-                .map(|()| command)
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = job.await;
-            let _ = this.update_in(cx, |s, window, cx| {
+            let _ = this.update(cx, |s, cx| {
+                cx.notify();
                 match result {
-                    Ok(Ok(_)) => {
-                        // Gone once sent, unless you moved on or wrote something else.
-                        let here = s.channel == Some(channel);
-                        if let Some(composer) = s.composer_mut(target)
-                            && here
-                            && composer.draft_text(cx) == sent
-                        {
-                            composer.drop_command(cx);
-                            composer.input.update(cx, |c, cx| c.clear(window, cx));
-                        }
-                        s.redraw_when_interactions_change(cx);
-                    }
+                    Ok(Ok(())) => return s.redraw_when_interactions_change(cx),
                     Ok(Err(e)) => s.show_failure_in(target, "Not sent to the app", &e, cx),
                     Err(e) => s.show_problem_in(target, format!("Not sent to the app: {e}")),
                 }
-                cx.notify();
+                s.put_back_draft(Timeline::Channel(channel), &sent, cx);
             });
         })
         .detach();
     }
 
     /// After using an app: redraw when its answer would be late (it then shows it
-    /// failed), and when that's no longer shown.
+    /// failed), and when that's no longer shown. A bot that says it needs longer moves both.
     pub(crate) fn redraw_when_interactions_change(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let nudge = Duration::from_millis(50);
-            for wait in [WAIT_FOR_ANSWER + nudge, FAILED_SHOWN] {
-                cx.background_executor().timer(wait).await;
+            loop {
+                let next = this.update(cx, |s, _| s.client.next_interaction_change());
+                let Ok(Some(wait)) = next else { return };
+                cx.background_executor().timer(wait + nudge).await;
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
@@ -547,6 +547,9 @@ impl Shell {
             .interaction(&InteractionTarget::Command { channel })?;
         let c = self.theme.colors;
         let (glyph, tone, line) = match shown.state {
+            InteractionState::Waiting if shown.at_work => {
+                (Icon::Pending, c.muted, working_line(&shown.bot))
+            }
             InteractionState::Waiting => (
                 Icon::Pending,
                 c.muted,

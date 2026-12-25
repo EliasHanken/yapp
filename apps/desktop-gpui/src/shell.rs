@@ -17,7 +17,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
 use yapp_client_core::cache::{ChannelSummary, DirectView, Timeline, TimelineView, WorkspaceView};
-use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState, Revealed, format};
+use yapp_client_core::{ClientError, ClientEvent, ClientHandle, ConnectionState, Revealed, format};
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, MessageId, Seq, UserId, WorkspaceId,
 };
@@ -113,6 +113,8 @@ pub(crate) enum ModalKind {
     ChannelEditor,
     SharePicker,
     StartTerminal,
+    Games,
+    Play,
     Camera,
     Forward,
     Report,
@@ -122,6 +124,7 @@ pub(crate) enum ModalKind {
     Welcome,
     KeepOut,
     KeptOut,
+    AddPanel,
     SectionName,
     EventForm,
 }
@@ -132,7 +135,16 @@ pub(crate) struct Modal {
     view: AnyView,
     /// Where it's scrolled to, in a window too low for all of it.
     scroll: ScrollHandle,
+    /// The one it was opened from, which comes back once this is closed. Another dialog
+    /// opened in this one's place takes that one's too.
+    from: Option<Box<LeftOpen>>,
     _sub: Subscription,
+}
+
+/// A modal with another in its place, and what had the keys in it.
+struct LeftOpen {
+    modal: Modal,
+    keys: Option<FocusHandle>,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -174,7 +186,7 @@ pub fn input_colors(t: &Theme) -> InputColors {
 
 pub struct Shell {
     pub(crate) theme: Theme,
-    pub(crate) rt: tokio::runtime::Handle,
+    pub(crate) rt: crate::job::Jobs,
     /// The chat can't be shown (reading the cache failed).
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
@@ -214,13 +226,11 @@ pub struct Shell {
     /// The poll menu's highlight and keys.
     pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
     /// The message whose More menu is open (#166).
-    pub(crate) row_menu: Option<crate::message_row::RowMenu>,
+    pub(crate) row_menu: crate::ui::menu::ContextMenu<crate::message_row::RowMenu>,
     /// The row the keyboard is on (#238), in the channel's list or the thread's.
     pub(crate) row_cursor: Option<crate::message_row::RowCursor>,
     /// Which message list has focus, if one does: its keyboard row shows its bar.
     pub(crate) rows_focused: Option<ComposeTarget>,
-    /// The message menu's highlight and keys.
-    pub(crate) row_menu_keys: crate::ui::menu::MenuState,
     /// On its Remind me page: "Only if nobody replies" is on.
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
@@ -244,9 +254,14 @@ pub struct Shell {
     /// The toast over the page ("Muted #general. Undo").
     pub(crate) toasts: crate::ui::toast::Toasts<Shell>,
     /// The call's details over the voice bar's connection bars.
-    pub(crate) call_details: crate::popover::PopoverToggle,
-    /// The call's report was just copied (cleared when the details open again).
-    pub(crate) call_report_copied: bool,
+    pub(crate) call_details: crate::call_details::CallDetails,
+    /// The call's sounds, and who played what.
+    pub(crate) soundboard: crate::soundboard::Soundboard,
+    /// What's drawn from the call's numbers, made once per draw: a new sample redraws
+    /// only if it changes this.
+    pub(crate) call_figures: crate::call_delay::CallFigures,
+    /// Whose figures the stage has a place for, or with a screen reader, says.
+    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -314,6 +329,8 @@ pub struct Shell {
     invite_over: bool,
     /// Counts a wait under the composer down, and clears it when it's over.
     pub(crate) notice_ticker: Option<Task<()>>,
+    /// Counts down the last seconds alone in a call (`alone.rs`).
+    pub(crate) alone_ticker: Option<Task<()>>,
     /// Redraws while slow mode counts down or a time-out is due to end (beta slice 5b).
     pub(crate) peace_ticker: Option<Task<()>>,
     /// A workspace whose joins spiked, and how many joined: a lockdown is suggested
@@ -350,6 +367,8 @@ pub struct Shell {
     pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
+    /// Which of the drafts' files are pictures that can be shown.
+    pub(crate) draft_pictures: crate::draft_pictures::DraftPictures,
     /// The channel composer's drafts in the channels you're not in (#165).
     pub(crate) parked_drafts: yapp_client_core::composer::Drafts,
     /// GIFs picked to go with the next message, one per channel.
@@ -359,6 +378,8 @@ pub struct Shell {
     pub(crate) sending: HashSet<Timeline>,
     /// The voice message being recorded, listened to or sent.
     pub(crate) voice_messages: crate::voice_message::VoiceMessages,
+    /// The video that plays in a message.
+    pub(crate) video_player: crate::video_message::VideoPlayer,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// The moving pictures here, as far as they've played.
@@ -380,8 +401,11 @@ pub struct Shell {
     pub(crate) room_members: crate::voice_host::RoomMembers,
     /// Someone being dragged to another voice room.
     pub(crate) person_dragging: Option<crate::voice_host::PersonDragging>,
+    /// The call connecting here, and whether to say so yet.
+    pub(crate) connecting: crate::connecting::Connecting,
     /// Someone moved you: the notice that says so.
     pub(crate) moved: crate::moved::MoveNotice,
+    pub(crate) call_lost: Option<crate::call_lost::CallLost>,
     /// The open channel's workspace's apps, for their cards.
     pub(crate) workspace_apps: crate::workspace_apps::WorkspaceApps,
     /// GIF files, in memory only, shared with the picker.
@@ -419,6 +443,8 @@ pub struct Shell {
     pub(crate) answer_card_fade: Option<Task<()>>,
     /// Apps' widgets in each channel opened, for the Details panel (see `app_widgets.rs`).
     pub(crate) channel_widgets: HashMap<ChannelId, Vec<yapp_protocol::widgets::WidgetDto>>,
+    /// The panels bots keep in the open channel, and the one that's open.
+    pub(crate) panels: crate::panels::Panels,
     /// The select on a bot's message whose options are open: the message, its id.
     pub(crate) open_select: Option<(yapp_domain::MessageId, String)>,
     modal: Option<Modal>,
@@ -458,6 +484,8 @@ pub struct Shell {
     pub(crate) enlarged_share: Option<UserId>,
     /// Your camera, as the app tells you why it stopped (see `camera.rs`).
     pub(crate) your_camera: crate::camera::YourCameraNote,
+    /// What of yours in the call ended while the app was out of your sight.
+    pub(crate) ended_unseen: crate::ended_unseen::EndedUnseen,
     /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
     pub(crate) camera_videos: crate::share_video::Videos,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
@@ -502,7 +530,7 @@ impl Shell {
     /// The chat for a signed-in (or fixture) client. Marks `interactive` at the first
     /// paint and then starts the benchmark, if one was asked for.
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         fixture: bool,
         bench: Option<bench::Mode>,
@@ -540,6 +568,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.run_moved_notice(cx);
+                this.run_lost_call_notice(cx);
                 if this.window_active {
                     this.sight_changed(false, cx);
                     crate::motion::refresh(&mut this.motion_checked, cx);
@@ -558,13 +587,15 @@ impl Shell {
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
                 this.mind_voice_message_sight(window, cx);
+                this.mind_video_sight(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 this.camera_put_away(*cx.global(), cx);
-                this.share_sound_put_away(*cx.global(), cx);
+                this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
+                this.pause_video(cx);
                 this.sight_changed(true, cx);
             }),
             cx.observe_global::<crate::screen_lock::TellsOfLocks>(|_, cx| cx.notify()),
@@ -645,11 +676,10 @@ impl Shell {
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
-            row_menu: None,
+            row_menu: crate::ui::menu::ContextMenu::new(cx),
             row_cursor: None,
             rows_focused: None,
             remind_unless_replied: false,
-            row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
             catch_up: crate::catch_up::CatchUp::new(cx),
             composer_focus: cx.focus_handle(),
@@ -661,8 +691,10 @@ impl Shell {
             mute_end_watch: None,
             poll_voters: Default::default(),
             toasts: Default::default(),
-            call_details: Default::default(),
-            call_report_copied: false,
+            call_details: crate::call_details::CallDetails::new(cx),
+            soundboard: Default::default(),
+            call_figures: Default::default(),
+            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -698,6 +730,7 @@ impl Shell {
             welcome_shown: Default::default(),
             invite_over: false,
             notice_ticker: None,
+            alone_ticker: None,
             peace_ticker: None,
             lockdown_suggested: None,
             typing_ticker: None,
@@ -719,6 +752,7 @@ impl Shell {
             command_fetches: Default::default(),
             suggestion_recents: Default::default(),
             channel_widgets: HashMap::new(),
+            panels: crate::panels::Panels::new(cx),
             open_select: None,
             answer_cards_held: false,
             answer_card_fade: None,
@@ -732,10 +766,12 @@ impl Shell {
             actions: None,
             actions_closed_at: None,
             pasted: HashMap::new(),
+            draft_pictures: Default::default(),
             parked_drafts: Default::default(),
             draft_gifs: Default::default(),
             sending: HashSet::new(),
             voice_messages,
+            video_player: Default::default(),
             local_files: HashMap::new(),
             pictures: Default::default(),
             profile_images: ProfileImages::default(),
@@ -747,7 +783,9 @@ impl Shell {
             kept_out_here: Default::default(),
             room_members: Default::default(),
             person_dragging: None,
+            connecting: Default::default(),
             moved: Default::default(),
+            call_lost: None,
             workspace_apps: Default::default(),
             gif_images,
             gif_library,
@@ -776,6 +814,7 @@ impl Shell {
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
+            ended_unseen: Default::default(),
             camera_videos: Default::default(),
             enlarged_camera: None,
             terminals: Default::default(),
@@ -851,7 +890,7 @@ impl Shell {
 
     /// Redraw the open dialog, which reads the client while rendering (Settings' Voice
     /// page, "Restart to update").
-    fn redraw_modal(&self, cx: &mut Context<Self>) {
+    pub(crate) fn redraw_modal(&self, cx: &mut Context<Self>) {
         if let Some(modal) = &self.modal {
             let page = modal.view.entity_id();
             let app: &mut gpui::App = cx;
@@ -897,7 +936,8 @@ impl Shell {
 
     /// Delete this device's session and data, then hand back to the sign-in screen. Also
     /// used when the server ends the session (signed out elsewhere, password changed):
-    /// a device that was signed out remotely keeps nothing.
+    /// a device that was signed out remotely keeps nothing, but for another copy of the
+    /// app that still uses it.
     pub(crate) fn end_session(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.signing_out || self.fixture {
             return;
@@ -905,6 +945,8 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        self.video_player.end(cx);
+        crate::video_message::decoder::sweep();
         self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
@@ -914,9 +956,11 @@ impl Shell {
             .take_if(|modal| matches!(modal.kind, ModalKind::Settings | ModalKind::Camera));
         let job = self.rt.spawn(client.logout());
         cx.spawn(async move |this, cx| {
-            if let Ok(Err(e)) = job.await {
-                eprintln!("yapp-gpui: deleting local data on sign-out failed: {e}");
+            let left = job.await.unwrap_or(Err(ClientError::Closed));
+            if let Err(e) = &left {
+                eprintln!("yapp-gpui: signing out didn't delete everything here: {e}");
             }
+            let notice = crate::leaving::notice(notice, &left);
             let _ = this.update(cx, |_, cx| cx.emit(SignedOut { username, notice }));
         })
         .detach();
@@ -954,6 +998,7 @@ impl Shell {
 
     /// `None`: events were dropped; refresh everything.
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+        self.follow_connecting(cx);
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1041,6 +1086,7 @@ impl Shell {
                 self.forget_unwatched_videos(cx);
                 self.mind_what_is_heard(cx);
                 self.show_events(cx);
+                self.ring_room_bells(cx);
             }
             // The Members button's count is read while rendering; Reports fetches them
             // again, if it's there.
@@ -1078,22 +1124,29 @@ impl Shell {
             // Who is in voice is read while rendering; it may call for a sound. A share
             // that ended isn't watched any more: its last picture goes.
             Some(ClientEvent::VoiceChanged) => {
+                self.follow_time_alone(cx);
                 (self.last_call).observe(self.client.voice_here(), Instant::now());
                 self.tell_if_shut_out(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
+                self.lost_call_follows_voice(cx);
                 self.load_roles_in_voice(cx);
                 self.friends_moved(cx);
+                self.ring_room_bells(cx);
                 // Where you are says whether there's still a way into an event's channel.
                 self.show_events(cx);
                 self.redraw_activity(cx);
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
+                self.sounds_changed(cx);
                 self.terminal_dialog_follows_call(cx);
             }
             Some(ClientEvent::VoiceDisconnected { by, channel_id }) => {
                 self.tell_of_disconnect(by, channel_id, cx);
+            }
+            Some(ClientEvent::CallLostToRestart { channel_id }) => {
+                self.tell_of_lost_call(channel_id, cx);
             }
             // Many times a second: the rings alone are drawn again.
             Some(ClientEvent::SpeakingChanged) => return self.speaking_changed(cx),
@@ -1106,14 +1159,23 @@ impl Shell {
                 self.restart_may_wait(cx);
             }
             // The call details go with the connection bars: a call that ends or loses its
-            // numbers closes them, so they don't come back by themselves next call.
+            // numbers closes them, so they don't come back by themselves next call. A
+            // sample comes every second: drawn again only if what's drawn from it changed
+            // (the bars, the stage's figures), or for the open details' raw numbers.
             Some(ClientEvent::CallStatsChanged) => {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
+                if !self.call_details.is_open() && !self.call_figures_changed() {
+                    return;
+                }
             }
-            // Nothing shows each person's delay yet (fast voice slice 2b).
-            Some(ClientEvent::VoiceDelaysChanged) => {}
+            // Each person's delay, on the stage's tiles and in Call details.
+            Some(ClientEvent::VoiceDelaysChanged) => {
+                if !self.call_figures_changed() {
+                    return;
+                }
+            }
             // Incoming calls (their cards, the stage) and who declined your call are
             // read while rendering; the ring itself is a sound.
             Some(ClientEvent::RingChanged { .. } | ClientEvent::DeclinesChanged { .. }) => {
@@ -1129,16 +1191,61 @@ impl Shell {
                 | ClientEvent::NoiseSuppressionChanged
                 | ClientEvent::EvenVoicesChanged,
             ) => self.redraw_modal(cx),
+            // The room's row reads it while rendering; Settings lists them.
+            Some(ClientEvent::RoomBellsChanged) => {
+                self.ring_room_bells(cx);
+                self.redraw_modal(cx);
+            }
+            // Settings' Sounds page, the call's sounds and a person's menu read it while
+            // rendering.
+            Some(ClientEvent::SoundboardPrefsChanged) => {
+                self.sounds_changed(cx);
+                self.redraw_modal(cx);
+            }
+            Some(ClientEvent::PlaySound(sound)) => {
+                self.play_to_you(sound);
+                return;
+            }
+            Some(ClientEvent::SoundPlayed { by, name }) => self.sound_played(by, name, cx),
+            Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
+            Some(ClientEvent::GamesChanged) => self.games_changed(cx),
+            Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
+            // The core reads your call's anew and says so.
+            Some(ClientEvent::SoundsChanged { workspace_id }) => {
+                if let Some(run) = self
+                    .run_panel()
+                    .filter(|p| p.read(cx).workspace() == workspace_id)
+                {
+                    run.update(cx, |run, cx| run.sounds_changed(cx));
+                }
+                return;
+            }
             Some(ClientEvent::TypingChanged { channel_id }) => self.typing_changed(channel_id, cx),
             // How apps are answering, and their answers only you see, are read while
             // rendering.
             // An answer card may have come: it fades by itself.
-            Some(ClientEvent::InteractionsChanged { .. }) => self.fade_answer_cards(cx),
+            Some(ClientEvent::InteractionsChanged { channel_id }) => {
+                self.fade_answer_cards(cx);
+                self.press_goes_on(channel_id, cx);
+            }
             Some(ClientEvent::WidgetsChanged { channel_id }) => {
                 self.widgets_changed(channel_id, cx)
             }
+            Some(ClientEvent::TakeThere {
+                channel_id,
+                panel,
+                message,
+            }) => return self.take_there(channel_id, &panel, message, cx),
+            Some(ClientEvent::PanelsChanged { channel_id, went }) => {
+                self.panels_changed(channel_id, &went, cx)
+            }
+            Some(ClientEvent::PanelChanged {
+                channel_id,
+                panel,
+                rev,
+            }) => return self.panel_changed(channel_id, &panel, rev, cx),
             Some(ClientEvent::ShareChanged) => {
-                self.your_share.changed(self.client.screen_share());
+                self.your_share_changed();
                 self.restart_may_wait(cx);
             }
             // Many a second: redraws only for a share on screen (it notifies itself).
@@ -1159,7 +1266,7 @@ impl Shell {
             // Your camera's button, tile and voice bar mark are read while rendering; one
             // that stopped by itself says why.
             Some(ClientEvent::CameraChanged) => {
-                self.your_camera.changed(self.client.camera());
+                self.your_camera_changed();
                 // "Restart to update" waits for the call to end.
                 self.redraw_modal(cx);
             }
@@ -1180,7 +1287,10 @@ impl Shell {
                 self.custom_emoji_changed(workspace_id, cx)
             }
             Some(ClientEvent::StickersChanged(which)) => self.stickers_changed(Some(which), cx),
-            Some(ClientEvent::Connection(state)) => self.connection_is(state, cx),
+            Some(ClientEvent::Connection(state)) => {
+                self.connection_is(state, cx);
+                self.sounds_changed(cx);
+            }
             Some(ClientEvent::Renewed) => self.connection_renewed(cx),
             Some(ClientEvent::ChannelsChanged) | None => {
                 if ev.is_none() {
@@ -1202,17 +1312,20 @@ impl Shell {
                 self.mind_what_is_heard(cx);
                 self.channel_people_changed(cx);
                 self.load_levels(cx);
+                self.follow_time_alone(cx);
                 self.observe_sounds(cx);
                 self.tell_of_move(cx);
                 self.notify_rings(cx);
+                self.ring_room_bells(cx);
                 // Events were dropped: your share's news among them, perhaps.
                 if ev.is_none() {
                     self.channel_widgets.clear();
+                    self.panels_after_reconnect(cx);
                     if let Some(channel) = self.channel {
                         self.load_channel_widgets(channel, cx);
                     }
-                    self.your_share.changed(self.client.screen_share());
-                    self.your_camera.changed(self.client.camera());
+                    self.your_share_changed();
+                    self.your_camera_changed();
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
                     self.terminal_dialog_follows_call(cx);
@@ -1239,7 +1352,9 @@ impl Shell {
     /// Reload the channel lists; leave the open channel if it is gone.
     pub(crate) fn channels_changed(&mut self, cx: &mut Context<Self>) {
         let (before, shown) = (self.workspaces.clone(), self.shown_workspace());
+        let managed = self.panels_managed();
         self.reload_workspaces();
+        self.panels_follow_your_rights(managed, cx);
         self.trying_out_ends_with_its_workspace();
         if let Some(ws) = (self.workspaces.iter()).position(|w| Some(w.id) == shown) {
             self.ws_ix = ws;
@@ -1320,6 +1435,10 @@ impl Shell {
     pub(crate) fn show_channel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.gone = None;
         self.deck_follows(channel);
+        // A channel opens on its chat.
+        if self.channel == Some(channel) {
+            self.leave_panel(cx);
+        }
         if self.channel != Some(channel) {
             self.swap_drafts(self.channel, channel, cx);
         }
@@ -1333,6 +1452,7 @@ impl Shell {
         self.answer_cards_held = false;
         self.fade_answer_cards(cx);
         self.load_channel_widgets(channel, cx);
+        self.load_panels(channel, cx);
         if let Some(ws) = self
             .workspaces
             .iter()
@@ -1401,7 +1521,7 @@ impl Shell {
 
     /// Going somewhere else: the menus open belong to what's left or covered.
     pub(crate) fn close_menus(&mut self) {
-        self.row_menu = None;
+        self.row_menu.dismiss();
         self.person_menu.dismiss();
         self.channel_menu.dismiss();
         for menu in [
@@ -1417,6 +1537,7 @@ impl Shell {
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
         // An edit belongs to the channel being left.
         self.editing = None;
+        self.panels.leave();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
         self.let_boxes_rest();
@@ -1556,8 +1677,10 @@ impl Shell {
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
+            Layer::Sounds => self.sounds_open(),
             Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
             Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
+            Layer::AppPanel => self.open_panel().is_some(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.quick_reactions.is_open(),
             Layer::Confirm => self.confirming.is_some(),
@@ -1615,13 +1738,19 @@ impl Shell {
         if self.modal_is(ModalKind::CrashReport) {
             self.crash_answered(crate::crash_sheet::CrashSheetEvent::DontSend, cx);
         }
-        if let Some(modal) = self.modal.take()
-            && modal.kind == ModalKind::AddFriend
-            && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
-        {
-            self.keep_add_friend_answer(dialog, cx);
+        let mut from = None;
+        if let Some(modal) = self.modal.take() {
+            from = modal.from;
+            if modal.kind == ModalKind::AddFriend
+                && let Ok(dialog) = modal.view.downcast::<crate::friends::AddFriendDialog>()
+            {
+                self.keep_add_friend_answer(dialog, cx);
+            }
         }
-        self.focus_where_you_were(window, cx);
+        match from {
+            Some(from) => self.back_to_modal(*from, window, cx),
+            None => self.focus_where_you_were(window, cx),
+        }
         self.mark_seen_if_watching(cx);
         cx.notify();
     }
@@ -1648,11 +1777,39 @@ impl Shell {
         self.card_gives_way(window, cx);
         // The appearance may have changed meanwhile too.
         let theme = self.theme;
+        if let Some(settings) = self.settings_panel() {
+            settings.update(cx, |s, cx| s.set_theme(theme, cx));
+        }
         self.tell_run_panel(cx, |run, cx| {
             run.set_theme(theme, cx);
             run.came_back(window, cx);
         });
         cx.notify();
+    }
+
+    /// Have `open` open a modal from the one that's open, which is back as you left it once
+    /// that's closed, however it is.
+    pub(crate) fn open_from_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let keys = window.focused(cx);
+        let from = (self.put_modal_aside()).map(|modal| LeftOpen { modal, keys });
+        open(self, window, cx);
+        match (&mut self.modal, from) {
+            (Some(opened), from) => opened.from = from.map(Box::new),
+            (None, Some(from)) => self.back_to_modal(from, window, cx),
+            (None, None) => {}
+        }
+    }
+
+    fn back_to_modal(&mut self, from: LeftOpen, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_modal_back(from.modal, window, cx);
+        if let Some(keys) = from.keys {
+            window.focus(&keys, cx);
+        }
     }
 
     /// Show `view` as the modal, focused. `kind` lets the same key close it again.
@@ -1665,11 +1822,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.card_gives_way(window, cx);
+        self.close_menus();
         window.focus(&view.focus_handle(cx), cx);
         self.modal = Some(Modal {
             kind,
             view: view.into(),
             scroll: ScrollHandle::new(),
+            from: None,
             _sub: sub,
         });
         cx.notify();
@@ -1699,6 +1858,7 @@ impl Shell {
         self.retheme_requests(cx);
         self.retheme_friends(cx);
         self.retheme_activity(cx);
+        self.retheme_sounds(cx);
         self.retheme_events(cx);
         self.retheme_terminals(cx);
         cx.notify();
@@ -1803,10 +1963,8 @@ impl Shell {
                 SettingsEvent::SignOut => this.ask_to_sign_out(window, cx),
                 SettingsEvent::Confirm(confirmation) => this.ask(confirmation.clone(), window, cx),
                 SettingsEvent::RestartToUpdate => this.ask_to_restart(window, cx),
-                SettingsEvent::WhatsNew => {
-                    this.close_modal(window, cx);
-                    this.open_whats_new(window, cx);
-                }
+                SettingsEvent::WhatsNew => this.open_from_modal(window, cx, Self::open_whats_new),
+                SettingsEvent::TryAGame => this.try_a_game(window, cx),
                 SettingsEvent::DeletingAccount => this.asking_to_leave(),
                 SettingsEvent::AccountDeletionAsked { notice } => {
                     this.close_modal(window, cx);
@@ -2182,6 +2340,9 @@ impl Shell {
             RunEvent::Call(user) => self.call_person(user, cx),
             // The answer is a toast, which the page would cover.
             RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
+            RunEvent::OpenPanel(channel, key) => {
+                self.open_panel_in(*channel, key.clone(), window, cx)
+            }
             RunEvent::EditChannel(channel) => {
                 self.open_channel_editor_for(*channel, false, window, cx)
             }
@@ -2220,8 +2381,10 @@ impl Shell {
         let pages = crate::settings::find::known_pages(&client);
         let (been, in_composer) = (self.been(), self.composers_actions(cx));
         let here = self.here(&in_composer, cx);
+        let panels = self.panel_entries();
         let overlay = cx.new(|cx| {
             SearchOverlay::new(client, rt, channels, here, theme, window, cx)
+                .with_panels(panels)
                 .with_settings(pages)
                 .with_running(standing)
                 .with_places(been, cx)
@@ -2242,6 +2405,7 @@ impl Shell {
                         None => {}
                     }
                 }
+                SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
@@ -2348,10 +2512,12 @@ impl Shell {
             Command::Saved => self.open_saved(window, cx),
             Command::Pins => self.open_pins(window, cx),
             Command::EditChannel => self.open_channel_editor(false, window, cx),
+            Command::AddPanel => self.add_panel_here(window, cx),
             Command::ToggleMuted => self.toggle_muted(cx),
             Command::MarkWorkspaceRead => self.mark_workspace_read(self.ws_ix, cx),
             Command::ToggleMute => self.toggle_microphone(cx),
             Command::ToggleDeafen => self.toggle_deafen(cx),
+            Command::Sounds => self.open_sounds(window, cx),
             Command::LeaveVoice => self.leave_call(cx),
             Command::OnlyPicture => self.toggle_only_picture(cx),
             Command::CaptureScreen => crate::quick_capture::start(cx),
@@ -2373,6 +2539,7 @@ impl Shell {
             Command::ShareScreen => self.turn_share(false, window, cx),
             Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
+            Command::Games => self.open_games(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
             Command::Theme(choice) => self.set_theme_to(choice, cx),
@@ -2517,7 +2684,7 @@ impl Shell {
         let c = t.colors;
         let update_notice = self.render_update_notice(window, cx);
         self.lit_faces.begin();
-        let card = self.render_user_card(cx);
+        let card = self.render_user_card(window, cx);
         let live_call = self.render_live_call(window, cx);
         let mut rosters = self.voice_rosters(cx);
         let landings = self.landings();
@@ -2555,6 +2722,7 @@ impl Shell {
                         unread: ch.unread,
                         mentions: ch.mentions,
                         muted: ch.muted,
+                        bell: self.client.has_room_bell(ch.id),
                         // A voice room lists who's in it instead.
                         in_call: false,
                         locked: voice::needs_lock(ch),
@@ -2642,6 +2810,7 @@ impl Shell {
                         // Everything in a conversation is to you already.
                         mentions: 0,
                         muted: d.muted,
+                        bell: false,
                         in_call: !self.client.voice_in(d.id).is_empty(),
                         locked: false,
                         person: match d.others.as_slice() {
@@ -2851,6 +3020,7 @@ impl Shell {
             unread,
             mentions,
             muted,
+            bell,
             in_call,
             locked,
             person,
@@ -2878,6 +3048,10 @@ impl Shell {
             format!("{aria}, muted")
         } else {
             aria
+        };
+        let aria = match bell {
+            true => format!("{aria}, tells you when someone's here"),
+            false => aria,
         };
         // Mentions of you show instead of the plain count, in the danger colour.
         let badge = match unread::row_badge(unread, mentions, muted) {
@@ -2911,6 +3085,9 @@ impl Shell {
         }
         if muted {
             row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
+        }
+        if bell {
+            row = row.after_label(icon(Icon::Bell, 12.0, c.muted));
         }
         if let Some(badge) = badge {
             row = row.end(badge);
@@ -3178,8 +3355,16 @@ impl Shell {
             .or_else(|| self.render_only_others_post_note())
     }
 
-    pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.begin_drawing_voice_messages(ComposeTarget::Channel);
+        self.video_player.begin_drawing(ComposeTarget::Channel);
+        if let Some(panel) = self.render_panel(window, cx) {
+            return panel;
+        }
         let t = self.theme;
         if let Some(e) = &self.list_error {
             return empty_state(Icon::Failed, e.clone(), None, &t).into_any_element();
@@ -3235,10 +3420,15 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
         self.follow_joining();
         self.return_keys(window, cx);
+        self.settle_call_details(window, cx);
+        self.make_call_figures();
+        self.look_at_panel(cx);
+        self.go_if_its_here(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -3252,9 +3442,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleActions, window, cx| this.toggle_actions(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(this.writing_in(), cx)),
-            )
+            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| {
+                if this.open_panel().is_some() {
+                    this.go_to_chat(window, cx);
+                }
+                this.pick_files(this.writing_in(), cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ThreadOnLast, window, cx| this.thread_key(window, cx)),
             )
@@ -3291,6 +3484,14 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PrevUnread, window, cx| {
                 this.go_and_write(window, cx, |this, cx| this.step_unread(false, cx))
             }))
+            .on_action(cx.listener(|this, _: &crate::panels::NextTab, window, cx| {
+                this.step_tab(1, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::panels::PreviousTab, window, cx| {
+                    this.step_tab(-1, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenGifs, window, cx| this.toggle_gifs(window, cx)))
             .on_action(
                 cx.listener(|this, _: &LastPlace, window, cx| this.go_to_last_place(window, cx)),
@@ -3326,6 +3527,11 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::call_controls::ToggleDeafen, _, cx| {
                     this.toggle_deafen(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::soundboard::ToggleSounds, window, cx| {
+                    this.toggle_sounds(window, cx)
                 }),
             )
             .on_action(
@@ -3367,7 +3573,9 @@ impl Render for Shell {
                         .collect();
                 self.keep_peace_ticking(cx);
                 let header = self.render_header(cx);
+                let panel_tabs = self.render_panel_tabs(window, cx);
                 let catch_up = self.render_catch_up(cx);
+                let ended_unseen = self.render_ended_unseen(cx);
                 let sharing_bar = self.render_sharing_bar(cx);
                 let your_terminal = self.render_your_terminal(window, cx);
                 let camera_note = self.render_camera_note(cx);
@@ -3436,6 +3644,8 @@ impl Render for Shell {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
+                    // What you write goes to the chat, so its box waits there.
+                    None if self.open_panel().is_some() => (Some(vec![body]), None),
                     None => (Some(vec![body, composer]), None),
                 };
                 let around = (!alone).then(|| {
@@ -3455,6 +3665,7 @@ impl Render for Shell {
                                 cx.listener(|this, _, window, cx| this.leave_page(window, cx)),
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                this.leave_panel(cx);
                                 this.add_files(
                                     ComposeTarget::Channel,
                                     paths.paths().iter().cloned(),
@@ -3467,6 +3678,7 @@ impl Render for Shell {
                             .flex()
                             .flex_col()
                             .children(your_terminal)
+                            .children(ended_unseen)
                             .children(sharing_bar)
                             .children(camera_note)
                             .children(effect_note)
@@ -3503,6 +3715,7 @@ impl Render for Shell {
                                         .children(under_picture)
                                 } else {
                                     d.child(header)
+                                        .children(panel_tabs)
                                         .children(banner)
                                         .children(catch_up)
                                         .children(stage)
@@ -3572,6 +3785,7 @@ impl Render for Shell {
         .children(confirm)
         // Over everything: your microphone waits for you to have seen it.
         .children(self.render_moved(cx))
+        .children(self.render_lost_call(cx))
     }
 }
 
@@ -3622,6 +3836,8 @@ struct SidebarItem {
     mentions: u32,
     /// You muted it: dimmed, and only mentions show.
     muted: bool,
+    /// A voice room you have a bell on: a small bell after its name.
+    bell: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
     /// A private channel whose icon doesn't say so: a small lock after its name.

@@ -49,6 +49,14 @@ webrtc-sys (C++ glue and its cxx bridges):
   turns off. Two counters of the process, changed and read atomically: nothing to set up
   or free, whatever call or factory comes and goes, also as the app quits. Our calls hold
   it from the first one on (`crates/media-livekit/src/arriving.rs`).
+- `playout_source.{h,cpp,rs}` (new): a `PlayoutSourceSlot` on the factory for one sound of
+  the app's own (a `PlayoutSource` in Rust, mono at 48 kHz), one more source in
+  `PlayoutMixer`. So it plays on the call's device and is in the echo canceller's
+  reference, and never in what the microphone captured. While nothing is set there is no
+  source, and the mix is what it was. libwebrtc plays only while a track is received:
+  without one, setting is refused, and we don't start its playout ourselves; the last
+  track to end takes the sound with it. A panic gives silence. `PlayoutMix` is the mixer by
+  itself, for tests. For the soundboard (`docs/plans/2026-12-22-soundboard.md`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
@@ -72,7 +80,9 @@ webrtc-sys (C++ glue and its cxx bridges):
 - `peer_connection.{rs,cpp}`: `RtcConfiguration::audio_jitter_buffer_fast_accelerate`,
   passed to libwebrtc's RTCConfiguration field of that name (NetEq time-stretches
   harder when far over its target). Off unless set; our calls set it while the tuning
-  above is on.
+  above is on. And `RtcConfiguration::max_bundle` (`bundle_policy`, max-bundle): each
+  address is found and listed once, not once for each of a call's eight sections, of which
+  LiveKit (1.14) refuses an offer with too many. Off unless set; our calls set it.
 
 libwebrtc (safe Rust API):
 - `native::capture_processing`: `CaptureProcessor` (the trait) and
@@ -82,9 +92,11 @@ libwebrtc (safe Rust API):
 - `RtcAudioTrack::set_audio_processing_options(AudioSourceOptions)`.
 - `native::playout_processing::PlayoutProcessor` and `OnlyProcessed`, with
   `RtcAudioTrack::set_playout_processor` and `clear_playout_processor`.
+- `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,
+  `clear`; from `PeerConnectionFactoryExt::playout_source()`) and `PlayoutMix`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
-- `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
-  upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
+- `RtcConfiguration::audio_jitter_buffer_fast_accelerate` and `max_bundle` (default
+  false, as upstream), and `PeerConnectionFactoryExt::field_trial(key)`.
 
 Nothing changes for code that doesn't use these: an empty slot, or a track without a
 playout processor, leaves audio as it is unless `OnlyProcessed` is held.
@@ -142,7 +154,7 @@ as one PR. Once a release has it, drop the copies and the `[patch.crates-io]` li
    `PeerConnectionFactoryDependencies::audio_mixer`) in the new libwebrtc's
    headers (`.libwebrtc/<tag>/include/`), and `third_party/opus/src/include/opus.h`,
    then run `cargo test -p yapp-media-livekit --test capture_hook --test playout_hook
-   --test opus_codec --test stats_report` and the noise tests.
+   --test playout_source --test opus_codec --test stats_report` and the noise tests.
    `crates/media-livekit/build.rs` fails the build if the library lost a libopus function
    we call.
 

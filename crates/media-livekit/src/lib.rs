@@ -30,6 +30,10 @@
 //! Everyone equally loud (`even`): each person's voice evened out as it is played, before
 //! it is mixed with the others'.
 //!
+//! Direct connections (`direct`): between two people, a voice can also go straight from
+//! one computer to the other, beside the media server's copy, and each side changes
+//! between the two while both play. Client-core says when.
+//!
 //! Playout (`playout`): on macOS, started again when an output's channel count or
 //! sample rate changes under a call (a Bluetooth headset moving between its music and
 //! call profiles), which libwebrtc's device module mostly doesn't follow by itself.
@@ -66,6 +70,10 @@
 //! a simulcast `camera` track ([`camera`]). Others' cameras are received only while
 //! watched, at the size they're drawn, as shares are.
 //!
+//! Joining fast: what the first call in a run would wait for is done before one
+//! ([`CallEngine::get_ready`]), and signalling's connection is ours, so it can be opened on
+//! the click (`signalling`).
+//!
 //! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
 mod arriving;
@@ -77,6 +85,7 @@ pub mod clips;
 #[cfg(target_os = "macos")]
 mod core_audio;
 mod devices;
+mod direct;
 mod even;
 mod gate;
 mod headless;
@@ -91,12 +100,16 @@ mod reception;
 mod rights;
 mod sent;
 mod share;
+mod signalling;
+pub mod soundboard;
 mod stats;
 mod taking_out;
+pub mod videos;
 
 use std::fmt;
 use std::sync::Arc;
 
+use livekit::rtc_engine::lk_runtime::LkRuntime;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, Camera,
     Connected, DeviceSelection, MediaPass, OpenCamera, PersonVolumes, PreviewRequest, ShareSource,
@@ -108,6 +121,8 @@ pub use headless::{Headless, Hear, Pace, SAMPLE_RATE, SAMPLES_PER_FRAME, Say};
 pub use noise::monitor::{Monitor, MonitorFeed, MonitorPlayback, meter, monitor};
 #[cfg(target_os = "macos")]
 pub use share::{PixelBuffer, pixel_buffer};
+#[cfg(feature = "testing")]
+pub use signalling::trust;
 
 use crate::camera::Cameras;
 use crate::capture::{CameraSource, ScreenSource, TestCamera, TestPattern};
@@ -280,6 +295,24 @@ impl CallEngine for LiveKitEngine {
         })
     }
 
+    fn get_ready(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {
+            let made = tokio::task::spawn_blocking(|| {
+                signalling::make_ready();
+                // Let go of again: the first factory in a process takes libwebrtc a tenth of
+                // a second, those after it a millisecond. Making one touches no audio device:
+                // the platform's audio module is made for a `PlatformAudio` alone
+                // (`AdmProxy::EnsurePlatformAdmCreated`, third_party/webrtc-sys).
+                drop(LkRuntime::instance());
+            });
+            let _ = made.await;
+        })
+    }
+
+    fn expect_call(&self, url: Option<&str>) {
+        signalling::expect_call(url);
+    }
+
     fn connect(
         &self,
         pass: MediaPass,
@@ -298,5 +331,25 @@ impl CallEngine for LiveKitEngine {
                 output,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+
+    use super::*;
+
+    /// Getting ready mustn't make the platform's audio module, which would wake the audio
+    /// system for everyone who signs in: while there's none, the factory knows no devices
+    /// (`AdmProxy::PlayoutDevices`), whatever this machine has.
+    #[tokio::test]
+    async fn getting_ready_makes_no_audio_module() {
+        let held = LkRuntime::instance();
+        LiveKitEngine::devices().get_ready().await;
+        assert_eq!(held.pc_factory().playout_devices(), 0);
+        assert_eq!(held.pc_factory().recording_devices(), 0);
+        assert!(!held.pc_factory().playout_is_initialized());
+        assert!(!held.pc_factory().recording_is_initialized());
     }
 }

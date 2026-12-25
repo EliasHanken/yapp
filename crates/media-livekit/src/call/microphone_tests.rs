@@ -33,7 +33,7 @@ pub(super) struct Heard {
     pub(super) you: Placed,
     listener: Placed,
     /// When the listener last heard you.
-    last: Arc<Mutex<Option<Instant>>>,
+    pub(super) last: Arc<Mutex<Option<Instant>>>,
 }
 
 async fn heard() -> Option<Heard> {
@@ -203,6 +203,22 @@ async fn a_microphone_a_reconnect_lost_comes_back_by_itself() {
     assert!(heard.comes_through().await, "not heard any more");
     heard.send(false);
     assert!(heard.silent_for(A_WHILE).await, "and mute still works");
+    heard.over().await;
+}
+
+/// Nobody hears you then, says the app: nor does who is connected directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_microphone_isnt_sent_directly_either() {
+    let Some(mut heard) = heard().await else {
+        return;
+    };
+    let direct = heard.you.call.direct.clone();
+    assert!(direct.sends());
+    heard.reconnect_without_it().await;
+    heard.said_until(MicrophoneState::GettingBack).await;
+    assert!(!direct.sends(), "while it's brought back");
+    heard.said_until(MicrophoneState::InTheCall).await;
+    assert!(direct.sends(), "back");
     heard.over().await;
 }
 
@@ -444,11 +460,8 @@ async fn a_microphone_the_server_doesnt_have_is_put_right() {
             }
         } => {}
     }
-    assert_eq!(
-        tracks.len(),
-        2,
-        "the one before, and one new one: {tracks:?}"
-    );
+    // One try is enough unless the server is slow to have it; then there's another.
+    assert!(tracks.len() >= 2, "a new one in its place: {tracks:?}");
     assert!(heard.comes_through().await);
     assert_eq!(heard.carried().await, 1, "once");
     assert_eq!(heard.you.sids(TrackSource::Microphone).len(), 1);

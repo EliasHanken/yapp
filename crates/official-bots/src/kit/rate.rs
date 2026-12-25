@@ -30,7 +30,8 @@ impl Used {
         (self.much - back).max(0.0)
     }
 
-    fn has_room(&self, rate: &Rate) -> bool {
+    /// Whether one can be taken.
+    pub fn has_room(&self, rate: &Rate) -> bool {
         self.now(rate) + 1.0 <= rate.most
     }
 
@@ -46,6 +47,12 @@ impl Used {
             self.take(rate);
         }
         room
+    }
+
+    /// One that was taken wasn't used.
+    pub fn give_back(&mut self, rate: &Rate) {
+        self.much = (self.now(rate) - 1.0).max(0.0);
+        self.at = Some(Instant::now());
     }
 
     /// How long until there's room.

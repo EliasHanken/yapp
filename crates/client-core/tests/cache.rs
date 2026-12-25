@@ -116,6 +116,7 @@ async fn fixture_in(dir: tempfile::TempDir) -> Fx {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -206,6 +207,25 @@ async fn a_pending_row_shows_you_as_you_are_now() {
         Some(now),
         "and the cache keeps it"
     );
+}
+
+/// A list asked for before someone changed has them as they were: it takes nothing back.
+#[tokio::test]
+async fn an_older_list_doesnt_undo_a_change() {
+    let f = fixture().await;
+    let named = |name: &str| UserDto {
+        display_name: name.into(),
+        ..f.me.clone()
+    };
+    let name = || f.cache.user(f.me.id).unwrap().unwrap().display_name;
+    let before = std::time::Instant::now();
+    f.cache.store_user(named("New")).await.unwrap();
+    let learned = f.cache.learn_users(vec![named("Old")], before).await;
+    assert_eq!((learned.unwrap(), name()), (Vec::new(), "New".into()));
+
+    let after = std::time::Instant::now();
+    let learned = f.cache.learn_users(vec![named("Newer")], after).await;
+    assert_eq!((learned.unwrap(), name()), (vec![f.me.id], "Newer".into()));
 }
 
 /// Until the cache knows you, the copy you signed in with stands in.
@@ -701,6 +721,7 @@ async fn upsert_removing_channel_purges_its_messages() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -760,6 +781,7 @@ async fn a_mute_whose_time_has_passed_reads_as_none() {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 sections: Vec::new(),
                 look: Default::default(),
@@ -896,7 +918,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
         .await
         .unwrap();
     let Fx { _dir, cache, x, .. } = f;
-    drop(cache);
+    cache.close().await;
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         // Back to the v16 shape: no live-rows index, and no threads (v18, v19).
@@ -940,7 +962,7 @@ async fn a_v16_cache_gains_the_live_rows_index() {
         .unwrap();
     }
     let cache = Cache::open(&path).unwrap();
-    drop(cache);
+    cache.close().await;
     let c = rusqlite::Connection::open(&path).unwrap();
     let indexed: i64 = c
         .query_row(
@@ -1144,7 +1166,7 @@ async fn a_v2_cache_upgrades_to_the_latest_keeping_unsent_messages() {
         .await
         .unwrap();
     let Fx { _dir, cache, x, .. } = f;
-    drop(cache);
+    cache.close().await;
     {
         // Back to the v2 shape: every channel in a workspace, no direct_members.
         let c = rusqlite::Connection::open(&path).unwrap();
@@ -1505,7 +1527,7 @@ async fn a_channel_whose_components_were_lost_is_fetched_again() {
     let Fx {
         _dir, cache, x, y, ..
     } = f;
-    drop(cache);
+    cache.close().await;
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         c.execute(
@@ -1633,6 +1655,7 @@ async fn a_draft_is_kept_per_channel_until_cleared_or_the_channel_goes() {
         link_cards_off: false,
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: None,
         sections: Vec::new(),
         look: Default::default(),
@@ -1770,8 +1793,8 @@ async fn a_poll_keeps_your_picks_and_its_newest_counts() {
     assert!(v.is_empty() || v.rows(0..1).unwrap()[0].poll.is_none());
 }
 
-/// What logout deletes before it removes the files: if they can't be removed, or an
-/// offline handle leaves them, nothing of the account's friends is left in them.
+/// What logout deletes if it can't remove the files: nothing of the account's friends is
+/// left in them.
 #[tokio::test]
 async fn deleting_everything_forgets_friends_too() {
     let f = fixture().await;
@@ -1785,7 +1808,7 @@ async fn deleting_everything_forgets_friends_too() {
     };
     f.cache.store_friends(Some(&lists)).await.unwrap();
     assert_eq!(f.cache.friends().unwrap(), Some(lists));
-    f.cache.delete_all().await.unwrap();
+    Cache::empty(&f._dir.path().join("c.sqlite3")).unwrap();
     assert_eq!(f.cache.friends().unwrap(), None);
 }
 
@@ -1893,6 +1916,7 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
         image: None,
         sticker: false,
         voice,
+        video: None,
     };
     let known = VoiceDto {
         duration_ms: 2_000,
@@ -1911,7 +1935,7 @@ async fn a_channel_with_voice_messages_kept_as_plain_files_is_fetched_again() {
     let Fx {
         _dir, cache, x, y, ..
     } = f;
-    drop(cache);
+    cache.close().await;
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(BEFORE_VOICE_PLAYED)
@@ -1940,7 +1964,7 @@ async fn unreadable_files_do_not_stop_the_update_for_voice_messages() {
         let Fx {
             _dir, cache, x, y, ..
         } = f;
-        drop(cache);
+        cache.close().await;
         let conn = rusqlite::Connection::open(&path).unwrap();
         let set = "UPDATE messages SET attachments = ?1 WHERE seq = ?2 AND channel_id = ?3";
         let plain = r#"[{"name": "Voice message.ogg"}]"#;
@@ -1983,6 +2007,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
         sections: Vec::new(),
         kept_out: Vec::new(),
         tone: Default::default(),
+        soundboard: false,
         standing: Some(StandingDto {
             level: Level::Staff,
             switches: vec![Switch::InvitePeople],
@@ -1994,12 +2019,12 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     let kept = |cache: &Cache| cache.workspaces(UserId::new(), "me").unwrap()[0].standing;
     let cache = open();
     cache.upsert_directory(list.clone(), vec![]).await.unwrap();
-    drop(cache);
+    cache.close().await;
     let cache = open();
     let me = kept(&cache);
     assert_eq!((me.role(), me.level()), (Role::Moderator, Level::Staff));
     assert!(me.may(Power::ManageInvites) && !me.may(Power::TimeOut));
-    drop(cache);
+    cache.close().await;
 
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
@@ -2013,7 +2038,7 @@ async fn where_you_stand_is_kept_and_an_older_cache_goes_by_the_role() {
     drop(c);
     let cache = open();
     assert_eq!(kept(&cache), Standing::before_roles(Role::Moderator));
-    drop(cache);
+    cache.close().await;
 
     // A row that can't be read keeps nobody from their messages: neither while the cache
     // is brought up to date nor after.

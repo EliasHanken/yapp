@@ -19,8 +19,8 @@
 # Environment:
 #   YAPP_SIGN_IDENTITY    the Developer ID Application identity (not needed for --dry-run)
 #   YAPP_NOTARY_PROFILE   the notarytool keychain profile (default: yapp-notary)
-#   YAPP_RELEASE_BINARY   bundle this binary, and the yapp-term beside it, instead of
-#                         building (--dry-run only: the offline checks)
+#   YAPP_RELEASE_BINARY   bundle this binary, and the yapp-term, yapp-game and
+#                         yapp-panel beside it, instead of building (--dry-run only: the offline checks)
 #   YAPP_RELEASE_OUT      where to put everything (default: target/release-macos)
 #   YAPP_UPDATE_SOURCE    where the app looks for updates (https, ends in /); needed
 #                         for a real release
@@ -147,6 +147,8 @@ echo "==> build ($version, $arch)"
 if [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
     binary=$YAPP_RELEASE_BINARY
     helper=$(dirname "$binary")/yapp-term
+    game=$(dirname "$binary")/yapp-game
+    panel=$(dirname "$binary")/yapp-panel
     dsym=''
 else
     # What ships uses Metal shaders compiled at build time, which needs Xcode's Metal
@@ -162,10 +164,17 @@ else
     scripts/libwebrtc.sh >/dev/null
     [ ${#build_env[@]} -gt 0 ] || echo "note: built without an update source: this app won't check for updates" >&2
     nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" ${build_env[@]+"${build_env[@]}"} \
-        cargo build --profile dist --locked -p yapp-gpui -p yapp-term ${features[@]+"${features[@]}"}
-    binary=target/dist/yapp-gpui
+        cargo build --profile dist --locked -p yapp-desktop -p yapp-term ${features[@]+"${features[@]}"}
+    # By itself: built together, the app would get parts of crates only the web view needs.
+    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
+        cargo build --profile dist-game --locked -p yapp-game
+    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
+        cargo build --profile dist-panel --locked -p yapp-panel --bin yapp-panel
+    binary=target/dist/yapp-desktop
     helper=target/dist/yapp-term
-    dsym=target/dist/yapp-gpui.dSYM
+    game=target/dist-game/yapp-game
+    panel=target/dist-panel/yapp-panel
+    dsym=target/dist/yapp-desktop.dSYM
 fi
 
 echo "==> bundle"
@@ -174,11 +183,20 @@ mkdir -p "$app/Contents/MacOS"
 cp "$binary" "$app/Contents/MacOS/yapp-gpui"
 # Shares a terminal in a call; people start it in their own terminal.
 cp "$helper" "$app/Contents/MacOS/yapp-term"
+# A web game's window; only the app starts it.
+cp "$game" "$app/Contents/MacOS/yapp-game"
+# Keeps a person's panel going; the app copies it to its data folder, and people start that.
+cp "$panel" "$app/Contents/MacOS/yapp-panel"
+for program in "$app"/Contents/MacOS/*; do
+    # What the game window's `trial` feature says as it starts (apps/game-window).
+    ! grep -q "yapp-game: a trial, never for a release" "$program" \
+        || { echo "$program is a trial build of the game window" >&2; exit 1; }
+done
 sed "s/@@VERSION@@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 [ "$bundle_id" != dev.yapp.desktop.dev ] || { echo "the release must not use the dev bundle id" >&2; exit 1; }
-for usage in NSMicrophoneUsageDescription NSCameraUsageDescription; do
+for usage in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNetworkUsageDescription; do
     plutil -extract "$usage" raw "$app/Contents/Info.plist" >/dev/null \
         || { echo "Info.plist has no $usage" >&2; exit 1; }
 done
@@ -199,6 +217,8 @@ sign_args=(--force --options runtime --sign "$identity")
 [ "$dry_run" = yes ] || sign_args=(--timestamp "${sign_args[@]}")
 # What is inside comes first. It needs no microphone and no camera, so no entitlements.
 codesign "${sign_args[@]}" --identifier dev.yapp.desktop.term "$app/Contents/MacOS/yapp-term"
+codesign "${sign_args[@]}" --identifier dev.yapp.desktop.game "$app/Contents/MacOS/yapp-game"
+codesign "${sign_args[@]}" --identifier dev.yapp.desktop.panel "$app/Contents/MacOS/yapp-panel"
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signed_entitlements=$(codesign --display --entitlements - --xml "$app" 2>/dev/null)
@@ -206,7 +226,7 @@ for entitlement in com.apple.security.device.audio-input com.apple.security.devi
     grep -q "$entitlement" <<<"$signed_entitlements" \
         || { echo "the signature doesn't carry $entitlement" >&2; exit 1; }
 done
-for signed in "$app" "$app/Contents/MacOS/yapp-term"; do
+for signed in "$app" "$app"/Contents/MacOS/yapp-{term,game,panel}; do
     grep -q 'flags=.*runtime' <<<"$(codesign --display --verbose=2 "$signed" 2>&1)" \
         || { echo "the signature of $signed isn't under the hardened runtime" >&2; exit 1; }
 done
@@ -220,7 +240,12 @@ step xcrun stapler validate "$app"
 step spctl --assess -vv --type execute "$app"
 
 echo "==> DMG"
-hdiutil create -quiet -volname YAPP -srcfolder "$app" -ov -format UDZO "$out/$name.dmg"
+# macOS sometimes has the image busy for a moment; the app beside it took a quarter of an hour.
+for try in 1 2 3; do
+    ! hdiutil create -volname YAPP -srcfolder "$app" -ov -format UDZO "$out/$name.dmg" || break
+    [ "$try" -lt 3 ] || { echo "error: no DMG after $try tries" >&2; exit 1; }
+    sleep $((try * 5))
+done
 step codesign --force --timestamp --sign "$identity" "$out/$name.dmg"
 notarize "$out/$name.dmg"
 step xcrun stapler staple "$out/$name.dmg"

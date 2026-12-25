@@ -9,9 +9,9 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
-    FEATURES_HEADER, FORUM, FRIENDS, INBOX, MODERATION, ONBOARDING, PASSKEYS, PROFILE_EXTRAS,
-    ROLES, ROOMS, SECTIONS, TERMINAL, THREADS, TWO_FACTOR, VOICE_HOST, VOICE_PING, WELCOME,
-    WELCOME_TO_DO, header_names,
+    FEATURES_HEADER, FORUM, FRIENDS, GAMES, INBOX, MODERATION, ONBOARDING, PASSKEYS,
+    PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
+    VOICE_HOST, VOICE_PING, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,8 +59,14 @@ pub struct ClientFeatures {
     /// `channel.bans.v1`: it keeps people out of channels, and says where someone keeps
     /// you out.
     pub channel_bans: bool,
+    /// `soundboard.v1`: it lists and plays a workspace's sounds.
+    pub soundboard: bool,
+    /// `games.v1`: it lists the server's games and plays them in a window of their own.
+    pub games: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
     pub terminals: bool,
+    /// `voice.aside.v1`: it may talk aside to people in a call, and be talked to.
+    pub asides: bool,
     /// `passkeys.v1`: it can add passkeys and sign in with one.
     pub passkeys: bool,
     /// `roles.v1`: it knows custom roles, and goes by where someone stands.
@@ -73,6 +79,8 @@ pub struct ClientFeatures {
     pub channel_access: bool,
     /// `welcome.v2`: it shows the welcome page to someone new, once.
     pub welcome_to_do: bool,
+    /// `voice.reclaim.v1`: it takes its seat in a call back after a restart.
+    pub voice_reclaim: bool,
 }
 
 impl ClientFeatures {
@@ -102,13 +110,17 @@ impl ClientFeatures {
             voice_host: named(VOICE_HOST),
             rooms: named(ROOMS),
             channel_bans: named(CHANNEL_BANS),
+            soundboard: named(SOUNDBOARD),
+            games: named(GAMES),
             terminals: named(TERMINAL),
+            asides: named(VOICE_ASIDE),
             passkeys: named(PASSKEYS),
             roles: named(ROLES),
             events: named(EVENTS),
             sections: named(SECTIONS),
             channel_access: named(CHANNEL_ACCESS),
             welcome_to_do: named(WELCOME_TO_DO),
+            voice_reclaim: named(VOICE_RECLAIM),
         }
     }
 }

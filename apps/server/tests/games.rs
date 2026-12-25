@@ -1,0 +1,233 @@
+//! Games (`games.v1`, ADR-0021): only the server's own command offers one, everyone signed in
+//! can fetch it, and what they get is what was approved.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "support/mod.rs"]
+mod support;
+
+use std::path::Path;
+
+use reqwest::{Response, StatusCode};
+use sqlx::PgPool;
+use support::{Ctx, error_code};
+use yapp_domain::MAX_GAMES;
+use yapp_protocol::games::{GameDto, GameListResponse};
+use yapp_server::app::Config;
+use yapp_server::games::operator;
+use yapp_server::storage::ObjectStore;
+use yapp_web_game::package::{Package, digest};
+use yapp_web_game::page::RULES;
+
+/// A server, and what its operator has: the database and the files.
+struct Here {
+    c: Ctx,
+    store: ObjectStore,
+    objects: tempfile::TempDir,
+}
+
+impl Here {
+    async fn new(pool: PgPool) -> Here {
+        let objects = tempfile::tempdir().unwrap();
+        let config = Config {
+            objects_dir: objects.path().to_owned(),
+            ..Config::default()
+        };
+        Here {
+            c: Ctx::with_config(pool, config).await,
+            store: ObjectStore::local(objects.path()),
+            objects,
+        }
+    }
+
+    async fn add(&self, folder: &Path) -> anyhow::Result<operator::Added> {
+        operator::add(&self.c.pool, &self.store, folder).await
+    }
+
+    async fn get(&self, token: &str, path: &str) -> Response {
+        let request = self.c.http.get(self.c.url(path)).bearer_auth(token);
+        let request = request.header("yapp-features", "games.v1");
+        request.send().await.unwrap()
+    }
+
+    async fn games(&self, token: &str) -> Vec<GameDto> {
+        let r = self.get(token, "/v1/games").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json::<GameListResponse>().await.unwrap().games
+    }
+
+    async fn fetch(&self, token: &str, game: &GameDto) -> Response {
+        let path = format!("/v1/games/{}/packages/{}", game.id, game.digest);
+        self.get(token, &path).await
+    }
+
+    /// How many files the server keeps.
+    fn kept(&self) -> usize {
+        let Ok(shards) = std::fs::read_dir(self.objects.path().join("objects")) else {
+            return 0;
+        };
+        let files = |shard: std::fs::DirEntry| std::fs::read_dir(shard.path()).unwrap().count();
+        shards.map(|shard| files(shard.unwrap())).sum()
+    }
+}
+
+fn game(name: &str, version: &str, page: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let note =
+        format!("name = {name:?}\nmaker = \"Ada\"\nversion = {version:?}\nlicence = \"MIT\"\n");
+    std::fs::write(dir.path().join(operator::NOTE), note).unwrap();
+    std::fs::write(dir.path().join("index.html"), page).unwrap();
+    dir
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn everyone_gets_the_approved_game(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    assert_eq!(here.games(&bob).await, []);
+
+    let folder = game("Snake", "1", "<p>one");
+    std::fs::write(folder.path().join("setup.sh"), "x").unwrap();
+    let added = here.add(folder.path()).await.unwrap();
+    assert_eq!((added.files, added.instead_of), (1, None));
+    assert_eq!(added.left_out, ["setup.sh"], "the note isn't news");
+
+    let games = here.games(&bob).await;
+    let [snake] = &games[..] else {
+        panic!("{games:?}")
+    };
+    assert_eq!(
+        (snake.name.as_str(), snake.maker.as_str()),
+        ("Snake", "Ada")
+    );
+    assert!(!snake.by_keyboard, "only where someone tried");
+    assert_eq!(snake.digest.as_str(), added.digest);
+
+    let r = here.fetch(&bob, snake).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let type_ = r.headers()["content-type"].to_str().unwrap().to_owned();
+    assert_eq!(type_, "application/octet-stream", "never a page");
+    let bytes = r.bytes().await.unwrap().to_vec();
+    assert_eq!(
+        (bytes.len() as u64, digest(&bytes)),
+        (snake.size, added.digest)
+    );
+    let package = Package::read(bytes, &RULES).unwrap();
+    assert_eq!(package.file("index.html").unwrap(), b"<p>one");
+    assert_eq!(package.file(operator::NOTE), None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_version_takes_the_old_ones_place(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(game("Snake", "1", "<p>one").path()).await.unwrap();
+    let old = here.games(&bob).await.remove(0);
+
+    let added = here.add(game("SNAKE", "2", "<p>two").path()).await.unwrap();
+    assert_eq!(added.instead_of.as_deref(), Some("1"));
+    let games = here.games(&bob).await;
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].id, old.id, "what it kept is filed under its id");
+    assert_eq!(games[0].version.as_str(), "2");
+    assert_eq!(here.fetch(&bob, &games[0]).await.status(), StatusCode::OK);
+    let gone = here.fetch(&bob, &old).await;
+    assert_eq!(
+        gone.status(),
+        StatusCode::NOT_FOUND,
+        "never the new under the old digest"
+    );
+    assert_eq!(here.kept(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn another_makers_game_doesnt_get_the_name_and_its_saves(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(game("Snake", "1", "<p>one").path()).await.unwrap();
+    let before = here.games(&bob).await;
+    let other = game("Snake", "2", "<p>other");
+    let note = other.path().join(operator::NOTE);
+    let text = std::fs::read_to_string(&note).unwrap();
+    std::fs::write(&note, text.replace("Ada", "Eve")).unwrap();
+    let e = here.add(other.path()).await.unwrap_err();
+    assert!(e.to_string().contains("by Ada"), "{e}");
+    assert_eq!(here.games(&bob).await, before);
+    assert_eq!(here.kept(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_removed_game_is_gone(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(game("Snake", "1", "<p>one").path()).await.unwrap();
+    let snake = here.games(&bob).await.remove(0);
+    let remove = async |name| {
+        operator::remove(&here.c.pool, &here.store, name)
+            .await
+            .unwrap()
+    };
+    assert_eq!(remove("Snail").await, None);
+    assert_eq!(remove("snake").await, Some(snake.id));
+    assert_eq!(here.games(&bob).await, []);
+    assert_eq!(
+        here.fetch(&bob, &snake).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(here.kept(), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_for_people_signed_in_with_an_app_that_knows_games(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let bob = here.c.login("bob").await;
+    here.add(game("Snake", "1", "<p>one").path()).await.unwrap();
+    let snake = here.games(&bob).await.remove(0);
+    let package = format!("/v1/games/{}/packages/{}", snake.id, snake.digest);
+    for path in ["/v1/games", package.as_str()] {
+        assert_eq!(
+            here.get("nobody", path).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let old_app = here.c.get(&bob, path).await;
+        assert_eq!(old_app.status(), StatusCode::NOT_FOUND);
+        assert_eq!(error_code(old_app).await, "unknown_endpoint");
+    }
+    let odd = format!("/v1/games/{}/packages/..%2f..%2fsecret", snake.id);
+    assert_eq!(here.get(&bob, &odd).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_makes_no_game_changes_nothing(pool: PgPool) {
+    let here = Here::new(pool).await;
+    let no_page = game("Snake", "1", "");
+    std::fs::remove_file(no_page.path().join("index.html")).unwrap();
+    let no_note = game("Snake", "1", "x");
+    std::fs::remove_file(no_note.path().join(operator::NOTE)).unwrap();
+    let odd_name = game("Sna\u{202e}ke", "1", "x");
+    let more = game("Snake", "1", "x");
+    let note = more.path().join(operator::NOTE);
+    let text = std::fs::read_to_string(&note).unwrap() + "internet = true\n";
+    std::fs::write(&note, text).unwrap();
+    for folder in [&no_page, &no_note, &odd_name, &more] {
+        assert!(here.add(folder.path()).await.is_err());
+    }
+    assert_eq!(here.kept(), 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_offers_so_many(pool: PgPool) {
+    let here = Here::new(pool).await;
+    for i in 0..MAX_GAMES {
+        here.add(game(&format!("Game {i}"), "1", "x").path())
+            .await
+            .unwrap();
+    }
+    let e = here
+        .add(game("One more", "1", "x").path())
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("remove one first"), "{e}");
+    assert_eq!(here.kept(), MAX_GAMES, "nothing of the one refused");
+    let newer = here.add(game("Game 7", "2", "y").path()).await.unwrap();
+    assert_eq!(newer.instead_of.as_deref(), Some("1"));
+}

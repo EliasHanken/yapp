@@ -24,8 +24,15 @@ pub(crate) type Found = crate::paged::find::Found<SettingsTab>;
 
 /// Under Voice's Advanced, which opens for it.
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
+pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
+/// Whether YAPP stays by the clock, where it can.
+pub(crate) const STAYS: &str = "Keep running when I close the window";
+/// On Sounds, where the server has one.
+pub(super) const SOUNDBOARD: &str = "Soundboard";
+/// On Notifications, while you have any.
+pub(super) const ROOM_BELLS: &str = "Bells on voice rooms";
 
 /// The settings pages there are for you before Settings opens and asks the server, for
 /// ⌘K. The rest (invites, rate limits, AI tools) are found once it's open.
@@ -97,6 +104,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             ),
             ("Mode", "push to talk ptt open mic key hotkey shortcut"),
             (
+                LEAVE_WHEN_ALONE,
+                "call empty room hang up disconnect automatic idle afk forgotten nobody stay",
+            ),
+            (
                 SENSITIVITY,
                 "threshold gate cut off automatic manual activity mic",
             ),
@@ -123,6 +134,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
         SettingsTab::Sounds => &[
             ("Play sounds", "mute silence off effects"),
             ("Volume", "louder quieter loud quiet"),
+            (
+                SOUNDBOARD,
+                "effects memes funny people play call turn off mute",
+            ),
             ("Calls", "ring ringtone ringing sound"),
             ("People in your call", "join leave sound"),
             ("Your voice", "mute unmute deafen join leave sound"),
@@ -138,6 +153,14 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "preview hide content private",
             ),
             ("Calls", "ring ringing incoming notifications alerts"),
+            (
+                ROOM_BELLS,
+                "tell me when someone's here is in channel joins empty turn off",
+            ),
+            (
+                STAYS,
+                "background tray taskbar icon clock minimize quit exit",
+            ),
         ],
         SettingsTab::Privacy => &[
             (
@@ -145,6 +168,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 "dm direct messages strangers requests block",
             ),
             ("Who can send me friend requests", "add strangers"),
+            (
+                super::direct_calls::NAME,
+                "peer to peer p2p ip address calls voice network location",
+            ),
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
         SettingsTab::About => &[
@@ -180,15 +207,24 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         // Without a camera of yours, others' still show.
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),
+        (SettingsTab::Sounds, SOUNDBOARD) => client.server_has_soundboard(),
+        (SettingsTab::Notifications, ROOM_BELLS) => {
+            !super::notifications::room_bells(client).is_empty()
+        }
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
+        (SettingsTab::Privacy, super::direct_calls::NAME) => client.server_has_direct_calls(),
         _ => true,
     }
 }
 
 /// Whether the search offers it: it's there ([`available`]), in the app as it runs now too.
 pub(crate) fn offered(client: &ClientHandle, tab: SettingsTab, name: &str, cx: &App) -> bool {
-    let running = name != QUICK_CAPTURE || crate::quick_capture::available(cx);
+    let running = match name {
+        QUICK_CAPTURE => crate::quick_capture::available(cx),
+        STAYS => crate::staying::offered(cx),
+        _ => true,
+    };
     running && available(client, tab, name)
 }
 

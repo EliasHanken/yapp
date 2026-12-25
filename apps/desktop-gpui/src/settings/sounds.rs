@@ -6,13 +6,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
     px,
 };
-use yapp_client_core::{SoundGroup, SoundPrefs};
+use yapp_client_core::{SoundGroup, SoundPrefs, SoundboardPrefs};
 
 use super::check::Check;
-use super::{SettingsEvent, SettingsPanel, choice_card, helper_text};
+use super::{SettingsEvent, SettingsPanel, SettingsTab, choice_card, helper_text};
 use crate::errors;
 use crate::icons::Icon;
-use crate::settings::find::Findable as _;
+use crate::settings::find::{Findable as _, SOUNDBOARD, available};
 use crate::sounds::Sound;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
@@ -20,10 +20,20 @@ use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
 /// The volume steps offered, as the setting's 0–100.
-const VOLUMES: [(u8, &str); 4] = [(25, "Quiet"), (50, "Low"), (75, "Medium"), (100, "Full")];
+pub(crate) const VOLUMES: [(u8, &str); 4] =
+    [(25, "Quiet"), (50, "Low"), (75, "Medium"), (100, "Full")];
+
+/// What the volume steps set.
+#[derive(Clone, Copy)]
+enum VolumeOf {
+    /// The app's own sounds.
+    App,
+    /// Those people play in a call.
+    Soundboard,
+}
 
 /// The step to show as chosen: the nearest to `volume` (a stored value may be any).
-fn volume_step(volume: u8) -> u8 {
+pub(crate) fn volume_step(volume: u8) -> u8 {
     VOLUMES
         .iter()
         .map(|(v, _)| *v)
@@ -97,19 +107,54 @@ impl SettingsPanel {
         )
     }
 
-    fn render_volume(&self, prefs: SoundPrefs, cx: &mut Context<Self>) -> AnyElement {
+    fn save_soundboard(
+        &mut self,
+        change: impl FnOnce(&mut SoundboardPrefs),
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.client.change_soundboard_prefs(change);
+        self.sounds_result = (saved.err()).map(|e| errors::user_message(&e, "this device"));
+        cx.notify();
+    }
+
+    fn save_volume(&mut self, of: VolumeOf, volume: u8, cx: &mut Context<Self>) {
+        match of {
+            VolumeOf::App => {
+                let prefs = SoundPrefs {
+                    volume,
+                    ..self.client.sound_prefs()
+                };
+                self.save_sounds(prefs, cx);
+            }
+            VolumeOf::Soundboard => self.save_soundboard(|p| p.volume = volume, cx),
+        }
+    }
+
+    /// The steps for how loud `of` is, `volume` now; `on` says whether it plays at all.
+    fn volume_steps(
+        &self,
+        of: VolumeOf,
+        volume: u8,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = self.theme;
         let c = t.colors;
-        let chosen = volume_step(prefs.volume);
+        let chosen = volume_step(volume);
+        let (id, name) = match of {
+            VolumeOf::App => ("sound-volume", "Volume"),
+            VolumeOf::Soundboard => ("soundboard-volume", "Soundboard volume"),
+        };
         let steps = VOLUMES.iter().map(|&(volume, label)| {
             let selected = volume == chosen;
             div()
-                .id(SharedString::from(format!("sound-volume-{volume}")))
+                .id(SharedString::from(format!("{id}-{volume}")))
+                .debug_selector(move || format!("{id}-{volume}"))
                 .role(Role::RadioButton)
-                .aria_label(SharedString::from(format!("Volume: {label}")))
+                .aria_label(SharedString::from(format!("{name}: {label}")))
                 .aria_toggled(selected.into())
-                .when(prefs.on, |d| d.focusable())
-                .tab_stop(prefs.on)
+                .when(on, |d| d.focusable())
+                .tab_stop(on)
                 .px(Theme::space(3))
                 .py(px(4.0))
                 .rounded(px(t.radius.sm))
@@ -117,32 +162,50 @@ impl SettingsPanel {
                 .text_size(px(t.size.small))
                 .border_color(if selected { c.accent } else { c.line })
                 .when(selected, |d| d.text_color(c.accent_text))
-                .when(prefs.on, |d| {
+                .when(on, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(c.hover))
                         .focus_visible(|s| s.bg(c.hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let prefs = SoundPrefs {
-                                volume,
-                                ..this.client.sound_prefs()
-                            };
-                            this.save_sounds(prefs, cx);
-                        }))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.save_volume(of, volume, cx)),
+                        )
                 })
                 .child(label)
+                .when(selected && on, |d| d.takes_found_keys())
         });
         div()
-            .id("sound-volume")
+            .id(id)
             .role(Role::RadioGroup)
-            .aria_label("Volume")
+            .aria_label(name)
             .flex()
             .flex_col()
             .gap(Theme::space(2))
-            .when(!prefs.on, |d| d.opacity(0.5))
-            .findable("Volume")
+            .when(!on, |d| d.opacity(0.5))
             .child(section_label("Volume", &t))
             .child(div().flex().gap(Theme::space(2)).children(steps))
-            .into_any_element()
+    }
+
+    /// The sounds people play in a call: whether you hear any, and how loud.
+    fn render_soundboard(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let prefs = self.client.soundboard_prefs();
+        let on = self.check_row(
+            Check {
+                id: "soundboard-on",
+                label: SOUNDBOARD,
+                detail: "Hear the sounds people play in your call. Others hear them either \
+                         way. To mute one person's, right-click them.",
+                checked: prefs.on,
+                enabled: true,
+            },
+            |this, on, cx| this.save_soundboard(|p| p.on = on, cx),
+            cx,
+        );
+        choice_card(&self.theme)
+            .id("soundboard")
+            .role(Role::Group)
+            .aria_label(SOUNDBOARD)
+            .child(on)
+            .child(self.volume_steps(VolumeOf::Soundboard, prefs.volume, prefs.on, cx))
     }
 
     pub(super) fn render_sounds(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -204,12 +267,23 @@ impl SettingsPanel {
             .flex_col()
             .gap(Theme::space(4))
             .child(choice_card(&t).child(master))
-            .child(choice_card(&t).child(self.render_volume(prefs, cx)))
+            .child(
+                choice_card(&t).child(div().findable("Volume").child(self.volume_steps(
+                    VolumeOf::App,
+                    prefs.volume,
+                    prefs.on,
+                    cx,
+                ))),
+            )
             .child(
                 choice_card(&t)
                     .gap(px(2.0))
                     .child(div().pb(px(2.0)).child(section_label("Sounds for", &t)))
                     .children(groups),
+            )
+            .children(
+                available(&self.client, SettingsTab::Sounds, SOUNDBOARD)
+                    .then(|| self.render_soundboard(cx)),
             )
             .child(helper_text(
                 "Sounds play through the speakers you chose for calls.",

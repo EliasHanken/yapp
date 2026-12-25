@@ -1,7 +1,7 @@
-//! Whether a picture that moves does (idea 20): in Play it keeps going, in Mixed it plays
-//! once and rests, in Focus it rests until you press Play. At rest it shows its first
-//! frame and a Play button, which plays it once more. While the system asks for less
-//! motion GPUI plays nothing, so there's no button either.
+//! Whether a picture that moves does (idea 20): it keeps going, except in Focus, where it
+//! rests until you press Play. At rest it shows its first frame and a Play button, which
+//! plays it once. GPUI plays only what's on the screen, in a window that's in front. While
+//! the system asks for less motion it plays nothing, so there's no button either.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -14,10 +14,11 @@ use gpui::{
     AnyElement, App, Context, Image, ImageCacheError, ImageSource, ImgResourceLoader,
     InteractiveElement as _, IntoElement as _, ParentElement as _, RenderImage, Resource, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 use yapp_domain::{AttachmentId, Tone};
 
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -41,22 +42,10 @@ pub(crate) enum Source {
     Held(Arc<Image>),
 }
 
-/// When pictures play by themselves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plays {
-    Keeps,
-    Once,
-    WhenPressed,
-}
-
-impl Plays {
-    fn in_tone(tone: Tone) -> Plays {
-        match tone {
-            Tone::Focus => Plays::WhenPressed,
-            Tone::Mixed | Tone::Unknown => Plays::Once,
-            Tone::Play => Plays::Keeps,
-        }
-    }
+/// Whether pictures wait for you to press Play. Only Focus asks for that: anywhere else a
+/// GIF that stops is a GIF that looks broken.
+fn wait_for_you(tone: Tone) -> bool {
+    tone == Tone::Focus
 }
 
 /// How a picture is drawn now.
@@ -74,24 +63,20 @@ enum Shown {
 struct Playing {
     /// How long it takes to go round, once it's been read; nothing for one frame.
     round: Rc<Cell<Option<Duration>>>,
+    /// When you pressed Play.
     since: Option<Instant>,
 }
 
 impl Playing {
-    /// `watched`: the window is in front, where GPUI plays it.
-    fn shown(&mut self, plays: Plays, watched: bool, now: Instant) -> Shown {
+    fn shown(&self, now: Instant) -> Shown {
         let Some(round) = self.round.get() else {
             return Shown::Still;
         };
         if round.is_zero() {
             return Shown::Still;
         }
-        if plays == Plays::Once && watched {
-            self.since.get_or_insert(now);
-        }
         match self.since {
             Some(since) if now.saturating_duration_since(since) < plays_for(round) => Shown::Moving,
-            None if plays == Plays::Once => Shown::Moving,
             _ => Shown::Resting,
         }
     }
@@ -103,8 +88,8 @@ fn plays_for(round: Duration) -> Duration {
     round.saturating_mul(u32::try_from(rounds.max(1)).unwrap_or(u32::MAX))
 }
 
-/// The pictures in the open channel that move, as far as they've played. Coming back to
-/// a channel starts them again.
+/// The pictures in the open channel that wait for you, as far as they've played. Coming
+/// back to a channel, they wait again.
 #[derive(Debug, Default)]
 pub(crate) struct Pictures(HashMap<Which, Playing>);
 
@@ -183,14 +168,12 @@ impl Shell {
         // GPUI plays a picture with an id (it keeps its frame there), and shows the first
         // frame of one without.
         let id = SharedString::from(format!("picture-{which:?}"));
-        let plays = Plays::in_tone(self.tone_here());
-        if plays == Plays::Keeps || cx.reduce_motion() {
+        if !wait_for_you(self.tone_here()) || cx.reduce_motion() {
             let picture = img(source.plain()).id(id).size_full();
             return (picture.into_any_element(), None);
         }
-        let watched = self.window_active;
         let playing = self.pictures.0.entry(which).or_default();
-        let shown = playing.shown(plays, watched, Instant::now());
+        let shown = playing.shown(Instant::now());
         let picture = img(source.timed(playing.round.clone())).size_full();
         let picture = match shown {
             Shown::Moving => picture.id(id).into_any_element(),
@@ -210,6 +193,11 @@ impl Shell {
     }
 }
 
+/// How big the Play button is across.
+const BUTTON: f32 = 44.0;
+
+/// In the middle of the picture, as on a video. Its ring for the keys is the icon's white:
+/// the usual ring is as blue as the button.
 fn play_button(id: String, name: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
@@ -218,20 +206,23 @@ fn play_button(id: String, name: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
         .aria_label(format!("Play {name}"))
         .map(reachable)
         .absolute()
-        .left(Theme::space(2))
-        .bottom(Theme::space(2))
-        .px(Theme::space(2))
-        .py(px(2.0))
+        .top(relative(0.5))
+        .left(relative(0.5))
+        .mt(px(-BUTTON / 2.0))
+        .ml(px(-BUTTON / 2.0))
+        .size(px(BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded_full()
-        .border_1()
-        .border_color(c.line)
-        .bg(c.panel)
-        .text_size(px(t.size.caption))
-        .text_color(c.text)
+        .border_2()
+        .border_color(c.accent_strong)
+        .bg(c.accent_strong)
+        .shadow_md()
         .cursor_pointer()
-        .hover(|s| s.bg(c.hover))
-        .focus_visible(|s| s.border_color(c.focus_ring))
-        .child("Play")
+        .hover(|s| s.opacity(0.9))
+        .focus_visible(|s| s.border_color(c.on_strong))
+        .child(icon(Icon::Play, 20.0, c.on_strong))
 }
 
 #[cfg(test)]
@@ -248,33 +239,28 @@ mod tests {
     const SECOND: Duration = Duration::from_secs(1);
 
     #[test]
-    fn once_is_once_and_a_short_one_a_few_times() {
+    fn a_gif_keeps_playing_unless_you_chose_focus() {
+        for tone in [Tone::Mixed, Tone::Play, Tone::Unknown] {
+            assert!(!wait_for_you(tone), "{tone:?}");
+        }
+        assert!(wait_for_you(Tone::Focus));
+    }
+
+    #[test]
+    fn pressed_it_plays_once_and_a_short_one_a_few_times() {
         assert_eq!(plays_for(8 * SECOND), 8 * SECOND);
         assert_eq!(plays_for(SECOND), 3 * SECOND);
         assert_eq!(plays_for(2 * SECOND), 4 * SECOND);
-
-        let start = Instant::now();
-        let mut playing = of(5 * SECOND);
-        let mut at = |s: u32, watched| playing.shown(Plays::Once, watched, start + s * SECOND);
-        assert_eq!(at(0, false), Shown::Moving, "it waits for you to look");
-        assert_eq!(at(60, true), Shown::Moving);
-        assert_eq!(at(64, true), Shown::Moving);
-        assert_eq!(at(65, true), Shown::Resting);
-        assert_eq!(at(90, true), Shown::Resting);
     }
 
     #[test]
     fn in_focus_it_rests_until_its_pressed_and_then_again() {
         let start = Instant::now();
         let mut playing = of(5 * SECOND);
-        let when = Plays::WhenPressed;
-        assert_eq!(playing.shown(when, true, start), Shown::Resting);
+        assert_eq!(playing.shown(start), Shown::Resting);
         playing.since = Some(start);
-        assert_eq!(playing.shown(when, true, start + SECOND), Shown::Moving);
-        assert_eq!(
-            playing.shown(when, true, start + 5 * SECOND),
-            Shown::Resting
-        );
+        assert_eq!(playing.shown(start + SECOND), Shown::Moving);
+        assert_eq!(playing.shown(start + 5 * SECOND), Shown::Resting);
     }
 
     #[test]
@@ -282,9 +268,7 @@ mod tests {
         for round in [None, Some(Duration::ZERO)] {
             let mut still = of(SECOND);
             still.round = Rc::new(Cell::new(round));
-            for plays in [Plays::Once, Plays::WhenPressed] {
-                assert_eq!(still.shown(plays, true, Instant::now()), Shown::Still);
-            }
+            assert_eq!(still.shown(Instant::now()), Shown::Still);
         }
     }
 }

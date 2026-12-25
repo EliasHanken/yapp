@@ -68,7 +68,7 @@ fn sheet_by(cx: &mut TestAppContext, page: WelcomeDto, opened_by: OpenedBy) -> S
     });
     let ws = WorkspaceId::new();
     client.pretend_welcome_waits(ws);
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (sheet, cx) = cx.add_window_view(|_, cx| {
         WelcomeSheet::new(
             handle,
@@ -212,9 +212,9 @@ fn long_rules_are_read_with_the_keys(cx: &mut TestAppContext) {
     };
     assert_eq!(at(&mut s), 0.0);
     s.cx.simulate_keystrokes("down");
-    assert_eq!(at(&mut s), -A_LINE);
+    assert_eq!(at(&mut s), -scroll_keys::A_LINE);
     s.cx.simulate_keystrokes("pagedown");
-    assert!(at(&mut s) < -2.0 * A_LINE);
+    assert!(at(&mut s) < -2.0 * scroll_keys::A_LINE);
     for _ in 0..60 {
         s.cx.simulate_keystrokes("pagedown");
     }

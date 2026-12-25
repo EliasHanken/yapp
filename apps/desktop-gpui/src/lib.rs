@@ -1,0 +1,463 @@
+//! The YAPP desktop app, on GPUI (ADR-0008).
+//!
+//! `YAPP_FIXTURE=<cache>` opens a fixture with no network (benchmarks); otherwise the
+//! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
+//! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
+//! and write `YAPP_BENCH_OUT`.
+
+#[cfg(any(test, feature = "drawing-bench"))]
+// Without a window only some of it is used.
+#[cfg_attr(not(test), allow(dead_code))]
+mod a11y_tree;
+mod activity;
+mod alone;
+mod app_card;
+mod app_commands;
+mod app_components;
+mod app_links;
+mod app_nodes;
+mod app_scopes;
+mod app_widgets;
+mod appearance;
+mod attachments;
+mod avatar;
+mod bench;
+mod blocking;
+mod bridge;
+mod call_bar;
+mod call_button;
+mod call_controls;
+mod call_delay;
+mod call_details;
+mod call_lost;
+mod call_menu;
+mod call_refusals;
+mod calls;
+mod camera;
+mod camera_choice;
+mod camera_dialog;
+mod camera_pane;
+mod camera_view;
+mod catch_up;
+mod catching_up;
+mod channel_access;
+mod channel_editor;
+mod channel_events;
+mod channel_gone;
+mod channel_menu;
+mod channel_sections;
+mod codes_step;
+mod coming_back;
+mod command_chip;
+mod command_form;
+mod command_options;
+mod composer;
+mod composer_notice;
+mod composer_palette;
+mod composer_rest;
+mod composer_tools;
+mod confirm;
+mod confirming;
+mod connecting;
+mod connection;
+mod crash;
+mod crash_offer;
+mod crash_sheet;
+mod custom_emoji;
+mod details;
+#[cfg(debug_assertions)]
+mod dev_alone;
+#[cfg(debug_assertions)]
+mod dev_camera;
+#[cfg(debug_assertions)]
+mod dev_files;
+#[cfg(debug_assertions)]
+mod dev_screen;
+#[cfg(debug_assertions)]
+mod dev_update;
+mod dm_requests;
+mod draft_gif;
+mod draft_pictures;
+mod drafts;
+#[cfg(feature = "drawing-bench")]
+pub mod drawing_bench;
+mod dropdown;
+mod edit_gif;
+mod editing;
+mod effects_picker;
+mod emoji_picker;
+mod ended_unseen;
+mod errors;
+mod escape;
+mod file_dialog;
+mod files_said;
+mod first_moves;
+mod flags;
+mod form;
+mod forum_view;
+mod forward;
+mod friends;
+mod gallery;
+mod games;
+mod gif_images;
+mod gif_library;
+mod gif_play;
+mod gif_shelf;
+#[cfg(test)]
+mod hidden_notes_tests;
+mod icons;
+mod id_set;
+mod idle;
+mod image_viewer;
+mod image_zoom;
+mod in_browser;
+mod invite_offer;
+mod job;
+mod keeping_out;
+mod keys;
+mod leaving;
+mod lifecycle;
+mod link_card;
+mod links;
+mod list_scroll;
+mod lit_faces;
+mod live_call;
+mod local_time;
+mod logs;
+#[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+pub mod look;
+mod member_roles;
+mod mention_pills;
+mod mentions;
+mod message_actions;
+mod message_body;
+mod message_list;
+mod message_panel;
+mod message_row;
+mod mic_test;
+mod motion;
+mod moved;
+mod muting;
+mod new_direct;
+mod new_item;
+mod notice;
+mod notifications;
+mod offline_banner;
+mod one_at_a_time;
+mod paged;
+mod palette;
+mod panel_helper;
+mod panels;
+mod passkey_added;
+mod peace;
+mod people;
+mod person_menu;
+mod person_roles;
+mod person_volume;
+mod pins;
+mod play;
+mod poll_card;
+mod popover;
+mod presence_choice;
+mod profile_card;
+mod profile_editor;
+mod push_to_talk;
+mod quick_capture;
+mod quitting;
+mod rail;
+#[cfg(test)]
+mod reach_tests;
+mod reactions;
+mod recovery_sheet;
+mod reminders;
+mod remote;
+mod replies;
+mod reply_place;
+mod report_sheet;
+mod reporting;
+mod rich_text;
+mod role_look;
+mod room_row;
+mod rooms;
+mod root;
+mod running;
+mod saved;
+mod scheduling;
+mod screen_lock;
+mod search;
+mod sections;
+mod segmented;
+mod selectable_text;
+mod selection;
+mod selection_bar;
+mod send_menu;
+mod servers;
+mod settings;
+mod share;
+mod share_picker;
+mod share_sound;
+mod share_video;
+mod shell;
+#[cfg(test)]
+mod shell_fixture;
+mod sign_in;
+mod small_moves;
+mod soundboard;
+mod sounds;
+mod stage;
+mod status;
+mod status_sentence;
+mod staying;
+mod sticker_shelves;
+mod sticker_suggestions;
+mod suggestions;
+mod tabbing;
+mod terminal_door;
+mod terminal_grid;
+mod terminal_screen;
+mod terminal_start;
+mod terminals;
+mod text_input;
+mod text_layout;
+mod text_model;
+mod theme;
+mod thread_also;
+mod thread_follows;
+mod thread_panel;
+mod thread_summary;
+mod toasting;
+mod tone;
+mod trying_out;
+mod typing;
+mod ui;
+mod ui_font;
+mod undo_send;
+mod unread;
+mod unsent;
+mod update_notice;
+mod updates;
+mod user_card;
+mod video_message;
+mod views;
+mod voice;
+mod voice_host;
+mod voice_message;
+mod watch_and_talk;
+mod watching;
+mod welcome;
+mod welcome_page;
+mod whats_new;
+mod workspace_apps;
+mod workspace_banner;
+mod workspace_icon;
+mod workspace_menu;
+
+use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
+
+use yapp_media_livekit::capture::still::platform_stills;
+use yapp_single_instance::Start;
+
+use crate::app_links::Arrival;
+use crate::root::Root;
+
+/// Whether this build may use the microphone, the speakers and what else is the computer's
+/// own. Tests and the app without a window (`look.rs`, `drawing_bench.rs`) never do, on
+/// whosever machine they run.
+pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"));
+
+/// The app, from its start to its end.
+pub fn run() {
+    // Before anything a second YAPP could disturb: the log, crash reports, the one that runs.
+    if video_message::decoder::decoded() {
+        return;
+    }
+    logs::start("warn");
+    // First, so a crash anywhere after is reported (beta slice 8).
+    let _crash_handler = crash::start();
+    yapp_marks::init();
+    yapp_marks::mark("process_start");
+
+    let bench = bench::Mode::from_args(std::env::args());
+    let source = match bridge::source_from_env() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("yapp-gpui: {e}");
+            std::process::exit(2);
+        }
+    };
+    // Before signing in fills the data folder: is this a first install?
+    if let bridge::Source::Live { servers } = &source {
+        whats_new::at_launch(servers.data_dir());
+        video_message::decoder::sweep();
+    }
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("yapp-client")
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("yapp-gpui: starting the client runtime failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    let handle = crate::job::Jobs::on(rt.handle());
+    let primary = single_instance(&rt, &source);
+
+    // `yapp://` invites, from the command line now and from the system or a later start
+    // after; the root view asks about each.
+    let (links, link_rx) = tokio::sync::mpsc::unbounded_channel();
+    for invite in app_links::from_args(std::env::args()) {
+        let _ = links.send(Arrival::Invite(invite));
+    }
+    if let Some(taking) = primary {
+        let links = links.clone();
+        rt.spawn(async move {
+            let mut primary = match taking {
+                Taking::Now(primary) => primary,
+                Taking::Later(waiting) => waiting.claim().await,
+            };
+            loop {
+                let handed = primary.next().await;
+                let arrivals = std::iter::once(Arrival::Show)
+                    .chain(app_links::invites(handed).into_iter().map(Arrival::Invite));
+                for arrival in arrivals {
+                    if links.send(arrival).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+    let app = gpui_platform::application().with_assets(icons::Assets);
+    app.on_reopen(lifecycle::bring_back);
+    app.on_open_urls(move |urls| {
+        for invite in app_links::invites(urls) {
+            let _ = links.send(Arrival::Invite(invite));
+        }
+    });
+    app.run(move |cx: &mut App| {
+        // Before any window or notification: Windows toasts need an AppUserModelID.
+        cx.set_app_identity(notifications::APP_ID, notifications::APP_NAME);
+        flags::register(cx);
+        keys::bind_keys(cx);
+        install_quick_capture(cx);
+        quitting::listen(cx);
+        match bridge::data_dir() {
+            Ok(dir) => updates::start(&handle, &dir, cx),
+            Err(e) => log::warn!("updates are off: {e}"),
+        }
+        if let Err(e) = lifecycle::display_found(cx) {
+            lifecycle::no_window(&e);
+        }
+        screen_lock::watch(cx);
+        staying::start(cx);
+        if let bridge::Source::Live { servers } = &source {
+            terminal_door::open(servers.data_dir().to_owned(), cx);
+        }
+        terminal_start::install(cx);
+        play::install(cx);
+        if let bridge::Source::Live { servers } = &source {
+            games::install(servers.data_dir().to_owned(), cx);
+            panel_helper::install(servers.data_dir().to_owned(), cx);
+        }
+        let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(NARROWEST_WINDOW), px(400.0))),
+                display_id,
+                focus: true,
+                ..Default::default()
+            },
+            move |window, cx| {
+                lifecycle::manage(window, cx);
+                cx.new(|cx| Root::new(handle, source, bench, link_rx, window, cx))
+            },
+        );
+        cx.spawn(async move |_| {
+            if let Err(e) = opening.await {
+                lifecycle::no_window(&format!("{e:#}"));
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+    drop(rt);
+}
+
+/// The narrowest the window gets: the sidebar, and a message box you can write in.
+pub(crate) const NARROWEST_WINDOW: f32 = 560.0;
+
+/// Quick capture gets this system's shortcut, and sees the real screen, or in a debug build what `YAPP_TEST_SCREEN` asks
+/// for. Only here: nothing a test runs can reach the screen or take a key.
+fn install_quick_capture(cx: &mut App) {
+    #[cfg(debug_assertions)]
+    let stills = {
+        match dev_screen::mode(std::env::var(dev_screen::VAR).ok().as_deref()) {
+            Ok(Some(test)) => Some(test.stills()),
+            Ok(None) => platform_stills(),
+            Err(e) => {
+                eprintln!("yapp-gpui: {e}");
+                std::process::exit(2);
+            }
+        }
+    };
+    #[cfg(not(debug_assertions))]
+    let stills = platform_stills();
+    #[cfg(target_os = "macos")]
+    let (float, cover) = (quick_capture::mac::float, quick_capture::mac::cover);
+    #[cfg(not(target_os = "macos"))]
+    let (float, cover) = (|_: &gpui::Window| None, |_: &gpui::Window| None);
+    if let Some(stills) = stills {
+        let keys = yapp_global_keys::platform();
+        quick_capture::install(
+            quick_capture::Ports {
+                stills,
+                keys,
+                float,
+                cover,
+            },
+            cx,
+        );
+    }
+}
+
+/// Whether a start while YAPP runs hands over to it. Windows and Linux start the app
+/// again for each `yapp://` link (or a second click on its icon); macOS sends links to
+/// the running app itself, so there each start stays as it was.
+const HANDS_OVER: bool = cfg!(not(target_os = "macos"));
+
+/// The first start for this server's folder runs the app and takes later starts'
+/// links; a later one hands its links (if any) to it and ends here. If the running one
+/// takes nothing within a few seconds, this start runs too and takes over the folder
+/// once it's free; if the folder can't be locked at all, it runs on its own as before
+/// (a warning says why).
+fn single_instance(rt: &tokio::runtime::Runtime, source: &bridge::Source) -> Option<Taking> {
+    let bridge::Source::Live { servers } = source else {
+        // A fixture (benchmarks) has no data folder to share.
+        return None;
+    };
+    if !HANDS_OVER {
+        return None;
+    }
+    let handed = app_links::to_hand_over(std::env::args());
+    let folder = bridge::instance_folder(servers);
+    match rt.block_on(yapp_single_instance::start(&folder, &handed)) {
+        Ok(Start::First(primary)) => Some(Taking::Now(primary)),
+        Ok(Start::HandedOver) => std::process::exit(0),
+        Ok(Start::Alone(waiting)) => Some(Taking::Later(waiting)),
+        Err(e) => {
+            log::warn!("no hand-over between starts of the app: {e}");
+            None
+        }
+    }
+}
+
+/// How this start takes later starts' links: now, or once the copy that didn't answer
+/// has let go of the folder.
+enum Taking {
+    Now(yapp_single_instance::Primary),
+    Later(yapp_single_instance::Waiting),
+}

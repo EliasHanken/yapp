@@ -46,7 +46,7 @@ pub fn user_message(e: &ClientError, server: &str) -> String {
         ClientError::InvalidName(why) | ClientError::Refused(why) => sentence(why),
         ClientError::NotesStay { files } => format!(
             "YAPP couldn't take the hidden notes, such as where it was taken, out of {}, so it \
-             wasn't sent. Save it as a new JPEG or PNG and try that.",
+             wasn't sent. Save it as a new JPEG, PNG or MP4 and try that.",
             names_of(files)
         ),
         ClientError::ServerOutdated => {
@@ -87,7 +87,10 @@ pub fn what_is_limited(limit: Option<RateLimitKind>) -> &'static str {
         Some(RateLimitKind::VoiceHost) => "Too many moves, disconnects and mutes",
         Some(RateLimitKind::Rooms) => "Too many rooms made or renamed for now",
         Some(RateLimitKind::Waves) => "You waved at them already",
+        Some(RateLimitKind::Sounds) => "Too many sounds in this call for now",
         Some(RateLimitKind::Roles) => "Too many changes to roles for now",
+        Some(RateLimitKind::Asides) => "Too much side talk for now",
+        Some(RateLimitKind::ServerBusy) => "The server is busy",
         Some(RateLimitKind::Unknown) | None => "Too many attempts",
     }
 }
@@ -126,6 +129,13 @@ mod tests {
                     limit: None,
                 },
                 "Too many attempts. Try again in 0:30.",
+            ),
+            (
+                ClientError::RateLimited {
+                    retry_after_s: 5,
+                    limit: Some(RateLimitKind::ServerBusy),
+                },
+                "The server is busy. Try again in 0:05.",
             ),
             (
                 ClientError::RateLimited {

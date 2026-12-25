@@ -116,7 +116,7 @@ pub(super) fn about(switch: Switch) -> About {
         Switch::DisconnectPeople => (Icon::LeaveVoice, "Disconnect people", None),
         Switch::MutePeople => (Icon::Muted, "Mute people for everyone", None),
         Switch::InvitePeople => (Icon::AddFriend, "Invite people", None),
-        Switch::AddEmoji => (Icon::React, "Add emoji and stickers", None),
+        Switch::AddEmoji => (Icon::React, "Add emoji, stickers and sounds", None),
         Switch::ChangeLook => (
             Icon::Appearance,
             "Change the look",

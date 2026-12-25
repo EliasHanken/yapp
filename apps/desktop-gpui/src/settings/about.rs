@@ -81,28 +81,34 @@ impl SettingsPanel {
             &self.client.connection(),
         );
         let updates = self.render_updates(cx).into_any_element();
-        let about =
-            lines.into_iter().map(|(heading, text)| {
-                div()
-                    .id(heading)
-                    .role(Role::Group)
-                    .aria_label(heading)
-                    .debug_selector(move || format!("about-{heading}"))
-                    .findable(heading)
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(section_label(heading, &t))
-                    .child(div().text_color(c.text).child(text))
-                    .when(heading == "Version", |d| {
-                        d.child(div().pt(Theme::space(1)).child(
-                            secondary_button("whats-new", "What's new", &t).on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::WhatsNew)),
-                            ),
-                        ))
-                    })
-                    .into_any_element()
-            });
+        let about = lines.into_iter().map(|(heading, text)| {
+            div()
+                .id(heading)
+                .role(Role::Group)
+                .aria_label(heading)
+                .debug_selector(move || format!("about-{heading}"))
+                .findable(heading)
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(section_label(heading, &t))
+                .child(div().text_color(c.text).child(text))
+                .when(heading == "Version", |d| {
+                    d.child(
+                        div().pt(Theme::space(1)).child(
+                            secondary_button("whats-new", "What's new", &t)
+                                .debug_selector(|| "whats-new".to_owned())
+                                .track_focus(&self.whats_new)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    // A click leaves the keys where they were.
+                                    window.focus(&this.whats_new, cx);
+                                    cx.emit(SettingsEvent::WhatsNew)
+                                })),
+                        ),
+                    )
+                })
+                .into_any_element()
+        });
         let sections: Vec<AnyElement> = std::iter::once(updates).chain(about).collect();
         div()
             .flex()

@@ -1,0 +1,26 @@
+# What's on the list. The bot reads this file when it starts.
+#
+# - `id` is your own name for the thing: what's done is remembered by it.
+# - `seen` ticks it by itself: "message" when somebody writes in the channel the list is in,
+#   "reaction" when somebody reacts to a message there. Everything else has a button.
+# - `by` says whose messages and reactions count, by username. Leave it out for everyone's.
+
+title = "Welcome aboard"
+text = "Try these, in any order. Some tick themselves."
+# by = ["ada"]
+
+[[things]]
+id = "hello"
+title = "Say hello in this channel"
+seen = "message"
+
+[[things]]
+id = "react"
+title = "React to somebody's message"
+note = "Point at it and pick a face"
+seen = "reaction"
+
+[[things]]
+id = "room"
+title = "Join a voice room"
+note = "Click it in the list on the left"

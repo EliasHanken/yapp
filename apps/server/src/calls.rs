@@ -8,17 +8,16 @@
 use std::time::Duration;
 
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, ClientMessageId, MessageId, SessionId, UserId};
 use yapp_protocol::gateway::{RingEnd, ServerFrame};
-use yapp_protocol::http::{
-    CallRecordDto, JoinVoiceRequest, MessageDto, RateLimitKind, VoiceStateDto,
-};
+use yapp_protocol::http::{CallRecordDto, MessageDto, RateLimitKind, VoiceStateDto};
 
 use crate::app::AppState;
 use crate::blocks;
 use crate::error::AppError;
-use crate::hub::{CallEnded, JoinRefused};
+use crate::hub::{Arrival, CallEnded, JoinRefused};
 use crate::messaging::{MessageRow, select_messages};
 use crate::voice;
 
@@ -59,7 +58,7 @@ pub(crate) async fn join(
     user: UserId,
     session: SessionId,
     channel: ChannelId,
-    req: JoinVoiceRequest,
+    arrival: Arrival,
 ) -> Result<Vec<VoiceStateDto>, AppError> {
     let mut conn = state.pool.acquire().await?;
     if blocks::blocks_direct(&mut conn, user, channel).await? {
@@ -78,10 +77,9 @@ pub(crate) async fn join(
         }
         Err(_) => Err(JoinRefused::Limited { retry_after_s: 1 }),
     };
-    let flags = (req.self_mute, req.self_deaf);
     let (states, rang) = state
         .hub
-        .join_call(user, session, channel, flags, &ring, may_start)
+        .join_call(user, session, channel, arrival, &ring, may_start)
         .map_err(voice::refused)?;
     // A block may have landed since the checks above, with the blocking side's cleanup
     // ([`blocked`]) running before the hub had this join. Looking again closes that gap,
@@ -223,9 +221,10 @@ pub(crate) async fn recheck_rings(state: &AppState, users: &[UserId]) {
 /// Write each call that ends into its conversation, as the caller's message carrying
 /// the record, and send it to the conversation's people. When `stop` is cancelled (the
 /// server is shutting down and has drained its requests, so none can start or answer a
-/// call any more), every call still going ends then and is written too, before the task
-/// finishes ([`crate::app::RunningServer::shutdown`] waits for it, a while). A crash
-/// still loses the calls going on, and their records.
+/// call any more), every call still going is dealt with before the task finishes
+/// ([`crate::app::RunningServer::shutdown`] waits for it, a while): one that was answered
+/// is kept, for its people to go on with after the restart ([`take_up`]), and any other
+/// ends then and is written. A crash still loses the calls going on, and their records.
 pub fn spawn_recorder(
     state: AppState,
     stop: tokio_util::sync::CancellationToken,
@@ -242,13 +241,87 @@ pub fn spawn_recorder(
                 },
             }
         }
-        // Ended under the hub's lock, so each call is reported once: either it ended
-        // before (and waits here already) or it ends now.
-        state.hub.end_all_calls();
         while let Ok(call) = ended.try_recv() {
             write(&state, &call).await;
         }
+        // Ended under the hub's lock, so each call is reported once: either it ended
+        // before (and was written) or it ends now.
+        state.hub.end_all_calls();
+        while let Ok(call) = ended.try_recv() {
+            // Without a media service nothing goes on without this server.
+            if !call.answered || state.media.is_none() {
+                write(&state, &call).await;
+            } else if let Err(e) = keep(&state, &call).await {
+                tracing::warn!(error = %e, channel = %call.channel, "keeping a call failed");
+                write(&state, &call).await;
+            }
+        }
     })
+}
+
+/// Keep `call`, which goes on on the media server, for after the restart.
+async fn keep(state: &AppState, call: &CallEnded) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO calls_kept (channel_id, caller_id, started_at, stopped_at) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (channel_id) DO UPDATE SET caller_id = EXCLUDED.caller_id, \
+             started_at = EXCLUDED.started_at, stopped_at = EXCLUDED.stopped_at",
+    )
+    .bind(call.channel.as_uuid())
+    .bind(call.caller.as_uuid())
+    .bind(call.started_at)
+    .bind(call.ended_at)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// How old a kept call may be to be waited for: an older one comes from a restored backup, or
+/// from a server that was away so long that nobody is in it.
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Take up the calls kept when the server stopped: their people may take their seats back
+/// for a moment ([`voice::restart`]), and one nobody comes back to is recorded as ending
+/// when the server stopped. They're forgotten once recorded, or once they go on past that moment
+/// ([`forget_kept`]), so a crash meanwhile only has them taken up again. One kept longer than
+/// [`KEPT_FOR`] ago is recorded at once.
+pub(crate) async fn take_up(state: &AppState) -> Result<(), AppError> {
+    let kept: Vec<(Uuid, Uuid, OffsetDateTime, OffsetDateTime)> =
+        sqlx::query_as("SELECT channel_id, caller_id, started_at, stopped_at FROM calls_kept")
+            .fetch_all(&state.pool)
+            .await?;
+    for (channel, caller, started_at, stopped_at) in kept {
+        let (channel, caller) = (ChannelId::from_uuid(channel), UserId::from_uuid(caller));
+        if OffsetDateTime::now_utc() - stopped_at > KEPT_FOR {
+            let over = CallEnded {
+                channel,
+                caller,
+                started_at,
+                ended_at: stopped_at,
+                answered: true,
+                picked_up: false,
+                counted_at: None,
+            };
+            write(state, &over).await;
+            continue;
+        }
+        (state.hub).hold_call(channel, caller, started_at, stopped_at);
+    }
+    if state.media.is_none() {
+        state.hub.end_unclaimed_calls();
+    }
+    Ok(())
+}
+
+/// The calls in `going_on` go on past the moment for coming back: they end when they end,
+/// and no longer when the server stopped, should it crash later.
+pub(crate) async fn forget_kept(state: &AppState, going_on: &[ChannelId]) -> Result<(), AppError> {
+    let going_on: Vec<Uuid> = going_on.iter().map(|c| c.as_uuid()).collect();
+    sqlx::query("DELETE FROM calls_kept WHERE channel_id = ANY($1)")
+        .bind(going_on)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
 }
 
 /// Record `call` and announce the record; a failure is logged. A call someone it rang
@@ -279,9 +352,14 @@ async fn record(state: &AppState, call: &CallEnded) -> Result<Option<MessageDto>
         missed: !call.answered,
     };
     let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM calls_kept WHERE channel_id = $1")
+        .bind(call.channel.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     // A one-to-one conversation with a block takes no new messages, records included
     // (its call ended because of the block, or raced it).
     if blocks::blocks_direct(&mut tx, call.caller, call.channel).await? {
+        tx.commit().await?;
         return Ok(None);
     }
     // Serializes with posts, as they do among themselves: seq order is commit order.
@@ -335,8 +413,6 @@ fn summary(record: &CallRecordDto) -> String {
 
 #[cfg(test)]
 mod tests {
-    use time::OffsetDateTime;
-
     use super::*;
 
     /// An answered call that lasted `secs`.

@@ -212,13 +212,14 @@ mod tests {
                 link_cards_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
+                soundboard: false,
                 standing: None,
                 look: Default::default(),
             }],
             direct: vec![],
         };
         rt.block_on(client.list_for_tests(list)).unwrap();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(handle, client, false, None, Rc::default(), window, cx)
         });

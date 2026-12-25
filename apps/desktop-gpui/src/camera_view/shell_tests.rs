@@ -215,11 +215,12 @@ fn in_call_with(cx: &mut TestAppContext, cameras: usize, yours: YourCamera) -> I
         camera: true,
         muted_by_staff: false,
         terminal: None,
+        aside: None,
     };
     client.pretend_in_call(room, cameras.iter().map(seat).collect(), yours);
     let camera = OneCamera::default();
     let heard = client.pretend_engine(Arc::new(camera.clone()));
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
     });
@@ -644,6 +645,7 @@ impl InCall<'_> {
                     camera: false,
                     muted_by_staff: false,
                     terminal: None,
+                    aside: None,
                 };
                 client.pretend_in_call(seat.channel_id, vec![seat], client.camera());
                 self.act(|s, _, cx| s.camera_dialog_follows_call(cx));
@@ -725,9 +727,7 @@ fn a_camera_taken_back_by_a_lock_is_said_to_be_off_for_that(cx: &mut TestAppCont
     });
     assert!(!call.heard.catch_up());
     call.settle();
-    let note = call
-        .shell
-        .read_with(call.cx, |s, _| s.your_camera.note.clone());
+    let note = call.shell.read_with(call.cx, |s, _| s.ended_unseen.note());
     assert!(note.is_some_and(|n| n.contains("lock")));
 }
 

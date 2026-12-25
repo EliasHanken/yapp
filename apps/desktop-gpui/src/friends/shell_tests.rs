@@ -38,7 +38,7 @@ fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
     let (rt, client, dir) = offline_client_with(move |cache| async move {
         cache.store_friends(Some(&kept)).await.expect("kept");
     });
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
     });
@@ -513,4 +513,21 @@ fn a_friend_action_from_the_run_panel_closes_it_so_its_answer_shows(cx: &mut Tes
         "{:?}",
         toast(&mut o)
     );
+}
+
+#[gpui::test]
+fn a_right_clicked_friends_menu_has_the_keys_until_it_closes(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let mut o = open(cx);
+    open_page(&mut o);
+    let before = o.cx.update(|window, cx| window.focused(cx));
+    let row = o.cx.debug_bounds("page-friend-0").expect("Mira's row");
+    (o.cx).simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+    o.cx.run_until_parked();
+    let menus = |o: &mut Opened<'_>| a11y_tree::tree(o.cx).with_role("Menu").len();
+    assert_eq!(menus(&mut o), 1);
+    o.cx.simulate_keystrokes("escape");
+    assert_eq!(menus(&mut o), 0);
+    let back = o.cx.update(|window, cx| window.focused(cx));
+    assert_eq!(back, before);
 }

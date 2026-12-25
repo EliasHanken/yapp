@@ -23,6 +23,7 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::sync::Mutex;
 use yapp_client_core::call::{CallError, CallEvent, CallEvents, ShareStarted, ShareTarget};
 
+use crate::awake::DisplayAwake;
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, Preview, ScreenSource,
 };
@@ -68,6 +69,8 @@ struct Published {
     /// App Nap held off for as long as the share runs.
     #[cfg(target_os = "macos")]
     _awake: crate::capture::mac::KeepAwake,
+    /// Or the screen would go off while you only talk or watch, and that ends the share.
+    _display: DisplayAwake,
 }
 
 impl Sharer {
@@ -103,7 +106,7 @@ impl Sharer {
         // Numbered now, not once the lock is had: a stop (or another share) asked for
         // after this one, while it still waits behind an earlier one, calls it off.
         let share = shares.fetch_add(1, Ordering::SeqCst) + 1;
-        let starting = tokio::spawn(async move {
+        let starting = yapp_client_core::spawning::spawn(async move {
             let mut now = now.lock().await;
             if now.take().is_some() {
                 sent.unpublish(&room).await;
@@ -162,7 +165,7 @@ impl Sharer {
         // Counted before waiting for the lock: a share still starting holds it (perhaps
         // with the system's picker open), and sees from this that it was called off.
         shares.fetch_add(1, Ordering::SeqCst);
-        let stopping = tokio::spawn(async move {
+        let stopping = yapp_client_core::spawning::spawn(async move {
             let mut now = now.lock().await;
             // Capturing stops first, then the track goes.
             if now.take().is_some() {
@@ -269,6 +272,7 @@ async fn publish(
         _capture: capture,
         #[cfg(target_os = "macos")]
         _awake: crate::capture::mac::KeepAwake::new("sharing your screen in a call"),
+        _display: DisplayAwake::new("You're sharing your screen in a call"),
     };
     Ok((published, started))
 }

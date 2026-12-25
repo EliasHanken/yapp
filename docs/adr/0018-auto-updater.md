@@ -50,7 +50,9 @@ tested without a network. `client-core` fetches, stores and calls it:
    - only from the update host;
    - capped at the signed `size`;
    - checked against the signed `sha256`;
-   - a partial download is thrown away.
+   - a partial download is thrown away;
+   - it goes to `updates/downloads` in the app's data folder, made right before (an
+     AppImage's goes beside itself), and one never swapped in is deleted after an hour.
 5. **Swap:**
    - macOS: `codesign --verify --strict` on the new bundle, requiring our team ID and
      bundle id (a release built without a team ID doesn't update itself), then atomic
@@ -59,6 +61,9 @@ tested without a network. `client-core` fetches, stores and calls it:
      prompt.
    - Linux: `rename` over the AppImage.
    - Windows: rename the running exe aside, then delete it on the next start.
+     The programs beside the app come along, each by a name the app knows (`yapp-term.exe`,
+     `yapp-game.exe`, `yapp-panel.exe`). It goes by the list of the version that updates, so a new program's
+     name has to be out one release before the program.
    - A failed swap leaves the old app working.
 6. **Privacy:** the update check is a plain GET with no identifier; the User-Agent
    carries only the version.

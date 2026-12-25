@@ -1,7 +1,7 @@
 //! What decides which actions make sense now.
 
 use gpui::{App, Context};
-use yapp_client_core::composer::sources::{Builtin, START_PRIVATE_ROOM, START_ROOM};
+use yapp_client_core::composer::sources::{Builtin, PLAY_GAME, START_PRIVATE_ROOM, START_ROOM};
 use yapp_domain::Power;
 
 use crate::camera::CameraAction;
@@ -13,11 +13,17 @@ use crate::shell::Shell;
 pub struct Here {
     /// You're in voice.
     pub in_voice: bool,
+    /// Your call has sounds to play, and you may.
+    pub sounds: bool,
     /// Your call is up, this device can share, and your role may there.
     pub may_share: bool,
     pub sharing: bool,
     /// A terminal of yours could be shared in your call from this app.
     pub terminal: bool,
+    /// The server has a game, and this app a window for it.
+    pub games: bool,
+    /// You may add a bot's panel to the open channel.
+    pub panels: bool,
     /// Someone's share or camera is large (`watch_and_talk.rs`).
     pub watching: bool,
     /// You may make a voice room in the workspace on screen.
@@ -55,16 +61,20 @@ impl Shell {
         let client = &self.client;
         let workspace = self.workspace_and_standing();
         let share = share_action(client);
-        // Starting a room is the app's own action already.
-        let own = |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM].contains(*builtin);
+        // Starting a room or a game is the app's own action already.
+        let own =
+            |builtin: &&Builtin| ![START_ROOM, START_PRIVATE_ROOM, PLAY_GAME].contains(*builtin);
         Here {
             in_voice: client.my_voice_channel().is_some(),
+            sounds: client.call_sounds().is_some() && client.microphone_held_back().is_none(),
             may_share: matches!(
                 share,
                 Some(ShareAction::SystemPicker | ShareAction::OurPicker)
             ),
             sharing: share == Some(ShareAction::Stop),
             terminal: crate::terminal_start::offered(client, cx),
+            games: crate::games::offered(client, cx),
+            panels: self.channel.is_some_and(|ch| self.manages_panels(ch)),
             watching: self.watching_large(),
             rooms: workspace.is_some_and(|(ws, _)| client.may_start_rooms(ws)),
             invites: workspace.is_some_and(|(_, me)| me.may(Power::ManageInvites)),

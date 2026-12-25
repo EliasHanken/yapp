@@ -16,6 +16,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use support::Ctx;
+use time::OffsetDateTime;
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelId, WorkspaceId};
 use yapp_protocol::gateway::{ClientFrame, Hello};
@@ -42,6 +43,8 @@ struct Recording {
     misnamed: Mutex<Vec<Occupant>>,
     /// Taking these out fails.
     stuck: Mutex<Vec<Occupant>>,
+    /// From when on passes are good, if not at once.
+    passes_from: Mutex<Option<OffsetDateTime>>,
 }
 
 impl Recording {
@@ -61,6 +64,11 @@ impl MediaBackend for Recording {
             url: "media://test".into(),
             token: format!("token-for-{}", pass.user),
         }
+    }
+
+    fn passes_from<'a>(&'a self, _: &'a Occupant) -> BoxFuture<'a, OffsetDateTime> {
+        let from = *self.passes_from.lock().unwrap();
+        Box::pin(async move { from.unwrap_or_else(OffsetDateTime::now_utc) })
     }
 
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
@@ -103,6 +111,8 @@ impl MediaBackend for Recording {
 fn with_backend(backend: &Arc<Recording>) -> Config {
     Config {
         media: Some(backend.clone()),
+        // Nobody is in a call from before: rooms are checked from the start.
+        voice_reclaim: Duration::ZERO,
         ..Config::default()
     }
 }
@@ -220,6 +230,27 @@ async fn a_seat_comes_with_a_pass_into_that_room_only(pool: PgPool) {
     let fresh: MediaGrantDto = r.json().await.unwrap();
     assert_eq!(fresh.room, room.to_string(), "for the room you're in");
     assert_eq!(fresh.sources, speak_and_share);
+}
+
+/// Joining right after leaving: the passes from before were just voided.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pass_is_good_from_when_the_media_server_says(pool: PgPool) {
+    let backend = Arc::new(Recording::default());
+    let c = Ctx::with_config(pool, with_backend(&backend)).await;
+    let alice = c.login("alice").await;
+    let room = c.voice_room(&alice, c.s.ws_a, "public").await;
+    let _ws = connect(&c, &alice).await;
+    let from = OffsetDateTime::now_utc() + time::Duration::seconds(1);
+    *backend.passes_from.lock().unwrap() = Some(from);
+    c.join(&alice, room).await.media.expect("a media pass");
+    assert_eq!(c.media_token(&alice).await.status(), StatusCode::OK);
+    let passes = backend.passes.lock().unwrap();
+    let from_when: Vec<_> = passes.iter().map(|pass| pass.not_before).collect();
+    assert_eq!(
+        from_when,
+        [from, from],
+        "with the seat, and asked for later"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

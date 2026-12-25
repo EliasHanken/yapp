@@ -1,0 +1,85 @@
+# The game window attacks itself (apps/game-window/trial/run.py, ADR-0021): a page tries every
+# way out of its walls, at listeners on the runner itself. They hold or fail with the system's
+# own web view, so it runs on each system and once a month, as those change without us. The
+# app offers games only where this has passed (apps/desktop-gpui/src/games.rs).
+#
+# What it finds is in the log. It keeps nothing and has no secrets.
+name: game-window
+
+on:
+  pull_request:
+    paths:
+      - apps/game-window/**
+      - crates/web-game/**
+      - crates/game-package/**
+      - .github/workflows/game-window.yml
+      - Cargo.lock
+  schedule:
+    - cron: "0 5 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-window-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Cargo.lock changes most days. Of it only what reaches the web view counts.
+  changed:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      walls: ${{ steps.look.outputs.walls }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the pull request merged, and main before it
+      - id: look
+        run: |
+          pinned() { git show "$1:Cargo.lock" | grep -A3 -E '^name = "(wry|winit|webview2-com.*|objc2-web-kit)"$' || true; }
+          walls=false
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] \
+            || git diff --name-only HEAD^1 HEAD | grep -qE '^(apps/game-window|crates/web-game|crates/game-package)/|/game-window\.yml$' \
+            || [ "$(pinned HEAD^1)" != "$(pinned HEAD)" ]; then walls=true; fi
+          echo "walls=$walls" | tee -a "$GITHUB_OUTPUT"
+
+  walls:
+    name: Walls (${{ matrix.os }})
+    needs: changed
+    if: needs.changed.outputs.walls == 'true'
+    strategy:
+      fail-fast: false # what holds on one system says nothing of the next
+      matrix:
+        os: [windows-latest, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which system and which web view
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell -NoProfile -Command '[Environment]::OSVersion.VersionString'
+            ls "/c/Program Files (x86)/Microsoft/EdgeWebView/Application"
+          else
+            sw_vers
+          fi
+      - run: cargo build --locked -p yapp-game --features trial
+      - name: Attack it
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+          "$python" -B apps/game-window/trial/run.py
+      - name: Why the window crashed
+        if: failure() && runner.os == 'macOS'
+        run: python3 -B apps/game-window/trial/crashes.py

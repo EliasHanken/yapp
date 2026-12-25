@@ -24,6 +24,7 @@ use yapp_client_core::call::{TerminalStop, YourTerminal};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
+use crate::ended_unseen::Shown;
 use crate::errors;
 use crate::escape::Layer;
 use crate::icons::{Icon, icon};
@@ -145,26 +146,6 @@ pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<Str
     })
 }
 
-/// Why your terminal isn't shared any more after the app went `away`, if it ends then. A
-/// closed window leaves your terminal in front of you, so that doesn't end it.
-fn put_away_note(away: PutAway) -> Option<&'static str> {
-    Some(match away {
-        PutAway::WindowClosed => return None,
-        PutAway::ScreenLocked => {
-            "Your terminal stopped being shared when the screen locked. To share it again, exit \
-             it and run yapp-term."
-        }
-        PutAway::Asleep => {
-            "Your terminal stopped being shared when the computer or its screen went to sleep. \
-             To share it again, exit it and run yapp-term."
-        }
-        PutAway::SwitchedUser => {
-            "Your terminal stopped being shared when you switched users or disconnected. To \
-             share it again, exit it and run yapp-term."
-        }
-    })
-}
-
 /// Everyone in `people`'s call who shares a terminal, but you: yours has the strip.
 fn sharers(people: &[VoiceStateDto], me: UserId) -> Vec<UserId> {
     let shares = |seat: &&VoiceStateDto| seat.terminal.is_some() && seat.user_id != me;
@@ -179,8 +160,6 @@ pub(crate) struct Terminals {
     /// Why yours isn't shared any more or couldn't be started, until you close it or share
     /// again.
     pub(crate) note: Option<String>,
-    /// Why you're about to read that it isn't, once it has ended ([`put_away_note`]).
-    put_away: Option<&'static str>,
     /// The strip's Share, which comes up by itself.
     share: Steady,
     /// Those you watch, by whose they are.
@@ -201,37 +180,39 @@ impl Shell {
         }
         let before = std::mem::replace(&mut self.terminals.yours, now);
         let now = &self.terminals.yours;
-        let away = match now {
-            YourTerminal::Stopped(_) => self.terminals.put_away.take(),
-            YourTerminal::Off | YourTerminal::Asking => {
-                self.terminals.put_away = None;
-                None
+        let unseen = &mut self.ended_unseen;
+        if matches!(now, YourTerminal::Off | YourTerminal::Asking) {
+            unseen.never_was(Shown::Terminal);
+        }
+        match now {
+            YourTerminal::Stopped(_) if unseen.ended(Shown::Terminal) => self.terminals.note = None,
+            YourTerminal::Stopped(_) | YourTerminal::Off => {
+                if let Some(note) = stop_note(&before, now) {
+                    self.terminals.note = Some(note);
+                }
             }
-            _ => None,
-        };
-        match away.map(str::to_owned).or_else(|| stop_note(&before, now)) {
-            Some(note) => self.terminals.note = Some(note),
-            None if !matches!(now, YourTerminal::Stopped(_) | YourTerminal::Off) => {
-                self.terminals.note = None
+            _ => {
+                self.terminals.note = None;
+                unseen.on_again(Shown::Terminal);
             }
-            None => {}
         }
     }
 
     /// The app went `away` from your sight: your terminal isn't shared any more, if it was,
-    /// and you read why when you're back. The question ends too: a yes just before may still
-    /// be on its way.
+    /// and you read why when you're back. A closed window leaves your terminal in front of
+    /// you, so that doesn't end it. The question ends too: a yes just before may still be on
+    /// its way.
     pub(crate) fn terminal_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
         let shared = matches!(
             self.client.your_terminal(),
             YourTerminal::Asking | YourTerminal::Starting | YourTerminal::On { .. }
         );
-        let Some(why) = put_away_note(away).filter(|_| shared) else {
+        if away == PutAway::WindowClosed || !shared {
             return;
-        };
+        }
         // The news of it may not have been here yet.
         self.your_terminal_changed();
-        self.terminals.put_away = Some(why);
+        self.ended_unseen.ending(Shown::Terminal, away);
         self.client.stop_terminal();
         cx.notify();
     }

@@ -26,6 +26,8 @@ pub(super) struct Relay {
     answers: Arc<Answers>,
     /// One message in so many from the call is [`LATE`]; none if 0.
     late: Arc<AtomicU64>,
+    /// Counts the times all connections were cut.
+    cuts: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -46,8 +48,26 @@ impl Relay {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let answers = Arc::<Answers>::default();
         let late = Arc::<AtomicU64>::default();
-        tokio::spawn(relay(listener, server, answers.clone(), late.clone()));
-        Some(Relay { url, answers, late })
+        let cuts = watch::Sender::new(0);
+        let all = relay(
+            listener,
+            server,
+            answers.clone(),
+            late.clone(),
+            cuts.clone(),
+        );
+        yapp_client_core::spawning::spawn(all);
+        Some(Relay {
+            url,
+            answers,
+            late,
+            cuts,
+        })
+    }
+
+    /// End every connection there is now. New ones are let through.
+    pub(super) fn cut(&self) {
+        self.cuts.send_modify(|cuts| *cuts += 1);
     }
 
     /// Have the connection take nothing new from the next offer on.
@@ -68,15 +88,32 @@ impl Relay {
     }
 }
 
-async fn relay(listener: TcpListener, server: String, answers: Arc<Answers>, late: Arc<AtomicU64>) {
+async fn relay(
+    listener: TcpListener,
+    server: String,
+    answers: Arc<Answers>,
+    late: Arc<AtomicU64>,
+    cuts: watch::Sender<u64>,
+) {
     while let Ok((call, _)) = listener.accept().await {
         let server = TcpStream::connect(&server).await.unwrap();
         let (from_call, to_call) = call.into_split();
         let (from_server, to_server) = server.into_split();
         let answers = answers.clone();
         let late = late.clone();
-        tokio::spawn(async move { say(from_call, to_server, &late).await });
-        tokio::spawn(async move { pass_on(from_server, to_call, &answers).await });
+        let (mut cut, mut cut_too) = (cuts.subscribe(), cuts.subscribe());
+        yapp_client_core::spawning::spawn(async move {
+            tokio::select! {
+                _ = say(from_call, to_server, &late) => {}
+                _ = cut.changed() => {}
+            }
+        });
+        yapp_client_core::spawning::spawn(async move {
+            tokio::select! {
+                _ = pass_on(from_server, to_call, &answers) => {}
+                _ = cut_too.changed() => {}
+            }
+        });
     }
 }
 
@@ -146,7 +183,7 @@ async fn pass_on(
         let mut held = answers.held.subscribe();
         if is_answer && *held.borrow() {
             let to = to.clone();
-            tokio::spawn(async move {
+            yapp_client_core::spawning::spawn(async move {
                 let _ = held.wait_for(|held| !held).await;
                 to.lock().await.write_all(&frame).await
             });

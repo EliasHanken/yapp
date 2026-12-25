@@ -49,30 +49,28 @@ impl ObjectStore {
         ObjectStore::Local { root: root.into() }
     }
 
-    /// Take in `body` and show it, complete, to `screen` with its size. What `screen`
+    /// Take in `body` and show the file, complete, to `screen` with its size. What `screen`
     /// lets through can be stored as `key`: [`Received::keep`]. However this ends (error,
     /// refusal, or the caller dropping it midway), nothing is stored.
-    pub async fn receive<S, E, T, R>(
+    pub async fn receive<S, E, T, R, F>(
         &self,
         key: &str,
         body: S,
         limits: PutLimits,
-        screen: impl FnOnce(&Path, u64) -> Result<T, R> + Send + 'static,
+        screen: impl FnOnce(PathBuf, u64) -> F + Send,
     ) -> Result<Received<T>, R>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
         T: Send + 'static,
         R: From<PutError> + Send + 'static,
+        F: Future<Output = Result<T, R>> + Send,
     {
         let ObjectStore::Local { root } = self;
         let path = root.join("incoming").join(format!("{key}.part"));
         let (file, staging) = staging_file(path).await.map_err(PutError::Io)?;
         let size = stage(file, body, limits).await?;
-        let path = staging.path.clone();
-        let screened = tokio::task::spawn_blocking(move || screen(&path, size))
-            .await
-            .map_err(|e| PutError::Io(io::Error::other(e)))??;
+        let screened = screen(staging.path.clone(), size).await?;
         Ok(Received {
             staging,
             object: object_path(root, key),
@@ -293,7 +291,7 @@ mod tests {
                 idle: Duration::from_secs(60),
                 ..limits()
             },
-            |_, _| Ok::<_, PutError>(()),
+            |_, _| async { Ok::<_, PutError>(()) },
         );
         // The request is dropped (client gone, or request timeout) while still uploading.
         assert!(
@@ -301,7 +299,15 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(staged(dir.path()), 0);
+        // On a slow machine its file may still be being made, on a thread of its own: then
+        // that removes it.
+        let gone = async {
+            while staged(dir.path()) > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let gone = tokio::time::timeout(Duration::from_secs(20), gone).await;
+        assert!(gone.is_ok(), "its file stays");
     }
 
     /// Its file is made on a thread of its own, which can be after the upload was dropped.
@@ -322,7 +328,9 @@ mod tests {
                     idle: Duration::from_secs(60),
                     ..limits()
                 };
-                let upload = store.receive("k", stalled(), patient, |_, _| Ok::<_, PutError>(()));
+                let upload = store.receive("k", stalled(), patient, |_, _| async {
+                    Ok::<_, PutError>(())
+                });
                 let mut upload = std::pin::pin!(Some(upload));
                 for step in 0..=steps {
                     let (go, wait) = std::sync::mpsc::channel::<()>();
@@ -346,7 +354,9 @@ mod tests {
     async fn a_client_that_stops_sending_is_cut_off() {
         let dir = tempfile::tempdir().unwrap();
         let store = ObjectStore::local(dir.path());
-        let received = store.receive("k2", stalled(), limits(), |_, _| Ok::<_, PutError>(()));
+        let received = store.receive("k2", stalled(), limits(), |_, _| async {
+            Ok::<_, PutError>(())
+        });
         let result = tokio::time::timeout(Duration::from_secs(5), received)
             .await
             .expect("cut off");

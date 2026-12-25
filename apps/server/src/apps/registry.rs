@@ -6,7 +6,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Version};
-use yapp_domain::{AppId, UserId};
+use yapp_domain::{AppId, InstallationId, UserId};
 use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
 
@@ -118,6 +118,31 @@ pub async fn register(
     }
     let manifest = parse(toml)?;
     developer.check_names(&manifest, true, official)?;
+    ensure_room(&mut tx, &developer).await?;
+    let (id, secret) = enroll(&mut tx, key, &developer, &manifest, Origin::Theirs)
+        .await?
+        .ok_or(AppError::AppIdTaken)?;
+    let app = own(&mut tx, developer.id, id).await?;
+    tx.commit().await?;
+    // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
+    tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
+    Ok((app, secret))
+}
+
+/// Who wrote an app's manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Its developer.
+    Theirs,
+    /// The server, for them ([`super::making`]).
+    Made,
+}
+
+/// `developer`, who is locked, may have one more app, today too.
+pub(crate) async fn ensure_room(
+    tx: &mut PgConnection,
+    developer: &Developer,
+) -> Result<(), AppError> {
     let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM apps WHERE developer_id = $1")
         .bind(developer.id.as_uuid())
         .fetch_one(&mut *tx)
@@ -129,13 +154,25 @@ pub async fn register(
         )));
     }
     if !developer.admin {
-        developers::within_limit(&mut tx, developer.id, Action::Register, None).await?;
+        developers::within_limit(tx, developer.id, Action::Register, None).await?;
     }
+    Ok(())
+}
+
+/// Store `developer`'s new app with `manifest` as its first version. Returns it and its
+/// webhook secret; `None` if another app has its manifest id.
+pub(crate) async fn enroll(
+    tx: &mut PgConnection,
+    key: &Key,
+    developer: &Developer,
+    manifest: &Manifest,
+    origin: Origin,
+) -> Result<Option<(AppId, String)>, AppError> {
     let id = AppId::new();
     let secret = secrets::fresh(key, id)?;
     let inserted = sqlx::query(
         "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret_ct, \
-         webhook_secret_nonce) VALUES ($1, $2, $3, $4, $5) \
+         webhook_secret_nonce, made) VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (manifest_id) DO NOTHING",
     )
     .bind(id.as_uuid())
@@ -143,18 +180,15 @@ pub async fn register(
     .bind(developer.id.as_uuid())
     .bind(&secret.sealed.ciphertext)
     .bind(&secret.sealed.nonce[..])
+    .bind(origin == Origin::Made)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
-        return Err(AppError::AppIdTaken);
+        return Ok(None);
     }
-    insert_version(&mut tx, id, 1, &manifest).await?;
-    developers::record(&mut tx, developer.id, Action::Register, Some(id)).await?;
-    let app = own(&mut tx, developer.id, id).await?;
-    tx.commit().await?;
-    // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
-    tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
-    Ok((app, secret.secret))
+    insert_version(tx, id, 1, manifest).await?;
+    developers::record(tx, developer.id, Action::Register, Some(id)).await?;
+    Ok(Some((id, secret.secret)))
 }
 
 /// `NotFound` unless `developer` made `app`: what only an app's developer may see or do
@@ -478,13 +512,13 @@ impl AppRow {
 /// private. Pausing and resuming never touch the kill, are recorded in every workspace
 /// that has the app, and are limited ([`developers::PAUSE_CHANGES_PER_HOUR`]); saying
 /// what it already is changes and counts nothing. To anyone but its developer the app
-/// doesn't exist.
+/// doesn't exist. Answers whether it was paused or resumed, too.
 pub async fn update(
     pool: &PgPool,
     developer: UserId,
     app: AppId,
     change: &UpdateAppRequest,
-) -> Result<AppDto, AppError> {
+) -> Result<(AppDto, bool), AppError> {
     let mut tx = pool.begin().await?;
     let developer = Developer::lock(&mut tx, developer).await?;
     let row: Option<(String, bool)> = sqlx::query_as(
@@ -503,9 +537,8 @@ pub async fn update(
             .execute(&mut *tx)
             .await?;
     }
-    if let Some(paused) = change.paused
-        && paused != was_paused
-    {
+    let changed = change.paused.filter(|paused| *paused != was_paused);
+    if let Some(paused) = changed {
         developers::within_limit(&mut tx, developer.id, Action::Pause, Some(app)).await?;
         set_paused(&mut tx, app, &manifest_id, paused).await?;
         developers::record(&mut tx, developer.id, Action::Pause, Some(app)).await?;
@@ -513,7 +546,7 @@ pub async fn update(
     }
     let dto = own(&mut tx, developer.id, app).await?;
     tx.commit().await?;
-    Ok(dto)
+    Ok((dto, changed.is_some()))
 }
 
 /// Pause or resume `app`, recorded in every workspace that has it, without an actor, as
@@ -566,37 +599,78 @@ pub async fn delete(pool: &PgPool, developer: UserId, app: AppId) -> Result<(), 
             .fetch_optional(&mut *tx)
             .await?;
     found.ok_or(AppError::NotFound)?;
-    let installed: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app_installations WHERE app_id = $1)")
-            .bind(app.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    if installed {
+    if is_installed(&mut tx, app).await? {
         return Err(AppError::AppInstalled(
             "a workspace still has this app: it must be uninstalled everywhere first",
         ));
     }
-    sqlx::query("DELETE FROM apps WHERE id = $1")
-        .bind(app.as_uuid())
-        .execute(&mut *tx)
-        .await?;
+    remove(&mut tx, app).await?;
     tx.commit().await?;
-    tracing::info!(app = %app, "app deleted");
     Ok(())
 }
 
+/// Whether any workspace has `app`, which the caller locked: until then one may be getting it.
+pub(crate) async fn is_installed(db: &mut PgConnection, app: AppId) -> Result<bool, AppError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM app_installations WHERE app_id = $1)";
+    let installed = sqlx::query_scalar(sql).bind(app.as_uuid());
+    Ok(installed.fetch_one(db).await?)
+}
+
+/// Delete `app`, which no workspace has, and all its versions.
+pub(crate) async fn remove(db: &mut PgConnection, app: AppId) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM apps WHERE id = $1")
+        .bind(app.as_uuid())
+        .execute(db)
+        .await?;
+    tracing::info!(%app, "app deleted");
+    Ok(())
+}
+
+/// An installation's app, locked.
+pub(crate) struct LockedApp {
+    pub id: AppId,
+    /// None for YAPP's own.
+    pub developer: Option<UserId>,
+    /// The server made it for them ([`super::making`]).
+    pub made: bool,
+    pub killed: bool,
+}
+
+/// Lock the app of `installation`. Take it before the installation, as where a version is
+/// uploaded.
+pub(crate) async fn lock_app_of(
+    db: &mut PgConnection,
+    installation: InstallationId,
+) -> Result<LockedApp, AppError> {
+    let app: Option<(Uuid, Option<Uuid>, bool, bool)> = sqlx::query_as(
+        "SELECT id, developer_id, made, killed_at IS NOT NULL FROM apps \
+         WHERE id = (SELECT app_id FROM app_installations WHERE id = $1) FOR UPDATE",
+    )
+    .bind(installation.as_uuid())
+    .fetch_optional(db)
+    .await?;
+    let (id, developer, made, killed) = app.ok_or(AppError::NotFound)?;
+    Ok(LockedApp {
+        id: AppId::from_uuid(id),
+        developer: developer.map(UserId::from_uuid),
+        made,
+        killed,
+    })
+}
+
 /// The kill switch: switch `app` off on every workspace, or back on, as instance admin
-/// `admin` (the caller checked). Recorded in every workspace that has it, when it changes.
+/// `admin` (the caller checked). Recorded in every workspace that has it, when it changes;
+/// whether it did.
 pub async fn set_killed(
     pool: &PgPool,
     admin: UserId,
     app: AppId,
     killed: bool,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let mut tx = pool.begin().await?;
-    kill_in(&mut tx, Some(admin), app, killed).await?;
+    let changed = kill_in(&mut tx, Some(admin), app, killed).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(changed)
 }
 
 /// [`set_killed`] on `db`, by `admin`, or by the operator (`None`: the audit entries

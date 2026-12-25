@@ -1,12 +1,13 @@
 //! Typed HTTP calls to a YAPP server.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::error::{ClientError, UploadKind};
 use crate::search::SearchScope;
 use crate::trying_out::{self, TryingOut};
+use bytes::Bytes;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -14,8 +15,9 @@ use url::Url;
 use yapp_domain::{
     AttachmentId, ChannelId, ChannelKind, ChannelMedium, CustomEmojiId, CustomEmojiName, InviteId,
     MessageId, ProfileImageId, ReactionEmoji, RecoveryBatchId, Role, RoleId, Seq, SessionId,
-    StickerId, StickerName, UserId, WorkspaceId,
+    SoundId, StickerId, StickerName, UserId, WorkspaceId,
 };
+use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
     ChangePasswordRequest, ConfirmRecoveryCodesRequest, CreateChannelRequest,
@@ -28,14 +30,17 @@ use yapp_protocol::http::{
     ListSessionsResponse, ListWorkspacesResponse, LoginRequest, LoginResponse, MarkReadRequest,
     MediaGrantDto, MemberDto, MessageDto, NewRecoveryCodesRequest, OpenDirectRequest,
     OpenDirectResponse, PostMessageRequest, ProfileDto, RateLimitHitDto, RateLimitHitsResponse,
-    RateLimitKind, ReactionsResponse, RecoverRequest, RecoveryCodesResponse, RegisterRequest,
-    SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest, SetRoleRequest, StickerDto,
-    StickerListResponse, ThreadPageResponse, UpdateProfileRequest, UpdateVoiceRequest, UserDto,
-    WorkspaceDto,
+    RateLimitKind, ReactionsResponse, ReclaimVoiceRequest, RecoverRequest, RecoveryCodesResponse,
+    RegisterRequest, SearchResponse, SessionDto, SetActivityRequest, SetPresenceRequest,
+    SetRoleRequest, StickerDto, StickerListResponse, ThreadPageResponse, UpdateProfileRequest,
+    UpdateVoiceRequest, UserDto, WorkspaceDto,
 };
 use yapp_protocol::roles::RolesWentResponse;
 use yapp_protocol::share::StartShareRequest;
-use yapp_protocol::version::{FEATURES_HEADER, app_features};
+use yapp_protocol::soundboard::{
+    EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
+};
+use yapp_protocol::version::FEATURES_HEADER;
 use yapp_protocol::voice_messages::{self, Waveform};
 
 /// What a message's file is uploaded as.
@@ -99,6 +104,13 @@ pub(crate) enum ApiError {
         /// With `RateLimited`: which limit, when the server says.
         limit: Option<RateLimitKind>,
     },
+}
+
+impl ApiError {
+    /// The server said no. Anything else leaves open what became of the request.
+    pub(crate) fn is_refusal(&self) -> bool {
+        matches!(self, ApiError::Status { status, .. } if (400..500).contains(status))
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -177,35 +189,64 @@ pub(crate) fn user_agent(client_name: &str) -> String {
 pub(crate) struct Http {
     pub(crate) client: reqwest::Client,
     pub(crate) tls: Arc<rustls::ClientConfig>,
+    /// What this app tells the server it speaks.
+    features: Arc<[&'static str]>,
+    settings: Settings,
+}
+
+/// What every client of ours is made with.
+#[derive(Clone)]
+struct Settings {
+    timeout: Duration,
+    user_agent: String,
+    headers: reqwest::header::HeaderMap,
+    tls: Arc<rustls::ClientConfig>,
+}
+
+impl Settings {
+    fn client(&self) -> Result<reqwest::Client, ClientError> {
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(rustls::ClientConfig::clone(&self.tls))
+            .user_agent(self.user_agent.as_str())
+            .default_headers(self.headers.clone())
+            .timeout(self.timeout)
+            .connect_timeout(self.timeout)
+            // Never route bearer tokens through an environment proxy or follow redirects.
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            // Never fall back to a default client: it would drop the TLS configuration and
+            // the no-proxy and no-redirect guarantees above.
+            .map_err(|e| ClientError::Tls(e.to_string()))
+    }
 }
 
 pub(crate) fn http_client(
     timeout: Duration,
     user_agent: &str,
     extra_roots: &[Vec<u8>],
+    features: &[&'static str],
 ) -> Result<Http, ClientError> {
     let tls = crate::tls::client_config(extra_roots)?;
     // HTTP has no `hello`: every request says what this app speaks, so the server may
     // answer with what older apps can't read (replies only in a thread, ADR-0015).
     let mut headers = reqwest::header::HeaderMap::new();
     // Feature names are ASCII tokens, always a valid header value.
-    if let Ok(features) = reqwest::header::HeaderValue::from_str(&app_features().join(", ")) {
-        headers.insert(FEATURES_HEADER, features);
+    if let Ok(named) = reqwest::header::HeaderValue::from_str(&features.join(", ")) {
+        headers.insert(FEATURES_HEADER, named);
     }
-    let client = reqwest::Client::builder()
-        .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
-        .user_agent(user_agent)
-        .default_headers(headers)
-        .timeout(timeout)
-        .connect_timeout(timeout)
-        // Never route bearer tokens through an environment proxy or follow redirects.
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        // Never fall back to a default client: it would drop the TLS configuration and
-        // the no-proxy and no-redirect guarantees above.
-        .map_err(|e| ClientError::Tls(e.to_string()))?;
-    Ok(Http { client, tls })
+    let settings = Settings {
+        timeout,
+        user_agent: user_agent.to_owned(),
+        headers,
+        tls: tls.clone(),
+    };
+    Ok(Http {
+        client: settings.client()?,
+        tls,
+        features: features.into(),
+        settings,
+    })
 }
 
 /// Uploads and downloads move up to the server's file limit, so they may take longer
@@ -382,20 +423,47 @@ fn join(base: &Url, path: &str) -> Url {
 /// [`Door::change`], which is shut while someone tries out a role
 /// ([`crate::trying_out`]). So a request added later can't get past it.
 struct Door {
-    client: reqwest::Client,
+    client: RwLock<reqwest::Client>,
+    settings: Settings,
     trying_out: Arc<TryingOut>,
 }
 
 impl Door {
+    fn client(&self) -> reqwest::Client {
+        self.client
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Requests from here on open connections of their own. Those under way go on over
+    /// theirs, which close once they're done.
+    fn leave_the_kept(&self) {
+        match self.settings.client() {
+            Ok(client) => {
+                *self.client.write().unwrap_or_else(PoisonError::into_inner) = client;
+            }
+            Err(e) => tracing::warn!(error = %e, "going on with the connections there are"),
+        }
+    }
+
     fn get(&self, url: Url) -> RequestBuilder {
-        self.client.get(url)
+        self.client().get(url)
     }
 
     fn change(&self, method: Method, url: Url) -> Result<RequestBuilder, ApiError> {
         if self.trying_out.is_on() && !trying_out::goes_anyway(&method, url.path()) {
             return Err(ApiError::TryingOut);
         }
-        Ok(self.client.request(method, url))
+        Ok(self.client().request(method, url))
+    }
+
+    /// Say that something of yours in a call goes on. It's captured and sent already, and
+    /// was asked for before, so this goes out while trying out a role too: unsaid, others
+    /// wouldn't see that it's on, and the server takes out whoever sends a camera it
+    /// doesn't know of.
+    fn say_on(&self, url: Url) -> RequestBuilder {
+        self.client().put(url)
     }
 }
 
@@ -403,6 +471,7 @@ impl Door {
 pub(crate) struct Api {
     http: Door,
     tls: Arc<rustls::ClientConfig>,
+    features: Arc<[&'static str]>,
     base: Url,
     token: Token,
 }
@@ -411,18 +480,35 @@ impl Api {
     pub(crate) fn new(http: Http, base: Url, token: Token) -> Self {
         Self {
             http: Door {
-                client: http.client,
+                client: RwLock::new(http.client),
+                settings: http.settings,
                 trying_out: Arc::default(),
             },
             tls: http.tls,
+            features: http.features,
             base,
             token,
         }
     }
 
+    /// What this app speaks, as each request and the gateway's `hello` say.
+    pub(crate) fn features(&self) -> &[&'static str] {
+        &self.features
+    }
+
+    pub(crate) fn speaks(&self, feature: &str) -> bool {
+        self.features.contains(&feature)
+    }
+
     /// The role you're trying out, if you are.
     pub(crate) fn trying_out(&self) -> &TryingOut {
         &self.http.trying_out
+    }
+
+    /// The way to the server was lost, and the connections kept for requests may have gone the
+    /// same way without a word: each would hold up a request until its time is up.
+    pub(crate) fn way_was_lost(&self) {
+        self.http.leave_the_kept();
     }
 
     /// For the gateway's WebSocket: the same trust as requests.
@@ -838,6 +924,17 @@ impl Api {
         resp.json().await.map_err(transport)
     }
 
+    /// Take back the seat in `channel`'s room that the server forgot as it restarted.
+    pub(crate) async fn reclaim_voice(
+        &self,
+        channel: ChannelId,
+        req: &ReclaimVoiceRequest,
+    ) -> Result<JoinVoiceResponse, ApiError> {
+        let path = format!("/v1/channels/{channel}/voice/reclaim");
+        let resp = self.send_json(reqwest::Method::PUT, &path, req).await?;
+        resp.json().await.map_err(transport)
+    }
+
     /// A fresh pass into the media room of this device's voice seat.
     /// A page from `GET /v1/gifs/{what}`; `None` if the server has no GIF search.
     pub(crate) async fn gifs(
@@ -892,6 +989,23 @@ impl Api {
         self.send_json(Method::PUT, "/v1/voice/share", req)
             .await
             .map(drop)
+    }
+
+    /// [`Api::start_share`], for one that is on in the call already.
+    pub(crate) async fn share_is_on(&self, req: &StartShareRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/share"));
+        self.said(on.json(req)).await
+    }
+
+    /// [`Api::start_camera`], for one that is on in the call already.
+    pub(crate) async fn camera_is_on(&self) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/camera"));
+        self.said(on).await
+    }
+
+    async fn said(&self, req: RequestBuilder) -> Result<(), ApiError> {
+        let resp = req.bearer_auth(self.token.expose()).send().await;
+        check(resp.map_err(transport)?).await.map(drop)
     }
 
     /// Your round trip in your call, from the device holding the seat.
@@ -1068,6 +1182,69 @@ impl Api {
         Ok(body.widgets)
     }
 
+    pub(crate) async fn panels(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<yapp_protocol::panels::PanelDto>, ApiError> {
+        let body: yapp_protocol::panels::PanelsResponse = self
+            .get_json(&format!("/v1/channels/{channel}/panels"))
+            .await?;
+        Ok(body.panels)
+    }
+
+    pub(crate) async fn panel(
+        &self,
+        channel: ChannelId,
+        key: &crate::panels::PanelKey,
+        rev: Option<u64>,
+    ) -> Result<yapp_protocol::panels::PanelAnswer, ApiError> {
+        let (installation, panel) = (key.installation, &key.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}");
+        let rev: Vec<_> = rev
+            .map(|rev| ("rev", rev.to_string()))
+            .into_iter()
+            .collect();
+        self.get_json_query(&path, &rev).await
+    }
+
+    pub(crate) async fn available_panels(
+        &self,
+        channel: ChannelId,
+    ) -> Result<yapp_protocol::panels::AvailablePanelsResponse, ApiError> {
+        self.get_json(&format!("/v1/channels/{channel}/panels/available"))
+            .await
+    }
+
+    pub(crate) async fn add_panel(
+        &self,
+        channel: ChannelId,
+        req: &yapp_protocol::panels::AddPanelRequest,
+    ) -> Result<yapp_protocol::panels::PanelDto, ApiError> {
+        let path = format!("/v1/channels/{channel}/panels");
+        self.ask_json(Method::POST, &path, req).await
+    }
+
+    pub(crate) async fn change_panel(
+        &self,
+        channel: ChannelId,
+        key: &crate::panels::PanelKey,
+        req: &yapp_protocol::panels::ChangePanelRequest,
+    ) -> Result<yapp_protocol::panels::PanelDto, ApiError> {
+        let (installation, panel) = (key.installation, &key.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}");
+        self.ask_json(Method::PATCH, &path, req).await
+    }
+
+    pub(crate) async fn remove_panel(
+        &self,
+        channel: ChannelId,
+        key: &crate::panels::PanelKey,
+    ) -> Result<(), ApiError> {
+        let (installation, panel) = (key.installation, &key.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}");
+        self.send(Method::DELETE, &path).await
+    }
+
     pub(crate) async fn interact(
         &self,
         channel: ChannelId,
@@ -1146,7 +1323,7 @@ impl Api {
         &self,
         channel: ChannelId,
         what: Upload<'_>,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> Result<AttachmentDto, ApiError> {
         let query = match what {
             Upload::File(name) => vec![("name", name.to_owned())],
@@ -1172,16 +1349,26 @@ impl Api {
         check(resp).await?.json().await.map_err(transport)
     }
 
-    /// File `id`, or `None` if it's longer than `at_most` bytes: no more than that is
-    /// taken, whatever the server says or sends.
+    /// File `id`, or `None` if it's longer than `at_most` bytes.
     pub(crate) async fn download_attachment(
         &self,
         id: AttachmentId,
         at_most: Option<u64>,
     ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.download(&format!("/v1/attachments/{id}"), at_most)
+            .await
+    }
+
+    /// What's at `path`, or `None` if it's longer than `at_most` bytes: no more than that
+    /// is taken, whatever the server says or sends.
+    async fn download(
+        &self,
+        path: &str,
+        at_most: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
         let resp = self
             .http
-            .get(join(&self.base, &format!("/v1/attachments/{id}")))
+            .get(join(&self.base, path))
             .bearer_auth(self.token.expose())
             .timeout(TRANSFER_TIMEOUT)
             .send()
@@ -1701,6 +1888,100 @@ impl Api {
         self.get_bytes(&format!("/v1/custom-emoji/{id}")).await
     }
 
+    pub(crate) async fn sounds(&self, workspace: WorkspaceId) -> Result<Vec<SoundDto>, ApiError> {
+        let r: SoundListResponse = self
+            .get_json(&format!("/v1/workspaces/{workspace}/sounds"))
+            .await?;
+        Ok(r.sounds)
+    }
+
+    /// Sound `id`'s file, or `None` if it's longer than `at_most` bytes.
+    pub(crate) async fn sound_file(
+        &self,
+        id: SoundId,
+        at_most: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.download(&format!("/v1/sounds/{id}"), Some(at_most))
+            .await
+    }
+
+    pub(crate) async fn games(&self) -> Result<Vec<GameDto>, ApiError> {
+        let r: GameListResponse = self.get_json("/v1/games").await?;
+        Ok(r.games)
+    }
+
+    /// `game`'s package, or `None` if it's longer than `at_most` bytes.
+    pub(crate) async fn game_package(
+        &self,
+        game: &GameDto,
+        at_most: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let path = format!("/v1/games/{}/packages/{}", game.id, game.digest);
+        self.download(&path, Some(at_most)).await
+    }
+
+    /// Add `file` to `workspace`'s sounds, called and marked as `label` says.
+    pub(crate) async fn add_sound(
+        &self,
+        workspace: WorkspaceId,
+        label: &EditSoundRequest,
+        file: Vec<u8>,
+    ) -> Result<SoundDto, ApiError> {
+        let mut url = join(&self.base, &format!("/v1/workspaces/{workspace}/sounds"));
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("name", label.name.as_str());
+            if let Some(emoji) = &label.emoji {
+                q.append_pair("emoji", emoji.as_str());
+            }
+        }
+        let resp = self
+            .http
+            .change(Method::POST, url)?
+            .body(file)
+            .timeout(TRANSFER_TIMEOUT)
+            .bearer_auth(self.token.expose())
+            .send()
+            .await
+            .map_err(transport)?;
+        check(resp).await?.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn edit_sound(
+        &self,
+        workspace: WorkspaceId,
+        id: SoundId,
+        label: &EditSoundRequest,
+    ) -> Result<SoundDto, ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/sounds/{id}");
+        let resp = self.send_json(Method::PATCH, &path, label).await?;
+        resp.json().await.map_err(transport)
+    }
+
+    pub(crate) async fn remove_sound(
+        &self,
+        workspace: WorkspaceId,
+        id: SoundId,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/sounds/{id}");
+        self.send(Method::DELETE, &path).await
+    }
+
+    pub(crate) async fn set_soundboard(
+        &self,
+        workspace: WorkspaceId,
+        req: SetSoundboardRequest,
+    ) -> Result<(), ApiError> {
+        let path = format!("/v1/workspaces/{workspace}/soundboard");
+        self.send_json(Method::PUT, &path, &req).await.map(drop)
+    }
+
+    pub(crate) async fn play_sound(&self, req: &PlaySoundRequest) -> Result<(), ApiError> {
+        self.send_json(reqwest::Method::POST, "/v1/voice/sound", req)
+            .await
+            .map(drop)
+    }
+
     /// A sticker collection's stickers; `path` is the collection's.
     pub(crate) async fn stickers(&self, path: &str) -> Result<Vec<StickerDto>, ApiError> {
         let r: StickerListResponse = self.get_json(path).await?;
@@ -1813,12 +2094,14 @@ impl Api {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use super::*;
 
     #[tokio::test]
     async fn a_failed_connection_says_why() {
         // Nothing listens on port 1 of the loopback address.
-        let http = http_client(Duration::from_secs(5), "YAPP test", &[])
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[], &[])
             .unwrap()
             .client;
         let e = http.get("http://127.0.0.1:1/").send().await.unwrap_err();
@@ -1826,5 +2109,58 @@ mod tests {
             panic!("not a transport error")
         };
         assert!(why.contains("refused"), "{why}");
+    }
+
+    /// Answers each request with the number of its connection, those that ask for `/slow` once
+    /// `slow` is said.
+    async fn numbered(slow: Arc<tokio::sync::Notify>) -> Url {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut number = 0;
+            loop {
+                number += 1;
+                let (mut connection, _) = listener.accept().await.unwrap();
+                let slow = slow.clone();
+                tokio::spawn(async move {
+                    let mut asked = [0; 4096];
+                    while let Ok(1..) = connection.read(&mut asked).await {
+                        if asked.starts_with(b"POST /slow") {
+                            slow.notified().await;
+                        }
+                        let answer =
+                            format!("HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\n{number}");
+                        connection.write_all(answer.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        Url::parse(&url).unwrap()
+    }
+
+    #[tokio::test]
+    async fn once_the_way_was_lost_requests_go_anew_and_one_under_way_goes_on() {
+        let slow = Arc::new(tokio::sync::Notify::new());
+        let server = numbered(slow.clone()).await;
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[], &[]).unwrap();
+        let api = Api::new(http, server.clone(), Token::new("token".into()));
+        let get = async || {
+            let answer = api.http.get(join(&server, "/")).send().await.unwrap();
+            answer.text().await.unwrap()
+        };
+        assert_eq!([get().await, get().await], ["1", "1"], "kept for the next");
+
+        let upload = api.http.change(Method::POST, join(&server, "/slow"));
+        let upload = tokio::spawn(upload.unwrap().body("a file").send());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        api.way_was_lost();
+        assert_eq!(
+            [get().await, get().await],
+            ["2", "2"],
+            "a new one, and kept"
+        );
+        slow.notify_one();
+        let answer = upload.await.unwrap().unwrap().text().await.unwrap();
+        assert_eq!(answer, "1", "sent once, where it began");
     }
 }

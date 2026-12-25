@@ -47,6 +47,7 @@ fn picture(name: &str) -> AttachmentDto {
         }),
         sticker: false,
         voice: None,
+        video: None,
     }
 }
 
@@ -134,6 +135,7 @@ async fn cache() -> (tempfile::TempDir, Cache, ChannelId) {
         everyone_makes_events: false,
         link_cards_off: false,
         kept_out: Vec::new(),
+        soundboard: false,
         tone: Default::default(),
         look: Default::default(),
         standing: None,

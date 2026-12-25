@@ -2,7 +2,8 @@
 //! the `Authorization` header and never puts it in a frame, stops for good when the
 //! server refuses the token, handles each event once and acks it, reconnects with backoff after a drop, resumes (an event
 //! re-sent after a lost ack is acked again but not handled twice), and stops for good
-//! when its token is revoked or another connection takes over.
+//! when its token is revoked or another connection takes over. A server that goes silent is
+//! left for a new connection.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::{Arc, Mutex};
@@ -125,6 +126,7 @@ async fn it_resumes_after_a_drop_without_handling_an_event_twice_and_stops_when_
         min_backoff: Duration::from_millis(10),
         max_backoff: Duration::from_millis(50),
         ready_timeout: Duration::from_secs(5),
+        ..Options::default()
     };
     let running = tokio::spawn(run(Arc::new(bot), options));
 
@@ -286,4 +288,94 @@ async fn what_a_newer_server_sends_is_skipped_or_acked_and_the_bot_carries_on() 
         .unwrap()
         .unwrap();
     assert!(matches!(ended, Err(Error::Replaced)), "{ended:?}");
+}
+
+/// The server was away when the bot asked for its panels: it asks again as soon as it's
+/// connected, not half a minute later.
+#[tokio::test]
+async fn once_its_connected_the_bot_looks_after_its_panels_at_once() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap();
+    let panel = yapp_bot::Panel::new("list", |_, _| async {
+        Ok(yapp_bot::PanelPage::new().text("Hello"))
+    });
+    let running = tokio::spawn(Bot::new(client).panel(&panel).run());
+
+    // Everything but the gateway is answered with a 503.
+    let mut asked = 0;
+    let mut gateway = None;
+    let first = async |asked: &mut u32, gateway: &mut Option<TcpStream>| {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut start = [0; 32];
+        while tcp.peek(&mut start).await.unwrap() < start.len() {
+            tokio::task::yield_now().await;
+        }
+        if start.starts_with(b"GET /v1/bot/me") {
+            let mut request = vec![0; 4096];
+            let _ = tcp.read(&mut request).await.unwrap();
+            let away = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\
+                        Content-Length: 0\r\n\r\n";
+            tcp.write_all(away.as_bytes()).await.unwrap();
+            *asked += 1;
+        } else {
+            *gateway = Some(tcp);
+        }
+    };
+    while asked == 0 || gateway.is_none() {
+        first(&mut asked, &mut gateway).await;
+    }
+    // The bot has read that answer by then.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked, 1);
+    let ws = tokio_tungstenite::accept_async(gateway.take().unwrap()).await;
+    let mut ws = ws.unwrap();
+    say_ready(&mut ws).await;
+    let again = async {
+        while asked < 2 {
+            first(&mut asked, &mut gateway).await;
+        }
+    };
+    let soon = tokio::time::timeout(Duration::from_secs(5), again).await;
+    running.abort();
+    soon.expect("it asks again once it's connected");
+}
+
+/// Sleep and routers cut a connection without a word: nothing says that it's gone.
+#[tokio::test]
+async fn it_leaves_a_server_that_went_silent_and_stays_with_a_quiet_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let bot = Bot::new(Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap());
+    let options = Options {
+        min_backoff: Duration::from_millis(10),
+        max_backoff: Duration::from_millis(50),
+        ready_timeout: Duration::from_secs(5),
+        ping_every: Duration::from_millis(100),
+        silent_for: Duration::from_millis(600),
+    };
+    let running = tokio::spawn(run(Arc::new(bot), options));
+
+    // It takes the call and says nothing at all; then no more after `ready`.
+    let (mute, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut silent = accept(&listener).await;
+    say_ready(&mut silent).await;
+    let mut quiet = tokio::time::timeout(Duration::from_secs(5), accept(&listener))
+        .await
+        .expect("a new connection");
+    drop((mute, silent));
+
+    // This one has nothing to tell either, but it's there: it reads, so it answers pings.
+    say_ready(&mut quiet).await;
+    let stays = tokio::time::timeout(Duration::from_secs(2), listener.accept());
+    tokio::select! {
+        none = stays => assert!(none.is_err(), "it left a server that's there"),
+        () = async { while let Some(Ok(_)) = quiet.next().await {} } => panic!("it hung up"),
+    }
+    running.abort();
 }

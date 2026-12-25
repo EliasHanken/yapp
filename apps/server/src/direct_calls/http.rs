@@ -45,7 +45,7 @@ pub async fn set_settings(
 ) -> Result<Json<DirectSettingsDto>, AppError> {
     require(features)?;
     let Json(req) = body.map_err(json_error)?;
-    super::set_connections(&state.pool, session.user.id, req.connections).await?;
+    super::set_connections(&state, session.user.id, req.connections).await?;
     Ok(Json(DirectSettingsDto {
         connections: req.connections,
     }))

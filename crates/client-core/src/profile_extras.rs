@@ -9,15 +9,15 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use time::{OffsetDateTime, UtcOffset};
-use yapp_domain::{Presence, ProfileColour, StatusText, UserId, UtcOffsetMinutes};
+use yapp_domain::{ProfileColour, StatusText, UserId, UtcOffsetMinutes};
 use yapp_protocol::http::{ErrorCode, ProfileDto, UpdateProfileRequest};
 use yapp_protocol::profile::StatusTextDto;
 
 #[cfg(feature = "testing")]
-use yapp_domain::Status;
+use yapp_domain::{Presence, Status};
 #[cfg(feature = "testing")]
 use yapp_protocol::gateway::PresenceEntry;
 
@@ -180,8 +180,9 @@ impl ClientHandle {
         if !self.server_has_profile_extras() {
             return Err(ClientError::ServerOutdated);
         }
+        let asked = Instant::now();
         let profile = self.shared.api.update_profile(&req).await?;
-        remember_mine(&self.shared, &profile);
+        remember_mine(&self.shared, &profile, asked).await;
         Ok(profile)
     }
 
@@ -217,9 +218,11 @@ impl ClientHandle {
     }
 }
 
-/// Your own profile as the server answered: your sentence, and whether (and with what
-/// offset) you share your local time.
-fn remember_mine(sh: &Shared, profile: &ProfileDto) {
+/// Your own profile as the server answered when asked at `asked`: your name and picture
+/// (another device may have changed them), your sentence, and whether (and with what offset)
+/// you share your local time.
+async fn remember_mine(sh: &Shared, profile: &ProfileDto, asked: Instant) {
+    sh.learn_people([&profile.user], asked).await;
     {
         let mut mine = sh.extras.lock();
         mine.shared_offset = profile
@@ -250,10 +253,11 @@ pub(crate) fn connected(sh: &std::sync::Arc<Shared>, has_feature: bool) {
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
+        let asked = Instant::now();
         match sh.api.profile(sh.user.id).await {
             Ok(profile) => {
-                remember_mine(&sh, &profile);
+                remember_mine(&sh, &profile, asked).await;
                 check_local_time(&sh).await;
             }
             Err(e) => tracing::debug!(error = %e, "fetching your profile after connecting failed"),
@@ -277,8 +281,9 @@ async fn check_local_time(sh: &Shared) {
         utc_offset_minutes: Some(now.minutes()),
         ..Default::default()
     };
+    let asked = Instant::now();
     match sh.api.update_profile(&req).await {
-        Ok(profile) => remember_mine(sh, &profile),
+        Ok(profile) => remember_mine(sh, &profile, asked).await,
         // Turned off on another device since this one last heard: stop sending.
         Err(ApiError::Status {
             code: ErrorCode::InvalidRequest,

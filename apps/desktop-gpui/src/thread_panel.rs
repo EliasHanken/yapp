@@ -172,6 +172,7 @@ impl Shell {
         let (Some(channel), Some(root_id)) = (self.channel, root.id) else {
             return;
         };
+        self.leave_panel(cx);
         if self
             .thread
             .as_ref()
@@ -512,6 +513,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.begin_drawing_voice_messages(ComposeTarget::Thread);
+        self.video_player.begin_drawing(ComposeTarget::Thread);
         let panel = self.thread.as_ref()?;
         let t = self.theme;
         let c = t.colors;

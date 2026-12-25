@@ -54,6 +54,20 @@ function Install-Yapp {
         Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue
     }
 
+    # 0.0.5 and older can't make the folder an update inside the app is downloaded to.
+    # Without it only that update fails, so nothing here stops the install.
+    if ($newest.Version -le [version]'0.0.5') {
+        try {
+            $data = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'yapp'
+            $first = -not (Test-Path $data)
+            New-Item -ItemType Directory -Force (Join-Path $data 'updates\downloads') | Out-Null
+            # What the app notes at a first start, which it tells by an empty folder.
+            if ($first) { [IO.File]::WriteAllText((Join-Path $data 'whats-new-seen'), "$($newest.Version)") }
+        } catch {
+            Write-Host "The folder for updates couldn't be made. If an update fails, run this again."
+        }
+    }
+
     Write-Host "YAPP $($newest.Version) is installed. It's in your Start menu."
     if (-not $env:YAPP_NO_START) {
         Start-Process (Join-Path $env:LOCALAPPDATA 'Programs\YAPP\YAPP.exe')

@@ -3,7 +3,7 @@
 //! installation's waiting upgrade. The approval sent is exactly what was shown, so the
 //! server refuses it if the app changed in between (ADR-0016 section 3).
 
-use yapp_app_manifest::Manifest;
+use yapp_app_manifest::{Manifest, WidgetSlot};
 use yapp_domain::{AppId, InstallationId};
 use yapp_protocol::apps::{AppDto, Approval, InstallationDto};
 
@@ -31,6 +31,8 @@ pub struct Review {
     pub scopes: Vec<String>,
     /// For an upgrade: the scopes it didn't have before.
     pub new_scopes: Vec<String>,
+    /// What its panels are called, as far as it's known: a waiting upgrade doesn't say.
+    pub panels: Vec<String>,
     /// Something to know before saying yes.
     pub note: Option<String>,
     pub target: Target,
@@ -96,6 +98,7 @@ impl Review {
                 .filter(|s| !installation.scopes.contains(s))
                 .cloned()
                 .collect(),
+            panels: Vec::new(),
             note: Some(format!(
                 "It keeps running on {} until you approve.",
                 installation.version
@@ -116,6 +119,9 @@ impl Review {
                 .map(|s| s.as_str().to_owned())
                 .collect(),
             new_scopes: Vec::new(),
+            panels: (manifest.widgets_in(WidgetSlot::ChannelPanel))
+                .map(|panel| panel.title.clone())
+                .collect(),
             note: None,
             // Every caller sets its own.
             target: Target::Register {
@@ -141,6 +147,24 @@ impl Review {
     }
 }
 
+/// Where an app's `panels` show up: nowhere, until someone who manages channels adds them.
+/// `you`: that's you.
+pub fn where_panels_go(panels: &[String], you: bool) -> Option<String> {
+    let (which, it) = match panels {
+        [] => return None,
+        [one] => (format!("Its panel, {one}, isn't"), "it"),
+        [most @ .., last] => {
+            let most = most.join(", ");
+            (format!("Its panels, {most} and {last}, aren't"), "them")
+        }
+    };
+    let adds = match you {
+        true => format!("Add {it} from the Details of the channel you choose."),
+        false => format!("Someone who manages channels can add {it}, from a channel's Details."),
+    };
+    Some(format!("{which} in any channel yet. {adds}"))
+}
+
 /// `text` as a manifest, or what's wrong with it, one problem a line.
 pub fn read_manifest(text: &str) -> Result<Manifest, String> {
     Manifest::from_toml(text).map_err(|errors| {
@@ -163,6 +187,35 @@ mod tests {
                         version = \"1.1.0\"\nhost_api = \"^1\"\n\
                         description = \"Quick polls\"\n\
                         scopes = [\"messages:write\", \"commands\"]\n";
+
+    #[test]
+    fn it_says_where_an_apps_panels_go() {
+        let panels = |titles: &[&str]| {
+            let titles: Vec<String> = titles.iter().map(|t| t.to_string()).collect();
+            where_panels_go(&titles, true).unwrap_or_default()
+        };
+        let not_yours = where_panels_go(&["Plan".to_owned()], false).unwrap();
+        assert!(
+            not_yours
+                .ends_with("Someone who manages channels can add it, from a channel's Details.")
+        );
+        assert_eq!(panels(&[]), "");
+        assert_eq!(
+            panels(&["Plan"]),
+            "Its panel, Plan, isn't in any channel yet. Add it from the Details of the channel \
+             you choose."
+        );
+        assert!(
+            panels(&["Plan", "Scores", "Days"])
+                .starts_with("Its panels, Plan, Scores and Days, aren't")
+        );
+        let text = format!(
+            "{POLL}[[widgets]]\nid = \"plan\"\nslot = \"channel.panel\"\ntitle = \"Plan\"\n"
+        );
+        let text = text.replace("\"commands\"", "\"widgets\"");
+        let manifest = Manifest::from_toml(&text).expect("a manifest");
+        assert_eq!(Review::of(&manifest).panels, ["Plan"]);
+    }
 
     fn registered(version: &str, killed: bool) -> AppDto {
         AppDto {
@@ -258,6 +311,7 @@ mod tests {
             last_delivery: None,
             needs_newer_server: false,
             official: false,
+            made_by: None,
         }
     }
 

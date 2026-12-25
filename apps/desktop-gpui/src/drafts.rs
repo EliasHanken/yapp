@@ -33,7 +33,7 @@ enum Save {
 }
 
 impl DraftStore {
-    pub(crate) fn new(rt: &tokio::runtime::Handle, client: ClientHandle) -> Self {
+    pub(crate) fn new(rt: &crate::job::Jobs, client: ClientHandle) -> Self {
         let (saves, mut queue) = mpsc::unbounded_channel::<Save>();
         rt.spawn(async move {
             while let Some(save) = queue.recv().await {
@@ -97,6 +97,18 @@ pub(crate) fn put_back(taken: &str, typed: &str) -> String {
     }
 }
 
+/// What's left of a draft that's `now` once `sent` of it has gone out: what was written
+/// after it, or all of it if it was changed.
+pub(crate) fn left_of<'a>(now: &'a str, sent: &str) -> &'a str {
+    match now.strip_prefix(sent) {
+        // Not in the middle of a word: that's another word now.
+        Some(since) if since.is_empty() || since.starts_with(char::is_whitespace) => {
+            since.trim_start()
+        }
+        _ => now,
+    }
+}
+
 impl Shell {
     /// Put the text of a message taken back into `timeline`'s draft: in its composer if
     /// one shows it, else in the draft kept for it.
@@ -108,11 +120,16 @@ impl Shell {
     ) {
         if let Some(composer) = self
             .composer_showing(timeline)
-            .and_then(|t| self.composer(t))
+            .and_then(|t| self.composer_mut(t))
         {
+            // With its name, if it's a command by now.
+            let draft = put_back(taken, &composer.draft_text(cx));
             let input = composer.input.clone();
-            let draft = put_back(taken, input.read(cx).text());
-            input.update(cx, |c, cx| c.set_text(draft, cx));
+            input.update(cx, |c, cx| c.set_text(draft.clone(), cx));
+            // An input method in the middle of a word keeps its text, and so the chip.
+            if input.read(cx).text() == draft {
+                composer.drop_command(cx);
+            }
             return;
         }
         let draft = put_back(taken, &self.drafts.get(&self.client, timeline));
@@ -235,10 +252,11 @@ impl Shell {
         self.keep_thread_draft(cx);
     }
 
-    /// `timeline`'s draft was sent after you left it: forget the text saved for it, so
-    /// it isn't brought back.
-    pub(crate) fn forget_draft(&mut self, timeline: Timeline) {
-        self.drafts.put(timeline, String::new());
+    /// `sent` went out of `timeline`'s draft after you left it: it isn't brought back, only
+    /// what was written after it.
+    pub(crate) fn forget_sent(&mut self, timeline: Timeline, sent: &str) {
+        let kept = self.drafts.get(&self.client, timeline);
+        self.drafts.put(timeline, left_of(&kept, sent).to_owned());
     }
 }
 
@@ -288,6 +306,7 @@ mod tests {
                     link_cards_off: false,
                     kept_out: Vec::new(),
                     tone: Default::default(),
+                    soundboard: false,
                     standing: None,
                     sections: Vec::new(),
                     look: Default::default(),
@@ -315,7 +334,7 @@ mod tests {
         rt.block_on(cache_with(&cache, id));
 
         let client = rt.block_on(ClientHandle::open_offline(&cache, me)).unwrap();
-        let mut drafts = DraftStore::new(rt.handle(), client);
+        let mut drafts = DraftStore::new(&crate::job::Jobs::on(rt.handle()), client);
         drafts.put(channel, "half a thought".to_owned());
         // "Restart to update" waits for this before quitting.
         rt.block_on(drafts.flush()).unwrap();

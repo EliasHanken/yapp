@@ -50,6 +50,8 @@ enum Pick {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
     Deafen,
+    Sounds,
+    Games,
     ShareTerminal,
     StopEverything,
     Fold,
@@ -231,6 +233,9 @@ impl Shell {
             menu = menu.item(match what {
                 Waiting::Headphones => act(Act::Deafen, Icon::Listening, "Deafen")
                     .shortcut(crate::keys::DEAFEN.shown()),
+                Waiting::Sounds => act(Act::Sounds, Icon::Sounds, "Play a sound…")
+                    .shortcut(crate::keys::SOUNDS.shown()),
+                Waiting::Games => act(Act::Games, Icon::Play, "Play a game…"),
                 Waiting::Terminal => {
                     let name = crate::terminal_start::LABEL;
                     let item = act(Act::ShareTerminal, Icon::Terminal, name);
@@ -365,6 +370,8 @@ impl Shell {
         self.call_bar.menu.menu.close(window, cx);
         match act {
             Some(Act::Deafen) => self.toggle_deafen(cx),
+            Some(Act::Sounds) => self.open_sounds(window, cx),
+            Some(Act::Games) => self.open_games(window, cx),
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),

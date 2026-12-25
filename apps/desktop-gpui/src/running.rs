@@ -32,6 +32,7 @@ use crate::form;
 use crate::icons::Icon;
 use crate::keeping_out::known::{KeptOutHere, Term};
 use crate::message_list::now_ms;
+use crate::paged::find::Findable as _;
 use crate::paged::{self, Frame, Paged, SaveChanges, Shown, Tab as _, TabGroup};
 use crate::person_roles::{PersonRoles, lowered_line};
 use crate::remote::Remote;
@@ -67,6 +68,7 @@ mod roles_of;
 mod room_settings;
 mod saved_on_press;
 mod setup;
+mod sounds;
 pub(crate) mod standing;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -114,6 +116,8 @@ pub enum RunEvent {
     TryOut(crate::trying_out::Trial),
     /// An app was added to the workspace, removed or changed (Apps).
     AppsChanged,
+    /// Go to this panel in this channel (Apps).
+    OpenPanel(ChannelId, yapp_client_core::panels::PanelKey),
     /// Open the editor of this channel.
     EditChannel(ChannelId),
     /// Make a channel here.
@@ -138,15 +142,17 @@ pub struct RunPanel {
     /// The window: which page is shown, and the field that finds one.
     frame: Frame<RunPage>,
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     me: UserId,
     target: RunTarget,
+    /// Counts the times everything here was asked for ([`Self::load`]), so an older answer
+    /// never replaces a newer one. Those below that end in `asks` count what's also asked for
+    /// by itself, likewise.
+    loads: u64,
     members: Remote<Vec<MemberDto>>,
     channel_members: Option<Remote<Vec<UserDto>>>,
-    /// Counts the times they were asked for, so an older answer never replaces a newer one.
     channel_asks: u64,
-    /// Counts what was asked for `members`, likewise.
     people_asks: u64,
     /// The workspace's roles, on a server that has custom ones.
     roles: Vec<RoleDto>,
@@ -170,8 +176,11 @@ pub struct RunPanel {
     bans: Option<Remote<Vec<BanDto>>>,
     log: Option<Remote<AuditLogResponse>>,
     log_kinds: moderation::LogKinds,
+    log_asks: u64,
     /// The open reports shown to you, for those who work them.
     reports: Option<Remote<Vec<ReportGroupDto>>>,
+    /// Bans, the log and reports together.
+    moderation_asks: u64,
     /// Time-outs, the lockdown, held messages and the word filter (beta slice 5b).
     peace: peace::PeaceState,
     /// The workspace's custom emoji, for the owner and admins.
@@ -242,7 +251,7 @@ impl RunPanel {
     }
 
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         target: RunTarget,
@@ -287,7 +296,9 @@ impl RunPanel {
             bans: None,
             log: None,
             log_kinds: moderation::LogKinds::default(),
+            log_asks: 0,
             reports: None,
+            moderation_asks: 0,
             peace,
             emoji: None,
             emoji_name,
@@ -297,6 +308,7 @@ impl RunPanel {
             setup: setup::Setup::default(),
             tz: TimeZone::system(),
             target,
+            loads: 0,
             members: Remote::Loading,
             roles: Vec::new(),
             looks: HashMap::new(),
@@ -352,6 +364,7 @@ impl RunPanel {
         if let Some(page) = &self.setup.look {
             page.update(cx, |page, cx| page.reload(cx));
         }
+        self.sounds_changed(cx);
         cx.notify();
     }
 
@@ -493,9 +506,11 @@ impl RunPanel {
         let client = self.client.clone();
         let workspace = self.target.workspace;
         let channel = self.target.private_channel.as_ref().map(|(id, _)| *id);
+        self.loads += 1;
         self.channel_asks += 1;
         self.people_asks += 1;
-        let (this_ask, people_ask) = (self.channel_asks, self.people_asks);
+        let (this_load, channel_ask, people_ask) =
+            (self.loads, self.channel_asks, self.people_asks);
         let (invites, emoji) = (
             self.target.standing.may(Power::ManageInvites),
             self.target.standing.may(Power::ManageEmoji),
@@ -538,12 +553,15 @@ impl RunPanel {
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
+                if this_load != this.loads {
+                    return;
+                }
                 match result {
                     Ok((members, roles, in_channel, invites, emoji, sign_up)) => {
                         if people_ask == this.people_asks {
                             this.people_arrived(Remote::from_result(Ok(members)), roles, cx);
                         }
-                        if this_ask == this.channel_asks {
+                        if channel_ask == this.channel_asks {
                             this.channel_members = in_channel.map(|r| Remote::from_result(Ok(r)));
                         }
                         this.invite_form.set_allowed(sign_up);
@@ -573,6 +591,7 @@ impl RunPanel {
         let names = people::role_names(self.looks.values().flatten(), &ordered);
         self.finding.set_roles(names, cx);
         self.tell_makers(cx);
+        self.tell_sounds(cx);
         self.refresh_roles_of(cx);
     }
 
@@ -1254,6 +1273,7 @@ fn check_row(
                         .child(detail),
                 ),
         )
+        .takes_found_keys()
 }
 
 impl RunPanel {
@@ -1316,7 +1336,8 @@ impl RunPanel {
             | RunPage::Apps
             | RunPage::Webhooks
             | RunPage::AiTools
-            | RunPage::GitHub => vec![self.setup_page(page)],
+            | RunPage::GitHub
+            | RunPage::Sounds => vec![self.setup_page(page)],
         };
         sections.into_iter().flatten().collect()
     }
@@ -1411,14 +1432,22 @@ impl Paged for RunPanel {
     }
 
     fn inner_page(&self, cx: &App) -> Option<SharedString> {
-        let roles = self.setup.roles.as_ref();
-        let roles = roles.filter(|_| self.frame.tab == RunPage::Roles);
-        roles?.read(cx).inner_page()
+        match self.frame.tab {
+            RunPage::Roles => self.setup.roles.as_ref()?.read(cx).inner_page(),
+            RunPage::Sounds => self.setup.sounds.as_ref()?.read(cx).inner_page(cx),
+            RunPage::Apps => self.setup.apps.as_ref()?.read(cx).inner_page(cx),
+            _ => None,
+        }
     }
 
     fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(roles) = &self.setup.roles {
-            roles.update(cx, |page, cx| page.go_back(cx));
+        let setup = &self.setup;
+        match self.frame.tab {
+            RunPage::Sounds => {
+                (setup.sounds.iter()).for_each(|p| p.update(cx, |p, cx| p.go_back(cx)))
+            }
+            RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.go_back(cx))),
+            _ => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.go_back(cx))),
         }
     }
 
@@ -1433,12 +1462,28 @@ impl Paged for RunPanel {
         }
     }
 
+    fn loses(&self, cx: &App) -> Option<(Ask, &'static str)> {
+        if let (RunPage::Sounds, Some(sounds)) = (self.frame.tab, &self.setup.sounds) {
+            return sounds.read(cx).loses(cx);
+        }
+        (self.has_uncopied(cx)).then(crate::paged::uncopied)
+    }
+
+    fn asked_to_leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(sounds) = &self.setup.sounds {
+            sounds.update(cx, |page, cx| page.asked_to_leave(cx));
+        }
+    }
+
     fn forget_uncopied(&mut self, cx: &mut Context<Self>) {
         if let Some(apps) = &self.setup.apps {
             apps.update(cx, |page, cx| page.forget_handover(cx));
         }
         if let Some(webhooks) = &self.setup.webhooks {
             webhooks.update(cx, |page, cx| page.forget_shown(cx));
+        }
+        if self.frame.tab == RunPage::Sounds {
+            self.leave_inner_page(cx);
         }
     }
 

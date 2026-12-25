@@ -89,7 +89,7 @@ enum Listing {
 
 pub(crate) struct SharePickerDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     listing: Listing,
     /// The sources: the one the keys are on is the pick.
@@ -101,7 +101,7 @@ pub(crate) struct SharePickerDialog {
 
 impl SharePickerDialog {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -440,7 +440,7 @@ mod tests {
     ) {
         cx.update(crate::keys::bind_keys);
         let (rt, client, _dir) = form::testing::offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (dialog, cx) = cx.add_window_view(|_, cx| {
             let mut dialog = SharePickerDialog::new(handle, client, Theme::load(true), cx);
             dialog._load = None;
