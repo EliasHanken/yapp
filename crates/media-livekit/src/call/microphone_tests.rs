@@ -418,7 +418,7 @@ async fn a_reconnect_is_in_line(me: &LocalParticipant) {
 }
 
 /// The same with nobody looking after it, to have a look at it.
-async fn send_it_unasked(you: &Placed) {
+pub(super) async fn send_it_unasked(you: &Placed) {
     you.call.keeper.abort();
     publish_across_a_reconnect(you, std::future::ready(())).await;
     you.wait(|you| you.call.room.connection_state() == ConnectionState::Connected)
@@ -427,7 +427,7 @@ async fn send_it_unasked(you: &Placed) {
 }
 
 /// Look after your microphone from here on, as a call does; what's said of it.
-fn keep(you: &Placed) -> (JoinHandle<()>, mpsc::UnboundedReceiver<CallEvent>) {
+pub(super) fn keep(you: &Placed) -> (JoinHandle<()>, mpsc::UnboundedReceiver<CallEvent>) {
     let (events, said) = CallEvents::channel();
     let microphone = you.call.microphone.clone();
     microphone.look();

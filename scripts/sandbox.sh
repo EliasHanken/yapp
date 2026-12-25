@@ -12,7 +12,7 @@
 #                                    do what a file of steps says in the app without a
 #                                    window, and leave its pictures in the folder
 #   scripts/sandbox.sh panels        add made-up panels to look at: #panels,
-#                                    #panels-without-a-page and the private
+#                                    #panels-that-move, #panels-without-a-page and the private
 #                                    #panels-to-add, and the bot that answers Game
 #                                    night's buttons (the server must be up)
 #   scripts/sandbox.sh panel-goes [title]

@@ -9,7 +9,7 @@
 //! Both hold from someone's first frame: until our processor is on their track, it's silent
 //! ([`crate::arriving`]).
 //!
-//! Only voices ([`always_heard`]): the sound of what someone shares isn't touched here.
+//! Only voices ([`is_a_voice`]): the sound of what someone shares isn't touched here.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use livekit::prelude::*;
 use yapp_client_core::call::{PersonVolume, PersonVolumes};
 
+use crate::asides::is_aside;
 use crate::receiving::{self, FADED, SETTLED};
-use crate::share::watch::always_heard;
+use crate::share::watch::is_a_voice;
 
 #[derive(Debug)]
 pub(crate) struct OwnVolumes {
@@ -167,7 +168,7 @@ impl OwnVolumes {
     ) -> Arc<AtomicU8> {
         let mut state = self.lock();
         // Only then: a track is heard as it arrives.
-        if always_heard(publication) && !state.hears(identity) {
+        if is_a_voice(publication) && !state.hears(identity) {
             receiving::set(publication, false);
         }
         state.person(identity).plays_at.clone()
@@ -201,10 +202,11 @@ fn named(room: &Room, identity: &str) -> Option<RemoteParticipant> {
     room.remote_participants().remove(&identity)
 }
 
-/// What `person` publishes that is a voice.
+/// What `person` publishes that is a voice, and that you're to hear: not what they say
+/// aside to others.
 fn voices_of(person: &RemoteParticipant) -> impl Iterator<Item = RemoteTrackPublication> {
     let published = person.track_publications().into_values();
-    published.filter(always_heard)
+    published.filter(|track| is_a_voice(track) && (!is_aside(track) || track.is_desired()))
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 //! One flight: who says Go, the count, and where the rocket is. No input, no output and no
 //! clock of its own: whoever uses it says how late it is.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use time::OffsetDateTime;
 use yapp_bot::types::{RowIcon, UserId};
 
 /// The stations: a name of your own, what people read, and a picture.
@@ -58,10 +59,10 @@ pub enum Phase {
     /// The crew says Go or No-go.
     Asking,
     Counting {
-        since: Instant,
+        since: OffsetDateTime,
     },
     Flying {
-        since: Instant,
+        since: OffsetDateTime,
         /// Somebody throttled down in time.
         cooled: bool,
     },
@@ -125,7 +126,7 @@ impl Flight {
     }
 
     /// When it lifts off or did, while it's under way.
-    pub fn liftoff(&self) -> Option<Instant> {
+    pub fn liftoff(&self) -> Option<OffsetDateTime> {
         match self.phase {
             Phase::Counting { since } => Some(since + COUNT),
             Phase::Flying { since, .. } => Some(since),
@@ -165,7 +166,7 @@ impl Flight {
     }
 
     /// Start the count. Like all of these it's fine if it is so already: people press twice.
-    pub fn start(&mut self, now: Instant) -> Result<(), No> {
+    pub fn start(&mut self, now: OffsetDateTime) -> Result<(), No> {
         match self.phase {
             Phase::Counting { .. } => Ok(()),
             Phase::Asking if self.all_go() => {
@@ -192,7 +193,7 @@ impl Flight {
         }
     }
 
-    pub fn throttle_down(&mut self, now: Instant) -> Result<(), No> {
+    pub fn throttle_down(&mut self, now: OffsetDateTime) -> Result<(), No> {
         match (self.reading(now), &mut self.phase) {
             (_, Phase::Flying { cooled: true, .. }) => Ok(()),
             (Some(reading), Phase::Flying { cooled, .. }) if reading.hot => {
@@ -227,7 +228,7 @@ impl Flight {
     }
 
     /// Let the time pass: the count ends in liftoff, a flight in a landing.
-    pub fn go_on(&mut self, now: Instant) {
+    pub fn go_on(&mut self, now: OffsetDateTime) {
         match self.phase {
             Phase::Counting { since } if now >= since + COUNT => {
                 let since = since + COUNT;
@@ -251,24 +252,13 @@ impl Flight {
         }
     }
 
-    /// Seconds until liftoff, while it's counting.
-    pub fn count(&self, now: Instant) -> Option<u64> {
-        match self.phase {
-            Phase::Counting { since } => {
-                let left = (since + COUNT).saturating_duration_since(now);
-                Some(left.as_secs_f32().round() as u64)
-            }
-            _ => None,
-        }
-    }
-
-    pub fn reading(&self, now: Instant) -> Option<Reading> {
+    pub fn reading(&self, now: OffsetDateTime) -> Option<Reading> {
         let Phase::Flying { since, cooled } = self.phase else {
             return None;
         };
         let course = course(!cooled);
         let (last, ..) = end(course);
-        let seconds = now.saturating_duration_since(since).as_secs().min(last);
+        let seconds = between(since, now).as_secs().min(last);
         let (height, speed) = at(course, seconds);
         let gave_up = !cooled && seconds >= TOO_HOT;
         // What's in the tank then stays there.
@@ -288,17 +278,20 @@ impl Flight {
 
     /// How long this page stays true; `None` until somebody presses something. A bot's panels
     /// get 18 new pages a minute, so what's most exciting gets most of them.
-    pub fn next_page(&self, now: Instant) -> Option<Duration> {
-        let seconds = match self.phase {
-            Phase::Counting { .. } => 2,
-            Phase::Flying { .. } => match self.reading(now) {
-                Some(reading) if reading.seconds >= SECOND_STAGE => 5,
-                _ => 3,
-            },
-            Phase::Asking | Phase::Landed(_) => return None,
-        };
-        Some(Duration::from_secs(seconds))
+    pub fn next_page(&self, now: OffsetDateTime) -> Option<Duration> {
+        match (self.phase, self.reading(now)) {
+            // The apps count down by themselves.
+            (Phase::Counting { since }, _) => Some(between(now, since + COUNT)),
+            (_, Some(reading)) if reading.seconds >= SECOND_STAGE => Some(Duration::from_secs(5)),
+            (_, Some(_)) => Some(Duration::from_secs(3)),
+            (_, None) => None,
+        }
     }
+}
+
+/// How long it is from one moment to a later one.
+fn between(from: OffsetDateTime, to: OffsetDateTime) -> Duration {
+    (to - from).try_into().unwrap_or_default()
 }
 
 fn course(cut_short: bool) -> &'static Course {
@@ -320,23 +313,23 @@ fn at(course: &Course, seconds: u64) -> (u64, u64) {
         let (_, height, speed) = end(course);
         return (height, speed);
     };
-    let between = |a: u64, b: u64| {
+    let on_the_way = |a: u64, b: u64| {
         let (gone, all) = (seconds - from.0, to.0 - from.0);
         (a * (all - gone) + b * gone) / all
     };
-    (between(from.1, to.1), between(from.2, to.2))
+    (on_the_way(from.1, to.1), on_the_way(from.2, to.2))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn after(start: Instant, seconds: u64) -> Instant {
+    fn after(start: OffsetDateTime, seconds: u64) -> OffsetDateTime {
         start + Duration::from_secs(seconds)
     }
 
     /// A flight whose count began at `start`.
-    fn counting(start: Instant) -> Flight {
+    fn counting(start: OffsetDateTime) -> Flight {
         let mut flight = Flight::default();
         let who = UserId::new();
         for (station, ..) in STATIONS {
@@ -362,7 +355,7 @@ mod tests {
 
     #[test]
     fn it_counts_only_when_everyone_says_go() {
-        let now = Instant::now();
+        let now = OffsetDateTime::now_utc();
         let mut flight = Flight::default();
         for (station, ..) in STATIONS {
             assert_eq!(flight.start(now), Err(No::NotAllGo));
@@ -370,7 +363,9 @@ mod tests {
         }
         assert_eq!(flight.start(now), Ok(()));
         assert_eq!(flight.start(after(now, 1)), Ok(()));
-        assert_eq!(flight.count(after(now, 2)), Some(6));
+        // Not once in between: it's one page until then.
+        let left = flight.next_page(after(now, 2));
+        assert_eq!(left, Some(Duration::from_secs(6)));
         // Whoever holds the count wants to hear everyone again.
         assert_eq!(flight.hold(), Ok(()));
         assert_eq!((flight.gos(), flight.phase()), (0, Phase::Asking));
@@ -378,7 +373,7 @@ mod tests {
 
     #[test]
     fn throttled_down_in_time_it_gets_all_the_way_up() {
-        let start = Instant::now();
+        let start = OffsetDateTime::now_utc();
         let mut flight = counting(start);
         let up = after(start, COUNT.as_secs());
         flight.go_on(up);
@@ -409,7 +404,7 @@ mod tests {
 
     #[test]
     fn nobody_at_the_throttle_and_it_comes_down_early() {
-        let start = Instant::now();
+        let start = OffsetDateTime::now_utc();
         let mut flight = counting(start);
         let up = after(start, COUNT.as_secs());
         flight.go_on(up);
@@ -431,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_flight_fits_in_a_minutes_pages() {
-        let start = Instant::now();
+        let start = OffsetDateTime::now_utc();
         for throttled in [true, false] {
             let mut flight = counting(start);
             let mut now = start;

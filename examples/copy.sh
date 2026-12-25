@@ -23,12 +23,22 @@ name="$(basename "$to")"
   fail "an id can't start with \"$you\": only letters, digits and - fit"
 [[ ! -e "$to" ]] || fail "$to is there already"
 
-mkdir -p "$to"
+# The files of folder $1 to $2, without its tests against the real server or the showcase's
+# machine, which are only here.
+bring() {
+  mkdir -p "$2"
+  (cd "$1" && find . -type f ! -path './tests/*' ! -path './.yapp/*' ! -path './target/*' \
+    ! -name .DS_Store -print0 |
+    tar -cf - --null -T -) | tar -xf - -C "$2"
+}
+bring "$from" "$to"
 to="$(cd "$to" && pwd -P)"
-# Without its tests against the real server, which is only here.
-(cd "$from" && find . -type f ! -path './tests/*' ! -path './.yapp/*' ! -path './target/*' \
-  ! -name .DS_Store -print0 |
-  tar -cf - --null -T -) | tar -xf - -C "$to"
+# What some of them look at a machine with comes along, in a folder of its own.
+machine=
+if grep -q '^yapp-machine = { path = "../machine" }$' "$from/Cargo.toml" 2>/dev/null; then
+  machine="$to/machine"
+  bring "$examples/machine" "$machine"
+fi
 
 # Change the files named on the way in, with sed's script $1.
 change() {
@@ -39,6 +49,7 @@ change() {
 }
 # As its id and its program's name, the example's own name.
 change "s/yapp-$example/$name/g; s/yapp_${example//-/_}/${name//-/_}/g
+  ${machine:+s|(\.\./machine/|(machine/|g}
   s|(\.\./\.\./|(https://github.com/EliasHanken/yapp/blob/main/|g
   s|(\.\./|(https://github.com/EliasHanken/yapp/blob/main/examples/|g
   s|^cd examples/$example\$|cd $name|" < <(find "$to" -type f)
@@ -50,22 +61,31 @@ if [[ -f "$to/yapp-app.toml" ]]; then
   # The bot's token is written to .yapp: it's never to be shared.
   printf '/target/\n/.yapp/\n' >"$to/.gitignore"
 fi
-if [[ -f "$from/Cargo.toml" ]]; then
-  of_all() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$repository/Cargo.toml" | head -n 1; }
-  # What sed would take for something else.
-  # shellcheck disable=SC2001 # quoting in a replacement differs between versions of bash
-  sdk="$(sed 's/[&|\]/\\&/g' <<<"$repository/crates/yapp-bot")"
-  dev='/^\[no such section\]$/d'
+of_all() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$repository/Cargo.toml" | head -n 1; }
+# What sed would take for something else.
+# shellcheck disable=SC2001 # quoting in a replacement differs between versions of bash
+sdk="$(sed 's/[&|\]/\\&/g' <<<"$repository/crates/yapp-bot")"
+
+# Have the Cargo.toml in $2, a copy of the one in $1, say itself what this repository says for
+# all of its own.
+stand_alone() {
+  local dev='/^\[no such section\]$/d'
   # Those are for the tests that stayed behind.
-  [[ ! -d "$from/tests" ]] || dev='/^\[dev-dependencies\]$/,/^$/d'
+  [[ ! -d "$1/tests" ]] || dev='/^\[dev-dependencies\]$/,/^$/d'
   change "s/^edition.workspace = true\$/edition = \"$(of_all edition)\"/
     s/^rust-version.workspace = true\$/rust-version = \"$(of_all rust-version)\"/
     s/^publish.workspace = true\$/publish = false/
     /^repository.workspace = true\$/d
     /^\[lints\]\$/,\$d
     $dev
+    s|^yapp-machine = .*|yapp-machine = { path = \"machine\" }|
     s|^yapp-bot = .*|# On another computer: yapp-bot = { git = \"https://github.com/EliasHanken/yapp\" }\\
-yapp-bot = { path = \"$sdk\" }|" <<<"$to/Cargo.toml"
+yapp-bot = { path = \"$sdk\" }|" <<<"$2/Cargo.toml"
+}
+
+if [[ -f "$from/Cargo.toml" ]]; then
+  stand_alone "$from" "$to"
+  [[ -z "$machine" ]] || stand_alone "$examples/machine" "$machine"
   printf '# Its own workspace, wherever it lives.\n[workspace]\n' >>"$to/Cargo.toml"
   # The versions it's tried with.
   cp "$repository/Cargo.lock" "$to/"
@@ -73,7 +93,7 @@ fi
 echo "copy: $to is yours."
 [[ ! -f "$to/README.md" ]] || echo "copy: its README.md says how to run it and what to tell your AI."
 [[ ! -f "$to/Cargo.toml" ]] ||
-  echo "copy: to share it, use the other yapp-bot line in Cargo.toml: this one is a folder of yours."
+  echo "copy: to share it, use the other yapp-bot line in Cargo.toml${machine:+ and machine/Cargo.toml}: this one is a folder of yours."
 if [[ -f "$to/yapp-app.toml" ]]; then
   echo "copy: its id is $id. What people read is \"name\" in yapp-app.toml."
 fi

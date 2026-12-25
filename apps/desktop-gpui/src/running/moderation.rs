@@ -438,6 +438,8 @@ pub fn describe(entry: &AuditEntryDto) -> String {
             "{actor} took the card off a message by {target} in {}",
             entry.detail
         ),
+        AuditAction::GamesEnabled => format!("{actor} turned games in channels on"),
+        AuditAction::GamesDisabled => format!("{actor} turned games in channels off"),
         // The soundboard: the detail is the sound's name, or on or off.
         AuditAction::SoundAdded => format!("{actor} added the sound “{}”", entry.detail),
         AuditAction::SoundRenamed => format!("{actor} renamed a sound: {}", entry.detail),

@@ -13,6 +13,7 @@ use yapp_protocol::panels::{PageProblem, PanelRow};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 use super::page::PanelPage;
+use super::runs::wrong_length;
 
 /// Rows in one block.
 pub(super) const ROWS: usize = 50;
@@ -292,6 +293,13 @@ impl<'a> Check<'a> {
         }
         if let Some(moment) = row.at {
             self.year(moment, format!("{at}.at"));
+        }
+        if let Some(runs) = &row.runs {
+            self.year(runs.from, format!("{at}.runs.from"));
+            self.year(runs.until, format!("{at}.runs.until"));
+            if let Some((what, fix)) = wrong_length(runs) {
+                self.wrong(format!("{at}.runs.until"), what, fix);
+            }
         }
         self.count_people(row.person.iter().len(), at);
         if let Some(button) = &row.button {

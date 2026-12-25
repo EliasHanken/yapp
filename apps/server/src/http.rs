@@ -771,6 +771,8 @@ pub async fn block_user(
     state.limit_change(session.user.id)?;
     to_the_end(async move {
         blocks::set(&state, session.user.id, target, true).await?;
+        // Nobody plays on in a conversation with a block. In a channel they do.
+        crate::games::seats::recheck(&state, &[session.user.id, target]).await;
         // Their requests to you go with the block (DM safety), for good.
         if crate::dm_requests::ignore_from(&state.pool, session.user.id, target).await? {
             crate::dm_requests::requests_changed(&state, &[session.user.id]);

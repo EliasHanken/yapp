@@ -521,6 +521,7 @@ mod tests {
             message: String::new(),
             retry_after_s: None,
             limit: None,
+            user_id: None,
         }
     }
 

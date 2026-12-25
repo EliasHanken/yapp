@@ -1,0 +1,319 @@
+//! A bot that keeps a machine on a panel: it looks, says in the chat when something goes
+//! wrong and when it's well again, and has done what an admin presses. What the panel looks
+//! like, and how to read the logs, is the bot's own ([`About`]).
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use anyhow::Result;
+use tokio::sync::Notify;
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use yapp_bot::types::UserId;
+use yapp_bot::{Bot, Client, Interaction, Message, Panel, PanelPage};
+
+use crate::action::{Action, Answer, BUTTON};
+use crate::settings::Settings;
+use crate::state::{Doing, Id, State, What};
+use crate::watch::{News, Sign, Watch};
+use crate::{Machine, chat};
+
+/// Where the bot keeps what went wrong, in its storage.
+const KEPT: &str = "watch";
+/// How often the page is drawn again when nothing happens, for its numbers.
+const NUMBERS: Duration = Duration::from_secs(10);
+/// A page older than this no longer says how the machine is, and the app shows it as quiet.
+const FRESH: Duration = Duration::from_secs(5 * 60);
+/// How often to ask who the admins are: someone may have joined.
+const WHO: Duration = Duration::from_secs(10 * 60);
+/// How far back to read a log for why something went wrong.
+const LINES: u16 = 200;
+
+/// What's this bot's own.
+#[derive(Clone, Copy)]
+pub struct About {
+    /// The panel's id in the manifest.
+    pub panel: &'static str,
+    /// What to look for in a log, the likeliest first.
+    pub signs: &'static [Sign],
+    pub page: fn(&View) -> PanelPage,
+}
+
+/// Everything there is to show.
+#[derive(Debug, Clone)]
+pub struct View {
+    pub settings: Settings,
+    /// `None` when the machine can't be asked, so nobody knows.
+    pub state: Option<State>,
+    pub watch: Watch<UserId>,
+    /// Those of [`Settings::admins`] who are here.
+    pub admins: Vec<UserId>,
+}
+
+struct Keeper {
+    client: Client,
+    machine: Machine,
+    about: About,
+    now: Mutex<View>,
+    /// Something was begun: look again right away.
+    begun: Notify,
+}
+
+impl View {
+    /// Somebody had this begun.
+    fn began(&mut self, program: &Id, who: UserId, doing: &Doing) {
+        self.watch.did(program, who, doing);
+        // The page is drawn again before the machine has been asked again.
+        let programs = self.state.iter_mut().flat_map(|state| &mut state.programs);
+        for its in programs.filter(|its| its.id == *program) {
+            its.doing = Some(doing.clone());
+        }
+    }
+}
+
+/// The bot on `client`.
+pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot> {
+    let watch = client.stored(KEPT).await?.unwrap_or_default();
+    let keeper = Arc::new(Keeper {
+        machine: Machine::new(&settings.command)?,
+        client: client.clone(),
+        about,
+        now: Mutex::new(View {
+            settings,
+            state: None,
+            watch,
+            admins: Vec::new(),
+        }),
+        begun: Notify::new(),
+    });
+    keeper.find_admins().await?;
+    let drawn = keeper.clone();
+    let panel = Panel::new(about.panel, move |_, _| {
+        let view = drawn.now().clone();
+        async move { Ok((about.page)(&view).fresh_for(FRESH)) }
+    })
+    .every(NUMBERS);
+    // Before the first page, or it would say that nobody knows.
+    keeper.look(&panel).await;
+    tokio::spawn(keeper.clone().keep(panel.clone()));
+    let bot = Bot::new(client).panel(&panel);
+    let pressed = move |interaction| {
+        let (keeper, panel) = (keeper.clone(), panel.clone());
+        async move { keeper.press(interaction, &panel).await }
+    };
+    Ok(bot.button(BUTTON, pressed))
+}
+
+impl Keeper {
+    fn now(&self) -> MutexGuard<'_, View> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn keep(self: Arc<Self>, panel: Panel) {
+        let every = Duration::from_secs(self.now().settings.every.into());
+        let mut turns = interval(every);
+        turns.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        turns.tick().await;
+        let mut asked = Instant::now();
+        loop {
+            // Whichever comes first.
+            let _ = timeout(every, self.begun.notified()).await;
+            self.look(&panel).await;
+            if asked.elapsed() > WHO {
+                asked = Instant::now();
+                if let Err(e) = self.find_admins().await {
+                    tracing::warn!("couldn't ask who's here: {e}");
+                }
+            }
+        }
+    }
+
+    /// See how everything is, and say what's new.
+    async fn look(&self, panel: &Panel) {
+        let state = self.machine.state().await;
+        if let Err(e) = &state {
+            tracing::warn!("no answer from the machine: {e:#}");
+        }
+        let (news, puzzles, mut changed) = {
+            let mut now = self.now();
+            let View {
+                settings,
+                state: before,
+                watch,
+                ..
+            } = &mut *now;
+            let state = state.ok();
+            let news = (state.as_ref())
+                .map(|state| watch.look(state, &settings.programs))
+                .unwrap_or_default();
+            let puzzles = (state.as_ref())
+                .map(|state| watch.puzzles(state.at))
+                .unwrap_or_default();
+            let changed = differ(before.as_ref(), state.as_ref());
+            *before = state;
+            (news, puzzles, changed)
+        };
+        let mut explained = false;
+        for id in &puzzles {
+            explained |= self.explain(id).await;
+        }
+        changed |= explained;
+        if explained || !news.is_empty() {
+            // First, so that after a restart it isn't news again.
+            self.remember().await;
+        }
+        if changed {
+            panel.changed_everywhere();
+        }
+        for new in &news {
+            self.say(new).await;
+        }
+    }
+
+    /// Whether its log says why it went wrong.
+    async fn explain(&self, program: &Id) -> bool {
+        match self.machine.log(program, LINES).await {
+            Ok(log) => self.now().watch.explain(program, &log, self.about.signs),
+            Err(e) => {
+                tracing::warn!(%program, "couldn't read its log: {e:#}");
+                false
+            }
+        }
+    }
+
+    async fn remember(&self) {
+        let watch = self.now().watch.clone();
+        if let Err(e) = self.client.store(KEPT, &watch).await {
+            tracing::warn!("couldn't keep what happened: {e}");
+        }
+    }
+
+    /// Say it wherever the panel is.
+    async fn say(&self, news: &News) {
+        let Some(message) = self.in_words(news) else {
+            return;
+        };
+        let places = match self.client.panels().await {
+            Ok(places) => places.into_iter(),
+            Err(e) => return tracing::warn!("news nobody heard, but it's on the panel: {e}"),
+        };
+        for place in places.filter(|place| place.panel_id == self.about.panel) {
+            let channel = place.channel_id;
+            if let Err(e) = self.client.post(channel, message.clone()).await {
+                tracing::warn!(%channel, "news nobody heard, but it's on the panel: {e}");
+            }
+        }
+    }
+
+    fn in_words(&self, news: &News) -> Option<Message> {
+        let now = self.now();
+        let (News::Wrong(id) | News::Well(id)) = news;
+        let name = &now.state.as_ref()?.program(id)?.name;
+        let trouble = now.watch.trouble(id)?;
+        Some(match news {
+            News::Wrong(_) => chat::wrong(name, trouble, &now.settings.admins),
+            News::Well(_) => chat::well(name, trouble),
+        })
+    }
+
+    async fn find_admins(&self) -> yapp_bot::Result<()> {
+        let members = self.client.members().await?;
+        let mut now = self.now();
+        let named = now.settings.admins.iter();
+        let here = named.filter_map(|name| members.iter().find(|m| m.username == *name));
+        now.admins = here.map(|member| member.id).collect();
+        Ok(())
+    }
+
+    async fn press(&self, pressed: Interaction, panel: &Panel) -> yapp_bot::Result<()> {
+        let action = Action::of_button(pressed.custom_data());
+        let of_ours = |action: &Action| self.now().settings.programs.contains(action.program());
+        let Some(action) = action.filter(of_ours) else {
+            return pressed.reply_private("I don't know that button.").await;
+        };
+        // Everyone in the channel sees the button, so it's here that it's decided. A bot isn't
+        // told who is an admin: the settings name them, and the server says who pressed.
+        let may = (self.now().settings.admins).contains(&pressed.user().username);
+        if !may {
+            let no = "Only the people named on the page can press this.";
+            return pressed.reply_private(no).await;
+        }
+        // THE ASK GOES HERE. Once YAPP can ask a second person for a yes, `action` is what to
+        // ask it for, and what follows is what a yes does.
+        match self.machine.act(&action).await {
+            Ok(Answer::Began(doing)) => {
+                let who = pressed.user().id;
+                self.now().began(action.program(), who, &doing);
+                self.remember().await;
+                self.begun.notify_one();
+                panel.changed_everywhere();
+                pressed.ack().await
+            }
+            Ok(Answer::Busy(doing)) => pressed.reply_private(already(&doing)).await,
+            Ok(Answer::No(why)) => pressed.reply_private(why).await,
+            Err(e) => {
+                tracing::warn!("{action:?}: {e:#}");
+                let unsure = "The machine didn't answer, so I don't know if it began. Look at \
+                              the page before you press it again.";
+                pressed.reply_private(unsure).await
+            }
+        }
+    }
+}
+
+/// Whether there's something to see besides numbers.
+fn differ(one: Option<&State>, other: Option<&State>) -> bool {
+    type How<'a> = (crate::state::Condition, Option<&'a Doing>, Option<&'a str>);
+    let how = |state: &State| -> Vec<_> {
+        let programs = state.programs.iter();
+        programs
+            .map(|p| -> How<'_> { (p.state, p.doing.as_ref(), p.version.as_deref()) })
+            .map(|(state, doing, version)| (state, doing.cloned(), version.map(str::to_owned)))
+            .collect()
+    };
+    one.map(how) != other.map(how)
+}
+
+/// For whoever pressed second.
+fn already(doing: &Doing) -> String {
+    let to = doing.to.as_deref().unwrap_or("the other one");
+    match doing.what {
+        What::Restart => "It's being restarted already.".to_owned(),
+        What::Backup => "It's being backed up already.".to_owned(),
+        What::Memory => format!("It's getting {to} GB already."),
+        What::Deploy => format!("Version {to} is on its way already."),
+        What::Back => format!("It's going back to {to} already."),
+        What::Unknown => "Something is being done with it already.".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_page_after_a_press_knows_that_it_began() {
+        let state = json!({"name": "box", "at": "2026-12-25T12:00:00Z", "cpu": 1, "memory_mb": 1,
+            "memory_most_mb": 2, "disk": {"used_mb": 1, "size_mb": 2},
+            "programs": [{"id": "game", "name": "Game", "kind": "game", "state": "stopped",
+                "cpu": 1, "memory_mb": 1, "memory_most_mb": 2}]});
+        let settings = r#"name = "Box"
+            command = ["true"]
+            every = 3
+            programs = ["game"]
+            admins = ["ada"]"#;
+        let mut view = View {
+            settings: Settings::from_toml(settings).unwrap(),
+            state: Some(serde_json::from_value(state).unwrap()),
+            watch: Watch::default(),
+            admins: Vec::new(),
+        };
+        let game: Id = "game".parse().unwrap();
+        let doing = json!({"what": "restart", "since": "2026-12-25T12:00:01Z"});
+        let doing: Doing = serde_json::from_value(doing).unwrap();
+        view.began(&game, UserId::new(), &doing);
+        assert!(view.state.unwrap().program(&game).unwrap().underway());
+    }
+}

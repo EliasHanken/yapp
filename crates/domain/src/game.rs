@@ -8,6 +8,9 @@ use crate::has_hidden_characters;
 
 /// Most games one server offers.
 pub const MAX_GAMES: usize = 50;
+
+/// How many people can sit at games in one channel at once.
+pub const MAX_GAME_SEATS: usize = 100;
 /// Longest name of a game, its maker, version or licence, in characters.
 pub const MAX_GAME_LABEL_CHARS: usize = 60;
 

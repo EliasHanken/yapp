@@ -129,11 +129,13 @@ impl Sent {
     /// anew. Asked once a reconnect is over; false while another is going on.
     pub(crate) fn is_lost(&self, room: &Room) -> bool {
         let to_be_there = self.lock().as_ref().is_some_and(|t| t.published);
-        let there = || {
-            let publications = room.local_participant().track_publications();
-            publications.values().any(|p| p.source() == self.source)
-        };
-        to_be_there && !there() && room.connection_state() == ConnectionState::Connected
+        to_be_there && !self.is_there(room) && room.connection_state() == ConnectionState::Connected
+    }
+
+    /// Whether `room` has one from this source.
+    pub(crate) fn is_there(&self, room: &Room) -> bool {
+        let publications = room.local_participant().track_publications();
+        publications.values().any(|p| p.source() == self.source)
     }
 
     /// Whether the track is in the room, as far as the SDK said.

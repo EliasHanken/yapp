@@ -15,6 +15,7 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{PageProblem, PanelRow, RowButton, RowIcon, RowTone};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use crate::runs::length_ok;
 pub use crate::text::{TEXT_CHARS, TEXT_LINES};
 use crate::text::{Wrong, custom_ok, label_ok, line_ok, paragraph_ok};
 
@@ -572,6 +573,11 @@ impl<'a> Check<'a> {
             let what = "This bar is more than full.";
             let fix = format!("Use 0 to {BAR_FULL}.");
             self.wrong(format!("{at}.bar"), Wrong::new(what, what, fix));
+        }
+        if let Some(runs) = &row.runs {
+            self.year(runs.from, format!("{at}.runs.from"));
+            self.year(runs.until, format!("{at}.runs.until"));
+            self.is_ok(format!("{at}.runs.until"), length_ok(runs));
         }
         self.count_people(row.person.iter().len(), at);
         if let Some(button) = &row.button {

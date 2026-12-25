@@ -472,6 +472,7 @@ mod tests {
             message: "nope".into(),
             retry_after_s: None,
             limit: None,
+            user_id: None,
         };
         match send_refusal(status(ErrorCode::YouBlockedThem)) {
             ClientError::Refused(why) => assert!(why.contains("blocked"), "{why}"),

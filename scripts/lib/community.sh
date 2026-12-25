@@ -8,7 +8,9 @@
 
 : "${name:?}" "${dir:?}" "${server:?}" "${cli:?}" "${machine:?}" "${machine_port:?}"
 
-image=postgres:18
+# shellcheck source=scripts/lib/box.sh
+source scripts/lib/box.sh
+
 watch="$dir/server-watch"
 
 lab() { target/debug/yapp-lab --server "$server" "$@"; }
@@ -52,43 +54,17 @@ start_bot() {
 
 # ---- the machine ------------------------------------------------------------------------
 
-machine_runs() { [[ "$(docker container inspect -f '{{.State.Running}}' "$machine" 2>/dev/null)" == true ]]; }
+machine_runs() { box_runs "$machine"; }
 
 on_machine() { docker exec "$machine" /opt/mossgate/mossgate "$@"; }
 
-# Nothing of this computer is in it but a copy of its own programs, which it can't change;
-# it has no rights, little memory, and what it writes is gone when it stops.
 start_machine() {
   ! machine_runs || return 0
-  docker rm --force "$machine" >/dev/null 2>&1 || true
-  docker image inspect "$image" >/dev/null 2>&1 ||
-    fail "there's no $image here: start the dev database first (docs/development.md)"
-  rm -rf "$dir/machine"
-  mkdir -p "$dir/machine"
-  cp scripts/lab/machine/* "$dir/machine/"
-  local own="uid=65534,gid=65534"
-  docker run --detach --rm --pull never --name "$machine" --hostname game-box \
-    --memory 256m --memory-swap 256m --cpus 1 --pids-limit 64 \
-    --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
-    --tmpfs "/srv/mossgate:size=32m,$own" --tmpfs "/run/mossgate:size=1m,$own" \
-    --tmpfs "/var/lib/postgresql:size=1m" \
-    --volume "$PWD/$dir/machine:/opt/mossgate:ro" \
-    --publish "127.0.0.1:$machine_port:8080" \
-    --entrypoint /opt/mossgate/mossgate "$image" keep >/dev/null
-  for _ in $(seq 40); do
-    [[ "$(on_machine status 2>/dev/null)" != *'"up"'* ]] || return 0
-    sleep 0.25
-  done
-  docker logs "$machine" >&2 || true
-  fail "the machine didn't start"
+  run_box "$machine" mossgate scripts/lab/machine game-box --publish "127.0.0.1:$machine_port:8080"
+  box_says "$machine" '"up"' /opt/mossgate/mossgate status
 }
 
-stop_machine() {
-  if machine_runs; then
-    docker stop "$machine" >/dev/null
-    echo "$name: stopped $machine"
-  fi
-}
+stop_machine() { stop_box "$machine"; }
 
 # ---- the bot that watches it ------------------------------------------------------------
 
