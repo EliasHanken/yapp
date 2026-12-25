@@ -111,6 +111,27 @@ fn a_jump_lands_in_step() {
     assert!((tone - 0.5).abs() < 0.025, "the tone begins at {tone}");
 }
 
+/// 60 pictures a second, and the first 1.25 s cut off without encoding it again: 75 of its 180
+/// pictures are only there for the others.
+#[test]
+fn a_trimmed_video_begins_where_it_was_cut() {
+    let video = prepared("trimmed.mp4");
+    let about = video.about();
+    assert_eq!((about.pictures, about.left_over), (180, 75));
+    assert_eq!(about.length, Duration::from_millis(1_750));
+    let mut decoder = video.open(Duration::ZERO, None).expect("open");
+    let frames = frames(&mut *decoder);
+    assert_eq!((frames.len(), frames[0].at), (105, Duration::ZERO));
+    for frame in &frames {
+        assert_eq!(
+            is_red(frame),
+            frame.at < Duration::from_millis(249),
+            "{:?}",
+            frame.at
+        );
+    }
+}
+
 /// Apple's encoder puts 48 ms of silence before the sound, and the file says so: twice what
 /// others do.
 #[test]
@@ -134,6 +155,7 @@ fn what_is_cut_by_us_is_as_the_system_cuts_it() {
         ("lead-in.mov", Some(24_163)),
         ("turned.mov", None),
         ("corners.mov", None),
+        ("trimmed.mp4", None),
     ];
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/videos");
     for (name, tone) in files {

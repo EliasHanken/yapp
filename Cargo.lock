@@ -13264,7 +13264,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-gpui"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
@@ -13401,6 +13401,7 @@ dependencies = [
  "hound",
  "livekit",
  "livekit-net",
+ "livekit-signaling",
  "ndarray",
  "nnnoiseless",
  "objc2 0.6.5",
@@ -13590,7 +13591,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-server"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "argon2",

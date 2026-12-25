@@ -5,12 +5,15 @@
 //! (docs/research/livekit-spike.md). LiveKit must run with `token_revocation` on: taking
 //! someone out also voids the tokens they hold, which [`LiveKit::revokes_tokens`] checks.
 
+mod removals;
+
 use std::fmt;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{KeyInit, Mac};
+use removals::{Removals, UnderWay};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_protocol::http::MediaEngine;
@@ -21,6 +24,14 @@ use super::{BoxFuture, Connection, Credential, MaySend, MediaBackend, Occupant, 
 /// How long the server's own token for one call to LiveKit lasts.
 const ADMIN_TTL: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long LiveKit gets to take someone out before it's asked anew. It answers within
+/// moments, unless they were just leaving by themselves: then it finds nobody to tell, voids
+/// nothing, and tells whoever is there under that name one to three seconds later (measured
+/// on 1.14). Someone who pressed Leave and Join again would be the one. It stops when we hang
+/// up, and asked anew it knows that they left.
+const FIRST_GO: Duration = Duration::from_millis(300);
+/// How long a new pass waits for its person to be taken out: longer than both goes take.
+const OUT_WITHIN: Duration = Duration::from_secs(1);
 
 /// LiveKit's API secret: never printed.
 #[derive(Clone)]
@@ -53,6 +64,7 @@ pub struct LiveKitConfig {
 pub struct LiveKit {
     config: LiveKitConfig,
     http: reqwest::Client,
+    removals: Removals,
 }
 
 impl fmt::Debug for LiveKit {
@@ -67,7 +79,11 @@ impl LiveKit {
     pub fn new(config: LiveKitConfig) -> anyhow::Result<Self> {
         // The admin token goes to the configured server only.
         let http = crate::tls::service_client(CALL_TIMEOUT)?;
-        Ok(LiveKit { config, http })
+        Ok(LiveKit {
+            config,
+            http,
+            removals: Removals::default(),
+        })
     }
 
     /// Whether this LiveKit voids a removed person's tokens (`token_revocation` on).
@@ -110,28 +126,37 @@ impl LiveKit {
     /// the token LiveKit renewed for them gets them back in. `None` if they weren't there.
     ///
     /// LiveKit voids tokens from before the second it's given, and renews someone's within
-    /// moments of their connecting. So it's given the next second: a pass we make in what's
-    /// left of this one is refused too, and their app gets in with another after that.
+    /// moments of their connecting. So it's given the next second, and a pass made in what's
+    /// left of this one says it's from then ([`MediaBackend::passes_from`]).
     async fn remove(&self, who: &Occupant) -> anyhow::Result<Option<Value>> {
-        let second = || OffsetDateTime::now_utc().unix_timestamp();
-        let mut removed = None;
-        // Once more if that took into the next second: it may have renewed one in it.
-        for _ in 0..2 {
-            let void_before = second() + 1;
-            let body = json!({
-                "room": who.room,
-                "identity": who.identity,
-                "revokeTokenTs": void_before,
-            });
-            let there = self
-                .call("RemoveParticipant", Some(&who.room), &body)
-                .await?;
-            removed = removed.or(there);
-            if second() < void_before {
-                break;
+        let removal = self.removals.begin(who, this_second());
+        let first = self.remove_once(who, &removal);
+        let first = match tokio::time::timeout(FIRST_GO, first).await {
+            Ok(done) => {
+                let done = done?;
+                if this_second() < done.void_before {
+                    return Ok(done.there);
+                }
+                // It took into the next second, and may have renewed a token in that.
+                done.there
             }
-        }
-        Ok(removed)
+            Err(_) => None,
+        };
+        let again = self.remove_once(who, &removal).await?;
+        Ok(first.or(again.there))
+    }
+
+    async fn remove_once(&self, who: &Occupant, removal: &UnderWay<'_>) -> anyhow::Result<Removed> {
+        let void_before = removal.void_before(this_second());
+        let body = json!({
+            "room": who.room,
+            "identity": who.identity,
+            "revokeTokenTs": void_before,
+        });
+        let there = self
+            .call("RemoveParticipant", Some(&who.room), &body)
+            .await?;
+        Ok(Removed { there, void_before })
     }
 
     /// Call `method` of LiveKit's room service, as an admin of `room` (or able to list
@@ -172,6 +197,18 @@ impl LiveKit {
     }
 }
 
+/// What LiveKit answered to taking someone out.
+struct Removed {
+    /// `None` if it says they weren't there.
+    there: Option<Value>,
+    /// Their tokens from before this second are void.
+    void_before: i64,
+}
+
+fn this_second() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
 impl MediaBackend for LiveKit {
     fn engine(&self) -> MediaEngine {
         MediaEngine::LiveKit
@@ -202,6 +239,16 @@ impl MediaBackend for LiveKit {
             url: self.config.public_url.clone(),
             token: sign(&self.config.api_secret, &claims),
         }
+    }
+
+    fn passes_from<'a>(&'a self, who: &'a Occupant) -> BoxFuture<'a, OffsetDateTime> {
+        Box::pin(async move {
+            // Past that LiveKit isn't answering, and a pass is of little use either.
+            let _ = tokio::time::timeout(OUT_WITHIN, self.removals.over(who)).await;
+            let now = OffsetDateTime::now_utc();
+            let from = self.removals.passes_from(who, now.unix_timestamp());
+            OffsetDateTime::from_unix_timestamp(from).map_or(now, |from| from.max(now))
+        })
     }
 
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>> {
@@ -375,6 +422,7 @@ fn sign(secret: &ApiSecret, claims: &Value) -> String {
 mod tests {
     use super::*;
 
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use axum::Json;
@@ -389,23 +437,32 @@ mod tests {
 
     /// The same, taking `slow` for its first answer.
     async fn slow_livekit(status: StatusCode, slow: Duration) -> (LiveKit, Arc<Mutex<Vec<Value>>>) {
+        livekit_that(move |before| async move {
+            if before == 0 {
+                tokio::time::sleep(slow).await;
+            }
+            status
+        })
+        .await
+    }
+
+    /// One that does as `answers` says, given how often it was asked before.
+    async fn livekit_that<A, F>(answers: A) -> (LiveKit, Arc<Mutex<Vec<Value>>>)
+    where
+        A: Fn(usize) -> F + Clone + Send + Sync + 'static,
+        F: Future<Output = StatusCode> + Send,
+    {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let app = axum::Router::new().route(
             "/twirp/livekit.RoomService/RemoveParticipant",
-            post(move |Json(body): Json<Value>| {
-                let log = log.clone();
-                async move {
-                    let before = {
-                        let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
-                        log.push(body);
-                        log.len() - 1
-                    };
-                    if before == 0 {
-                        tokio::time::sleep(slow).await;
-                    }
-                    (status, Json(json!({})))
-                }
+            post(move |Json(body): Json<Value>| async move {
+                let before = {
+                    let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+                    log.push(body);
+                    log.len() - 1
+                };
+                (answers(before).await, Json(json!({})))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -420,15 +477,25 @@ mod tests {
         (LiveKit::new(config).unwrap(), seen)
     }
 
+    fn someone() -> Occupant {
+        Occupant {
+            room: "room".into(),
+            identity: "someone".into(),
+        }
+    }
+
+    /// Before which second each removal it `saw` voided tokens.
+    fn revoked(saw: &Mutex<Vec<Value>>) -> Vec<i64> {
+        let saw = saw.lock().unwrap();
+        let revoked = saw.iter().map(|body| body["revokeTokenTs"].as_i64());
+        revoked.map(Option::unwrap).collect()
+    }
+
     #[tokio::test]
     async fn taking_someone_out_also_voids_the_tokens_they_hold() {
         let (livekit, seen) = fake_livekit(StatusCode::OK).await;
-        let who = Occupant {
-            room: "room".into(),
-            identity: "someone".into(),
-        };
         let before = OffsetDateTime::now_utc().unix_timestamp();
-        livekit.evict(&who).await.unwrap();
+        livekit.evict(&someone()).await.unwrap();
         let after = OffsetDateTime::now_utc().unix_timestamp();
         // LiveKit refuses tokens from before the second it's given: those of this one too.
         let this_second = before + 1..=after + 1;
@@ -444,17 +511,87 @@ mod tests {
     /// A slow LiveKit may have renewed a token in the next second before it took them out.
     #[tokio::test]
     async fn a_removal_that_took_into_the_next_second_voids_that_ones_tokens_too() {
-        let (livekit, seen) = slow_livekit(StatusCode::OK, Duration::from_millis(1100)).await;
-        let who = Occupant {
-            room: "room".into(),
-            identity: "someone".into(),
+        let slow = Duration::from_millis(200);
+        let (livekit, seen) = slow_livekit(StatusCode::OK, slow).await;
+        let now = OffsetDateTime::now_utc();
+        // Late in a second, so that it doesn't end in the same one.
+        let late = now.replace_nanosecond(900_000_000).unwrap();
+        let late = if late < now {
+            late + Duration::from_secs(1)
+        } else {
+            late
         };
-        livekit.evict(&who).await.unwrap();
-        let revoked: Vec<_> = (seen.lock().unwrap().iter())
-            .map(|body| body["revokeTokenTs"].as_i64().unwrap())
-            .collect();
+        tokio::time::sleep((late - now).unsigned_abs()).await;
+        livekit.evict(&someone()).await.unwrap();
+        let revoked = revoked(&seen);
         assert_eq!(revoked.len(), 2, "once more, not for ever");
         assert!(revoked[1] > revoked[0], "{revoked:?}");
+    }
+
+    /// As LiveKit 1.14 does when someone is just leaving by themselves: it finds nobody to
+    /// tell, and tells whoever is there under that name later, unless we hung up.
+    /// Asked again it knows that nobody is there.
+    #[derive(Debug, Default)]
+    struct JustLeaving {
+        back_in: AtomicBool,
+        taken_out: AtomicBool,
+        asked: tokio::sync::Notify,
+    }
+
+    async fn livekit_as_they_leave(room: Arc<JustLeaving>) -> (LiveKit, Arc<Mutex<Vec<Value>>>) {
+        livekit_that(move |before| {
+            let room = room.clone();
+            async move {
+                if before > 0 {
+                    return StatusCode::OK;
+                }
+                room.asked.notify_one();
+                for _ in 0..3 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if room.back_in.load(Ordering::SeqCst) {
+                        room.taken_out.store(true, Ordering::SeqCst);
+                        return StatusCode::OK;
+                    }
+                }
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        })
+        .await
+    }
+
+    /// Leave, and Join pressed again right after.
+    #[tokio::test]
+    async fn someone_who_leaves_and_joins_again_isnt_taken_out_for_it() {
+        let room = Arc::new(JustLeaving::default());
+        let (livekit, seen) = livekit_as_they_leave(room.clone()).await;
+        let livekit = Arc::new(livekit);
+        let leaving = tokio::spawn({
+            let livekit = livekit.clone();
+            async move { livekit.evict(&someone()).await }
+        });
+        room.asked.notified().await;
+        let from = livekit.passes_from(&someone()).await;
+        room.back_in.store(true, Ordering::SeqCst);
+        leaving.await.unwrap().unwrap();
+        // Past when it would have told them.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!room.taken_out.load(Ordering::SeqCst));
+        let void_before = revoked(&seen).into_iter().max().unwrap();
+        assert!(from.unix_timestamp() >= void_before, "a pass that's good");
+        assert!(
+            from < OffsetDateTime::now_utc() + Duration::from_secs(5),
+            "and soon"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_livekit_that_doesnt_answer_doesnt_keep_anyone_from_joining() {
+        let (livekit, _) = slow_livekit(StatusCode::OK, Duration::from_secs(60)).await;
+        let livekit = Arc::new(livekit);
+        let _removal = livekit.removals.begin(&someone(), this_second());
+        let asked = std::time::Instant::now();
+        livekit.passes_from(&someone()).await;
+        assert!(asked.elapsed() < OUT_WITHIN * 3);
     }
 
     #[tokio::test]

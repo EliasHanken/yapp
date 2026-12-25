@@ -1,9 +1,11 @@
 //! Where a track's samples are, and when each is due. The tables are checked against each
 //! other here, then go into the new file as they were, but for the places.
 
+use std::iter::{repeat, repeat_n};
 use std::ops::Range;
 
 use crate::Error;
+use crate::about::MOST_A_SECOND;
 use crate::parts::{Fields, Name, Put, find, need, part, parts};
 
 /// The most chunks a track can have: over half an hour even with one for each picture, and
@@ -222,6 +224,43 @@ impl<'a> Tables<'a> {
         };
         tables.places = tables.find_chunks(stbl, entries)?;
         Ok(Some(tables))
+    }
+
+    /// When each sample is decoded. As many as there are: that can be a great many.
+    fn decoded(&self) -> impl Iterator<Item = u64> {
+        let gaps = (self.times.rows()).flat_map(|[count, each]| repeat_n(each, count as usize));
+        gaps.scan(0_u64, |next, gap| {
+            let at = *next;
+            *next = at.saturating_add(gap.into());
+            Some(at)
+        })
+    }
+
+    /// When each sample shows.
+    pub(crate) fn due(&self) -> impl Iterator<Item = i128> {
+        let delays = (self.delays.iter().flat_map(Table::rows))
+            .flat_map(|[count, by]| repeat_n(by.cast_signed(), count as usize))
+            .chain(repeat(0));
+        let decoded = self.decoded().map(i128::from);
+        decoded.zip(delays).map(|(at, by)| at + i128::from(by))
+    }
+
+    /// Whether no second of it has many more pictures than [`MOST_A_SECOND`], where a track
+    /// counts `second` to one. Not each by itself: phones' own times are uneven.
+    pub(crate) fn are_apart(&self, second: u32) -> bool {
+        const MANY: usize = MOST_A_SECOND as usize * 5 / 4;
+        let later = self.decoded().skip(MANY);
+        (self.decoded().zip(later)).all(|(at, later)| later - at >= second.into())
+    }
+
+    /// How many samples have to be decoded before the one that's `n`th, counted from 0.
+    pub(crate) fn needed_before(&self, n: usize) -> usize {
+        let Some(starts) = &self.starts else {
+            return 0;
+        };
+        // Counted from 1, and in order.
+        let starts = starts.rows().map(|[start]| start as usize - 1);
+        n - starts.take_while(|start| *start <= n).last().unwrap_or(0)
     }
 
     /// The most any sample is moved by, sooner or later, from when it's decoded.

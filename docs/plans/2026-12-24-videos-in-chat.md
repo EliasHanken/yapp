@@ -57,7 +57,7 @@ an add-on many PCs lack: the card says so and offers Save….
    writes a new one with only what it knows: one picture track (H.264, HEVC), one sound track (AAC), and their
    samples. The receiver does it again, whatever the server said, so no crafted container reaches the system's
    parser, where Media Foundation has had [a hole][talos]. (Signal's `mp4san` refuses MOV, and is a new crate.)
-2. **Limits:** 25 MB, 10 minutes, 4096 by 2304 pixels, 60 frames a second, four frames waiting. None
+2. **Limits:** 25 MB, 10 minutes, 4096 by 2304 pixels, 60 frames a second (63 by the file's own times: phones' clocks are uneven), four frames waiting. None
    for 5 seconds ends it. Sound is AAC-LC or HE-AAC, 1 to 8 channels, 8 to 96 kHz. Files that leave their size to
    their pictures (`avc3`, `hev1`) stay files; in the others the system deals with a size that changes all the same.
    Files with a stretch at another speed than it was recorded at stay files too.

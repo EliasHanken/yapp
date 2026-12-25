@@ -245,6 +245,7 @@ impl<'a> Movie<'a> {
             coded: pictures.coded.filter(|_| upright),
             codec: pictures.codec,
             pictures: picture.samples(),
+            left_over: picture.left_over(timescale),
             sound: match &sound {
                 None => Sound::None,
                 Some(sound) if sound.sounds_plain() => Sound::Plain,

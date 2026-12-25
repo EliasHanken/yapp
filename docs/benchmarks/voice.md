@@ -400,7 +400,9 @@ Raw: [raw/mac-m5pro/2026-12-25-camera-first-picture.txt](raw/mac-m5pro/2026-12-2
   and 23 at one point of the last pair.
 - In 4 of the 96 joins at 120 ms with LiveKit as it comes (three before, one after) the media
   server refused the call's pass once, and the call came 3 to 17 s later. They count here by
-  their picture against their sound, as all do. That isn't about the camera.
+  their picture against their sound, as all do. That isn't about the camera. Since then: the
+  server had asked LiveKit to take them out as they left by themselves, and that reached them
+  once they were back (ADR-0009). It no longer does.
 
 ### Watchers who lose packets (2026-12-25)
 
