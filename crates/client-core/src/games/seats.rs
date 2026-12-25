@@ -640,7 +640,7 @@ impl ClientHandle {
         let client = self.clone();
         async move {
             ready?;
-            let playing = client.open_game(place.game, window);
+            let playing = client.open_game(place.game, window, None);
             if playing.is_err() {
                 client.hide_game(place.game);
             }

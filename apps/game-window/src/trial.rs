@@ -1,14 +1,21 @@
 //! What trial/run.py needs of the window. Never in a release.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
-use crate::line;
 use crate::locks::{self, Locks};
-use crate::window::Limits;
+use crate::window::{Fault, Limits};
+
+/// Tell the script.
+pub fn line(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+}
 
 /// `yapp-game pack <folder> <file>`: writes the package and prints its digest.
 pub fn packed() -> bool {
@@ -40,14 +47,26 @@ pub fn limits() -> Limits {
         walls: set("TRIAL_WALLS", ours.walls),
         policy: set("TRIAL_POLICY", ours.policy),
         patience: set("TRIAL_PATIENCE", ours.patience),
+        to_load: Duration::from_millis(set("TRIAL_TO_LOAD", ours.to_load.as_millis() as u64)),
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
         quiet: true,
+        any_system: set("TRIAL_ANY_SYSTEM", ours.any_system),
+        fault: std::env::var("TRIAL_FAULT").ok().map(|fault| {
+            let known = [
+                ("system", Fault::System),
+                ("calls", Fault::Calls),
+                ("number", Fault::Number),
+                ("drawn", Fault::Drawn),
+            ];
+            let found = known.into_iter().find(|(name, _)| *name == fault);
+            found.expect("a fault there is").1
+        }),
     }
 }
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
-/// `button` (the window's own, to close it) or `quit` (as the system's menu does).
+/// `windows`, `room`, `watch`, `silent`, `button` (the window's own, to close it) or `quit` (as the system's menu does).
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
     match word {
@@ -69,6 +88,17 @@ pub fn asked(text: &str, locks: &Locks) {
         "selection" => locks.selection(),
         #[cfg(target_os = "macos")]
         "clipboard" => line(&format!("trial clipboard {}", locks::clipboard::text())),
+        #[cfg(target_os = "macos")]
+        "windows" => line(&format!(
+            "trial windows {}",
+            locks::windows_trial::on_screen()
+        )),
+        #[cfg(target_os = "macos")]
+        "room" => line(&format!("trial room {}", locks::windows_trial::room())),
+        #[cfg(target_os = "macos")]
+        "silent" => line(&format!("trial silent {}", locks.is_silent())),
+        #[cfg(target_os = "macos")]
+        "watch" => locks::windows_trial::watch(),
         "size" => {
             let pages = locks.pages().into_iter();
             let page: u64 = pages.filter_map(locks::footprint).sum();

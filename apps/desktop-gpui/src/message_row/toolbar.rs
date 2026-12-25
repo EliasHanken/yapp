@@ -6,14 +6,17 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement, MouseDownEvent,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
+use yapp_domain::{AttachmentId, ChannelId, MessageId};
+use yapp_protocol::http::AttachmentDto;
 
 use super::model::{self, MoreAction, RowActions, Tool, ToolKey};
 use crate::composer::ComposeTarget;
+use crate::file_menu;
 use crate::icons::Icon;
 use crate::reminders::menu::RemindAction;
 use crate::sections::Part;
@@ -38,17 +41,41 @@ actions!(
 /// The message list's own context: the keys work while it has focus.
 pub(crate) const LIST_CONTEXT: &str = "MessageList";
 
-/// Whose More menu is open: which row's, in which pane.
+/// Whose More menu is open: which row's, in which pane, or of which file in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMenu {
-    pub local_id: i64,
+    local_id: i64,
     pub pane: ComposeTarget,
+    file: Option<AttachmentId>,
+}
+
+impl RowMenu {
+    pub fn of_message(local_id: i64, pane: ComposeTarget) -> RowMenu {
+        RowMenu {
+            local_id,
+            pane,
+            file: None,
+        }
+    }
+
+    pub fn of_file(local_id: i64, pane: ComposeTarget, file: AttachmentId) -> RowMenu {
+        RowMenu {
+            file: Some(file),
+            ..RowMenu::of_message(local_id, pane)
+        }
+    }
+
+    /// The file it's for among those of `row`.
+    fn file_in(self, row: &MessageView) -> Option<&AttachmentDto> {
+        row.attachments.iter().find(|f| Some(f.id) == self.file)
+    }
 }
 
 impl Shell {
-    /// Whether row `local_id`'s More menu is open (it holds the bar shown).
-    pub(crate) fn row_menu_open_on(&self, local_id: i64) -> bool {
-        (self.row_menu.target()).is_some_and(|m| m.local_id == local_id)
+    /// Whether the menu of row `local_id` in `pane` is open, or of a file in it (it holds
+    /// the bar shown).
+    pub(crate) fn row_menu_open_on(&self, pane: ComposeTarget, local_id: i64) -> bool {
+        (self.row_menu.target()).is_some_and(|m| (m.pane, m.local_id) == (pane, local_id))
     }
 
     /// Call as `part` is about to be drawn: a row's menu there closes after it if the row
@@ -176,16 +203,22 @@ impl Shell {
         }
     }
 
-    /// Do `action` from row `row`'s More menu.
+    /// Do `action` from row `row`'s More menu, or from that of `file` in it.
     fn run_more(
         &mut self,
         action: MoreAction,
         pane: ComposeTarget,
         row: &MessageView,
+        file: Option<&AttachmentDto>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
+            MoreAction::File(action) => {
+                if let Some(file) = file {
+                    self.run_file(action, file, Some((pane, row)), window, cx);
+                }
+            }
             MoreAction::MarkUnread => self.mark_unread_from(row, cx),
             MoreAction::Edit => self.start_edit(pane, row, window, cx),
             MoreAction::OnlyLinks => self.show_only_links(row, cx),
@@ -198,14 +231,24 @@ impl Shell {
             MoreAction::Remind(action) => self.run_remind(action, pane, row, window, cx),
             MoreAction::Report => self.report_row(row, window, cx),
             MoreAction::CopyLink => {
-                let link = (self.channel.zip(row.id))
-                    .and_then(|(channel, message)| self.client.message_link(channel, message));
-                if let Some(link) = link {
-                    cx.write_to_clipboard(ClipboardItem::new_string(link));
-                    self.show_toast("Copied the link to the message", None, cx);
+                if let Some((channel, message)) = self.channel.zip(row.id) {
+                    self.copy_message_link(channel, message, cx);
                 }
             }
             MoreAction::Delete => self.delete_row(row, window, cx),
+        }
+    }
+
+    /// Put the link to `message` in `channel` on the clipboard.
+    pub(crate) fn copy_message_link(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(link) = self.client.message_link(channel, message) {
+            cx.write_to_clipboard(ClipboardItem::new_string(link));
+            self.say_in_sight(Ok("Copied the link to the message"), cx);
         }
     }
 
@@ -218,7 +261,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = RowMenu { local_id, pane };
+        let target = RowMenu::of_message(local_id, pane);
         self.row_menu.right_clicked(target, press, window, cx);
         cx.notify();
     }
@@ -285,8 +328,10 @@ impl Shell {
                     },
                 ))
             }))
-            .when(!more.is_empty(), |d| {
-                d.child(self.render_more(pane, row, &more, cx))
+            .map(|d| match more.is_empty() {
+                false => d.child(self.render_more(pane, row, &more, cx)),
+                // A file in it can have a menu all the same.
+                true => d.children(self.render_row_menu(pane, row, &more, cx)),
             })
     }
 
@@ -300,20 +345,7 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let t = self.theme;
         let local_id = row.local_id;
-        let open = self.row_menu_open_on(local_id);
-        let reminder = row.id.and_then(|m| self.reminder_said(m));
-        let mut menu = Menu::new(format!("msg-menu-{local_id}"), "Message");
-        for (i, &action) in more.iter().enumerate() {
-            if i > 0 && more[i - 1].group() != action.group() {
-                menu = menu.separator();
-            }
-            let item = more_item(action, reminder.as_deref());
-            menu = menu.item(match action {
-                MoreAction::RemindMe if open => item.submenu(self.remind_menu(row)),
-                _ => item,
-            });
-        }
-        let row = row.clone();
+        let open = self.row_menu_open_on(pane, local_id);
         div()
             .relative()
             .flex_none()
@@ -323,44 +355,80 @@ impl Shell {
                     .build(&t)
                     .debug_selector(|| "More".to_owned())
                     .on_click(cx.listener(move |this, click, window, cx| {
-                        let target = RowMenu { local_id, pane };
+                        let target = RowMenu::of_message(local_id, pane);
                         this.row_menu.button_clicked(target, click, window, cx);
                         cx.notify();
                     })),
             )
-            .when(open, |d| {
-                // At the pointer from a right-click; under More from More.
-                d.children(self.row_menu.render(
-                    menu,
-                    |this: &mut Self| &mut this.row_menu,
-                    move |this, event, window, cx| {
-                        cx.notify();
-                        match event {
-                            MenuEvent::Opened(_) => this.remind_unless_replied = false,
-                            // Set in place, for what's chosen next.
-                            MenuEvent::Chose(MoreAction::Remind(RemindAction::UnlessReplied)) => {
-                                this.remind_unless_replied = !this.remind_unless_replied
-                            }
-                            MenuEvent::Chose(action) => {
-                                this.row_menu.close(window, cx);
-                                this.run_more(action, pane, &row, window, cx)
-                            }
-                            MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => {
-                                this.row_menu.close(window, cx);
-                            }
-                        }
-                    },
-                    &t,
-                    cx,
-                ))
-            })
+            // At the pointer from a right-click; under More from More.
+            .children(self.render_row_menu(pane, row, more, cx))
+    }
+
+    /// The menu of `row` in `pane` while it's open: what `more` offers, under the rows of
+    /// the file in it that it was opened on, if it was.
+    pub(crate) fn render_row_menu(
+        &self,
+        pane: ComposeTarget,
+        row: &MessageView,
+        more: &[MoreAction],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.row_menu_open_on(pane, row.local_id) {
+            return None;
+        }
+        let target = *self.row_menu.target()?;
+        let file = target.file_in(row);
+        if target.file.is_some() && file.is_none() {
+            // It was taken off the message meanwhile.
+            return None;
+        }
+        let of_file = file.map(|f| file_menu::rows(self.file_thing(row, pane, f)));
+        let of_file = of_file.into_iter().flatten().map(MoreAction::File);
+        let actions: Vec<_> = of_file.chain(more.iter().copied()).collect();
+        let name = file.map_or("Message".into(), file_menu::menu_name);
+        let reminder = row.id.and_then(|m| self.reminder_said(m));
+        let mut menu = Menu::new(format!("msg-menu-{}", row.local_id), name);
+        for (i, &action) in actions.iter().enumerate() {
+            if i > 0 && actions[i - 1].group() != action.group() {
+                menu = menu.separator();
+            }
+            let item = more_item(action, reminder.as_deref());
+            menu = menu.item(match action {
+                MoreAction::RemindMe => item.submenu(self.remind_menu(row)),
+                _ => item,
+            });
+        }
+        let (row, file) = (row.clone(), file.cloned());
+        self.row_menu.render(
+            menu,
+            |this: &mut Self| &mut this.row_menu,
+            move |this, event, window, cx| {
+                cx.notify();
+                match event {
+                    MenuEvent::Opened(_) => this.remind_unless_replied = false,
+                    // Set in place, for what's chosen next.
+                    MenuEvent::Chose(MoreAction::Remind(RemindAction::UnlessReplied)) => {
+                        this.remind_unless_replied = !this.remind_unless_replied
+                    }
+                    MenuEvent::Chose(action) => {
+                        this.row_menu.close(window, cx);
+                        this.run_more(action, pane, &row, file.as_ref(), window, cx)
+                    }
+                    MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => {
+                        this.row_menu.close(window, cx);
+                    }
+                }
+            },
+            &self.theme,
+            cx,
+        )
     }
 }
 
-/// More's row for `action`, with its key where it has one.
 /// More's item for `action`; Remind me… says the reminder already set (`reminder`).
 fn more_item(action: MoreAction, reminder: Option<&str>) -> MenuItem<MoreAction> {
     match action {
+        MoreAction::File(file) => file.item(action),
         MoreAction::Forward => MenuItem::new(action, "Forward…").icon(Icon::Forward),
         MoreAction::RemindMe => {
             let item = MenuItem::new(action, "Remind me…").icon(Icon::Bell);
