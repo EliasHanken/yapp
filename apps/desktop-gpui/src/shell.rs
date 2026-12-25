@@ -60,7 +60,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
-use crate::ui::section_label::section_label;
+use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
 use crate::unread;
@@ -2706,7 +2706,12 @@ impl Shell {
         let (banner, tint) = self.look_of_the_list(window, cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
-        let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
+        let label = |text: &'static str| {
+            section_label(text, &t)
+                .debug_selector(|| format!("heading-{text}"))
+                .px(Theme::space(2))
+                .py(px(4.0))
+        };
         let blocks = self.channel_blocks();
         let shown = crate::channel_sections::shown(&blocks);
         let channels = ws
@@ -2882,8 +2887,8 @@ impl Shell {
                                     }),
                                 |d| {
                                     d.child(
-                                        icon_button("new-channel", Icon::Add, "New channel", &t)
-                                            .size(px(20.0))
+                                        heading_button("new-channel", Icon::Add, "New channel", &t)
+                                            .debug_selector(|| "new-channel".to_owned())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.new_channel(window, cx)
                                             })),
@@ -2896,11 +2901,16 @@ impl Shell {
                         group()
                             .child(label("Direct messages").when(!self.fixture, |d| {
                                 d.child(
-                                    icon_button("new-direct", Icon::NewMessage, "New message", &t)
-                                        .size(px(20.0))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.new_direct(window, cx)
-                                        })),
+                                    heading_button(
+                                        "new-direct",
+                                        Icon::NewMessage,
+                                        "New message",
+                                        &t,
+                                    )
+                                    .debug_selector(|| "new-direct".to_owned())
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.new_direct(window, cx),
+                                    )),
                                 )
                             }))
                             // Friends head Direct messages.
