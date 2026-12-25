@@ -637,7 +637,7 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | | *Look: do people open the tab?* | | | |
 | **2a** | `later`: an answer may take 2 minutes | Slow bots work, everywhere | S | A bot that answers after 1, 20 and 130 seconds |
 | **2b** | App: trying in private (the server knows it since 1b-1), and looking at it as quiet, empty, long, narrow | Any maker can test on a real server | S to M | Two seeded people side by side: one sees it, one doesn't |
-| **2c** | Make your own: the page in Settings, the app made by the server, link codes with their threat row | Hidden until 2e | M | A code used twice, late, from another machine, and by an admin who lost the role or can't read one of the bot's channels |
+| **2c** | Make your own: the page in Settings, the app made by the server, link codes with their threat row | Hidden until the helper shipped | M | A code used twice, late, from another machine, and by an admin who lost the role or can't read one of the bot's channels |
 | **2d** | The helper: `run`, `check`, the contract, and its place beside the app (built; not walked on Windows or Linux yet) | Works from the line in YAPP | L | On the pretend machine: it shows the game, and the game is broken on command |
 | **2e** | The guide for AIs from the table, JSON Schema, Copy for your AI, Problems, the two examples | **Ada makes one** | M | Both examples run there. Whether an AI gets it right: by hand, then two people |
 | **2f** | A press can wait (`keep`) | Thursday works with a sleeping laptop | M | The machine is stopped, presses come, one person is removed from the channel, it starts again |

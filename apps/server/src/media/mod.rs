@@ -60,6 +60,13 @@ pub trait MediaBackend: Send + Sync + fmt::Debug {
     /// to publish `pass.sources` and nothing else, in that room only.
     fn admit(&self, pass: &Pass) -> Credential;
 
+    /// From when on a new pass for `who` lets them in, for its `not_before`. Waits a moment
+    /// while they are being taken out ([`MediaBackend::evict`]), so that whoever leaves and
+    /// joins again isn't taken out in their own place.
+    fn passes_from<'a>(&'a self, _who: &'a Occupant) -> BoxFuture<'a, OffsetDateTime> {
+        Box::pin(std::future::ready(OffsetDateTime::now_utc()))
+    }
+
     /// Everyone connected to any room, as the media server sees it, what each may
     /// publish and what each does.
     fn occupants(&self) -> BoxFuture<'_, anyhow::Result<Vec<Present>>>;
@@ -213,19 +220,21 @@ pub fn sources(rights: MediaRights) -> Vec<MediaSource> {
         .collect()
 }
 
-/// A pass into `channel`'s room for `user`, who has `rights` there, from `now`.
+/// A pass into `channel`'s room for `user`, who has `rights` there, good `from` when
+/// [`MediaBackend::passes_from`] said. That is asked first: it may wait, and what someone may
+/// do can change meanwhile.
 pub fn grant(
     media: &dyn MediaBackend,
     user: UserId,
     channel: ChannelId,
     rights: MediaRights,
-    now: OffsetDateTime,
+    from: OffsetDateTime,
 ) -> MediaGrantDto {
     let pass = Pass {
         user,
         channel,
-        not_before: now,
-        expires_at: now + GRANT_TTL,
+        not_before: from,
+        expires_at: from + GRANT_TTL,
         sources: sources(rights),
     };
     let Credential { url, token } = media.admit(&pass);

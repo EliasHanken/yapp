@@ -57,6 +57,9 @@ pub fn run(steps: &Path, out: &Path) -> Result<(), String> {
     let (_, links) = tokio::sync::mpsc::unbounded_channel();
     let text = gpui_platform::current_platform(true).text_system();
     let hands = Hands::on(text, size(px(1200.0), px(800.0)), |window, cx| {
+        if let Source::Live { servers } = &source {
+            crate::panel_helper::install(servers.data_dir().to_owned(), cx);
+        }
         cx.new(|cx| Root::new(jobs, source, None, links, window, cx).without_codes())
     })?;
     let mut looking = Looking { hands, out };

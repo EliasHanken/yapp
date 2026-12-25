@@ -55,12 +55,6 @@ pub enum AppsEvent {
     OpenPanel(ChannelId, PanelKey),
 }
 
-/// Whether people are shown the way to make a panel of their own. Not in a release until all of
-/// it is there (docs/plans/2026-12-23-app-panels.md, 2e).
-pub(crate) fn offers_making(client: &ClientHandle) -> bool {
-    cfg!(debug_assertions) && client.server_makes_apps()
-}
-
 /// Where the keys can go when the page inside opens or closes.
 #[derive(Clone, Copy)]
 enum Place {
@@ -233,12 +227,12 @@ impl AppsPage {
 
     /// Whether you may have the server make one.
     fn may_make(&self) -> bool {
-        offers_making(&self.client) && self.manages_channels && self.registers
+        self.client.server_makes_apps() && self.manages_channels && self.registers
     }
 
     /// Whether you had the server make it, so its computer is yours to link.
     fn made_by_you(&self, installation: &InstallationDto) -> bool {
-        offers_making(&self.client) && installation.made_by == Some(self.client.user_id())
+        self.client.server_makes_apps() && installation.made_by == Some(self.client.user_id())
     }
 
     fn here(&self) -> Here {
