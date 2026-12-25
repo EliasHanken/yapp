@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::Error;
-use crate::about::Turn;
+use crate::about::{LONGEST, MOST_A_SECOND, Turn, most_in};
 use crate::entry::{self, Entries, Picture};
 use crate::movie::UPRIGHT;
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
@@ -17,6 +17,10 @@ pub(crate) enum Role {
 
 /// The most stretches a track can be cut into. Phones and encoders write one or two.
 const MAX_EDITS: usize = 1024;
+
+/// How many pictures of what was cut off may have to be decoded before the first that shows:
+/// ten seconds of them. Cameras and encoders start afresh every few seconds.
+const MOST_BEFORE: usize = 10 * MOST_A_SECOND as usize;
 
 /// A track that's kept, as far as it goes into the new file.
 pub(crate) struct Track<'a> {
@@ -140,16 +144,42 @@ fn fill_in_size(shape: &mut [u8; 44], size: (u16, u16)) {
     }
 }
 
-/// How long each of an edit list's stretches is, and its speed: 16 bits before the point
-/// and 16 after.
-fn stretches(elst: &[u8]) -> impl Iterator<Item = (u64, [u8; 4])> + '_ {
+/// One line of an edit list.
+struct Stretch {
+    /// As the movie counts.
+    length: u64,
+    /// Where it begins in the track, as that counts. Nothing plays for as long if that's
+    /// before it.
+    begins: Option<u64>,
+    /// 16 bits before the point and 16 after.
+    speed: [u8; 4],
+}
+
+fn stretches(elst: &[u8]) -> impl Iterator<Item = Stretch> + '_ {
     let long = elst.first() == Some(&1);
     let rows = elst.get(8..).unwrap_or_default();
     rows.chunks_exact(if long { 20 } else { 12 })
         .map(move |row| {
-            let length = Fields::new(row).time(long).unwrap_or(0);
-            (length, row.last_chunk().copied().unwrap_or_default())
+            let mut fields = Fields::new(row);
+            let mut time = || fields.time(long).unwrap_or(0);
+            let (length, begins) = (time(), time());
+            let last = if long {
+                i64::MAX as u64
+            } else {
+                i32::MAX as u64
+            };
+            Stretch {
+                length,
+                begins: (begins <= last).then_some(begins),
+                speed: row.last_chunk().copied().unwrap_or_default(),
+            }
         })
+}
+
+/// `count` of so many a second.
+fn time(count: u64, scale: u32) -> Duration {
+    let nanos = u128::from(count) * 1_000_000_000 / u128::from(scale.max(1));
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 /// The edit list, up to the end of what it says it holds.
@@ -183,7 +213,7 @@ impl Track<'_> {
     /// all of its samples.
     pub(crate) fn plays_for(&self, movie: u32) -> Duration {
         let edited: u64 = match self.edits {
-            Some(elst) => stretches(elst).fold(0, |sum, (length, _)| sum.saturating_add(length)),
+            Some(elst) => stretches(elst).fold(0, |sum, one| sum.saturating_add(one.length)),
             None => 0,
         };
         let (count, scale) = match edited {
@@ -196,7 +226,37 @@ impl Track<'_> {
     /// Whether all of it plays at the speed it was recorded at.
     pub(crate) fn has_own_speed(&self) -> bool {
         let edits = self.edits.unwrap_or_default();
-        stretches(edits).all(|(_, speed)| speed == [0, 1, 0, 0])
+        stretches(edits).all(|one| one.speed == [0, 1, 0, 0])
+    }
+
+    /// How many of its samples don't show, being from before it was cut without encoding it
+    /// again, in a movie that counts `movie` to a second. 0 unless the time each takes bears
+    /// them out, and few have to be decoded to get to the first that shows.
+    pub(crate) fn left_over(&self, movie: u32) -> u32 {
+        let mut kept = stretches(self.edits.unwrap_or_default())
+            .filter_map(|one| Some((one.begins?, one.length)));
+        let (Some((begins, length)), None) = (kept.next(), kept.next()) else {
+            return 0;
+        };
+        let samples = self.samples();
+        // First, so that no more than so many are looked at.
+        let most = most_in(time(self.tables.length, self.timescale).min(LONGEST));
+        if u64::from(samples) > most || !self.tables.are_apart(self.timescale) {
+            return 0;
+        }
+        let length = u128::from(length) * u128::from(self.timescale) / u128::from(movie.max(1));
+        let begins = i128::from(begins);
+        let ends = begins.saturating_add_unsigned(length);
+        let mut shown = (self.tables.due().enumerate())
+            .filter(|(_, at)| (begins..ends).contains(at))
+            .map(|(n, _)| n);
+        // If none is, then it's not what it says.
+        match shown.next() {
+            Some(first) if self.tables.needed_before(first) <= MOST_BEFORE => {
+                samples.saturating_sub(1 + shown.count() as u32)
+            }
+            _ => 0,
+        }
     }
 
     pub(crate) fn samples(&self) -> u32 {

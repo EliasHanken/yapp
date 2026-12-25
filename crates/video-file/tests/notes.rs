@@ -8,7 +8,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use support::{at, cleaned, holds, number, role, samples, tracks};
-use yapp_video_file::samples::{CAMERA, HDR, LIGHT, MADE, PLACE, Recipe, TURNED};
+use yapp_video_file::samples::{CAMERA, HDR, LIGHT, MADE, PLACE, Recipe, TURNED, Trim};
 use yapp_video_file::{Codec, Error, Kind, Sound, Turn, Video};
 
 fn recipes() -> Vec<Recipe> {
@@ -564,6 +564,126 @@ fn another_speed_doesnt_play() {
                 assert!(!plays(&video), "{speed:#x} up to {end}");
             }
         }
+    }
+}
+
+/// Cut without being encoded again, as phones do it: all of the pictures are still in there.
+/// Those that don't show have had their own time.
+#[test]
+fn a_trimmed_video_plays() {
+    // A minute with 60 pictures a second, of which six seconds from the middle are left.
+    const TENTH: Trim = Trim {
+        gaps: &[[3_600, 10]],
+        delays: &[[3_600, 20]],
+        plays: &[[3_600, 18_020]],
+        starts: 250,
+    };
+    let about = |trim: Trim| {
+        let recipe = Recipe {
+            trim: Some(trim),
+            // Only the pictures' length counts then.
+            sounds: 0,
+            ..Recipe::MP4
+        };
+        let video = Video::read(&mut Cursor::new(recipe.video()));
+        video.expect("a video").about()
+    };
+    let a_second_less = Trim {
+        gaps: &[[660, 10]],
+        delays: &[[660, 20]],
+        plays: &[[6_000, 620]],
+        ..TENTH
+    };
+    let uneven = Trim {
+        gaps: &[[1_200, 10], [600, 8], [600, 12], [1_200, 10]],
+        plays: &[[3_600, 24_020]],
+        ..TENTH
+    };
+    let after_a_moment = Trim {
+        plays: &[[60, u32::MAX], [3_600, 18_020]],
+        ..TENTH
+    };
+    let seldom_afresh = Trim {
+        starts: 1_200,
+        ..TENTH
+    };
+    for (what, trim, shown) in [
+        ("a second less", a_second_less, 600),
+        ("a tenth", TENTH, 360),
+        ("by an uneven clock", uneven, 360),
+        ("after a moment of nothing", after_a_moment, 360),
+        ("ten seconds to decode before it", seldom_afresh, 360),
+    ] {
+        let about = about(trim);
+        let all: u32 = trim.gaps.iter().map(|[count, _]| count).sum();
+        assert_eq!(
+            (about.pictures, about.left_over),
+            (all, all - shown),
+            "{what}"
+        );
+        assert!(about.plays(), "{what}");
+    }
+
+    // They say that they're one, and aren't.
+    let in_no_time = Trim {
+        gaps: &[[3_597, 0], [3, 12_000]],
+        plays: &[[3_600, 12_020]],
+        ..TENTH
+    };
+    let in_one_second = Trim {
+        gaps: &[[1_200, 20], [600, 1], [1_800, 20]],
+        plays: &[[3_600, 30_020]],
+        ..TENTH
+    };
+    let twice_as_many = Trim {
+        gaps: &[[3_600, 5]],
+        plays: &[[3_600, 9_020]],
+        ..TENTH
+    };
+    let all_at_once = Trim {
+        delays: &[
+            [360, 32_400],
+            [360, 28_800],
+            [360, 25_200],
+            [360, 21_600],
+            [360, 18_000],
+            [360, 14_400],
+            [360, 10_800],
+            [360, 7_200],
+            [360, 3_600],
+            [360, 0],
+        ],
+        plays: &[[3_600, 32_400]],
+        ..TENTH
+    };
+    let over_ten_minutes = Trim {
+        gaps: &[[36_300, 10]],
+        delays: &[[36_300, 20]],
+        ..TENTH
+    };
+    let nothing = Trim {
+        plays: &[[3_600, 360_000]],
+        ..TENTH
+    };
+    let in_two = Trim {
+        plays: &[[1_800, 20], [1_800, 18_020]],
+        ..TENTH
+    };
+    let never_afresh = Trim {
+        starts: 3_600,
+        ..TENTH
+    };
+    for (what, trim) in [
+        ("no time between most", in_no_time),
+        ("ten times too many in one second", in_one_second),
+        ("120 a second", twice_as_many),
+        ("all of them in what shows", all_at_once),
+        ("more than the longest video has", over_ten_minutes),
+        ("nothing shows", nothing),
+        ("in two parts", in_two),
+        ("half a minute to decode before it", never_afresh),
+    ] {
+        assert!(!about(trim).plays(), "{what}");
     }
 }
 

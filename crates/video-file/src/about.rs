@@ -24,6 +24,10 @@ pub struct About {
     pub coded: Option<(u32, u32)>,
     pub codec: Codec,
     pub pictures: u32,
+    /// How many of those are only there still from before it was cut: they don't show. None,
+    /// unless each has had its time, no more of them a second than may play, and few have to be
+    /// decoded before the first that shows.
+    pub left_over: u32,
     pub sound: Sound,
     /// Whether it plays at the speed it was recorded at. Edits can say another, or that it
     /// stands still.
@@ -58,6 +62,12 @@ pub const SHORT_SIDE: u32 = 2304;
 /// Pictures a second, all in all.
 pub const MOST_A_SECOND: u32 = 60;
 
+/// The most pictures in as long as this.
+pub(crate) fn most_in(length: Duration) -> u64 {
+    // Two more, since a second is seldom cut exactly.
+    (length.as_secs_f64() * f64::from(MOST_A_SECOND)).ceil() as u64 + 2
+}
+
 impl About {
     /// Whether it's within what plays in a message.
     pub fn plays(&self) -> bool {
@@ -65,13 +75,13 @@ impl About {
             let (short, long) = (width.min(height), width.max(height));
             short > 0 && short <= SHORT_SIDE && long <= LONG_SIDE
         };
-        // Two more, since a second is seldom cut exactly.
-        let most = (self.length.as_secs_f64() * f64::from(MOST_A_SECOND)).ceil() as u64 + 2;
+        let shown = u64::from(self.pictures.saturating_sub(self.left_over));
         !self.length.is_zero()
             && self.length <= LONGEST
             && fits((self.width, self.height))
             && self.coded.is_some_and(fits)
-            && u64::from(self.pictures) <= most
+            && shown <= most_in(self.length)
+            && u64::from(self.pictures) <= most_in(LONGEST)
             && self.sound != Sound::Other
             && self.own_speed
     }
@@ -90,10 +100,17 @@ mod tests {
             coded: Some((1920, 1088)),
             codec: Codec::Hevc,
             pictures: 601,
+            left_over: 0,
             sound: Sound::Plain,
             own_speed: true,
         };
         assert!(good.plays());
+        let cut = About {
+            pictures: 1200,
+            left_over: 600,
+            ..good
+        };
+        assert!(cut.plays());
         for too_much in [
             About {
                 length: Duration::ZERO,
@@ -124,6 +141,15 @@ mod tests {
             },
             About {
                 pictures: 1200,
+                ..good
+            },
+            About {
+                left_over: 500,
+                ..cut
+            },
+            About {
+                pictures: 36_003,
+                left_over: 36_000,
                 ..good
             },
             About {
