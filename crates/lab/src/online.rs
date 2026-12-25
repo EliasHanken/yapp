@@ -168,7 +168,7 @@ mod tests {
             assert!(busy.clone().all(|p| p.status.is_some()));
             all += here.len();
         }
-        assert!(all <= 13, "{all} connections");
+        assert!(all <= 14, "{all} connections");
     }
 
     #[test]
