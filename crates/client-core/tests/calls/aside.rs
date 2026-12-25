@@ -25,6 +25,7 @@ impl Side {
         let engine = Arc::new(FakeEngine::default());
         let proxy = FaultProxy::start(env.addr).await;
         let origin = Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+        // Also while the app we ship leaves it out.
         let named = |feature: &&str| speaks || *feature != VOICE_ASIDE;
         let config = ClientConfig {
             call_engine: Some(engine.clone()),
@@ -589,7 +590,7 @@ async fn whom_you_cant_hear_is_named(pool: PgPool) {
     assert!(t.alice.app.unheard().is_empty());
 }
 
-/// An app from before side talk.
+/// The app as we ship it, until slice 3.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn an_app_that_doesnt_speak_it_has_nothing_of_it(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;
