@@ -58,9 +58,10 @@ ADR-0019 stands for the Play box. Both share one list of games and its approval,
 - **Weak spots:** we can't fix a hole in a system's web view. On Windows two walls are settings Microsoft offers no way
   to set, so we write them in the browser's own files: the file picker, and calls outside the proxy. The window's
   program isn't in a sandbox of its own yet.
-- **The picture in the app** hangs on calls Apple doesn't document: for the picture, and for refusing the page every
-  list, calendar and hint that would stand outside its place. In the app a game's `<select>` therefore opens nothing. One that's gone is noticed and the game gets its own
+- **The picture in the app** hangs on calls Apple doesn't document: for the picture itself, and for refusing the page
+  every list, calendar and hint that would stand outside its place. One that's gone is noticed and the game gets its own
   window, but a macOS can also leave the place empty without an error, and neither program can see that. So a game is
   inside only on versions where somebody has looked (`SEEN_ON` in `apps/game-window/src/locks/mac/inside.rs`; so far
-  macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window.
+  macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window. So does
+  a game with a `<select>`, a date or a colour to pick, as those open nothing in the app.
 - **Revisit when** a wall fails on a new system, Apple removes a switch, or live sites are built.

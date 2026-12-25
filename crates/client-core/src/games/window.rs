@@ -591,8 +591,11 @@ mod tests {
                 round => send(round),
             }
         };
-        let end = run(&program, &start(), None, asked, news).await;
-        assert_eq!((end.unwrap(), rounds.get()), (End::Stuck, 5));
+        let start = start();
+        let running = run(&program, &start, None, asked, news);
+        let end = timeout(Duration::from_secs(20), running).await;
+        let end = end.expect("it heard them all").unwrap();
+        assert_eq!((end, rounds.get()), (End::Stuck, 5));
     }
 
     #[tokio::test]
