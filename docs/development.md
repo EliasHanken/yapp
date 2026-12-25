@@ -170,7 +170,7 @@ These work in debug builds, which is what the sandbox runs. Put them in front of
 
 | Switch | What you get |
 |---|---|
-| `YAPP_TEST_MICROPHONE=1` | Voice messages record a made-up sound |
+| `YAPP_TEST_MICROPHONE=1` | Voice messages record a made-up sound, and they and videos play into nothing |
 | `YAPP_TEST_CAMERA=1` | A drawn camera, and calls that open no microphone or speakers |
 | `YAPP_TEST_SCREEN=1` | Drawn screens to share, never your own |
 

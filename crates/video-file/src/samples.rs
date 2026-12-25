@@ -43,6 +43,8 @@ pub struct Recipe {
     pub long: bool,
     /// The codec of the picture: `avc1`, `hvc1`, `av01`, or one nobody knows.
     pub codec: Name,
+    /// The size the codec's settings say. The file says 1920 by 1080.
+    pub coded: (u32, u32),
     /// How many tracks of sound. The second says so in its samples, and it's off.
     pub sounds: u32,
     /// Sound alone, with a title and a cover and nothing of where it was made.
@@ -56,6 +58,7 @@ impl Recipe {
         index_first: false,
         long: true,
         codec: *b"hvc1",
+        coded: (1920, 1088),
         sounds: 2,
         song: false,
     };
@@ -65,6 +68,7 @@ impl Recipe {
         index_first: true,
         long: false,
         codec: *b"avc1",
+        coded: (1920, 1088),
         sounds: 1,
         song: false,
     };
@@ -239,20 +243,32 @@ impl Recipe {
                 match &self.codec {
                     b"hvc1" => part(out, b"hvcC", |out| {
                         out.put(&[1; 22]);
-                        // Two kinds of set: one that's needed, two bytes long, and a note.
-                        out.put(b"\x02\xA0\0\x01\0\x02\x40\x01\x27\0\x01");
+                        // Three kinds of set: two that are needed, and a note.
+                        out.put(b"\x03\xA0\0\x01\0\x02\x40\x01\xA1\0\x01");
+                        let set = hevc_set(self.coded.0, self.coded.1);
+                        out.put_u16(set.len() as u16);
+                        out.put(&set);
+                        out.put(b"\x27\0\x01");
                         out.put(&[0, CAMERA.len() as u8 + 2, 0x4E, 0x01]);
                         out.put(CAMERA.as_bytes());
                         out.put(PLACE.as_bytes());
                     }),
                     b"av01" => part(out, b"av1C", |out| {
                         // The head of the sequence, and a note.
-                        out.put(b"\x81\x05\x0C\0\x0A\x02SH\x2A");
+                        out.put(b"\x81\x05\x0C\0\x0A");
+                        let head = av1_head(self.coded.0, self.coded.1);
+                        out.put(&[head.len() as u8]);
+                        out.put(&head);
+                        out.put(b"\x2A");
                         out.put(&[CAMERA.len() as u8]);
                         out.put(CAMERA.as_bytes());
                     }),
                     _ => part(out, b"avcC", |out| {
-                        out.put(b"\x01\x4D\0\x28\xFF\xE1\0\x02\x67P\x01\0\x02\x68P");
+                        out.put(b"\x01\x4D\0\x28\xFF\xE1");
+                        let set = h264_set(self.coded.0, self.coded.1);
+                        out.put_u16(set.len() as u16);
+                        out.put(&set);
+                        out.put(b"\x01\0\x02\x68P");
                         out.put(PLACE.as_bytes());
                     }),
                 }
@@ -386,4 +402,93 @@ fn interleaved(tracks: &[Made]) -> (Vec<u8>, Vec<Vec<u64>>) {
         }
     });
     (out, places)
+}
+
+/// Bits as codecs write them, from the highest of each byte on.
+#[derive(Default)]
+pub struct Writer(Vec<bool>);
+
+impl Writer {
+    /// `n` in this many bits.
+    pub fn put(&mut self, bits: u32, n: u32) -> &mut Self {
+        self.0.extend((0..bits).rev().map(|at| n >> at & 1 == 1));
+        self
+    }
+
+    /// `n` with as many zeros before it as it takes to tell how long it is.
+    pub fn number(&mut self, n: u32) -> &mut Self {
+        let bits = 32 - (n + 1).leading_zeros();
+        self.put(bits - 1, 0).put(bits, n + 1)
+    }
+
+    /// All of it, with the bit that says it's the end, and a three wherever two zeros and a
+    /// small number would come after each other.
+    pub fn done(&mut self) -> Vec<u8> {
+        self.put(1, 1);
+        let mut out = Vec::new();
+        for byte in self.bytes() {
+            if out.ends_with(&[0, 0]) && byte <= 3 {
+                out.push(3);
+            }
+            out.push(byte);
+        }
+        out
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let byte = |bits: &[bool]| {
+            (0..8).fold(0, |sum, at| {
+                sum << 1 | u8::from(bits.get(at) == Some(&true))
+            })
+        };
+        self.0.chunks(8).map(byte).collect()
+    }
+}
+
+/// H.264's settings for pictures of this size, in whole blocks of 16.
+pub fn h264_set(width: u32, height: u32) -> Vec<u8> {
+    let mut bits = Writer::default();
+    bits.put(8, 0x67).put(8, 77).put(8, 0).put(8, 40);
+    bits.number(0).number(0).number(2).number(1).put(1, 0);
+    bits.number(width / 16 - 1)
+        .number(height / 16 - 1)
+        .put(1, 1);
+    bits.put(3, 0b100);
+    bits.done()
+}
+
+/// HEVC's.
+pub fn hevc_set(width: u32, height: u32) -> Vec<u8> {
+    let mut bits = Writer::default();
+    bits.put(16, 0x4201).put(8, 1);
+    // The profile and what goes with it, then the level.
+    bits.put(8, 1)
+        .put(32, 0x6000_0000)
+        .put(32, 0x9000_0000)
+        .put(16, 0);
+    bits.put(8, 93);
+    bits.number(0)
+        .number(1)
+        .number(width)
+        .number(height)
+        .put(1, 0);
+    bits.done()
+}
+
+/// The head of an AV1 sequence.
+pub fn av1_head(width: u32, height: u32) -> Vec<u8> {
+    let mut bits = Writer::default();
+    // Its profile, no single picture, no times, one layer, and the level with its tier.
+    bits.put(3, 0)
+        .put(4, 0)
+        .put(5, 0)
+        .put(12, 0)
+        .put(5, 8)
+        .put(1, 0);
+    bits.put(4, 15)
+        .put(4, 15)
+        .put(16, width - 1)
+        .put(16, height - 1);
+    bits.put(1, 1);
+    bits.bytes()
 }

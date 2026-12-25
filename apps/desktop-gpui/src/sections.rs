@@ -13,6 +13,7 @@ use gpui::{
     StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div,
 };
 
+use crate::composer::ComposeTarget;
 use crate::shell::Shell;
 
 /// Draws a section of the shell.
@@ -27,6 +28,16 @@ pub(crate) enum Part {
     Sidebar,
     Messages,
     Side,
+}
+
+impl Part {
+    /// What draws `pane`'s messages.
+    pub(crate) fn of(pane: ComposeTarget) -> Part {
+        match pane {
+            ComposeTarget::Channel => Part::Messages,
+            ComposeTarget::Thread => Part::Side,
+        }
+    }
 }
 
 /// The shell's sections, for as long as it lives.
@@ -102,6 +113,7 @@ impl Render for Section {
         let (part, draw) = (self.part, self.draw);
         let drawn = (self.shell).update(cx, |shell, cx| {
             shell.close_person_menu_unless_drawn(part, window, cx);
+            shell.close_row_menu_unless_drawn(part, window, cx);
             draw(shell, window, cx)
         });
         div().size_full().flex().flex_col().children(drawn.ok())

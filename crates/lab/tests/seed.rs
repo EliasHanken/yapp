@@ -2,17 +2,28 @@
 //! When a route the seed uses changes, this fails before the lab does.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::HashMap;
+
+use futures_util::{SinkExt as _, StreamExt as _};
 use sqlx::PgPool;
 use time::macros::offset;
 use time::{Duration, OffsetDateTime};
-use yapp_domain::{ChannelMedium, Role};
+use tokio_tungstenite::tungstenite::Message;
+use yapp_domain::{ChannelMedium, Role, Status};
 use yapp_lab::api::{Api, Session};
 use yapp_lab::seed::{Outcome, channel_named, community, password, seed};
-use yapp_lab::story::{Now, Story};
+use yapp_lab::story::{Now, STORIES, Story};
 use yapp_protocol::channel_events::EventsResponse;
 use yapp_protocol::forum::ForumPageResponse;
-use yapp_protocol::http::{HistoryResponse, ListMembersResponse, MessageDto, WorkspaceDto};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::{
+    HistoryResponse, ListMembersResponse, ListWorkspacesResponse, MessageDto, WorkspaceDto,
+};
 use yapp_protocol::inbox::InboxResponse;
+use yapp_protocol::look::{BannerDto, IconDto};
+use yapp_protocol::soundboard::SoundListResponse;
+use yapp_protocol::version::PRESENCE;
+use yapp_protocol::welcome::WelcomeDto;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::testing::server_pool;
 
@@ -26,6 +37,20 @@ struct Lab {
 /// A server seeded as scripts/lab.sh does it, but for the limits: the test needn't wait.
 async fn lab(pool: &PgPool) -> Lab {
     let story = Story::shipped().unwrap();
+    let (server, address) = serve(pool, &story).await;
+    let now = Now::at(offset!(+1));
+    let done = seed(&address, pool, &story, now).await.unwrap();
+    assert!(matches!(done, Outcome::Seeded(150..)), "{done:?}");
+    Lab {
+        _server: server,
+        address,
+        story,
+        now,
+    }
+}
+
+/// A server with nobody but the story's owner.
+async fn serve(pool: &PgPool, story: &Story) -> (RunningServer, String) {
     let owner = story.owner();
     let hash = yapp_server::auth::hash_password(&password(&owner.name)).unwrap();
     yapp_server::seed::insert_user(pool, &owner.name, &owner.name, &hash)
@@ -44,15 +69,7 @@ async fn lab(pool: &PgPool) -> Lab {
     let state = AppState::with_config(server_pool(pool), config);
     let server = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
     let address = format!("http://{}", server.addr);
-    let now = Now::at(offset!(+1));
-    let done = seed(&address, pool, &story, now).await.unwrap();
-    assert!(matches!(done, Outcome::Seeded(150..)), "{done:?}");
-    Lab {
-        _server: server,
-        address,
-        story,
-        now,
-    }
+    (server, address)
 }
 
 impl Lab {
@@ -328,4 +345,79 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
         shown(&good).await,
         &[("Scores", "6"), ("Machines", "5"), ("Ladder", "4")],
     );
+}
+
+/// How those are shown whom mira sees, once the made-up people came in.
+async fn online(address: &str) -> Vec<Status> {
+    let dir = tempfile::tempdir().unwrap();
+    let live = yapp_lab::people::live(address, dir.path(), true);
+    let look = async {
+        let api = Api::new(address).unwrap();
+        let mira = api.login("mira", &password("mira")).await.unwrap();
+        let (gateway, hello) = mira.hello(&[PRESENCE]).unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(gateway).await.unwrap();
+        socket.send(Message::Text(hello.into())).await.unwrap();
+        let mut shown = HashMap::new();
+        while shown.len() < 10 {
+            let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let some = match serde_json::from_str(&text) {
+                Ok(ServerFrame::PresenceSnapshot { statuses }) => statuses,
+                Ok(ServerFrame::PresenceUpdated(one)) => vec![one],
+                _ => continue,
+            };
+            let others = some.into_iter().filter(|s| s.user_id != mira.user);
+            shown.extend(others.map(|s| (s.user_id, s.status)));
+        }
+        shown.into_values().collect()
+    };
+    tokio::select! {
+        ended = live => panic!("they left: {ended:?}"),
+        shown = tokio::time::timeout(std::time::Duration::from_secs(60), look) => shown.unwrap(),
+    }
+}
+
+/// The showcase's: one person owns all three, and each has a face of its own.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn three_places_with_one_owner_each_with_its_look(pool: PgPool) {
+    let stories = STORIES.map(|(name, _)| Story::called(name).unwrap());
+    let (_server, address) = serve(&pool, &stories[0]).await;
+    let now = Now::at(offset!(+1));
+    for story in &stories {
+        let done = seed(&address, &pool, story, now).await.unwrap();
+        assert!(matches!(done, Outcome::Seeded(_)), "{done:?}");
+    }
+    for story in &stories {
+        let done = seed(&address, &pool, story, now).await.unwrap();
+        assert_eq!(done, Outcome::AlreadyThere);
+        let api = Api::new(&address).unwrap();
+        let mira = api.login("mira", &password("mira")).await.unwrap();
+        let place = community(&mira, story).await.unwrap().unwrap();
+        let look = place.look;
+        let emoji = story.community.look.emoji.clone();
+        assert_eq!(look.icon, IconDto::Emoji { emoji });
+        assert_eq!(look.banner, BannerDto::Drawn);
+        let path = ["v1", "workspaces", &place.id.to_string(), "welcome"];
+        let welcome: WelcomeDto = mira.get(&path).await.unwrap();
+        assert_eq!(welcome.suggested.len(), 3);
+        assert!(welcome.suggested.iter().all(|s| !s.to_do.is_empty()));
+        let path = ["v1", "workspaces", &place.id.to_string(), "sounds"];
+        let sounds: SoundListResponse = mira.get(&path).await.unwrap();
+        assert_eq!(sounds.sounds.len(), story.sounds.len());
+        assert!(!sounds.sounds.is_empty(), "nothing to play in a call");
+        assert!(place.soundboard, "and it's on");
+    }
+    let shown = online(&address).await;
+    let busy = |status| shown.iter().filter(|s| **s == status).count();
+    // One away and one busy in each, and with mira about half of all of them.
+    assert_eq!(busy(Status::Idle), 3);
+    assert_eq!(busy(Status::DoNotDisturb), 3);
+    assert_eq!(busy(Status::Online), 4);
+    let all: ListWorkspacesResponse = {
+        let api = Api::new(&address).unwrap();
+        let mira = api.login("mira", &password("mira")).await.unwrap();
+        mira.get(&["v1", "workspaces"]).await.unwrap()
+    };
+    assert_eq!(all.workspaces.len(), stories.len());
 }

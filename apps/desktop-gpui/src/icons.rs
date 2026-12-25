@@ -88,6 +88,7 @@ icons! {
     Details => "panel-right",
     Mic => "mic",
     Play => "play",
+    Pause => "pause",
     Stop => "square",
     Muted => "mic-off",
     NewMessage => "message-circle-plus",

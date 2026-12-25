@@ -155,7 +155,9 @@ pub(crate) struct Tables<'a> {
     run_up: Option<RunUp<'a>>,
     chunks: Table<'a>,
     sizes: Sizes<'a>,
-    samples: u32,
+    pub(crate) samples: u32,
+    /// How long all of them take, as its track counts.
+    pub(crate) length: u64,
     /// Where each chunk of samples is in the old file.
     pub(crate) places: Vec<Range<u64>>,
 }
@@ -203,7 +205,9 @@ impl<'a> Tables<'a> {
             Some(1) => r.len() == 44,
             _ => false,
         });
+        let length = |[count, each]: [u32; 2]| u64::from(count) * u64::from(each);
         let mut tables = Tables {
+            length: times.rows().map(length).fold(0, u64::saturating_add),
             times,
             delays,
             delay_range,
@@ -218,6 +222,14 @@ impl<'a> Tables<'a> {
         };
         tables.places = tables.find_chunks(stbl, entries)?;
         Ok(Some(tables))
+    }
+
+    /// The most any sample is moved by, sooner or later, from when it's decoded.
+    pub(crate) fn longest_delay(&self) -> u64 {
+        let rows = self.delays.iter().flat_map(Table::rows::<2>);
+        // Old MOVs write one below zero without saying that they can be.
+        let by = rows.map(|[_, by]| by.cast_signed().unsigned_abs());
+        by.max().unwrap_or(0).into()
     }
 
     /// Where each chunk is: from where they begin, how many samples each has, and how long

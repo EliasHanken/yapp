@@ -113,7 +113,7 @@ fn the_card_keeps_presses_from_whats_under_it(cx: &mut TestAppContext) {
         o.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
         o.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
         o.cx.run_until_parked();
-        o.shell(|s, _, _| s.row_menu.is_some())
+        o.shell(|s, _, _| s.row_menu.target().is_some())
     };
     assert!(!menu_opens(&mut o), "the message under the card");
     ring(&mut o, &[]);

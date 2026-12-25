@@ -26,6 +26,7 @@ yapp-official-bots = { path = "../../crates/official-bots" }
 yapp-ogg-opus = { path = "../../crates/ogg-opus" }
 yapp-picture-notes = { path = "../../crates/picture-notes" }
 yapp-picture-size = { path = "../../crates/picture-size" }
+yapp-video-file = { path = "../../crates/video-file" }
 yapp-web-game = { path = "../../crates/web-game" }
 anyhow = "1"
 argon2 = "0.6"
@@ -127,6 +128,7 @@ path = "tests/webhooks.rs"
 
 [dev-dependencies]
 yapp-picture-notes = { path = "../../crates/picture-notes", features = ["samples"] }
+yapp-video-file = { path = "../../crates/video-file", features = ["samples"] }
 futures-util = "0.3"
 proptest = "1"
 tempfile = "3"
