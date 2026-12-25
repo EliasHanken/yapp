@@ -110,7 +110,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         })
     })?;
     in_shell(hands, move |shell, cx| {
-        let yours = call.chip.then(|| TalkingAside {
+        let yours = call.chip.then_some(TalkingAside {
             to: chosen,
             held: false,
             way: AsideWay::Ready,
