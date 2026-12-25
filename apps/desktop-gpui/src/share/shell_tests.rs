@@ -21,7 +21,7 @@ use crate::shell_fixture::Opened;
 const WINDOW: ShareTarget = ShareTarget::Window(7);
 
 /// You alone in a call on a computer that can share.
-fn can_share(cx: &mut TestAppContext, camera: YourCamera) -> (Opened<'_>, PretendCall) {
+pub(crate) fn can_share(cx: &mut TestAppContext, camera: YourCamera) -> (Opened<'_>, PretendCall) {
     let mut o = in_call(cx, camera);
     let call = o.shell(|s, _, _| {
         let engine = Arc::new(OneCamera::that_shares());
@@ -30,7 +30,7 @@ fn can_share(cx: &mut TestAppContext, camera: YourCamera) -> (Opened<'_>, Preten
     (o, call)
 }
 
-fn share_is(o: &mut Opened<'_>, share: ScreenShare) {
+pub(crate) fn share_is(o: &mut Opened<'_>, share: ScreenShare) {
     o.shell(|s, _, _| match share {
         ScreenShare::On(target) => s.client.pretend_sharing(target, ShareStarted::default()),
         off => s.client.pretend_share(off),
@@ -44,7 +44,7 @@ fn goes(o: &mut Opened<'_>, away: PutAway) {
 }
 
 /// The call does what it was asked, and the shell hears of it.
-fn catch_up(o: &mut Opened<'_>, call: &mut PretendCall) -> ScreenShare {
+pub(crate) fn catch_up(o: &mut Opened<'_>, call: &mut PretendCall) -> ScreenShare {
     o.run_jobs();
     call.catch_up();
     o.run_jobs();

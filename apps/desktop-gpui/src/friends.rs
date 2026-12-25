@@ -46,9 +46,8 @@ use crate::shell::{ModalKind, Shell};
 use crate::status_sentence::Sentence;
 use crate::theme::Theme;
 use crate::ui::avatar::{self, AvatarSize};
-use crate::ui::icon_button::icon_button;
 use crate::ui::row::Row;
-use crate::ui::section_label::section_label;
+use crate::ui::section_label::{heading_button, section_label};
 
 /// The most online friends the sidebar lists; the rest are on the Friends page.
 pub(crate) const SIDEBAR_ONLINE: usize = 8;
@@ -444,11 +443,12 @@ impl Shell {
                 .gap(px(1.0))
                 .child(
                     section_label("Friends", &t)
+                        .debug_selector(|| "heading-Friends".to_owned())
                         .px(Theme::space(2))
                         .py(px(4.0))
                         .child(
-                            icon_button("add-friend", Icon::AddFriend, "Add friend", &t)
-                                .size(px(20.0))
+                            heading_button("add-friend", Icon::AddFriend, "Add friend", &t)
+                                .debug_selector(|| "add-friend".to_owned())
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.add_friend(window, cx)),
                                 ),

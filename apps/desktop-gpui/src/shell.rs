@@ -60,7 +60,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
-use crate::ui::section_label::section_label;
+use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
 use crate::unread;
@@ -294,9 +294,10 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
-    /// The call stage's height once you've dragged its edge (`None`: a share of the
-    /// window).
-    pub(crate) stage_height: Option<f32>,
+    /// What the call stage keeps between draws: its height, and where its tiles stand.
+    pub(crate) stage_look: crate::stage::Standing,
+    /// The menu of your own share's tile while you've hidden it.
+    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -437,7 +438,8 @@ pub struct Shell {
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
     pub(crate) command_fetches: crate::app_commands::CommandFetches,
-    /// What you picked lately from the composer's suggestions: ranked higher next time.
+    /// What you picked lately from the composer's suggestions: ranked higher next time,
+    /// also after a restart (`Shell::keep_picks`).
     pub(crate) suggestion_recents: yapp_client_core::composer::Recents,
     /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
     pub(crate) answer_cards_held: bool,
@@ -648,8 +650,10 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
+        let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let mut shell = Shell {
@@ -714,7 +718,8 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
-            stage_height: None,
+            stage_look: crate::stage::Standing::new(stage_share),
+            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -755,7 +760,7 @@ impl Shell {
             nodes: Default::default(),
             channel_commands: HashMap::new(),
             command_fetches: Default::default(),
-            suggestion_recents: Default::default(),
+            suggestion_recents,
             channel_widgets: HashMap::new(),
             panels: crate::panels::Panels::new(cx),
             open_select: None,
@@ -2001,7 +2006,7 @@ impl Shell {
 
     /// May you set `channel`'s slow mode? Moderators, admins and the owner, on a server
     /// that has it (beta slice 5b).
-    fn may_slow(&self, channel: ChannelId) -> bool {
+    pub(crate) fn may_slow(&self, channel: ChannelId) -> bool {
         self.client.server_has_moderation()
             && self
                 .standing_in_workspace_of(channel)
@@ -2033,7 +2038,7 @@ impl Shell {
             .map(|w| w.standing)
     }
 
-    /// The "Edit channel" dialog for `channel`, if you may edit it (owners and admins).
+    /// The "Edit channel" dialog for `channel`, if you may edit it or set its slow mode.
     pub(crate) fn open_channel_editor_for(
         &mut self,
         channel: ChannelId,
@@ -2704,7 +2709,12 @@ impl Shell {
         let (banner, tint) = self.look_of_the_list(window, cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
-        let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
+        let label = |text: &'static str| {
+            section_label(text, &t)
+                .debug_selector(|| format!("heading-{text}"))
+                .px(Theme::space(2))
+                .py(px(4.0))
+        };
         let blocks = self.channel_blocks();
         let shown = crate::channel_sections::shown(&blocks);
         let channels = ws
@@ -2880,8 +2890,8 @@ impl Shell {
                                     }),
                                 |d| {
                                     d.child(
-                                        icon_button("new-channel", Icon::Add, "New channel", &t)
-                                            .size(px(20.0))
+                                        heading_button("new-channel", Icon::Add, "New channel", &t)
+                                            .debug_selector(|| "new-channel".to_owned())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.new_channel(window, cx)
                                             })),
@@ -2894,11 +2904,16 @@ impl Shell {
                         group()
                             .child(label("Direct messages").when(!self.fixture, |d| {
                                 d.child(
-                                    icon_button("new-direct", Icon::NewMessage, "New message", &t)
-                                        .size(px(20.0))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.new_direct(window, cx)
-                                        })),
+                                    heading_button(
+                                        "new-direct",
+                                        Icon::NewMessage,
+                                        "New message",
+                                        &t,
+                                    )
+                                    .debug_selector(|| "new-direct".to_owned())
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.new_direct(window, cx),
+                                    )),
                                 )
                             }))
                             // Friends head Direct messages.
@@ -3620,10 +3635,27 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
+                self.settle_hidden_share_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,
                     None => self.render_stage(window, cx),
+                };
+                // The chat keeps its floor under a stage; alone, all of the room is its.
+                let floor = match stage {
+                    Some(_) => crate::stage::chat_floor(f32::from(window.viewport_size().height)),
+                    None => 0.0,
+                };
+                let under_stage = |chat: Vec<AnyElement>| {
+                    div()
+                        .flex_grow(1.0)
+                        .flex_shrink_1()
+                        .flex_basis(px(floor))
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(chat)
                 };
                 let gone = self.render_gone(window, cx);
                 // Rules that wait for you open their page once, and close the composer.
@@ -3751,7 +3783,7 @@ impl Render for Shell {
                                         .children(banner)
                                         .children(catch_up)
                                         .children(stage)
-                                        .children(chat.into_iter().flatten())
+                                        .children(chat.map(under_stage))
                                 }
                             }),
                     )

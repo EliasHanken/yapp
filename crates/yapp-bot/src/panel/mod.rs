@@ -75,6 +75,7 @@
 //! and takes the person there. Where only some roles may use commands, a press by anybody
 //! else can't have you post: [`crate::Interaction::private_only`].
 
+mod chart;
 mod check;
 pub(crate) mod keeper;
 mod lines;
@@ -93,6 +94,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use yapp_domain::ChannelId;
 
+pub use chart::{Chart, Point};
 pub use lines::{Line, Sheet};
 pub use page::{PanelPage, Row};
 

@@ -20,7 +20,19 @@ pub(crate) const ACCOUNT: &str = ".lock";
 
 /// Held while a client is open, or while what it would use is deleted.
 #[derive(Debug)]
-pub(crate) struct OpenHere(#[allow(dead_code, reason = "held, not read")] Vec<File>);
+pub(crate) struct OpenHere(Vec<File>);
+
+impl Drop for OpenHere {
+    /// Closing the files isn't enough: a program this one is just starting has a copy of them
+    /// until it runs, and would hold the locks that long.
+    fn drop(&mut self) {
+        for file in &self.0 {
+            if let Err(e) = file.unlock() {
+                tracing::warn!(error = %e, "a client lock goes only as its file closes");
+            }
+        }
+    }
+}
 
 /// For a client of `user`'s on the server that `folder` belongs to. Waits for a delete to
 /// end. Where there can be no lock the client opens without: only deleting needs one.
@@ -47,8 +59,10 @@ pub(crate) fn alone(folder: &Path) -> Result<OpenHere> {
 pub(crate) fn alone_as(folder: &Path, user: UserId) -> Result<OpenHere> {
     let server = file(folder, SERVER)?;
     server.lock_shared()?;
+    let mut held = OpenHere(vec![server]);
     let account = unless_held(file(folder, &format!("{user}{ACCOUNT}"))?)?;
-    Ok(OpenHere(vec![account, server]))
+    held.0.insert(0, account);
+    Ok(held)
 }
 
 /// Whether a client of `user`'s is open in `folder`. Not if that can't be told.
@@ -87,4 +101,24 @@ fn file(folder: &Path, name: &str) -> Result<File> {
         how.mode(0o600);
     }
     Ok(how.open(folder.join(name))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that's being started has a copy of every open file until it runs.
+    #[test]
+    fn a_closed_client_holds_nothing_even_while_a_program_is_being_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = UserId::new();
+        let client = beside_others(dir.path(), user).unwrap();
+        let copies = client.0.iter().map(|file| file.try_clone().unwrap());
+        let copies: Vec<_> = copies.collect();
+        assert!(is_open(dir.path(), user));
+        drop(client);
+        assert!(!is_open(dir.path(), user));
+        alone(dir.path()).unwrap();
+        drop(copies);
+    }
 }
