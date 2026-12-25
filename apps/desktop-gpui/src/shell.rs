@@ -262,8 +262,6 @@ pub struct Shell {
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
-    /// Whose figures the stage has a place for, or with a screen reader, says.
-    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -588,10 +586,11 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
-            // Out of sight nothing is drawn, so this is said here: others' cameras pause,
-            // and come back with the redraw.
+            // Out of sight nothing is drawn, so this is said here: others' cameras and your
+            // own share's picture pause, and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
                 cx.notify();
@@ -703,7 +702,6 @@ impl Shell {
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
             call_figures: Default::default(),
-            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -1177,13 +1175,15 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
-                if !self.call_details.is_open() && !self.call_figures_changed() {
+                if !self.call_details.is_open()
+                    && !self.call_figures_changed(cx.background_executor().now())
+                {
                     return;
                 }
             }
             // Each person's delay, on the stage's tiles and in Call details.
             Some(ClientEvent::VoiceDelaysChanged) => {
-                if !self.call_figures_changed() {
+                if !self.call_figures_changed(cx.background_executor().now()) {
                     return;
                 }
             }
@@ -3466,7 +3466,7 @@ impl Render for Shell {
         self.follow_joining();
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
-        self.make_call_figures();
+        self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.go_if_its_here(window, cx);
         let t = self.theme;

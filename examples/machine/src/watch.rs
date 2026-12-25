@@ -49,6 +49,13 @@ pub struct Trouble<Who> {
     pub over: bool,
 }
 
+impl<Who> Trouble<Who> {
+    /// Whether `line` of its log is the one that shows why.
+    pub fn shown_by(&self, line: &Line) -> bool {
+        self.line.as_deref() == Some(&alone(&line.shown(LINE)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step<Who> {
     #[serde(with = "time::serde::rfc3339")]

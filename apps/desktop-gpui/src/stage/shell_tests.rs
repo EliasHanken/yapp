@@ -3,14 +3,17 @@
 
 use gpui::{Bounds, Pixels, TestAppContext, px, size};
 use time::OffsetDateTime;
+use yapp_client_core::cache::DirectView;
 use yapp_client_core::call::YourCamera;
-use yapp_domain::{ChannelId, ChannelMedium, Role, TerminalId, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Role, Seq, TerminalId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
 use yapp_protocol::terminal::TerminalShareDto;
 
+use super::RING_FOR;
 use super::tile_size::{Grid, STAGE_MIN};
-use crate::shell_fixture::{Opened, open, workspace};
+use crate::a11y_tree::tree;
+use crate::shell_fixture::{Opened, open, person, workspace};
 
 /// Narrow and wide windows, low and high ones.
 fn windows() -> impl Iterator<Item = [f32; 2]> {
@@ -337,5 +340,59 @@ fn a_crowd_starts_at_the_top_also_when_it_doesnt_fit(cx: &mut TestAppContext) {
             "{first:?} in {room:?}, {} people",
             people.len()
         );
+    }
+}
+
+/// Whoever isn't in the call you started says why: in words where there's room, else as a
+/// sign, down to the smallest window.
+#[gpui::test]
+fn who_isnt_in_your_call_says_why_where_the_words_dont_fit_too(cx: &mut TestAppContext) {
+    let (mut o, _, _) = in_a_call_of(cx, 1);
+    let dm = ChannelId::new();
+    let mira = person("Mira");
+    let id = mira.id;
+    o.shell(|s, _, cx| {
+        s.directs = vec![DirectView {
+            id: dm,
+            others: vec![mira],
+            latest_seq: Seq::ZERO,
+            unread: 0,
+            muted: false,
+            muted_until: None,
+        }];
+        let yours = seat(dm, s.client.user_id());
+        s.client.pretend_in_call(dm, vec![yours], YourCamera::Off);
+        s.select_channel(dm, cx);
+    });
+    let now = std::time::Instant::now();
+    let long_ago = now.checked_sub(RING_FOR).expect("up for longer than that");
+    let signs = ["coming-in", "declined", "no-answer"];
+    for (since, declines, words, wanted) in [
+        (now, false, "Mira, Ringing…", "coming-in"),
+        (long_ago, false, "Mira, No answer", "no-answer"),
+        (now, true, "Mira, Declined", "declined"),
+    ] {
+        o.shell(|s, _, cx| {
+            s.ring_clock.started(dm, since);
+            if declines {
+                s.client.pretend_declined(dm, id);
+            }
+            cx.notify();
+        });
+        resize(&mut o, [1200.0, 1000.0]);
+        let said = tree(o.cx);
+        assert!(
+            said.nodes.iter().any(|n| n.label.as_deref() == Some(words)),
+            "{words}"
+        );
+        for sign in signs {
+            assert_eq!(o.cx.debug_bounds(sign), None, "it says so in words");
+        }
+        resize(&mut o, [560.0, 400.0]);
+        let (sign, tiles) = (bounds(&mut o, wanted), bounds(&mut o, "stage-tiles"));
+        assert!(tiles.contains(&sign.center()), "{sign:?} in {tiles:?}");
+        for other in signs.into_iter().filter(|sign| *sign != wanted) {
+            assert_eq!(o.cx.debug_bounds(other), None, "{words}: only its own");
+        }
     }
 }

@@ -60,6 +60,22 @@ my @PLAYERS = (
     [ Anselm     => 'lost' ],
 );
 
+# What they say in the game, one after another.
+my @SAID = (
+    'the Nether is LOUD today',
+    'is anyone feeding the wolves?',
+    'nearly done with the roof',
+    'who took my pickaxe',
+    'the rails reach the harbour now',
+    'creeper by the lighthouse!!',
+    'found diamonds. not telling where',
+    'the goats are on the roof again',
+    'bridge is open, mind the gap',
+    'is it night already?',
+    'back in a minute, tea',
+    'who put a bed in the mine',
+);
+
 my @PROGRAMS = (
     {
         id     => 'minecraft',
@@ -486,6 +502,13 @@ sub minecraft {
                 push @away, [ @{$player}{qw(name doing)} ];
                 $say->("$player->{name} left the game");
             }
+        }
+
+        # Somebody says something every few seconds. By the clock and not by chance, so that
+        # who comes and goes stays the same evening.
+        if ( !$starting && @here && $tick % 4 == 1 ) {
+            my $turn = int( $tick / 4 );
+            $say->( "<$here[ $turn % @here ]{name}> $SAID[ $turn % @SAID ]" );
         }
 
         my ( $cpu, $memory ) = uses( $program, time, scalar @here );
