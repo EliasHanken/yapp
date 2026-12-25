@@ -11,11 +11,16 @@
 //!   section 3). It names every unknown field and wrong type with what to do instead, mends
 //!   words rather than refusing them, and then asks the core.
 //!
-//! [`blocks`] is the one table of what each block may hold.
+//! [`blocks`] is the one table of what each block may hold. The [`guide`] for people's own AIs
+//! and the JSON [`schema`] of a page are made from it. What a panel's program may take is in
+//! [`program`].
 //!
 //! [`WidgetNode`]: yapp_protocol::widgets::WidgetNode
 
 pub mod blocks;
+pub mod guide;
 pub mod page;
+pub mod program;
+pub mod schema;
 pub mod text;
 pub mod tree;

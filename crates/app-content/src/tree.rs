@@ -20,19 +20,19 @@ use crate::text::{Wrong, custom_ok, label_ok, line_ok, paragraph_ok};
 
 /// How much one tree may hold. A card sits among people's messages, so it gets less than
 /// a widget, which has a panel to itself; a page has the whole channel's width.
-struct Limits {
+pub(crate) struct Limits {
     /// "a widget", to say what is over its limit.
     what: &'static str,
     /// Nodes at every depth (list items and rows count).
-    nodes: usize,
+    pub nodes: usize,
     /// All its text together, in characters.
-    chars: usize,
+    pub chars: usize,
     /// Lines in its text nodes together.
     lines: usize,
     /// People, each time they're named.
-    people: usize,
+    pub people: usize,
     /// Buttons outside rows, or why there can be none.
-    buttons: Result<usize, &'static str>,
+    pub buttons: Result<usize, &'static str>,
     /// Whether it may hold `rows`. An app from before them would leave a hole.
     rows: bool,
     /// How many problems to tell of: all that's wrong with a page, else the first.
@@ -62,7 +62,7 @@ const CARD: Limits = Limits {
     problems: 1,
 };
 
-const PAGE: Limits = Limits {
+pub(crate) const PAGE: Limits = Limits {
     what: "a page",
     nodes: 150,
     chars: 12_000,
