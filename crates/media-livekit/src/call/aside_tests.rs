@@ -22,6 +22,9 @@ use super::microphone_tests::{keep, send_it_unasked};
 use super::reconnect_tests::{Placed, T, Turn, livekit, pass, placed_in, placed_through, turn};
 use super::relay::Relay;
 use super::*;
+use crate::capture::sound::{SoundOut, SoundSource};
+use crate::capture::{Capture, CaptureError};
+use crate::reception::Numbers;
 use crate::{Headless, Pace};
 
 mod random;
@@ -42,6 +45,9 @@ const WORDS: usize = 12;
 
 /// You say nothing for a moment.
 const NOTHING: usize = usize::MAX;
+
+/// Your microphone gives nothing at all until this is over.
+const STOPPED: usize = usize::MAX - 1;
 
 /// Fainter than this is nobody.
 const FAINT: f64 = 100.0;
@@ -224,6 +230,11 @@ impl Listener {
     }
 }
 
+fn second_tracks(you: &Placed) -> usize {
+    let mine = you.call.room.local_participant().track_publications();
+    mine.values().filter(|one| asides::is_ours(one)).count()
+}
+
 fn name(placed: &Placed) -> String {
     placed.call.room.local_participant().identity().to_string()
 }
@@ -332,6 +343,14 @@ impl Scene {
             say: Arc::new(move |n, samples| match says.load(Ordering::SeqCst) {
                 TO_ALL => tones[TO_ALL](n, samples),
                 NOTHING => samples.fill(0),
+                STOPPED => {
+                    samples.fill(0);
+                    tokio::task::block_in_place(|| {
+                        while says.load(Ordering::SeqCst) == STOPPED {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    });
+                }
                 word => tones[(word - 1) % WORDS + 1](n, samples),
             }),
             hear: None,
@@ -479,8 +498,16 @@ impl Scene {
 
     /// How many second tracks you have in the room.
     fn second_tracks(&self) -> usize {
-        let mine = self.you.call.room.local_participant().track_publications();
-        mine.values().filter(|one| asides::is_ours(one)).count()
+        second_tracks(&self.you)
+    }
+
+    fn mute(&self, muted: bool) {
+        self.you.call.apply(CallControls {
+            send: !muted,
+            deafened: false,
+            noise_suppression: NoiseSuppression::Off,
+            even_voices: false,
+        });
     }
 
     /// Fails if anyone heard something that wasn't for them.
@@ -904,6 +931,88 @@ async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses
         }
         keeper.abort();
     }
+}
+
+/// One that sends its first packet only during the trial can't take the place then: the
+/// media server gives places by what it's offered, before anything of it comes. So a
+/// microphone it was never told of has one already, and a sound it was offered and that
+/// never came leaves none that what's for a few could get.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sounds_that_were_never_sent_leave_no_place_to_take() {
+    let Some(mut scene) = Scene::begins(None).await else {
+        return;
+    };
+    scene.mute(true);
+    scene.said.now.store(STOPPED, Ordering::SeqCst);
+    send_it_unasked(&scene.you).await;
+    scene.you.call.share(WINDOW).await.unwrap();
+    (scene.you.call.sharer.sent.sound).offer(Some(Arc::new(NoSound)));
+    scene.share_sound().await;
+    tokio::time::sleep(ON_ITS_WAY).await;
+    scene.choose(&["Bo"]).await;
+    scene.you.wait(|you| second_tracks(you) == 1).await;
+    let room = &scene.you.call.room;
+    let stats = crate::reception::numbers_of(room).await.unwrap();
+    let mut others = 0;
+    for one in room.local_participant().track_publications().into_values() {
+        if let Some(LocalTrack::Audio(track)) = one.track()
+            && !asides::is_ours(&one)
+        {
+            let numbers = Numbers::of(&stats, &track.rtc_track().id());
+            assert!(numbers.offered && numbers.reported.is_none(), "{numbers:?}");
+            others += 1;
+        }
+    }
+    assert_eq!(others, 2);
+    scene.mute(false);
+    scene.said.is_for_all();
+    let mut heard = Vec::new();
+    for _ in 0..2 {
+        scene.is(AsideWay::Ready).await;
+        let down = scene.hold().await;
+        scene.is(AsideWay::Open).await;
+        tokio::time::sleep(ON_ITS_WAY).await;
+        heard.push(scene.heard("Bo").first(down, |tone| tone != TO_ALL));
+        scene.let_go().await;
+        tokio::time::sleep(ON_ITS_WAY).await;
+    }
+    scene.no_leaks();
+    assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+}
+
+/// What a share gives that's silent: not even silence.
+struct NoSound;
+
+impl SoundSource for NoSound {
+    fn start(&self, out: SoundOut) -> Result<Capture, CaptureError> {
+        Ok(Capture::new(out))
+    }
+}
+
+/// Someone chosen whose app doesn't ask for the track is waited for before you're told that
+/// you can talk, not once you do: all you say would come that late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_doesnt_take_it_isnt_waited_for_once_you_talk() {
+    let Some(mut scene) = Scene::begins(None).await else {
+        return;
+    };
+    let bo = scene.names()[0].1.clone();
+    scene.wish.to = BTreeSet::from([bo]);
+    scene.wish.may_talk = true;
+    scene.follow_seats();
+    scene.tell();
+    scene.is(AsideWay::Ready).await;
+    let down = scene.hold().await;
+    scene.is(AsideWay::Open).await;
+    let opened = down.elapsed();
+    assert!(opened < Duration::from_millis(500), "{opened:?}");
+    let me = name(&scene.you);
+    let bo = &scene.listeners[0].placed.call;
+    bo.hear_asides([me].into());
+    let heard = scene.heard("Bo").comes(down, true).await;
+    assert!(heard.is_some(), "whoever comes late gets the rest");
+    scene.let_go().await;
+    scene.no_leaks();
 }
 
 /// The same, and the microphone goes just after it was given the place: then the place is

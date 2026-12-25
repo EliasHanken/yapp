@@ -67,6 +67,9 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// Is told that your microphone is in the room, or out of it.
 pub(super) type InTheRoom = Arc<dyn Fn(bool) + Send + Sync>;
 
+/// Has silence sent as if it were recorded, while the microphone's device stays closed.
+pub(super) type InSilence = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// Cheap to clone.
 #[derive(Clone)]
 pub(super) struct Microphone {
@@ -162,6 +165,10 @@ struct Now {
     /// The second track is open though it isn't its turn, with the silence or the sound that
     /// the room gets, to see whether the server receives it. Nobody may have it yet.
     on_trial: bool,
+    /// `None` with no device.
+    in_silence: Option<InSilence>,
+    /// Whether that's asked for.
+    is_silence: bool,
     /// The call is over.
     over: bool,
 }
@@ -218,6 +225,9 @@ impl Now {
             Feed::Live | Feed::Behind | Feed::RunningOut => {}
             Feed::Shut | Feed::HeldBack | Feed::Silent => self.gate.set(feed),
         }
+        // On trial while you're muted, the track has to send something, and nothing you say:
+        // no reason to open the microphone, and light the system's sign that it's on.
+        let is_silence = may && self.on_trial && !usual && on == On::Room;
         // The one opens before the other closes: with both shut the microphone stops.
         let aside_is_open = on == On::Aside || self.on_trial;
         let aside = self.aside.as_ref().map(|track| (track, aside_is_open));
@@ -228,12 +238,17 @@ impl Now {
                 .flatten()
                 .map(|(track, open)| (track, *open && may))
         };
+        if tracks().any(|(_, open)| open) {
+            record_silence(&self.in_silence, &mut self.is_silence, is_silence);
+        }
         for (track, _) in tracks().filter(|(_, open)| *open) {
             track.unmute();
         }
         for (track, _) in tracks().filter(|(_, open)| !*open) {
             close(track);
         }
+        // Only now, or the device would open for a moment.
+        record_silence(&self.in_silence, &mut self.is_silence, is_silence);
         if turns {
             self.was_on = on;
             self.gate.changed_tracks();
@@ -290,6 +305,16 @@ impl Drop for InCall {
     }
 }
 
+/// `is` whether it's asked for by now: said only when that changes, as the call after this
+/// one has the same device.
+fn record_silence(in_silence: &Option<InSilence>, is: &mut bool, wanted: bool) {
+    if let Some(in_silence) = in_silence
+        && std::mem::replace(is, wanted) != wanted
+    {
+        in_silence(wanted);
+    }
+}
+
 fn close(track: &LocalAudioTrack) {
     track.mute();
     // Muting a muted track does nothing, and publishing may have enabled this one just as
@@ -299,11 +324,13 @@ fn close(track: &LocalAudioTrack) {
 
 impl Microphone {
     /// `track`, whose sound comes through `gate`, muted from here on unless it's to `send`.
+    /// If it's a device's, `in_silence` can keep that closed.
     pub(super) fn new(
         track: LocalAudioTrack,
         gate: Gate,
         send: bool,
         in_the_room: InTheRoom,
+        in_silence: Option<InSilence>,
     ) -> Self {
         let microphone = Microphone {
             now: Arc::new(Mutex::new(Now {
@@ -317,6 +344,8 @@ impl Microphone {
                 was_on: On::Room,
                 publishing: false,
                 on_trial: false,
+                in_silence,
+                is_silence: false,
                 over: false,
             })),
             silenced: Arc::default(),
@@ -365,13 +394,17 @@ impl Microphone {
                 track.disable();
             }
         }
+        let now = &mut *now;
+        record_silence(&now.in_silence, &mut now.is_silence, false);
     }
 
-    /// Runs `f` with whether a track of it is open, which doesn't change meanwhile.
+    /// Runs `f` with whether a track of it is open for what the device records, which
+    /// doesn't change meanwhile.
     pub(super) fn with_sending<R>(&self, f: impl FnOnce(bool) -> R) -> R {
         let now = self.lock();
         let mut tracks = [Some(&now.track), now.aside.as_ref()].into_iter().flatten();
-        f(tracks.any(|track| !track.is_muted() && track.is_enabled()))
+        let is_open = tracks.any(|track| !track.is_muted() && track.is_enabled());
+        f(is_open && !now.is_silence)
     }
 
     /// Your voice goes this way from now on, whoever would get it otherwise.
@@ -946,7 +979,16 @@ mod tests {
             1000,
         ));
         let track = LocalAudioTrack::create_audio_track("microphone", source);
-        Microphone::new(track, Gate::default(), send, Arc::new(|_| {}))
+        Microphone::new(track, Gate::default(), send, Arc::new(|_| {}), None)
+    }
+
+    /// The same with a device, and whether it stays closed whatever is sent.
+    fn with_a_device(send: bool) -> (Microphone, Arc<AtomicBool>) {
+        let microphone = microphone(send);
+        let closed = Arc::<AtomicBool>::default();
+        let tell = closed.clone();
+        microphone.lock().in_silence = Some(Arc::new(move |is| tell.store(is, Ordering::SeqCst)));
+        (microphone, closed)
     }
 
     /// Whatever the app says of the microphone, whoever sends it another way is told first.
@@ -970,12 +1012,14 @@ mod tests {
     /// A new device may record on after that: nobody sees that it does.
     #[tokio::test]
     async fn muted_it_records_only_while_a_track_is_open() {
-        let microphone = microphone(false);
+        let (microphone, closed) = with_a_device(false);
+        let is_closed = || closed.load(Ordering::SeqCst);
         let records = || microphone.with_sending(|sending| sending);
-        microphone.new_aside();
-        assert!(records(), "on trial");
+        let track = microphone.new_aside();
+        assert!(!track.is_muted() && track.is_enabled(), "on trial");
+        assert!(is_closed() && !records(), "in silence");
         microphone.tried_aside();
-        assert!(!records());
+        assert!(!records() && !is_closed());
         microphone.take_turn(Turn {
             feed: Feed::HeldBack,
             on: On::Room,
@@ -990,6 +1034,25 @@ mod tests {
         assert!(!records(), "muted again");
         microphone.send(true);
         assert!(records());
+    }
+
+    #[tokio::test]
+    async fn on_trial_the_device_is_open_whenever_someone_is_to_hear_you() {
+        let (microphone, closed) = with_a_device(true);
+        let is_closed = || closed.load(Ordering::SeqCst);
+        microphone.new_aside();
+        assert!(!is_closed(), "the room hears you");
+        microphone.send(false);
+        assert!(is_closed(), "muted");
+        microphone.send(true);
+        assert!(!is_closed());
+        microphone.send(false);
+        microphone.take_turn(Turn::silent(On::Aside));
+        assert!(!is_closed(), "it's their turn");
+        microphone.room_hears();
+        assert!(is_closed());
+        microphone.end();
+        assert!(!is_closed(), "the next call may want it");
     }
 
     /// Whichever comes first, the unmute or the look that ends without having seen it send.

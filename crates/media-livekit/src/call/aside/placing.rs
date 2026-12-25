@@ -139,8 +139,10 @@ impl Sounds {
         Some(count(&self.microphone.announcing)? + count(&self.share.announcing)?)
     }
 
-    /// The others, once the media server has been offered every one of them: as it goes by
-    /// one offer after the other, none can arrive later than a track that's published now.
+    /// The others, once the media server has been offered every one of them. It gives a track
+    /// its place by the offer, before anything of it is sent, and goes by one offer after the
+    /// other: none can take a place later than a track that's published now, be it one that
+    /// was silent until then.
     async fn all_arrived(&self) -> Option<Others> {
         let others = self.others(None)?;
         let stats = reception::numbers_of(&self.room).await?;
@@ -181,4 +183,71 @@ impl Sounds {
 fn sounds(me: &LocalParticipant) -> impl Iterator<Item = LocalTrackPublication> {
     let all = me.track_publications().into_values();
     all.filter(|publication| publication.kind() == TrackKind::Audio)
+}
+
+#[cfg(test)]
+mod tests {
+    use livekit::rtc_engine::lk_runtime::LkRuntime;
+    use livekit::webrtc::audio_source::RtcAudioSource;
+    use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
+    use yapp_client_core::call::CallEvents;
+    use yapp_domain::ChannelId;
+    use yapp_protocol::share::MediaSource;
+
+    use super::super::super::device_in_silence;
+    use super::super::super::microphone::InSilence;
+    use super::super::super::reconnect_tests::{livekit, pass, turn};
+    use super::*;
+    use crate::gate::Gate;
+
+    /// What becomes of the second track of someone muted, whose microphone is a device's.
+    async fn placed_muted(in_silence: Option<InSilence>) -> Option<Placed> {
+        let pass = pass(&livekit()?, ChannelId::new(), &[MediaSource::Microphone]);
+        let connected = Room::connect(&pass.url, &pass.token, RoomOptions::default());
+        let room = Arc::new(connected.await.unwrap().0);
+        let track = LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Device);
+        let told = Arc::new(|_| {});
+        let microphone = Microphone::new(track, Gate::default(), false, told, in_silence);
+        let usual = LocalTrack::Audio(microphone.track());
+        let me = room.local_participant();
+        me.publish_track(usual, microphone_publish_options())
+            .await
+            .unwrap();
+        let sounds = Sounds {
+            room: room.clone(),
+            microphone,
+            share: OwnSound::new(CallEvents::channel().0),
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        let placed = loop {
+            match sounds.clone().place().await {
+                Placed::NotYet if tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(LOOK).await
+                }
+                placed => break placed,
+            }
+        };
+        room.close().await.unwrap();
+        Some(placed)
+    }
+
+    /// The system shows that a microphone is on, so it's to stay off. No test has one: what's
+    /// sent here can only be the silence in its place.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn muted_the_trial_needs_no_microphone() {
+        let _turn = turn().await;
+        let runtime = LkRuntime::instance();
+        let Some(placed) = placed_muted(Some(device_in_silence())).await else {
+            return;
+        };
+        assert!(matches!(placed, Placed::In(..)));
+        assert!(!runtime.pc_factory().recording_is_initialized());
+        assert_eq!(
+            runtime.pc_factory().recording_devices(),
+            0,
+            "none was looked for"
+        );
+        let without = placed_muted(None).await;
+        assert!(!matches!(without, Some(Placed::In(..))), "nothing was sent");
+    }
 }

@@ -44,6 +44,10 @@ struct Out {
     directly: bool,
     /// Those who may have the second track, if it's open.
     few: Option<usize>,
+    /// Which second track there is.
+    aside: String,
+    /// The microphone gave a piece.
+    gave: bool,
 }
 
 struct You {
@@ -72,7 +76,7 @@ impl You {
         let source = RtcAudioSource::Native(NativeAudioSource::new(options, 48_000, 1, 1000));
         let track = LocalAudioTrack::create_audio_track("microphone", source.clone());
         let gate = Gate::default();
-        let microphone = Microphone::new(track, gate.clone(), send, Arc::new(|_| {}));
+        let microphone = Microphone::new(track, gate.clone(), send, Arc::new(|_| {}), None);
         let direct = Direct::new(Beside {
             source,
             voices: Arc::default(),
@@ -130,8 +134,13 @@ impl You {
         self.turns.someone_new(self.now);
     }
 
-    /// The list, once whoever is new may come on it.
+    /// The list, once whoever is new may come on it, with another track if that takes one.
     fn list(&mut self) {
+        if self.turns.needs_another() && self.listed != self.chosen {
+            self.aside = self.microphone.new_aside();
+            self.microphone.tried_aside();
+            self.turns.has_another();
+        }
         if self.turns.may_let_in() {
             self.listed = self.chosen;
         }
@@ -167,6 +176,8 @@ impl You {
             room,
             directly: self.direct.sends(),
             few: aside.then_some(self.listed),
+            aside: self.aside.rtc_track().id(),
+            gave: gives,
         });
     }
 
@@ -207,8 +218,9 @@ impl You {
             let For::Few(whom) = said_for else {
                 continue;
             };
-            let after = self.out[n + 1..].iter().filter_map(|out| out.few);
-            for few in after.take(CARRIED_ALONG) {
+            let after = self.out[n + 1..].iter();
+            let later_in_it = after.filter(|then| then.gave && then.aside == out.aside);
+            for few in later_in_it.filter_map(|then| then.few).take(CARRIED_ALONG) {
                 assert_eq!(few, whom, "piece {n} is carried along to others");
             }
         }
@@ -321,6 +333,33 @@ async fn a_microphone_that_gives_nothing_holds_nothing_up() {
     you.say(10);
     assert!(you.went_out(For::Room) >= 5);
     you.nobody_else();
+}
+
+/// It stopped before the end of a word was followed by silence: whoever is new would get that
+/// end with the first they hear.
+#[tokio::test]
+async fn after_the_microphone_stopped_whoever_is_new_gets_another_track() {
+    for others in [true, false] {
+        let mut you = You::new(true);
+        you.hold(true);
+        you.say(50);
+        you.hold(false);
+        for _ in 0..100 {
+            you.says(false);
+        }
+        if others {
+            you.choose_others();
+        }
+        let before = you.aside.rtc_track().id();
+        you.hold(true);
+        for _ in 0..30 {
+            you.list();
+            you.says(true);
+        }
+        assert!(you.went_out(For::Few(you.chosen)) >= 15);
+        assert_eq!(before != you.aside.rtc_track().id(), others);
+        you.nobody_else();
+    }
 }
 
 /// Everything at once, in any order. `YAPP_ASIDE_SEED` runs one seed again.

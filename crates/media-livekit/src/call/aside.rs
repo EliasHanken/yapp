@@ -16,8 +16,10 @@
 //!
 //! Someone who isn't chosen any more goes off the list at once, and nothing goes into the
 //! second track until the media server is sure to know. Someone new comes on it only after
-//! a silence, so they get nothing that was said before. The same after a lost connection:
-//! the list first, and twice, as the SDK may still send the one from before. The SDK puts the second track back into the room by itself then, for
+//! a silence, so they get nothing that was said before.
+//!
+//! After a lost connection the list comes first too, and twice, as the SDK may still send
+//! the one from before. It puts the second track back into the room by itself then, for
 //! anyone to have until it has sent the list it had: that one goes, and another comes.
 
 mod placing;
@@ -47,6 +49,14 @@ const WAITS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(4),
 ];
+
+/// Whoever you chose is waited for this long to take the track, once they may. An app that
+/// doesn't isn't to keep you from the others.
+const TAKING: Duration = Duration::from_secs(1);
+
+/// For so long after a reconnect the SDK may still send the list it had: it does once the
+/// server has every track again, which it waits for up to 10 s.
+const SENDS_ITS_OWN: Duration = Duration::from_secs(15);
 
 /// Looked at this often even if nothing happens, once there's a list.
 const NOW_AND_THEN: Duration = Duration::from_secs(1);
@@ -88,6 +98,7 @@ impl Aside {
             told: None,
             known: None,
             may_have: BTreeSet::new(),
+            reconnected: None,
             ours: None,
             telling: Job::default(),
             placing: Job::default(),
@@ -163,6 +174,8 @@ struct Ours {
     sid: String,
     /// The connection it was published over.
     session: ParticipantSid,
+    /// Since when all those you chose may have it, and nobody else.
+    theirs_since: Option<Instant>,
     /// Someone was seen to have it, or was waited for long enough.
     taken: bool,
 }
@@ -220,6 +233,8 @@ struct Talk {
     known: Option<List>,
     /// Whoever may have the second track by any list it may still go by.
     may_have: BTreeSet<String>,
+    /// When a reconnect began or ended last.
+    reconnected: Option<Instant>,
     ours: Option<Ours>,
     telling: Job<bool>,
     placing: Job<Placed>,
@@ -263,12 +278,17 @@ impl Talk {
     fn happened(&mut self, event: &RoomEvent) {
         match event {
             RoomEvent::LocalTrackSubscribed { track } => {
-                if let Some(ours) = &mut self.ours {
-                    ours.taken |= track.sid().as_str() == ours.sid;
+                if let Some(ours) = &mut self.ours
+                    && track.sid().as_str() == ours.sid
+                {
+                    let after = ours.theirs_since.map(|since| since.elapsed());
+                    tracing::debug!(?after, "someone takes what's for a few");
+                    ours.taken = true;
                 }
             }
             // What was sent over the connection before may be lost.
             RoomEvent::Reconnecting | RoomEvent::Reconnected => {
+                self.reconnected = Some(Instant::now());
                 self.told = None;
                 self.known = None;
                 self.telling = Job::default();
@@ -292,8 +312,16 @@ impl Talk {
         }
         let wanted = !self.wish.to.is_empty() && self.sounds.microphone.may_speak();
         self.is_needed |= wanted;
-        let way = self.way(connected && wanted && self.wish.may_talk);
+        if turns.needs_another() && !self.wish.to.is_subset(&self.may_have) {
+            // The one there is goes, and another comes in its place.
+            self.ours = None;
+            turns.has_another();
+        }
+        let mut way = self.way(connected && wanted && self.wish.may_talk);
         let mut wait = NOW_AND_THEN;
+        if let Some(left) = self.wait_for_someone(&mut way, now) {
+            wait = left;
+        }
         // First, whatever else there is to do: it may have to fall silent.
         if let Some(soon) = turns.go_on(self.wish.held, way, now) {
             wait = wait.min(soon);
@@ -335,8 +363,24 @@ impl Talk {
         }
     }
 
+    /// Once all those you chose may have the track, someone is to take it before you're told
+    /// that you can talk: what you said until then would come late. How much longer that's
+    /// waited for.
+    fn wait_for_someone(&mut self, way: &mut Way, now: Instant) -> Option<Duration> {
+        let ours = (self.ours.as_mut()).filter(|ours| way.is_open() && !ours.taken)?;
+        let since = *ours.theirs_since.get_or_insert(now);
+        let left = TAKING.saturating_sub(now.saturating_duration_since(since));
+        if !left.is_zero() {
+            return Some(left);
+        }
+        tracing::debug!("nobody takes what's for a few");
+        ours.taken = true;
+        way.taken = true;
+        None
+    }
+
     fn say(&mut self, way: Way, wanted: bool, is_aside: bool) {
-        let now = match way.there && way.theirs_alone {
+        let now = match way.is_open() && (way.taken || is_aside) {
             _ if !wanted => AsideWay::Off,
             true if is_aside => AsideWay::Open,
             true => AsideWay::Ready,
@@ -376,11 +420,15 @@ impl Talk {
         if !is_news && !again {
             return;
         }
-        self.may_have.extend(list.chosen());
+        let chosen = list.chosen();
+        let times = times(
+            self.known.is_none(),
+            !self.may_have.is_subset(&chosen),
+            self.reconnected.map(|at| now.saturating_duration_since(at)),
+        );
+        self.may_have.extend(chosen);
         self.told = Some(list.clone());
         let me = me.clone();
-        // Until the first holds in this connection, the SDK may still send the one it had.
-        let times = if self.known.is_none() { 2 } else { 1 };
         self.telling.under_way = Some(Box::pin(async move {
             let send = || me.set_track_subscription_permissions(false, list.permissions());
             holds(times, send, || has_heard(&me)).await
@@ -425,6 +473,7 @@ impl Talk {
                 self.ours = Some(Ours {
                     sid,
                     session,
+                    theirs_since: None,
                     taken: false,
                 });
             }
@@ -455,6 +504,17 @@ impl Drop for EndsTheCall {
         if std::thread::panicking() {
             self.0.send(CallEvent::Ended(CallEnd::Lost));
         }
+    }
+}
+
+/// How often a list is sent. Twice while the SDK may still send the one it had: until the
+/// first holds in this connection, and for a while after a reconnect. And whenever someone
+/// `goes_off` it, as theirs is the one that mustn't come last.
+fn times(is_first: bool, goes_off: bool, since_reconnect: Option<Duration>) -> usize {
+    let may_send_its_own = since_reconnect.is_some_and(|since| since < SENDS_ITS_OWN);
+    match is_first || goes_off || may_send_its_own {
+        true => 2,
+        false => 1,
     }
 }
 
@@ -514,6 +574,16 @@ mod tests {
         };
         assert!(holds(2, send, answers).await);
         assert_eq!(heard.borrow().last(), Some(&"ours"));
+    }
+
+    #[test]
+    fn a_list_is_sent_twice_when_an_older_one_mustnt_come_last() {
+        let s = |s| Some(Duration::from_secs(s));
+        assert_eq!(times(false, false, None), 1);
+        assert_eq!(times(true, false, None), 2);
+        assert_eq!(times(false, true, None), 2, "someone goes");
+        assert_eq!(times(false, false, s(14)), 2, "just after a reconnect");
+        assert_eq!(times(false, false, s(15)), 1);
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! Which place a sound of yours gets with the media server.
 //!
-//! Each track is announced, and then arrives. LiveKit (1.14) knows the one from the other by
-//! the track's own id. One that arrives without having been announced gets the place of any
+//! Each track is announced, and then arrives: with the offer that names it, whether or not
+//! anything of it is sent. LiveKit (1.14) knows the one from the other by the track's own id. One that arrives without having been announced gets the place of any
 //! other sound that was, and hasn't arrived, whatever its source; is there none, it's kept,
 //! and gets the place of the next one announced. Whoever's place that was is dropped when it
 //! arrives. But if the place is gone by then, as the one that took it is, it gets another's

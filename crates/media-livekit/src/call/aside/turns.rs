@@ -44,7 +44,7 @@ pub(super) struct Way {
 }
 
 impl Way {
-    fn is_open(self) -> bool {
+    pub(super) fn is_open(self) -> bool {
         self.there && self.theirs_alone
     }
 }
@@ -53,6 +53,9 @@ pub(super) struct Turns {
     microphone: Microphone,
     direct: Direct,
     step: Step,
+    /// The track for a few shut without enough silence in it, as the microphone had stopped:
+    /// it still carries the end of what was said.
+    carries: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,7 +102,18 @@ impl Turns {
             microphone,
             direct,
             step: Step::Room,
+            carries: false,
         }
+    }
+
+    /// Nobody new may have the track for a few there is: it has to be another.
+    pub(super) fn needs_another(&self) -> bool {
+        self.carries && matches!(self.step, Step::Room | Step::Held(..) | Step::Back(_))
+    }
+
+    /// The one there was is out of use for good.
+    pub(super) fn has_another(&mut self) {
+        self.carries = false;
     }
 
     /// You're heard aside now, or would be if you said something.
@@ -133,6 +147,7 @@ impl Turns {
     /// nothing of it.
     pub(super) fn may_let_in(&self) -> bool {
         match self.step {
+            _ if self.carries => false,
             Step::Room | Step::Back(_) => true,
             Step::Held(..) => self.microphone.gate().is_quiet() || !self.microphone.is_open(),
             Step::Aside(_) | Step::RunningOut { .. } => false,
@@ -244,7 +259,9 @@ impl Turns {
                 }
                 // If it goes on later, the room listens: nothing is left by then. Nor is there
                 // for whoever gets this track the next time.
-                if stopped.is_so(gate.pieces(), now) || gate.is_settled() {
+                let is_settled = gate.is_settled();
+                if stopped.is_so(gate.pieces(), now) || is_settled {
+                    self.carries = !is_settled;
                     let until = *let_go + AGAIN;
                     self.microphone.take_turn(Turn::silent(On::Room));
                     self.step = Step::Back(until);

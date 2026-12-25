@@ -60,7 +60,7 @@ mod microphone;
 
 use aside::Aside;
 use held_rights::{After, HeldRights, May};
-use microphone::{InCall, Microphone};
+use microphone::{InCall, InSilence, Microphone};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -228,6 +228,7 @@ impl LiveKitCall {
                 gate,
                 controls.send,
                 in_the_room,
+                devices.is_some().then(device_in_silence),
             ))
         };
         let set_chain: SetChain = if devices.is_some() {
@@ -1091,6 +1092,12 @@ fn set_chain(track: &LocalAudioTrack, chain: Chain) {
     if let Err(e) = track.rtc_track().set_audio_processing_options(options) {
         tracing::warn!(error = %e, "setting the microphone's audio processing");
     }
+}
+
+/// Keeps the microphone's device closed while silence is sent in its place.
+fn device_in_silence() -> InSilence {
+    let runtime = LkRuntime::instance();
+    Arc::new(move |silent| runtime.pc_factory().set_adm_recording_silent(silent))
 }
 
 /// Our processor in the capture hook of the audio processing every device call's
