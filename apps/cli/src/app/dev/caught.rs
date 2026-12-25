@@ -9,6 +9,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use panel_helper::{Output, terminal_safe};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InteractionId, MessageId, UserId};
 use yapp_protocol::bot::{BotAuthorDto, BotEditRequest, BotMessageDto};
@@ -16,7 +17,6 @@ use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, ComponentDto, LATER_SECONDS,
 };
 
-use super::Output;
 use super::recent::Recent;
 
 /// What `later` adds to the three seconds a replay gives.
@@ -131,7 +131,7 @@ impl Replays {
     }
 
     fn answer(&self, id: InteractionId, replayed: Replayed, body: &[u8]) -> Caught {
-        let what = crate::terminal_safe(&replayed.what);
+        let what = terminal_safe(&replayed.what);
         // As the server would: an interaction is answered once, in time.
         if replayed.answered {
             self.say(&format!(
@@ -168,15 +168,15 @@ impl Replays {
             (Some(text), true) => {
                 self.say(&format!(
                     "caught: to {what}, the bot would show only to you: {}",
-                    crate::terminal_safe(text)
+                    terminal_safe(text)
                 ));
                 None
             }
             (Some(text), false) => {
                 self.say(&format!(
                     "caught: to {what}, the bot would post in {}: {}{}",
-                    crate::terminal_safe(&replayed.channel_name),
-                    crate::terminal_safe(text),
+                    terminal_safe(&replayed.channel_name),
+                    terminal_safe(text),
                     buttons(&answer.components)
                 ));
                 Some(self.stand_in(replayed.channel, text, answer.components))
@@ -191,7 +191,7 @@ impl Replays {
 
     /// The bot needs longer: two minutes from the use, once, as the server gives it.
     fn later(&self, id: InteractionId, replayed: &Replayed, answer: &BotAnswerRequest) -> Caught {
-        let what = crate::terminal_safe(&replayed.what);
+        let what = terminal_safe(&replayed.what);
         let alone = BotAnswerRequest {
             later: true,
             ..BotAnswerRequest::default()
@@ -226,7 +226,7 @@ impl Replays {
         };
         self.say(&format!(
             "caught: the bot would change its answer to: {}{}",
-            crate::terminal_safe(&edit.body),
+            terminal_safe(&edit.body),
             buttons(edit.components.as_deref().unwrap_or_default())
         ));
         let mut message =
@@ -294,13 +294,11 @@ fn buttons(components: &[ComponentDto]) -> String {
         .filter_map(|c| match c {
             ComponentDto::Button(b) => Some(format!(
                 "{}: {}",
-                crate::terminal_safe(&b.label),
-                crate::terminal_safe(&b.custom_id)
+                terminal_safe(&b.label),
+                terminal_safe(&b.custom_id)
             )),
-            ComponentDto::Select(s) => {
-                Some(format!("a select: {}", crate::terminal_safe(&s.custom_id)))
-            }
-            ComponentDto::Note(n) => Some(format!("note: {}", crate::terminal_safe(&n.text))),
+            ComponentDto::Select(s) => Some(format!("a select: {}", terminal_safe(&s.custom_id))),
+            ComponentDto::Note(n) => Some(format!("note: {}", terminal_safe(&n.text))),
             ComponentDto::Card(card) => Some(match card.content.len() {
                 1 => "a card: 1 node".to_owned(),
                 n => format!("a card: {n} nodes"),

@@ -7,17 +7,14 @@
 //! - `app dev` runs it against the server, whatever its language, with a line for each
 //!   API call and a prompt to replay events ([`dev`]).
 //! - `app check` and `app run` are for a panel that someone made with their own AI
-//!   ([`maker`]).
+//!   (`apps/panel`, which is also a program by itself).
 //!
 //! No command takes a token or secret as an argument, and none prints one. The code for `app
 //! run --link` works once.
 
 pub mod dev;
 pub mod install;
-pub mod maker;
-mod process;
 pub mod scaffold;
-pub mod secrets;
 
 use std::path::PathBuf;
 

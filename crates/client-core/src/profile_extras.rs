@@ -12,12 +12,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use time::{OffsetDateTime, UtcOffset};
-use yapp_domain::{Presence, ProfileColour, StatusText, UserId, UtcOffsetMinutes};
+use yapp_domain::{ProfileColour, StatusText, UserId, UtcOffsetMinutes};
 use yapp_protocol::http::{ErrorCode, ProfileDto, UpdateProfileRequest};
 use yapp_protocol::profile::StatusTextDto;
 
 #[cfg(feature = "testing")]
-use yapp_domain::Status;
+use yapp_domain::{Presence, Status};
 #[cfg(feature = "testing")]
 use yapp_protocol::gateway::PresenceEntry;
 

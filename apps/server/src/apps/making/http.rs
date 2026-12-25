@@ -1,15 +1,13 @@
 //! HTTP handlers for making an app and linking its computer. What's allowed is in [`super`].
 
-use std::sync::LazyLock;
-
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::making::{
-    AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest, PanelGuideResponse,
-    TradeCodeRequest, TradeCodeResponse,
+    AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest, TradeCodeRequest,
+    TradeCodeResponse,
 };
 
 use crate::app::AppState;
@@ -32,13 +30,6 @@ pub async fn make(
     to_the_end(async move { super::make(&state, actor, channel, &req).await })
         .await
         .map(Json)
-}
-
-/// The same for everyone who's signed in.
-pub async fn guide(_session: AuthedSession) -> Json<PanelGuideResponse> {
-    static TEXT: LazyLock<String> = LazyLock::new(yapp_app_content::guide::text);
-    let text = TEXT.clone();
-    Json(PanelGuideResponse { text })
 }
 
 pub async fn link(

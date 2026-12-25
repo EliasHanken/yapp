@@ -1,17 +1,17 @@
-//! The line that starts `yapp-term`, for the shell that a person has. Whatever is in a path,
-//! the shell takes it as one word and does nothing it says.
+//! The start of a line that starts a program, for the shell that a person has. Whatever is in
+//! a path, the shell takes it as one word and does nothing it says.
 
 use std::path::Path;
 
 /// Runs `program` in `sh` and its like, for an app with the data folder `data`.
-pub(super) fn for_sh(program: &Path, data: Option<&Path>) -> String {
+pub fn for_sh(program: &Path, data: Option<&Path>) -> String {
     let data = data.map(|data| format!("YAPP_DATA_DIR={} ", quoted(&data.to_string_lossy())));
     data.unwrap_or_default() + &quoted(&program.to_string_lossy())
 }
 
 /// The same in PowerShell, which Windows Terminal opens too. Without anything to quote it
 /// also runs in `cmd`.
-pub(super) fn for_powershell(program: &Path, data: Option<&Path>) -> String {
+pub fn for_powershell(program: &Path, data: Option<&Path>) -> String {
     let data = data.map(|data| {
         let data = powershell_quoted(&data.to_string_lossy());
         format!("$env:YAPP_DATA_DIR = {data}; ")
@@ -23,6 +23,29 @@ pub(super) fn for_powershell(program: &Path, data: Option<&Path>) -> String {
             true => program.into_owned(),
             false => format!("& {}", powershell_quoted(&program)),
         }
+}
+
+/// Runs `program` in `sh` and its like, with `$HOME` for the user's own folder `home`: a line
+/// that people pass on then doesn't say who they are. Only for a program below it, on a path
+/// that a shell takes as it is between those quotes.
+pub fn for_sh_from_home(program: &Path, home: &Path) -> Option<String> {
+    Some(format!("\"$HOME/{}\"", below(program, home, "/._-+ ")?))
+}
+
+/// The same in PowerShell, with the variable for `app_data`, the user's own `AppData\Roaming`.
+pub fn for_powershell_from_app_data(program: &Path, app_data: &Path) -> Option<String> {
+    let below = below(program, app_data, r"\._- ")?;
+    Some(format!("& \"$env:APPDATA\\{below}\""))
+}
+
+/// The rest of `path` in `folder`, if it's letters, digits and `also`.
+fn below(path: &Path, folder: &Path, also: &str) -> Option<String> {
+    if folder.as_os_str().is_empty() {
+        return None;
+    }
+    let rest = path.strip_prefix(folder).ok()?.to_str()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || also.contains(c);
+    (!rest.is_empty() && rest.chars().all(plain)).then(|| rest.to_owned())
 }
 
 /// `word` as one word for `sh`.
@@ -90,6 +113,41 @@ mod tests {
             ),
             r"$env:YAPP_DATA_DIR = 'C:\two words'; C:\yapp-term.exe"
         );
+    }
+
+    #[test]
+    fn a_program_in_the_users_own_folder_is_named_without_the_user() {
+        let from =
+            |program: &str, home: &str| for_sh_from_home(Path::new(program), Path::new(home));
+        assert_eq!(
+            from(
+                "/Users/ola/Library/Application Support/yapp/it",
+                "/Users/ola"
+            )
+            .as_deref(),
+            Some("\"$HOME/Library/Application Support/yapp/it\"")
+        );
+        assert_eq!(from("/opt/yapp/it", "/home/ola"), None);
+        assert_eq!(from("/home/ola", "/home/ola"), None);
+        assert_eq!(from("/home/ola/it", ""), None);
+        for odd in ["$(id)", "`id`", "a\"b", "a\\b", "é", "a!b"] {
+            assert_eq!(from(&format!("/home/ola/{odd}/it"), "/home/ola"), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_in_the_users_own_app_data_is_named_without_the_user() {
+        let from = |program: &str| {
+            let app_data = Path::new(r"C:\Users\Ola N\AppData\Roaming");
+            for_powershell_from_app_data(Path::new(program), app_data)
+        };
+        assert_eq!(
+            from(r"C:\Users\Ola N\AppData\Roaming\yapp\it.exe").as_deref(),
+            Some(r#"& "$env:APPDATA\yapp\it.exe""#)
+        );
+        assert_eq!(from(r"D:\yapp\it.exe"), None);
+        assert_eq!(from(r"C:\Users\Ola N\AppData\Roaming\$(id)\it.exe"), None);
     }
 
     /// The shell itself reads what is quoted back as one word.

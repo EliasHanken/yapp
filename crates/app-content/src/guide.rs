@@ -2,7 +2,8 @@
 //! panel is and how to write the program behind one, on one page that's pasted into any AI.
 //!
 //! The words are in `guide.md`. The blocks, the limits and what the check says are put in from
-//! what the server goes by, so they can't go out of date.
+//! what the check goes by, so they can't go out of date. The app copies it, and never takes such
+//! a text from a server: people give it unread to an AI that may run commands.
 
 use std::fmt::Write as _;
 

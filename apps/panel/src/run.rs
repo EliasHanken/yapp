@@ -1,4 +1,4 @@
-//! `yapp-cli app run`: keeps the panel in this folder going. It starts the maker's program
+//! `yapp-panel run`: keeps the panel in this folder going. It starts the maker's program
 //! when a page is due and when someone presses, one at a time, sends its pages, and says in
 //! this window what went wrong.
 //!
@@ -17,6 +17,7 @@ use time::OffsetDateTime;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use url::Url;
+use yapp_app_content::program::PRESS;
 use yapp_bot::bot::UNHANDLED;
 use yapp_bot::{Bot, Client, Error, Interaction, PanelPage, WENT_WRONG};
 use yapp_domain::{ChannelId, ClientMessageId};
@@ -33,15 +34,11 @@ use super::link::{
 };
 use super::program::{Failure, Program, Stop};
 use super::turns::{Awake, Places, Turn};
-use crate::app::dev::Output;
-use crate::app::process::Interrupts;
-use crate::{shown, terminal_safe};
+use crate::process::Interrupts;
+use crate::{Output, newer, shown, terminal_safe};
 
 /// How long a press may wait for its turn. The server takes an answer for two minutes.
 const FOR_A_TURN: Duration = Duration::from_secs(90);
-/// How long after a press the program may still be at work on it, so that there's time left
-/// to send what it gave.
-const FOR_A_PRESS: Duration = Duration::from_secs(105);
 /// Presses that wait at once. More than that wouldn't get their turn.
 const PRESSES: usize = 200;
 /// How often to ask where the panel is, in case an event was lost.
@@ -66,7 +63,7 @@ const FOR_A_POST: Duration = Duration::from_secs(5);
 const NO_POST: &str = "The program wants to post in the chat, but this panel may not. In YAPP, \
      on the app's page, tick \"Write messages in the chat\".";
 
-/// `app run`: link the folder first if there's a `link` (a server and a code).
+/// `yapp-panel run`: link the folder first if there's a `link` (a server and a code).
 pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> {
     let out: Output = Arc::new(|text| {
         for line in text.lines() {
@@ -86,7 +83,12 @@ pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> 
     }
     let mut interrupts = Interrupts::new()?;
     let stop = Stop::default();
-    let going = keep_going(folder, &panel, &held, link, out, &stop);
+    let going = async {
+        tokio::select! {
+            ended = keep_going(folder, &panel, &held, link, Arc::clone(&out), &stop) => ended,
+            never = newer::tell(Arc::clone(&out)) => match never {},
+        }
+    };
     let done = stop.or(going, async || interrupts.next().await).await;
     done.unwrap_or(Ok(ExitCode::SUCCESS))
 }
@@ -368,7 +370,7 @@ async fn press(
             pressed_at: OffsetDateTime::now_utc(),
         },
         private_only: i.private_only(),
-        until: now + FOR_A_PRESS,
+        until: now + PRESS,
         turn,
         answer,
     };
@@ -810,10 +812,7 @@ fn only_tried(say: Option<String>, post: &str) -> String {
 
 /// `what`, with this computer's time before it.
 fn said_at(what: &str) -> String {
-    use yapp_client_core::profile_extras::{device_utc_offset, local_time_for};
-
-    let now = local_time_for(device_utc_offset().minutes(), OffsetDateTime::now_utc());
-    format!("{:02}:{:02} {what}", now.hour(), now.minute())
+    format!("{} {what}", jiff::Zoned::now().strftime("%H:%M"))
 }
 
 #[cfg(test)]
@@ -883,7 +882,7 @@ mod tests {
                     pressed_at: OffsetDateTime::now_utc(),
                 },
                 private_only: false,
-                until: Instant::now() + FOR_A_PRESS,
+                until: Instant::now() + PRESS,
                 turn,
                 answer,
             };

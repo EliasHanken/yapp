@@ -9,7 +9,7 @@ use uuid::Uuid;
 use yapp_domain::without_hidden_characters;
 use yapp_protocol::making::COMPUTER_CHARS;
 
-use crate::app::secrets::create_private_dir;
+use crate::secrets::create_private_dir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Computer {

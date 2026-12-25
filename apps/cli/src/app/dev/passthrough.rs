@@ -24,6 +24,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use panel_helper::{Output, http};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -39,7 +40,7 @@ use yapp_protocol::events::EventEnvelope;
 
 use super::caught::Replays;
 use super::recent::Recent;
-use super::{Output, route};
+use super::route;
 
 /// The largest request body passed on. The bot API's own limits are far smaller.
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -91,7 +92,7 @@ impl PassThrough {
     /// `upstream`.
     pub async fn start(upstream: Url, replays: Arc<Replays>, out: Output) -> Result<PassThrough> {
         let tls = yapp_bot::tls::client_config()?;
-        let http = super::http_client(UPSTREAM_TIMEOUT)?;
+        let http = http::client(UPSTREAM_TIMEOUT)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .context("listening on 127.0.0.1")?;
@@ -580,7 +581,7 @@ mod tests {
     #[tokio::test]
     async fn a_redirect_is_passed_back_not_followed() {
         let (pass, hits, lines) = pass_through().await;
-        let http = crate::app::dev::http_client(std::time::Duration::from_secs(5)).unwrap();
+        let http = http::client(std::time::Duration::from_secs(5)).unwrap();
         let answer = http
             .get(pass.url().join("/v1/bot/redirect").unwrap())
             .send()
@@ -599,7 +600,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_over_4_mib_is_refused_and_not_passed_on() {
         let (pass, hits, lines) = pass_through().await;
-        let http = crate::app::dev::http_client(std::time::Duration::from_secs(5)).unwrap();
+        let http = http::client(std::time::Duration::from_secs(5)).unwrap();
         let answer = http
             .post(pass.url().join("/v1/bot/me").unwrap())
             .body(vec![b'x'; MAX_BODY_BYTES + 1])
@@ -617,7 +618,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_over_16_mib_is_not_passed_back() {
         let (pass, _, lines) = pass_through().await;
-        let http = crate::app::dev::http_client(std::time::Duration::from_secs(10)).unwrap();
+        let http = http::client(std::time::Duration::from_secs(10)).unwrap();
         let answer = http
             .get(pass.url().join("/v1/bot/big").unwrap())
             .send()

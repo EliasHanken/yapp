@@ -3,6 +3,7 @@
 ; which the windows-2025 runner image has preinstalled (docs/plans/2026-12-17-beta-slice4.md):
 ;   ISCC /DAppVersion=<version> /DSourceExe=<path to YAPP.exe>
 ;        /DTermExe=<path to yapp-term.exe> /DGameExe=<path to yapp-game.exe>
+;        /DPanelExe=<path to yapp-panel.exe>
 ;        /O<output dir> yapp.iss
 ;
 ; PrivilegesRequired=lowest, {autopf} (the per-user Programs folder) and HKA (here
@@ -22,6 +23,9 @@
 #endif
 #ifndef GameExe
   #error Pass /DGameExe=<path to yapp-game.exe>
+#endif
+#ifndef PanelExe
+  #error Pass /DPanelExe=<path to yapp-panel.exe>
 #endif
 
 [Setup]
@@ -48,6 +52,8 @@ Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "YAPP.exe"; Flags: ignorever
 Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"; Flags: ignoreversion
 ; A web game's window; only the app starts it.
 Source: "{#GameExe}"; DestDir: "{app}"; DestName: "yapp-game.exe"; Flags: ignoreversion
+; Keeps a person's panel going; the app copies it to its data folder, and people start that.
+Source: "{#PanelExe}"; DestDir: "{app}"; DestName: "yapp-panel.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\YAPP"; Filename: "{app}\YAPP.exe"

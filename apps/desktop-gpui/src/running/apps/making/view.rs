@@ -6,8 +6,8 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-use super::line::{self, HELPER, System};
-use super::{Asked, Code, Making, Say, Start, Step};
+use super::line::System;
+use super::{Asked, Code, Helper, Making, Say, Start, Step};
 use crate::form;
 use crate::icons::{Icon, icon};
 use crate::rich_text::MONO;
@@ -18,6 +18,7 @@ use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::check_box::check_row;
 use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
+use crate::updates;
 
 /// What lets a bot write in the chat, by the one name it has: here, on the app's card, and in
 /// what the helper on their computer says when it's off.
@@ -51,6 +52,12 @@ impl Render for Making {
             .children(parts)
     }
 }
+
+/// Where another kind of computer is to run it.
+const ELSEWHERE: &str = "On that computer, open this page in YAPP and copy the line there. YAPP puts \
+                         what it starts in place.";
+
+type Does = fn(&mut Making, &mut Context<Making>);
 
 impl Making {
     // ---- what it's to be -----------------------------------------------------------
@@ -221,15 +228,25 @@ impl Making {
                  It makes a folder with two files in it.",
             )
             .child(
-                primary_button("making-brief", copy, !self.is_asking(), &t)
+                primary_button("making-brief", copy, !self.helper_is_coming(), &t)
                     .debug_selector(|| "making-brief".into())
                     .on_click(cx.listener(|this, _, _, cx| this.brief(cx))),
             )
-            .child(helper_text(
-                "It says how panels work, what this one is called, where it goes and which kind of \
-                 computer runs it. Nothing else from here is in it.",
-                &t,
-            ))
+            .child(helper_text(self.what_the_ai_gets(), &t))
+    }
+
+    /// What's in the text for the AI, all of it.
+    fn what_the_ai_gets(&self) -> String {
+        let folder = self.helper_here().and_then(|h| h.says_folder.as_ref());
+        let folder = folder.map(|folder| {
+            let folder = folder.display();
+            format!(" To check it, the folder of YAPP's helper is in it too: {folder}.")
+        });
+        format!(
+            "It says how panels work, what this one is called, where it goes, which kind of \
+             computer runs it and how to check it.{} Nothing else from here is in it.",
+            folder.unwrap_or_default()
+        )
     }
 
     /// The line that links a computer and starts the program there, and what became of its code.
@@ -238,26 +255,23 @@ impl Making {
         let body = div().flex().flex_col().items_start().gap(Theme::space(2));
         match code {
             Code::Waits(until) => {
+                let body = body.child(self.render_system(cx));
+                if self.system != System::this_one() {
+                    return body.child(ELSEWHERE);
+                }
+                if let Some(none) = self.render_no_helper(cx) {
+                    return body.child(none);
+                }
                 let Some(line) = self.line() else {
                     let why = "This server sent something that doesn't belong in a terminal.";
                     return body.child(problem(why, &t));
                 };
-                let copied = matches!(&self.step, Step::Start(start) if start.copied);
-                let copy = if copied { "Copied" } else { "Copy the line" };
-                body.child(self.render_system(cx))
-                    .child(format!(
-                        "{} Then paste this line. It needs YAPP's helper, {HELPER}, on that \
-                         computer.",
-                        self.system.terminal_in_folder()
-                    ))
-                    .child(line_box("making-line", line, &t))
+                let how = self.system.terminal_in_folder();
+                body.child(format!("{how} Then paste this line."))
+                    .child(line_box("making-line", line.clone(), &t))
                     .child(
                         buttons()
-                            .child(
-                                primary_button("making-copy", copy, true, &t)
-                                    .debug_selector(|| "making-copy".into())
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_line(cx))),
-                            )
+                            .child(self.render_copy(&line, cx))
                             .child(self.render_new_code(cx)),
                     )
                     .child(helper_text(
@@ -290,16 +304,66 @@ impl Making {
                     ),
                 ))
                 .child(self.render_new_code(cx)),
-            Code::Linked(computer) => body
-                .child(format!(
-                    "It's linked to {}. To start it there again, open a terminal in its folder \
-                     and paste this.",
-                    computer.name
-                ))
-                .child(line_box("making-again", line::again(), &t))
-                .child("To move it to another computer, make a code. That ends the other one.")
-                .child(self.render_new_code(cx)),
+            Code::Linked(computer) => {
+                let linked = format!("It's linked to {}.", computer.name);
+                let again = match (self.render_no_helper(cx), self.line()) {
+                    (Some(none), _) => div().child(linked).child(none),
+                    (None, None) => div().child(format!("{linked} {ELSEWHERE}")),
+                    (None, Some(line)) => div()
+                        .child(format!(
+                            "{linked} To start it there again, open a terminal in its folder and \
+                             paste this line, from YAPP on that computer."
+                        ))
+                        .child(line_box("making-again", line.clone(), &t))
+                        .child(buttons().child(self.render_copy(&line, cx))),
+                };
+                let again = again.flex().flex_col().gap(Theme::space(2));
+                body.child(again.w_full())
+                    .child("To move it to another computer, make a code. That ends the other one.")
+                    .child(self.render_new_code(cx))
+            }
         }
+    }
+
+    fn render_copy(&self, line: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let copied =
+            matches!(&self.step, Step::Start(start) if start.copied.as_deref() == Some(line));
+        let copy = if copied { "Copied" } else { "Copy the line" };
+        primary_button("making-copy", copy, true, &self.theme)
+            .debug_selector(|| "making-copy".into())
+            .on_click(cx.listener(|this, _, _, cx| this.copy_line(cx)))
+    }
+
+    /// Why there's no line yet, and what to do. The panel itself is fine.
+    fn render_no_helper(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (line, does) = match &self.helper {
+            Helper::There(_) => return None,
+            Helper::Coming { .. } => ("Getting YAPP's helper ready…".to_owned(), None),
+            Helper::Missing => {
+                let line = "Your panel is there. What starts it is a small helper that didn't come \
+                            with this YAPP. Download YAPP again to get it.";
+                let open =
+                    |_: &mut Self, cx: &mut Context<Self>| cx.open_url(updates::DOWNLOAD_PAGE);
+                (line.to_owned(), Some(("Go to the download", open as Does)))
+            }
+            Helper::Failed(why) => {
+                let line = format!(
+                    "Your panel is there. YAPP's helper, which starts it, couldn't be put on this \
+                     computer: {why}."
+                );
+                (line, Some(("Try again", Making::get_helper as Does)))
+            }
+        };
+        let button = does.map(|(name, does)| {
+            secondary_button("making-helper", name, &self.theme)
+                .debug_selector(|| "making-helper".into())
+                .on_click(cx.listener(move |this, _, _, cx| does(this, cx)))
+        });
+        let said = div().flex().flex_col().items_start().gap(Theme::space(2));
+        Some(
+            said.child(status("making-no-helper", line))
+                .children(button),
+        )
     }
 
     fn render_new_code(&self, cx: &mut Context<Self>) -> Stateful<Div> {

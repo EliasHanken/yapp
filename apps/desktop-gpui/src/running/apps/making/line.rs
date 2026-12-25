@@ -2,10 +2,10 @@
 //! it into a terminal, and what's in it came from the server, so nothing goes in that a terminal
 //! could take for more than words.
 
-use yapp_client_core::server_address;
+use std::path::{Path, PathBuf};
 
-/// The helper that runs the program.
-pub(super) const HELPER: &str = "yapp-cli";
+use yapp_client_core::server_address;
+use yapp_helper_program::line;
 
 /// Which kind of computer it's for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,22 +65,63 @@ pub(super) fn refused(server: &str) -> Option<&'static str> {
     )
 }
 
-/// The line that links a computer with `code` and starts the program.
-pub(super) fn start(server: &str, code: &str) -> Option<String> {
+/// The helper on this computer, as the terminal takes it that [`System::terminal_in_folder`]
+/// opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Helper {
+    word: String,
+    /// The folder it names in full, if it does. That may say who someone is.
+    pub says_folder: Option<PathBuf>,
+}
+
+impl Helper {
+    pub(super) fn at(path: &Path) -> Helper {
+        let own = match System::this_one() {
+            System::Windows => "APPDATA",
+            System::Mac | System::Linux => "HOME",
+        };
+        Helper::from_own(path, std::env::var_os(own).map(PathBuf::from).as_deref())
+    }
+
+    /// `own` is the folder that a terminal knows as this user's.
+    fn from_own(path: &Path, own: Option<&Path>) -> Helper {
+        let windows = System::this_one() == System::Windows;
+        let short = own.and_then(|own| match windows {
+            true => line::for_powershell_from_app_data(path, own),
+            false => line::for_sh_from_home(path, own),
+        });
+        if let Some(word) = short {
+            return Helper {
+                word,
+                says_folder: None,
+            };
+        }
+        Helper {
+            word: match windows {
+                true => line::for_powershell(path, None),
+                false => line::for_sh(path, None),
+            },
+            says_folder: path.parent().map(Path::to_owned),
+        }
+    }
+}
+
+/// The line that links this computer with `code` and has `helper` start the program.
+pub(super) fn start(helper: &Helper, server: &str, code: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
     let address = address(server)?;
     (!code.is_empty() && code.chars().all(plain))
-        .then(|| format!("{} --server {address} --link {code}", again()))
+        .then(|| format!("{} --server {address} --link {code}", again(helper)))
 }
 
-/// The line that starts it once its computer is linked.
-pub(super) fn again() -> String {
-    format!("{HELPER} app run")
+/// The line that starts it once this computer is linked.
+pub(super) fn again(helper: &Helper) -> String {
+    format!("{} run", helper.word)
 }
 
 /// The line that tries the program in this folder, without a server.
-pub(super) fn check() -> String {
-    format!("{HELPER} app check")
+pub(super) fn check(helper: &Helper) -> String {
+    format!("{} check", helper.word)
 }
 
 /// `server` as it goes in a line.
@@ -106,6 +147,10 @@ fn address(server: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn helper() -> Helper {
+        Helper::from_own(Path::new("yapp-panel"), None)
+    }
+
     #[test]
     fn it_has_the_servers_address_and_the_code() {
         for (server, inside) in [
@@ -121,13 +166,50 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                start(server, "K7QM-4M2B"),
-                Some(format!(
-                    "yapp-cli app run --server {inside} --link K7QM-4M2B"
-                ))
+                start(&helper(), server, "K7QM-4M2B"),
+                Some(format!("yapp-panel run --server {inside} --link K7QM-4M2B"))
             );
             assert_eq!(refused(server), None);
         }
+    }
+
+    /// Where a Mac keeps an app's data has a space in it.
+    #[test]
+    fn the_helpers_path_is_one_word() {
+        let helper = Path::new("/Users/ola/Library/Application Support/yapp/yapp-panel");
+        let helper = &Helper::from_own(helper, None);
+        let quoted = "'/Users/ola/Library/Application Support/yapp/yapp-panel'";
+        let quoted = match System::this_one() {
+            System::Windows => format!("& {quoted}"),
+            System::Mac | System::Linux => quoted.to_owned(),
+        };
+        assert_eq!(again(helper), format!("{quoted} run"));
+        assert_eq!(check(helper), format!("{quoted} check"));
+        let start = start(helper, "https://chat.example.org", "K7QM-4M2B").unwrap();
+        assert!(
+            start.starts_with(&format!("{quoted} run --server")),
+            "{start}"
+        );
+    }
+
+    /// People pass the line on, and paste it into an AI.
+    #[test]
+    fn whose_computer_it_is_isnt_in_the_line() {
+        let home = std::env::temp_dir().join("ola");
+        let path = home.join("Application Support").join("yapp-panel");
+        let helper = Helper::from_own(&path, Some(&home));
+        let line = start(&helper, "https://chat.example.org", "K7QM-4M2B").unwrap();
+        for line in [line, again(&helper), check(&helper)] {
+            assert!(!line.contains("ola"), "{line}");
+            let own = line.contains("\"$HOME/") || line.contains("\"$env:APPDATA\\");
+            assert!(own && line.contains("yapp-panel\" "), "{line}");
+        }
+        assert_eq!(helper.says_folder, None);
+
+        // A data folder that's elsewhere has to be named, and the page says so.
+        let helper = Helper::from_own(&path, Some(Path::new("/somewhere")));
+        assert_eq!(helper.says_folder.as_deref(), path.parent());
+        assert!(again(&helper).contains("ola"));
     }
 
     #[test]
@@ -139,16 +221,23 @@ mod tests {
             "https://`reboot`",
             "https://a'b",
         ] {
-            assert_eq!(start(server, "K7QM-4M2B"), None, "{server}");
+            assert_eq!(start(&helper(), server, "K7QM-4M2B"), None, "{server}");
         }
         for code in ["", "K7QM;reboot", "K7QM 4M2B", "$(reboot)", "K7QM\n4M2B"] {
-            assert_eq!(start("https://chat.example.org", code), None, "{code}");
+            assert_eq!(
+                start(&helper(), "https://chat.example.org", code),
+                None,
+                "{code}"
+            );
         }
     }
 
     #[test]
     fn a_code_isnt_sent_where_it_can_be_read() {
-        assert_eq!(start("http://chat.example.org", "K7QM-4M2B"), None);
+        assert_eq!(
+            start(&helper(), "http://chat.example.org", "K7QM-4M2B"),
+            None
+        );
         assert!(refused("http://chat.example.org").is_some());
     }
 }
