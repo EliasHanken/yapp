@@ -136,6 +136,8 @@ icons! {
     CameraOn => "video-solid",
     Enlarge => "maximize-2",
     Shrink => "minimize-2",
+    ZoomIn => "zoom-in",
+    ZoomOut => "zoom-out",
     StopWatching => "eye-off",
     Show => "eye",
     Hide => "eye-off",

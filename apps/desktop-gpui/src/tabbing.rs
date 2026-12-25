@@ -369,7 +369,7 @@ mod tests {
             s.focus_composer(window, cx);
         });
         o.cx.simulate_keystrokes("tab");
-        assert_eq!(focused(&mut o).as_deref(), Some("Save…"));
+        assert_eq!(focused(&mut o).as_deref(), Some("Zoom out"));
     }
 
     #[gpui::test]
