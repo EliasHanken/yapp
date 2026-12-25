@@ -260,8 +260,11 @@ impl Shell {
     }
 
     /// Have your own share drawn at the size and rate it is shown now, or not at all
-    /// while it is off screen.
+    /// while it is off screen: so nothing while the window can't be seen either.
     pub(crate) fn follow_your_preview(&self, window: &Window) {
+        if !window.visibility().is_visible() {
+            return self.client.show_your_share(None);
+        }
         let me = self.client.user_id();
         let drawn = match self.enlarged_share_here() {
             Some(tile) if tile.yours => {

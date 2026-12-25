@@ -586,10 +586,11 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
-            // Out of sight nothing is drawn, so this is said here: others' cameras pause,
-            // and come back with the redraw.
+            // Out of sight nothing is drawn, so this is said here: others' cameras and your
+            // own share's picture pause, and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
                 cx.notify();
