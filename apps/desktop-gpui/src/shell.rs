@@ -2001,7 +2001,7 @@ impl Shell {
 
     /// May you set `channel`'s slow mode? Moderators, admins and the owner, on a server
     /// that has it (beta slice 5b).
-    fn may_slow(&self, channel: ChannelId) -> bool {
+    pub(crate) fn may_slow(&self, channel: ChannelId) -> bool {
         self.client.server_has_moderation()
             && self
                 .standing_in_workspace_of(channel)
@@ -2033,7 +2033,7 @@ impl Shell {
             .map(|w| w.standing)
     }
 
-    /// The "Edit channel" dialog for `channel`, if you may edit it (owners and admins).
+    /// The "Edit channel" dialog for `channel`, if you may edit it or set its slow mode.
     pub(crate) fn open_channel_editor_for(
         &mut self,
         channel: ChannelId,
