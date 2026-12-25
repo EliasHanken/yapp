@@ -56,9 +56,9 @@ impl BotProcess {
         Ok(status)
     }
 
-    /// Stop it: ask, give it [`GRACE`] (cut short by another of `interrupts`), then
-    /// kill whatever is left of it.
-    pub async fn stop(&mut self, interrupts: &mut Interrupts) -> std::io::Result<ExitStatus> {
+    /// Stop it: ask, give it [`GRACE`] (cut short by `hurry`), then kill whatever is left
+    /// of it.
+    pub async fn stop(&mut self, hurry: impl Future<Output = ()>) -> std::io::Result<ExitStatus> {
         self.terminate_group();
         tokio::select! {
             status = self.child.wait() => {
@@ -66,7 +66,7 @@ impl BotProcess {
                 return status;
             }
             () = tokio::time::sleep(GRACE) => {}
-            () = interrupts.next() => {}
+            () = hurry => {}
         }
         self.kill_group();
         self.child.wait().await
@@ -94,7 +94,8 @@ impl BotProcess {
 
     #[cfg(windows)]
     fn terminate_group(&self) {
-        // No gentle stop for a console tree: the grace is skipped.
+        // There's no gentle stop for a console tree: it isn't told, but it has the grace to
+        // finish what it's at.
     }
 
     #[cfg(windows)]
@@ -215,8 +216,7 @@ mod tests {
     async fn stopping_the_bot_stops_what_it_started_too() {
         let (mut bot, pid, dir) = grandchild("sleep 600 & echo $! > PIDFILE; wait").await;
         assert!(alive(pid));
-        let mut interrupts = Interrupts::new().unwrap();
-        bot.stop(&mut interrupts).await.unwrap();
+        bot.stop(std::future::pending()).await.unwrap();
         assert!(gone(pid).await, "the grandchild outlived the stop");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -225,9 +225,8 @@ mod tests {
     async fn a_bot_that_ignores_sigterm_is_killed_after_the_grace() {
         let script = "trap '' TERM; (trap '' TERM; sleep 600) & echo $! > PIDFILE; wait";
         let (mut bot, pid, dir) = grandchild(script).await;
-        let mut interrupts = Interrupts::new().unwrap();
         let started = std::time::Instant::now();
-        bot.stop(&mut interrupts).await.unwrap();
+        bot.stop(std::future::pending()).await.unwrap();
         assert!(started.elapsed() >= GRACE - Duration::from_millis(100));
         assert!(gone(pid).await);
         std::fs::remove_dir_all(dir).unwrap();

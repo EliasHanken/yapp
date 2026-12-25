@@ -7,12 +7,15 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
-use tokio::time::{sleep, timeout};
+use tokio::sync::{Mutex, watch};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::contract::Asked;
 use crate::app::process::BotProcess;
@@ -37,6 +40,44 @@ const WHICH_PYTHON: Duration = Duration::from_secs(10);
 pub struct Program {
     run: Vec<String>,
     folder: PathBuf,
+    stop: Stop,
+}
+
+/// Stops the program that's under way, gently: it may be in the middle of its notes.
+#[derive(Debug, Clone, Default)]
+pub struct Stop {
+    asked: Arc<watch::Sender<bool>>,
+    /// Held while a program runs.
+    busy: Arc<Mutex<()>>,
+}
+
+impl Stop {
+    /// What `work` comes to, which may run programs with this [`Stop`]. Nothing if it's
+    /// `interrupted`: then the program under way is asked to end and gets a moment for it,
+    /// unless it's `interrupted` again.
+    pub async fn or<T>(
+        &self,
+        work: impl Future<Output = T>,
+        mut interrupted: impl AsyncFnMut(),
+    ) -> Option<T> {
+        let mut work = pin!(work);
+        tokio::select! {
+            done = &mut work => return Some(done),
+            () = interrupted() => {}
+        }
+        self.asked.send_replace(true);
+        tokio::select! {
+            _ = &mut work => {}
+            _ = self.busy.lock() => {}
+            () = interrupted() => {}
+        }
+        None
+    }
+
+    async fn asked(&self) {
+        // It can't fail while there's a sender, which is here.
+        let _ = self.asked.subscribe().wait_for(|asked| *asked).await;
+    }
 }
 
 /// What came of a run.
@@ -57,6 +98,8 @@ pub enum Failure {
         errors: String,
     },
     TooSlow(Duration),
+    /// Another helper was at it for so long.
+    NoTurn(Duration),
     TooMuch,
 }
 
@@ -67,6 +110,14 @@ impl fmt::Display for Failure {
             Failure::Ended { how, .. } => write!(f, "The program ended with an error ({how})."),
             Failure::TooSlow(limit) => {
                 write!(f, "The program took more than {} seconds.", limit.as_secs())
+            }
+            Failure::NoTurn(limit) => {
+                let limit = limit.as_secs();
+                write!(
+                    f,
+                    "A check of the program was under way for more than {limit} seconds, so it \
+                     wasn't started."
+                )
             }
             Failure::TooMuch => {
                 write!(f, "The program wrote more than {} KB.", ANSWER_BYTES / 1024)
@@ -93,7 +144,17 @@ impl Program {
                 *name = folder.join(path).to_string_lossy().into_owned();
             }
         }
-        Ok(Program { run, folder })
+        Ok(Program {
+            run,
+            folder,
+            stop: Stop::default(),
+        })
+    }
+
+    /// The same, stopped by `stop`.
+    pub fn stopped_by(self, stop: &Stop) -> Program {
+        let stop = stop.clone();
+        Program { stop, ..self }
     }
 
     /// What it's started with.
@@ -101,10 +162,21 @@ impl Program {
         self.run.join(" ")
     }
 
-    /// Start it with `asked`, and give it `limit`. If it takes longer it's stopped, with
-    /// whatever it started. What it leaves behind when it ends by itself goes on.
+    /// Start it with `asked`, and give it `limit`. If it takes longer it's asked to end, and
+    /// stopped a moment later, with whatever it started. What it leaves behind when it ends by
+    /// itself goes on.
     pub async fn once(&self, asked: &Asked, limit: Duration) -> Result<Ran, Failure> {
-        let _alone = self.alone().await;
+        let started = Instant::now();
+        // Someone who pressed waits, so waiting counts.
+        let (_alone, limit) = match asked.press {
+            Some(_) => {
+                let alone = timeout(limit, self.alone()).await;
+                let alone = alone.map_err(|_| Failure::NoTurn(limit))?;
+                (alone, limit.saturating_sub(started.elapsed()))
+            }
+            None => (self.alone().await, limit),
+        };
+        let busy = self.stop.busy.lock().await;
         let mut command = self.command();
         let line = asked
             .line()
@@ -119,22 +191,16 @@ impl Program {
                 let _ = input.write_all(line.as_bytes()).await;
             }
         };
-        let run = async {
-            let mut heard = pin!(async {
-                tokio::join!(give, wrote.read(output), said.read(errors));
-            });
-            tokio::select! {
-                () = &mut heard => process.ended().await,
-                ended = process.ended() => {
-                    // Something it left behind may hold these open for good.
-                    let _ = timeout(LEFT_OPEN, &mut heard).await;
-                    ended
-                }
-            }
+        let hear = async {
+            tokio::join!(give, wrote.read(output), said.read(errors));
         };
-        let ended = timeout(limit, run)
-            .await
-            .map_err(|_| Failure::TooSlow(limit))?;
+        let ended = self.until_it_ends(&mut process, hear, limit).await;
+        if *self.stop.asked.borrow() {
+            // Nothing more is done here.
+            drop(busy);
+            std::future::pending::<()>().await;
+        }
+        let ended = ended.ok_or(Failure::TooSlow(limit))?;
         let (wrote, errors) = (wrote.all().ok_or(Failure::TooMuch)?, said.text());
         match ended {
             Ok(status) if status.success() => Ok(Ran { wrote, errors }),
@@ -144,6 +210,40 @@ impl Program {
             }),
             Err(e) => Err(Failure::DidntStart(e.to_string())),
         }
+    }
+
+    /// Until `process` ends, whose words `hear` takes. Nothing if it took longer than `limit` or
+    /// all is to stop: then it had a moment to end by itself.
+    async fn until_it_ends(
+        &self,
+        process: &mut BotProcess,
+        hear: impl Future<Output = ()>,
+        limit: Duration,
+    ) -> Option<std::io::Result<ExitStatus>> {
+        let mut heard = pin!(hear.fuse());
+        let run = async {
+            tokio::select! {
+                () = &mut heard => process.ended().await,
+                ended = process.ended() => {
+                    // Something it left behind may hold these open for good.
+                    let _ = timeout(LEFT_OPEN, &mut heard).await;
+                    ended
+                }
+            }
+        };
+        let ended = tokio::select! {
+            ended = timeout(limit, run) => ended.ok(),
+            () = self.stop.asked() => None,
+        };
+        if ended.is_none() {
+            // What it still writes is taken: it would fail at that otherwise.
+            let hearing = async {
+                heard.await;
+                std::future::pending().await
+            };
+            let _ = process.stop(hearing).await;
+        }
+        ended
     }
 
     /// Until no other helper is at it: the maker's AI checks the page while the panel runs, and
@@ -273,11 +373,9 @@ impl End {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::time::Instant;
-
     use yapp_domain::{ChannelId, UserId};
 
-    use super::super::contract::Why;
+    use super::super::contract::{By, Press, Why};
     use super::*;
 
     const LONG: Duration = Duration::from_secs(10);
@@ -318,6 +416,90 @@ mod tests {
         // One that doesn't read what it's given.
         let ran = run("exec <&-; echo '{}'", LONG).await.unwrap();
         assert_eq!(ran.wrote, b"{}\n");
+    }
+
+    /// It says when it's at it, and writes its notes only once it's asked to end.
+    const WITH_NOTES: &str = "trap 'sleep 0.3; echo last words; echo saved > notes; exit' TERM
+        echo > at-it; sleep 60 & wait";
+
+    /// [`WITH_NOTES`], once it's `ended`.
+    async fn notes_after(ended: impl AsyncFnOnce(Program, &Path)) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let line = ["sh", "-c", WITH_NOTES].map(str::to_owned).to_vec();
+        let program = Program::find(line, folder.path()).await.unwrap();
+        ended(program, folder.path()).await;
+        std::fs::read_to_string(folder.path().join("notes")).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn one_that_takes_too_long_may_finish_its_notes() {
+        let notes = notes_after(async |program, _| {
+            let limit = Duration::from_millis(500);
+            let ran = program.once(&asked(), limit).await;
+            assert_eq!(ran, Err(Failure::TooSlow(limit)));
+        });
+        assert_eq!(notes.await, "saved\n");
+    }
+
+    #[tokio::test]
+    async fn one_thats_interrupted_may_finish_its_notes() {
+        let at_it = async |folder: &Path| {
+            while !folder.join("at-it").exists() {
+                sleep(LOOK_AGAIN).await;
+            }
+        };
+        let once = notes_after(async |program, folder| {
+            let stop = Stop::default();
+            let program = program.stopped_by(&stop);
+            let asked = asked();
+            let mut times = 0;
+            let interrupted = async || {
+                times += 1;
+                match times {
+                    1 => at_it(folder).await,
+                    _ => std::future::pending().await,
+                }
+            };
+            let ended = stop.or(program.once(&asked, LONG), interrupted).await;
+            assert_eq!(ended, None);
+        });
+        assert_eq!(once.await, "saved\n");
+        // Again is for someone who won't wait.
+        let twice = notes_after(async |program, folder| {
+            let stop = Stop::default();
+            let program = program.stopped_by(&stop);
+            let started = Instant::now();
+            let asked = asked();
+            let ended = stop.or(program.once(&asked, LONG), async || at_it(folder).await);
+            assert_eq!(ended.await, None);
+            assert!(started.elapsed() < LONG);
+        });
+        assert_eq!(twice.await, "");
+    }
+
+    /// Someone waits who pressed, and they're told in time that it didn't work.
+    #[tokio::test]
+    async fn waiting_for_a_check_counts_for_a_press() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(secrets::dir(folder.path())).unwrap();
+        let line = ["sh", "-c", "echo '{}'"].map(str::to_owned).to_vec();
+        let program = Program::find(line, folder.path()).await.unwrap();
+        let mut press = asked();
+        press.press = Some(Press {
+            button: "in".into(),
+            row: None,
+            by: By {
+                id: UserId::new(),
+                name: "Mira".into(),
+            },
+            pressed_at: time::OffsetDateTime::now_utc(),
+        });
+        let check = program.alone().await;
+        let limit = Duration::from_millis(300);
+        let waited = timeout(LONG, program.once(&press, limit)).await.unwrap();
+        assert_eq!(waited, Err(Failure::NoTurn(limit)));
+        drop(check);
+        program.once(&press, LONG).await.unwrap();
     }
 
     #[tokio::test]

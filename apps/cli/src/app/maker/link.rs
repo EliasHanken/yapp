@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use yapp_bot::{BotToken, Client};
 use yapp_domain::{InstallationId, UserId, without_hidden_characters};
-use yapp_protocol::http::ErrorBody;
+use yapp_protocol::http::{ErrorBody, ErrorCode};
+use yapp_protocol::making::{COMPUTER_CHARS, TradeCodeRequest, TradeCodeResponse};
 
 use crate::app::{dev, secrets};
 
 const PATIENCE: Duration = Duration::from_secs(20);
-/// The most the server takes for this computer's name.
-const NAME_CHARS: usize = 40;
+/// The most the server's answer may be.
+const ANSWER_BYTES: usize = 64 * 1024;
 const NEW_CODE: &str = "Get a new code in YAPP.";
 /// What's in the names of folders that go to other computers too.
 const SYNCED: [&str; 9] = [
@@ -41,22 +42,15 @@ pub struct Link {
     pub name: String,
     /// Who made it, and the code.
     pub maker: UserId,
+    /// Where the code was used. A folder that came from elsewhere may be somebody else's.
+    pub computer: String,
 }
 
-/// `POST /v1/app-links`.
-#[derive(Serialize)]
-struct Trade<'a> {
-    code: &'a str,
-    computer: &'a str,
-}
-
-/// What a code is good for. No `Debug`: it holds the token.
-#[derive(Deserialize)]
-struct Traded {
-    token: String,
-    installation_id: InstallationId,
-    name: String,
-    maker: UserId,
+impl Link {
+    /// Linked on this computer.
+    pub fn is_from_here(&self) -> bool {
+        self.computer == this_computer()
+    }
 }
 
 /// A folder with a panel's program, held by this helper alone.
@@ -97,6 +91,7 @@ impl Folder {
 
     /// The app of `link`, as this folder's token opens it.
     pub fn client(&self, link: &Link) -> Result<Client> {
+        may_carry_a_secret(&link.server)?;
         let token = BotToken::from_file(&secrets::token_file(&self.path))?;
         Ok(Client::new(link.server.as_str(), token)?)
     }
@@ -104,7 +99,7 @@ impl Folder {
     /// Whether its link still works, as far as can be told.
     pub async fn may_still_work(&self, link: &Link) -> bool {
         match self.client(link) {
-            Ok(client) => !is_refused(client.me().await.err().as_ref()),
+            Ok(client) => !client.me().await.is_err_and(|e| is_unknown(&e)),
             Err(_) => false,
         }
     }
@@ -112,9 +107,9 @@ impl Folder {
     /// Trade `code` for the token of an app on `server`, and keep it here.
     pub async fn link_to(&self, server: &Url, code: &str) -> Result<Link> {
         let code = readable(code)?;
-        may_carry_a_code(server)?;
+        may_carry_a_secret(server)?;
         self.can_keep_a_token()?;
-        let Traded {
+        let TradeCodeResponse {
             token,
             installation_id,
             name,
@@ -126,12 +121,23 @@ impl Folder {
             installation_id,
             name,
             maker,
+            computer: this_computer(),
         };
         secrets::write(&secrets::token_file(&self.path), token.expose())?;
-        secrets::write(&link_file(&self.path), &toml::to_string(&link)?)?;
-        // The link is made: this is no reason to stop.
-        let _ = self.keep_out_of_git();
+        self.keep(&link)?;
         Ok(link)
+    }
+
+    fn keep(&self, link: &Link) -> Result<()> {
+        secrets::write(&link_file(&self.path), &toml::to_string(link)?)
+    }
+
+    /// Go on with `link` on this computer, though it was made on another.
+    pub fn bring_here(&self, link: Link) -> Result<()> {
+        self.keep(&Link {
+            computer: this_computer(),
+            ..link
+        })
     }
 
     /// Try it before the code is spent: written, and read back as the token will be.
@@ -144,23 +150,6 @@ impl Folder {
             "This folder can't keep the panel's secret. Move it to another place, such as your \
              home folder",
         )
-    }
-
-    fn keep_out_of_git(&self) -> std::io::Result<()> {
-        let file = self.path.join(".gitignore");
-        let mut text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        if (text.lines()).any(|line| line.trim().trim_matches('/') == ".yapp") {
-            return Ok(());
-        }
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str("/.yapp/\n");
-        std::fs::write(file, text)
     }
 
     /// It looks as if others or other computers get this folder's files too.
@@ -189,13 +178,19 @@ pub fn of(folder: &Path) -> Result<Option<Link>> {
     }
 }
 
-/// The server doesn't take this token.
-pub fn is_refused(e: Option<&yapp_bot::Error>) -> bool {
-    match e {
-        Some(yapp_bot::Error::TokenRefused(_)) => true,
-        Some(yapp_bot::Error::Api { status, .. }) => *status == 401,
-        _ => false,
-    }
+/// The server doesn't take this token, or not while the app is switched off.
+pub fn is_refused(e: &yapp_bot::Error) -> bool {
+    is_unknown(e) || is_switched_off(e) || matches!(e, yapp_bot::Error::TokenRefused(_))
+}
+
+/// The server doesn't know this token (any more).
+pub fn is_unknown(e: &yapp_bot::Error) -> bool {
+    matches!(e, yapp_bot::Error::Api { status: 401, .. })
+}
+
+/// The app is there but switched off, so its token may work again.
+pub fn is_switched_off(e: &yapp_bot::Error) -> bool {
+    e.is(ErrorCode::AppDisabled)
 }
 
 /// What to say when a token isn't taken: only what's sure.
@@ -203,6 +198,14 @@ pub fn no_longer_linked(name: &str) -> String {
     format!(
         "This computer isn't linked to {name} any more. Someone linked another one, or removed \
          the app. {NEW_CODE}"
+    )
+}
+
+/// Nothing was linked here.
+pub fn not_linked() -> anyhow::Error {
+    anyhow!(
+        "This folder isn't linked to a panel yet. Copy the line with --link from YAPP and run it \
+         here."
     )
 }
 
@@ -218,30 +221,30 @@ fn readable(code: &str) -> Result<String> {
     Ok(code)
 }
 
-/// A code is as good as the token for ten minutes, so it doesn't cross a network in the open.
-fn may_carry_a_code(server: &Url) -> Result<()> {
+/// Neither the token nor a code, which is as good for ten minutes, crosses a network in the
+/// open.
+fn may_carry_a_secret(server: &Url) -> Result<()> {
     if server.scheme() == "https" || yapp_client_core::server_address::is_this_computer(server) {
         return Ok(());
     }
     bail!("The server's address has to start with https://. Copy the line from YAPP again.")
 }
 
-async fn trade(server: &Url, code: &str) -> Result<Traded> {
+async fn trade(server: &Url, code: &str) -> Result<TradeCodeResponse> {
     let mut url = server.clone();
     url.path_segments_mut()
         .map_err(|()| anyhow!("That server address can't be used."))?
         .pop_if_empty()
         .extend(["v1", "app-links"]);
-    let computer = this_computer();
-    let asked = serde_json::to_string(&Trade {
-        code,
-        computer: &computer,
+    let asked = serde_json::to_string(&TradeCodeRequest {
+        code: code.to_owned(),
+        computer: this_computer(),
     })?;
     let request = dev::http_client(PATIENCE)?
         .post(url)
         .header("content-type", "application/json")
         .body(asked);
-    let answer = request.send().await.map_err(|e| {
+    let mut answer = request.send().await.map_err(|e| {
         let sure = match e.is_connect() {
             true => "Your code is still good: try it again.",
             false => "If your code doesn't work any more, get a new one in YAPP.",
@@ -251,7 +254,15 @@ async fn trade(server: &Url, code: &str) -> Result<Traded> {
     let status = answer.status().as_u16();
     let wait = answer.headers().get("retry-after");
     let wait = wait.and_then(|wait| wait.to_str().ok()?.parse::<u64>().ok());
-    let body = answer.bytes().await.unwrap_or_default();
+    let mut body = Vec::new();
+    while let Ok(Some(part)) = answer.chunk().await {
+        body.extend_from_slice(&part);
+        if body.len() > ANSWER_BYTES {
+            // Nothing we asked for.
+            body.clear();
+            break;
+        }
+    }
     if status == 200 || status == 201 {
         return serde_json::from_slice(&body)
             .map_err(|_| anyhow!("Can't read the server's answer. {NEW_CODE}"));
@@ -281,7 +292,7 @@ fn this_computer() -> String {
 
 fn fitting_name(name: &str) -> String {
     let name = without_hidden_characters(name).replace(char::is_control, "");
-    let name: String = name.trim().chars().take(NAME_CHARS).collect();
+    let name: String = name.trim().chars().take(COMPUTER_CHARS).collect();
     match name.trim_end() {
         "" => "A computer".to_owned(),
         name => name.to_owned(),
@@ -325,7 +336,6 @@ mod tests {
     async fn a_code_is_traded_once_and_the_token_kept_for_its_owner() {
         let (server, asked) = pretend(200, GOOD).await;
         let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join(".gitignore"), "*.pyc").unwrap();
         let held = Folder::hold(folder.path()).unwrap();
         assert_eq!(held.link().unwrap(), None);
         let link = held.link_to(&server, "k7qm 4m2b").await.unwrap();
@@ -334,12 +344,11 @@ mod tests {
         let asked: serde_json::Value = serde_json::from_str(&asked.lock().unwrap()[0]).unwrap();
         assert_eq!(asked["code"], "k7qm4m2b");
         let computer = asked["computer"].as_str().unwrap().chars().count();
-        assert!((1..=NAME_CHARS).contains(&computer));
+        assert!((1..=COMPUTER_CHARS).contains(&computer));
 
         assert_eq!(held.link().unwrap(), Some(link.clone()));
         held.client(&link).unwrap();
         let read = |file: &str| std::fs::read_to_string(folder.path().join(file)).unwrap();
-        assert_eq!(read(".gitignore"), "*.pyc\n/.yapp/\n");
         let kept = read(".yapp/link.toml").to_lowercase();
         assert!(
             !kept.contains("yapp_b_") && !kept.contains("k7qm"),
@@ -351,15 +360,63 @@ mod tests {
             let token = std::fs::metadata(folder.path().join(".yapp/bot-token")).unwrap();
             assert_eq!(token.permissions().mode() & 0o777, 0o600);
         }
-        // Once is enough.
+    }
+
+    /// Whatever the maker's own `.gitignore` looks like.
+    #[tokio::test]
+    async fn git_never_takes_the_token() {
+        let (server, _) = pretend(200, GOOD).await;
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(".gitignore"), b"caf\xe9\n").unwrap();
+        std::fs::write(folder.path().join("panel.py"), "").unwrap();
+        let held = Folder::hold(folder.path()).unwrap();
         held.link_to(&server, CODE).await.unwrap();
-        assert_eq!(read(".gitignore"), "*.pyc\n/.yapp/\n");
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            let ran = git.args(args).current_dir(folder.path()).output().unwrap();
+            assert!(ran.status.success(), "{args:?}: {ran:?}");
+            String::from_utf8(ran.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        assert_eq!(git(&["ls-files"]), ".gitignore\npanel.py\n");
+    }
+
+    /// Who can write `link.toml` doesn't get the token that way.
+    #[tokio::test]
+    async fn a_token_isnt_sent_where_it_can_be_read() {
+        let (server, _) = pretend(200, GOOD).await;
+        let folder = tempfile::tempdir().unwrap();
+        let held = Folder::hold(folder.path()).unwrap();
+        let link = held.link_to(&server, CODE).await.unwrap();
+        held.client(&link).unwrap();
+        let server = Url::parse("http://yapp.example").unwrap();
+        let e = held.client(&Link { server, ..link }).unwrap_err();
+        assert!(e.to_string().contains("https://"), "{e}");
+    }
+
+    #[test]
+    fn it_knows_a_link_made_on_another_computer() {
+        let folder = tempfile::tempdir().unwrap();
+        let held = Folder::hold(folder.path()).unwrap();
+        let link = Link {
+            server: Url::parse("https://yapp.example").unwrap(),
+            installation_id: InstallationId::new(),
+            name: "Thursday".into(),
+            maker: UserId::new(),
+            computer: "MIRAS-LAPTOP-NOT-THIS-ONE".into(),
+        };
+        assert!(!link.is_from_here());
+        held.bring_here(link).unwrap();
+        assert!(held.link().unwrap().unwrap().is_from_here());
     }
 
     #[tokio::test]
     async fn what_the_server_says_is_said_and_nothing_is_kept() {
         const NO: &str =
             r#"{"error": {"code": "not_found", "message": "This code gives nothing."}}"#;
+        let too_much = GOOD.to_owned() + &" ".repeat(ANSWER_BYTES);
+        let too_much: &'static str = too_much.leak();
         let answers = [
             (404, NO, "This code gives nothing."),
             (404, "", "needs an update"),
@@ -367,6 +424,7 @@ mod tests {
             (308, "", "has moved"),
             (500, "", "(500)"),
             (200, "{}", "Can't read"),
+            (200, too_much, "Can't read"),
         ];
         for (status, body, words) in answers {
             let (server, asked) = pretend(status, body).await;
@@ -414,7 +472,10 @@ mod tests {
     #[test]
     fn a_computers_name_fits_and_is_never_empty() {
         assert_eq!(fitting_name("ADA-LAPTOP"), "ADA-LAPTOP");
-        assert_eq!(fitting_name(&"é".repeat(60)).chars().count(), NAME_CHARS);
+        assert_eq!(
+            fitting_name(&"é".repeat(60)).chars().count(),
+            COMPUTER_CHARS
+        );
         assert_eq!(fitting_name(" a\u{7}\u{200b}b "), "ab");
         assert_eq!(fitting_name("\n"), "A computer");
     }

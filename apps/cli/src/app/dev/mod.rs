@@ -253,7 +253,7 @@ pub async fn run(
             let forwarder = Arc::new(Forwarder::new(w.port, secret)?);
             tokio::select! {
                 status = child.wait() => return Ok(exit_code(status?)),
-                () = interrupts.next() => return Ok(exit_code(child.stop(&mut interrupts).await?)),
+                () = interrupts.next() => return Ok(exit_code(child.stop(interrupts.next()).await?)),
                 ours = our_bot_listening(&forwarder, &w.nonce) => if !ours {
                     out(format!(
                         "[event] something else answers on 127.0.0.1:{}, not the bot app dev \
@@ -261,7 +261,7 @@ pub async fn run(
                          it lacks the GET /yapp-dev answer: compare with a new `app new`.)",
                         w.port
                     ));
-                    child.stop(&mut interrupts).await?;
+                    child.stop(interrupts.next()).await?;
                     return Ok(ExitCode::FAILURE);
                 },
             }
@@ -277,7 +277,7 @@ pub async fn run(
 
     let directory = tokio::select! {
         directory = directory => directory,
-        () = interrupts.next() => return Ok(exit_code(child.stop(&mut interrupts).await?)),
+        () = interrupts.next() => return Ok(exit_code(child.stop(interrupts.next()).await?)),
     };
     let mut prompt = Prompt::new(directory, bot, target, replays, Arc::clone(&out));
     eprintln!("[replay] {}", prompt.greeting());
@@ -287,7 +287,7 @@ pub async fn run(
         tokio::select! {
             status = child.wait() => break status?,
             // Stop it gently; a second Ctrl-C stops it at once.
-            () = interrupts.next() => break child.stop(&mut interrupts).await?,
+            () = interrupts.next() => break child.stop(interrupts.next()).await?,
             end = async {
                 match gateway_task.as_mut() {
                     Some(task) => task.await,
@@ -298,12 +298,12 @@ pub async fn run(
                     Ok(Err(e)) => out(format!("[event] the gateway stopped: {e}")),
                     _ => out("[event] the gateway stopped".to_owned()),
                 }
-                child.stop(&mut interrupts).await?;
+                child.stop(interrupts.next()).await?;
                 return Ok(ExitCode::FAILURE);
             }
             line = lines.next_line(), if reading => match line {
                 Ok(Some(line)) => match replay::parse(&line) {
-                    Ok(Some(Command::Quit)) => break child.stop(&mut interrupts).await?,
+                    Ok(Some(Command::Quit)) => break child.stop(interrupts.next()).await?,
                     Ok(Some(command)) => prompt.run(command),
                     Ok(None) => {}
                     Err(e) => out(format!("[replay] {e}")),

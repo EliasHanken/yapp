@@ -15,6 +15,7 @@ use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientConfig, ClientHandle, TokenStore};
 use yapp_domain::ChannelId;
 use yapp_protocol::apps::{InstallAppResponse, RegisterAppResponse};
+use yapp_protocol::making::MadePanelResponse;
 use yapp_protocol::panels::PanelAnswer;
 use yapp_protocol::widgets::WidgetNode;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
@@ -29,6 +30,8 @@ use crate::app::dev::{Output, http_client};
 
 const PW: &str = "pw-app-run-123";
 const T: Duration = Duration::from_secs(20);
+/// How often to look whether the app is on again.
+const LOOK: Duration = Duration::from_millis(200);
 
 /// A server with Thursday installed, whose program runs from `folder`.
 struct Env {
@@ -79,9 +82,7 @@ impl Env {
         std::fs::write(folder.path().join("panel.toml"), toml).unwrap();
         std::fs::write(folder.path().join("panel.sh"), script).unwrap();
         let data = tempfile::tempdir().unwrap();
-        let mut config = ClientConfig::new(origin, data.path().to_owned());
-        config.token_store = TokenStore::File;
-        let bob = ClientHandle::login(config, "bob", PW, None).await.unwrap();
+        let bob = sign_in(&origin, data.path(), "bob").await;
         Env {
             srv,
             pool,
@@ -114,19 +115,25 @@ impl Env {
 
     /// Start the helper.
     async fn run(&self) -> JoinHandle<Error> {
-        let panel = Panel::in_folder(self.folder.path()).unwrap();
-        let program = Program::find(panel.run, self.folder.path()).await.unwrap();
         let link = Link {
             server: origin(&self.srv),
             installation_id: self.app.installation.id,
             name: "Thursday".into(),
             maker: self.s.alice,
+            computer: String::new(),
         };
         let token = BotToken::new(self.app.token.clone()).unwrap();
         let client = Client::new(link.server.as_str(), token).unwrap();
+        self.start(client, link).await
+    }
+
+    /// Start it for `link`.
+    async fn start(&self, client: Client, link: Link) -> JoinHandle<Error> {
+        let panel = Panel::in_folder(self.folder.path()).unwrap();
+        let program = Program::find(panel.run, self.folder.path()).await.unwrap();
         let said = Arc::clone(&self.said);
         let out: Output = Arc::new(move |text| said.lock().unwrap().push(text));
-        tokio::spawn(async move { serve(client, program, panel.every, &link, out).await })
+        tokio::spawn(async move { serve(client, program, panel.every, &link, out, LOOK).await })
     }
 
     /// The words on Bob's page.
@@ -135,16 +142,7 @@ impl Env {
             installation: self.app.installation.id,
             panel: "thursday".into(),
         };
-        let content = match self.bob.panel(channel, &key, None).await {
-            Ok(PanelAnswer::Page { content, .. }) => content,
-            _ => Vec::new(),
-        };
-        let words = content.iter();
-        let words = words.filter_map(|node| match node {
-            WidgetNode::Text { text } => Some(text.as_str()),
-            _ => None,
-        });
-        words.collect::<Vec<_>>().join("\n")
+        words(&self.bob, channel, &key).await
     }
 
     async fn shows(&self, channel: ChannelId, words: &str) {
@@ -152,26 +150,19 @@ impl Env {
     }
 
     async fn press(&self, custom_id: &str) {
-        let button = WidgetButton {
-            channel: self.s.a_general,
+        let key = PanelKey {
             installation: self.app.installation.id,
-            widget: "thursday".into(),
-            custom_id: custom_id.into(),
-            row: None,
+            panel: "thursday".into(),
         };
-        self.bob
-            .press_widget(button, "Thursday", custom_id)
-            .await
-            .unwrap();
+        press(&self.bob, self.s.a_general, &key, custom_id).await;
     }
 
     /// Bob is told `words`, alone.
     async fn told(&self, words: &str) {
-        let told = async || {
-            let cards = self.bob.answer_cards(self.s.a_general, true);
-            cards.iter().any(|card| card.message.body.contains(words))
-        };
-        eventually(words, told).await;
+        eventually(words, async || {
+            told(&self.bob, self.s.a_general).contains(words)
+        })
+        .await;
     }
 
     /// What's in the general channel's chat.
@@ -191,6 +182,48 @@ impl Env {
     fn wrote(&self, file: &str) -> String {
         std::fs::read_to_string(self.folder.path().join(file)).unwrap_or_default()
     }
+}
+
+/// `who`'s app, with its files in `data`.
+async fn sign_in(origin: &Url, data: &Path, who: &str) -> ClientHandle {
+    let mut config = ClientConfig::new(origin.clone(), data.to_owned());
+    config.token_store = TokenStore::File;
+    ClientHandle::login(config, who, PW, None).await.unwrap()
+}
+
+/// The words on the page `who` sees.
+async fn words(who: &ClientHandle, channel: ChannelId, key: &PanelKey) -> String {
+    let content = match who.panel(channel, key, None).await {
+        Ok(PanelAnswer::Page { content, .. }) => content,
+        _ => Vec::new(),
+    };
+    let words = content.iter();
+    let words = words.filter_map(|node| match node {
+        WidgetNode::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    words.collect::<Vec<_>>().join("\n")
+}
+
+/// `who` presses a button of the panel `key`.
+async fn press(who: &ClientHandle, channel: ChannelId, key: &PanelKey, custom_id: &str) {
+    let button = WidgetButton {
+        channel,
+        installation: key.installation,
+        widget: key.panel.clone(),
+        custom_id: custom_id.into(),
+        row: None,
+    };
+    who.press_widget(button, "Thursday", custom_id)
+        .await
+        .unwrap();
+}
+
+/// What only `who` reads in `channel`.
+fn told(who: &ClientHandle, channel: ChannelId) -> String {
+    let cards = who.answer_cards(channel, true);
+    let words = cards.iter().map(|card| card.message.body.as_str());
+    words.collect::<Vec<_>>().join("\n")
 }
 
 fn origin(srv: &RunningServer) -> Url {
@@ -424,7 +457,90 @@ async fn a_token_that_was_taken_back_ends_it(pool: PgPool) {
     let origin = origin(&env.srv);
     ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
     let ended = tokio::time::timeout(T, running).await.unwrap().unwrap();
-    assert!(super::link::is_refused(Some(&ended)), "{ended}");
+    assert!(super::link::is_refused(&ended), "{ended}");
+}
+
+/// All of it, from "Make your own" to a page: the code on it links the folder, once. Until its
+/// box is ticked a `post` stays out of the chat, and who made the panel is told why.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_code_from_the_page_starts_a_panel(pool: PgPool) {
+    let script = format!(
+        "{PAGE}
+        case \"$asked\" in *'\"maker\":\"'$(cat maker)'\"'*) page=\"Alice's\" ;; esac
+        if pressed post; then more=', \"post\": \"Eight are in\"'; page Eight; exit; fi
+        page \"$page\""
+    );
+    let env = Env::new(pool, &["widgets"], "10s", &script).await;
+    std::fs::write(env.folder.path().join("maker"), env.s.alice.to_string()).unwrap();
+    let (channel, at) = (env.s.a_general, origin(&env.srv));
+    let path = format!("/v1/channels/{channel}/panels/make");
+    let mine = json!({ "name": "Mine" });
+    let made = ask(&env.http, &at, "POST", &env.alice, &path, mine).await;
+    let made: MadePanelResponse = serde_json::from_value(made).unwrap();
+    let key = PanelKey {
+        installation: made.installation_id,
+        panel: made.panel_id,
+    };
+
+    let held = Folder::hold(env.folder.path()).unwrap();
+    let wrong = held.link_to(&at, "K7QM-4M2B").await.unwrap_err();
+    let link = held.link_to(&at, &made.link.code).await.unwrap();
+    assert_eq!((link.name.as_str(), link.maker), ("Mine", env.s.alice));
+    let used = held.link_to(&at, &made.link.code).await.unwrap_err();
+    assert_eq!(used.to_string(), wrong.to_string());
+
+    let running = env.start(held.client(&link).unwrap(), link).await;
+    let path = format!(
+        "/v1/channels/{channel}/panels/{}/{}",
+        key.installation, key.panel
+    );
+    let shown = json!({ "state": "shown" });
+    ask(&env.http, &at, "PATCH", &env.alice, &path, shown).await;
+    let page = async || words(&env.bob, channel, &key).await;
+    eventually("the page", async || page().await == "Alice's").await;
+
+    let data = tempfile::tempdir().unwrap();
+    let alice = sign_in(&at, data.path(), "alice").await;
+    // Bob can't do anything about the box, so Bob isn't asked to.
+    press(&env.bob, channel, &key, "post").await;
+    let why = "tick \"Write messages in the chat\"";
+    eventually(why, async || env.said().contains(why)).await;
+    press(&alice, channel, &key, "post").await;
+    eventually("Alice is told", async || {
+        told(&alice, channel).contains(why)
+    })
+    .await;
+    assert_eq!(told(&env.bob, channel), "");
+    assert_eq!(page().await, "Eight");
+    assert_eq!(env.chat().await, Vec::<String>::new());
+    running.abort();
+}
+
+/// An admin switches the app off, and on again an hour later: nobody has to come back to this
+/// window.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn an_app_thats_switched_off_goes_on_once_its_on_again(pool: PgPool) {
+    let script = format!("{PAGE} page \"$(cat words)\"");
+    let env = Env::new(pool, &["widgets"], "1m", &script).await;
+    let words = |words: &str| std::fs::write(env.folder.path().join("words"), words).unwrap();
+    words("Before");
+    env.add(env.s.a_general, "shown").await;
+    let running = env.run().await;
+    env.shows(env.s.a_general, "Before").await;
+    let turn = async |to: &str| {
+        let path = format!("/v1/installations/{}/{to}", env.app.installation.id);
+        let origin = origin(&env.srv);
+        ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
+    };
+    turn("disable").await;
+    let off = "Thursday is switched off in YAPP";
+    eventually(off, async || env.said().contains(off)).await;
+    assert!(!env.said().contains("isn't linked"), "{}", env.said());
+    words("After");
+    turn("enable").await;
+    env.shows(env.s.a_general, "After").await;
+    assert_eq!(env.said().matches(off).count(), 1, "{}", env.said());
+    running.abort();
 }
 
 /// One helper for each folder.

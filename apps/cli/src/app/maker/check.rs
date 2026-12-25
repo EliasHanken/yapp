@@ -13,7 +13,8 @@ use yapp_protocol::panels::PageProblem;
 use super::contract::{self, Asked, EXAMPLE, Why, problem};
 use super::folder::Panel;
 use super::link;
-use super::program::{Failure, Program};
+use super::program::{Failure, Program, Stop};
+use crate::app::process::Interrupts;
 use crate::terminal_safe;
 
 /// How long a program may take for a page.
@@ -41,13 +42,12 @@ pub struct Report {
 }
 
 /// `app check`.
-pub async fn run(folder: &Path, json: bool) -> ExitCode {
-    let report = match Panel::in_folder(folder) {
-        Ok(panel) => {
-            let maker = link::of(folder).ok().flatten().map(|link| link.maker);
-            try_out(&panel, folder, maker).await.1
-        }
-        Err(e) => Report::none("panel.toml", &format!("{e:#}"), ""),
+pub async fn run(folder: &Path, json: bool) -> anyhow::Result<ExitCode> {
+    let mut interrupts = Interrupts::new()?;
+    let stop = Stop::default();
+    let check = check(folder, &stop);
+    let Some(report) = stop.or(check, async || interrupts.next().await).await else {
+        return Ok(ExitCode::FAILURE);
     };
     match json {
         true => println!("{}", serde_json::json!(report)),
@@ -57,7 +57,17 @@ pub async fn run(folder: &Path, json: bool) -> ExitCode {
             }
         }
     }
-    report.exit_code()
+    Ok(report.exit_code())
+}
+
+async fn check(folder: &Path, stop: &Stop) -> Report {
+    match Panel::in_folder(folder) {
+        Ok(panel) => {
+            let maker = link::of(folder).ok().flatten().map(|link| link.maker);
+            try_out(&panel, folder, maker, stop).await.1
+        }
+        Err(e) => Report::none("panel.toml", &format!("{e:#}"), ""),
+    }
 }
 
 /// Run the program of `panel` by `maker` once, as a trial. The program too, if there is one.
@@ -65,9 +75,10 @@ pub async fn try_out(
     panel: &Panel,
     folder: &Path,
     maker: Option<UserId>,
+    stop: &Stop,
 ) -> (Option<Program>, Report) {
     let program = match Program::find(panel.run.clone(), folder).await {
-        Ok(program) => program,
+        Ok(program) => program.stopped_by(stop),
         Err(e) => return (None, Report::failed(&e)),
     };
     let asked = Asked {
@@ -218,7 +229,8 @@ mod tests {
             run: ["sh", "-c", script].map(str::to_owned).to_vec(),
             every: Some(Duration::from_secs(60)),
         };
-        try_out(&panel, folder.path(), None).await.1
+        let stop = Stop::default();
+        try_out(&panel, folder.path(), None, &stop).await.1
     }
 
     #[tokio::test]

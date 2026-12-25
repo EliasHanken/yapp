@@ -3,7 +3,7 @@
 //! however often its page came due.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
 use yapp_bot::PanelPage;
@@ -20,6 +20,8 @@ const FAILURES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 /// Between two tries of a program that names no `every`.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// How far the clock on the wall may get ahead before it's taken for a sleep.
+const SLEPT: Duration = Duration::from_secs(20);
 
 /// The panel in one channel.
 #[derive(Debug)]
@@ -45,6 +47,28 @@ pub enum Turn {
     Run(ChannelId, Why),
     /// Nothing until then.
     Wait(Option<Instant>),
+}
+
+/// Notices that the computer slept. [`Instant`] stands still meanwhile on some systems, so
+/// what was due then would come hours late.
+#[derive(Debug)]
+pub struct Awake {
+    since: (Instant, SystemTime),
+}
+
+impl Awake {
+    pub fn new(now: Instant, wall: SystemTime) -> Awake {
+        Awake { since: (now, wall) }
+    }
+
+    /// Whether it slept since this was asked last. Someone who sets the clock looks the same,
+    /// which does no harm.
+    pub fn slept(&mut self, now: Instant, wall: SystemTime) -> bool {
+        let (then, wall_then) = std::mem::replace(&mut self.since, (now, wall));
+        // One that was set back says nothing.
+        let passed = wall.duration_since(wall_then).unwrap_or_default();
+        passed > now.duration_since(then) + SLEPT
+    }
 }
 
 /// The channels with the panel.
@@ -102,6 +126,15 @@ impl Places {
             };
             // An app may have several panels, this program makes one.
             self.places.entry(found.channel_id).or_insert(place);
+        }
+    }
+
+    /// The computer slept: whatever was due by some time is due now.
+    pub fn slept(&mut self, now: Instant) {
+        for place in self.places.values_mut() {
+            if let Some((at, _)) = &mut place.due {
+                *at = now.min(*at);
+            }
         }
     }
 
@@ -236,6 +269,26 @@ mod tests {
 
     fn page(text: &str) -> PanelPage {
         PanelPage::of(vec![WidgetNode::Text { text: text.into() }], Some(180))
+    }
+
+    #[test]
+    fn after_a_sleep_every_page_is_due() {
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        let (second, hour) = (Duration::from_secs(1), Duration::from_secs(3600));
+        let mut awake = Awake::new(now, wall);
+        assert!(!awake.slept(now + hour, wall + hour), "time went by");
+        let (now, wall) = (now + hour, wall + hour);
+        assert!(awake.slept(now + second, wall + hour), "but not for us");
+        assert!(!awake.slept(now + second * 2, wall + hour + second));
+        assert!(!awake.slept(now + second * 3, wall), "it was set back");
+
+        let one = ChannelId::new();
+        let mut places = Places::new(Some(hour));
+        places.found(vec![there(one, 1)], now);
+        places.ran(one, false, now);
+        assert_eq!(places.next(now + second), Turn::Wait(Some(now + hour)));
+        places.slept(now + second);
+        assert_eq!(places.next(now + second), Turn::Run(one, Why::Time));
     }
 
     #[test]

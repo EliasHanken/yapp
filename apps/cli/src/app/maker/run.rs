@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow, bail};
 use time::OffsetDateTime;
@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use url::Url;
 use yapp_bot::bot::UNHANDLED;
 use yapp_bot::{Bot, Client, Error, Interaction, PanelPage, WENT_WRONG};
-use yapp_domain::{ChannelId, ClientMessageId, UserId};
+use yapp_domain::{ChannelId, ClientMessageId};
 use yapp_protocol::events::Event;
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::interactions::InteractionAction;
@@ -26,12 +26,14 @@ use yapp_protocol::interactions::InteractionAction;
 use super::check::{self, FOR_A_PAGE};
 use super::contract::{self, Answer, Asked, By, Press, Why};
 use super::folder::Panel;
-use super::link::{Folder, Link, is_refused, no_longer_linked};
-use super::program::{Failure, Program};
-use super::turns::{Places, Turn};
+use super::link::{
+    Folder, Link, is_refused, is_switched_off, is_unknown, no_longer_linked, not_linked,
+};
+use super::program::{Failure, Program, Stop};
+use super::turns::{Awake, Places, Turn};
 use crate::app::dev::Output;
 use crate::app::process::Interrupts;
-use crate::terminal_safe;
+use crate::{shown, terminal_safe};
 
 /// How long a press may wait for its turn. The server takes an answer for two minutes.
 const FOR_A_TURN: Duration = Duration::from_secs(90);
@@ -42,6 +44,10 @@ const FOR_A_PRESS: Duration = Duration::from_secs(105);
 const PRESSES: usize = 200;
 /// How often to ask where the panel is, in case an event was lost.
 const LOOK: Duration = Duration::from_secs(10 * 60);
+/// How often to look at the clock on the wall, whatever else is due.
+const NAP: Duration = Duration::from_secs(10);
+/// How often to ask whether an app that was switched off is on again.
+const SWITCHED_ON: Duration = Duration::from_secs(60);
 /// When the server can't be reached.
 const TRY_AGAIN: Duration = Duration::from_secs(15);
 /// How long a page without `fresh_for` is true: so many times `every`, and at least this.
@@ -65,34 +71,67 @@ pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> 
     });
     let panel = Panel::in_folder(folder)?;
     let held = Folder::hold(folder)?;
-    if link.is_some() && !may_link_anew(&held).await? {
+    // Asked before Ctrl-C is ours: nobody would hear it while this waits for an answer.
+    let may = match link {
+        Some(_) => may_link_anew(&held).await?,
+        None => may_go_on(&held)?,
+    };
+    if !may {
         out("Nothing was changed.".to_owned());
         return Ok(ExitCode::FAILURE);
     }
     let mut interrupts = Interrupts::new()?;
-    tokio::select! {
-        done = keep_going(folder, &panel, &held, link, out) => done,
-        // Whatever the program was at ends with it.
-        () = interrupts.next() => Ok(ExitCode::SUCCESS),
-    }
+    let stop = Stop::default();
+    let going = keep_going(folder, &panel, &held, link, out, &stop);
+    let done = stop.or(going, async || interrupts.next().await).await;
+    done.unwrap_or(Ok(ExitCode::SUCCESS))
 }
 
 /// A folder that keeps another panel going is only linked anew if somebody says so. A link
 /// that doesn't work any more is no loss.
 async fn may_link_anew(held: &Folder) -> Result<bool> {
-    use std::io::{BufRead as _, IsTerminal as _, Write as _};
-
     let Some(link) = held.link().unwrap_or_default() else {
         return Ok(true);
     };
     if !held.may_still_work(&link).await {
         return Ok(true);
     }
-    let name = terminal_safe(&link.name);
-    if !std::io::stdin().is_terminal() {
-        bail!("This folder is linked to {name} already. Start it without --link.");
+    let (name, server) = (&link.name, shown(&link.server));
+    let already = format!("This folder is linked to {name} on {server} already.");
+    is_yes(&already, "Link it anew?", "Start it without --link.")
+}
+
+/// A folder that came from another computer may be somebody else's: their panel would run
+/// here, as them.
+fn may_go_on(held: &Folder) -> Result<bool> {
+    let link = held.link()?.ok_or_else(not_linked)?;
+    if link.is_from_here() {
+        return Ok(true);
     }
-    print!("This folder is linked to {name} already. Link it anew? [y/N] ");
+    let (name, server) = (&link.name, shown(&link.server));
+    let elsewhere = format!(
+        "This folder was linked to {name} on {server} by another computer, {}.",
+        link.computer
+    );
+    let yes = is_yes(
+        &elsewhere,
+        "Keep it going from this one?",
+        "Start it in a terminal to say that it's yours, or get a new code in YAPP.",
+    )?;
+    if yes {
+        held.bring_here(link)?;
+    }
+    Ok(yes)
+}
+
+/// Ask `question` about what `is`. Where nobody can answer, `otherwise` says what to do.
+fn is_yes(is: &str, question: &str, otherwise: &str) -> Result<bool> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+
+    if !std::io::stdin().is_terminal() {
+        bail!("{is} {otherwise}");
+    }
+    print!("{} {question} [y/N] ", terminal_safe(is));
     std::io::stdout().flush()?;
     let mut said = String::new();
     std::io::stdin().lock().read_line(&mut said)?;
@@ -105,10 +144,11 @@ async fn keep_going(
     held: &Folder,
     link: Option<(&Url, &str)>,
     out: Output,
+    stop: &Stop,
 ) -> Result<ExitCode> {
     let (program, link) = match link {
         Some((server, code)) => {
-            let (program, report) = check::try_out(panel, folder, None).await;
+            let (program, report) = check::try_out(panel, folder, None, stop).await;
             let Some(program) = program.filter(|_| report.ok) else {
                 out(report.words());
                 out("Nothing was linked, so your code is still good.".to_owned());
@@ -126,20 +166,24 @@ async fn keep_going(
             (program, link)
         }
         None => {
-            let link = held.link()?.ok_or_else(|| {
-                anyhow!(
-                    "This folder isn't linked to a panel yet. Copy the line with --link from \
-                     YAPP and run it here."
-                )
-            })?;
+            let link = held.link()?.ok_or_else(not_linked)?;
             let program = Program::find(panel.run.clone(), folder).await;
-            (program.map_err(|e| anyhow!("{e}"))?, link)
+            let program = program.map_err(|e| anyhow!("{e}"))?;
+            (program.stopped_by(stop), link)
         }
     };
     let client = held.client(&link)?;
-    let ended = serve(client, program, panel.every, &link, Arc::clone(&out)).await;
+    let done = serve(
+        client,
+        program,
+        panel.every,
+        &link,
+        Arc::clone(&out),
+        SWITCHED_ON,
+    );
+    let ended = done.await;
     out(match ended {
-        e if is_refused(Some(&e)) => no_longer_linked(&link.name),
+        e if is_refused(&e) => no_longer_linked(&link.name),
         Error::Replaced => format!(
             "{} runs in another place now, with the same link. Only one can.",
             link.name
@@ -149,8 +193,56 @@ async fn keep_going(
     Ok(ExitCode::FAILURE)
 }
 
-/// Until it can't go on, and why.
+/// Until it can't go on, and why. An app that's switched off may be switched on again: that's
+/// looked for every so often (`look`).
 pub async fn serve(
+    client: Client,
+    program: Program,
+    every: Option<Duration>,
+    link: &Link,
+    out: Output,
+    look: Duration,
+) -> Error {
+    loop {
+        let (client, program) = (client.clone(), program.clone());
+        let me = client.clone();
+        let ended = connected(client, program, every, link, Arc::clone(&out)).await;
+        if !is_refused(&ended) || !comes_back(&me, &link.name, &out, look).await {
+            return ended;
+        }
+    }
+}
+
+/// The token was refused. Whether it's taken again, however long that takes; not if the server
+/// doesn't know it any more.
+async fn comes_back(client: &Client, name: &str, out: &Output, look: Duration) -> bool {
+    let mut said = false;
+    loop {
+        match client.me().await {
+            Err(e) if is_unknown(&e) => return false,
+            Err(e) if is_switched_off(&e) && !said => {
+                said = true;
+                out(said_at(&format!(
+                    "{name} is switched off in YAPP. This goes on once it's switched on again."
+                )));
+            }
+            // The server can't be reached, or it's still off.
+            Err(_) => {}
+            Ok(_) if said => {
+                out(said_at(&format!("{name} is switched on again.")));
+                return true;
+            }
+            // It was off for a moment only.
+            Ok(_) => {
+                sleep(look).await;
+                return true;
+            }
+        }
+        sleep(look).await;
+    }
+}
+
+async fn connected(
     client: Client,
     program: Program,
     every: Option<Duration>,
@@ -163,13 +255,13 @@ pub async fn serve(
         client: client.clone(),
         program,
         every,
-        name: link.name.clone(),
-        maker: link.maker,
+        link: link.clone(),
         out: Arc::clone(&out),
         presses,
         moved: Arc::clone(&moved),
         places: Places::new(every),
         look: Instant::now(),
+        awake: Awake::new(Instant::now(), SystemTime::now()),
         away: false,
         said_where: false,
     };
@@ -302,9 +394,7 @@ struct Runner {
     client: Client,
     program: Program,
     every: Option<Duration>,
-    /// The app's.
-    name: String,
-    maker: UserId,
+    link: Link,
     out: Output,
     presses: mpsc::Receiver<Waiting>,
     /// The panel was added somewhere, or taken away.
@@ -312,6 +402,7 @@ struct Runner {
     places: Places,
     /// When to ask where the panel is.
     look: Instant,
+    awake: Awake,
     /// The server couldn't be reached the last time, and that was said.
     away: bool,
     said_where: bool,
@@ -329,6 +420,11 @@ impl Runner {
 
     /// One thing. An error ends it all.
     async fn step(&mut self) -> yapp_bot::Result<()> {
+        let now = Instant::now();
+        if self.awake.slept(now, SystemTime::now()) {
+            self.places.slept(now);
+            self.look = now;
+        }
         if self.look <= Instant::now() {
             return self.look_where().await;
         }
@@ -340,6 +436,7 @@ impl Runner {
             Turn::Run(channel, why) => self.due(channel, why).await,
             Turn::Wait(until) => {
                 let until = until.map_or(self.look, |at| at.min(self.look));
+                let until = until.min(now + NAP);
                 tokio::select! {
                     Some(waiting) = self.presses.recv() => self.pressed(waiting).await,
                     () = self.moved.notified() => {
@@ -361,14 +458,14 @@ impl Runner {
                 self.back();
                 self.places.found(list, now);
                 if !std::mem::replace(&mut self.said_where, true) {
-                    let name = &self.name;
+                    let (name, server) = (&self.link.name, shown(&self.link.server));
                     let place = match self.places.len() {
                         0 => "Nobody added it to a channel yet".to_owned(),
                         1 => "It's in 1 channel".to_owned(),
                         n => format!("It's in {n} channels"),
                     };
                     (self.out)(format!(
-                        "{name} is running. {place}. Keep this window open; Ctrl-C stops it."
+                        "{name} on {server} is running. {place}. Keep this window open; Ctrl-C stops it."
                     ));
                 }
                 Ok(())
@@ -385,7 +482,7 @@ impl Runner {
         let asked = Asked {
             why,
             channel,
-            maker: self.maker,
+            maker: self.link.maker,
             press: None,
             check: false,
         };
@@ -424,11 +521,11 @@ impl Runner {
         }
         let started = Instant::now();
         let what = format!("press \"{}\"", press.button);
-        let by_maker = press.by.id == self.maker;
+        let by_maker = press.by.id == self.link.maker;
         let asked = Asked {
             why: Why::Press,
             channel,
-            maker: self.maker,
+            maker: self.link.maker,
             press: Some(press),
             check: false,
         };
@@ -483,7 +580,7 @@ impl Runner {
         match gave {
             Ok(answer) => Some(answer),
             Err(problems) => {
-                let name = &self.name;
+                let name = &self.link.name;
                 (self.out)(said_at(&format!(
                     "{what}: {name} can't show this. The last good page stays.\n{}",
                     check::list(&problems)
@@ -541,12 +638,13 @@ impl Runner {
             }
             Err(Error::Page(problems)) => {
                 self.places.wont_go(channel);
-                let name = &self.name;
+                let name = &self.link.name;
                 (self.out)(said_at(&format!(
                     "page: {name} can't show this. The last good page stays.\n{}",
                     check::list(&problems)
                 )));
             }
+            Err(e) if is_refused(&e) => return Err(e),
             Err(Error::Api {
                 status: 403 | 404, ..
             }) => {
@@ -615,7 +713,7 @@ impl Runner {
                 sleep(wait).await;
                 continue;
             }
-            if is_refused(Some(&e)) {
+            if is_refused(&e) {
                 return Err(e);
             }
             if e.is(ErrorCode::MissingScope) {
@@ -630,7 +728,7 @@ impl Runner {
 
     /// The server didn't do it: how long to wait. An error if it never will.
     fn trouble(&mut self, e: Error) -> yapp_bot::Result<Duration> {
-        if is_refused(Some(&e)) {
+        if is_refused(&e) {
             return Err(e);
         }
         if let Error::Api {
@@ -679,6 +777,7 @@ fn said_at(what: &str) -> String {
 #[cfg(unix)]
 mod tests {
     use yapp_bot::BotToken;
+    use yapp_domain::{InstallationId, UserId};
 
     use super::*;
 
@@ -708,13 +807,19 @@ mod tests {
             client: Client::new("http://127.0.0.1:9", token).unwrap(),
             program,
             every: None,
-            name: "Thursday".into(),
-            maker: UserId::new(),
+            link: Link {
+                server: Url::parse("http://127.0.0.1:9").unwrap(),
+                installation_id: InstallationId::new(),
+                name: "Thursday".into(),
+                maker: UserId::new(),
+                computer: String::new(),
+            },
             out: Arc::new(|_| {}),
             presses: waiting,
             moved: Arc::default(),
             places: Places::new(None),
             look: Instant::now() + LOOK,
+            awake: Awake::new(Instant::now(), SystemTime::now()),
             away: false,
             said_where: false,
         };

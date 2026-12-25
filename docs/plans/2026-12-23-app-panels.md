@@ -380,26 +380,38 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
 
 ```toml
 run = ["python3", "panel.py"]     # never through a shell
-every = "1m"                      # 10 s to 1 day. Or stays = true: started once, a line for each thing
+every = "1m"                      # 10 s to 1 day. Without it: at the start, when it's added, and for each press
 ```
 
 ```json
-{"why": "press", "button": "in", "row": "lift-2", "by": {"id": "0193…", "name": "Mira"}, "pressed_at": "2026-12-24T18:02:11Z"}
+{"why": "press", "channel": "0193…", "maker": "0193…", "button": "in", "row": "lift-2", "by": {"id": "0193…", "name": "Mira"}, "pressed_at": "2026-12-24T18:02:11Z"}
 {"page": {"content": [], "fresh_for": 180}, "say": "See you Thursday!", "post": "Mira is in: 8 of 10."}
 ```
 
-- `why` is `time`, `press` or `added`. Each part of the answer may be left out. `say` is for the one who pressed, `post`
-  is a message in the channel; with both, `say` wins the answer and `post` is an ordinary message. A panel never pings, so
-  what people must hear about is a new `post`, each time: a second outage is news again. The page goes first, so chat
-  never says more than the panel. `page` is exactly what the bot API takes: there's one format, not two.
+- `why` is `time`, `press` or `added`: the first page in a channel it came to while the helper ran. A channel it's in
+  when the helper starts gets `time`, so a restart greets nobody. `channel` and `maker` are in every line, and in a
+  check `"check": true`. The line is plain ASCII with `\u` escapes, so no system's encoding spoils a name. `stays =
+  true`, a program that's started once and gets a line for each thing, isn't built: the helper says so. Each part of the
+  answer may be left out. `say` is for the one who pressed, `post` is a message in the channel; with both, `say` wins
+  the answer and `post` is an ordinary message. A panel never pings, so what people must hear about is a new `post`,
+  each time: a second outage is news again. The page goes first, so chat never says more than the panel. While only the
+  maker sees the panel, a `post` isn't posted: after a press the maker reads it alone, marked. Without the right to
+  write in the chat the page still goes, and the helper's window says which box to tick. If it was the maker who
+  pressed, YAPP says so to them too. `page` is exactly what the bot API takes: there's one format, not two.
 - **The helper does the rest:** token, connection, retries, `later` when a press takes more than 2 seconds, and sending
-  only changed pages. It runs **one at a time** for each folder, so a program may keep its notes in a plain file. 30
-  seconds for `time`, 2 minutes for a press, 64 KB of answer. A program that fails three times waits longer and longer.
+  only changed pages. It runs **one at a time** for each folder, `app check` included, so a program may keep its notes
+  in a plain file. 30 seconds for `time`. A press waits up to 90 seconds for its turn, and the program has to be done
+  105 seconds after it; whoever waited too long is told, and it isn't run. 64 KB of answer. A program that fails three
+  times waits longer and longer, an hour at most.
+- **A program that's stopped has 3 seconds to finish its notes,** after too long and on Ctrl-C: on Mac and Linux it's
+  told (`SIGTERM`), on Windows it isn't. Then it goes with all it started. What it started and left behind when it ended
+  by itself goes on, as a game server must; its output has to go to a file or nowhere.
 - The program never sees the token: it isn't in its environment, and the file is only for the helper's user (as
   `yapp-cli app install` keeps it today). A program of the same user could still read that file. We say so.
 
-**`yapp-cli app check`** runs the program once with `time` and prints every problem with its fix, `--json` for an AI that
-runs commands. It never presses a button, since that may do something. It warns about what looks like a key in the folder.
+**`yapp-cli app check`** runs the program once with `time` and prints every problem with its fix, `--json` for an AI
+that runs commands. It never presses a button, since that may do something. It ends with 0 for a good page, 1 for one
+that can't be shown and 2 if there was none.
 
 **`yapp-cli app keep`** starts it with the computer: a systemd user unit, a launchd agent, Windows Task Scheduler. *Not
 checked* on any of the three.
@@ -475,13 +487,16 @@ from each address, right or wrong. The server keeps a keyed hash.
   folder's `.yapp/` takes a file and gives it back, and the program runs once without a server and its page passes.
 - That run has `"check": true` beside `why`, so a program can leave out what it does to the world. It must answer with
   the same page as a real run. `app check` does the same.
-- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name. Never the code. It
-  adds `/.yapp/` to `.gitignore`. After that `yapp-cli app run` is enough. `--link` in a folder linked to another app
-  asks first, and refuses where there's nobody to ask.
+- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name, maker and this
+  computer's name. Never the code. `.yapp` has a `.gitignore` of its own, so git leaves it alone. After that `yapp-cli
+  app run` is enough. `--link` in a folder linked to another app asks first, and so does a folder that was linked on
+  another computer. Where there's nobody to ask it refuses.
 - It warns in one sentence when the folder looks synced or shared, and goes on. The guide says: send `panel.toml` and your
   program to a friend, not `.yapp`.
 - A refused token can mean several things, so it says only what's sure, and doesn't try again: "This computer isn't
-  linked to Thursday any more. Someone linked another one, or removed the app. Get a new code in YAPP."
+  linked to Thursday any more. Someone linked another one, or removed the app. Get a new code in YAPP." An app that's
+  switched off isn't that: the helper says so, asks every minute, and goes on once it's on again.
+- After the computer slept, every page is due at once.
 - It prints the server's sentences as they are.
 
 **The line on the page is made in one place.** Ada has no `yapp-cli`, and Windows warns about programs from the web, so the
@@ -610,7 +625,7 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **2a** | `later`: an answer may take 2 minutes | Slow bots work, everywhere | S | A bot that answers after 1, 20 and 130 seconds |
 | **2b** | App: trying in private (the server knows it since 1b-1), and looking at it as quiet, empty, long, narrow | Any maker can test on a real server | S to M | Two seeded people side by side: one sees it, one doesn't |
 | **2c** | Make your own: the page in Settings, the app made by the server, link codes with their threat row | Hidden until 2e | M | A code used twice, late, from another machine, and by an admin who lost the role or can't read one of the bot's channels |
-| **2d** | The helper: `app run`, `app check`, the contract | Works for those with the CLI | L | On the pretend machine: it shows the game, and the game is broken on command |
+| **2d** | The helper: `app run`, `app check`, the contract (built; not run on Windows or Linux yet) | Works for those with the CLI | L | On the pretend machine: it shows the game, and the game is broken on command |
 | **2e** | The guide for AIs from the table, JSON Schema, Copy for your AI, Problems, the two examples | **Ada makes one** | M | Both examples run there. Whether an AI gets it right: by hand, then two people |
 | **2f** | A press can wait (`keep`) | Thursday works with a sleeping laptop | M | The machine is stopped, presses come, one person is removed from the channel, it starts again |
 | **2g** | `app keep` on three systems, from the `yapp-cli` download (step 0) | It survives a restart | M | No: section 11 says where |

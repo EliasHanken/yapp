@@ -615,7 +615,7 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
             return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
         }
         app::AppCmd::Check { folder, json } => {
-            return Ok(app::maker::check::run(folder, *json).await);
+            return app::maker::check::run(folder, *json).await;
         }
         app::AppCmd::Run { folder, at, link } => {
             let server = at.as_ref().unwrap_or(&cli.server);
@@ -791,7 +791,8 @@ async fn main() -> ExitCode {
     match run(Cli::parse()).await {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            // It can hold words of a server or of a file.
+            eprintln!("error: {}", terminal_safe(&format!("{e:#}")));
             ExitCode::FAILURE
         }
     }
