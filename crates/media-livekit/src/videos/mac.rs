@@ -156,6 +156,10 @@ impl Decoder for Reader {
     fn sound(&mut self) -> Result<Option<Sound>, Refused> {
         autoreleasepool(|_| self.next_sound())
     }
+
+    fn goes_on(&self) -> bool {
+        false
+    }
 }
 
 impl Drop for Reader {
@@ -330,7 +334,7 @@ impl Turning {
             CVPixelBufferPool::create(None, None, Some(each), NonNull::from(&mut made));
             NonNull::new(made).map(|made| CFRetained::from_raw(made))
         };
-        let buffers = buffers.ok_or_else(|| Refused::Here("no place for pictures".into()))?;
+        let buffers = buffers.ok_or(Refused::Failed("there's no memory for its pictures"))?;
         Ok(Turning { turn, buffers })
     }
 
@@ -341,7 +345,7 @@ impl Turning {
             CVPixelBufferPool::create_pixel_buffer(None, &self.buffers, NonNull::from(&mut made));
             NonNull::new(made).map(|made| CFRetained::from_raw(made))
         };
-        let to = to.ok_or_else(|| Refused::Here("no place for a picture".into()))?;
+        let to = to.ok_or(Refused::Failed("there's no memory for its pictures"))?;
         self.write(from, &to)
             .ok_or_else(|| Refused::Damaged("a picture that can't be turned".into()))?;
         Ok(to)

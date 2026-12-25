@@ -267,6 +267,10 @@ pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"))
 
 /// The app, from its start to its end.
 pub fn run() {
+    // Before anything a second YAPP could disturb: the log, crash reports, the one that runs.
+    if video_message::decoder::decoded() {
+        return;
+    }
     logs::start("warn");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
@@ -284,7 +288,7 @@ pub fn run() {
     // Before signing in fills the data folder: is this a first install?
     if let bridge::Source::Live { servers } = &source {
         whats_new::at_launch(servers.data_dir());
-        video_message::sweep();
+        video_message::decoder::sweep();
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

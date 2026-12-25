@@ -544,6 +544,21 @@ fn one_this_computer_cant_decode_says_so(cx: &mut TestAppContext) {
     o.wait_until("what's wrong", |o| o.says("This computer can't play it"));
 }
 
+/// Nothing is said against the video or the computer, and it can be tried again.
+#[gpui::test]
+fn one_that_fails_for_now_can_be_tried_again(cx: &mut TestAppContext) {
+    Film::in_this_test(|film| film.trouble = Some(Trouble::Fails));
+    let mut o = open(cx);
+    press(&mut o, 0);
+    o.wait_until("what's wrong", |o| {
+        o.says("Couldn't play the video: asked for")
+    });
+    assert_eq!(standing(&mut o, 0), Standing::Paused);
+    assert!(!o.says("This computer can't play it") && !o.says("damaged"));
+    let seen = video(&mut o, 0);
+    o.update(|s, _, _| assert!(!s.video_player.refused.contains_key(&seen.file.id)));
+}
+
 /// A codec from a newer server: a file to save, as before.
 #[gpui::test]
 fn one_of_an_unknown_kind_is_a_file(cx: &mut TestAppContext) {

@@ -6,6 +6,7 @@
 //! The system only ever reads a file our own reader wrote ([`Prepared`]), so nothing a
 //! stranger put together reaches its parser.
 
+pub mod apart;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(all(test, target_os = "macos"))]
@@ -13,13 +14,15 @@ mod mac_tests;
 mod player;
 #[cfg(test)]
 mod tests;
-#[cfg(any(test, target_os = "macos"))]
 mod turned;
+#[cfg(windows)]
+mod win;
 
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tempfile::{NamedTempFile, TempPath};
@@ -29,9 +32,6 @@ use yapp_video_file::{About, Error, Turn, Video};
 
 pub use player::{Open, Player, Speakers};
 pub use yapp_video_file::Sound as Heard;
-
-/// Whether YAPP can play videos on this system at all.
-pub const PLAYS: bool = cfg!(target_os = "macos");
 
 /// A picture of a video, and when it's due.
 #[derive(Debug, Clone)]
@@ -49,18 +49,16 @@ pub struct Sound {
 }
 
 /// How a video's file is to be decoded.
-#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Wanted {
-    from: Duration,
+pub struct Wanted {
+    pub from: Duration,
     /// Its pictures in this size, turned the way they're shown. Both even.
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
     /// How many samples of sound a second; `None` for none.
-    rate: Option<u32>,
+    pub rate: Option<u32>,
 }
 
-#[cfg(target_os = "macos")]
 impl Wanted {
     /// The size its pictures are decoded in, before they're turned by `turn`.
     fn encoded(&self, turn: Turn) -> (u32, u32) {
@@ -79,6 +77,9 @@ pub enum Refused {
     Here(String),
     #[error("the video is damaged: {0}")]
     Damaged(String),
+    /// Something that has nothing to do with it, and may pass. Shown to people.
+    #[error("it doesn't play now: {0}")]
+    Failed(&'static str),
 }
 
 /// Decodes a video's file from one place on, as fast as it's asked to.
@@ -87,6 +88,9 @@ pub trait Decoder {
     fn frame(&mut self) -> Result<Option<Frame>, Refused>;
     /// The next stretch of sound; `None` once there's no more.
     fn sound(&mut self) -> Result<Option<Sound>, Refused>;
+    /// Whether it goes on once the video is opened anew, as for a jump. It's let go of after
+    /// that then, and otherwise before, so that there's only one.
+    fn goes_on(&self) -> bool;
 }
 
 /// A video ready to be decoded: a file our own reader wrote, deleted when this is dropped.
@@ -98,8 +102,13 @@ pub struct Prepared {
     file: TempPath,
     about: About,
     /// How its pictures are turned once they're decoded: the copy doesn't say.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only a Mac decodes in YAPP itself")
+    )]
     turn: Turn,
+    /// What decodes it, if that's another process.
+    apart: Option<Arc<apart::Kept>>,
 }
 
 /// What the copies are called: this, a few letters and digits, and what a video ends in.
@@ -171,8 +180,34 @@ impl Prepared {
     /// Writes the video at `file`, which may be anyone's bytes, again as our own reader
     /// knows it. Refused if it's damaged, or longer or larger than what plays.
     pub fn new(file: &Path) -> Result<Prepared, Refused> {
+        let (turn, prepared) = Prepared::with(file, Video::read_unturned)?;
+        Ok(Prepared { turn, ..prepared })
+    }
+
+    /// The same, to be decoded in a process of its own, which `program` is. It's open in one
+    /// place at a time: whoever opened it before gets nothing more.
+    pub fn apart(file: &Path, program: apart::Program) -> Result<Prepared, Refused> {
+        let read = |file: &mut File| {
+            let (video, turn, cuts) = Video::read_plain(file)?;
+            Ok((video, (turn, cuts)))
+        };
+        let ((turn, cuts), prepared) = Prepared::with(file, read)?;
+        let cuts = cuts.ok_or(Refused::Failed("it's put together from several parts"))?;
+        let changes = apart::Changes { turn, cuts };
+        let apart = Some(Arc::new(apart::Kept::new(program, changes)));
+        Ok(Prepared { apart, ..prepared })
+    }
+
+    /// What's written is what `read` makes of it, beside what the copy doesn't say.
+    fn with<T>(
+        file: &Path,
+        read: impl FnOnce(&mut File) -> Result<(Video, T), Error>,
+    ) -> Result<(T, Prepared), Refused> {
         // No disk to write to is this computer's trouble, not the file's.
-        let here = |e: std::io::Error| Refused::Here(e.to_string());
+        let here = |e: std::io::Error| {
+            tracing::warn!("a copy of a video wasn't made: {e}");
+            Refused::Failed("it couldn't be got ready")
+        };
         let mut file = File::open(file).map_err(here)?;
         // One kept from an earlier "Save…" had no limit.
         if file.metadata().map_err(here)?.len() > MAX_BYTES {
@@ -182,7 +217,7 @@ impl Prepared {
             Error::File(kind) => here(kind.into()),
             e => Refused::Damaged(e.to_string()),
         };
-        let (video, turn) = Video::read_unturned(&mut file).map_err(refused)?;
+        let (video, unsaid) = read(&mut file).map_err(refused)?;
         let about = video.about();
         if !about.plays() {
             return Err(Refused::Damaged(
@@ -193,12 +228,14 @@ impl Prepared {
         let written = copy_in(&folder, video.ending(), |copy| video.write(&mut file, copy))
             .map_err(refused)?;
         let (in_use, file) = written.into_parts();
-        Ok(Prepared {
+        let prepared = Prepared {
             _in_use: in_use,
             file,
             about,
-            turn,
-        })
+            turn: Turn::default(),
+            apart: None,
+        };
+        Ok((unsaid, prepared))
     }
 
     pub fn about(&self) -> About {
@@ -207,34 +244,45 @@ impl Prepared {
 
     /// Decodes it `from` this far in, with its sound at `rate` samples a second if that's
     /// wanted.
-    #[cfg(target_os = "macos")]
     pub fn open(&self, from: Duration, rate: Option<u32>) -> Result<Box<dyn Decoder>, Refused> {
-        let (width, height) = drawn_at(self.about.width, self.about.height);
-        let wanted = Wanted {
-            from,
-            width,
-            height,
-            rate,
+        // One without any isn't asked for it.
+        let rate = rate.filter(|_| self.about.sound != Heard::None);
+        let wanted = |most| {
+            let (width, height) = drawn_at(self.about.width, self.about.height, most);
+            Wanted {
+                from,
+                width,
+                height,
+                rate,
+            }
         };
-        Ok(Box::new(mac::Reader::open(&self.file, wanted, self.turn)?))
-    }
-
-    /// Not on this system yet: [`PLAYS`] says so before anyone asks.
-    #[cfg(not(target_os = "macos"))]
-    pub fn open(&self, _from: Duration, _rate: Option<u32>) -> Result<Box<dyn Decoder>, Refused> {
-        let file = self.file.display();
-        Err(Refused::Here(format!("nothing here decodes {file}")))
+        if let Some(apart) = &self.apart {
+            return apart.open(&self.file, wanted(LONG_SIDE_APART));
+        }
+        #[cfg(target_os = "macos")]
+        return Ok(Box::new(mac::Reader::open(
+            &self.file,
+            wanted(LONG_SIDE),
+            self.turn,
+        )?));
+        #[cfg(not(target_os = "macos"))]
+        Err(Refused::Here("nothing here decodes it".into()))
     }
 }
 
-/// The size pictures of `width` by `height` are decoded at: their own up to 1080p, and even,
-/// since colours are kept for two by two.
+/// The most pixels along a picture's longer side: 1080p.
 #[cfg(any(test, target_os = "macos"))]
-fn drawn_at(width: u32, height: u32) -> (u32, u32) {
-    const LONG_SIDE: u32 = 1920;
+const LONG_SIDE: u32 = 1920;
+/// The same where each picture goes through a pipe and is drawn as an image: as large as a
+/// message shows one on a display at 250 %.
+const LONG_SIDE_APART: u32 = 960;
+
+/// The size pictures of `width` by `height` are decoded at: their own up to `most` along the
+/// longer side, and even, since colours are kept for two by two.
+fn drawn_at(width: u32, height: u32, most: u32) -> (u32, u32) {
     let long = width.max(height).max(1);
     let side = |side: u32| {
-        let side = u64::from(side) * u64::from(long.min(LONG_SIDE)) / u64::from(long);
+        let side = u64::from(side) * u64::from(long.min(most)) / u64::from(long);
         (side as u32).next_multiple_of(2).max(2)
     };
     (side(width), side(height))

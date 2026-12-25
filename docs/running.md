@@ -99,6 +99,7 @@ elsewhere) and have a search box; ⌘K finds channels, people and actions.
 - `YAPP_TEST_ALONE=<seconds>` (debug builds only): you leave a call this long after you're alone in it, whether or not anyone was there, and your bar says so for the last half of that (30 seconds at most). For walking what otherwise takes 2 or 10 minutes.
 - `YAPP_TEST_PICK=/a.wav:/b.png` (debug builds only; `;` between them on Windows): no file dialog opens, these are picked instead, wherever the app asks for a file. A message takes all of them; what takes one gets the next each time, and the first again after the last. Empty is a dialog that's closed.
 - `YAPP_TEST_SAVE=/folder` (debug builds only): what you save goes into that folder, under the name that was offered and over what's there, and no dialog opens.
+- `YAPP_TRY_VIDEOS=1` (Windows, any build): videos play in their message there too. Off until somebody has seen it work on a real PC; without it they're files to save.
 - `YAPP_FIXTURE=<cache.sqlite3>`: open a fixture with no network (benchmarks).
 
 ## Voice audio

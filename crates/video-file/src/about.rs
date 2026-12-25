@@ -44,6 +44,25 @@ pub struct Turn {
     pub upside_down: bool,
 }
 
+/// Which stretch of a track plays, for whoever leaves the rest out themselves
+/// ([`crate::Video::read_plain`]). All of it, unless it says otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// Where that begins, in the track.
+    pub begins: Duration,
+    /// How far into the video it's then.
+    pub after: Duration,
+    /// How long it plays; `None` to the track's end.
+    pub length: Option<Duration>,
+}
+
+/// Those of a video's two tracks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cuts {
+    pub pictures: Cut,
+    pub sound: Cut,
+}
+
 /// What's heard with a video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {

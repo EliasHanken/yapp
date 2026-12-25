@@ -55,6 +55,10 @@ impl Decoder for Closed {
     fn sound(&mut self) -> Result<Option<super::Sound>, Refused> {
         Ok(None)
     }
+
+    fn goes_on(&self) -> bool {
+        false
+    }
 }
 
 enum Clock {
@@ -164,8 +168,9 @@ impl Player {
 
     /// Go on `to` this far in. What was decoded ahead is neither shown nor heard.
     pub fn seek(&mut self, to: Duration) -> Result<(), Refused> {
-        // The one before first: there's never more than one.
-        self.decoder = Box::new(Closed);
+        if !self.decoder.goes_on() {
+            self.decoder = Box::new(Closed);
+        }
         self.decoder = (self.open)(to)?;
         self.frames.clear();
         (self.no_more_frames, self.is_first) = (false, true);

@@ -1,4 +1,5 @@
-//! Media Foundation, looked up when a camera is first asked for.
+//! Media Foundation, looked up when a camera is first asked for, or a video
+//! (`crate::videos`).
 //!
 //! Windows N and KN editions come without it, until the person installs the Media
 //! Feature Pack. Calling its functions the usual way would make the app import its DLLs,
@@ -75,7 +76,7 @@ impl Functions {
 }
 
 /// Load one of Windows' own DLLs, for good: never unloaded, so its functions stay.
-pub(super) fn library(name: PCWSTR) -> Result<HMODULE> {
+pub(crate) fn library(name: PCWSTR) -> Result<HMODULE> {
     // SAFETY: a constant, null-terminated name, looked for in the system folder only.
     unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
 }
@@ -84,7 +85,7 @@ pub(super) fn library(name: PCWSTR) -> Result<HMODULE> {
 ///
 /// # Safety
 /// `F` is a function pointer with the signature that function has.
-pub(super) unsafe fn function<F: Copy>(library: HMODULE, name: PCSTR) -> Result<F> {
+pub(crate) unsafe fn function<F: Copy>(library: HMODULE, name: PCSTR) -> Result<F> {
     type Found = unsafe extern "system" fn() -> isize;
     const { assert!(size_of::<F>() == size_of::<Found>()) };
     // SAFETY: a library that is loaded, and a constant, null-terminated name.
@@ -95,14 +96,14 @@ pub(super) unsafe fn function<F: Copy>(library: HMODULE, name: PCSTR) -> Result<
 }
 
 /// Media Foundation, started on this thread until dropped.
-pub(super) struct MediaFoundation {
+pub(crate) struct MediaFoundation {
     functions: &'static Functions,
     /// Let go of after Media Foundation (`Drop` runs before the fields go).
     _com: Com,
 }
 
 impl MediaFoundation {
-    pub(super) fn start() -> std::result::Result<Self, CaptureError> {
+    pub(crate) fn start() -> std::result::Result<Self, CaptureError> {
         let functions = Functions::get().ok_or_else(|| CaptureError::Failed(MISSING.into()))?;
         let com = Com::enter();
         // SAFETY: the documented call; matched by `MFShutdown` on drop.
@@ -151,12 +152,12 @@ impl MediaFoundation {
         })
     }
 
-    pub(super) fn media_type(&self) -> Result<IMFMediaType> {
+    pub(crate) fn media_type(&self) -> Result<IMFMediaType> {
         // SAFETY: somewhere to put the media type.
         created(|media_type| unsafe { (self.functions.create_media_type)(media_type) })
     }
 
-    fn attributes(&self) -> Result<IMFAttributes> {
+    pub(crate) fn attributes(&self) -> Result<IMFAttributes> {
         // SAFETY: somewhere to put the attributes; room for one to begin with.
         created(|attributes| unsafe { (self.functions.create_attributes)(attributes, 1) })
     }
@@ -170,7 +171,7 @@ impl Drop for MediaFoundation {
 }
 
 /// The interface a function puts where it is told to.
-pub(super) fn created<T: Interface>(create: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<T> {
+pub(crate) fn created<T: Interface>(create: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<T> {
     let mut out = std::ptr::null_mut();
     create(&mut out).ok()?;
     if out.is_null() {

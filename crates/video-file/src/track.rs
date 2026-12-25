@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::Error;
-use crate::about::{LONGEST, MOST_A_SECOND, Turn, most_in};
+use crate::about::{Cut, LONGEST, MOST_A_SECOND, Turn, most_in};
 use crate::entry::{self, Entries, Picture};
 use crate::movie::UPRIGHT;
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
@@ -182,6 +182,46 @@ fn time(count: u64, scale: u32) -> Duration {
     Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
+/// The one stretch an edit list has play, in a movie and a track that count so many a second.
+/// `None` if there are several, or none.
+fn one_cut(elst: &[u8], movie: u32, track: u32) -> Option<Cut> {
+    let mut before = 0_u64;
+    let mut cut: Option<(u64, u64)> = None;
+    let mut over = false;
+    for one in stretches(elst) {
+        cut = match (one.begins, cut) {
+            (None, None) => {
+                before = before.saturating_add(one.length);
+                None
+            }
+            // Nothing after it isn't anything, unless something follows.
+            (None, some) => {
+                over = true;
+                some
+            }
+            (Some(begins), None) => Some((begins, one.length)),
+            // It goes on where the last one stopped, as near as the movie counts.
+            (Some(begins), Some((from, length))) => {
+                let stopped = time(from, track).saturating_add(time(length, movie));
+                let apart = time(begins, track).abs_diff(stopped);
+                if over || length == 0 || apart > time(1, movie) + time(1, track) {
+                    return None;
+                }
+                Some((from, length.saturating_add(one.length)))
+            }
+        };
+    }
+    match cut {
+        None if before > 0 => None,
+        None => Some(Cut::default()),
+        Some((begins, length)) => Some(Cut {
+            begins: time(begins, track),
+            after: time(before, movie),
+            length: (length > 0).then(|| time(length, movie)),
+        }),
+    }
+}
+
 /// The edit list, up to the end of what it says it holds.
 fn edits(elst: &[u8]) -> Result<&[u8], Error> {
     let mut fields = Fields::new(elst);
@@ -282,6 +322,18 @@ impl Track<'_> {
             right_to_left: across < 0,
             upside_down: down < 0,
         }
+    }
+
+    /// Has all of it play, in a movie that counts `movie` to a second. The one stretch of it
+    /// that was to; `None` if there were several.
+    pub(crate) fn uncut(&mut self, movie: u32) -> Option<Cut> {
+        let edits = self.edits.take();
+        // Pictures decoded ahead of their time show that much later than they're counted to.
+        let shown = (self.tables.length).saturating_add(self.tables.longest_delay());
+        self.media_length = self.media_length.max(shown);
+        let whole = u128::from(self.media_length) * u128::from(movie);
+        self.length = u64::try_from(whole.div_ceil(self.timescale.into())).unwrap_or(u64::MAX);
+        one_cut(edits.unwrap_or_default(), movie, self.timescale)
     }
 
     /// Its pictures, and the size they're shown at. Theirs isn't known if they're shown in
@@ -422,6 +474,51 @@ mod tests {
         let mut leaning = shape(ONE, 0, 0, ONE);
         leaning[2] = 1;
         assert!(!is_quarter_turn(leaning));
+    }
+
+    #[test]
+    fn only_one_stretch_is_cut_out() {
+        // A movie counts 1,000 a second and the track 48,000.
+        let cut = |rows: &[(u32, i32)]| {
+            let mut elst = vec![0; 8];
+            for (length, begins) in rows {
+                elst.extend(length.to_be_bytes());
+                elst.extend(begins.to_be_bytes());
+                elst.extend([0, 1, 0, 0]);
+            }
+            one_cut(&elst, 1_000, 48_000).map(|c| {
+                let length = c.length.map(|length| length.as_millis());
+                (c.begins.as_millis(), c.after.as_millis(), length)
+            })
+        };
+        assert_eq!(cut(&[]), Some((0, 0, None)));
+        assert_eq!(cut(&[(2_000, 4_800)]), Some((100, 0, Some(2_000))));
+        assert_eq!(cut(&[(0, 4_800)]), Some((100, 0, None)), "to its end");
+        // It begins later than the video, or ends earlier.
+        let later = Some((100, 300, Some(2_000)));
+        assert_eq!(cut(&[(100, -1), (200, -1), (2_000, 4_800)]), later);
+        let earlier = [(2_000, 4_800), (500, -1)];
+        assert_eq!(cut(&earlier), Some((100, 0, Some(2_000))));
+        // In two, but nothing is missing between them: the second is 1 ms off by rounding.
+        let goes_on = [(2_000, 4_800), (500, 100_830)];
+        assert_eq!(cut(&goes_on), Some((100, 0, Some(2_500))));
+        for several in [
+            &[(2_000, 4_800), (500, 110_000)][..],
+            &[(2_000, 4_800), (500, 4_800)],
+            &[(2_000, 4_800), (500, -1), (500, 100_800)],
+            &[(0, 4_800), (500, 100_800)],
+            &[(500, -1)],
+        ] {
+            assert_eq!(cut(several), None, "{several:?}");
+        }
+        // The long version, with times no video has.
+        let mut long = vec![1, 0, 0, 0, 0, 0, 0, 1];
+        long.extend([0x7F; 16]);
+        long.extend([0, 1, 0, 0]);
+        assert!(one_cut(&long, 1, 1).is_some());
+        long.splice(0..8, [1, 0, 0, 0, 0, 0, 0, 2]);
+        long.extend_from_within(8..28);
+        assert_eq!(one_cut(&long, 1, 1), None);
     }
 
     #[test]
