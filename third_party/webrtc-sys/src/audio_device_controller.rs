@@ -58,6 +58,8 @@ pub mod ffi {
 
         fn set_adm_recording_enabled(self: &AudioDeviceController, enabled: bool);
         fn adm_recording_enabled(self: &AudioDeviceController) -> bool;
+        // YAPP patch
+        fn set_adm_recording_silent(self: &AudioDeviceController, silent: bool);
 
         fn set_adm_playout_enabled(self: &AudioDeviceController, enabled: bool);
         fn adm_playout_enabled(self: &AudioDeviceController) -> bool;

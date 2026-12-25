@@ -12,8 +12,8 @@ use reqwest::Method;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageId, PollChoice, Presence, RemindBefore, Role,
-    RoleId, SectionId, Seq, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, LookPictureId, MessageId, PollChoice, Presence,
+    RemindBefore, Role, RoleId, SectionId, Seq, WorkspaceId,
 };
 use yapp_protocol::channel_events::{
     EventInput, EventTimeDto, GoingRequest, InterestRequest, NewEvent,
@@ -26,7 +26,9 @@ use yapp_protocol::http::{
     SetPresenceRequest, SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
 };
 use yapp_protocol::inbox::{InboxResponse, SetInboxDoneRequest};
-use yapp_protocol::look::{BannerDto, IconDto, LookDto};
+use yapp_protocol::look::{
+    BannerDto, IconDto, LookDto, LookPageDto, LookPictureDto, SetLookRequest,
+};
 use yapp_protocol::polls::NewPoll;
 use yapp_protocol::roles::{CreateRoleRequest, RoleDto};
 use yapp_protocol::sections::{PlaceChannelRequest, SectionDto, SectionNameRequest};
@@ -35,7 +37,9 @@ use yapp_protocol::welcome::SetWelcomeRequest;
 
 use crate::api::{Api, Session};
 use crate::backdate::{self, Said};
-use crate::story::{Channel, Event, Look, Message, Now, Person, Reply, Story};
+use crate::story::{
+    Banner, Channel, Event, Look, Message, Now, Person, Picture, Reply, Sign, Story,
+};
 
 /// How far back everyone has read: what came after is new when the app opens.
 const UNREAD: Duration = Duration::HOUR;
@@ -138,9 +142,41 @@ impl<'a> Town<'a> {
         town.sign_everyone_up(&api, workspace.id).await?;
         town.give_roles().await?;
         town.make_channels(&workspace).await?;
+        town.send_pictures().await?;
         town.write_welcome().await?;
         town.add_sounds().await?;
         Ok(town)
+    }
+
+    /// The pictures of its look, if it has any: they're sent to a place that's there.
+    async fn send_pictures(&self) -> Result<()> {
+        let theirs = &self.story.community.look;
+        let mut new = look(theirs);
+        if let Sign::Picture(file) = theirs.sign {
+            let picture = self.send_picture("icon-picture", file).await?;
+            new.icon = IconDto::Picture { picture };
+        }
+        if let Banner::Picture(file) = theirs.banner {
+            let picture = self.send_picture("banner-picture", file).await?;
+            new.banner = BannerDto::Picture { picture };
+        }
+        if new.pictures().next().is_none() {
+            return Ok(());
+        }
+        let path = ["v1", "workspaces", &self.workspace, "look"];
+        let now: LookPageDto = self.owner().get(&path).await?;
+        let req = SetLookRequest {
+            look: new,
+            version: now.version,
+        };
+        self.owner().put(&path, &req).await
+    }
+
+    async fn send_picture(&self, to: &str, file: Picture) -> Result<LookPictureId> {
+        let path = ["v1", "workspaces", &self.workspace, "look", to];
+        let sent = self.owner().upload(&path, &[], file.0).await;
+        let sent = sent.with_context(|| format!("sending the {to}"))?;
+        Ok(sent.json::<LookPictureDto>().await?.id)
     }
 
     async fn write_welcome(&self) -> Result<()> {
@@ -541,16 +577,20 @@ impl<'a> Town<'a> {
     }
 }
 
+/// `look` without its pictures.
 fn look(look: &Look) -> LookDto {
     LookDto {
         colour: Some(look.colour),
         shape: Some(look.shape),
-        icon: IconDto::Emoji {
-            emoji: look.emoji.clone(),
+        icon: match &look.sign {
+            Sign::Emoji(emoji) => IconDto::Emoji {
+                emoji: emoji.clone(),
+            },
+            Sign::Picture(_) => IconDto::Name,
         },
         banner: match look.banner {
-            true => BannerDto::Drawn,
-            false => BannerDto::None,
+            Banner::Drawn => BannerDto::Drawn,
+            Banner::Picture(_) => BannerDto::None,
         },
     }
 }

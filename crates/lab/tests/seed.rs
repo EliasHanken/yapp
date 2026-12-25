@@ -9,10 +9,10 @@ use sqlx::PgPool;
 use time::macros::offset;
 use time::{Duration, OffsetDateTime};
 use tokio_tungstenite::tungstenite::Message;
-use yapp_domain::{ChannelMedium, Role, Status};
+use yapp_domain::{ChannelMedium, LookPictureId, Role, Status};
 use yapp_lab::api::{Api, Session};
 use yapp_lab::seed::{Outcome, channel_named, community, password, seed, words};
-use yapp_lab::story::{Now, STORIES, Story};
+use yapp_lab::story::{Banner, Now, STORIES, Sign, Story};
 use yapp_protocol::channel_events::EventsResponse;
 use yapp_protocol::forum::ForumPageResponse;
 use yapp_protocol::gateway::ServerFrame;
@@ -438,6 +438,14 @@ async fn a_place_added_later_touches_nothing_that_is_there(pool: PgPool) {
     assert!(hers.iter().all(|name| names.contains(name)), "{names:?}");
 }
 
+/// `mira` is shown this picture of a look.
+async fn sent(mira: &Session, picture: &LookPictureId) {
+    let path = ["v1", "look-pictures", &picture.to_string()];
+    let none = None::<&()>;
+    let answer = mira.send(reqwest::Method::GET, &path, none).await.unwrap();
+    assert!(answer.bytes().await.unwrap().starts_with(b"RIFF"));
+}
+
 /// The showcase's: one person owns them all, and each has a face of its own.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_places_have_one_owner_and_each_its_look(pool: PgPool) {
@@ -455,9 +463,16 @@ async fn the_places_have_one_owner_and_each_its_look(pool: PgPool) {
         let mira = api.login("mira", &password("mira")).await.unwrap();
         let place = community(&mira, story).await.unwrap().unwrap();
         let look = place.look;
-        let emoji = story.community.look.emoji.clone();
-        assert_eq!(look.icon, IconDto::Emoji { emoji });
-        assert_eq!(look.banner, BannerDto::Drawn);
+        match (&story.community.look.sign, &look.icon) {
+            (Sign::Emoji(emoji), IconDto::Emoji { emoji: shown }) => assert_eq!(shown, emoji),
+            (Sign::Picture(_), IconDto::Picture { picture }) => sent(&mira, picture).await,
+            other => panic!("{other:?}"),
+        }
+        match (story.community.look.banner, &look.banner) {
+            (Banner::Drawn, BannerDto::Drawn) => {}
+            (Banner::Picture(_), BannerDto::Picture { picture }) => sent(&mira, picture).await,
+            other => panic!("{other:?}"),
+        }
         let path = ["v1", "workspaces", &place.id.to_string(), "welcome"];
         let welcome: WelcomeDto = mira.get(&path).await.unwrap();
         let suggested = story.community.welcome.suggested.len();
@@ -480,5 +495,7 @@ async fn the_places_have_one_owner_and_each_its_look(pool: PgPool) {
         let mira = api.login("mira", &password("mira")).await.unwrap();
         mira.get(&["v1", "workspaces"]).await.unwrap()
     };
-    assert_eq!(all.workspaces.len(), stories.len());
+    let names: Vec<&str> = all.workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names.len(), stories.len());
+    assert_eq!(names[0], "Northside", "the one to begin with");
 }

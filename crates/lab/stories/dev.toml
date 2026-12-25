@@ -8,8 +8,8 @@ name = "Up We Go"
 [community.look]
 colour = "coral"
 shape = "peaks"
-emoji = "🚀"
-banner = true
+sign = "🚀"
+banner = "drawn"
 
 [community.welcome]
 description = """
