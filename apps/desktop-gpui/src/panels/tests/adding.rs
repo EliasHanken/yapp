@@ -3,17 +3,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{Entity, VisualTestContext};
 use yapp_client_core::ClientError;
-use yapp_domain::Power;
-use yapp_protocol::apps::WorkspaceAppDto;
+use yapp_domain::{ChannelKind, Power};
+use yapp_protocol::apps::{WorkspaceAppDto, WorkspaceAppsResponse};
+use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::panels::{AvailablePanelDto, AvailablePanelsResponse};
 
 use super::*;
 use crate::form::testing::{Asked, client_served, run_jobs_until};
 use crate::palette::Command;
 use crate::panels::adding::{AddPanel, AddPanelEvent, Offered, Place, WayIn};
+use crate::panels::managing::came_of;
 use crate::remote::Remote;
 use crate::shell::{ModalKind, Shell};
 
@@ -57,6 +60,20 @@ fn a_bot(name: &str) -> UserDto {
     }
 }
 
+/// What the workspace says of the app of `bot`, which may do this.
+fn app_of(bot: &UserDto, scopes: &[&str]) -> WorkspaceAppDto {
+    WorkspaceAppDto {
+        bot: bot.clone(),
+        name: bot.display_name.clone(),
+        description: None,
+        added_by: None,
+        added_at: OffsetDateTime::now_utc(),
+        commands: Vec::new(),
+        scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        official: false,
+    }
+}
+
 fn offered(panels: Vec<AvailablePanelDto>, left: u32) -> Offered {
     Offered {
         available: AvailablePanelsResponse { panels, left },
@@ -83,7 +100,10 @@ impl Shell {
             choice("Plan", &a_bot("Days"), true),
             choice("Scores", &a_bot("Game night"), false),
         ];
-        let all = Remote::Loaded(offered(panels, 5));
+        let apps = panels.iter().map(|p| app_of(&p.bot, &["widgets"]));
+        let apps = apps.collect();
+        let available = AvailablePanelsResponse { panels, left: 5 };
+        let all = Remote::Loaded(Offered { available, apps });
         sheet
             .expect("open")
             .update(cx, |sheet, cx| sheet.came(all, cx))
@@ -203,6 +223,8 @@ struct Served<'a> {
     cx: &'a mut VisualTestContext,
     sheet: Entity<AddPanel>,
     added: Rc<RefCell<Vec<String>>>,
+    /// How often it asked to see who's kept out.
+    left: Rc<RefCell<u32>>,
     _dir: tempfile::TempDir,
 }
 
@@ -228,12 +250,13 @@ fn served(
         AddPanel::new(handle, client, Theme::load(true), place, window, cx)
     });
     let added = Rc::new(RefCell::new(Vec::new()));
-    let heard = added.clone();
+    let left = Rc::new(RefCell::new(0));
+    let (heard, gone) = (added.clone(), left.clone());
     cx.update(|window, cx| {
-        let hears = cx.subscribe(&sheet, move |_, event, _| {
-            if let AddPanelEvent::Added(panel) = event {
-                heard.borrow_mut().push(panel.title.clone());
-            }
+        let hears = cx.subscribe(&sheet, move |_, event, _| match event {
+            AddPanelEvent::Added(panel) => heard.borrow_mut().push(panel.title.clone()),
+            AddPanelEvent::KeptOut => *gone.borrow_mut() += 1,
+            _ => {}
         });
         hears.detach();
         window.focus(&sheet.focus_handle(cx), cx);
@@ -244,11 +267,18 @@ fn served(
         cx,
         sheet,
         added,
+        left,
         _dir: dir,
     }
 }
 
 impl Served<'_> {
+    fn says(&mut self, what: &str) -> bool {
+        let tree = a11y_tree::tree(self.cx);
+        let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+        labels.any(|label| label.contains(what))
+    }
+
     fn comes_to_say(&mut self, what: &str) {
         let there = run_jobs_until(&self.rt, self.cx, |cx| {
             let tree = a11y_tree::tree(cx);
@@ -278,6 +308,87 @@ impl Served<'_> {
     }
 }
 
+/// A server with `panels` to add, whose apps are `apps`: none said, it can't tell them.
+fn with_apps(
+    panels: Vec<AvailablePanelDto>,
+    apps: impl Fn() -> Option<Vec<WorkspaceAppDto>> + Clone + Send + 'static,
+) -> impl Fn(&Asked) -> (u16, String) + Clone + Send + 'static {
+    move |asked| {
+        if asked.path.ends_with("/available") {
+            let panels = panels.clone();
+            let all = AvailablePanelsResponse { panels, left: 3 };
+            return (200, serde_json::to_string(&all).unwrap());
+        }
+        match apps().filter(|_| asked.path.ends_with("/apps/summary")) {
+            Some(apps) => {
+                let official_bots = Vec::new();
+                let all = WorkspaceAppsResponse {
+                    apps,
+                    official_bots,
+                };
+                (200, serde_json::to_string(&all).unwrap())
+            }
+            None => (500, String::new()),
+        }
+    }
+}
+
+#[gpui::test]
+fn before_a_bot_is_let_in_it_says_what_it_will_read(cx: &mut TestAppContext) {
+    let bots = [a_bot("Days"), a_bot("Team sheet")];
+    let apps = vec![
+        app_of(&bots[0], &["widgets", "messages:read"]),
+        app_of(&bots[1], &["widgets"]),
+    ];
+    let panels = bots.iter().map(|bot| choice("Plan", bot, false)).collect();
+    let mut s = served(
+        cx,
+        WayIn::Add,
+        with_apps(panels, move || Some(apps.clone())),
+    );
+    s.comes_to_say("it can read everything written here, also from before.");
+    s.comes_to_say("it still can't read what people write here.");
+}
+
+/// Nobody can say yes to what isn't told.
+#[gpui::test]
+fn a_bot_is_let_in_only_once_its_known_what_it_may_do(cx: &mut TestAppContext) {
+    let sheets = a_bot("Team sheet");
+    let known = Arc::new(Mutex::new(false));
+    let (there, apps) = (known.clone(), vec![app_of(&sheets, &["widgets"])]);
+    let apps = move || there.lock().unwrap().then(|| apps.clone());
+    let panels = vec![choice("Plan", &sheets, false)];
+    let mut s = served(cx, WayIn::Add, with_apps(panels, apps));
+    s.comes_to_say("Team sheet can't see #games, which is private");
+    s.comes_to_say("Couldn't find out what these apps may do.");
+    assert!(!s.says("Let Team sheet in"));
+    *known.lock().unwrap() = true;
+    s.press_first("Try again");
+    s.comes_to_say("Let Team sheet in");
+    assert!(!s.says("Couldn't find out"));
+}
+
+/// The answer closes what's open then: only the sheet itself may be.
+#[gpui::test]
+fn while_one_is_being_added_nothing_opens_over_the_sheet(cx: &mut TestAppContext) {
+    let (days, sheets) = (a_bot("Days"), a_bot("Team sheet"));
+    let apps = vec![app_of(&days, &["widgets"]), app_of(&sheets, &["widgets"])];
+    let panels = vec![choice("Plan", &days, true), choice("Who", &sheets, false)];
+    let answer = with_apps(panels, move || Some(apps.clone()));
+    let mut s = served(cx, WayIn::KeptOut, move |asked| {
+        if asked.method == "POST" {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        answer(asked)
+    });
+    s.comes_to_say("See who's kept out");
+    s.press_first("Try Plan from Days");
+    s.comes_to_say("Adding");
+    s.press_first("See who's kept out");
+    assert!(s.says("Adding"), "still");
+    assert_eq!(*s.left.borrow(), 0);
+}
+
 /// Letting its bot in makes the same button the one to try it with, and the keys stay on it.
 /// What the server says when it won't is said as it is.
 #[gpui::test]
@@ -289,10 +400,9 @@ fn a_bot_that_cant_see_the_channel_is_let_in_first(cx: &mut TestAppContext) {
         let mut now = at.lock().unwrap();
         let (plan, full) = &mut *now;
         match (asked.method.as_str(), asked.path.as_str()) {
-            ("GET", path) if path.ends_with("/available") => {
-                let panels = vec![plan.clone()];
-                let all = AvailablePanelsResponse { panels, left: 1 };
-                (200, serde_json::to_string(&all).unwrap())
+            ("GET", _) => {
+                let app = app_of(&plan.bot, &["widgets"]);
+                with_apps(vec![plan.clone()], move || Some(vec![app.clone()]))(asked)
             }
             (_, path) if path.contains("/members") => {
                 plan.bot_reads = true;
@@ -425,7 +535,10 @@ fn taking_one_out_asks_once_and_ends_at_the_chat(cx: &mut TestAppContext) {
     assert_eq!(tabs(&mut o).len(), 3, "still there");
     assert_eq!(focused(&mut o).as_deref(), Some("Remove Scores"));
 
-    o.shell(|s, window, cx| s.panel_removed(channel, &key, window, cx));
+    o.shell(|s, window, cx| {
+        let keys = window.focused(cx);
+        s.panel_removed(channel, &key, keys, window, cx)
+    });
     let left: Vec<_> = tabs(&mut o);
     assert_eq!(
         left,
@@ -470,4 +583,136 @@ fn a_no_is_said_in_the_servers_words(cx: &mut TestAppContext) {
     });
     o.cx.run_until_parked();
     assert!(says(&mut o, "This panel is in the channel already."));
+}
+
+/// `home` as the server has it now that you're a `role` in it.
+fn becomes(o: &mut Opened<'_>, home: &WorkspaceDto, role: Role) {
+    let list = ListWorkspacesResponse {
+        workspaces: vec![WorkspaceDto {
+            role,
+            ..home.clone()
+        }],
+        direct: vec![],
+    };
+    let client = o.shell(|s, _, _| s.client.clone());
+    o.rt.block_on(client.list_for_tests(list)).unwrap();
+    o.shell(|s, _, cx| s.channels_changed(cx));
+}
+
+/// What only those see who manage channels goes with the right to, and comes with it.
+#[gpui::test]
+fn the_right_to_manage_channels_leaves_no_trace(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Admin, &["games", "plans"]);
+    let (mut o, _) = games_in(cx, home.clone(), &["Scores"]);
+    o.shell(|s, window, cx| s.add_panel_here(window, cx));
+    assert!(o.shell(|s, _, _| s.modal_is(ModalKind::AddPanel)));
+    let asked = |o: &mut Opened<'_>| o.shell(|s, _, _| s.panels.lists_asked);
+
+    let before = asked(&mut o);
+    becomes(&mut o, &home, Role::Member);
+    assert_eq!(asked(&mut o), before + 1);
+    assert!(!o.shell(|s, _, _| s.modal_is(ModalKind::AddPanel)));
+    assert!(says(&mut o, "You can't add panels to #games any more"));
+    becomes(&mut o, &home, Role::Member);
+    assert_eq!(asked(&mut o), before + 1, "nothing changed");
+    becomes(&mut o, &home, Role::Admin);
+    assert_eq!(asked(&mut o), before + 2);
+}
+
+/// #plans, which is private and yours, with a panel you try whose bot is in there.
+fn trying_in_private(cx: &mut TestAppContext, let_in: bool) -> (Opened<'_>, PanelKey) {
+    let mut home = workspace("Home", Role::Owner, &["plans"]);
+    home.channels[0].kind = ChannelKind::Private;
+    let (mut o, channel) = games_in(cx, home, &[]);
+    let key = try_out(&mut o, "Thursday");
+    if let_in {
+        o.shell(|s, _, _| s.panels.let_in.insert((channel, key.installation)));
+    }
+    o.shell(|s, window, cx| s.ask_to_remove_panel(key.clone(), window, cx));
+    (o, key)
+}
+
+fn asked(o: &mut Opened<'_>) -> String {
+    o.shell(|s, _, cx| {
+        let asking = s.confirming.as_ref().expect("a question");
+        let ask = asking.dialog.read(cx).asks().clone();
+        format!("{} {} [{}]", ask.title, ask.detail, ask.action)
+    })
+}
+
+/// A bot stays in a private channel without its panel: the question says so, and takes it out
+/// too if it's there only for the trial.
+#[gpui::test]
+fn taking_a_trial_out_of_a_private_channel_says_that_its_bot_stays(cx: &mut TestAppContext) {
+    let (mut o, _) = trying_in_private(cx, false);
+    let all = asked(&mut o);
+    for part in [
+        "Remove Thursday from plans?",
+        "Only you see it",
+        "Game night is still in plans.",
+        "choose Invite people in the channel's menu",
+        "[Remove]",
+    ] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+
+    let (mut o, key) = trying_in_private(cx, true);
+    let all = asked(&mut o);
+    assert!(
+        all.contains("You let Game night into plans to try it."),
+        "{all}"
+    );
+    assert!(all.ends_with("[Remove both]"), "{all}");
+    assert!(says(&mut o, "Only the panel"));
+    // Shown to everyone it's there for them.
+    o.cx.simulate_keystrokes("escape");
+    o.shell(|s, window, cx| {
+        let channel = s.channel.expect("a channel");
+        let mut now = s.panel_here(&key).expect("there").clone();
+        now.state = PanelState::Shown;
+        s.panel_shown(channel, now, window, cx);
+        s.ask_to_remove_panel(key.clone(), window, cx);
+    });
+    let all = asked(&mut o);
+    assert!(all.contains("goes for everyone who sees it"), "{all}");
+    assert!(all.ends_with("[Remove]"), "{all}");
+}
+
+/// The answer may take a while: whoever went on to something else stays there.
+#[gpui::test]
+fn a_slow_removal_doesnt_take_the_keys_from_where_you_went(cx: &mut TestAppContext) {
+    let (mut o, channel) = as_role(cx, Role::Owner, &["Scores", "Ladder"]);
+    let key = open_nth(&mut o, 0);
+    o.tab_to("Remove Scores");
+    let keys = o.shell(|_, window, cx| window.focused(cx));
+    o.tab_to("Remove Ladder");
+    o.shell(|s, window, cx| s.panel_removed(channel, &key, keys, window, cx));
+    assert!(!writing(&mut o));
+}
+
+/// "Not found" is the panel or the channel, and no answer is neither yes nor no.
+#[gpui::test]
+fn what_came_of_it_is_never_guessed(_: &mut TestAppContext) {
+    for (status, came) in [(200, "Gone"), (404, "Lost"), (500, "Unclear")] {
+        let (rt, client, _dir) = client_served(move |_| async move {
+            let body = match status {
+                200 => r#"{"panels":[]}"#,
+                404 => r#"{"error":{"code":"not_found","message":"no"}}"#,
+                _ => "",
+            };
+            (status, body.to_owned())
+        });
+        let asked = Err::<(), _>(ClientError::NotFound);
+        let what = rt.block_on(came_of(&client, ChannelId::new(), asked));
+        assert!(format!("{what:?}").starts_with(came), "{status}: {what:?}");
+    }
+    let (rt, client, _dir) = client_served(|_| async { (404, String::new()) });
+    for (e, came) in [
+        (ClientError::Network("gone".into()), "Unclear"),
+        (ClientError::Closed, "Unclear"),
+        (ClientError::Forbidden, "No"),
+    ] {
+        let what = rt.block_on(came_of(&client, ChannelId::new(), Err::<(), _>(e)));
+        assert!(format!("{what:?}").starts_with(came), "{what:?}");
+    }
 }

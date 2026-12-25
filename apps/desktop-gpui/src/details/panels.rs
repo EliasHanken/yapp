@@ -40,6 +40,8 @@ impl Shell {
         });
         let add = ghost_button("details-add-panel", "Add a panel", &t)
             .debug_selector(|| "details-add-panel".into())
+            // Its words stand under the list's.
+            .ml(-Theme::space(3))
             .on_click(cx.listener(|this, _, window, cx| this.add_panel_here(window, cx)));
         Some(
             div()

@@ -1348,7 +1348,9 @@ impl Shell {
     /// Reload the channel lists; leave the open channel if it is gone.
     pub(crate) fn channels_changed(&mut self, cx: &mut Context<Self>) {
         let (before, shown) = (self.workspaces.clone(), self.shown_workspace());
+        let managed = self.panels_managed();
         self.reload_workspaces();
+        self.panels_follow_your_rights(managed, cx);
         self.trying_out_ends_with_its_workspace();
         if let Some(ws) = (self.workspaces.iter()).position(|w| Some(w.id) == shown) {
             self.ws_ix = ws;

@@ -42,7 +42,11 @@ server knows a certain bot.
   and stopped ones count.
 - **A panel starts as a trial,** the only button in the sheet: whoever adds it sees it alone, with a line that says so
   and *Show to everyone* beside it. So nobody shows a channel something they haven't seen.
-- **Removing** asks first: "Remove Scores from #games? You can add it again."
+- **Removing** asks first: "Remove Scores from #games? You can add it again." In a private channel the bot stays when its
+  panel goes, so the question says that it's still in, what it can read, and where to take it out. If it was let in for
+  this trial, the same question offers to remove both.
+- **Letting a bot in** says what it gets, also that it can read what was written before. Until it's known what the bot
+  may do, nobody can let it in.
 
 | State | What shows |
 |---|---|

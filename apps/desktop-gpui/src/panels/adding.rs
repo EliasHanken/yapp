@@ -37,6 +37,8 @@ pub(super) enum AddPanelEvent {
     /// You asked the server for something: what it tells next is that.
     Adding,
     Added(PanelDto),
+    /// This app's bot was let into the channel.
+    LetIn(InstallationId),
     /// See who is kept out of the channel.
     KeptOut,
     /// Go to the workspace's apps.
@@ -46,7 +48,7 @@ pub(super) enum AddPanelEvent {
 /// The channel, and what you may do about it.
 pub(super) struct Place {
     pub channel: ChannelId,
-    /// As it's said: `#games`.
+    /// As it's said: `#games`, or `plans` for a private one.
     pub name: String,
     pub workspace: WorkspaceId,
     pub way_in: WayIn,
@@ -151,7 +153,7 @@ impl AddPanel {
                 client.available_panels(channel),
                 client.workspace_apps(workspace)
             );
-            // Without it, only what a bot may do besides isn't said.
+            // Without it nobody is let in: it can't be said what they'd get.
             let apps = apps.map(|all| all.apps).unwrap_or_default();
             available.map(|available| Offered { available, apps })
         });
@@ -176,8 +178,13 @@ impl AddPanel {
         cx.notify();
     }
 
-    /// Try again was pressed.
-    fn retry(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// Try again was pressed. The button goes, so the keys go to the sheet.
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
         self.offered = Remote::Loading;
         self.load(cx);
         cx.notify();
@@ -199,7 +206,10 @@ impl AddPanel {
         self.ask(
             Doing::LettingIn(installation),
             async move { client.add_channel_member(channel, bot).await },
-            |this, (), cx| this.load(cx),
+            move |this, (), cx| {
+                cx.emit(AddPanelEvent::LetIn(installation));
+                this.load(cx);
+            },
             cx,
         );
     }
@@ -275,20 +285,38 @@ impl AddPanel {
             );
             says("add-panel-full", line).into_any_element()
         });
+        let known = |bot: UserId| offered.apps.iter().find(|app| app.bot.id == bot);
+        let unknown = (available.panels.iter())
+            .any(|panel| known(panel.bot.id).is_none())
+            .then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(Theme::space(2))
+                    .child(says(
+                        "add-panel-unknown",
+                        "Couldn't find out what these apps may do.".to_owned(),
+                    ))
+                    .child(self.render_retry(cx))
+                    .into_any_element()
+            });
         let apps = available
             .panels
             .chunk_by(|a, b| a.installation_id == b.installation_id);
         let apps: Vec<AnyElement> = apps
             .enumerate()
             .map(|(at, panels)| {
-                let app = offered
-                    .apps
-                    .iter()
-                    .find(|app| app.bot.id == panels[0].bot.id);
+                let app = known(panels[0].bot.id);
                 self.render_app(at, panels, app, full.is_some(), cx)
             })
             .collect();
-        full.into_iter().chain(apps).collect()
+        full.into_iter().chain(unknown).chain(apps).collect()
+    }
+
+    fn render_retry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        retry_button("add-panel-retry", &self.theme)
+            .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx)))
     }
 
     /// Nothing to add: where panels come from, and the way there.
@@ -412,7 +440,8 @@ impl AddPanel {
             secondary_button(id.clone(), label, &t)
                 .debug_selector(move || id.to_string())
                 .aria_label(SharedString::from(format!(
-                    "Try {} from {bot}",
+                    "{} {} from {bot}",
+                    if adding { "Adding" } else { "Try" },
                     panel.title
                 )))
                 .when_some(keys, |d, keys| d.track_focus(&keys.clone().tab_stop(true)))
@@ -444,7 +473,7 @@ impl AddPanel {
     }
 
     /// `name` can't see the channel: what to do about it. `reads`: whether it may read the
-    /// messages of channels it's in, if that's known.
+    /// messages of channels it's in. Until that's known nobody can let it in.
     fn render_way_in(
         &self,
         installation: InstallationId,
@@ -458,12 +487,18 @@ impl AddPanel {
         let place = &self.place.name;
         let line = match self.place.way_in {
             WayIn::Add => {
-                let then = match reads {
-                    Some(true) => " Once it's in, it can read what people write here.",
-                    Some(false) => " Once it's in, it still can't read what people write here.",
-                    None => "",
+                let first = match reads {
+                    Some(true) => {
+                        "Let it in first. Once it's in, it can read everything written here, \
+                         also from before."
+                    }
+                    Some(false) => {
+                        "Let it in first. Once it's in, it still can't read what people write \
+                         here."
+                    }
+                    None => "It can be let in once it's clear what it may do.",
                 };
-                format!("{name} can't see {place}, which is private. Let it in first.{then}")
+                format!("{name} can't see {place}, which is private. {first}")
             }
             WayIn::KeptOut => format!(
                 "{name} can't see {place}: it's kept out, or whoever looks after it is. Let them \
@@ -478,7 +513,10 @@ impl AddPanel {
             let id = SharedString::from(format!("add-panel-way-in-{installation}"));
             secondary_button(id, label, &t).track_focus(&keys.clone().tab_stop(true))
         };
+        // One thing at a time: the answer closes what's open then.
+        let waits = self.doing.is_some();
         let button = match self.place.way_in {
+            WayIn::Add if reads.is_none() => None,
             WayIn::Add => {
                 let letting = self.doing == Some(Doing::LettingIn(installation));
                 let label = match letting {
@@ -486,7 +524,7 @@ impl AddPanel {
                     false => format!("Let {name} in"),
                 };
                 let button = button(label)
-                    .when(self.doing.is_some(), |d| d.opacity(0.6).cursor_default())
+                    .when(waits, |d| d.opacity(0.6).cursor_default())
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.let_in(installation, bot, cx)),
                     );
@@ -494,7 +532,12 @@ impl AddPanel {
             }
             WayIn::KeptOut => Some(
                 button("See who's kept out".to_owned())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AddPanelEvent::KeptOut))),
+                    .when(waits, |d| d.opacity(0.6).cursor_default())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.doing.is_none() {
+                            cx.emit(AddPanelEvent::KeptOut)
+                        }
+                    })),
             ),
             WayIn::Ask => None,
         };
@@ -541,13 +584,7 @@ impl Render for AddPanel {
             ],
             Remote::Failed(why) => vec![
                 problem(why.clone(), &t).into_any_element(),
-                div()
-                    .flex()
-                    .child(
-                        retry_button("add-panel-retry", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
-                    )
-                    .into_any_element(),
+                div().flex().child(self.render_retry(cx)).into_any_element(),
             ],
             Remote::Loaded(offered) => self.render_offered(offered, cx),
         };

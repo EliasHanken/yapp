@@ -147,19 +147,22 @@ impl Review {
     }
 }
 
-/// Where an app's `panels` show up: nowhere, until someone adds them.
-pub fn where_panels_go(panels: &[String]) -> Option<String> {
-    let which = match panels {
+/// Where an app's `panels` show up: nowhere, until someone who manages channels adds them.
+/// `you`: that's you.
+pub fn where_panels_go(panels: &[String], you: bool) -> Option<String> {
+    let (which, it) = match panels {
         [] => return None,
-        [one] => format!("Its panel, {one}, isn't in any channel yet. Add it"),
-        [most @ .., last] => format!(
-            "Its panels, {} and {last}, aren't in any channel yet. Add them",
-            most.join(", ")
-        ),
+        [one] => (format!("Its panel, {one}, isn't"), "it"),
+        [most @ .., last] => {
+            let most = most.join(", ");
+            (format!("Its panels, {most} and {last}, aren't"), "them")
+        }
     };
-    Some(format!(
-        "{which} from the Details of the channel you choose."
-    ))
+    let adds = match you {
+        true => format!("Add {it} from the Details of the channel you choose."),
+        false => format!("Someone who manages channels can add {it}, from a channel's Details."),
+    };
+    Some(format!("{which} in any channel yet. {adds}"))
 }
 
 /// `text` as a manifest, or what's wrong with it, one problem a line.
@@ -189,8 +192,13 @@ mod tests {
     fn it_says_where_an_apps_panels_go() {
         let panels = |titles: &[&str]| {
             let titles: Vec<String> = titles.iter().map(|t| t.to_string()).collect();
-            where_panels_go(&titles).unwrap_or_default()
+            where_panels_go(&titles, true).unwrap_or_default()
         };
+        let not_yours = where_panels_go(&["Plan".to_owned()], false).unwrap();
+        assert!(
+            not_yours
+                .ends_with("Someone who manages channels can add it, from a channel's Details.")
+        );
         assert_eq!(panels(&[]), "");
         assert_eq!(
             panels(&["Plan"]),

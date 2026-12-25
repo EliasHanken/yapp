@@ -13,14 +13,14 @@ mod rows;
 mod tests;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, ChannelMedium, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
@@ -55,6 +55,8 @@ pub(crate) struct Panels {
     list_told: Option<Task<()>>,
     /// What you last did to a channel's panels.
     act: Option<Act>,
+    /// The bots you let into a private channel, to try a panel there.
+    let_in: HashSet<(ChannelId, InstallationId)>,
     /// The one you're showing to everyone, until the server has answered.
     showing: Option<PanelKey>,
     /// The button that does.
@@ -112,6 +114,7 @@ impl Panels {
             listed: HashMap::new(),
             list_told: None,
             act: None,
+            let_in: HashSet::new(),
             showing: None,
             show: cx.focus_handle(),
             held: HashMap::new(),
@@ -165,7 +168,7 @@ impl Shell {
 
     /// The same, for the search.
     pub(crate) fn panel_entries(&self) -> Vec<PanelEntry> {
-        let place = self.current_channel().map(crate::voice::prose_name);
+        let place = self.channel.and_then(|here| self.panel_place(here));
         let place = place.unwrap_or_default();
         let entry = |panel: &PanelDto| PanelEntry {
             key: panel.into(),

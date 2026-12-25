@@ -11,7 +11,7 @@ use yapp_client_core::ClientEvent;
 use yapp_client_core::interactions::WidgetButton;
 use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, InstallationId, Role, UserId};
-use yapp_protocol::http::UserDto;
+use yapp_protocol::http::{UserDto, WorkspaceDto};
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PanelAnswer, PanelDto, PanelGone, PanelRow, PanelState, PanelWent, RowButton, RowTone,
@@ -54,7 +54,15 @@ fn games_as<'a>(
     role: Role,
     titles: &[&str],
 ) -> (Opened<'a>, ChannelId) {
-    let home = workspace("Home", role, &["games", "plans"]);
+    games_in(cx, workspace("Home", role, &["games", "plans"]), titles)
+}
+
+/// The first channel of `home` with panels called `titles`.
+fn games_in<'a>(
+    cx: &'a mut TestAppContext,
+    home: WorkspaceDto,
+    titles: &[&str],
+) -> (Opened<'a>, ChannelId) {
     let channel = home.channels[0].id;
     let mut o = open(cx, vec![home], vec![]);
     let panels: Vec<PanelDto> = titles.iter().map(|title| panel(title)).collect();

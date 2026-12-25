@@ -4,17 +4,18 @@
 
 use std::time::Instant;
 
-use gpui::{AppContext as _, Context, Window};
-use yapp_client_core::ClientError;
+use gpui::{AppContext as _, Context, FocusHandle, Window};
 use yapp_client_core::cards;
 use yapp_client_core::panels::PanelKey;
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Power};
-use yapp_protocol::panels::{PanelDto, PanelState};
+use yapp_client_core::{ClientError, ClientHandle};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Power, UserId};
+use yapp_protocol::panels::{PanelDto, PanelGone, PanelState};
 
 use super::adding::{AddPanel, AddPanelEvent, Place, WayIn};
 use super::presses::A_PRESS_COUNTS;
 use crate::blocking::shown_name;
-use crate::confirm::{Confirmation, asks};
+use crate::confirm::Confirmation;
+use crate::confirm::asks::{self, BotInside, PanelGoes, SeenBy};
 use crate::errors;
 use crate::running::RunPage;
 use crate::shell::{ModalKind, Shell};
@@ -36,6 +37,44 @@ impl Act {
     pub(super) fn counts(&self, channel: ChannelId) -> bool {
         self.channel == channel && self.at.elapsed() < A_PRESS_COUNTS
     }
+}
+
+/// What came of asking the server to change a panel.
+#[derive(Debug)]
+pub(super) enum Came<T> {
+    Done(T),
+    /// The panel isn't in the channel any more.
+    Gone,
+    /// You can't see the channel any more.
+    Lost,
+    /// The server won't.
+    No(ClientError),
+    /// Its answer didn't come: it may have done it or not.
+    Unclear(ClientError),
+}
+
+/// What came of `asked`, about a panel in `channel`. "Not found" may be the panel or the
+/// channel: the server knows which.
+pub(super) async fn came_of<T>(
+    client: &ClientHandle,
+    channel: ChannelId,
+    asked: Result<T, ClientError>,
+) -> Came<T> {
+    use ClientError::{Closed, Network, NotFound, Server};
+    match asked {
+        Ok(now) => Came::Done(now),
+        Err(NotFound) => match client.panels(channel).await {
+            Ok(_) => Came::Gone,
+            Err(NotFound) => Came::Lost,
+            Err(e) => Came::Unclear(e),
+        },
+        Err(e @ (Network(_) | Closed | Server(_))) => Came::Unclear(e),
+        Err(e) => Came::No(e),
+    }
+}
+
+fn why(e: &ClientError) -> String {
+    errors::sentence(&errors::user_message(e, "the server"))
 }
 
 impl Shell {
@@ -78,6 +117,56 @@ impl Shell {
         }
     }
 
+    /// `channel` as it's said about its panels: `#games`, or `plans` for a private one, whose
+    /// sign is a lock everywhere else.
+    pub(super) fn panel_place(&self, channel: ChannelId) -> Option<String> {
+        let summary = self.channel_summary(channel)?;
+        match summary.kind {
+            ChannelKind::Private => Some(summary.name.clone()),
+            _ => self.channel_in_words(channel),
+        }
+    }
+
+    /// The channels whose panels are held here, and whether you manage each.
+    pub(crate) fn panels_managed(&self) -> Vec<(ChannelId, bool)> {
+        let held = self.panels.lists.keys();
+        held.map(|here| (*here, self.manages_panels(*here)))
+            .collect()
+    }
+
+    /// The channels are as the server has them now. Where you may manage them and couldn't
+    /// `before`, or can't any more, you see other panels: those others try, and stopped ones.
+    pub(crate) fn panels_follow_your_rights(
+        &mut self,
+        before: Vec<(ChannelId, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (channel, managed) in before {
+            if self.manages_panels(channel) == managed {
+                continue;
+            }
+            match self.channel == Some(channel) {
+                true => self.load_panels(channel, cx),
+                false => drop(self.panels.lists.remove(&channel)),
+            }
+        }
+    }
+
+    /// Call with each draw: the sheet closes once you may not add panels there any more.
+    pub(crate) fn settle_panel_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.modal_view::<AddPanel>(ModalKind::AddPanel) else {
+            return;
+        };
+        let (channel, name) = {
+            let place = sheet.read(cx).place();
+            (place.channel, place.name.clone())
+        };
+        if !self.manages_panels(channel) {
+            self.close_modal(window, cx);
+            self.show_toast(format!("You can't add panels to {name} any more"), None, cx);
+        }
+    }
+
     pub(crate) fn add_panel_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(channel) = self.channel {
             self.add_panel_to(channel, window, cx);
@@ -95,7 +184,7 @@ impl Shell {
             return;
         }
         let (Some(name), Some(workspace), Some(standing)) = (
-            self.channel_in_words(channel),
+            self.panel_place(channel),
             self.workspace_of(channel),
             self.standing_in_workspace_of(channel),
         ) else {
@@ -123,6 +212,9 @@ impl Shell {
                 AddPanelEvent::Added(panel) => {
                     this.close_modal(window, cx);
                     this.panel_added(channel, panel.clone(), window, cx);
+                }
+                AddPanelEvent::LetIn(installation) => {
+                    this.panels.let_in.insert((channel, *installation));
                 }
                 // Both come back to the sheet.
                 AddPanelEvent::KeptOut => this.open_from_modal(window, cx, |this, window, cx| {
@@ -173,23 +265,29 @@ impl Shell {
             return;
         }
         let title = panel.title.clone();
-        let place = self.channel_in_words(channel).unwrap_or_default();
+        let place = self.panel_place(channel).unwrap_or_default();
         self.panels.showing = Some(key.clone());
         self.panels.act = Some(Act::on(channel));
         let (client, which) = (self.client.clone(), key.clone());
-        let job = (self.rt).spawn(async move { client.show_panel(channel, &which).await });
+        let job = (self.rt).spawn(async move {
+            let shown = client.show_panel(channel, &which).await;
+            came_of(&client, channel, shown).await
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = job.await.unwrap_or(Err(ClientError::Closed));
+            let came = (job.await).unwrap_or(Came::Unclear(ClientError::Closed));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.panels.showing = None;
-                let line = match result {
-                    Ok(now) => {
+                let line = match came {
+                    Came::Done(now) => {
                         this.panel_shown(channel, now, window, cx);
                         format!("Everyone in {place} sees {title} now")
                     }
-                    Err(e) => {
-                        let why = errors::user_message(&e, "the server");
-                        format!("Only you still see {title}. {why}")
+                    Came::Gone => format!("{title} isn't in {place} any more"),
+                    Came::Lost => format!("You can't see {place} any more"),
+                    Came::No(e) => format!("Only you still see {title}. {}", why(&e)),
+                    Came::Unclear(e) => {
+                        let why = why(&e);
+                        format!("It isn't clear whether everyone sees {title} now. {why}")
                     }
                 };
                 this.load_panels(channel, cx);
@@ -210,6 +308,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = PanelKey::from(&panel);
+        // Its bot is here for everyone now.
+        self.panels.let_in.remove(&(channel, key.installation));
         self.change_panels(channel, |panels| {
             for there in panels
                 .iter_mut()
@@ -237,39 +337,116 @@ impl Shell {
         if !self.may_remove_panel(panel) {
             return;
         }
-        let place = self.channel_in_words(channel).unwrap_or_default();
-        let ask = asks::remove_panel(&panel.title, &place, cards::name(&panel.bot));
-        let title = panel.title.clone();
-        let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, window, cx| {
-            this.remove_panel(channel, key.clone(), title.clone(), window, cx)
+        let place = self.panel_place(channel).unwrap_or_default();
+        let bot = cards::name(&panel.bot);
+        let inside = self.bot_inside(channel, panel);
+        let ask = asks::remove_panel(PanelGoes {
+            title: &panel.title,
+            place: &place,
+            bot,
+            seen_by: match panel.state {
+                PanelState::Trying if self.tries(panel) => SeenBy::You,
+                PanelState::Trying => SeenBy::WhoTriesIt,
+                PanelState::Shown | PanelState::Unknown => SeenBy::Everyone,
+            },
+            bot_inside: inside,
         });
+        let out = (inside == Some(BotInside::LetInByYou)).then(|| (panel.bot.id, bot.to_owned()));
+        let title = panel.title.clone();
+        let going = move |out: Option<(UserId, String)>| {
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.remove_panel(channel, key.clone(), title.clone(), out.clone(), window, cx)
+            }
+        };
+        let confirmation = match out {
+            Some(bot) => Confirmation::new(ask, cx, going.clone()(Some(bot))).or(
+                "Only the panel",
+                cx,
+                going(None),
+            ),
+            None => Confirmation::new(ask, cx, going(None)),
+        };
         self.ask(confirmation, window, cx);
     }
 
+    /// Whether the bot of `panel` stays in `channel` without it, where not everyone is: a
+    /// private one.
+    fn bot_inside(&self, channel: ChannelId, panel: &PanelDto) -> Option<BotInside> {
+        let private = (self.channel_summary(channel))?.kind == ChannelKind::Private;
+        if !private || panel.why == Some(PanelGone::BotLeft) {
+            return None;
+        }
+        let manages = self.manages_panels(channel);
+        let others = self.panels_here().iter();
+        let alone = others
+            .filter(|other| other.installation_id == panel.installation_id)
+            .count()
+            <= 1;
+        let let_in = (self.panels.let_in).contains(&(channel, panel.installation_id));
+        if manages && alone && let_in && self.tries(panel) {
+            return Some(BotInside::LetInByYou);
+        }
+        let app = self.workspace_apps.of_bot(panel.bot.id);
+        Some(BotInside::Stays {
+            reads: app.map(|app| app.scopes.iter().any(|scope| scope == "messages:read")),
+            may_take_out: manages,
+        })
+    }
+
+    /// Take `key`, called `title`, out of `channel`, and `bot` too if it's given.
     fn remove_panel(
         &mut self,
         channel: ChannelId,
         key: PanelKey,
         title: String,
+        bot: Option<(UserId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.panels.act = Some(Act::on(channel));
-        let place = self.channel_in_words(channel).unwrap_or_default();
+        // Back on what asked, now that the question is answered.
+        let keys = window.focused(cx);
+        let place = self.panel_place(channel).unwrap_or_default();
         let (client, which) = (self.client.clone(), key.clone());
-        let job = (self.rt).spawn(async move { client.remove_panel(channel, &which).await });
+        let id = bot.as_ref().map(|(id, _)| *id);
+        let job = (self.rt).spawn(async move {
+            let removed = client.remove_panel(channel, &which).await;
+            let came = came_of(&client, channel, removed).await;
+            let out = match (&came, id) {
+                (Came::Done(()) | Came::Gone, Some(bot)) => {
+                    Some(client.remove_channel_member(channel, bot).await)
+                }
+                _ => None,
+            };
+            (came, out)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = job.await.unwrap_or(Err(ClientError::Closed));
+            let (came, out) = (job.await).unwrap_or((Came::Unclear(ClientError::Closed), None));
             let _ = this.update_in(cx, |this, window, cx| {
-                let line = match result {
+                let bot = bot.map(|(_, name)| name).unwrap_or_default();
+                let line = match (came, out) {
                     // Someone else was quicker: it's as you want it.
-                    Ok(()) | Err(ClientError::NotFound) => {
-                        this.panel_removed(channel, &key, window, cx);
-                        format!("Removed {title} from {place}")
+                    (Came::Done(()) | Came::Gone, out) => {
+                        this.panel_removed(channel, &key, keys, window, cx);
+                        match out {
+                            None => format!("Removed {title} from {place}"),
+                            Some(Ok(()) | Err(ClientError::NotFound)) => {
+                                this.panels.let_in.remove(&(channel, key.installation));
+                                format!("Removed {title} from {place}, and {bot} with it")
+                            }
+                            Some(Err(e)) => format!(
+                                "Removed {title}, but {bot} may still be in {place}. {}",
+                                why(&e)
+                            ),
+                        }
                     }
-                    Err(e) => {
-                        let why = errors::user_message(&e, "the server");
-                        format!("{title} is still in {place}. {why}")
+                    (Came::Lost, _) => format!("You can't see {place} any more"),
+                    (Came::No(e), _) => format!("{title} is still in {place}. {}", why(&e)),
+                    (Came::Unclear(e), _) => {
+                        format!(
+                            "It isn't clear whether {title} is still in {place}. {}",
+                            why(&e)
+                        )
                     }
                 };
                 this.load_panels(channel, cx);
@@ -279,11 +456,12 @@ impl Shell {
         .detach();
     }
 
-    /// You took `key` out of `channel`.
+    /// You took `key` out of `channel`, and had the `keys` there when you did.
     pub(super) fn panel_removed(
         &mut self,
         channel: ChannelId,
         key: &PanelKey,
+        keys: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -300,8 +478,13 @@ impl Shell {
         self.change_panels(channel, |panels| {
             panels.retain(|there| PanelKey::from(there) != *key);
         });
-        // What asked for it went with it.
-        if here && !self.window_covered() && !self.focus_panel(window, cx) {
+        // What asked for it went with it. Went on to something else, you stay there.
+        let still_there = window.focused(cx) == keys;
+        if here
+            && still_there
+            && !self.window_covered()
+            && (self.page_open() || !self.focus_panel(window, cx))
+        {
             self.focus_where_you_were(window, cx);
         }
         cx.notify();

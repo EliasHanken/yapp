@@ -258,6 +258,7 @@ impl Shell {
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
         self.settle_panel_menu(window, cx);
+        self.settle_panel_sheet(window, cx);
         self.settle_list_keys(window, cx);
     }
 
