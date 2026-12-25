@@ -13313,6 +13313,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-harbor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+ "yapp-machine",
+]
+
+[[package]]
 name = "yapp-helper-program"
 version = "0.0.1"
 dependencies = [
@@ -13457,6 +13471,20 @@ dependencies = [
  "yapp-server",
  "yapp-terminal",
  "yapp-video-file",
+]
+
+[[package]]
+name = "yapp-minecraft"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+ "yapp-machine",
 ]
 
 [[package]]

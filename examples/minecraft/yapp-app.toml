@@ -1,0 +1,15 @@
+# The game server's bot's manifest. Install it with `yapp-cli app install "<workspace>"` from
+# this folder; see README.md.
+manifest = 1
+id = "dev.yapp.minecraft"
+name = "Game keeper"
+version = "0.1.0"
+description = "A game server on a tab: who plays, what's wrong, and a restart for admins. Made for a pretend one."
+host_api = "^1"
+scopes = ["commands", "members:read", "messages:write", "widgets"]
+events = []
+
+[[widgets]]
+id = "server"
+slot = "channel.panel"
+title = "Server"

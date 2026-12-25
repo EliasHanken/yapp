@@ -1,0 +1,30 @@
+[package]
+name = "yapp-harbor"
+version = "0.1.0"
+description = "A bot with a rented server on a panel: what runs on it, what's wrong, and a new version."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Example code people copy into their own bots: permissive, like the SDK (ADR-0001).
+license = "Apache-2.0 OR MIT"
+
+[[bin]]
+name = "yapp-harbor"
+path = "src/main.rs"
+
+[dependencies]
+yapp-bot = { path = "../../crates/yapp-bot" }
+# Asks the machine, and keeps it on the panel. A copy of this bot gets its own.
+yapp-machine = { path = "../machine" }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[dev-dependencies]
+serde_json = "1"
+time = { version = "0.3", features = ["macros"] }
+
+[lints]
+workspace = true
