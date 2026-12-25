@@ -233,7 +233,12 @@ step xcrun stapler validate "$app"
 step spctl --assess -vv --type execute "$app"
 
 echo "==> DMG"
-hdiutil create -quiet -volname YAPP -srcfolder "$app" -ov -format UDZO "$out/$name.dmg"
+# macOS sometimes has the image busy for a moment; the app beside it took a quarter of an hour.
+for try in 1 2 3; do
+    ! hdiutil create -volname YAPP -srcfolder "$app" -ov -format UDZO "$out/$name.dmg" || break
+    [ "$try" -lt 3 ] || { echo "error: no DMG after $try tries" >&2; exit 1; }
+    sleep $((try * 5))
+done
 step codesign --force --timestamp --sign "$identity" "$out/$name.dmg"
 notarize "$out/$name.dmg"
 step xcrun stapler staple "$out/$name.dmg"
