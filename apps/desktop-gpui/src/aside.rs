@@ -285,6 +285,26 @@ impl Shell {
         Some(sign.into_any_element())
     }
 
+    /// The sign of it where they've no tile, `size` across, with the words under the
+    /// pointer. `place` tells it from the same person's sign elsewhere.
+    pub(crate) fn aside_sign(
+        &self,
+        place: &str,
+        state: &VoiceStateDto,
+        size: f32,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
+        let words = self.aside_mark(state)?;
+        let id = format!("aside-{place}-{}", state.user_id);
+        let sign = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
+            .flex_none()
+            .child(icon(Icon::Listening, size, t.colors.accent_text))
+            .tooltip(Tooltip::builder(words, t));
+        Some(sign.into_any_element())
+    }
+
     /// Whether you should hear `user` in your call and can't.
     pub(crate) fn is_unheard(&self, user: UserId) -> bool {
         self.aside_call().is_some() && self.client.unheard().contains(&user)

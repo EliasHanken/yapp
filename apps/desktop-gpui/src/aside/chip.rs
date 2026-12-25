@@ -36,8 +36,8 @@ enum ChipAction {
 }
 
 /// While the next key pressed becomes the one to hold.
-const PRESS_A_KEY: &str = "Press a key… (Escape cancels). An F-key is the sure choice: \
-     an input method can take a letter while you write.";
+const PRESS_A_KEY: &str = "Press a key: an F-key, Space or A to Z (Escape cancels). An F-key is \
+     the sure choice: an input method can take a letter while you write.";
 
 impl Shell {
     /// Before each draw: a closed menu gives the keys back.

@@ -8,6 +8,7 @@ use yapp_client_core::call::{AsideError, PretendCall, TalkingAside};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::share::{ShareDto, ShareKind};
 
 use crate::a11y_tree::tree;
 use crate::camera_view::shell_tests::OneCamera;
@@ -522,12 +523,12 @@ fn a_key_is_set_by_pressing_it(cx: &mut TestAppContext) {
         .any(|line| line.contains("An F-key is the sure choice"));
     assert!(sure, "an input method can take a letter");
     // Whose names change with Shift: their release could be missed.
-    for renamed in ["å", "1", ";"] {
+    for renamed in ["å", "1", ";", "eacute", "end", "f36", "f0"] {
         c.o.cx.simulate_keystrokes(renamed);
         c.follows();
         assert_eq!(key(&mut c), None, "{renamed}");
         let said = c.toast().expect("says why not");
-        assert!(said.contains("With Shift"), "{renamed}: {said}");
+        assert!(said.contains("letter from A to Z"), "{renamed}: {said}");
     }
     // Those the app can't be used without, by keyboard alone.
     for needed in ["enter", "tab", "up", "cmd-b"] {
@@ -567,7 +568,7 @@ fn a_key_that_shift_renames_holds_nothing(cx: &mut TestAppContext) {
     assert!(c.o.until(|s| s.client.aside_key().is_none()), "it goes");
     let said = c.toast().expect("said");
     assert!(
-        said.starts_with("Å ") && said.contains("With Shift"),
+        said.starts_with("Å ") && said.contains("letter from A to Z"),
         "{said}"
     );
 }
@@ -716,6 +717,71 @@ fn whoever_goes_by_themselves_and_whom_you_cant_hear_is_said(cx: &mut TestAppCon
     let said = c.toast();
     assert_eq!(said.as_deref(), Some("Bo can't be reached aside any more"));
     assert!(c.says().contains(&"You can't hear Bo".to_owned()));
+}
+
+/// Nor is anyone kept in the dark who has no tiles in view: the list under the room, the
+/// folded call, and what's under and over a share made large all show it.
+#[gpui::test]
+fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let lounge = c.rooms[0];
+    c.o.cx.simulate_resize(size(px(1200.0), px(800.0)));
+    c.o.shell(|s, _, cx| s.select_channel(lounge, cx));
+    let (bo, eve, ada) = (c.id("Bo"), c.id("Eve"), UserId::new());
+    let list: &'static str = format!("aside-list-{bo}").leak();
+    let strip: &'static str = format!("aside-strip-{bo}").leak();
+    let picture: &'static str = format!("aside-picture-{bo}").leak();
+    for talking in [true, false] {
+        let talks = VoiceStateDto {
+            aside: Some(AsideDto {
+                to: [eve].into_iter().collect(),
+                talking,
+            }),
+            ..seat(bo, lounge)
+        };
+        let shares = VoiceStateDto {
+            sharing: Some(ShareDto {
+                kind: Some(ShareKind::Screen),
+                since: time::OffsetDateTime::UNIX_EPOCH,
+            }),
+            ..seat(ada, lounge)
+        };
+        c.sits(lounge, vec![talks, seat(eve, lounge), shares]);
+        c.o.cx.run_until_parked();
+        let mut seen = |what: &'static str| c.o.cx.debug_bounds(what).is_some();
+        assert_eq!(seen(list), talking, "in the list under the room");
+
+        c.o.shell(|s, _, cx| {
+            s.stage_folded = Some(lounge);
+            cx.notify();
+        });
+        c.o.cx.run_until_parked();
+        let mut seen = |what: &'static str| c.o.cx.debug_bounds(what).is_some();
+        assert_eq!(seen(strip), talking, "in the folded call");
+
+        c.o.shell(|s, _, cx| {
+            s.stage_folded = None;
+            s.client.watch_share(ada);
+            s.enlarged_share = Some(ada);
+            cx.notify();
+        });
+        c.o.cx.run_until_parked();
+        let mut seen = |what: &'static str| c.o.cx.debug_bounds(what).is_some();
+        assert!(seen("call-strip"), "a share is large");
+        assert_eq!(seen(strip), talking, "under it");
+
+        c.o.shell(|s, _, cx| s.toggle_only_picture(cx));
+        c.o.cx.run_until_parked();
+        let mut seen = |what: &'static str| c.o.cx.debug_bounds(what).is_some();
+        assert!(!seen("call-strip"), "the picture alone");
+        assert_eq!(seen(picture), talking, "over the picture");
+        c.o.shell(|s, _, cx| {
+            s.toggle_only_picture(cx);
+            s.enlarged_share = None;
+            cx.notify();
+        });
+        c.o.cx.run_until_parked();
+    }
 }
 
 /// That somebody talks aside is seen on their tile in the smallest window too, and whom to

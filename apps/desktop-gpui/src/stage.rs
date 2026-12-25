@@ -921,6 +921,7 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
+                    .children(self.aside_sign("strip", state, 14.0))
                     .children(sign)
                     .children(self.played_sign("strip", state.user_id));
                 self.face_with_menu(element, &person, cx).into_any_element()

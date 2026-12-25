@@ -53,13 +53,13 @@ const NEEDED: &[&str] = &[
 /// GPUI's names for a modifier that was pressed and let go of.
 const MODIFIERS: &[&str] = &["shift", "control", "alt", "platform", "function"];
 
-/// Whether `key` is called the same with Shift: A to Z, and those with a name, such as Space
-/// and F8. Any other is called by what it writes, "å" and then "Å", so that its release could
-/// be taken for another key's.
+/// Whether `key` is called the same with Shift on every system: A to Z, Space and F1 to F35.
+/// Another is called by what it writes, "å" and then "Å", or on Linux by a name that Shift
+/// changes too, so that its release could be taken for another key's.
 fn keeps_its_name(key: &str) -> bool {
-    match key.len() {
-        1 => key.bytes().all(|b| b.is_ascii_lowercase()),
-        _ => (key.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+    match key.strip_prefix('f') {
+        Some(number) if !number.is_empty() => (1..=35).any(|n: u8| n.to_string() == number),
+        _ => key == "space" || matches!(key.as_bytes(), [b'a'..=b'z']),
     }
 }
 
@@ -97,8 +97,8 @@ impl Shell {
         let kept = self.client.aside_key();
         if let Some(key) = kept.filter(|key| !keeps_its_name(key)) {
             let went = format!(
-                "{} no longer works for talking aside. With Shift it's another key, so letting \
-                 go could be missed. Set an F-key, or a letter from A to Z.",
+                "{} no longer works for talking aside: with Shift down, letting go of it could \
+                 be missed. Set an F-key, Space or a letter from A to Z.",
                 key_label(&key)
             );
             self.set_aside_key(None, cx);
@@ -215,8 +215,8 @@ impl Shell {
             );
         } else if !keeps_its_name(key) {
             self.show_toast(
-                "With Shift that's another key, so letting go of it could be missed. Press an \
-                 F-key, or a letter from A to Z.",
+                "With Shift down, letting go of that key could be missed. Press an F-key, Space \
+                 or a letter from A to Z.",
                 None,
                 cx,
             );
