@@ -246,8 +246,8 @@ impl AppsPage {
                         div()
                             .flex_none()
                             .text_color(match state {
-                                State::Running => c.success,
-                                State::Disabled => c.muted,
+                                State::On => c.success,
+                                State::Off => c.muted,
                                 State::SwitchedOff => c.danger,
                                 State::NeedsNewerServer => c.warning,
                             })
