@@ -17,6 +17,25 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 /// How long the bot has to finish after `SIGTERM`.
 pub const GRACE: Duration = Duration::from_secs(3);
 
+/// How often to see whether all it started is gone.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// Whether anything of the group `id` still runs.
+#[cfg(unix)]
+fn is_there(id: Option<u32>) -> bool {
+    let Some(id) = id.and_then(|id| i32::try_from(id).ok()) else {
+        return false;
+    };
+    let gone = nix::errno::Errno::ESRCH;
+    nix::sys::signal::killpg(nix::unistd::Pid::from_raw(id), None) != Err(gone)
+}
+
+/// Nothing there was asked to end, so nothing is waited for once the first is gone.
+#[cfg(windows)]
+fn is_there(_: Option<u32>) -> bool {
+    false
+}
+
 /// The bot's running process (and on Unix its group).
 #[derive(Debug)]
 pub struct BotProcess {
@@ -60,11 +79,16 @@ impl BotProcess {
     /// of it.
     pub async fn stop(&mut self, hurry: impl Future<Output = ()>) -> std::io::Result<ExitStatus> {
         self.terminate_group();
-        tokio::select! {
-            status = self.child.wait() => {
-                self.kill_group();
-                return status;
+        let id = self.id;
+        let all = async {
+            // What it started was asked as well, and may take longer than it does.
+            let _ = self.child.wait().await;
+            while is_there(id) {
+                tokio::time::sleep(LOOK_AGAIN).await;
             }
+        };
+        tokio::select! {
+            () = all => {}
             () = tokio::time::sleep(GRACE) => {}
             () = hurry => {}
         }
@@ -218,6 +242,23 @@ mod tests {
         assert!(alive(pid));
         bot.stop(std::future::pending()).await.unwrap();
         assert!(gone(pid).await, "the grandchild outlived the stop");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `run = ["sh", "panel.sh"]`: the shell is gone at once, the program in it has notes.
+    #[tokio::test]
+    async fn what_it_started_has_the_grace_too() {
+        let program = "trap \"sleep 0.4; echo saved > PIDFILE.notes; exit\" TERM
+            echo $$ > PIDFILE; while :; do sleep 0.05; done";
+        let (mut bot, pid, dir) = grandchild(&format!("sh -c '{program}' & wait")).await;
+        let started = std::time::Instant::now();
+        bot.stop(std::future::pending()).await.unwrap();
+        assert!(started.elapsed() < GRACE);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pid.notes")).unwrap_or_default(),
+            "saved\n"
+        );
+        assert!(!alive(pid));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

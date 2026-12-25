@@ -487,8 +487,8 @@ from each address, right or wrong. The server keeps a keyed hash.
   folder's `.yapp/` takes a file and gives it back, and the program runs once without a server and its page passes.
 - That run has `"check": true` beside `why`, so a program can leave out what it does to the world. It must answer with
   the same page as a real run. `app check` does the same.
-- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name, maker and this
-  computer's name. Never the code. `.yapp` has a `.gitignore` of its own, so git leaves it alone. After that `yapp-cli
+- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name, maker, this
+  computer's name, and a random number it has for itself. Never the code. `.yapp` has a `.gitignore` of its own, so git leaves it alone. After that `yapp-cli
   app run` is enough. `--link` in a folder linked to another app asks first, and so does a folder that was linked on
   another computer. Where there's nobody to ask it refuses.
 - It warns in one sentence when the folder looks synced or shared, and goes on. The guide says: send `panel.toml` and your
