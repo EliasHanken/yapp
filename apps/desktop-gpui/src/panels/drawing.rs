@@ -24,7 +24,7 @@ use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::empty_state;
+use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::focus::keeps_focus;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
@@ -300,7 +300,20 @@ impl Shell {
         let body = match shown {
             Shown::Page(page) => self.render_page(channel, &panel, &page, !online, window, cx),
             Shown::Words(glyph, line, hint) => {
-                empty_state(glyph, line, hint, &t).into_any_element()
+                let nothing = self.panels.held.get(&PanelKey::from(&panel));
+                let starts = matches!(nothing, Some(PanelShows::Nothing))
+                    && self.starts_it(channel, &panel, cx);
+                let start = starts.then(|| {
+                    let panel = panel.clone();
+                    secondary_button("panel-start", "How to start it", &t)
+                        .debug_selector(|| "panel-start".into())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.how_to_start(channel, &panel, window, cx)
+                        }))
+                });
+                empty_state(glyph, line, hint, &t)
+                    .children(moves_row(start))
+                    .into_any_element()
             }
             Shown::Failed(why) => {
                 let retry = retry_button("panel-retry", &t)

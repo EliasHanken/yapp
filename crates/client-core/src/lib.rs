@@ -53,6 +53,7 @@ mod left_at;
 pub mod link_cards;
 mod logging;
 mod look;
+pub mod making;
 mod moderation;
 mod notification_prefs;
 mod open_here;

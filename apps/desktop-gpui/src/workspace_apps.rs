@@ -136,6 +136,21 @@ impl WorkspaceApps {
 }
 
 impl Shell {
+    /// These apps are at work in the open channel's workspace, as if the server had said so.
+    #[cfg(test)]
+    pub(crate) fn pretend_workspace_apps(
+        &mut self,
+        apps: Vec<WorkspaceAppDto>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_apps = WorkspaceApps {
+            workspace: self.channel.and_then(|open| self.workspace_of(open)),
+            apps: Remote::Loaded(apps),
+            ..WorkspaceApps::default()
+        };
+        cx.notify();
+    }
+
     /// Whether `author` is the bot of one of YAPP's own apps in the open channel's
     /// workspace, as far as we know: the server says so, or it isn't. The first bot asked
     /// about fetches the workspace's apps.

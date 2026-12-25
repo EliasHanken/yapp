@@ -540,7 +540,7 @@ async fn whoever_manages_apps_can_let_it_write_later(pool: PgPool) {
     assert_eq!((app.version.as_str(), app.pending_upgrade), ("1.1.0", None));
     assert_eq!(
         post().await.status(),
-        StatusCode::OK,
+        StatusCode::CREATED,
         "with the token it has"
     );
 

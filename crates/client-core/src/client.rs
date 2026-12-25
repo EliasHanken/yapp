@@ -1030,6 +1030,7 @@ impl ClientHandle {
             server_soundboard: Default::default(),
             server_games: Default::default(),
             server_panels: Default::default(),
+            server_makes_apps: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             hosting: Default::default(),

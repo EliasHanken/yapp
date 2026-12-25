@@ -2335,6 +2335,9 @@ impl Shell {
             RunEvent::Call(user) => self.call_person(user, cx),
             // The answer is a toast, which the page would cover.
             RunEvent::Friend(action, user) => self.friend_action(*action, user.clone(), window, cx),
+            RunEvent::OpenPanel(channel, key) => {
+                self.open_panel_in(*channel, key.clone(), window, cx)
+            }
             RunEvent::EditChannel(channel) => {
                 self.open_channel_editor_for(*channel, false, window, cx)
             }

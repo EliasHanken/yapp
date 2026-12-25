@@ -116,6 +116,8 @@ pub enum RunEvent {
     TryOut(crate::trying_out::Trial),
     /// An app was added to the workspace, removed or changed (Apps).
     AppsChanged,
+    /// Go to this panel in this channel (Apps).
+    OpenPanel(ChannelId, yapp_client_core::panels::PanelKey),
     /// Open the editor of this channel.
     EditChannel(ChannelId),
     /// Make a channel here.
@@ -1433,16 +1435,19 @@ impl Paged for RunPanel {
         match self.frame.tab {
             RunPage::Roles => self.setup.roles.as_ref()?.read(cx).inner_page(),
             RunPage::Sounds => self.setup.sounds.as_ref()?.read(cx).inner_page(cx),
+            RunPage::Apps => self.setup.apps.as_ref()?.read(cx).inner_page(cx),
             _ => None,
         }
     }
 
     fn leave_inner_page(&mut self, cx: &mut Context<Self>) {
-        if self.frame.tab == RunPage::Sounds {
-            let sounds = self.setup.sounds.iter();
-            sounds.for_each(|page| page.update(cx, |page, cx| page.go_back(cx)));
-        } else if let Some(roles) = &self.setup.roles {
-            roles.update(cx, |page, cx| page.go_back(cx));
+        let setup = &self.setup;
+        match self.frame.tab {
+            RunPage::Sounds => {
+                (setup.sounds.iter()).for_each(|p| p.update(cx, |p, cx| p.go_back(cx)))
+            }
+            RunPage::Apps => (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.go_back(cx))),
+            _ => (setup.roles.iter()).for_each(|p| p.update(cx, |p, cx| p.go_back(cx))),
         }
     }
 

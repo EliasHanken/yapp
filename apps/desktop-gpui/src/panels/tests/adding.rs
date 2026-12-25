@@ -79,6 +79,7 @@ fn offered(panels: Vec<AvailablePanelDto>, left: u32) -> Offered {
     Offered {
         available: AvailablePanelsResponse { panels, left },
         apps: Vec::<WorkspaceAppDto>::new(),
+        makes: false,
     }
 }
 
@@ -104,7 +105,11 @@ impl Shell {
         let apps = panels.iter().map(|p| app_of(&p.bot, &["widgets"]));
         let apps = apps.collect();
         let available = AvailablePanelsResponse { panels, left: 5 };
-        let all = Remote::Loaded(Offered { available, apps });
+        let all = Remote::Loaded(Offered {
+            available,
+            apps,
+            makes: false,
+        });
         sheet
             .expect("open")
             .update(cx, |sheet, cx| sheet.came(all, cx))
@@ -245,6 +250,7 @@ fn served(
         workspace: yapp_domain::WorkspaceId::new(),
         way_in,
         manages_apps: false,
+        makes_apps: false,
     };
     let jobs = crate::job::Jobs::on(rt.handle());
     let (sheet, cx) = cx.add_window_view(|window, cx| {
@@ -715,5 +721,49 @@ fn what_came_of_it_is_never_guessed(_: &mut TestAppContext) {
     ] {
         let what = rt.block_on(came_of(&client, ChannelId::new(), Err::<(), _>(e)));
         assert!(format!("{what:?}").starts_with(came), "{what:?}");
+    }
+}
+
+/// Under what there is to add, and where there's nothing. A channel with no room has no use for
+/// one more.
+#[gpui::test]
+fn making_your_own_is_offered_only_to_who_may(cx: &mut TestAppContext) {
+    let (mut o, channel) = as_role(cx, Role::Owner, &["Scores"]);
+    o.shell(|s, window, cx| s.add_panel_to(channel, window, cx));
+    let days = a_bot("Days");
+    let plan = || vec![choice("Plan", &days, true)];
+    for (panels, left, makes, there) in [
+        (plan(), 3, true, true),
+        (vec![], 3, true, true),
+        (plan(), 3, false, false),
+        (vec![], 3, false, false),
+        (plan(), 0, true, false),
+    ] {
+        let what = Offered {
+            makes,
+            ..offered(panels, left)
+        };
+        told(&mut o, what);
+        assert_eq!(says(&mut o, "Make your own"), there, "{left} {makes}");
+    }
+}
+
+/// Its page is empty until a computer runs it: the one who made it gets the way to that.
+#[gpui::test]
+fn an_empty_panel_you_made_says_how_to_start_it(cx: &mut TestAppContext) {
+    let (mut o, _) = as_role(cx, Role::Owner, &["Scores"]);
+    o.shell(|s, _, _| s.client.pretend_server_makes_apps(true));
+    try_out(&mut o, "Thursday");
+    answers(&mut o, Ok(PanelAnswer::Nothing { rev: 1 }));
+    for yours in [false, true] {
+        o.shell(|s, _, cx| {
+            let bot = s.open_panel().expect("open").bot.clone();
+            let app = WorkspaceAppDto {
+                made_by_you: yours,
+                ..app_of(&bot, &["widgets"])
+            };
+            s.pretend_workspace_apps(vec![app], cx);
+        });
+        assert_eq!(says(&mut o, "How to start it"), yours);
     }
 }

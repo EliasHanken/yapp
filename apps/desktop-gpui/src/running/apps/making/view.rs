@@ -1,0 +1,406 @@
+//! How "Make your own" looks: what it's to be, then the three steps that get it going.
+
+use gpui::{
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
+};
+
+use super::line::{self, System};
+use super::{Asked, Code, Making, Say, Start, Step};
+use crate::form;
+use crate::icons::{Icon, icon};
+use crate::rich_text::MONO;
+use crate::segmented::{segment, segmented};
+use crate::settings::helper_text;
+use crate::theme::Theme;
+use crate::ui::button::{primary_button, secondary_button};
+use crate::ui::check_box::check_row;
+use crate::ui::in_view::in_view;
+use crate::ui::problem::problem;
+
+/// What lets a bot write in the chat, by the one name it has: here, on the app's card, and in
+/// what the helper on their computer says when it's off.
+pub(in crate::running::apps) const WRITES: &str = "Write messages in the chat";
+
+/// As wide as words are read well.
+const WIDTH: f32 = 520.0;
+/// A step's number, or its tick.
+const MARK: f32 = 20.0;
+
+impl Render for Making {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.keys_here) {
+            window.focus(&self.focus, cx);
+        }
+        let t = self.theme;
+        let parts = match &self.step {
+            Step::Say(say) => self.render_say(say, window, cx),
+            Step::Start(start) => self.render_start(start, cx),
+        };
+        div()
+            .id("making")
+            .track_focus(&self.focus)
+            .role(Role::Group)
+            .aria_label(self.title())
+            .max_w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap(Theme::space(4))
+            .text_size(px(t.size.small))
+            .children(parts)
+    }
+}
+
+impl Making {
+    // ---- what it's to be -----------------------------------------------------------
+
+    fn render_say(&self, say: &Say, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme;
+        let place = say.place();
+        let private = place.filter(|place| place.private).map(|place| {
+            helper_text(
+                format!("It gets to see {}, to show its panel there.", place.name),
+                &t,
+            )
+        });
+        let name = div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(form::field("What's it called?", &say.name, &t, window, cx))
+            .child(helper_text("The name on its tab.", &t));
+        let place = div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(label("Where does it go?", &t))
+            .child(say.picker.clone())
+            .children(private);
+        let writes = check_row("making-writes", WRITES, say.writes, &t)
+            .debug_selector(|| "making-writes".into())
+            .on_click(cx.listener(|this, _, _, cx| this.flip_writes(cx)));
+        let button = match self.is_asking() {
+            true => "Making it…",
+            false => "Make it",
+        };
+        let button = primary_button("making-make", button, !self.is_asking(), &t)
+            .debug_selector(|| "making-make".into())
+            .on_click(cx.listener(|this, _, _, cx| this.make(cx)));
+        vec![
+            helper_text(
+                "You say what it should show, an AI you already use writes it, and a computer of \
+                 yours keeps it going. You don't need to know how to code.",
+                &t,
+            )
+            .into_any_element(),
+            in_view("making-name-part", name).into_any_element(),
+            in_view("making-place-part", place).into_any_element(),
+            in_view("making-system-part", self.render_system(cx)).into_any_element(),
+            in_view("making-writes-part", writes).into_any_element(),
+            in_view(
+                "making-end-part",
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(Theme::space(3))
+                    .child(
+                        div()
+                            .text_color(t.colors.muted)
+                            .child(self.what_it_gets(say, cx)),
+                    )
+                    .children(self.problem.clone().map(|why| problem(why, &t)))
+                    .child(button),
+            )
+            .into_any_element(),
+        ]
+    }
+
+    /// Which kind of computer keeps it going.
+    fn render_system(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let choices = System::ALL.map(|system| {
+            segment(system.label(), system.label(), self.system == system, &t).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.system = system;
+                    cx.notify();
+                }),
+            )
+        });
+        let name = "Which computer keeps it going?";
+        div()
+            .flex()
+            .flex_col()
+            .gap(Theme::space(1))
+            .child(label(name, &t))
+            .child(segmented("making-system", name, &t).children(choices))
+            .child(helper_text(
+                "This one is fine to start with. While it sleeps or is off, the panel goes quiet.",
+                &t,
+            ))
+    }
+
+    /// What pressing the button does, in words that follow what's chosen.
+    pub(super) fn what_it_gets(&self, say: &Say, cx: &gpui::App) -> String {
+        let name = say.name.read(cx).text().trim().to_owned();
+        let called = match name.is_empty() {
+            true => String::new(),
+            false => format!(" called {name}"),
+        };
+        let may = match say.writes {
+            true => {
+                "It can show panels and write messages in the channels it can see. It can't read \
+                 messages."
+            }
+            false => {
+                "It can show panels in the channels it can see. It can't read or write messages."
+            }
+        };
+        format!("This adds a bot{called} to {}. {may}", self.workspace_name)
+    }
+
+    // ---- getting it going ----------------------------------------------------------
+
+    fn render_start(&self, start: &Start, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme;
+        if start.asked == Asked::Gone {
+            let gone = format!("{} isn't here any more.", start.name);
+            return vec![status("making-gone", gone).into_any_element()];
+        }
+        let code = start.code_now();
+        let linked = matches!(code, Code::Linked(_) | Code::Used(_));
+        let runs = start.runs_on().is_some();
+        let away = (start.asked == Asked::NoAnswer).then(|| {
+            let line = "Can't reach the server now. This goes on once it's back.".to_owned();
+            status("making-away", line)
+                .text_color(t.colors.muted)
+                .into_any_element()
+        });
+        let tell = div().child(
+            "Tell it what the panel should show, and how it finds that out. It makes a folder with \
+             two files in it.",
+        );
+        let steps = [
+            (1, "Have your AI write it".to_owned(), linked, tell),
+            (2, "Start it".to_owned(), linked, self.render_line(code, cx)),
+            (3, self.see_it(start), runs, self.render_running(start, cx)),
+        ];
+        let steps = steps.map(|(n, title, done, body)| {
+            in_view(("making-step", n), step(n, title, done, body, &t)).into_any_element()
+        });
+        away.into_iter()
+            .chain(steps)
+            .chain(
+                (self.problem.clone())
+                    .map(|why| in_view("making-problem", problem(why, &t)).into_any_element()),
+            )
+            .collect()
+    }
+
+    /// The line that links a computer and starts the program there, and what became of its code.
+    fn render_line(&self, code: Code<'_>, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let body = div().flex().flex_col().items_start().gap(Theme::space(2));
+        let where_to = |what: &str| {
+            format!(
+                "Open {} in that folder and paste {what}. Not sure how? Your AI can tell you.",
+                self.system.terminal()
+            )
+        };
+        match code {
+            Code::Waits(until) => {
+                let Some(line) = self.line() else {
+                    let why = "This server sent something that doesn't belong in a terminal.";
+                    return body.child(problem(why, &t));
+                };
+                let copied = matches!(&self.step, Step::Start(start) if start.copied);
+                let copy = if copied { "Copied" } else { "Copy the line" };
+                body.child(self.render_system(cx))
+                    .child(where_to("this line"))
+                    .child(line_box("making-line", line, &t))
+                    .child(
+                        buttons()
+                            .child(
+                                primary_button("making-copy", copy, true, &t)
+                                    .debug_selector(|| "making-copy".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_line(cx))),
+                            )
+                            .child(self.render_new_code(cx)),
+                    )
+                    .child(helper_text(
+                        format!("The code in it works once, until {}.", self.clock(until)),
+                        &t,
+                    ))
+                    .child(helper_text(
+                        "This runs what your AI wrote on this computer. Start only what you asked \
+                         for.",
+                        &t,
+                    ))
+            }
+            Code::None => body
+                .child("A code links the computer that keeps it going.")
+                .child(self.render_new_code(cx)),
+            Code::Over => body
+                .child(status(
+                    "making-code",
+                    "The code ran out. Make a new one.".to_owned(),
+                ))
+                .child(self.render_new_code(cx)),
+            Code::Used(computer) => body
+                .child(status(
+                    "making-code",
+                    format!(
+                        "The code was used, by {} at {}. Not your computer? Make a new code and \
+                         start it again: that ends the other one.",
+                        computer.name,
+                        self.clock(computer.linked_at)
+                    ),
+                ))
+                .child(self.render_new_code(cx)),
+            Code::Linked(computer) => body
+                .child(format!(
+                    "It's linked to {}. To start it there again: {}",
+                    computer.name,
+                    where_to("this")
+                ))
+                .child(line_box("making-again", line::again(), &t))
+                .child("To move it to another computer, make a code. That ends the other one.")
+                .child(self.render_new_code(cx)),
+        }
+    }
+
+    fn render_new_code(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let waits = self.is_asking();
+        secondary_button("making-new-code", "New code", &self.theme)
+            .debug_selector(|| "making-new-code".into())
+            .when(waits, |d| d.opacity(0.6).cursor_default())
+            .on_click(cx.listener(|this, _, _, cx| this.new_code(cx)))
+    }
+
+    /// "See it in #volleyball", where that's known.
+    fn see_it(&self, start: &Start) -> String {
+        let there = start.link.as_ref().and_then(|link| link.panel.as_ref());
+        match there.and_then(|there| self.name_of(there.channel_id)) {
+            Some(place) => format!("See it in {place}"),
+            None => "See it".to_owned(),
+        }
+    }
+
+    fn render_running(&self, start: &Start, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let line = match start.runs_on() {
+            Some(computer) => format!("It's running on {}.", computer.name),
+            None => "Waiting for it to start…".to_owned(),
+        };
+        let there = start.link.as_ref().is_some_and(|link| link.panel.is_some());
+        let open = (there && start.runs_on().is_some()).then(|| {
+            primary_button("making-open", "Open it", true, &t)
+                .debug_selector(|| "making-open".into())
+                .on_click(cx.listener(|this, _, _, cx| this.open(cx)))
+        });
+        let note = match there {
+            true => "Only you see it until you show it to everyone.",
+            false => "Its panel is in no channel now. Add it from a channel's Details.",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(status("making-running", line))
+            .children(open)
+            .child(helper_text(note, &t))
+    }
+}
+
+/// A step: its number, or a tick once it's done, what it is, and what to do.
+fn step(n: usize, title: String, done: bool, body: Div, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    let mark = div()
+        .flex_none()
+        .size(px(MARK))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(t.size.caption))
+        .font_weight(FontWeight::SEMIBOLD)
+        .map(|d| match done {
+            true => d
+                .bg(c.accent_strong)
+                .child(icon(Icon::Check, 12.0, c.on_strong)),
+            false => d
+                .border_1()
+                .border_color(c.line)
+                .text_color(c.muted)
+                .child(n.to_string()),
+        });
+    let said = match done {
+        true => format!("Step {n}, done: {title}"),
+        false => format!("Step {n}: {title}"),
+    };
+    div()
+        .id(("making-step", n))
+        .role(Role::Group)
+        .aria_label(SharedString::from(said))
+        .flex()
+        .gap(Theme::space(3))
+        .child(mark)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(Theme::space(2))
+                .child(
+                    div()
+                        .text_size(px(t.size.body))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(body),
+        )
+}
+
+/// A line to paste into a terminal, all of it to be seen.
+fn line_box(id: &'static str, line: String, t: &Theme) -> Stateful<Div> {
+    let c = t.colors;
+    let line = SharedString::from(line);
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Label)
+        .aria_label(line.clone())
+        .w_full()
+        .px(Theme::space(3))
+        .py(Theme::space(2))
+        .rounded(px(t.radius.md))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.sidebar)
+        .font_family(MONO)
+        .child(line)
+}
+
+/// A line that a screen reader is told of when it changes.
+fn status(id: &'static str, line: String) -> Stateful<Div> {
+    let line = SharedString::from(line);
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(line.clone())
+        .child(line)
+}
+
+fn label(text: &'static str, t: &Theme) -> Div {
+    div()
+        .text_size(px(t.size.small))
+        .font_weight(FontWeight::MEDIUM)
+        .child(text)
+}
+
+fn buttons() -> Div {
+    div().flex().flex_wrap().gap(Theme::space(2))
+}
