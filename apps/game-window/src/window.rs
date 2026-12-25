@@ -305,6 +305,15 @@ impl Page {
         self.locks.mute(self.inside.is_some() && !seen);
     }
 
+    /// Somebody asked for its window. The trial only says so: somebody else may be typing.
+    fn to_the_front(&self, quiet: bool) {
+        if !quiet {
+            self.window.focus_window();
+        }
+        #[cfg(feature = "trial")]
+        crate::trial::line("trial to-the-front");
+    }
+
     fn put_away(&self) -> bool {
         self.inside.is_some() && !self.hands.shown()
     }
@@ -524,7 +533,7 @@ impl Shown {
             // Inside the app there's no window to show.
             Ask::Show if page.inside.is_none() => {
                 page.window.set_minimized(false);
-                page.window.focus_window();
+                page.to_the_front(self.limits.quiet);
             }
             Ask::Out => self.go_out(None),
             Ask::In(place) => self.go_in(place),
@@ -598,15 +607,13 @@ impl Shown {
             locks::in_dock(true);
         }
         page.locks.show_unasked();
-        let Some(why) = why else {
-            if !quiet {
-                page.window.focus_window();
+        match why {
+            Some(why) => not_inside(why),
+            None => {
+                page.to_the_front(quiet);
+                say(Tell::OwnWindow);
             }
-            #[cfg(feature = "trial")]
-            crate::trial::line("trial to-the-front");
-            return say(Tell::OwnWindow);
-        };
-        not_inside(why);
+        }
     }
 
     /// Tell the app the number of the game's picture, now and when it changes; and give up on
