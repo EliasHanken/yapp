@@ -227,7 +227,7 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
             self_deaf: ticket.telling.sent.self_deaf,
             sharing: sh.calls.share_going_on(),
         };
-        let offers = sh.calls.direct_offers();
+        let asked = sh.calls.seat_asked();
         match sh.api.reclaim_voice(channel, &req).await {
             Ok(back) => {
                 learn_unknown(&sh, back.states.iter().map(|s| s.user_id));
@@ -237,7 +237,7 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
                 expire_echoes_later(&sh);
                 voice_changed(&sh);
                 // What the server offered before it restarted is over.
-                sh.calls.direct_with_seat(channel, back.direct, offers);
+                sh.calls.direct_with_seat(channel, back.direct, asked);
                 // Left while asking, with the gateway's word on the seat here already.
                 give_up_seat(&sh);
                 // Changed while asking.
