@@ -1,11 +1,15 @@
-//! A join the app gave up on ("couldn't join") may still have got the seat: the server's
-//! answer was lost, or is late. Nothing opens by itself then, and the seat is given back.
-//! Whatever you press meanwhile still counts.
+//! A join that failed ("couldn't join") may still have got the seat: the server's answer was
+//! lost, and its word on the seat is late. Nothing opens by itself then, and the seat is given
+//! back. Whatever you press meanwhile still counts.
+//!
+//! Here an answer is lost with its connection, once the server has done what was asked. An app
+//! that gives up after a moment would do too, but on a slow computer it also gives up on what
+//! should work.
 
 use super::*;
 
-/// alice's app gives up on an answer after this.
-const GIVES_UP: Duration = Duration::from_secs(1);
+/// Something is on its way for this long.
+const ON_ITS_WAY: Duration = Duration::from_millis(250);
 
 struct Late {
     env: Env,
@@ -25,7 +29,6 @@ async fn late(pool: PgPool) -> Late {
     let engine = Arc::new(FakeEngine::default());
     let config = ClientConfig {
         call_engine: Some(engine.clone()),
-        request_timeout: GIVES_UP,
         ..env.config(origin, "laptop")
     };
     let alice = ClientHandle::login(config, "alice", PW, None)
@@ -35,8 +38,6 @@ async fn late(pool: PgPool) -> Late {
     support::back_online(&[&alice, &bob]).await;
     let lounge = voice_channel(&env, &alice).await;
     let studio = voice_channel_called(&env, &alice, "studio").await;
-    // What the app still asks about them would give up too, and its gateway start again.
-    a_while().await;
     Late {
         env,
         way,
@@ -46,6 +47,11 @@ async fn late(pool: PgPool) -> Late {
         lounge,
         studio,
     }
+}
+
+/// How the app asks to join `room`, up to what comes after the path.
+fn join_request(room: ChannelId) -> String {
+    format!("PUT /v1/channels/{room}/voice ")
 }
 
 impl Late {
@@ -63,11 +69,51 @@ impl Late {
         self.way.set_holding_downstream(false);
     }
 
-    /// alice presses Join on the lounge, gets the seat, and is told that it failed.
+    /// alice presses Join on the lounge, gets the seat, and is told that it failed. The word on
+    /// the seat waits.
     async fn couldnt_join(&self) {
         self.hold();
-        assert!(self.alice.join_voice(self.lounge).await.is_err());
-        assert_eq!(self.seat(), Some(self.lounge), "it did get there");
+        self.couldnt_join_in(self.lounge).await;
+    }
+
+    /// [`Self::couldnt_join`] in `room`, with what waits already waiting.
+    async fn couldnt_join_in(&self, room: ChannelId) {
+        let joined = join_soon(&self.alice, room);
+        self.lose_the_held_answer(&join_request(room)).await;
+        assert_eq!(self.seat(), Some(room), "it did get there");
+        let joined = joined.await.unwrap();
+        assert!(matches!(joined, Err(ClientError::Network(_))), "{joined:?}");
+    }
+
+    /// The answer to `request` won't come, whether the server has one yet or not, and the app
+    /// knows.
+    async fn lose_the_answer(&self, request: &str) {
+        let cut = || self.way.cut_unanswered(request);
+        assert!(eventually(T, cut).await, "never asked: {request}");
+    }
+
+    /// [`Self::lose_the_answer`], once the server has done it and answered, with that held back.
+    async fn lose_the_held_answer(&self, request: &str) {
+        let held = || self.way.holds_answer(request);
+        assert!(eventually(T, held).await, "never answered: {request}");
+        self.lose_the_answer(request).await;
+    }
+
+    /// alice joins `room`, which works. If not: whether the server was asked, and how long ago.
+    async fn joins(&self, room: ChannelId) {
+        let join = join_request(room);
+        let (before, from) = (self.way.asked_for(&join), std::time::Instant::now());
+        if let Err(e) = self.alice.join_voice(room).await {
+            let asked = self.way.asked_for(&join) - before;
+            let (took, seat) = (from.elapsed(), self.seat());
+            panic!("{e:?} after {took:?}, asked {asked} times, her seat: {seat:?}");
+        }
+    }
+
+    /// alice's app has the server's word that she's in `room`.
+    async fn hears_of_the_seat(&self, room: ChannelId) {
+        let here = || async { self.alice.voice_here() == Some(room) };
+        assert!(eventually(T, here).await, "no word on the seat");
     }
 
     /// Nobody has alice in the lounge any more, and her app opened nothing.
@@ -110,7 +156,7 @@ async fn a_seat_given_after_couldnt_join_opens_nothing(pool: PgPool) {
     l.release();
     l.given_back().await;
 
-    l.alice.join_voice(l.lounge).await.unwrap();
+    l.joins(l.lounge).await;
     l.stays_in(l.lounge).await;
 }
 
@@ -126,7 +172,7 @@ async fn nor_when_the_connection_was_cut_and_made_again(pool: PgPool) {
     support::back_online(&[&l.alice]).await;
     l.given_back().await;
 
-    l.alice.join_voice(l.lounge).await.unwrap();
+    l.joins(l.lounge).await;
     l.stays_in(l.lounge).await;
 }
 
@@ -149,7 +195,10 @@ async fn the_seat_is_given_back_until_the_server_has_it(pool: PgPool) {
 async fn a_seat_that_came_in_time_counts_without_the_answer(pool: PgPool) {
     let l = late(pool).await;
     let held = slow_after_the_seat(&l).await;
-    let joined = l.alice.join_voice(l.lounge).await;
+    let joining = join_soon(&l.alice, l.lounge);
+    l.hears_of_the_seat(l.lounge).await;
+    l.lose_the_answer(&join_request(l.lounge)).await;
+    let joined = joining.await.unwrap();
     assert_eq!(l.seat(), Some(l.lounge));
     held.commit().await.unwrap();
     joined.unwrap();
@@ -160,7 +209,11 @@ async fn a_seat_that_came_in_time_counts_without_the_answer(pool: PgPool) {
 async fn and_joined_muted_it_stays_muted(pool: PgPool) {
     let l = late(pool).await;
     let held = slow_after_the_seat(&l).await;
-    let joined = l.alice.join_voice_muted(l.lounge).await;
+    let lost = async {
+        l.hears_of_the_seat(l.lounge).await;
+        l.lose_the_answer(&join_request(l.lounge)).await;
+    };
+    let (joined, ()) = tokio::join!(l.alice.join_voice_muted(l.lounge), lost);
     held.commit().await.unwrap();
     joined.unwrap();
     assert!(state_becomes(&l.alice, CallState::Connected).await);
@@ -185,7 +238,7 @@ async fn joining_again_before_the_late_word_counts(pool: PgPool) {
     let l = late(pool).await;
     l.couldnt_join().await;
     let again = join_soon(&l.alice, l.lounge);
-    tokio::time::sleep(GIVES_UP / 4).await;
+    tokio::time::sleep(ON_ITS_WAY).await;
     l.release();
     again.await.unwrap().unwrap();
     l.stays_in(l.lounge).await;
@@ -200,7 +253,7 @@ async fn joining_again_right_after_the_late_word_counts(pool: PgPool) {
         l.couldnt_join().await;
         l.release();
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        l.alice.join_voice(l.lounge).await.unwrap();
+        l.joins(l.lounge).await;
         l.stays_in(l.lounge).await;
         l.alice.leave_voice().await.unwrap();
         let out = || async { l.seat().is_none() && l.alice.call_state() == CallState::Idle };
@@ -216,7 +269,7 @@ async fn joining_elsewhere_counts(pool: PgPool) {
     for (n, room) in [l.studio, dm].into_iter().enumerate() {
         l.couldnt_join().await;
         let elsewhere = join_soon(&l.alice, room);
-        tokio::time::sleep(GIVES_UP / 4).await;
+        tokio::time::sleep(ON_ITS_WAY).await;
         l.release();
         elsewhere.await.unwrap().unwrap();
         l.stays_in(room).await;
@@ -230,9 +283,7 @@ async fn joining_elsewhere_counts(pool: PgPool) {
 async fn two_failed_joins_open_nothing(pool: PgPool) {
     let l = late(pool).await;
     l.couldnt_join().await;
-    let second = l.alice.join_voice(l.studio).await;
-    assert!(matches!(second, Err(ClientError::Network(_))), "{second:?}");
-    assert_eq!(l.seat(), Some(l.studio));
+    l.couldnt_join_in(l.studio).await;
     l.release();
     l.given_back().await;
 }
@@ -241,13 +292,18 @@ async fn two_failed_joins_open_nothing(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn leaving_one_room_on_the_way_to_another_is_leaving_both(pool: PgPool) {
     let l = late(pool).await;
-    l.alice.join_voice(l.studio).await.unwrap();
+    l.joins(l.studio).await;
     l.stays_in(l.studio).await;
     l.hold();
     let joining = join_soon(&l.alice, l.lounge);
     let there = || async { l.seat() == Some(l.lounge) };
     assert!(eventually(T, there).await);
-    let leaving = l.alice.leave_voice().await;
+    let lost = async {
+        l.lose_the_held_answer(&join_request(l.lounge)).await;
+        l.lose_the_held_answer("DELETE /v1/voice ").await;
+    };
+    // She leaves first: it waits its turn behind the join.
+    let (leaving, ()) = tokio::join!(l.alice.leave_voice(), lost);
     assert!(leaving.is_err() && joining.await.unwrap().is_err());
     l.release();
     let out = || async { l.seat().is_none() };
@@ -262,7 +318,7 @@ async fn leaving_one_room_on_the_way_to_another_is_leaving_both(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn from_another_call_a_late_seat_is_muted(pool: PgPool) {
     let l = late(pool).await;
-    l.alice.join_voice(l.studio).await.unwrap();
+    l.joins(l.studio).await;
     l.stays_in(l.studio).await;
     l.couldnt_join().await;
     assert_eq!(l.alice.voice_here(), Some(l.studio));
@@ -288,7 +344,7 @@ async fn a_mute_pressed_after_couldnt_join_stays(pool: PgPool) {
     l.given_back().await;
     assert!(l.alice.voice_choice().self_mute);
 
-    l.alice.join_voice(l.lounge).await.unwrap();
+    l.joins(l.lounge).await;
     assert!(state_becomes(&l.alice, CallState::Connected).await);
     assert!(never_sent(&l.engine));
 }
@@ -364,8 +420,10 @@ async fn a_late_seat_is_given_back_when_the_next_join_fails_too(pool: PgPool) {
         .await
         .unwrap();
     let on_her_way = async {
-        tokio::time::sleep(GIVES_UP / 4).await;
+        tokio::time::sleep(ON_ITS_WAY).await;
         l.release();
+        tokio::time::sleep(ON_ITS_WAY).await;
+        l.lose_the_answer(&join_request(l.studio)).await;
     };
     let (joined, ()) = tokio::join!(l.alice.join_voice(l.studio), on_her_way);
     assert!(joined.is_err());
@@ -377,7 +435,7 @@ async fn a_late_seat_is_given_back_when_the_next_join_fails_too(pool: PgPool) {
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_failed_join_of_your_own_room_keeps_you_there(pool: PgPool) {
     let l = late(pool).await;
-    l.alice.join_voice(l.lounge).await.unwrap();
+    l.joins(l.lounge).await;
     l.stays_in(l.lounge).await;
     l.couldnt_join().await;
     l.release();
@@ -389,7 +447,7 @@ async fn a_failed_join_of_your_own_room_keeps_you_there(pool: PgPool) {
 async fn a_call_taken_over_by_your_phone_can_be_muted_from_the_laptop(pool: PgPool) {
     let l = late(pool).await;
     let phone = device(&l.env, "alice", "phone", &Arc::default()).await;
-    l.alice.join_voice(l.lounge).await.unwrap();
+    l.joins(l.lounge).await;
     l.stays_in(l.lounge).await;
     phone.join_voice(l.lounge).await.unwrap();
     assert!(state_becomes(&phone, CallState::Connected).await);

@@ -333,6 +333,10 @@ pub const LINES: &str = "lines.v1";
 /// ask for such lines. No bot finds it in `features` before the app can show them.
 pub const LINES_LIVE: &str = "lines.live.v1";
 
+/// Charts on panels ([`crate::chart`]). An older server refuses a page with one, so a bot
+/// looks for this in `features` of `GET /v1/bot/me` first.
+pub const PANEL_CHARTS: &str = "chart.v1";
+
 /// The server makes an app for someone who has no manifest, and a code links the computer that
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
@@ -399,6 +403,7 @@ pub const FEATURES: &[&str] = &[
     GAMES_TOGETHER,
     LINES,
     LINES_LIVE,
+    PANEL_CHARTS,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

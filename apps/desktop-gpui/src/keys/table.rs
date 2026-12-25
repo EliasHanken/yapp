@@ -419,6 +419,12 @@ pub const SOUNDS: Key = Key::new(
 )
 .on_sheet(Sheet::Call, 7);
 
+/// A tile popped out of your call, once a click or the search gave it the keyboard
+/// (`pop_out/tile.rs`).
+pub const TILE_BACK: Key = Key::heard(&["escape"], "A popped-out tile back into the call");
+pub const TILE_LARGER: Key = Key::heard(&["+", "="], "A popped-out tile larger");
+pub const TILE_SMALLER: Key = Key::heard(&["-"], "A popped-out tile smaller");
+
 const IN_A_CALL: &[Key] = &[
     MUTE,
     DEAFEN,
@@ -427,6 +433,9 @@ const IN_A_CALL: &[Key] = &[
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,
+    TILE_BACK,
+    TILE_LARGER,
+    TILE_SMALLER,
     Key::new(
         &["down"],
         "The choices of a button, in a call's bar",
@@ -783,6 +792,11 @@ const fn in_events(keys: &'static [&'static str], does: &'static str, action: su
     Key::new(keys, does, channel_events::LIST_CONTEXT, action)
 }
 
+/// A chart on a panel.
+const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, panels::CHART_CONTEXT, action)
+}
+
 /// A month to pick a day in.
 const fn in_month(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, day_grid::KEY_CONTEXT, action)
@@ -892,6 +906,13 @@ const USUAL_IN_LISTS: &[Key] = &[
         channel_events::PAGE_CONTEXT,
         || Box::new(channel_events::BackToEvents),
     ),
+    in_chart(&["left"], "The step before", || {
+        Box::new(panels::StepBefore)
+    })
+    .goes_on(),
+    in_chart(&["right"], "The step after", || Box::new(panels::StepAfter)).goes_on(),
+    in_chart(&["home"], "The first step", || Box::new(panels::FirstStep)),
+    in_chart(&["end"], "The last step", || Box::new(panels::LastStep)),
     in_month(&["left"], "The day before", || {
         Box::new(day_grid::DayBefore)
     })

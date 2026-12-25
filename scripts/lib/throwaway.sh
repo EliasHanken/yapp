@@ -32,7 +32,16 @@ mkdir -p "$dir"
 
 # What process $1 was started as, letters like ë included.
 command_of() {
-  local letters=C.UTF-8
+  local letters=C.UTF-8 words=()
+  # Git Bash's ps can't say it, and its /proc has the program itself as D:\a\b.exe there,
+  # but as /d/a/b in a file of its own.
+  if [[ "$(uname)" == MINGW* || "$(uname)" == MSYS* ]]; then
+    [[ -n "$1" && -r "/proc/$1/cmdline" ]] || return 1
+    mapfile -d '' -t words <"/proc/$1/cmdline"
+    words[0]="$(cat "/proc/$1/exename")"
+    echo "${words[*]}"
+    return
+  fi
   [[ "$(uname)" != Darwin ]] || letters=en_US.UTF-8
   LC_ALL="$letters" ps -ww -o command= -p "$1" 2>/dev/null
 }

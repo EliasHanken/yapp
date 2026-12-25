@@ -83,6 +83,9 @@ pub enum PersonAction {
     MuteForMe(bool),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
+    /// Their tile of your call into a small window over other apps, or back.
+    PopOut,
+    PutBack,
 }
 
 /// How else than by writing you can talk to someone now.
@@ -299,6 +302,8 @@ enum Group {
     Everyday,
     /// Only for you: how you hear them.
     Hearing,
+    /// Only for you: where their tile of your call is.
+    Tile,
     /// For everyone: what a host does.
     Voice,
     Moderation,
@@ -315,6 +320,7 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::Join(_)
         | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
+        PersonAction::PopOut | PersonAction::PutBack => Group::Tile,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
@@ -332,6 +338,8 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
+        PersonAction::PutBack => (Icon::PutBack, "Put back in the call"),
         PersonAction::Join(_) => {
             return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
         }

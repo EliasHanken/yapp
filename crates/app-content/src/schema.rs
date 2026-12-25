@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use yapp_protocol::lines::{Ink, LINE_CHARS, LINES, SHEETS};
 
 use crate::blocks::{self, BLOCKS, Block, Field, Holds};
+use crate::chart::{LARGEST, POINTS, SERIES};
 use crate::text::{CUSTOM_ID_CHARS, TEXT_CHARS};
 use crate::tree::{PEOPLE, ROWS};
 
@@ -35,7 +36,7 @@ const ANY: &str = "block";
 const IN_LIST: &str = "block_in_list";
 
 /// Blocks that can't stand in a list.
-const ON_THE_PAGE_ONLY: &[&str] = &["rows", "lines"];
+const ON_THE_PAGE_ONLY: &[&str] = &["rows", "lines", "chart"];
 
 fn to(def: &str) -> Value {
     json!({ "$ref": format!("#/$defs/{def}") })
@@ -51,6 +52,12 @@ fn block(block: &Block) -> Value {
             rows["items"]["anyOf"] = json!([{ "required": ["title"] }, { "required": ["person"] }]);
         }
         "lines" => said["properties"]["sheets"]["maxItems"] = SHEETS.into(),
+        "chart" => {
+            let series = &mut said["properties"]["series"];
+            (series["minItems"], series["maxItems"]) = (SERIES.0.into(), SERIES.1.into());
+            let values = &mut series["items"]["properties"]["values"];
+            (values["minItems"], values["maxItems"]) = (POINTS.0.into(), POINTS.1.into());
+        }
         "list" => said["properties"]["items"]["items"] = to(IN_LIST),
         "people" => {
             said["properties"]["ids"]["minItems"] = 1.into();
@@ -85,6 +92,12 @@ fn object(fields: &[Field], kind: Option<&str>) -> Value {
     })
 }
 
+/// A number as large as may be shown, `kind` being the types it may have.
+fn amount(kind: impl Into<Value>) -> Value {
+    let most = LARGEST as i64;
+    json!({ "type": kind.into(), "minimum": -most, "maximum": most })
+}
+
 fn holds(holds: &Holds) -> Value {
     match holds {
         Holds::Line(most) => json!({ "type": "string", "minLength": 1, "maxLength": most }),
@@ -96,6 +109,8 @@ fn holds(holds: &Holds) -> Value {
             json!({ "type": "integer", "minimum": least, "maximum": most })
         }
         Holds::YesOrNo => json!({ "type": "boolean" }),
+        Holds::Amount => amount("number"),
+        Holds::Amounts => json!({ "type": "array", "items": amount(["number", "null"]) }),
         Holds::Time => json!({ "type": "string", "format": "date-time" }),
         Holds::Person | Holds::Channel => json!({ "type": "string", "format": "uuid" }),
         Holds::People => json!({

@@ -31,7 +31,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | | Invite people ✅ | who may invite; anyone in a private channel | Opens the invite with this channel picked; in a private channel, adds people to it |
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
-| Settings | Edit channel ✅ (name ✅, topic ✅) | admins | Opens the channel's details |
+| Settings | Edit channel ✅ (name ✅, topic ✅, slow mode ✅) | admins; moderators for the slow mode | Opens the channel's details. A moderator finds only the slow mode there |
 | | Add a panel… ✅ | admins, on a server with panels | A bot's page beside the chat |
 | | Who's kept out… ✅ | who may keep people out of a channel | |
 | | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
@@ -46,7 +46,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | Topic | admins (and members if the admin allows it) | ✅ for admins; letting members is to build |
 | Who can see it: everyone, or only some roles and people | admins | ✅ on Who can see and use it, with `channel.access.v1`; older servers set it at creation only |
 | Who may post: everyone, or only some roles (announcements) | admins | ✅ on Who can see and use it, with `channel.access.v1` |
-| Slow mode: one message per 5 s up to 6 h per person | admins, moderators | ✅ Moderators don't see Edit channel in the menu yet: they get to it from the Ctrl+J / ⌘J palette |
+| Slow mode: one message per 5 s up to 6 h per person | admins, moderators | ✅ |
 | Your notify level | you | ✅ |
 | Your mute | you | ✅ |
 
@@ -62,7 +62,7 @@ Right-click on the voice channel in the sidebar ✅ or its name in the header �
 | | Invite people ✅ | who may invite; anyone in a private one | |
 | | Mute the chat | everyone | The voice channel's text, not the call |
 | Copy | Copy link to the call ✅ | everyone | Opens the app and asks before joining (as invites do ✅); opening comes next |
-| Settings | Edit voice channel ✅ | admins | |
+| Settings | Edit voice channel ✅ | admins; moderators for the slow mode | As for a text channel |
 | | Who's kept out… ✅ | who may keep people out of a channel | |
 | | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Leave the channel ✅ | members of a private one | Asks |
@@ -95,10 +95,15 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
+| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, and Put back at every size; a share's tile has a Pop out button until tiles get menus of their own. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
 | | Focus on their screen share | everyone, while they share | A press on the share's tile does it |
 | Danger | Move to ✅ (a voice room) | who may move people | |
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
 | | Disconnect… ✅ | who may disconnect people | Asks |
+
+From their tile or face on the stage, the menu ends with a line that isn't an action ✅: how long their voice takes to reach you and how good the connection is ("60 ms, a good connection"), or your round trip on your own.
+
+Your own share, while you've hidden it from yourself, stays on the stage as a grey tile. Right-click on it, or the Menu key: ✅ Show · ✅ Stop sharing, the same two as its buttons.
 
 ## Person (sidebar, member list, a message's name or avatar)
 

@@ -384,15 +384,13 @@ impl WorkspaceAiToolsPage {
         let t = self.theme;
         let c = t.colors;
         let token = &member.token;
+        let whose = format!("{}'s token “{}”", member.user.display_name, token.name);
         let used = last_used(&self.tz, token);
         let revoke = member.clone();
         card(&t)
             .id(("workspace-ai-token", ix))
             .role(Role::ListItem)
-            .aria_label(SharedString::from(format!(
-                "{}'s token “{}”, last used {used}",
-                member.user.display_name, token.name
-            )))
+            .aria_label(SharedString::from(format!("{whose}, last used {used}")))
             .child(
                 div()
                     .flex()
@@ -426,9 +424,11 @@ impl WorkspaceAiToolsPage {
             )
             .child(
                 div().flex().justify_end().child(
-                    danger_button(("workspace-ai-revoke", ix), "Revoke", &t).on_click(
-                        cx.listener(move |this, _, _, cx| this.ask_to_revoke(&revoke, cx)),
-                    ),
+                    danger_button(("workspace-ai-revoke", ix), "Revoke", &t)
+                        .aria_label(SharedString::from(format!("Revoke {whose}")))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.ask_to_revoke(&revoke, cx)),
+                        ),
                 ),
             )
     }

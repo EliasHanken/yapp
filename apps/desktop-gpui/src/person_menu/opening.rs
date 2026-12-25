@@ -18,6 +18,7 @@ use super::{
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
 use crate::person_volume::volume_actions;
+use crate::pop_out::Target;
 use crate::profile_card::Opener;
 use crate::sections::Part;
 use crate::shell::Shell;
@@ -235,6 +236,8 @@ impl Shell {
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Call => self.call_person(&user, cx),
+            PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
+            PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
             PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
@@ -433,6 +436,17 @@ impl Shell {
             && (!target.from_card || room == self.client.my_voice_channel())
     }
 
+    /// How the connection of someone on your call's stage is, for the end of the menu
+    /// their tile opens.
+    fn connection_line(&self, target: &PersonMenuTarget) -> Option<String> {
+        let on_a_tile = matches!(target.place, MenuPlace::Window | MenuPlace::Stage(_));
+        if !on_a_tile || target.from_card || target.workspace.is_some() {
+            return None;
+        }
+        let connection = self.call_figures.stage.as_ref()?.of(target.user.id)?;
+        Some(connection.figure.in_menu())
+    }
+
     /// The open menu, if it hangs from `place` (a sidebar row must be `relative`).
     pub(crate) fn render_person_menu(
         &self,
@@ -465,6 +479,7 @@ impl Shell {
             actions = with_aside(actions, aside);
         }
         actions.extend(self.sounds_action(user.id));
+        actions.extend(self.pop_out_action(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);
@@ -482,7 +497,11 @@ impl Shell {
             join: joins.map(|(_, words)| words.into()).unwrap_or_default(),
             rooms: rooms.unwrap_or_default(),
         };
-        let menu = person_menu(user, &actions, &places);
+        let mut menu = person_menu(user, &actions, &places);
+        // The number behind the sign on their tile.
+        if let Some(line) = self.connection_line(target) {
+            menu = menu.separator().note(line, self.theme.colors.muted);
+        }
         let edge = match place {
             MenuPlace::Author(..) | MenuPlace::ThreadAuthor | MenuPlace::Stage(_) => Edge::Left,
             _ => Edge::Right,

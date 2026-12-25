@@ -106,7 +106,8 @@ impl Shell {
         said
     }
 
-    fn volume_in_words(&self, user: UserId) -> Option<String> {
+    /// What isn't usual about how you hear `user`, in words, if anything.
+    pub(crate) fn volume_in_words(&self, user: UserId) -> Option<String> {
         in_words(
             self.client.person_volume(user),
             self.client.is_blocked(user),

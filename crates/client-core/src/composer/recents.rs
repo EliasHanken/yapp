@@ -1,5 +1,5 @@
 //! What you picked lately in the composer's lists, newest first, so it ranks higher
-//! next time. In memory only for now (keeping it across restarts can come later).
+//! next time. Pure: `ClientHandle::keep_recent_picks` keeps it across restarts.
 
 use std::collections::VecDeque;
 

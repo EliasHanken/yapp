@@ -114,6 +114,8 @@ impl RunPanel {
             | PersonAction::MuteSounds
             | PersonAction::UnmuteSounds
             | PersonAction::Voice(_)
+            | PersonAction::PopOut
+            | PersonAction::PutBack
             | PersonAction::KeepOut => {}
         }
     }

@@ -260,7 +260,10 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
             ("Ladder", "4"),
         ],
     );
-    is(shown(&channel(panels::MOVING)).await, &[("Printers", "4")]);
+    is(
+        shown(&channel(panels::MOVING)).await,
+        &[("Printers", "4"), ("Greenhouse", "6")],
+    );
     is(
         shown(&channel(panels::LINES)).await,
         &[("Changes", "3"), ("Game log", "2")],
