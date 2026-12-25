@@ -10,9 +10,11 @@
 //!   must name a component the bot's message carries. Each person's interactions count
 //!   against their own limit.
 //! - **A panel's buttons** come as a widget's do, with the panel's id and the row. Whoever
-//!   sees the page may press them ([`panels::pressable`]). What comes of it in the channel
-//!   needs the right to use commands there, as `/quiz` would: the bot hears at the press
-//!   whether the person has it, and it's asked again when the answer comes.
+//!   sees the page may press them ([`panels::pressable`]).
+//! - **What a widget's or panel's button has the bot say in the channel** needs the right to
+//!   use commands there, as `/quiz` would: the bot hears at the press whether the person has
+//!   it, and it's asked again when the answer comes. Not a message's button: whoever posted
+//!   it put it before everyone who reads there.
 //! - **Who may answer**: only that installation's bot, with the scope still approved,
 //!   once, before the interaction expires. An answer in the channel needs what posting
 //!   needs; an answer only to the person is sent to their connections alone and never
@@ -187,7 +189,7 @@ pub async fn interact(
                         .to
                 }
             };
-            let private_only = from_panel && !may_start(&mut tx, person.id, channel).await?;
+            let private_only = !may_start(&mut tx, person.id, channel).await?;
             let action = InteractionAction::WidgetButton {
                 widget_id,
                 custom_id,
@@ -324,7 +326,8 @@ pub async fn answer(
     if matches!(reply, Reply::InChannel { .. }) {
         let mut conn = state.pool.acquire().await?;
         authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
-        if pending.from_panel && !may_start(&mut conn, person, channel).await? {
+        // Only widgets and panels come under this scope.
+        if scope == Scope::Widgets && !may_start(&mut conn, person, channel).await? {
             return Err(AppError::PrivateOnly);
         }
     }
