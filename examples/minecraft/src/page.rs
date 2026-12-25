@@ -237,8 +237,11 @@ mod tests {
         }
     }
 
+    /// A tab's name, and its lines' words with their marks.
+    type Tab = (String, Vec<(String, Option<LineMark>)>);
+
     /// The page's box of lines: its title, and each line's words with its mark.
-    fn game_log(page: &PanelPage) -> Option<(String, Vec<(String, Option<LineMark>)>)> {
+    fn game_log(page: &PanelPage) -> Option<Tab> {
         let content = page.clone().into_request().content.into_iter();
         let mut sheets = content.filter_map(|block| match block {
             WidgetNode::Lines { sheets } => Some(sheets),

@@ -358,8 +358,11 @@ mod tests {
         view.logs = logs.iter().map(log).collect();
     }
 
-    /// The page's box of lines: each tab's name, and its lines' words with their marks.
-    fn tabs(page: &PanelPage) -> Vec<(String, Vec<(String, Option<LineMark>)>)> {
+    /// A tab's name, and its lines' words with their marks.
+    type Tab = (String, Vec<(String, Option<LineMark>)>);
+
+    /// The tabs of the page's box of lines.
+    fn tabs(page: &PanelPage) -> Vec<Tab> {
         let content = page.clone().into_request().content.into_iter();
         let mut boxes = content.filter_map(|block| match block {
             WidgetNode::Lines { sheets } => Some(sheets),
