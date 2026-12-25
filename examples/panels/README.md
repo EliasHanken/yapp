@@ -17,8 +17,14 @@ Whole examples of a program behind a panel, to copy and change. Each is a folder
   run again when someone asks, with a bar that moves until they're through.
 - **[Night bus](night-bus/panel.py)**: a band's songs. Which mix waits for whose ears, the chords
   over their words in letters of one width, and the plan for Friday.
+- **[Greenhouse](greenhouse/panel.py)**: how wet the soil was over the last day, as a chart with
+  a line where it's too dry, and a button that waters for five minutes, twice a day at most. The
+  greenhouse is a pretend one, and part of the program.
+- **[Roof](roof/panel.py)**: the wind of half a day as a chart, a countdown to when the space
+  station flies over, and the newest lines of what a radio hears. All made up from the time
+  alone, so it keeps no notes but who saw the station.
 
-The last four are in the showcase ([testing on screen](../../docs/testing-on-screen.md)).
+All but the first two are in the showcase ([testing on screen](../../docs/testing-on-screen.md)).
 Football and Printers were each made as anyone makes one: from the text that YAPP gives you for
 your AI.
 

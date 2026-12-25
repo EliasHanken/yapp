@@ -528,6 +528,11 @@ impl Program {
     }
 
     fn page(&self, asked: &serde_json::Value) -> Vec<WidgetNode> {
+        self.answer(asked).1
+    }
+
+    /// What it says to whoever pressed, and its page.
+    fn answer(&self, asked: &serde_json::Value) -> (Option<String>, Vec<WidgetNode>) {
         let mut program = std::process::Command::new("python3")
             .arg("panel.py")
             .current_dir(self.folder.path())
@@ -538,7 +543,14 @@ impl Program {
         writeln!(program.stdin.take().unwrap(), "{asked}").unwrap();
         let done = program.wait_with_output().unwrap();
         let answer: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
-        serde_json::from_value(answer["page"]["content"].clone()).unwrap()
+        let says = answer["say"].as_str().map(str::to_owned);
+        let page = serde_json::from_value(answer["page"]["content"].clone()).unwrap();
+        (says, page)
+    }
+
+    /// Leave it these notes, as if it had run before.
+    fn remembers(&self, notes: &serde_json::Value) {
+        std::fs::write(self.folder.path().join("notes.json"), notes.to_string()).unwrap();
     }
 }
 
@@ -762,6 +774,202 @@ fn a_change_waits_for_one_who_looks_and_its_tests_run_again() {
     assert_eq!(change(&page).value.as_deref(), Some("Its tests run"));
     assert!(change(&page).runs.is_some(), "the bar moves by itself");
     assert!(!again(&page), "nobody starts them twice");
+}
+
+/// The page's one chart, and its first series' numbers.
+#[cfg(unix)]
+fn chart_of(page: &[WidgetNode]) -> (yapp_protocol::chart::Chart, Vec<f64>) {
+    let mut charts = page.iter().filter_map(|block| match block {
+        WidgetNode::Chart(chart) => Some(chart.clone()),
+        _ => None,
+    });
+    let chart = charts.next().expect("a chart");
+    assert!(charts.next().is_none(), "one chart");
+    let numbers = chart.series[0].values.iter();
+    let numbers = numbers.map(|n| n.as_ref().unwrap().as_f64().unwrap());
+    let numbers = numbers.collect();
+    (chart, numbers)
+}
+
+#[cfg(unix)]
+fn lowest_and_highest(numbers: &[f64]) -> (f64, f64) {
+    let lowest = numbers.iter().copied().fold(f64::INFINITY, f64::min);
+    (
+        lowest,
+        numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    )
+}
+
+/// Seconds since 1970, as the programs count.
+#[cfg(unix)]
+fn seconds_now() -> f64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_secs_f64()
+}
+
+/// Somebody presses `button`.
+#[cfg(unix)]
+fn pressing(button: &str, row: Option<&str>, name: &str) -> serde_json::Value {
+    let mut asked = asked("press");
+    asked["button"] = button.into();
+    asked["by"] = serde_json::json!({ "id": yapp_domain::UserId::new(), "name": name });
+    if let Some(row) = row {
+        asked["row"] = row.into();
+    }
+    asked
+}
+
+/// As in the drawing: Tove watered yesterday, and the soil dried from 62 to 36 since.
+#[cfg(unix)]
+#[test]
+fn the_soil_dried_for_a_day_since_tove_watered() {
+    let page = Program::of("greenhouse").page(&asked("time"));
+    let (chart, wet) = chart_of(&page);
+    assert_eq!(wet.len(), 120);
+    assert_eq!((wet[119], lowest_and_highest(&wet)), (36.0, (36.0, 62.0)));
+    assert_eq!(chart.unit.as_deref(), Some("%"));
+    let limit = chart.limit.unwrap();
+    assert_eq!(
+        (limit.at.as_f64(), limit.label.as_str()),
+        (Some(30.0), "Too dry below 30 %")
+    );
+    let rows = rows_of(&page);
+    let watered = rows.iter().find(|row| row.id == "watered").unwrap();
+    assert_eq!(watered.note.as_deref(), Some("for 8 minutes, by Tove"));
+    assert!(watered.at.is_some(), "and when, in each reader's own zone");
+}
+
+/// The button waters for five minutes, with a bar that moves, and not while it's being watered.
+#[cfg(unix)]
+#[test]
+fn watering_takes_five_minutes_and_twice_a_day_is_all() {
+    let greenhouse = Program::of("greenhouse");
+    let watered = |page: &[WidgetNode]| {
+        let mut rows = rows_of(page).into_iter();
+        rows.find(|row| row.id == "watered").unwrap()
+    };
+    let (says, page) = greenhouse.answer(&pressing("water", None, "Ada"));
+    assert_eq!(
+        says.unwrap(),
+        "Watering for five minutes. The tomatoes thank you."
+    );
+    let row = watered(&page);
+    assert_eq!(row.title.as_deref(), Some("Watering"));
+    assert_eq!(row.note.as_deref(), Some("for 5 minutes, by Ada"));
+    let runs = row.runs.unwrap();
+    assert_eq!((runs.until - runs.from).whole_seconds(), 300);
+    let (says, page) = greenhouse.answer(&pressing("water", None, "Bo"));
+    assert_eq!(says.unwrap(), "It's being watered right now.");
+    assert_eq!(
+        watered(&page).note.as_deref(),
+        Some("for 5 minutes, by Ada")
+    );
+
+    // Two in a day, and both through: a third has to wait.
+    let now = seconds_now();
+    let hours = |ago: f64| now - ago * 3600.0;
+    greenhouse.remembers(&serde_json::json!({ "c": {
+        "soil": { "at": hours(30.0), "wet": 40 },
+        "watered": [
+            { "at": hours(20.0), "seconds": 300, "by": "Kim" },
+            { "at": hours(2.0), "seconds": 300, "by": "Sam" },
+        ],
+        "window": false,
+    }}));
+    let (says, page) = greenhouse.answer(&pressing("water", None, "Ada"));
+    assert_eq!(
+        says.unwrap(),
+        "That's twice in a day already. More would drown them."
+    );
+    assert_eq!(
+        watered(&page).note.as_deref(),
+        Some("for 5 minutes, by Sam")
+    );
+}
+
+/// What's older than the chart becomes one number in the notes, and the soil is as wet after
+/// that as before: 30, an hour's sun, eight minutes of water, and so on, by hand.
+#[cfg(unix)]
+#[test]
+fn old_waterings_are_one_number_in_the_notes_and_count_once() {
+    let greenhouse = Program::of("greenhouse");
+    let now = seconds_now();
+    let hours = |ago: f64| now - ago * 3600.0;
+    greenhouse.remembers(&serde_json::json!({ "c": {
+        "soil": { "at": hours(61.0), "wet": 30 },
+        "watered": [
+            { "at": hours(60.0), "seconds": 480, "by": "Tove" },
+            { "at": hours(50.0), "seconds": 300, "by": "Kim" },
+            { "at": hours(30.0), "seconds": 300, "by": "Sam" },
+        ],
+        "window": false,
+    }}));
+    let (sun, water) = (1.13_f64, 3.25);
+    let mut wet = 30.0 - sun + 8.0 * water;
+    wet += -sun * (10.0 - 8.0 / 60.0) + 5.0 * water;
+    wet += -sun * (20.0 - 5.0 / 60.0) + 5.0 * water;
+    wet -= sun * (30.0 - 5.0 / 60.0);
+    for time in [
+        "with all three in its notes",
+        "with two of them as one number",
+    ] {
+        let (_, numbers) = chart_of(&greenhouse.page(&asked("time")));
+        assert_eq!(numbers[119], wet.round(), "{time}");
+    }
+    let rows = rows_of(&greenhouse.page(&asked("time")));
+    let watered = rows.iter().find(|row| row.id == "watered").unwrap();
+    assert_eq!(watered.note.as_deref(), Some("for 5 minutes, by Sam"));
+}
+
+/// The wind of half a day with the line where the flag comes down, a countdown to the space
+/// station, and the radio's newest lines ten seconds apart, one of them a balloon.
+#[cfg(unix)]
+#[test]
+fn the_roof_tells_the_wind_the_next_pass_and_what_the_radio_hears() {
+    let page = Program::of("roof").page(&asked("time"));
+    let (chart, wind) = chart_of(&page);
+    assert_eq!((wind.len(), chart.every_seconds), (120, 360));
+    let (lowest, highest) = lowest_and_highest(&wind);
+    assert!(0.0 <= lowest && highest <= 15.0, "{lowest} to {highest}");
+    assert_eq!(chart.limit.unwrap().at.as_f64(), Some(12.0));
+
+    let rows = rows_of(&page);
+    let station = rows.iter().find(|row| row.id == "station").unwrap();
+    let runs = station.runs.as_ref().unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    assert!(runs.from <= now && now < runs.until + time::Duration::seconds(5));
+    assert_eq!((runs.until - runs.from).whole_minutes(), 92);
+
+    let radio = &sheets_of(&page)[0];
+    let lines: Vec<String> = radio.lines.iter().map(written).collect();
+    assert_eq!(lines.len(), 6);
+    let seconds = |line: &String| {
+        let part = |at: usize| line[at..at + 2].parse::<i64>().unwrap();
+        part(0) * 3600 + part(3) * 60 + part(6)
+    };
+    for pair in lines.windows(2) {
+        let apart = (seconds(&pair[1]) - seconds(&pair[0])).rem_euclid(86_400);
+        assert_eq!(apart, 10, "{pair:?}");
+    }
+    let marked: Vec<_> = (radio.lines.iter().zip(&lines))
+        .filter(|(line, _)| line.mark.is_some())
+        .collect();
+    assert_eq!(marked.len(), 1);
+    assert!(marked[0].1.contains("balloon R21 heard"), "{}", marked[0].1);
+}
+
+/// As in the drawing, Tove and Sam looked up: each who saw it is counted, and sees the button
+/// pressed in.
+#[cfg(unix)]
+#[test]
+fn those_who_saw_the_station_are_counted() {
+    let (page, ids) = pressed_as_in_the_story(&Program::of("roof"), "roof");
+    assert_eq!(ids.len(), 2);
+    let rows = rows_of(&page);
+    let last = rows.iter().find(|row| row.id == "last").unwrap();
+    assert_eq!(last.value.as_deref(), Some("2 saw it"));
+    let on = &last.button.as_ref().unwrap().on;
+    assert!(ids.values().all(|id| on.contains(id)), "{on:?}");
 }
 
 /// Making one can stop halfway, and the next try makes a second of the name. Whichever is

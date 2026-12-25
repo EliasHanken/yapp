@@ -130,6 +130,8 @@ football northside football Saturday
 printers northside printers Printers
 code northside code Changes
 night-bus northside night-bus Songs
+greenhouse northside greenhouse Greenhouse
+roof northside roof Sky
 "
 
 # Run the panel in folder $1, linked before, or with what follows.
