@@ -192,10 +192,6 @@ impl Shell {
 
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A key being set for talking aside (`aside/key.rs`): no key after all.
-        if self.stop_setting_aside_key(cx) {
-            return true;
-        }
         let Some(layer) = topmost(|l| self.is_open(l, cx)) else {
             return false;
         };

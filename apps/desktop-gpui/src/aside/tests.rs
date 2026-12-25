@@ -80,13 +80,12 @@ impl Call<'_> {
 
     /// The call does what it was asked, and the shell hears of it.
     fn follows(&mut self) {
-        // What's asked goes by way of another thread.
-        for _ in 0..8 {
-            std::thread::sleep(std::time::Duration::from_millis(3));
-            self.o.cx.run_until_parked();
-            self.call.catch_up();
-        }
-        self.o.cx.run_until_parked();
+        let (call, mut rounds) = (&mut self.call, 0);
+        self.o.until(|_| {
+            call.catch_up();
+            rounds += 1;
+            rounds > 6
+        });
     }
 
     fn yours(&mut self) -> Option<TalkingAside> {

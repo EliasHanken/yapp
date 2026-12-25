@@ -17,6 +17,13 @@ pub(crate) fn listed(names: &[String]) -> String {
     }
 }
 
+/// `said` inside a sentence: names keep their capitals.
+pub(crate) fn within(said: String) -> String {
+    let mut chars = said.chars();
+    let first = chars.next().map(char::to_lowercase);
+    first.into_iter().flatten().chain(chars).collect()
+}
+
 /// What a person's menu calls `action` for someone called `name`.
 pub(crate) fn action_label(action: AsideAction, name: &str) -> String {
     match action {

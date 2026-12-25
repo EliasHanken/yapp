@@ -582,7 +582,7 @@ impl Shell {
                 } else {
                     crate::keys::window_left(cx);
                     this.let_go_of_talk_key();
-                    this.let_go_of_aside_key();
+                    this.let_go_of_aside();
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
@@ -599,7 +599,7 @@ impl Shell {
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
                 // A key that comes up from here on isn't seen.
-                this.let_go_of_aside_key();
+                this.let_go_of_aside();
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
@@ -719,7 +719,7 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
-            aside: crate::aside::Asides::new(cx),
+            aside: crate::aside::Asides::new(window, cx),
             stage_height: None,
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
@@ -854,8 +854,11 @@ impl Shell {
         };
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
-        cx.on_release(|shell, cx| shell.look_banners.let_go(cx))
-            .detach();
+        cx.on_release(|shell, cx| {
+            shell.let_go_of_aside();
+            shell.look_banners.let_go(cx)
+        })
+        .detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -3466,8 +3469,11 @@ impl Render for Shell {
         let root = crate::keys::tells(div())
             .key_context("Shell")
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, ev, _, cx| this.held_key_down(ev, cx)))
-            .capture_key_up(cx.listener(|this, ev, _, cx| this.held_key_up(ev, cx)))
+            .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
+            .capture_key_up(cx.listener(|this, ev, _, cx| {
+                this.aside_key_up(ev, cx);
+                this.talk_key_up(ev, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )

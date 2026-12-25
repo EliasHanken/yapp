@@ -253,12 +253,11 @@ impl ClientHandle {
         stored.filter(|key| !key.is_empty())
     }
 
-    /// Set that key, or clear it with `None`.
+    /// Set that key, or clear it with `None`. What's held stays held: that's by the key that
+    /// went down, whichever is set since.
     pub async fn set_aside_key(&self, key: Option<&str>) -> Result<(), ClientError> {
         let key = key.unwrap_or_default();
         self.shared.cache.set_pref(KEY_PREF, key).await?;
-        // The old key's release would no longer count.
-        self.hold_aside(false);
         let _ = self.shared.events.send(ClientEvent::AsideChanged);
         Ok(())
     }

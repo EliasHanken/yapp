@@ -6,14 +6,13 @@
 //! - **The chip** is in your bar while someone is chosen ([`chip`]): whom, how it stands, and
 //!   in so many words who hears you while you hold. Holding it with the mouse is holding the
 //!   key, and Enter on it holds until Enter again.
-//! - **The key** is yours to set, on this device ([`key`]). It's let go of whenever its
-//!   release could go unseen.
+//! - **The key** is yours to set, on this device ([`key`], which has what holds it at all).
+//!   It's let go of whenever its release could go unseen.
 //! - **Everyone else** reads on a tile who talks aside to whom ([`Shell::aside_mark`]), and
 //!   those it's for read it in their bar too.
 //!
-//! Still switched off for everyone (`SERVER_ONLY_FEATURES`): all of it shows only where
-//! [`yapp_client_core::ClientHandle::server_has_asides`] says so, which a development build
-//! started with `YAPP_TRY_ASIDE=1` gets (`bridge.rs`).
+//! All of it shows only where [`yapp_client_core::ClientHandle::server_has_asides`] says so:
+//! on a server that has it, once this app names the feature too.
 
 mod chip;
 mod key;
@@ -21,7 +20,7 @@ mod key;
 mod tests;
 pub(crate) mod words;
 
-use gpui::{App, Context};
+use gpui::{Context, Subscription, Window};
 use yapp_client_core::call::AsideError;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::MAX_ASIDE;
@@ -45,26 +44,31 @@ pub enum AsideAction {
 
 /// What the app keeps of your talking aside between draws.
 pub(crate) struct Asides {
-    /// Those you asked for, to tell who went by themselves.
-    asked: Vec<UserId>,
+    /// Those you talk aside to, to tell who went by themselves.
+    known: Vec<UserId>,
+    /// Whom you asked for last, while that has no answer: the next change is to these.
+    asked: Option<Vec<UserId>>,
+    /// Which of your changes was the last: an answer to one before it is old news.
+    change: u64,
+    /// What holds it now.
+    holds: key::Holds,
     /// The next key pressed is the one to hold from now on.
     setting_key: bool,
-    /// Held without the key down, by Enter on the chip, until that's pressed again.
-    locked: bool,
-    /// The mouse went down on the chip and hasn't come up.
-    pressing: bool,
     /// The chip's menu.
     menu: ContextMenu<()>,
+    _keys: Subscription,
 }
 
 impl Asides {
-    pub(crate) fn new(cx: &mut App) -> Self {
+    pub(crate) fn new(window: &Window, cx: &mut Context<Shell>) -> Self {
         Asides {
-            asked: Vec::new(),
+            known: Vec::new(),
+            asked: None,
+            change: 0,
+            holds: key::Holds::default(),
             setting_key: false,
-            locked: false,
-            pressing: false,
             menu: ContextMenu::new(cx),
+            _keys: key::listen(window, cx),
         }
     }
 }
@@ -82,6 +86,11 @@ impl Shell {
         yours.map(|yours| yours.to).unwrap_or_default()
     }
 
+    /// Those you want to talk aside to, by what you chose last.
+    fn aside_wanted(&self) -> Vec<UserId> {
+        self.aside.asked.clone().unwrap_or_else(|| self.aside_to())
+    }
+
     fn aside_name(&self, user: UserId) -> String {
         shown_name(&self.person_in_call(user)).to_owned()
     }
@@ -94,7 +103,7 @@ impl Shell {
         if user == self.client.user_id() || !with_you {
             return None;
         }
-        let chosen = self.aside_to();
+        let chosen = self.aside_wanted();
         if chosen.contains(&user) {
             return Some(AsideAction::Remove);
         }
@@ -113,7 +122,7 @@ impl Shell {
         user: UserId,
         cx: &mut Context<Self>,
     ) {
-        let mut to = self.aside_to();
+        let mut to = self.aside_wanted();
         match action {
             AsideAction::TalkTo | AsideAction::Add => to.push(user),
             AsideAction::Remove => to.retain(|one| *one != user),
@@ -123,12 +132,14 @@ impl Shell {
     }
 
     /// Talk aside to `to` from now on; to nobody, you're done with it. If the server says
-    /// no, those you had chosen before stay, and why is said.
+    /// no, why is said.
     fn talk_aside_to(&mut self, to: Vec<UserId>, cx: &mut Context<Self>) {
         if to.is_empty() {
             return self.end_aside(cx);
         }
-        self.aside.asked = to.clone();
+        self.aside.change += 1;
+        self.aside.asked = Some(to.clone());
+        let change = self.aside.change;
         let client = self.client.clone();
         let job = self
             .rt
@@ -136,14 +147,17 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let answer = job.await;
             let _ = this.update(cx, |this, cx| {
-                let why = match answer {
-                    // The answer to what you chose since says how that went.
-                    Ok(Ok(()) | Err(AsideError::Replaced)) => return,
-                    Ok(Err(e)) => e.to_string(),
-                    Err(e) => e.to_string(),
-                };
-                this.aside.asked = this.aside_to();
-                this.show_toast(why, None, cx);
+                // You chose again since, or are done with it.
+                if this.aside.change != change {
+                    return;
+                }
+                this.aside.asked = None;
+                this.aside.known = this.aside_to();
+                match answer {
+                    Ok(Ok(()) | Err(AsideError::Replaced)) => {}
+                    Ok(Err(e)) => this.show_toast(e.to_string(), None, cx),
+                    Err(e) => this.show_toast(e.to_string(), None, cx),
+                }
                 cx.notify();
             });
         })
@@ -151,14 +165,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Nothing that was asked is waited for any more, and nobody is chosen.
+    fn forget_asides(&mut self) {
+        self.aside.change += 1;
+        self.aside.asked = None;
+        self.aside.known.clear();
+        self.aside.setting_key = false;
+        self.aside.menu.dismiss();
+    }
+
     /// You're done talking aside.
     pub(crate) fn end_aside(&mut self, cx: &mut Context<Self>) {
-        self.aside.asked.clear();
-        self.aside.setting_key = false;
-        // Held by Enter there's no key to come up.
-        if std::mem::take(&mut self.aside.locked) {
-            self.client.hold_aside(false);
-        }
+        self.forget_asides();
+        // Until that's done.
+        self.aside.asked = (!self.aside_to().is_empty()).then(Vec::new);
+        self.unlock_aside(cx);
         self.client.end_aside();
         cx.notify();
     }
@@ -168,25 +189,25 @@ impl Shell {
     /// named: they left, turned it off, or can't be reached for another reason, which the
     /// server doesn't say.
     pub(crate) fn aside_changed(&mut self, cx: &mut Context<Self>) {
-        let yours = self.client.talking_aside();
-        let to = (yours.as_ref()).map(|yours| yours.to.clone());
-        let to = to.unwrap_or_default();
-        let (stays, gone): (Vec<UserId>, Vec<UserId>) =
-            (self.aside.asked.iter().copied()).partition(|one| to.contains(one));
-        self.aside.asked = stays;
-        if yours.is_none() {
-            self.aside.locked = false;
-            self.aside.pressing = false;
-            self.aside.setting_key = false;
-            self.aside.menu.dismiss();
+        cx.notify();
+        if self.client.voice_here().is_none() {
+            // Leaving it needs no word about them.
+            self.forget_asides();
+            return self.chip_gone(cx);
         }
-        // In the call still: leaving it yourself needs no word about them.
-        if !gone.is_empty() && self.client.voice_here().is_some() {
-            let names: Vec<String> = gone.into_iter().map(|one| self.aside_name(one)).collect();
-            let went = format!("{} can't be reached aside any more", words::listed(&names));
+        let to = self.aside_to();
+        let before = std::mem::replace(&mut self.aside.known, to.clone());
+        // Whom you took off yourself isn't news.
+        let wanted = |one: &UserId| (self.aside.asked.as_ref()).is_none_or(|a| a.contains(one));
+        let left = before.iter().filter(|one| !to.contains(one) && wanted(one));
+        let gone: Vec<String> = left.map(|one| self.aside_name(*one)).collect();
+        if to.is_empty() && self.aside.asked.as_ref().is_some_and(Vec::is_empty) {
+            self.aside.asked = None;
+        }
+        if !gone.is_empty() {
+            let went = format!("{} can't be reached aside any more", words::listed(&gone));
             self.show_toast(went, None, cx);
         }
-        cx.notify();
     }
 
     /// What's said of `state`'s person while they talk aside: to you, or to whom. Nothing of

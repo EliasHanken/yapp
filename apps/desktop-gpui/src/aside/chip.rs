@@ -118,7 +118,7 @@ impl Shell {
         let key = self.client.aside_key().map(|key| key_label(&key));
         let holding = Holding {
             key: key.as_deref(),
-            locked: self.aside.locked,
+            locked: self.aside.holds.is_locked(),
             deafened: self.client.voice_choice().self_deaf,
         };
         let says = words::chip(yours, &names, holding);
@@ -164,10 +164,7 @@ impl Shell {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.aside.pressing = true;
-                    this.hold_aside(true, cx);
-                }),
+                cx.listener(|this, _, _, cx| this.press_the_chip(cx)),
             )
             .on_mouse_up(
                 MouseButton::Left,
@@ -236,23 +233,6 @@ impl Shell {
             )
             .children(self.render_aside_menu(yours, key.is_some(), cx))
             .into_any_element()
-    }
-
-    /// The mouse came up: if it held the chip, that's let go.
-    fn let_go_of_the_chip(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.aside.pressing) {
-            self.hold_aside(false, cx);
-        }
-    }
-
-    /// Enter on the chip: held from now on, or let go if it is.
-    fn lock_aside(&mut self, cx: &mut Context<Self>) {
-        let held = (self.client.talking_aside()).is_some_and(|yours| yours.held);
-        if held || self.client.voice_choice().self_deaf {
-            return self.hold_aside(false, cx);
-        }
-        self.aside.locked = true;
-        self.hold_aside(true, cx);
     }
 
     fn render_aside_menu(

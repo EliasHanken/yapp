@@ -1,83 +1,162 @@
-//! The key you hold to talk aside, in the app's window: yours to set, kept on this device,
-//! without modifiers, as push-to-talk's (`push_to_talk.rs`). While someone is chosen it
-//! doesn't type. One that works while another app is in front needs the system's leave, and
-//! comes with push-to-talk's.
+//! What holds talking aside: the key, in the app's window, the mouse on the chip, or Enter on
+//! it. Each lets go only of what it holds itself, and the client is told one thing: whether
+//! any of them still does ([`Shell::follow_holds`]).
 //!
-//! Only letting go ends talking aside, so it's let go of here whenever a release could go
-//! unseen: the window loses the keyboard, the screen locks, the window closes.
+//! **The key** is yours to set, kept on this device, without modifiers, as push-to-talk's
+//! (`push_to_talk.rs`). While someone is chosen it does nothing else in the window: it's taken
+//! before the app's own keys, or one of those could have it while you believe that only a few
+//! hear you. One that works while another app is in front needs the system's leave, and comes
+//! with push-to-talk's.
+//!
+//! All of it is let go of whenever a release could go unseen: the window loses the keyboard,
+//! the screen locks, the window closes, or the chat makes way for another screen.
 
-use gpui::{Context, KeyDownEvent, KeyUpEvent, Keystroke};
-use yapp_client_core::ClientHandle;
+use gpui::{Context, KeyUpEvent, Keystroke, KeystrokeEvent, Subscription, Window};
+use yapp_client_core::VoiceInput;
 
-use crate::shell::{ModalKind, Shell};
+use crate::shell::Shell;
 
-/// Whether `keystroke` is the key for talking aside, pressed on its own (with Shift at
-/// most): a shortcut that contains it stays a shortcut.
-fn is_aside_key(client: &ClientHandle, keystroke: &Keystroke) -> bool {
+/// What's holding it now.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Holds {
+    /// The key that went down, by its name: another may be set before it comes up.
+    key: Option<String>,
+    /// The mouse went down on the chip and hasn't come up.
+    mouse: bool,
+    /// Enter on the chip, until it's pressed there again.
+    locked: bool,
+}
+
+impl Holds {
+    fn any(&self) -> bool {
+        self.key.is_some() || self.mouse || self.locked
+    }
+
+    pub(super) fn is_locked(&self) -> bool {
+        self.locked
+    }
+}
+
+/// Without these the app can't be used by keyboard alone.
+const NEEDED: &[&str] = &[
+    "enter",
+    "tab",
+    "backspace",
+    "delete",
+    "up",
+    "down",
+    "left",
+    "right",
+];
+
+/// GPUI's names for a modifier that was pressed and let go of.
+const MODIFIERS: &[&str] = &["shift", "control", "alt", "platform", "function"];
+
+/// Whether `keystroke` is `key`, pressed on its own (with Shift at most): a shortcut that
+/// contains it stays a shortcut.
+fn is_alone(keystroke: &Keystroke, key: Option<&str>) -> bool {
     let m = keystroke.modifiers;
-    !(m.control || m.alt || m.platform || m.function)
-        && client.aside_key().as_deref() == Some(keystroke.key.as_str())
+    !(m.control || m.alt || m.platform || m.function) && key == Some(keystroke.key.as_str())
+}
+
+/// Hands `shell` each key pressed in its window before the app's bindings see it.
+pub(super) fn listen(window: &Window, cx: &mut Context<Shell>) -> Subscription {
+    let (shell, its_window) = (cx.weak_entity(), window.window_handle());
+    cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
+        if window.window_handle() != its_window {
+            return;
+        }
+        let took = shell.update(cx, |shell, cx| shell.aside_key_down(&event.keystroke, cx));
+        if took.unwrap_or_default() {
+            crate::keys::taken(cx);
+            cx.stop_propagation();
+        }
+    })
 }
 
 impl Shell {
-    /// A key went down, before anything in the window gets it: the one you're setting, the
-    /// one for talking aside, or push-to-talk's.
-    pub(crate) fn held_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !self.aside_key_down(ev, cx) {
-            self.talk_key_down(ev, cx);
-        }
-    }
-
-    pub(crate) fn held_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        self.aside_key_up(ev, cx);
-        self.talk_key_up(ev, cx);
-    }
-
-    /// Whether the key was this one's.
-    fn aside_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    /// Whether the key was for talking aside: the one that's being set, or the one to hold.
+    fn aside_key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         if self.aside.setting_key {
-            cx.stop_propagation();
-            self.set_aside_key(Some(ev.keystroke.key.clone()), cx);
+            self.aside_key_chosen(keystroke, cx);
             return true;
         }
-        // Settings may be waiting for a key of its own.
-        if self.modal_is(ModalKind::Settings) || !is_aside_key(&self.client, &ev.keystroke) {
+        // Settings may be waiting for one of its own. With nobody chosen it's a key like any
+        // other.
+        let settings = self.settings_panel();
+        if settings.is_some_and(|panel| panel.read(cx).waits_for_talk_key())
+            || self.client.talking_aside().is_none()
+            || !is_alone(keystroke, self.client.aside_key().as_deref())
+        {
             return false;
         }
-        // With nobody chosen it's a key like any other.
-        if self.client.talking_aside().is_none() {
-            return false;
+        if self.may_hold() {
+            self.aside.holds.key = Some(keystroke.key.clone());
+            self.follow_holds(cx);
         }
-        cx.stop_propagation();
-        self.hold_aside(true, cx);
         true
     }
 
-    /// Lets go whatever changed while the key was down (whom you chose, the key itself).
-    fn aside_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        if self.client.aside_key().as_deref() == Some(ev.keystroke.key.as_str()) {
-            self.hold_aside(false, cx);
+    pub(crate) fn aside_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.aside.holds.key.as_ref() == Some(&ev.keystroke.key) {
+            self.aside.holds.key = None;
+            self.follow_holds(cx);
         }
     }
 
-    /// You hold it from now on, by the key or the chip, or let go. Deafened you can't begin:
-    /// you wouldn't hear what they answer.
-    pub(super) fn hold_aside(&mut self, held: bool, cx: &mut Context<Self>) {
-        if held && self.client.voice_choice().self_deaf {
-            return;
+    /// Deafened you can't begin: you wouldn't hear what they answer.
+    fn may_hold(&self) -> bool {
+        !self.client.voice_choice().self_deaf
+    }
+
+    /// The mouse went down on the chip.
+    pub(super) fn press_the_chip(&mut self, cx: &mut Context<Self>) {
+        if self.may_hold() {
+            self.aside.holds.mouse = true;
+            self.follow_holds(cx);
         }
-        if !held {
-            self.aside.locked = false;
+    }
+
+    /// The mouse came up, wherever it is by now.
+    pub(super) fn let_go_of_the_chip(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.aside.holds.mouse) {
+            self.follow_holds(cx);
         }
-        self.client.hold_aside(held);
+    }
+
+    /// Enter on the chip: held from now on, or no longer.
+    pub(super) fn lock_aside(&mut self, cx: &mut Context<Self>) {
+        let holds = &self.aside.holds;
+        self.aside.holds.locked = !holds.locked && self.may_hold();
+        self.follow_holds(cx);
+    }
+
+    /// Enter holds it no longer: you're done with those you chose.
+    pub(super) fn unlock_aside(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.aside.holds.locked) {
+            self.follow_holds(cx);
+        }
+    }
+
+    /// The call is over and the chip with it, so nothing on it can be let go of any more. A
+    /// key that's down stays held: its release is seen, and what's said until then isn't for
+    /// the next call.
+    pub(super) fn chip_gone(&mut self, cx: &mut Context<Self>) {
+        self.aside.holds.mouse = false;
+        self.aside.holds.locked = false;
+        self.follow_holds(cx);
+    }
+
+    fn follow_holds(&mut self, cx: &mut Context<Self>) {
+        self.client.hold_aside(self.aside.holds.any());
         cx.notify();
     }
 
-    /// The release of the key may go unseen from here on: it counts as let go. So does what
-    /// was held by Enter.
-    pub(crate) fn let_go_of_aside_key(&mut self) {
-        self.aside.locked = false;
-        self.aside.pressing = false;
+    /// A release may go unseen from here on: it counts as let go. So does what was held by
+    /// Enter.
+    pub(crate) fn let_go_of_aside(&mut self) {
+        self.aside.holds = Holds::default();
+        self.aside.setting_key = false;
         self.client.hold_aside(false);
     }
 
@@ -87,13 +166,31 @@ impl Shell {
         cx.notify();
     }
 
-    /// Escape while the key is waited for: no key after all. Whether one was.
-    pub(crate) fn stop_setting_aside_key(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = std::mem::take(&mut self.aside.setting_key);
-        if was {
+    /// `keystroke` came while a key was waited for. Escape leaves it as it was.
+    fn aside_key_chosen(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        let key = keystroke.key.as_str();
+        let talks_to_all = self.client.voice_input() == VoiceInput::PushToTalk
+            && self.client.push_to_talk_key().as_deref() == Some(key);
+        if key == "escape" {
+            self.aside.setting_key = false;
             cx.notify();
+        } else if MODIFIERS.contains(&key) {
+            // Part of a shortcut, or nothing yet.
+        } else if NEEDED.contains(&key) || !is_alone(keystroke, Some(key)) {
+            self.show_toast(
+                "The app needs that key. Press another, by itself.",
+                None,
+                cx,
+            );
+        } else if talks_to_all {
+            self.show_toast(
+                "That's the key for talking to everyone. Press another.",
+                None,
+                cx,
+            );
+        } else {
+            self.set_aside_key(Some(key.to_owned()), cx);
         }
-        was
     }
 
     /// The key is `key` from now on, or none.

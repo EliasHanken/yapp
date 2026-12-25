@@ -190,7 +190,9 @@ impl PretendCall {
             }
         }
         // As the real one, all of it ends with your seat, and as you sign out.
-        if self.client.voice_here().is_none() {
+        // A key still down is, in the next call too.
+        let to = self.client.talking_aside().map(|yours| yours.to);
+        if self.client.voice_here().is_none() || self.aside_held && to.is_none() {
             self.show_aside(None);
         }
         if (self.camera.as_ref()).is_some_and(|ask| !is_wanted(&sh, ask)) {
