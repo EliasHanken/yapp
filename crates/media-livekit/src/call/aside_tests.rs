@@ -465,9 +465,13 @@ impl Scene {
     async fn hold(&mut self) -> Instant {
         self.said.pause().await;
         self.wish.held = true;
-        self.tell();
+        (self.you.call.shuts_the_room())();
         self.said.is_for(&self.wish.to);
-        Instant::now()
+        let down = Instant::now();
+        // The rest of the app is busy.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        self.tell();
+        down
     }
 
     /// You let go, and say to them until nearly the last moment what isn't for the room.

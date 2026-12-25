@@ -388,7 +388,7 @@ impl Stack {
         let engine = LiveKitEngine::headless(Headless {
             say,
             hear: Some(hear),
-            pace: Pace::Queued,
+            pace: Pace::Live,
         });
         let mut config = ClientConfig {
             call_engine: Some(Arc::new(engine)),

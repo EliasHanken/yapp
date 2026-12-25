@@ -11,6 +11,7 @@
 //! last, never by what the server shows of it, which is late.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -22,7 +23,9 @@ use yapp_protocol::version::VOICE_ASIDE;
 
 use super::Driver;
 use crate::api::ApiError;
-use crate::call::aside::{self, Aside, AsideError, AsideWay, AsideWord, Pressed, TalkingAside};
+use crate::call::aside::{
+    self, Aside, AsideError, AsideWay, AsideWord, Pressed, ShutsTheRoom, Shutting, TalkingAside,
+};
 use crate::call::{BoxFuture, announce::ECHO_WAIT};
 use crate::engine::Shared;
 
@@ -66,6 +69,8 @@ pub(super) struct GoingAside {
     hears: HashSet<UserId>,
     /// The call looks whose voices don't come.
     looks: bool,
+    /// The key shut the room out by itself, which the call is to be told of anew.
+    shut_at_once: bool,
 }
 
 /// Whom you talk aside to.
@@ -123,6 +128,7 @@ impl GoingAside {
             applied: Aside::default(),
             hears: HashSet::new(),
             looks: false,
+            shut_at_once: false,
         }
     }
 
@@ -193,6 +199,8 @@ impl GoingAside {
         self.applied = Aside::default();
         self.hears = HashSet::new();
         self.looks = false;
+        self.shut_at_once = false;
+        *sh.calls.at_once.lock() = Shutting::default();
         sh.calls.aside().way = AsideWay::Off;
         unheard(sh, &[]);
     }
@@ -397,6 +405,15 @@ impl GoingAside {
     }
 }
 
+/// It, wherever the key is pressed: an engine may start jobs.
+fn in_here(shut: ShutsTheRoom) -> ShutsTheRoom {
+    let runtime = tokio::runtime::Handle::current();
+    Arc::new(move || {
+        let _here = runtime.enter();
+        shut();
+    })
+}
+
 impl Driver {
     pub(super) fn aside_word(&mut self, word: AsideWord) {
         let sh = &self.sh;
@@ -454,6 +471,8 @@ impl Driver {
         if !self.sh.api.speaks(VOICE_ASIDE) {
             return;
         }
+        // Before the key is looked at: one that went down after this is told of next time.
+        self.aside.shut_at_once |= std::mem::take(&mut self.sh.calls.at_once.lock().done);
         self.follow_who_is_left();
         if self.aside.asking.is_none()
             && self.aside.not_before.is_none()
@@ -518,6 +537,8 @@ impl Driver {
         let to = aside.reached().unwrap_or_default();
         let people = self.sh.voice.in_channel(live.room);
         let everyone = people.iter().map(|seat| seat.user_id);
+        // Held on to until the call is told, so the key doesn't go down in between.
+        let mut at_once = self.sh.calls.at_once.lock();
         let now = Aside {
             to: to.iter().map(UserId::to_string).collect(),
             everyone: match self.sh.voice.seats_known() {
@@ -528,14 +549,24 @@ impl Driver {
                 // As it was: offline it isn't known who is in it.
                 false => aside.applied.everyone.clone(),
             },
-            held: aside.held,
+            // By then the room was shut out again.
+            held: aside.held || at_once.done,
             may_talk: aside.may_talk() && !to.is_empty(),
         };
         // Before the first there's nothing to tell of.
         let is_none = now.to.is_empty() && !now.held;
-        if now != aside.applied && !(is_none && aside.applied == Aside::default()) {
+        let is_news = now != aside.applied && !(is_none && aside.applied == Aside::default());
+        if is_news || std::mem::take(&mut aside.shut_at_once) {
             live.call.talk_aside(now.clone());
             aside.applied = now;
+        }
+        let chose = aside.chosen.is_some() || aside.wanted().next().is_some();
+        match chose {
+            true if at_once.how.is_none() => {
+                at_once.how = Some(in_here(live.call.shuts_the_room()))
+            }
+            true => {}
+            false => at_once.how = None,
         }
     }
 

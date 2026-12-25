@@ -12,7 +12,9 @@
 //! [`Call::talk_aside`]: super::Call::talk_aside
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::oneshot;
 use yapp_domain::UserId;
@@ -161,6 +163,42 @@ impl Key {
     }
 }
 
+/// See [`super::Call::shuts_the_room`].
+pub type ShutsTheRoom = Arc<dyn Fn() + Send + Sync>;
+
+/// Shuts the room out as the key goes down, on the spot: the driver may be busy, and your
+/// first word would go to everyone.
+#[derive(Default)]
+pub(crate) struct AtOnce(Mutex<Shutting>);
+
+#[derive(Default)]
+pub(crate) struct Shutting {
+    /// How, while there's a call and someone is chosen or asked for.
+    pub(crate) how: Option<ShutsTheRoom>,
+    /// It was, and the call hasn't been told since how it stands.
+    pub(crate) done: bool,
+}
+
+impl fmt::Debug for AtOnce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AtOnce").field(&self.lock().done).finish()
+    }
+}
+
+impl AtOnce {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Shutting> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shut(&self) {
+        let mut shutting = self.lock();
+        if let Some(how) = shutting.how.clone() {
+            how();
+            shutting.done = true;
+        }
+    }
+}
+
 /// What the app is shown of it.
 #[derive(Debug, Default)]
 pub(crate) struct AsideShown {
@@ -220,6 +258,9 @@ impl ClientHandle {
     /// the key can't be seen any more, as when the window loses the keyboard.
     pub fn hold_aside(&self, held: bool) {
         if self.shared.calls.aside_key.is_held(held) {
+            if held {
+                self.shared.calls.at_once.shut();
+            }
             self.aside_word(AsideWord::Key);
         }
     }

@@ -273,6 +273,39 @@ async fn nothing_goes_to_anyone_before_the_server_agreed(pool: PgPool) {
 }
 
 /// The key goes down before the server says no.
+/// The driver may be busy: what you say as the key goes down isn't to wait for it.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_room_is_shut_out_the_moment_the_key_goes_down(pool: PgPool) {
+    let t = Three::new(pool).await;
+    t.alice.app.hold_aside(true);
+    assert_eq!(t.alice.times_told(), 0, "you chose nobody");
+    t.alice.app.hold_aside(false);
+    t.alice.app.talk_aside_to(&[t.bob.id]).await.unwrap();
+    t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+    // Nothing else runs between these two.
+    t.alice.app.hold_aside(true);
+    assert!(t.alice.told().held);
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+    // Up again before the driver looked: the room hears you all the same.
+    for _ in 0..20 {
+        t.alice.app.hold_aside(false);
+        t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+        t.alice.app.hold_aside(true);
+        assert!(t.alice.told().held);
+        t.alice.app.hold_aside(false);
+        t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+        tokio::time::sleep(ms(5)).await;
+        assert!(!t.alice.told().held);
+        t.alice.app.hold_aside(true);
+    }
+    t.alice.app.hold_aside(false);
+    t.alice.app.end_aside();
+    t.alice.shows(|yours| yours.is_none()).await;
+    let told = t.alice.times_told();
+    t.alice.app.hold_aside(true);
+    assert_eq!(t.alice.times_told(), told, "nobody is chosen any more");
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_no_with_the_key_down_doesnt_open_you_to_the_room(pool: PgPool) {
     let t = Three::new(pool).await;
@@ -414,6 +447,8 @@ async fn a_lost_connection_stops_it_and_it_goes_on_once_the_server_agreed_again(
     t.alice.app.talk_aside_to(&[t.bob.id]).await.unwrap();
     t.alice.app.hold_aside(true);
     t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+    // The server knows by then: lost on the way, it isn't said again before the next press.
+    t.shows(&[&t.bob], true).await;
     t.alice.proxy.set_accepting(false);
     t.alice.proxy.cut_all().await;
     t.alice.comes_to(t.aside(&[&t.bob], true, false)).await;
