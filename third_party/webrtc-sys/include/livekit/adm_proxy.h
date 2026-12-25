@@ -135,6 +135,7 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   /// whatever is sent in its place. If something records meanwhile it goes on with
   /// the device after, if there is one.
   void set_recording_silent(bool silent);
+  bool recording_silent() const;
 
   /// Control whether playout goes through Platform ADM speakers.
   ///
