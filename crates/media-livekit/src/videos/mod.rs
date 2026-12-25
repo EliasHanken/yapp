@@ -13,6 +13,8 @@ mod mac_tests;
 mod player;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, target_os = "macos"))]
+mod turned;
 
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
@@ -23,7 +25,7 @@ use std::time::Duration;
 use tempfile::{NamedTempFile, TempPath};
 use yapp_client_core::call::ShareFrame;
 use yapp_protocol::videos::MAX_BYTES;
-use yapp_video_file::{About, Error, Video};
+use yapp_video_file::{About, Error, Turn, Video};
 
 pub use player::{Open, Player, Speakers};
 pub use yapp_video_file::Sound as Heard;
@@ -58,6 +60,17 @@ struct Wanted {
     rate: Option<u32>,
 }
 
+#[cfg(target_os = "macos")]
+impl Wanted {
+    /// The size its pictures are decoded in, before they're turned by `turn`.
+    fn encoded(&self, turn: Turn) -> (u32, u32) {
+        match turn.on_its_side {
+            true => (self.height, self.width),
+            false => (self.width, self.height),
+        }
+    }
+}
+
 /// Why a video doesn't play.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
@@ -84,6 +97,9 @@ pub struct Prepared {
     _in_use: File,
     file: TempPath,
     about: About,
+    /// How its pictures are turned once they're decoded: the copy doesn't say.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    turn: Turn,
 }
 
 /// What the copies are called: this, a few letters and digits, and what a video ends in.
@@ -166,7 +182,7 @@ impl Prepared {
             Error::File(kind) => here(kind.into()),
             e => Refused::Damaged(e.to_string()),
         };
-        let video = Video::read(&mut file).map_err(refused)?;
+        let (video, turn) = Video::read_unturned(&mut file).map_err(refused)?;
         let about = video.about();
         if !about.plays() {
             return Err(Refused::Damaged(
@@ -181,6 +197,7 @@ impl Prepared {
             _in_use: in_use,
             file,
             about,
+            turn,
         })
     }
 
@@ -199,7 +216,7 @@ impl Prepared {
             height,
             rate,
         };
-        Ok(Box::new(mac::Reader::open(&self.file, wanted)?))
+        Ok(Box::new(mac::Reader::open(&self.file, wanted, self.turn)?))
     }
 
     /// Not on this system yet: [`PLAYS`] says so before anyone asks.
