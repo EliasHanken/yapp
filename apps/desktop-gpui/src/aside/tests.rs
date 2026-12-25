@@ -1,0 +1,605 @@
+//! Talking aside in the shell, over a call that isn't connected to anything: a server that
+//! agrees to everyone and an engine that's ready at once.
+
+use std::sync::Arc;
+
+use gpui::{Modifiers, MouseButton, TestAppContext};
+use yapp_client_core::call::{AsideError, PretendCall, TalkingAside};
+use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
+use yapp_protocol::aside::AsideDto;
+use yapp_protocol::http::{UserDto, VoiceStateDto};
+
+use crate::a11y_tree::tree;
+use crate::camera_view::shell_tests::OneCamera;
+use crate::composer::ComposeTarget;
+use crate::lifecycle::PutAway;
+use crate::person_menu::shell_tests::{choose, menu, seat};
+use crate::shell_fixture::{Opened, message, open, person, workspace};
+
+struct Call<'a> {
+    o: Opened<'a>,
+    call: PretendCall,
+    rooms: [ChannelId; 2],
+    people: Vec<UserDto>,
+}
+
+/// You're in lounge with Bo, Eve, Cem, Dan and Fay, whose messages you look at in general.
+fn in_a_call(cx: &mut TestAppContext) -> Call<'_> {
+    let mut dto = workspace("Home", Role::Member, &["general", "lounge", "focus"]);
+    dto.channels[1].medium = ChannelMedium::Voice;
+    dto.channels[2].medium = ChannelMedium::Voice;
+    let people: Vec<UserDto> = ["Bo", "Eve", "Cem", "Dan", "Fay"].map(person).into();
+    let general = dto.channels[0].id;
+    let said = (people.iter().zip(1..)).map(|(one, n)| message(general, n, one, "hello"));
+    let said = said.collect();
+    let rooms = [dto.channels[1].id, dto.channels[2].id];
+    let mut o = open(cx, vec![dto], said);
+    let call = o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        s.client.pretend_server_has_asides(true);
+        s.left_at.details_open = false;
+        cx.notify();
+        s.client.pretend_engine(Arc::new(OneCamera::default()))
+    });
+    let mut c = Call {
+        o,
+        call,
+        rooms,
+        people,
+    };
+    c.join(c.rooms[0], &["Bo", "Eve", "Cem", "Dan", "Fay"]);
+    c
+}
+
+impl Call<'_> {
+    fn id(&self, name: &str) -> UserId {
+        let mut people = self.people.iter();
+        people.find(|one| one.display_name == name).expect(name).id
+    }
+
+    fn person(&self, name: &str) -> UserDto {
+        let mut people = self.people.iter();
+        (people.find(|one| one.display_name == name).expect(name)).clone()
+    }
+
+    /// You're in `room`'s call with `names`.
+    fn join(&mut self, room: ChannelId, names: &[&str]) {
+        let them = names.iter().map(|name| seat(self.id(name), room));
+        let seats: Vec<_> = them.collect();
+        self.sits(room, seats);
+    }
+
+    fn sits(&mut self, room: ChannelId, mut seats: Vec<VoiceStateDto>) {
+        self.o.shell(|s, _, cx| {
+            seats.push(seat(s.client.user_id(), room));
+            s.client.pretend_in_voice(room, seats);
+            cx.notify();
+        });
+        self.follows();
+    }
+
+    /// The call does what it was asked, and the shell hears of it.
+    fn follows(&mut self) {
+        // What's asked goes by way of another thread.
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            self.o.cx.run_until_parked();
+            self.call.catch_up();
+        }
+        self.o.cx.run_until_parked();
+    }
+
+    fn yours(&mut self) -> Option<TalkingAside> {
+        self.o.shell(|s, _, _| s.client.talking_aside())
+    }
+
+    /// Those you talk aside to.
+    fn to(&mut self) -> Vec<String> {
+        let yours = self.yours().map(|yours| yours.to).unwrap_or_default();
+        let named = |one: &UserDto| yours.contains(&one.id);
+        let names = self.people.iter().filter(|one| named(one));
+        names.map(|one| one.display_name.clone()).collect()
+    }
+
+    /// Whether they alone hear you.
+    fn is_held(&mut self) -> bool {
+        self.follows();
+        let shown = self.yours().is_some_and(|yours| yours.held);
+        assert_eq!(shown, self.call.holds_aside(), "shown as it is");
+        shown
+    }
+
+    /// Choose `label` in the menu of `name`.
+    fn picks(&mut self, name: &str, label: &str) {
+        self.rows(name);
+        choose(&mut self.o, label);
+        self.follows();
+    }
+
+    /// `name`'s menu, open.
+    fn rows(&mut self, name: &str) -> Vec<String> {
+        let one = self.person(name);
+        (self.o).shell(|s, window, cx| s.open_person_menu_at(one, Default::default(), window, cx));
+        menu(&mut self.o).expect("a menu").1
+    }
+
+    /// What `name`'s menu has about talking aside to them.
+    fn offers(&mut self, name: &str) -> Vec<String> {
+        let rows = self.rows(name);
+        self.o.cx.simulate_keystrokes("escape");
+        rows.into_iter().filter(|r| r.contains("aside")).collect()
+    }
+
+    /// Bo is chosen, and `key` is the one to hold.
+    fn with_key(&mut self, key: &'static str) {
+        self.picks("Bo", "Talk aside to Bo");
+        self.sets_key(Some(key));
+    }
+
+    fn sets_key(&mut self, key: Option<&'static str>) {
+        self.o
+            .shell(|s, _, cx| s.set_aside_key(key.map(str::to_owned), cx));
+        let set = self.o.until(|s| s.client.aside_key().as_deref() == key);
+        assert!(set, "the key is kept");
+        self.follows();
+    }
+
+    /// The mouse goes down on the chip.
+    fn presses_the_chip(&mut self) {
+        let at = self.o.cx.debug_bounds("aside-hold").expect("the chip");
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.o.cx.simulate_mouse_down(at.center(), left, none);
+    }
+
+    /// And comes up somewhere else.
+    fn lets_go_of_the_chip(&mut self) {
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.o.cx.simulate_mouse_up(Default::default(), left, none);
+    }
+
+    /// Enter on the chip.
+    fn locks(&mut self) {
+        for _ in 0..80 {
+            self.o.cx.simulate_keystrokes("tab");
+            if self.focused().is_some_and(|on| on.starts_with("Aside: ")) {
+                return self.o.press("enter");
+            }
+        }
+        panic!("Tab never reached the chip");
+    }
+
+    fn focused(&mut self) -> Option<String> {
+        let tree = tree(self.o.cx);
+        let on = tree
+            .nodes
+            .iter()
+            .find(|n| Some(&n.key) == tree.focus.as_ref());
+        on.and_then(|n| n.label.clone())
+    }
+
+    fn says(&mut self) -> Vec<String> {
+        let tree = tree(self.o.cx);
+        let said = tree.with_role("Status").into_iter();
+        said.filter_map(|one| one.label.clone()).collect()
+    }
+
+    fn toast(&mut self) -> Option<String> {
+        let showing =
+            |s: &mut crate::shell::Shell| s.toasts.showing().map(|(said, _)| said.to_string());
+        self.o.shell(|s, _, _| showing(s))
+    }
+
+    fn puts_away(&mut self, away: PutAway) {
+        self.o.cx.update(|_, cx| cx.set_global(away));
+        self.o.cx.run_until_parked();
+    }
+}
+
+/// Each way to hold it: begins, and is what the check is about.
+const WAYS: [(&str, fn(&mut Call<'_>)); 3] = [
+    ("the key", |c| c.o.cx.simulate_keystrokes("f8")),
+    ("the mouse", |c| c.presses_the_chip()),
+    ("Enter", |c| c.locks()),
+];
+
+#[gpui::test]
+fn it_is_let_go_of_as_the_window_loses_the_keyboard(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    for (how, hold) in WAYS {
+        c.o.bring_to_front();
+        hold(&mut c);
+        assert!(c.is_held(), "{how}");
+        c.o.cx.deactivate_window();
+        c.o.cx.run_until_parked();
+        assert!(!c.is_held(), "{how}");
+    }
+}
+
+#[gpui::test]
+fn it_is_let_go_of_as_the_screen_locks(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    for (how, hold) in WAYS {
+        hold(&mut c);
+        assert!(c.is_held(), "{how}");
+        c.puts_away(PutAway::ScreenLocked);
+        assert!(!c.is_held(), "{how}");
+    }
+}
+
+#[gpui::test]
+fn it_is_let_go_of_as_the_window_closes(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    for (how, hold) in WAYS {
+        hold(&mut c);
+        assert!(c.is_held(), "{how}");
+        c.puts_away(PutAway::WindowClosed);
+        assert!(!c.is_held(), "{how}");
+    }
+}
+
+/// Signing out, or a screen that takes the chat's place.
+#[gpui::test]
+fn it_is_let_go_of_as_the_chat_goes(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    c.locks();
+    assert!(c.is_held());
+    let Call { o, call, .. } = c;
+    let Opened { shell, cx, .. } = o;
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| gpui::Empty);
+        drop(shell);
+    });
+    cx.run_until_parked();
+    assert!(!call.holds_aside());
+}
+
+#[gpui::test]
+fn held_as_you_leave_it_isnt_held_in_the_next_call(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    for (how, hold) in &WAYS[1..] {
+        c.join(c.rooms[0], &["Bo", "Eve"]);
+        c.picks("Bo", "Talk aside to Bo");
+        hold(&mut c);
+        assert!(c.is_held(), "{how}");
+        c.o.shell(|s, _, _| s.client.pretend_left_call());
+        c.follows();
+        assert!(!c.call.holds_aside(), "{how}: nothing is left to let go of");
+        c.join(c.rooms[1], &["Bo", "Eve"]);
+        c.picks("Eve", "Talk aside to Eve");
+        assert!(!c.is_held(), "{how}");
+        c.o.shell(|s, _, cx| s.end_aside(cx));
+        c.follows();
+    }
+}
+
+/// A key you hold on to as the call changes: what you say meanwhile isn't for the next one.
+#[gpui::test]
+fn a_key_thats_still_down_stays_held_until_it_comes_up(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    c.o.cx.simulate_keystrokes("f8");
+    c.follows();
+    c.o.shell(|s, _, _| s.client.pretend_left_call());
+    c.follows();
+    assert!(c.call.holds_aside());
+    c.join(c.rooms[1], &["Bo", "Eve"]);
+    assert!(c.is_held());
+    c.o.comes_up("f8");
+    assert!(!c.is_held());
+}
+
+#[gpui::test]
+fn whom_you_took_off_stays_off_though_the_server_hasnt_answered(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.picks("Eve", "Talk aside to Eve too");
+    assert_eq!(c.to(), ["Bo", "Eve"]);
+    c.call.hold_asides_up();
+    c.picks("Bo", "Stop talking aside to Bo");
+    assert_eq!(c.offers("Bo"), ["Talk aside to Bo too"], "asked for");
+    c.picks("Cem", "Talk aside to Cem too");
+    c.call.answer_aside(None);
+    c.follows();
+    assert_eq!(c.to(), ["Eve", "Cem"]);
+    assert_eq!(c.toast(), None, "you took Bo off yourself");
+}
+
+#[gpui::test]
+fn a_no_is_said_and_the_next_choice_goes_by_who_is_left(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.call.hold_asides_up();
+    c.picks("Eve", "Talk aside to Eve too");
+    let no = AsideError::Refused("Eve can't be reached aside.".into());
+    c.call.answer_aside(Some(no));
+    c.follows();
+    assert_eq!(c.toast().as_deref(), Some("Eve can't be reached aside."));
+    assert_eq!(c.to(), ["Bo"]);
+    c.picks("Cem", "Talk aside to Cem too");
+    assert_eq!(c.to(), ["Bo", "Cem"]);
+}
+
+/// Each lets go only of what it holds.
+#[gpui::test]
+fn a_key_that_comes_up_ends_only_what_it_began(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    c.locks();
+    assert!(c.is_held());
+    c.o.comes_up("f8");
+    assert!(c.is_held(), "it never went down");
+    c.o.cx.simulate_keystrokes("f8");
+    c.o.comes_up("f8");
+    assert!(c.is_held(), "Enter holds it still");
+    c.locks();
+    assert!(!c.is_held(), "and lets go");
+    c.presses_the_chip();
+    c.o.cx.simulate_keystrokes("f8");
+    c.o.comes_up("f8");
+    assert!(c.is_held(), "the mouse is still down");
+    c.lets_go_of_the_chip();
+    assert!(!c.is_held());
+}
+
+#[gpui::test]
+fn another_key_doesnt_let_go_of_what_is_held(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    c.locks();
+    c.sets_key(Some("f9"));
+    assert!(c.is_held(), "Enter holds it");
+    c.locks();
+    c.o.cx.simulate_keystrokes("f9");
+    c.sets_key(None);
+    assert!(c.is_held(), "that key is still down");
+    c.o.comes_up("f9");
+    assert!(!c.is_held(), "and lets go though it isn't the one any more");
+}
+
+/// In a list a letter does something. While someone is chosen, yours is for them first: or
+/// you'd talk to the room, thinking you don't.
+#[gpui::test]
+fn the_key_is_taken_before_what_else_it_does(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.sets_key(Some("a"));
+    (c.o).shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
+    c.o.cx.simulate_keystrokes("a");
+    assert!(
+        menu(&mut c.o).is_some(),
+        "with nobody chosen, the author's menu"
+    );
+    c.o.comes_up("a");
+    c.o.cx.simulate_keystrokes("escape");
+    c.picks("Bo", "Talk aside to Bo");
+    for round in 0..2 {
+        (c.o).shell(|s, window, cx| s.go_to_rows(ComposeTarget::Channel, window, cx));
+        c.o.cx.simulate_keystrokes("a");
+        assert!(menu(&mut c.o).is_none(), "round {round}");
+        assert!(c.is_held(), "round {round}");
+        c.o.goes_on("a", 2);
+        assert!(c.is_held(), "round {round}: repeated");
+        c.o.comes_up("a");
+        assert!(!c.is_held(), "round {round}");
+    }
+    // Over Settings, too.
+    c.o.shell(|s, window, cx| s.toggle_settings(window, cx));
+    c.o.cx.simulate_keystrokes("a");
+    assert!(c.is_held());
+    c.o.comes_up("a");
+    assert!(!c.is_held());
+}
+
+#[gpui::test]
+fn a_menu_offers_it_where_there_is_someone_to_keep_it_from(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let (lounge, focus) = (c.rooms[0], c.rooms[1]);
+    assert_eq!(c.offers("Bo"), ["Talk aside to Bo"]);
+    c.join(lounge, &["Bo"]);
+    assert!(c.offers("Bo").is_empty(), "just the two of you");
+    assert!(c.offers("Eve").is_empty(), "she isn't there");
+    let bo = c.id("Bo");
+    let seats = vec![
+        seat(bo, focus),
+        seat(c.id("Eve"), lounge),
+        seat(c.id("Cem"), lounge),
+    ];
+    c.sits(lounge, seats);
+    assert!(c.offers("Bo").is_empty(), "in another room");
+    c.join(lounge, &["Bo", "Eve", "Cem", "Dan", "Fay"]);
+    c.picks("Bo", "Talk aside to Bo");
+    for name in ["Eve", "Cem", "Dan"] {
+        c.picks(name, &format!("Talk aside to {name} too"));
+    }
+    assert_eq!(c.to(), ["Bo", "Eve", "Cem", "Dan"]);
+    c.picks("Fay", "Talk aside to Fay too");
+    assert_eq!(c.to().len(), 4, "as many as there can be");
+    c.o.cx.simulate_keystrokes("escape");
+    c.picks("Bo", "Stop talking aside to Bo");
+    assert_eq!(c.to(), ["Eve", "Cem", "Dan"]);
+    c.o.shell(|s, _, _| s.client.pretend_server_has_asides(false));
+    assert!(c.offers("Fay").is_empty(), "a server without it");
+}
+
+#[gpui::test]
+fn the_chip_says_who_hears_you_and_goes_with_its_button(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    assert!(c.says().contains(&"Hold F8 to talk to them".to_owned()));
+    c.o.cx.simulate_keystrokes("f8");
+    c.follows();
+    assert!(c.says().contains(&"Only Bo hears you".to_owned()));
+    c.o.comes_up("f8");
+    c.follows();
+    c.o.tab_to("Stop talking aside");
+    c.o.press("enter");
+    c.follows();
+    assert_eq!(c.yours(), None);
+    assert!(c.o.cx.debug_bounds("aside-hold").is_none());
+}
+
+#[gpui::test]
+fn all_of_the_chip_is_there_by_keyboard_and_in_its_menu(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.picks("Eve", "Talk aside to Eve too");
+    let chip = "Aside: Bo, Eve. Hold this to talk to them";
+    c.o.tab_to(chip);
+    c.o.press("space");
+    assert!(c.is_held(), "Space locks as Enter does");
+    c.o.press("space");
+    assert!(!c.is_held());
+    c.o.cx.simulate_keystrokes("shift-f10");
+    let (name, rows) = menu(&mut c.o).expect("its menu");
+    assert_eq!(name, "Talking aside");
+    let all = [
+        "Stop talking aside to Bo",
+        "Stop talking aside to Eve",
+        "Stop talking aside",
+        "Set a key to hold…",
+    ];
+    assert_eq!(rows, all);
+    choose(&mut c.o, "Stop talking aside to Bo");
+    c.follows();
+    assert_eq!(c.to(), ["Eve"]);
+    let at =
+        c.o.cx
+            .debug_bounds("aside-hold")
+            .expect("the chip")
+            .center();
+    (c.o.cx).simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    assert!(menu(&mut c.o).is_some(), "a right-click has it too");
+    assert!(!c.is_held(), "and holds nothing");
+    choose(&mut c.o, "Stop talking aside");
+    c.follows();
+    assert_eq!(c.yours(), None);
+}
+
+#[gpui::test]
+fn a_key_is_set_by_pressing_it(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    let asks = |c: &mut Call<'_>, link: &str| {
+        c.o.tab_to(link);
+        c.o.press("enter");
+        let waits = c.says().iter().any(|line| line.starts_with("Press a key"));
+        assert!(waits, "{link}");
+    };
+    let key = |c: &mut Call<'_>| c.o.shell(|s, _, _| s.client.aside_key());
+    asks(&mut c, "Set a key");
+    // Those the app can't be used without, by keyboard alone.
+    for needed in ["enter", "tab", "up", "cmd-b"] {
+        c.o.cx.simulate_keystrokes(needed);
+        c.follows();
+        assert_eq!(key(&mut c), None, "{needed}");
+        let said = c.toast().expect("says why not");
+        assert!(said.contains("needs that key"), "{needed}: {said}");
+    }
+    c.o.cx.simulate_keystrokes("escape");
+    assert!(c.says().contains(&"Hold this to talk to them".to_owned()));
+    asks(&mut c, "Set a key");
+    c.o.cx.simulate_keystrokes("a");
+    assert!(c.o.until(|s| s.client.aside_key().as_deref() == Some("a")));
+    c.o.comes_up("a");
+    c.follows();
+    assert!(c.says().contains(&"Hold A to talk to them".to_owned()));
+    asks(&mut c, "Change key");
+    c.o.cx.simulate_keystrokes("escape");
+    assert_eq!(key(&mut c).as_deref(), Some("a"), "as it was");
+    c.o.tab_to("Aside: Bo. Hold A to talk to them");
+    c.o.cx.simulate_keystrokes("shift-f10");
+    choose(&mut c.o, "Clear the key");
+    assert!(c.o.until(|s| s.client.aside_key().is_none()));
+}
+
+#[gpui::test]
+fn deafened_you_cant_begin(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("f8");
+    let lounge = c.rooms[0];
+    c.o.shell(|s, _, cx| {
+        let me = s.client.user_id();
+        let mut seats = s.client.voice_in(lounge);
+        for one in seats.iter_mut().filter(|one| one.user_id == me) {
+            (one.self_mute, one.self_deaf) = (true, true);
+        }
+        s.client.pretend_in_voice(lounge, seats);
+        cx.notify();
+    });
+    for (how, hold) in WAYS {
+        hold(&mut c);
+        assert!(!c.is_held(), "{how}");
+        c.o.comes_up("f8");
+        c.lets_go_of_the_chip();
+    }
+    assert!(c.says().contains(&"Undeafen to talk aside".to_owned()));
+}
+
+#[gpui::test]
+fn everyone_reads_who_talks_aside_to_whom(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let lounge = c.rooms[0];
+    c.o.shell(|s, _, cx| s.select_channel(lounge, cx));
+    let me = c.o.shell(|s, _, _| s.client.user_id());
+    let (bo, eve, cem) = (c.id("Bo"), c.id("Eve"), c.id("Cem"));
+    let talks = |who, to: &[UserId], talking| VoiceStateDto {
+        aside: Some(AsideDto {
+            to: to.iter().copied().collect(),
+            talking,
+        }),
+        ..seat(who, lounge)
+    };
+    let tiles = |c: &mut Call<'_>| -> Vec<String> {
+        let tree = tree(c.o.cx);
+        let all = tree.nodes.iter().filter_map(|n| n.label.clone());
+        all.collect()
+    };
+    let seats = vec![
+        talks(bo, &[me], true),
+        talks(cem, &[eve], true),
+        seat(eve, lounge),
+    ];
+    c.sits(lounge, seats);
+    let read = tiles(&mut c);
+    let has = |of: &str, what: &str| {
+        let mut read = read.iter();
+        read.any(|label| label.starts_with(of) && label.contains(what))
+    };
+    assert!(has("Bo", "aside to you"), "{read:?}");
+    assert!(has("Cem", "talking aside to"), "{read:?}");
+    assert!(has("Cem", "Eve"), "to whom: {read:?}");
+    assert!(c.says().contains(&"Bo talks aside to you".to_owned()));
+    assert!(!c.says().iter().any(|line| line.starts_with("Cem talks")));
+    // Chosen, and not talked to: they're heard as always.
+    let seats = vec![
+        talks(bo, &[me], false),
+        talks(cem, &[eve], false),
+        seat(eve, lounge),
+    ];
+    c.sits(lounge, seats);
+    assert!(!tiles(&mut c).iter().any(|label| label.contains("aside to")));
+}
+
+#[gpui::test]
+fn whoever_goes_by_themselves_and_whom_you_cant_hear_is_said(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.picks("Eve", "Talk aside to Eve too");
+    let (bo, eve) = (c.id("Bo"), c.id("Eve"));
+    c.o.shell(|s, _, _| {
+        let yours = s.client.talking_aside().expect("chosen");
+        let left = TalkingAside {
+            to: vec![eve],
+            ..yours
+        };
+        s.client.pretend_talking_aside(Some(left));
+        s.client.pretend_unheard(vec![bo]);
+    });
+    c.follows();
+    let said = c.toast();
+    assert_eq!(said.as_deref(), Some("Bo can't be reached aside any more"));
+    assert!(c.says().contains(&"You can't hear Bo".to_owned()));
+}

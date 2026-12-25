@@ -385,7 +385,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
 }
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 #[cfg(test)]
 mod talking_tests;
 

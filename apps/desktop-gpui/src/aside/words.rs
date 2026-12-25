@@ -88,9 +88,7 @@ pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>)
     };
     let nobody = "nobody hears you";
     let (line, tone) = match (aside.held, aside.way) {
-        (false, _) if holding.deafened => {
-            ("Undeafen to talk aside".to_owned(), Tone::Quiet)
-        }
+        (false, _) if holding.deafened => ("Undeafen to talk aside".to_owned(), Tone::Quiet),
         (true, _) if aside.refused.is_some() => {
             let why = aside.refused.clone().unwrap_or_default();
             (format!("{why} Nobody hears you."), Tone::Warn)
@@ -105,9 +103,7 @@ pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>)
         (true, AsideWay::Open) => (format!("Only {}", hear_you(names)), Tone::Good),
         (true, AsideWay::Failed) => (format!("Couldn't get ready: {nobody}"), Tone::Warn),
         (true, _) => (format!("Getting ready: {nobody} yet"), Tone::Warn),
-        (false, AsideWay::Failed) => {
-            ("Couldn't get ready. Trying again.".to_owned(), Tone::Warn)
-        }
+        (false, AsideWay::Failed) => ("Couldn't get ready. Trying again.".to_owned(), Tone::Warn),
         (false, AsideWay::Ready | AsideWay::Open) => match holding.key {
             Some(key) => (format!("Hold {key} to talk to them"), Tone::Quiet),
             None => ("Hold this to talk to them".to_owned(), Tone::Quiet),
@@ -184,7 +180,11 @@ mod tests {
         let others = said(&[bo, eve], true).expect("said");
         assert!(others.starts_with("Talking aside to "), "{others}");
         assert!(others.contains("Bo") && others.contains("Eve"), "{others}");
-        assert_eq!(said(&[me, bo], false), None, "only chosen: the room hears them");
+        assert_eq!(
+            said(&[me, bo], false),
+            None,
+            "only chosen: the room hears them"
+        );
     }
 
     #[test]
@@ -203,7 +203,10 @@ mod tests {
             assert!(line.contains("nobody hears you"), "{way:?}: {line}");
         }
         assert!(says(true, AsideWay::Failed).contains("nobody hears you"));
-        assert_eq!(chip(&aside(false, AsideWay::Ready), &them, key).heading, "Aside: Bo, Eve");
+        assert_eq!(
+            chip(&aside(false, AsideWay::Ready), &them, key).heading,
+            "Aside: Bo, Eve"
+        );
     }
 
     #[test]

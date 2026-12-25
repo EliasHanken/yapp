@@ -3,12 +3,13 @@
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use super::aside::{self, AsideWay, AsideWord, TalkingAside};
+use super::aside::{self, AsideError, AsideWay, AsideWord, TalkingAside};
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
@@ -28,6 +29,9 @@ impl ClientHandle {
             client: self.clone(),
             commands,
             camera: None,
+            asides_wait: false,
+            choosing: None,
+            aside_held: false,
         }
     }
 
@@ -134,6 +138,11 @@ pub struct PretendCall {
     commands: mpsc::UnboundedReceiver<CallCommand>,
     /// What the camera is on for, if it is.
     camera: Option<CameraAsk>,
+    /// Whom you choose to talk aside to waits for an answer, and here it does.
+    asides_wait: bool,
+    choosing: Option<(BTreeSet<UserId>, oneshot::Sender<Result<(), AsideError>>)>,
+    /// You hold the key, and had chosen someone by then.
+    aside_held: bool,
 }
 
 impl PretendCall {
@@ -180,7 +189,10 @@ impl PretendCall {
                 _ => {}
             }
         }
-        // As the real one, it ends with your seat, and as you sign out.
+        // As the real one, all of it ends with your seat, and as you sign out.
+        if self.client.voice_here().is_none() {
+            self.show_aside(None);
+        }
         if (self.camera.as_ref()).is_some_and(|ask| !is_wanted(&sh, ask)) {
             self.camera = None;
             sh.calls.set_camera(YourCamera::Stopped(CameraStop::Left));
@@ -189,26 +201,67 @@ impl PretendCall {
         self.camera.is_some()
     }
 
-    /// As a server that agrees to everyone, and an engine that's ready at once.
-    fn aside(&self, word: AsideWord) {
-        let held = self.client.shared.calls.aside_key.now().is_down();
-        let now = self.client.talking_aside();
-        let to = match word {
-            AsideWord::Choose(to, reply) => {
-                let _ = reply.send(Ok(()));
-                Some(to.into_iter().collect())
-            }
-            AsideWord::End => None,
-            AsideWord::Key => now.map(|now| now.to),
+    /// Whom you choose to talk aside to is agreed to only with [`Self::answer_aside`].
+    pub fn hold_asides_up(&mut self) {
+        self.asides_wait = true;
+    }
+
+    /// The server agrees to those you chose last, or says `no`.
+    pub fn answer_aside(&mut self, no: Option<AsideError>) {
+        self.asides_wait = false;
+        let Some((to, reply)) = self.choosing.take() else {
+            return;
         };
-        self.client.pretend_talking_aside(to.map(|to| TalkingAside {
-            to,
-            held,
-            way: match held {
-                true => AsideWay::Open,
-                false => AsideWay::Ready,
+        match no {
+            Some(no) => {
+                let _ = reply.send(Err(no));
+            }
+            None => self.aside(AsideWord::Choose(to, reply)),
+        }
+    }
+
+    /// Whether the app says that you hold the key for talking aside.
+    pub fn holds_aside(&self) -> bool {
+        self.client.shared.calls.aside_key.now().is_down()
+    }
+
+    /// As a server that agrees to everyone, and an engine that's ready at once.
+    fn aside(&mut self, word: AsideWord) {
+        let now = self.client.talking_aside();
+        let mut to = now.map(|now| now.to).filter(|to| !to.is_empty());
+        let mut answered = None;
+        match word {
+            AsideWord::Choose(chosen, reply) if self.asides_wait => {
+                if let Some((_, before)) = self.choosing.replace((chosen, reply)) {
+                    let _ = before.send(Err(AsideError::Replaced));
+                }
+            }
+            AsideWord::Choose(chosen, reply) => {
+                to = Some(chosen.into_iter().collect());
+                answered = Some(reply);
+            }
+            AsideWord::End => to = None,
+            AsideWord::Key => self.aside_held = self.holds_aside() && to.is_some(),
+        }
+        self.show_aside(to);
+        if let Some(reply) = answered {
+            let _ = reply.send(Ok(()));
+        }
+    }
+
+    fn show_aside(&self, to: Option<Vec<UserId>>) {
+        let held = self.aside_held;
+        let is_there = self.client.voice_here().is_some() && (to.is_some() || held);
+        let yours = is_there.then(|| TalkingAside {
+            way: match (&to, held) {
+                (None, _) => AsideWay::Off,
+                (_, true) => AsideWay::Open,
+                (_, false) => AsideWay::Ready,
             },
+            to: to.unwrap_or_default(),
+            held,
             refused: None,
-        }));
+        });
+        self.client.pretend_talking_aside(yours);
     }
 }

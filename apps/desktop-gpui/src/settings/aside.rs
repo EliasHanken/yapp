@@ -3,7 +3,10 @@
 //! that has it. Turned off, whoever talks aside to you is cut off at once, and anyone who
 //! chooses you is told you can't be reached, as for every other reason.
 
-use gpui::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    AnyElement, Context, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div, px,
+};
 
 use super::check::Check;
 use super::find::available;

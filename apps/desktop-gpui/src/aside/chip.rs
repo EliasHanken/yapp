@@ -59,10 +59,12 @@ impl Shell {
                 .map(|user| self.aside_name(*user))
                 .collect();
             let deaf = words::deafened(&deaf).filter(|_| !yours.held);
-            lines.extend(deaf.map(|says| status("aside-deaf", says, c.muted, &t)));
+            let deaf = deaf.map(|says| status("aside-deaf", says, c.muted, &t).into_any_element());
+            lines.extend(deaf);
         }
         for seat in &seats {
-            let to_you = |aside: &&yapp_protocol::aside::AsideDto| aside.talking && aside.to.has(me);
+            let to_you =
+                |aside: &&yapp_protocol::aside::AsideDto| aside.talking && aside.to.has(me);
             let Some(aside) = seat.aside.as_ref().filter(to_you) else {
                 continue;
             };
@@ -77,7 +79,11 @@ impl Shell {
                     .flex()
                     .items_start()
                     .gap(px(4.0))
-                    .child(div().pt(px(1.0)).child(icon(Icon::Listening, 12.0, c.accent_text)))
+                    .child(
+                        div()
+                            .pt(px(1.0))
+                            .child(icon(Icon::Listening, 12.0, c.accent_text)),
+                    )
                     .child(status(id, says, c.accent_text, &t).flex_1().min_w_0())
                     .into_any_element(),
             );
@@ -86,7 +92,9 @@ impl Shell {
             .map(|one| self.aside_name(one))
             .collect();
         let unheard = words::unheard(&unheard);
-        lines.extend(unheard.map(|says| status("aside-unheard", says, c.warning, &t)));
+        lines.extend(
+            unheard.map(|says| status("aside-unheard", says, c.warning, &t).into_any_element()),
+        );
         if lines.is_empty() {
             return None;
         }
@@ -222,7 +230,9 @@ impl Shell {
                             .flex_1()
                             .min_w(px(96.0)),
                     )
-                    .when(!yours.held && !self.aside.setting_key, |d| d.child(key_link)),
+                    .when(!yours.held && !self.aside.setting_key, |d| {
+                        d.child(key_link)
+                    }),
             )
             .children(self.render_aside_menu(yours, key.is_some(), cx))
             .into_any_element()

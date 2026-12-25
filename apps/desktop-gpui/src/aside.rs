@@ -17,6 +17,8 @@
 
 mod chip;
 mod key;
+#[cfg(test)]
+mod tests;
 pub(crate) mod words;
 
 use gpui::{App, Context};
@@ -128,7 +130,9 @@ impl Shell {
         }
         self.aside.asked = to.clone();
         let client = self.client.clone();
-        let job = self.rt.spawn(async move { client.talk_aside_to(&to).await });
+        let job = self
+            .rt
+            .spawn(async move { client.talk_aside_to(&to).await });
         cx.spawn(async move |this, cx| {
             let answer = job.await;
             let _ = this.update(cx, |this, cx| {
