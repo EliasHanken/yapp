@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use yapp_bot::{BotToken, Client};
-use yapp_domain::{InstallationId, UserId};
+use yapp_domain::{InstallationId, UserId, without_hidden_characters};
 use yapp_protocol::http::ErrorBody;
 
 use crate::app::{dev, secrets};
@@ -262,9 +262,10 @@ async fn trade(server: &Url, code: &str) -> Result<Traded> {
             anyhow!("This server has moved. Copy the line from YAPP again.")
         }
         (429, said) => {
-            let said = said.unwrap_or_else(|_| "Too many tries.".to_owned());
+            let said = said.unwrap_or_else(|_| "Too many tries".to_owned());
             let minutes = wait.unwrap_or(60).div_ceil(60);
-            anyhow!("{said} Wait {minutes} min and try again.")
+            let said = said.trim_end_matches('.');
+            anyhow!("{said}. Wait {minutes} min and try again.")
         }
         (_, Ok(said)) => anyhow!("{said}"),
         (404, Err(_)) => anyhow!("This server can't link panels yet. It needs an update."),
@@ -279,7 +280,7 @@ fn this_computer() -> String {
 }
 
 fn fitting_name(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = without_hidden_characters(name).replace(char::is_control, "");
     let name: String = name.trim().chars().take(NAME_CHARS).collect();
     match name.trim_end() {
         "" => "A computer".to_owned(),
@@ -362,7 +363,7 @@ mod tests {
         let answers = [
             (404, NO, "This code gives nothing."),
             (404, "", "needs an update"),
-            (429, NO, "Wait 2 min"),
+            (429, NO, "nothing. Wait 2 min"),
             (308, "", "has moved"),
             (500, "", "(500)"),
             (200, "{}", "Can't read"),
@@ -414,7 +415,7 @@ mod tests {
     fn a_computers_name_fits_and_is_never_empty() {
         assert_eq!(fitting_name("ADA-LAPTOP"), "ADA-LAPTOP");
         assert_eq!(fitting_name(&"é".repeat(60)).chars().count(), NAME_CHARS);
-        assert_eq!(fitting_name(" a\u{7}b "), "ab");
+        assert_eq!(fitting_name(" a\u{7}\u{200b}b "), "ab");
         assert_eq!(fitting_name("\n"), "A computer");
     }
 
