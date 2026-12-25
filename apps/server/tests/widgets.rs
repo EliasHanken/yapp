@@ -328,6 +328,7 @@ async fn a_widget_button_reaches_its_bot_and_only_one_that_is_there(pool: PgPool
             widget_id: "poll".into(),
             custom_id: "vote:pizza".into(),
             row: None,
+            private_only: false,
         }
     );
     assert_eq!(got.user.username, "bob");

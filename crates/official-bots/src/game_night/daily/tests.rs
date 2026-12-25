@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use yapp_bot::Message;
 use yapp_bot::types::{ChannelId, ComponentDto, MessageId, UserId, WidgetNode};
 
+use super::super::panel::News;
 use super::super::share::Shares;
 use super::super::words;
 use super::{Daily, Taken};
@@ -35,7 +36,11 @@ impl Drop for Running {
 
 fn run(server: &Fake) -> Running {
     let shares = Arc::new(Shares::default());
-    let daily = Arc::new(Daily::new(server.clone(), Arc::clone(&shares)));
+    let daily = Arc::new(Daily::new(
+        server.clone(),
+        Arc::clone(&shares),
+        News::channel().0,
+    ));
     Running {
         server: server.clone(),
         shares,

@@ -714,3 +714,6 @@ for what section 8 describes: a page on a tab of its own in a channel.
   before they're sent. They're a hint: `GET /v1/bot/panels` is the truth.
 - **`take_there`** in an answer takes the one who pressed to the message it posted. Only for a press on a panel, which has
   a place to go from.
+- **A press isn't a way around a channel's rights.** Pressing needs only that someone sees the page, but an answer for the
+  channel needs that the one who pressed may use commands there. `private_only` in the event says that they may not, and
+  is the error an answer for the channel then gets.

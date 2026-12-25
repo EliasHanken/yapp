@@ -12971,6 +12971,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "time",
+ "yapp-bot",
  "yapp-domain",
  "yapp-protocol",
 ]
