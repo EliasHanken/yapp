@@ -227,7 +227,8 @@ async fn link(
     })
 }
 
-/// `POST /v1/app-links`: the token of the bot `req.code` is for, for whoever has the code. One
+/// `POST /v1/app-links`: the token of the bot `req.code` is for, for whoever has the code, and
+/// who made it. One
 /// answer for every code that gives nothing.
 async fn trade(state: &AppState, req: &TradeCodeRequest) -> Result<TradeCodeResponse, AppError> {
     let computer = req.computer.trim();
@@ -238,12 +239,13 @@ async fn trade(state: &AppState, req: &TradeCodeRequest) -> Result<TradeCodeResp
         )));
     }
     let code = Code::parse(&req.code).ok_or(AppError::InvalidLinkCode)?;
-    let (installation, given) = use_code(state, &code, computer)
-        .await
-        .map_err(|e| match e {
-            AppError::Internal(_) => e,
-            _ => AppError::InvalidLinkCode,
-        })?;
+    let (installation, maker, given) =
+        use_code(state, &code, computer)
+            .await
+            .map_err(|e| match e {
+                AppError::Internal(_) => e,
+                _ => AppError::InvalidLinkCode,
+            })?;
     tracing::info!(%installation, "computer linked to a made app");
     if let Some(workspace) = given.another_holder {
         state.members_changed(workspace);
@@ -253,6 +255,7 @@ async fn trade(state: &AppState, req: &TradeCodeRequest) -> Result<TradeCodeResp
         token: given.token,
         installation_id: installation,
         name: given.name,
+        maker,
     })
 }
 
@@ -260,7 +263,7 @@ async fn use_code(
     state: &AppState,
     code: &Code,
     computer: &str,
-) -> Result<(InstallationId, Given), AppError> {
+) -> Result<(InstallationId, UserId, Given), AppError> {
     let hash = code.fingerprint(&state.config.two_factor_key);
     let mut tx = state.pool.begin().await?;
     let found: Option<(Uuid, Uuid)> = sqlx::query_as(
@@ -302,7 +305,7 @@ async fn use_code(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok((installation, given))
+    Ok((installation, maker, given))
 }
 
 /// `POST /v1/installations/{id}/writes`: a made app's bot may write messages in the chat from

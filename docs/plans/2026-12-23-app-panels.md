@@ -453,7 +453,7 @@ from each address, right or wrong. The server keeps a keyed hash.
 
 ```json
 {"code": "K7QM-4M2B", "computer": "ADA-LAPTOP"}
-{"token": "yapp_b_…", "installation_id": "0193…", "name": "Thursday"}
+{"token": "yapp_b_…", "installation_id": "0193…", "name": "Thursday", "maker": "0193…"}
 ```
 
 - Small letters, spaces and dashes in the code don't matter. `computer` is the computer's own name, 1 to 40 characters
@@ -463,6 +463,8 @@ from each address, right or wrong. The server keeps a keyed hash.
   guess learns nothing. The maker's page says which it was. `429` has Retry-After.
 - The checks of `rotate_token` run again for the maker, at that moment. The token before it ends at once, and an answer
   that got lost costs a new code.
+- `maker` is the id of whoever made the panel. The program gets it in each line, to compare with who pressed: a restart
+  can be for the maker alone, and nobody has to press first to be known.
 - Where its panel is, the helper asks as ever: `GET /v1/bot/panels`. It doesn't guess the panel's id.
 
 **The helper:**

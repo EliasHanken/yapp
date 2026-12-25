@@ -9,9 +9,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;
-use yapp_domain::{ChannelId, InstallationId};
+use yapp_domain::{ChannelId, InstallationId, UserId};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::*;
+
+fn maker() -> UserId {
+    UserId::from_uuid(Uuid::from_u128(1))
+}
 
 fn installation() -> InstallationId {
     InstallationId::from_uuid(Uuid::from_u128(21))
@@ -91,6 +95,7 @@ fn golden_trade() {
             token: "yapp_b_example".into(),
             installation_id: installation(),
             name: "Thursday".into(),
+            maker: maker(),
         },
     );
 }
@@ -112,6 +117,7 @@ fn a_plain_ask_is_short_and_secrets_dont_print() {
         token: "yapp_b_example".into(),
         installation_id: installation(),
         name: "Thursday".into(),
+        maker: maker(),
     };
     assert!(!format!("{traded:?}").contains("yapp_b_"));
 }
