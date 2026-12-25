@@ -19,6 +19,8 @@ struct State {
     blackhole_downstream: AtomicBool,
     /// While true, server→client bytes wait (nothing is lost): answers come late.
     holding_downstream: tokio::sync::watch::Sender<bool>,
+    /// While set, answers to requests with this text wait, and nothing else does.
+    holding_answers: tokio::sync::watch::Sender<Option<String>>,
     accepting: AtomicBool,
     /// How often the connections there were have been forgotten.
     forgotten: tokio::sync::watch::Sender<u64>,
@@ -34,6 +36,7 @@ impl FaultProxy {
         let state = Arc::new(State {
             blackhole_downstream: AtomicBool::new(false),
             holding_downstream: tokio::sync::watch::Sender::new(false),
+            holding_answers: tokio::sync::watch::Sender::new(None),
             accepting: AtomicBool::new(true),
             forgotten: tokio::sync::watch::Sender::new(0),
             conns: Mutex::new(Vec::new()),
@@ -105,6 +108,14 @@ impl FaultProxy {
         self.state.holding_downstream.send_replace(on);
     }
 
+    /// Hold back the answers to requests with `text` from here on, such as a method and path,
+    /// until this is `None`. The gateway and other requests go on.
+    pub fn hold_answers(&self, text: Option<&str>) {
+        self.state
+            .holding_answers
+            .send_replace(text.map(str::to_owned));
+    }
+
     /// Forward client→server but discard server→client bytes while true.
     pub fn set_blackhole_downstream(&self, on: bool) {
         self.state.blackhole_downstream.store(on, Ordering::SeqCst);
@@ -115,6 +126,8 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
     let (mut cr, mut cw) = client.into_split();
     let (mut sr, mut sw) = server.into_split();
     let mut forgotten = st.forgotten.subscribe();
+    // The last request on this connection is one whose answer waits.
+    let answer_waits = AtomicBool::new(false);
     let up = async {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
@@ -123,6 +136,9 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
                 Ok(n) => n,
             };
             st.asked.lock().unwrap().extend(&buf[..n]);
+            let waits = (st.holding_answers.borrow().as_deref())
+                .is_some_and(|text| buf[..n].windows(text.len()).any(|w| w == text.as_bytes()));
+            answer_waits.store(waits, Ordering::SeqCst);
             if sw.write_all(&buf[..n]).await.is_err() {
                 return;
             }
@@ -141,6 +157,12 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
             let mut held = st.holding_downstream.subscribe();
             if held.wait_for(|on| !*on).await.is_err() {
                 return;
+            }
+            if answer_waits.load(Ordering::SeqCst) {
+                let mut held = st.holding_answers.subscribe();
+                if held.wait_for(Option::is_none).await.is_err() {
+                    return;
+                }
             }
             if cw.write_all(&buf[..n]).await.is_err() {
                 return;
