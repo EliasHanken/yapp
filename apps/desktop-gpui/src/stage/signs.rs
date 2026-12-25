@@ -11,6 +11,10 @@ use crate::icons::Icon;
 pub(crate) enum Sign {
     /// Being called.
     ComingIn,
+    /// Turned the call down.
+    Declined,
+    /// The call rang out.
+    NoAnswer,
     /// Muted or deafened.
     Cut(Icon),
     /// Not as loud as usual for you.
@@ -25,7 +29,7 @@ impl Sign {
     /// How long it stays as a tile gets narrower: the lowest goes last.
     fn goes(self) -> u8 {
         match self {
-            Sign::ComingIn => 0,
+            Sign::ComingIn | Sign::Declined | Sign::NoAnswer => 0,
             Sign::Cut(_) => 1,
             Sign::Connection(CallQuality::Poor) => 2,
             Sign::Connection(_) => 3,

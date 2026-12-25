@@ -236,6 +236,16 @@ fn coming_in(high: f32, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// Someone who was called and doesn't come, as a sign: `what` came of it, `high` across.
+fn came_to_nothing(called: &'static str, what: Icon, high: f32, t: &Theme) -> AnyElement {
+    div()
+        .debug_selector(|| called.into())
+        .flex_none()
+        // Their tile is faded: in the text's colour it still stands out.
+        .child(icon(what, high, t.colors.text))
+        .into_any_element()
+}
+
 /// The label at a tile's bottom left, the same on every kind of tile: on a backing of its
 /// own, so it reads on any picture. `size` is its tile's.
 pub(crate) fn tile_label(size: TileSize, t: &Theme) -> Div {
@@ -702,6 +712,8 @@ impl Shell {
         let signs = signs::fitting(signs, size).into_iter();
         let mut signs = signs.filter_map(|sign| match sign {
             Sign::ComingIn => Some(coming_in(high, &t)),
+            Sign::Declined => Some(came_to_nothing("declined", Icon::LeaveVoice, high, &t)),
+            Sign::NoAnswer => Some(came_to_nothing("no-answer", Icon::Pending, high, &t)),
             Sign::Cut(mark) => Some(icon(mark, high, cut_off).into_any_element()),
             Sign::Volume => self.volume_sign(place, who, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
@@ -752,10 +764,10 @@ impl Shell {
             level: None,
             label,
             ghost: Some(ghost),
-            signs: match ghost {
-                // Where there's room it says so in words.
-                Ghost::Ringing if !size.roomy() => vec![Sign::ComingIn],
-                _ => Vec::new(),
+            signs: match size.roomy() {
+                // It says so in words.
+                true => Vec::new(),
+                false => ghost.sign().into_iter().collect(),
             },
             connection: None,
         };

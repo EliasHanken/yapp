@@ -75,6 +75,11 @@ impl ClientHandle {
         self.shared.calls.set_received_cameras(users);
     }
 
+    /// `user` declined the call you're in in `channel`.
+    pub fn pretend_declined(&self, channel: ChannelId, user: UserId) {
+        crate::declines::declined(&self.shared, channel, user);
+    }
+
     /// The connection of the call you're in is `state` now.
     pub fn pretend_call_state(&self, state: CallState) {
         self.shared.calls.set_state(state);

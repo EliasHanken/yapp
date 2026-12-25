@@ -125,6 +125,8 @@ seconds of good (guesses, to be tried).
   is not at hand, the sign says delay only. Not found in the code; check before promising it.
 - **Coming in:** for people being called the state exists (`stage/ringing.rs`). For someone whose sound has not arrived
   yet none was found.
+- **Declined and no answer** are signs too where the words don't fit: a phone that's put down, and a clock. They stay as
+  long as coming in.
 - **A setting for numbers always: no.** Call details has them for everyone at once. Add it only if someone misses it.
 - **Narrow:** 200 and up all signs, 130 to 200 two, below that one. What stays longest: coming in, muted, bad connection,
   aside, middling connection, sharing.
