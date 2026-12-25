@@ -1,6 +1,6 @@
 # "This needs your yes": the card
 
-**Status: a proposal for 0.0.9, nothing built.** The founder approves the look and the four choices at the end first.
+**Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. Nothing is built. For 0.0.9 ([#767](https://github.com/EliasHanken/yapp/issues/767)).
 Code read on main at 9cff7e22a. Sizes (S, M, L) are guesses.
 
 **In short.** A bot shows one exact thing it wants to do. Someone allowed to says Yes or No. A Yes counts once, for exactly
@@ -226,7 +226,7 @@ If 1 gets too long, the server goes first by itself. **Look after slice 3:** if 
 - **A scope of its own** ("Suggest moderation"), a rule that nobody answers about themselves, and first only what can be undone.
 - **What it needs from us now:** that `does` and `exactly` are types, and that section 3 is one function.
 
-## 9. For the founder
+## 9. What the founder decided (2026-12-26: every pick)
 
 | | My pick | Weak spot |
 |---|---|---|

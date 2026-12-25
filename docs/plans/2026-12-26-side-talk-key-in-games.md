@@ -1,6 +1,6 @@
 # Side talk's key while you're in a game
 
-**Status: a proposal for 0.0.9, nothing built.** The founder approves the look and the four choices at the end first.
+**Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. Nothing is built. For 0.0.9 ([#766](https://github.com/EliasHanken/yapp/issues/766)).
 Side talk was read on `feat/side-talk-ui` at c41693225, the rest on main at 9cff7e22a. What a system does comes from its
 documentation (linked) or its headers. **To try** marks what isn't documented, or what nobody has tried.
 
@@ -192,7 +192,7 @@ anti-cheat, on an account whose owner agrees**, or we go on saying "not known".
 **Stop and look if** the trial shows that the release can't be read without a permission, or that most games people here play
 never let the press through.
 
-## 9. For the founder
+## 9. What the founder decided (2026-12-26: every pick)
 
 | | My pick | Weak spot |
 |---|---|---|

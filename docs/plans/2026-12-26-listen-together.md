@@ -1,6 +1,6 @@
 # Listen together
 
-**Status: the idea is approved by the founder** (2026-12-26); this design isn't yet, and nothing is built. For 0.0.9.
+**Status: approved by the founder** (2026-12-26), with all the picks below. Nothing is built. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
 Code read on `feat/share-sound-on` at 7aee767c, which this builds on. **To verify** marks what nobody has tried;
 sizes and numbers for the quieting are guesses.
 
@@ -209,8 +209,8 @@ Threat model rows it touches:
 **What isn't known:** whether a private call among friends counts as any of these, whether an open community's room does,
 what rights holders or each country's law say, and whether a service would act against its user or against whoever runs a
 server. We found no text that says it's fine. So YAPP names no service in its own words or pictures (here they're examples), doesn't promise that
-any works, and the picker is for "a program's sound", not "your Spotify". Before YAPP is advertised with this or
-hosted for paying communities, someone who knows the law should look.
+any works, and the picker is for "a program's sound", not "your Spotify". Before YAPP is advertised with
+this, someone who knows the law should look.
 
 ## 7. Slices
 
@@ -240,7 +240,7 @@ into today's bar if that waits. If 0.0.9 gets full, 6 goes first, then 5.
 headphones, every other YAPP closed); a Windows 11 PC with a browser and a player; loudspeakers beside a microphone; and
 the quieting's numbers, tried by the founder and a friend with real music and real talk before slice 1 is called done.
 
-## 8. Questions for the founder
+## 8. What the founder decided (2026-12-26: every pick)
 
 1. **Does music play by itself for everyone in the call?** (a) No, each presses Listen. (b) Yes, with a way out.
    (c) A setting: "Listen by itself in this room". *Pick: (a)*, as with Watch: no surprise in your ears, and no data for who
