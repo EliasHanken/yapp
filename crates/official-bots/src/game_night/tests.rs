@@ -4,14 +4,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use yapp_bot::Message;
 use yapp_bot::types::{ChannelId, ComponentDto, MessageId, UserId, WidgetNode};
 
+use super::daily::Daily;
 use super::desk::{Desk, Kind, MOST_ON};
 use super::game::Person;
 use super::game::Press::{self, Again, Answer, Drop as Disc, Join};
 use super::game::tests::person;
+use super::panel::{self, News};
 use super::questions::QUESTIONS;
 use super::words;
 use crate::kit::fake::{Fake, HOUR, MINUTE};
@@ -22,6 +25,8 @@ const SECOND: Duration = Duration::from_secs(1);
 struct Running {
     server: Fake,
     desk: Arc<Desk<Fake>>,
+    daily: Daily<Fake>,
+    heard: UnboundedReceiver<ChannelId>,
     keeper: JoinHandle<()>,
 }
 
@@ -32,9 +37,13 @@ impl Drop for Running {
 }
 
 fn run(server: &Fake) -> Running {
-    let desk = Arc::new(Desk::new(server.clone(), Arc::default()));
+    let (news, heard) = News::channel();
+    let desk = Desk::new(server.clone(), Arc::default(), news.clone());
+    let desk = Arc::new(desk);
     Running {
         server: server.clone(),
+        daily: Daily::new(server.clone(), Arc::default(), news),
+        heard,
         keeper: tokio::spawn(Arc::clone(&desk).keep()),
         desk,
     }
@@ -51,7 +60,7 @@ impl Running {
         let start = self.desk.start(kind, host.clone(), channel).await?;
         let message = MessageId::new();
         self.server.state().may_write(None).unwrap();
-        start.posted(message);
+        start.posted(message).await;
         Ok(message)
     }
 
@@ -510,4 +519,156 @@ async fn a_busy_evening_stays_within_the_limits() {
     assert!(says.ends_with("points."), "{says}");
     let state = bot.server.state();
     assert_eq!((state.not_written, state.not_stored), (0, 0));
+}
+
+// ---- the panel -----------------------------------------------------------------------
+
+/// What the panel says: each row's person and words, and the other words.
+#[derive(Debug, PartialEq)]
+struct Page {
+    rows: Vec<(Option<UserId>, String)>,
+    words: Vec<String>,
+    buttons: Vec<String>,
+}
+
+impl Running {
+    async fn panel(&self, channel: ChannelId) -> Page {
+        let page = panel::page(&self.desk, &self.daily, channel).await.unwrap();
+        assert_eq!(page.problems(), []);
+        let mut said = Page {
+            rows: Vec::new(),
+            words: Vec::new(),
+            buttons: Vec::new(),
+        };
+        for block in page.into_request().content {
+            match block {
+                WidgetNode::Heading { text } | WidgetNode::Text { text } => said.words.push(text),
+                WidgetNode::People { label, ids } => {
+                    said.words
+                        .push(format!("{}: {}", label.unwrap(), ids.len()));
+                }
+                WidgetNode::Button {
+                    custom_id, label, ..
+                } => said.buttons.push(format!("{custom_id} {label}")),
+                WidgetNode::Rows { rows } => said.rows.extend(rows.into_iter().map(|row| {
+                    let words = [row.lead, row.title, row.note, row.value, row.value_note];
+                    let words: Vec<String> = words.into_iter().flatten().collect();
+                    (row.person, words.join(" | "))
+                })),
+                other => panic!("{other:?}"),
+            }
+        }
+        said
+    }
+
+    /// Whether the panel of `channel` was to be drawn again since the last time.
+    fn news(&mut self, channel: ChannelId) -> bool {
+        let mut news = false;
+        while let Ok(of) = self.heard.try_recv() {
+            news |= of == channel;
+        }
+        news
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_panel_follows_a_game_from_nothing_to_the_scores() {
+    let mut bot = run(&Fake::new());
+    let (ada, bo, here) = (person("Ada"), person("Bo"), ChannelId::new());
+    let nothing = Page {
+        rows: vec![],
+        words: vec![
+            "December".into(),
+            "Nobody has scored yet this month. The next game counts.".into(),
+        ],
+        buttons: vec!["play:quiz Start a quiz".into(), "rules The rules".into()],
+    };
+    assert_eq!(bot.panel(here).await, nothing);
+
+    let duel = bot.start(Kind::Duel, &ada, here).await.unwrap();
+    bot.press(duel, &bo, Join).await;
+    tokio::time::sleep(SECOND).await;
+    bot.play(duel, &bo, &ada, WINS).await;
+    assert!(bot.news(here), "a game was counted");
+    let won = Page {
+        rows: vec![
+            (Some(bo.id), "1 | 3 points | 1 win".into()),
+            (Some(bo.id), "Won the duel | 3 points".into()),
+        ],
+        words: vec!["December".into(), "Just played".into()],
+        buttons: vec!["play:duel Another duel".into(), "rules The rules".into()],
+    };
+    assert_eq!(bot.panel(here).await, won);
+    assert_eq!(bot.panel(ChannelId::new()).await, nothing, "elsewhere");
+
+    // Nobody plays again: the message closes, and the score stays.
+    tokio::time::sleep(HOUR).await;
+    assert!(bot.news(here), "it's no longer the last");
+    let later = bot.panel(here).await;
+    assert_eq!(later.rows, won.rows[..1]);
+    assert_eq!(later.words, ["December"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_daily_result_is_on_the_panel_until_its_day_is_over() {
+    let mut bot = run(&Fake::new());
+    let (ada, here) = (person("Ada"), ChannelId::new());
+    let pasted = bot.daily.paste(ada.id, here, "Somegame 123 3/6").await;
+    assert!(pasted.is_ok());
+    drop(pasted);
+    assert!(bot.news(here));
+    let page = bot.panel(here).await;
+    assert_eq!(page.words[2..], ["Somegame 123", "3/6, 4 points: 1"]);
+    tokio::time::sleep(48 * HOUR).await;
+    assert_eq!(bot.panel(here).await.words.len(), 2);
+}
+
+/// What one is shown of a month nobody played, in the bot's own storage.
+#[tokio::test(start_paused = true)]
+async fn a_made_up_month_fills_the_panel() {
+    let server = Fake::new();
+    let (here, people) = (ChannelId::new(), [(); 5].map(|()| UserId::new()));
+    let now = crate::kit::fake::NOW;
+    let kept = super::a_month_of_games(here, &people, now);
+    server.state().kept.extend(kept);
+    let page = run(&server).panel(here).await;
+    assert_eq!(page.rows.len(), 5, "{page:?}");
+    assert_eq!(page.words[1], "Won November: 1");
+    assert_eq!(page.words[2], "Somegame 129");
+}
+
+#[tokio::test(start_paused = true)]
+async fn who_left_the_channel_isnt_among_the_last_games_either() {
+    let bot = run(&Fake::new());
+    let (ada, bo, here) = (person("Ada"), person("Bo"), ChannelId::new());
+    let duel = bot.start(Kind::Duel, &ada, here).await.unwrap();
+    bot.press(duel, &bo, Join).await;
+    tokio::time::sleep(SECOND).await;
+    bot.play(duel, &bo, &ada, WINS).await;
+    assert_eq!(bot.panel(here).await.rows.len(), 2);
+    bot.server.state().gone.insert(bo.id);
+    let page = bot.panel(here).await;
+    assert_eq!(page.rows, []);
+    assert!(!page.words.contains(&"Just played".to_owned()));
+}
+
+/// Someone tries the panel: they alone see the quiz they'd start, and there's none.
+#[tokio::test(start_paused = true)]
+async fn a_game_that_isnt_posted_wasnt_started() {
+    let bot = run(&Fake::new());
+    let (ada, here) = (person("Ada"), ChannelId::new());
+    for _ in 0..20 {
+        let quiz = bot.desk.start(Kind::Quiz, ada.clone(), here).await;
+        assert!(quiz.is_ok(), "her games are still hers to start");
+        drop(quiz);
+        assert!(!bot.server.state().kept.contains_key("asked"));
+        tokio::time::sleep(10 * SECOND).await;
+    }
+    // Not for ever, though: each was an answer to her.
+    let start = async || bot.desk.start(Kind::Quiz, ada.clone(), here).await.is_ok();
+    let mut started = 0;
+    while started < 50 && start().await {
+        started += 1;
+    }
+    assert!((8..=12).contains(&started), "{started}");
 }

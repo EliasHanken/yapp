@@ -4,13 +4,16 @@
 //! Its clipboard, notifications and file dialogs are pretend. Its clock stands still unless
 //! it's moved, so nothing here happens but in [`Hands::live`].
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, PlatformTextSystem, Point, Render, ScrollDelta, ScrollEvent, Size,
-    TestAppContext, TestDispatcher, VisualTestContext, Window, WindowHandle, point, px,
+    App, Bounds, DivInspectorState, Empty, Entity, HeadlessAppContext, InspectorElementId,
+    IntoElement as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, PlatformTextSystem, Point, Render, ScrollDelta, ScrollEvent, Size, TestAppContext,
+    TestDispatcher, VisualTestContext, Window, WindowHandle, point, px,
 };
 use image::RgbaImage;
 
@@ -23,12 +26,18 @@ pub(super) const FRAME: Duration = Duration::from_millis(16);
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Stops the search for a control that Tab never reaches.
 const MOST_TABS: usize = 400;
+/// Further down than anything is under what's in front.
+const DEEPEST: usize = 200;
+/// How far GPUI's inspector is scrolled for the next element down.
+const ONE_DOWN: Pixels = px(36.0);
 
 pub(super) struct Hands<V> {
     cx: HeadlessAppContext,
     /// The same app, for what GPUI lets only a test's window do.
     hands: VisualTestContext,
     window: WindowHandle<V>,
+    /// The element GPUI's inspector was on when last drawn.
+    inspected: Rc<RefCell<Option<InspectorElementId>>>,
     /// When GPUI's clock was last right.
     at: Instant,
 }
@@ -46,7 +55,13 @@ impl<V: Render> Hands<V> {
         let mut cx = HeadlessAppContext::with_platform(text, assets, renderer);
         // The client's own threads wake the app's tasks.
         cx.allow_parking();
+        let inspected = Rc::new(RefCell::new(None));
+        let on = inspected.clone();
         cx.update(|cx| {
+            cx.set_inspector_renderer(Box::new(move |inspector, _, _| {
+                *on.borrow_mut() = inspector.active_element_id().cloned();
+                Empty.into_any_element()
+            }));
             crate::flags::register(cx);
             crate::keys::bind_keys(cx);
         });
@@ -66,6 +81,7 @@ impl<V: Render> Hands<V> {
             cx,
             hands,
             window,
+            inspected,
             at: Instant::now(),
         })
     }
@@ -76,16 +92,26 @@ impl<V: Render> Hands<V> {
         loop {
             std::thread::sleep(FRAME);
             let now = Instant::now();
-            self.cx.advance_clock(now - self.at);
+            self.pass(now - self.at);
             self.at = now;
-            self.cx.run_until_parked();
-            // What waits for a frame gets one; what that changes is drawn as this ends.
-            let frame = |_, window: &mut Window, cx: &mut App| window.simulate_next_frame(cx);
-            let _ = self.cx.update_window(self.window.into(), frame);
             if now >= end {
                 return;
             }
         }
+    }
+
+    /// Lets one frame's time pass for the app, however long it took here.
+    pub(super) fn frame(&mut self) {
+        self.pass(FRAME);
+        self.at = Instant::now();
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.cx.advance_clock(time);
+        self.cx.run_until_parked();
+        // What waits for a frame gets one; what that changes is drawn as this ends.
+        let frame = |_, window: &mut Window, cx: &mut App| window.simulate_next_frame(cx);
+        let _ = self.cx.update_window(self.window.into(), frame);
     }
 
     /// What `find` finds, once it does.
@@ -125,22 +151,109 @@ impl<V: Render> Hands<V> {
         })
     }
 
-    /// The middle of what the code gave `name` as its `debug_selector`.
-    pub(super) fn middle_of(&mut self, name: &str) -> Option<Point<Pixels>> {
+    /// The middle of what the code gave `name` as its `debug_selector`, where the mouse
+    /// gets at it.
+    pub(super) fn middle_of(&mut self, name: &str) -> Result<Point<Pixels>, String> {
         // GPUI wants one that lives for good, and a walk has few.
         let selector: &'static str = name.to_owned().leak();
         let bounds = self.wait_for(|this| this.hands.debug_bounds(selector));
-        Some(bounds?.center())
+        let middle = bounds
+            .ok_or_else(|| format!("there's no @{name}"))?
+            .center();
+        self.inside(middle).map_err(|e| format!("@{name}: {e}"))?;
+        self.reaches(selector, middle)?;
+        Ok(middle)
+    }
+
+    /// Whether `at` is in the window.
+    pub(super) fn inside(&mut self, at: Point<Pixels>) -> Result<(), String> {
+        let size = self.update(|_, window, _| window.viewport_size())?;
+        match Bounds::new(Point::default(), size).contains(&at) {
+            true => Ok(()),
+            false => Err(format!(
+                "{} is outside the window, which is {}x{}",
+                spot(at),
+                f32::from(size.width),
+                f32::from(size.height)
+            )),
+        }
+    }
+
+    /// Whether the mouse at `at` gets to what's called `selector`: nothing in front keeps it,
+    /// and it isn't cut off there. GPUI's inspector knows, which every debug build has: it
+    /// picks what's in front at a point, and going down from there ends where the mouse does.
+    /// The app hears nothing of it.
+    fn reaches(&mut self, selector: &'static str, at: Point<Pixels>) -> Result<(), String> {
+        // It takes 30 rem of the window for itself. Nothing in the app is measured in rem.
+        let rem = self.inspect(px(0.0))?;
+        self.hands.simulate_mouse_move(at, None, Modifiers::none());
+        let front = self.inspected.borrow().clone();
+        let mut there = false;
+        let mut before = None;
+        for _ in 0..DEEPEST {
+            let on = self.inspected.borrow().clone();
+            if on.is_none() || on == before {
+                break;
+            }
+            let wanted = self.hands.debug_bounds(selector);
+            there = wanted.is_some() && self.bounds_of(on.as_ref())? == wanted;
+            if there {
+                break;
+            }
+            before = on;
+            self.hands.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.0), ONE_DOWN)),
+                ..Default::default()
+            });
+        }
+        self.inspect(rem)?;
+        self.inspected.take();
+        if there {
+            return Ok(());
+        }
+        let by = front.map_or_else(String::new, |front| {
+            format!(", which is drawn at {}", front.path.source_location)
+        });
+        Err(format!(
+            "@{selector} can't be reached at {}: it's cut off there, or behind what's in front{by}",
+            spot(at)
+        ))
+    }
+
+    /// Opens or closes GPUI's inspector, with `rem` as the window's. Gives what it was.
+    fn inspect(&mut self, rem: Pixels) -> Result<Pixels, String> {
+        let was = self.update(|_, window, cx| {
+            let was = window.rem_size();
+            window.set_rem_size(rem);
+            window.toggle_inspector(cx);
+            was
+        })?;
+        self.cx.run_until_parked();
+        Ok(was)
+    }
+
+    /// Where the element is that the inspector is on.
+    fn bounds_of(
+        &mut self,
+        element: Option<&InspectorElementId>,
+    ) -> Result<Option<Bounds<Pixels>>, String> {
+        self.update(|_, window, cx| {
+            let bounds = |state: &mut Option<DivInspectorState>, _: &mut Window| {
+                state.as_ref().map(|state| state.bounds)
+            };
+            window.with_inspector_state(element, cx, bounds).flatten()
+        })
     }
 
     /// Moves the pointer to `at`, and lets what's under it know.
     pub(super) fn point_at(&mut self, at: Point<Pixels>) {
         self.hands.simulate_mouse_move(at, None, Modifiers::none());
-        self.live(FRAME);
     }
 
     pub(super) fn click(&mut self, press: Press, position: Point<Pixels>) {
         self.point_at(position);
+        self.live(FRAME);
         let (button, times) = match press {
             Press::Left => (MouseButton::Left, 1),
             Press::Double => (MouseButton::Left, 2),
@@ -148,6 +261,9 @@ impl<V: Render> Hands<V> {
         };
         let modifiers = Modifiers::none();
         for click_count in 1..=times {
+            if click_count > 1 {
+                self.live(FRAME);
+            }
             self.hands.simulate_event(MouseDownEvent {
                 button,
                 position,
@@ -162,13 +278,13 @@ impl<V: Render> Hands<V> {
                 modifiers,
                 click_count,
             });
-            self.live(FRAME);
         }
     }
 
     /// The wheel at `position`: down for a positive `by`.
     pub(super) fn scroll(&mut self, position: Point<Pixels>, by: Pixels) {
         self.point_at(position);
+        self.live(FRAME);
         self.hands.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(0.0), -by)),
@@ -176,12 +292,21 @@ impl<V: Render> Hands<V> {
         });
     }
 
-    pub(super) fn key(&mut self, key: Keystroke) {
+    /// Presses `keys` one after the other.
+    pub(super) fn keys(&mut self, keys: &[Keystroke]) {
+        for (n, key) in keys.iter().enumerate() {
+            if n > 0 {
+                self.live(FRAME);
+            }
+            self.key(key.clone());
+        }
+    }
+
+    fn key(&mut self, key: Keystroke) {
         let window = self.window.into();
         self.hands.dispatch_keystroke(window, key.clone());
         // A button is pressed as Enter or Space comes up.
         self.hands.simulate_event(KeyUpEvent { keystroke: key });
-        self.live(FRAME);
     }
 
     pub(super) fn type_out(&mut self, words: &str) {
@@ -191,6 +316,7 @@ impl<V: Render> Hands<V> {
                 key: c.to_lowercase().to_string(),
                 key_char: Some(c.to_string()),
             });
+            self.live(FRAME);
         }
     }
 
@@ -204,6 +330,7 @@ impl<V: Render> Hands<V> {
                 return Ok(());
             }
             self.key(key_named("tab")?);
+            self.live(FRAME);
         }
         Err(format!("Tab never came to {name:?}"))
     }
@@ -212,4 +339,9 @@ impl<V: Render> Hands<V> {
         let picture = self.cx.capture_screenshot(self.window.into());
         picture.map_err(|e| format!("no picture: {e:#}"))
     }
+}
+
+/// A point as a steps file has it.
+fn spot(at: Point<Pixels>) -> String {
+    format!("{} {}", f32::from(at.x).round(), f32::from(at.y).round())
 }

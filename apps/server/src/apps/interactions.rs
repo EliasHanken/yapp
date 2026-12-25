@@ -10,7 +10,9 @@
 //!   must name a component the bot's message carries. Each person's interactions count
 //!   against their own limit.
 //! - **A panel's buttons** come as a widget's do, with the panel's id and the row. Whoever
-//!   sees the page may press them ([`panels::pressable`]).
+//!   sees the page may press them ([`panels::pressable`]). What comes of it in the channel
+//!   needs the right to use commands there, as `/quiz` would: the bot hears at the press
+//!   whether the person has it, and it's asked again when the answer comes.
 //! - **Who may answer**: only that installation's bot, with the scope still approved,
 //!   once, before the interaction expires. An answer in the channel needs what posting
 //!   needs; an answer only to the person is sent to their connections alone and never
@@ -185,10 +187,12 @@ pub async fn interact(
                         .to
                 }
             };
+            let private_only = from_panel && !may_start(&mut tx, person.id, channel).await?;
             let action = InteractionAction::WidgetButton {
                 widget_id,
                 custom_id,
                 row,
+                private_only,
             };
             (target, action, Scope::Widgets)
         }
@@ -320,6 +324,9 @@ pub async fn answer(
     if matches!(reply, Reply::InChannel { .. }) {
         let mut conn = state.pool.acquire().await?;
         authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
+        if pending.from_panel && !may_start(&mut conn, person, channel).await? {
+            return Err(AppError::PrivateOnly);
+        }
     }
     // Refused as it would be once the panel is shown, so trying it finds what's missing.
     let reply = match pending.from_trial {
@@ -383,6 +390,16 @@ pub async fn answer(
     );
     let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
     Ok(BotAnswerResponse { message })
+}
+
+/// Whether `person` may have an app say something in `channel`: use its commands there.
+async fn may_start(
+    conn: &mut PgConnection,
+    person: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    let may = authz::uses(conn, person, channel).await?;
+    Ok(may.is_some_and(|may| may.has(ChannelUse::Commands)))
 }
 
 async fn reads(state: &AppState, person: UserId, channel: ChannelId) -> Result<bool, AppError> {

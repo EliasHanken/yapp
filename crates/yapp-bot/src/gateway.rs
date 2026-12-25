@@ -69,12 +69,19 @@ enum End {
     Fatal(Error),
 }
 
-/// Run `bot` on the gateway until its token stops working or another connection takes
-/// over.
+/// Run `bot` on the gateway, and keep its panels, until its token stops working or another
+/// connection takes over.
 pub async fn run(bot: Arc<Bot>, options: Options) -> Result<()> {
+    tokio::select! {
+        ended = stay_connected(&bot, &options) => ended,
+        never = bot.keep_panels() => match never {},
+    }
+}
+
+async fn stay_connected(bot: &Arc<Bot>, options: &Options) -> Result<()> {
     let mut backoff = Backoff::new(options.min_backoff, options.max_backoff);
     loop {
-        match connection(&bot, &options).await {
+        match connection(bot, options).await {
             End::Fatal(e) => return Err(e),
             End::Retry { ready, why } => {
                 if ready {

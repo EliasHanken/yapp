@@ -32,6 +32,7 @@ pub struct Reader<'a> {
     pub people: Option<&'a [UserDto]>,
     /// The channels the reader has in the card's workspace.
     pub channels: &'a [ChannelSummary],
+    pub you: UserId,
     pub now: OffsetDateTime,
     pub zone: &'a TimeZone,
 }
@@ -86,6 +87,11 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Whether a row is about the reader.
+    pub fn is_you(&self, row: &PanelRow) -> bool {
+        row.person == Some(self.you)
+    }
+
     /// Those of `ids` this reader's list of people, once here, doesn't have: they may
     /// have joined since it was fetched.
     pub fn unknown(&self, ids: &[UserId]) -> Vec<UserId> {
@@ -130,6 +136,17 @@ impl<'a> Reader<'a> {
             Some(off) if off == "now" => "just now".to_owned(),
             Some(off) => off,
             None => self.moment(at),
+        }
+    }
+
+    /// The same in a word or two, for where there's little room: "2 min", "3 h", "5 d".
+    pub fn ago_short(&self, at: OffsetDateTime) -> String {
+        let minutes = ((self.now - at).whole_seconds().max(0) + 30) / 60;
+        match minutes {
+            0 => "now".to_owned(),
+            m if m < 60 => format!("{m} min"),
+            m if m < 24 * 60 => format!("{} h", (m + 30) / 60),
+            m => format!("{} d", m / (24 * 60)),
         }
     }
 
@@ -184,6 +201,7 @@ impl<'a> Reader<'a> {
     }
 
     /// All a row says, from left to right: "1, Ada, in 3 games, 14, something's wrong".
+    /// Not that it's the reader's own ([`Self::is_you`]): a bot could write the same.
     pub fn say_row(&self, row: &PanelRow) -> String {
         let at = row.at.map(|at| self.moment(at));
         let bar = row.bar.map(|full| format!("{full} %"));
@@ -358,6 +376,7 @@ mod tests {
         Reader {
             people,
             channels: &[],
+            you: UserId::new(),
             now: NOW,
             zone,
         }
@@ -513,6 +532,34 @@ mod tests {
         assert_eq!(say(general.id), "Channel general.");
         assert_eq!(say(lobby.id), "Voice channel Lobby.");
         assert_eq!(say(ChannelId::new()), "A channel you can't see.");
+    }
+
+    #[test]
+    fn a_row_says_the_same_to_whom_its_about() {
+        let here = [person("Ada")];
+        let r = Reader {
+            you: here[0].id,
+            ..reader(Some(&here), &UTC)
+        };
+        let row = |person| PanelRow {
+            lead: Some("1".into()),
+            person: Some(person),
+            value: Some("14".into()),
+            bar: Some(100),
+            ..PanelRow::new("a")
+        };
+        assert_eq!(r.say_row(&row(here[0].id)), "1, Ada, 14, 100 %");
+        assert!(r.is_you(&row(here[0].id)) && !r.is_you(&row(UserId::new())));
+        assert_eq!(r.say_row(&row(UserId::new())), "1, Someone else, 14, 100 %");
+    }
+
+    #[test]
+    fn how_long_ago_in_a_word_or_two() {
+        let r = reader(None, &UTC);
+        let ago = |minutes| r.ago_short(NOW - time::Duration::minutes(minutes));
+        let said = [0, 3, 59, 60, 23 * 60, 49 * 60].map(ago);
+        assert_eq!(said, ["now", "3 min", "59 min", "1 h", "23 h", "2 d"]);
+        assert_eq!(ago(-5), "now", "the clocks differ a little");
     }
 
     #[test]

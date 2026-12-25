@@ -6,16 +6,17 @@
 //! capture of the screen, no games or terminals, which are programs of their own. Calls have
 //! no devices ([`crate::HAS_DEVICES`]).
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Pixels, Point, px, size};
 use yapp_client_core::TokenStore;
 
 use crate::bridge::Source;
 use crate::root::Root;
-use hands::Hands;
+use hands::{FRAME, Hands};
 use steps::{At, Step};
 
 mod hands;
@@ -27,6 +28,17 @@ mod tests;
 const SETTLE: Duration = Duration::from_millis(400);
 /// The picture of where a step failed.
 const STOPPED: &str = "stopped.png";
+
+thread_local! {
+    /// How long taking frames one by one has taken beyond the time that passed for the app.
+    static HELD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The time by which the app tells what just moved: it stands still while a frame is
+/// photographed, which takes longer than a movement.
+pub(crate) fn time() -> Instant {
+    Instant::now() - HELD.get()
+}
 
 /// Does what the file at `steps` says, with its pictures in the folder `out`.
 pub fn run(steps: &Path, out: &Path) -> Result<(), String> {
@@ -79,6 +91,36 @@ struct Looking<'a> {
 
 impl Looking<'_> {
     fn step(&mut self, step: &Step) -> Result<(), String> {
+        match step {
+            Step::Wait(time) => {
+                self.hands.live(*time);
+                return Ok(());
+            }
+            Step::Names => {
+                self.names();
+                return Ok(());
+            }
+            Step::Picture(name) => return self.picture(name),
+            Step::Frames(name, count, step) => {
+                self.act(step)?;
+                let digits = count.to_string().len();
+                let mut last = Instant::now();
+                for n in 1..=*count {
+                    self.picture(&format!("{name}-{n:0digits$}.png"))?;
+                    let took = last.elapsed();
+                    last += took;
+                    HELD.set(HELD.get() + took.saturating_sub(FRAME));
+                    self.hands.frame();
+                }
+            }
+            step => self.act(step)?,
+        }
+        self.hands.live(SETTLE);
+        Ok(())
+    }
+
+    /// Does `step` to the app, and leaves it as it is right then.
+    fn act(&mut self, step: &Step) -> Result<(), String> {
         let hands = &mut self.hands;
         match step {
             Step::Size(size) => hands.resize(*size),
@@ -94,37 +136,38 @@ impl Looking<'_> {
                 let at = self.place(at)?;
                 self.hands.point_at(at);
             }
-            Step::Scroll(at, by) => hands.scroll(*at, *by),
-            Step::Keys(keys) => keys.iter().for_each(|key| hands.key(key.clone())),
+            Step::Scroll(at, by) => {
+                hands.inside(*at)?;
+                hands.scroll(*at, *by);
+            }
+            Step::Keys(keys) => hands.keys(keys),
             Step::Type(words) => hands.type_out(words),
             Step::Press(name) => hands.press(name)?,
-            Step::Wait(time) => {
-                hands.live(*time);
-                return Ok(());
-            }
             Step::Until(words) => {
                 let there = hands.wait_for(|hands| hands.says(words).then_some(()));
                 there.ok_or_else(|| format!("{words:?} never came"))?;
             }
-            Step::Names => {
-                let names = hands.names();
-                for node in names.nodes {
-                    let keys = match names.focus.as_ref() == Some(&node.key) {
-                        true => " (has the keys)",
-                        false => "",
-                    };
-                    let said = [node.label, node.value, node.description];
-                    let said: Vec<_> = said.into_iter().flatten().collect();
-                    if !said.is_empty() {
-                        println!("{}: {}{keys}", node.role, said.join(" | "));
-                    }
-                }
-                return Ok(());
+            Step::Wait(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
+                unreachable!("nothing done to the app")
             }
-            Step::Picture(name) => return self.picture(name),
         }
-        self.hands.live(SETTLE);
         Ok(())
+    }
+
+    /// Prints what a screen reader finds.
+    fn names(&mut self) {
+        let names = self.hands.names();
+        for node in names.nodes {
+            let keys = match names.focus.as_ref() == Some(&node.key) {
+                true => " (has the keys)",
+                false => "",
+            };
+            let said = [node.label, node.value, node.description];
+            let said: Vec<_> = said.into_iter().flatten().collect();
+            if !said.is_empty() {
+                println!("{}: {}{keys}", node.role, said.join(" | "));
+            }
+        }
     }
 
     /// Opens the channel called `name`, once the chat is there and has it.
@@ -145,11 +188,8 @@ impl Looking<'_> {
 
     fn place(&mut self, at: &At) -> Result<Point<Pixels>, String> {
         match at {
-            At::Point(at) => Ok(*at),
-            At::Selector(name) => {
-                let middle = self.hands.middle_of(name);
-                middle.ok_or_else(|| format!("there's no @{name}"))
-            }
+            At::Point(at) => self.hands.inside(*at).map(|()| *at),
+            At::Selector(name) => self.hands.middle_of(name),
         }
     }
 

@@ -86,6 +86,27 @@ pub enum List {
     Daily,
 }
 
+/// The right to start one game; given back if none was.
+pub struct Share<'a> {
+    of: &'a Shares,
+    who: UserId,
+    used: bool,
+}
+
+impl Share<'_> {
+    pub fn used(mut self) {
+        self.used = true;
+    }
+}
+
+impl Drop for Share<'_> {
+    fn drop(&mut self) {
+        if !self.used {
+            self.of.wasnt_started(self.who);
+        }
+    }
+}
+
 /// What was used lately, in memory: after a restart everyone starts afresh.
 #[derive(Default)]
 pub struct Shares(Mutex<All>);
@@ -103,9 +124,25 @@ impl Shares {
         f(all.people.entry(who).or_default())
     }
 
-    /// Whether `who` may start a game now, which counts.
-    pub fn start(&self, who: UserId) -> bool {
-        self.of_one(who, |p| p.starts.try_take(&STARTS)) && self.all().starts.try_take(&ALL_STARTS)
+    /// Whether `who` may start a game now, which counts once it's [used](Share::used).
+    pub fn start(&self, who: UserId) -> Option<Share<'_>> {
+        let may = self.of_one(who, |p| p.starts.try_take(&STARTS))
+            && self.all().starts.try_take(&ALL_STARTS);
+        // Not `then_some`: a share made and dropped gives back what wasn't taken.
+        may.then(|| Share {
+            of: self,
+            who,
+            used: false,
+        })
+    }
+
+    /// `who`'s game wasn't posted: they saw it alone, on a panel they're trying, say. That
+    /// takes what a private answer does, or it could go on for ever.
+    fn wasnt_started(&self, who: UserId) {
+        if self.tell(who) {
+            self.of_one(who, |p| p.starts.give_back(&STARTS));
+            self.all().starts.give_back(&ALL_STARTS);
+        }
     }
 
     /// Whether `who` may paste a result now, which counts, whatever comes of it.
@@ -200,12 +237,13 @@ mod tests {
     async fn one_person_starts_only_so_many_and_everyone_too() {
         let shares = Shares::default();
         let ada = UserId::new();
-        let started = (0..20).filter(|_| shares.start(ada)).count();
+        let start = |who| shares.start(who).map(Share::used).is_some();
+        let started = (0..20).filter(|_| start(ada)).count();
         assert_eq!(started, 8);
-        let all = (0..200).filter(|_| shares.start(UserId::new())).count();
+        let all = (0..200).filter(|_| start(UserId::new())).count();
         assert_eq!(all, 52);
         tokio::time::sleep(ALL_STARTS.every).await;
-        assert!(shares.start(ada));
+        assert!(start(ada));
     }
 
     #[tokio::test(start_paused = true)]
@@ -228,7 +266,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
         assert!((10..=35).contains(&hers), "{hers}");
-        assert!(shares.start(ada), "a game can still start");
+        assert!(shares.start(ada).is_some(), "a game can still start");
     }
 
     #[test]
