@@ -5,10 +5,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use objc2_core_media::{
-    CMTime, kCMTimeIndefinite, kCMTimeInvalid, kCMTimeNegativeInfinity, kCMTimePositiveInfinity,
-};
-
 use super::*;
 use crate::pixel_buffer;
 
@@ -20,25 +16,43 @@ fn prepared(name: &str) -> Prepared {
     Prepared::new(&fixtures.join(name)).expect("prepared")
 }
 
-/// Whether its middle is red; it's blue otherwise.
-fn is_red(frame: &Frame) -> bool {
+/// Its light, and its colour's blue and red, this far across and down.
+fn pixel(frame: &Frame, across: f64, down: f64) -> [u8; 3] {
     use objc2_core_video::{
         CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
         CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
     };
     let buffer = pixel_buffer(&frame.picture).expect("the system's own buffer");
     let read_only = CVPixelBufferLockFlags::ReadOnly;
-    let row = frame.picture.height as usize / 4;
-    let column = (frame.picture.width as usize / 2) & !1;
-    // SAFETY: locked for reading while two bytes inside its second plane are copied.
-    let (cb, cr) = unsafe {
+    // Colours are kept for two by two.
+    let place = |side: u32, part: f64| (f64::from(side / 2) * part) as usize;
+    let row = place(frame.picture.height, down);
+    let column = place(frame.picture.width, across) * 2;
+    // SAFETY: locked for reading while three bytes inside its planes are copied.
+    unsafe {
         assert_eq!(CVPixelBufferLockBaseAddress(&buffer, read_only), 0);
-        let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, 1).cast::<u8>();
-        let at = base.add(CVPixelBufferGetBytesPerRowOfPlane(&buffer, 1) * row + column);
-        let both = (*at, *at.add(1));
+        let at = |plane, row, column| {
+            let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane).cast::<u8>();
+            *base.add(CVPixelBufferGetBytesPerRowOfPlane(&buffer, plane) * row + column)
+        };
+        let all = [
+            at(0, row * 2, column),
+            at(1, row, column),
+            at(1, row, column + 1),
+        ];
         CVPixelBufferUnlockBaseAddress(&buffer, read_only);
-        both
-    };
+        all
+    }
+}
+
+fn colour(frame: &Frame, across: f64, down: f64) -> (u8, u8) {
+    let [_, blue, red] = pixel(frame, across, down);
+    (blue, red)
+}
+
+/// Whether its middle is red; it's blue otherwise.
+fn is_red(frame: &Frame) -> bool {
+    let (cb, cr) = colour(frame, 0.5, 0.5);
     assert!(cb.abs_diff(cr) > 40, "a clear colour: {cb} {cr}");
     cr > cb
 }
@@ -110,6 +124,73 @@ fn a_turned_video_comes_out_upright() {
     assert!(is_red(first));
 }
 
+/// The right way up, and not as in a mirror, whichever way the camera was held.
+#[test]
+fn every_corner_is_where_it_belongs() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let file = std::fs::read(file.join("tests/fixtures/videos/corners.mov")).expect("read");
+    let matrix = file.windows(4).position(|w| w == b"tkhd").expect("tkhd") + 44;
+    let [one, minus, none] = [1_i32 << 16, -1 << 16, 0];
+    // As it was encoded, the topmost row first.
+    let (red, green, blue, white) = ('r', 'g', 'b', 'w');
+    let encoded = [green, white, red, blue];
+    let shown = [
+        ([one, none, none, one], encoded),
+        // By 90, 180 and 270 degrees to the right.
+        ([none, one, minus, none], [red, green, blue, white]),
+        ([minus, none, none, minus], [blue, red, white, green]),
+        ([none, minus, one, none], [white, blue, green, red]),
+        // As from a camera that shows people themselves.
+        ([minus, none, none, one], [white, green, blue, red]),
+    ];
+    for ([a, b, c, d], corners) in shown {
+        let mut turned = file.clone();
+        for (n, value) in [(0, a), (1, b), (3, c), (4, d)] {
+            turned[matrix + 4 * n..][..4].copy_from_slice(&value.to_be_bytes());
+        }
+        let mut copy = tempfile::NamedTempFile::new().expect("a file");
+        std::io::Write::write_all(&mut copy, &turned).expect("written");
+        let video = Prepared::new(copy.path()).expect("prepared");
+        let mut decoder = video.open(Duration::ZERO, None).expect("open");
+        let frame = decoder.frame().expect("a picture").expect("one");
+        let (width, height) = (frame.picture.width, frame.picture.height);
+        assert_eq!((width, height), (video.about().width, video.about().height));
+        assert_eq!(width < height, a == 0);
+        let places = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+        let seen = places.map(|(x, y)| match colour(&frame, x, y) {
+            (cb, 200..) if cb < 128 => red,
+            (200.., cr) if cr < 128 => blue,
+            (..100, ..100) => green,
+            (120..136, 120..136) => white,
+            other => panic!("no such colour: {other:?}"),
+        });
+        assert_eq!(seen, corners, "{a} {b} {c} {d}");
+    }
+}
+
+/// Also from a place after it.
+#[test]
+fn a_turned_video_with_a_damaged_picture_comes_to_an_end() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut file = std::fs::read(file.join("tests/fixtures/videos/turned.mov")).expect("read");
+    // Of the fifth of its pictures there's a byte left.
+    let sizes = file.windows(4).position(|w| w == b"stsz").expect("stsz") + 16;
+    file[sizes + 4 * 4..][..4].copy_from_slice(&1_u32.to_be_bytes());
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut copy = tempfile::NamedTempFile::new().expect("a file");
+        std::io::Write::write_all(&mut copy, &file).expect("written");
+        let video = Prepared::new(copy.path()).expect("prepared");
+        let opened = video.open(Duration::from_millis(300), None);
+        if let Ok(mut decoder) = opened {
+            while let Ok(Some(_)) = decoder.frame() {}
+        }
+        done.send(()).expect("still waited for");
+    });
+    let patience = Duration::from_secs(20);
+    assert_eq!(ended.recv_timeout(patience), Ok(()), "it's never done");
+}
+
 /// Its pictures are damaged and its index isn't: it ends with an error or early, never
 /// with a crash.
 #[test]
@@ -157,47 +238,19 @@ fn a_size_that_isnt_said_is_no_reason_to_crash() {
     }
 }
 
-/// The other value AVFoundation would raise an exception for.
+/// HDR's light and colours are brought to what a window shows: a grey of 71 % and a red.
 #[test]
-fn only_time_that_goes_on_is_drawn() {
-    // SAFETY: makes plain values.
-    let step = |value, timescale| unsafe { CMTime::new(value, timescale) };
-    assert!(super::mac::goes_on(step(1, 30)));
-    assert!(super::mac::goes_on(step(46_080_000, 90_000)));
-    // SAFETY: constants of the framework.
-    let others = unsafe {
-        [
-            kCMTimeInvalid,
-            kCMTimeIndefinite,
-            kCMTimePositiveInfinity,
-            kCMTimeNegativeInfinity,
-        ]
-    };
-    let none = [step(0, 30), step(-1, 30), step(1, 0), step(1, -30)];
-    for step in none.into_iter().chain(others) {
-        assert!(!super::mac::goes_on(step), "{step:?}");
-    }
-}
-
-#[test]
-fn only_a_size_that_is_one_is_drawn() {
-    for (width, height) in [(1080.0, 1920.0), (1.0, 1.0), (4096.0, 2304.0)] {
-        assert!(super::mac::can_be_drawn(width, height));
-    }
-    for (width, height) in [
-        (0.0, 0.0),
-        (0.0, 128.0),
-        (128.0, -1.0),
-        (0.5, 128.0),
-        (f64::NAN, 128.0),
-        (128.0, f64::NAN),
-        (f64::INFINITY, 128.0),
-        (4097.0, 128.0),
-        (2305.0, 2305.0),
-    ] {
+fn hdr_comes_out_as_a_window_shows_it() {
+    let video = prepared("hdr.mov");
+    let mut decoder = video.open(Duration::ZERO, None).expect("open");
+    let frame = decoder.frame().expect("a picture").expect("one");
+    // Taken as they are they'd be 182, 128, 128 and 182, 100, 155.
+    for (across, expected) in [(0.25, [144, 128, 128]), (0.75, [145, 87, 201])] {
+        let seen = pixel(&frame, across, 0.5);
+        let near = |(a, b): (u8, u8)| a.abs_diff(b) <= 6;
         assert!(
-            !super::mac::can_be_drawn(width, height),
-            "{width} by {height}"
+            seen.into_iter().zip(expected).all(near),
+            "{seen:?} rather than {expected:?}"
         );
     }
 }

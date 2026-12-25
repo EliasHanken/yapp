@@ -23,7 +23,7 @@ impl Patience {
     }
 
     /// Wait as long again.
-    pub(super) fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.waited = Duration::ZERO;
     }
 

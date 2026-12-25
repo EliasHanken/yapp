@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use livekit::prelude::*;
 use livekit::webrtc::native::playout_processing::OnlyProcessed;
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 /// How often to look for sound that comes to nobody.
@@ -41,6 +42,30 @@ const UNTIL_GONE: Duration = Duration::from_secs(1);
 pub(crate) fn silent_until_ours() {
     static HELD: OnceLock<OnlyProcessed> = OnceLock::new();
     HELD.get_or_init(OnlyProcessed::new);
+}
+
+/// Passes on what happens in a room, and takes our processor off a sound the moment it's
+/// gone. Another may get its place in the connection before anyone has read of either, and
+/// would play as loud as the one before it: someone you muted too.
+pub(crate) fn silent_once_gone(
+    mut events: mpsc::UnboundedReceiver<RoomEvent>,
+) -> mpsc::UnboundedReceiver<RoomEvent> {
+    let (pass_on, passed_on) = mpsc::unbounded_channel();
+    yapp_client_core::spawning::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Audio(track),
+                ..
+            } = &event
+            {
+                track.rtc_track().clear_playout_processor();
+            }
+            if pass_on.send(event).is_err() {
+                return;
+            }
+        }
+    });
+    passed_on
 }
 
 /// How many frames were kept silent so far, in this process.

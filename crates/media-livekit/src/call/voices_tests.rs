@@ -24,6 +24,15 @@ const SILENT: u16 = 200;
 /// Publishes a track of sound that says it's from `source`, and plays a steady tone in it
 /// while the task goes on.
 async fn sound_from(room: &Room, source: TrackSource) -> RoomResult<JoinHandle<()>> {
+    tone_from(room, source, 440.0).await
+}
+
+/// As [`sound_from`], a tone at `hz`.
+pub(super) async fn tone_from(
+    room: &Room,
+    source: TrackSource,
+    hz: f64,
+) -> RoomResult<JoinHandle<()>> {
     let sound = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
     let track = LocalAudioTrack::create_audio_track("tone", RtcAudioSource::Native(sound.clone()));
     let options = TrackPublishOptions {
@@ -32,12 +41,12 @@ async fn sound_from(room: &Room, source: TrackSource) -> RoomResult<JoinHandle<(
     };
     let me = room.local_participant();
     me.publish_track(LocalTrack::Audio(track), options).await?;
-    let tone = Headless::tone(440.0);
+    let tone = Headless::tone(hz);
     Ok(headless::speak(sound, tone, Pace::Queued, Gated::passing()))
 }
 
 /// Someone in `channel` with a bare LiveKit client, who may send everything there is.
-async fn someone(media: &LiveKit, channel: ChannelId) -> Room {
+pub(super) async fn someone(media: &LiveKit, channel: ChannelId) -> Room {
     let everything = [
         MediaSource::Microphone,
         MediaSource::ScreenShare,
@@ -210,7 +219,7 @@ impl Heard {
     }
 }
 
-fn controls(deafened: bool) -> CallControls {
+pub(super) fn controls(deafened: bool) -> CallControls {
     CallControls {
         send: false,
         deafened,
