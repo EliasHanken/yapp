@@ -72,7 +72,7 @@ pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
 pub use camera::{
-    CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
+    CameraError, CameraStop, CameraView, CamerasApart, MAX_CAMERAS, SelfView, TileSize, YourCamera,
 };
 use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};
@@ -724,6 +724,8 @@ struct CallsInner {
     camera_asks: u64,
     /// How the app draws others' cameras.
     camera_view: CameraView,
+    /// Whose cameras it draws in windows of their own, and how big.
+    cameras_apart: CamerasApart,
     /// How the app shows your own camera now; `None` while it doesn't.
     camera_preview: Option<PreviewSize>,
     /// Whose cameras are received now.
@@ -1013,6 +1015,10 @@ impl Calls {
 
     pub(crate) fn camera_view(&self) -> CameraView {
         self.lock().camera_view
+    }
+
+    pub(crate) fn cameras_apart(&self) -> CamerasApart {
+        self.lock().cameras_apart.clone()
     }
 
     pub(crate) fn camera_preview(&self) -> Option<PreviewSize> {
@@ -1367,6 +1373,22 @@ impl ClientHandle {
         let changed = {
             let mut inner = self.shared.calls.lock();
             std::mem::replace(&mut inner.camera_view, view) != view
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// Say whose cameras the app draws in windows of their own now, and how big each is
+    /// there in pixels: they are received at that size whatever [`Self::show_cameras`]
+    /// says, also while the main window draws nothing. Nobody is received twice for it.
+    /// Kept until said again; nobody until said.
+    pub fn show_cameras_apart(&self, apart: CamerasApart) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            let changed = inner.cameras_apart != apart;
+            inner.cameras_apart = apart;
+            changed
         };
         if changed {
             self.shared.calls.command(CallCommand::Follow);

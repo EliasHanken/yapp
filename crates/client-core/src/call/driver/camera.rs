@@ -15,7 +15,8 @@ use crate::call::camera::to_receive;
 use crate::call::camera_ask::{CameraAsk, is_wanted};
 use crate::call::camera_settings::settings;
 use crate::call::{
-    BoxFuture, CallError, CameraError, CameraStop, CameraView, ShareFrames, ShareStop, YourCamera,
+    BoxFuture, CallError, CameraError, CameraStop, CameraView, CamerasApart, ShareFrames,
+    ShareStop, YourCamera,
 };
 use crate::call::{camera_preview, effects};
 use crate::client::ClientEvent;
@@ -249,14 +250,17 @@ impl Driver {
             // Offline: whose camera is on is unknown; leave things as they are.
             return;
         }
+        // You chose to see nobody's camera: none in a window of its own either.
+        let (view, apart) = match settings(sh).show_others {
+            true => (sh.calls.camera_view(), sh.calls.cameras_apart()),
+            false => (CameraView::Hidden, CamerasApart::new()),
+        };
         let want = match self.live.as_ref() {
             Some(live) => to_receive(
                 &sh.voice.in_channel(live.room),
                 sh.user.id,
-                match settings(sh).show_others {
-                    true => sh.calls.camera_view(),
-                    false => CameraView::Hidden,
-                },
+                view,
+                &apart,
                 self.recent.list(),
                 |user| sh.blocks.contains(user),
             ),
