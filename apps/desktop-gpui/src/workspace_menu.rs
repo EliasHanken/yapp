@@ -614,7 +614,7 @@ mod tests {
             s.client.pretend_look(id, picture);
             cx.notify();
         });
-        o.tab_to("Workspace Home");
+        o.tab_to("Workspace Home, open");
         for (keys, own) in [
             (
                 "home down down enter",
