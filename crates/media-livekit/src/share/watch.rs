@@ -544,6 +544,11 @@ mod pixel {
     use super::PixelBuffer;
 
     impl PixelBuffer {
+        /// A picture of a video, decoded by the system (`crate::videos`).
+        pub(crate) fn new(buffer: CFRetained<CVPixelBuffer>) -> PixelBuffer {
+            PixelBuffer(buffer)
+        }
+
         /// The decoder's own buffer behind `buffer`, if it has one.
         pub(crate) fn of(buffer: &dyn VideoBuffer) -> Option<PixelBuffer> {
             let raw = buffer.as_native()?.get_cv_pixel_buffer();

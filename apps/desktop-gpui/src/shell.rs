@@ -378,6 +378,8 @@ pub struct Shell {
     pub(crate) sending: HashSet<Timeline>,
     /// The voice message being recorded, listened to or sent.
     pub(crate) voice_messages: crate::voice_message::VoiceMessages,
+    /// The video that plays in a message.
+    pub(crate) video_player: crate::video_message::VideoPlayer,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// The moving pictures here, as far as they've played.
@@ -585,6 +587,7 @@ impl Shell {
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
                 this.mind_voice_message_sight(window, cx);
+                this.mind_video_sight(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
@@ -592,6 +595,7 @@ impl Shell {
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
+                this.pause_video(cx);
                 this.sight_changed(true, cx);
             }),
             cx.observe_global::<crate::screen_lock::TellsOfLocks>(|_, cx| cx.notify()),
@@ -767,6 +771,7 @@ impl Shell {
             draft_gifs: Default::default(),
             sending: HashSet::new(),
             voice_messages,
+            video_player: Default::default(),
             local_files: HashMap::new(),
             pictures: Default::default(),
             profile_images: ProfileImages::default(),
@@ -940,6 +945,8 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        self.video_player.end(cx);
+        crate::video_message::sweep();
         self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
@@ -3351,6 +3358,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.begin_drawing_voice_messages(ComposeTarget::Channel);
+        self.video_player.begin_drawing(ComposeTarget::Channel);
         if let Some(panel) = self.render_panel(window, cx) {
             return panel;
         }

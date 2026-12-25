@@ -115,6 +115,7 @@ pub(crate) mod testing {
             }),
             sticker: false,
             voice: None,
+            video: None,
         }
     }
 }

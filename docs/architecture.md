@@ -62,7 +62,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
-| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
+| `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, video-file, web-game |
 | `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, rendition, single-instance, terminal |
 | `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
@@ -72,13 +72,13 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
 | `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game, box-game |
-| `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit | client-core, protocol, ogg-opus |
+| `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit; playing voice messages, sounds and videos | client-core, protocol, ogg-opus, video-file |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |
 | `crates/rendition` | AGPL-3.0-only | Work over every pixel of a picture: decodes someone's under limits and makes it the size it's drawn, cuts out a part of a display, makes the file | picture-size |
-| `crates/video-file` | Apache-2.0 OR MIT | Takes the hidden notes out of MP4 and MOV videos, without encoding them again | none |
+| `crates/video-file` | Apache-2.0 OR MIT | Reads what an MP4 or MOV video is, and writes it anew without its hidden notes, without encoding it again: for the sender, the server and before it plays | none |
 | `crates/updater` | Apache-2.0 OR MIT | Checks signed updates ([ADR-0018](adr/0018-auto-updater.md)) | none |
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels | domain, protocol |

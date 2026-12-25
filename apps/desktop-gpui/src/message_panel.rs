@@ -528,6 +528,7 @@ pub(crate) mod tests {
                 image: None,
                 sticker: false,
                 voice: None,
+                video: None,
             }],
             reply_to: None,
             reactions: None,
