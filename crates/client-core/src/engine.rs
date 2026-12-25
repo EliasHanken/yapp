@@ -18,11 +18,11 @@ use yapp_protocol::http::{
 };
 use yapp_protocol::version::{
     APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
-    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION,
-    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
-    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE,
-    TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME,
-    WELCOME_TO_DO,
+    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, GAMES_TOGETHER, INBOX, LINK_CARDS, LOOK, MCP,
+    MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION,
+    READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO,
+    THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES,
+    WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -32,6 +32,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::games::seats::{Heard, Seats};
 use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
 use crate::presence::Presences;
@@ -129,6 +130,8 @@ pub(crate) struct Shared {
     pub(crate) room_bells: crate::room_bells::RoomBells,
     /// The server's games, and those open here.
     pub(crate) games: crate::games::Games,
+    /// Who plays what in the channels you read, and where you're seen playing.
+    pub(crate) game_seats: crate::games::seats::Seats,
     /// The server's largest upload in bytes, from `ready`; 0 until known.
     pub(crate) upload_limit: std::sync::atomic::AtomicU64,
     /// The server has threads (`threads.v1` in `ready`); false until known.
@@ -266,6 +269,9 @@ impl Shared {
                     let _ = self.events.send(ClientEvent::VoiceChanged);
                 }
                 crate::voice::cut_short(self);
+                if self.game_seats.forget() {
+                    let _ = self.events.send(ClientEvent::GameSeatsChanged);
+                }
             }
             if s != ConnectionState::Online {
                 crate::declines::forget(self);
@@ -364,6 +370,7 @@ impl Shared {
         self.link_cards.take_directory(&dir);
         self.kept_out.take_directory(&dir);
         self.soundboard.take_directory(&dir);
+        self.game_seats.take_directory(&dir);
         self.access.take_directory(&dir);
         self.take_events_directory(&dir);
         let ahead = self
@@ -729,6 +736,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             if games {
                 crate::games::look_again(sh);
             }
+            let together = ready.features.iter().any(|f| f == GAMES_TOGETHER);
+            sh.game_seats.server_has(together);
             sh.server_panels.store(
                 ready.features.iter().any(|f| f == PANELS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -1088,11 +1097,12 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             by,
             sound_id,
         } => crate::soundboard::played(sh, channel_id, by, sound_id),
-        // The app names `games.together.v1` once it shows who plays; until then a server
-        // sends none of these.
-        ServerFrame::GameSnapshot { .. }
-        | ServerFrame::GameJoined(_)
-        | ServerFrame::GameLeft { .. } => {}
+        ServerFrame::GameSnapshot { seats } => Seats::hear(sh, Heard::Snapshot(seats)),
+        ServerFrame::GameJoined(seat) => Seats::hear(sh, Heard::Joined(seat)),
+        ServerFrame::GameLeft {
+            user_id,
+            channel_id,
+        } => Seats::hear(sh, Heard::Left(user_id, channel_id)),
         ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;

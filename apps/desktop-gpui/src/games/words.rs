@@ -1,0 +1,401 @@
+//! What the row over the chat says of the games people play there, and what can be pressed
+//! on it: words alone, made from who plays what.
+
+use yapp_client_core::GameStop;
+use yapp_domain::{GameId, UserId};
+
+use super::ended;
+use crate::room_row::all_of;
+
+/// How it goes with your own board in one of the channel's games.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Yours {
+    OnItsWay,
+    Open,
+    /// You play it there on another of your devices.
+    Elsewhere,
+    Stopped(GameStop),
+}
+
+/// Whether you could play it too.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Joining {
+    Can,
+    /// Not, and why, unless that's said elsewhere already.
+    Cannot(Option<String>),
+}
+
+/// Someone who plays, by name.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Player {
+    pub id: UserId,
+    pub name: String,
+}
+
+/// One game in the channel.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Line {
+    pub game: GameId,
+    pub name: String,
+    /// Everyone but you, the first to start first.
+    pub others: Vec<Player>,
+    pub yours: Option<Yours>,
+    pub joining: Joining,
+}
+
+/// What can be pressed for a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Act {
+    PlayToo,
+    /// Here, and no more on your other device.
+    PlayHere,
+    PlayAgain,
+    /// Bring its window to the front.
+    Show,
+    /// Close the game, open or on its way.
+    Stop,
+    Leave,
+    /// Put away that it stopped.
+    Close,
+}
+
+impl Act {
+    pub fn label(self) -> &'static str {
+        match self {
+            Act::PlayToo => "Play too",
+            Act::PlayHere => "Play here",
+            Act::PlayAgain => "Play again",
+            Act::Show => "Show",
+            Act::Stop => "Stop",
+            Act::Leave => "Leave",
+            Act::Close => "Close",
+        }
+    }
+
+    /// The same said of `game`: in the list, and by a screen reader.
+    pub fn of(self, game: &str) -> String {
+        match self {
+            Act::PlayToo => format!("Play {game} too"),
+            Act::PlayHere => format!("Play {game} here"),
+            Act::PlayAgain => format!("Play {game} again"),
+            Act::Show | Act::Stop | Act::Leave | Act::Close => format!("{} {game}", self.label()),
+        }
+    }
+}
+
+impl Line {
+    fn names(&self) -> Vec<String> {
+        let you = matches!(self.yours, Some(Yours::Open | Yours::Elsewhere));
+        let others = self.others.iter().map(|p| p.name.clone());
+        you.then(|| "You".to_owned())
+            .into_iter()
+            .chain(others)
+            .collect()
+    }
+
+    /// "Ada and Bo are playing".
+    fn who_plays(&self) -> String {
+        let names = self.names();
+        match names.as_slice() {
+            [one] if one != "You" => format!("{one} is playing"),
+            names => format!("{} are playing", all_of(names)),
+        }
+    }
+
+    pub fn words(&self) -> String {
+        match self.yours {
+            Some(Yours::OnItsWay) => format!("Getting {}…", self.name),
+            Some(Yours::Stopped(stop)) => ended(&self.name, stop),
+            Some(Yours::Open | Yours::Elsewhere) | None => {
+                format!("{} {}", self.who_plays(), self.name)
+            }
+        }
+    }
+
+    /// The same where there's little room, the game first.
+    pub fn short_words(&self) -> String {
+        match self.yours {
+            Some(Yours::OnItsWay) => self.words(),
+            // Why is in the list.
+            Some(Yours::Stopped(_)) => format!("{} stopped", self.name),
+            Some(Yours::Open | Yours::Elsewhere) | None => {
+                format!("{}: {}", self.name, all_of(&self.names()))
+            }
+        }
+    }
+
+    /// The second line.
+    pub fn under(&self) -> Option<String> {
+        match (self.yours, &self.joining) {
+            (Some(Yours::Open), _) => Some("In its own window".to_owned()),
+            (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => None,
+            (_, Joining::Cannot(Some(why))) => Some(why.clone()),
+            (Some(Yours::Elsewhere), _) => Some("On another of your devices".to_owned()),
+            (None, _) => None,
+        }
+    }
+
+    pub fn acts(&self) -> &'static [Act] {
+        match (self.yours, &self.joining) {
+            (Some(Yours::OnItsWay), _) => &[Act::Stop],
+            (Some(Yours::Open), _) => &[Act::Show, Act::Leave],
+            (Some(Yours::Stopped(_)), Joining::Can) => &[Act::PlayAgain, Act::Close],
+            (Some(Yours::Stopped(_)), Joining::Cannot(_)) => &[Act::Close],
+            (Some(Yours::Elsewhere), Joining::Can) => &[Act::PlayHere],
+            (None, Joining::Can) => &[Act::PlayToo],
+            (Some(Yours::Elsewhere) | None, Joining::Cannot(_)) => &[],
+        }
+    }
+
+    /// What its line in the list says under what it does.
+    pub fn in_list(&self) -> String {
+        match (self.yours, &self.joining) {
+            (Some(Yours::OnItsWay | Yours::Stopped(_)), _) => self.words(),
+            (_, Joining::Cannot(Some(why))) => format!("{} · {why}", self.who_plays()),
+            _ => self.who_plays(),
+        }
+    }
+
+    /// Said once by a screen reader, as somebody starts it.
+    pub fn started(&self) -> String {
+        match self.acts() {
+            [] => format!("{}.", self.words()),
+            [act, ..] => format!("{}. {}, button", self.words(), act.label()),
+        }
+    }
+}
+
+/// A button of the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Button {
+    Do(GameId, Act),
+    /// Opens the list of all there is to do.
+    List,
+}
+
+/// The row itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Says {
+    pub words: String,
+    pub under: Option<String>,
+    /// Whose faces go before the words.
+    pub faces: Vec<UserId>,
+    pub buttons: Vec<(Button, String)>,
+}
+
+/// What the row says of `lines`, yours first; nothing where nobody plays. `narrow`: there's
+/// room for the words and one button.
+pub(super) fn says(lines: &[Line], narrow: bool) -> Option<Says> {
+    let (first, more) = lines.split_first()?;
+    let list = |label: String| (Button::List, label);
+    let do_it = |act: &Act| (Button::Do(first.game, *act), act.label().to_owned());
+    if first.yours.is_none() && !more.is_empty() {
+        let names: Vec<String> = lines.iter().map(|l| l.name.clone()).collect();
+        return Some(Says {
+            words: format!("{} games here", lines.len()),
+            under: (!narrow).then(|| all_of(&names)),
+            faces: Vec::new(),
+            buttons: vec![list("Show".to_owned())],
+        });
+    }
+    let acts = first.acts();
+    if narrow {
+        let buttons = match (acts, more) {
+            ([], []) => Vec::new(),
+            ([act], []) => vec![do_it(act)],
+            // The rest is in the list, and so is this one.
+            _ => vec![list("Show".to_owned())],
+        };
+        return Some(Says {
+            words: first.short_words(),
+            under: None,
+            faces: Vec::new(),
+            buttons,
+        });
+    }
+    let more = (!more.is_empty()).then(|| list(format!("{} more", more.len())));
+    // Of one that isn't open here, the words are about it and not about people.
+    let faces: &[Player] = match first.yours {
+        Some(Yours::OnItsWay | Yours::Stopped(_)) => &[],
+        Some(Yours::Open | Yours::Elsewhere) | None => &first.others,
+    };
+    Some(Says {
+        words: first.words(),
+        under: first.under(),
+        faces: faces.iter().map(|p| p.id).collect(),
+        buttons: acts.iter().map(do_it).chain(more).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(name: &str, others: &[&str], yours: Option<Yours>) -> Line {
+        let player = |name: &&str| Player {
+            id: UserId::new(),
+            name: (*name).to_owned(),
+        };
+        Line {
+            game: GameId::new(),
+            name: name.to_owned(),
+            others: others.iter().map(player).collect(),
+            yours,
+            joining: Joining::Can,
+        }
+    }
+
+    /// The row's words, its second line and its buttons.
+    fn row(lines: &[Line], narrow: bool) -> (String, Option<String>, Vec<String>) {
+        let says = says(lines, narrow).unwrap();
+        let buttons = says.buttons.into_iter().map(|(_, label)| label);
+        (says.words, says.under, buttons.collect())
+    }
+
+    fn wide(lines: &[Line]) -> (String, Option<String>, Vec<String>) {
+        row(lines, false)
+    }
+
+    fn is(words: &str, under: &str, buttons: &[&str]) -> (String, Option<String>, Vec<String>) {
+        (
+            words.to_owned(),
+            (!under.is_empty()).then(|| under.to_owned()),
+            buttons.iter().map(|b| (*b).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn nobody_playing_is_no_row() {
+        assert_eq!(says(&[], false), None);
+        assert_eq!(says(&[], true), None);
+    }
+
+    #[test]
+    fn who_plays_is_named_and_more_are_counted() {
+        let ada = line("Lantern", &["Ada"], None);
+        assert_eq!(
+            wide(&[ada]),
+            is("Ada is playing Lantern", "", &["Play too"])
+        );
+        let two = line("Lantern", &["Ada", "Bo"], None);
+        let said = is("Ada and Bo are playing Lantern", "", &["Play too"]);
+        assert_eq!(wide(&[two]), said);
+        let many = line(
+            "Lantern",
+            &["Ada", "Bo", "Mira", "Cy", "Di", "Eve", "Flo"],
+            None,
+        );
+        let said = "Ada, Bo, Mira and 4 others are playing Lantern";
+        assert_eq!(wide(&[many]), is(said, "", &["Play too"]));
+    }
+
+    #[test]
+    fn yours_says_where_it_is_and_how_to_leave_it() {
+        let yours = line("Lantern", &["Bo"], Some(Yours::Open));
+        let said = is(
+            "You and Bo are playing Lantern",
+            "In its own window",
+            &["Show", "Leave"],
+        );
+        assert_eq!(wide(&[yours]), said);
+        let alone = line("Lantern", &[], Some(Yours::Open));
+        assert_eq!(wide(&[alone]).0, "You are playing Lantern");
+        let coming = line("Lantern", &["Bo"], Some(Yours::OnItsWay));
+        assert_eq!(wide(&[coming]), is("Getting Lantern…", "", &["Stop"]));
+        let there = line("Lantern", &["Bo"], Some(Yours::Elsewhere));
+        let said = is(
+            "You and Bo are playing Lantern",
+            "On another of your devices",
+            &["Play here"],
+        );
+        assert_eq!(wide(&[there]), said);
+    }
+
+    #[test]
+    fn one_that_stopped_says_why() {
+        let stopped = |stop| wide(&[line("Lantern", &["Bo"], Some(Yours::Stopped(stop)))]);
+        let buttons = ["Play again", "Close"];
+        let crashed = is("Lantern stopped by itself", "", &buttons);
+        assert_eq!(stopped(GameStop::Crashed), crashed);
+        let big = is("Lantern stopped, as it took too much memory", "", &buttons);
+        assert_eq!(stopped(GameStop::TooBig), big);
+    }
+
+    #[test]
+    fn faces_stand_only_beside_words_about_people() {
+        let faces = |yours| {
+            let line = line("Lantern", &["Bo"], yours);
+            says(&[line], false).unwrap().faces.len()
+        };
+        assert_eq!((faces(None), faces(Some(Yours::Open))), (1, 1));
+        assert_eq!(faces(Some(Yours::OnItsWay)), 0);
+        assert_eq!(faces(Some(Yours::Stopped(GameStop::Crashed))), 0);
+    }
+
+    #[test]
+    fn several_games_are_counted_and_yours_comes_first() {
+        let all = [
+            line("Lantern", &["Ada"], None),
+            line("2048", &["Bo"], None),
+            line("Pong", &["Mira"], None),
+        ];
+        let said = is("3 games here", "Lantern, 2048 and Pong", &["Show"]);
+        assert_eq!(wide(&all), said);
+        let mut with_yours = all;
+        with_yours[0].yours = Some(Yours::Open);
+        let said = is(
+            "You and Ada are playing Lantern",
+            "In its own window",
+            &["Show", "Leave", "2 more"],
+        );
+        assert_eq!(wide(&with_yours), said);
+    }
+
+    #[test]
+    fn who_cant_play_sees_why_and_no_button() {
+        let mut there = line("Lantern", &["Ada"], None);
+        there.joining = Joining::Cannot(Some("Games run on Macs for now".into()));
+        let said = is("Ada is playing Lantern", "Games run on Macs for now", &[]);
+        assert_eq!(wide(&[there.clone()]), said);
+        assert_eq!(there.started(), "Ada is playing Lantern.");
+        there.joining = Joining::Cannot(None);
+        assert_eq!(wide(&[there]), is("Ada is playing Lantern", "", &[]));
+    }
+
+    #[test]
+    fn with_little_room_the_game_comes_first_and_one_button_is_left() {
+        let narrow = |line: &Line| row(std::slice::from_ref(line), true);
+        let two = line("Lantern", &["Ada", "Bo"], None);
+        assert_eq!(narrow(&two), is("Lantern: Ada and Bo", "", &["Play too"]));
+        let yours = line("Lantern", &["Bo"], Some(Yours::Open));
+        assert_eq!(narrow(&yours), is("Lantern: You and Bo", "", &["Show"]));
+        assert_eq!(
+            says(std::slice::from_ref(&yours), true).unwrap().buttons[0].0,
+            Button::List
+        );
+        let coming = line("Lantern", &[], Some(Yours::OnItsWay));
+        assert_eq!(narrow(&coming), is("Getting Lantern…", "", &["Stop"]));
+        let stopped = line("Lantern", &["Bo"], Some(Yours::Stopped(GameStop::TooBig)));
+        assert_eq!(narrow(&stopped), is("Lantern stopped", "", &["Show"]));
+        let why = "Lantern stopped, as it took too much memory";
+        assert_eq!(stopped.in_list(), why);
+        assert_eq!(
+            row(&[two.clone(), yours], true),
+            is("2 games here", "", &["Show"])
+        );
+    }
+
+    #[test]
+    fn a_start_is_said_with_its_button() {
+        let ada = line("Lantern", &["Ada"], None);
+        assert_eq!(ada.started(), "Ada is playing Lantern. Play too, button");
+    }
+
+    #[test]
+    fn in_the_list_each_line_says_what_it_does() {
+        let two = line("Lantern", &["Ada", "Bo"], None);
+        assert_eq!(two.in_list(), "Ada and Bo are playing");
+        assert_eq!(Act::PlayToo.of("Lantern"), "Play Lantern too");
+        assert_eq!(Act::Leave.of("Lantern"), "Leave Lantern");
+    }
+}

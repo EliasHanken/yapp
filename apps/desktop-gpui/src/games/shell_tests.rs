@@ -1,15 +1,16 @@
 //! "Play a game" in the shell: where it's offered, and what the list says and does by
 //! keyboard. No test opens a window: how it goes with a game is pretended.
 
-use gpui::TestAppContext;
-use yapp_domain::{GameDigest, GameLabel, Role};
+use gpui::{TestAppContext, px, size};
+use yapp_client_core::GamePlace;
+use yapp_domain::{ChannelMedium, ChannelUse, GameDigest, GameLabel, Presence, Role};
 use yapp_protocol::games::GameKind;
 
 use super::*;
 use crate::a11y_tree::tree;
 use crate::form::testing::run_jobs_until;
 use crate::palette::Command;
-use crate::shell_fixture::{Opened, open, workspace};
+use crate::shell_fixture::{Opened, not_for_you, open, workspace};
 
 pub(crate) fn game(name: &str) -> GameDto {
     let label = |text| GameLabel::parse(text).unwrap();
@@ -24,14 +25,6 @@ pub(crate) fn game(name: &str) -> GameDto {
         size: 5,
         digest: GameDigest::parse(&"0".repeat(64)).unwrap(),
     }
-}
-
-/// This app has a game window, one that's never there to be started.
-pub(crate) fn pretend_window(cx: &mut App) {
-    cx.set_global(Games(GameWindow {
-        program: "/nowhere/yapp-game".into(),
-        data_dir: "/nowhere".into(),
-    }));
 }
 
 fn opened(cx: &mut TestAppContext) -> Opened<'_> {
@@ -66,39 +59,124 @@ fn its_offered_only_with_a_game_and_a_window(cx: &mut TestAppContext) {
     assert!(!offers(&mut app), "an app without the window");
 }
 
-#[gpui::test]
-fn the_list_says_how_it_goes_and_works_by_keyboard(cx: &mut TestAppContext) {
-    let mut app = opened(cx);
-    let snake = game("2048");
-    let id = snake.id;
+/// The dialog's list is open on 2048 and Lantern, over #general of Studio.
+fn listed(app: &mut Opened) -> [GameId; 2] {
+    let games = [game("2048"), game("Lantern")];
+    let ids = [games[0].id, games[1].id];
     app.shell(move |s, window, cx| {
-        s.client.pretend_games(vec![snake]);
+        s.client.pretend_games(games.into());
         s.run_command(Command::Games, window, cx);
     });
-    app.cx.run_until_parked();
     assert!(tree(app.cx).has("Dialog", LABEL));
+    ids
+}
+
+/// The foot's buttons as a screen reader has them, the main one last.
+fn foot(app: &mut Opened) -> Vec<String> {
+    let tree = tree(app.cx);
+    // Not those of the row under the dialog.
+    let mut inside = vec![tree.one("Dialog")];
+    let mut at = 0;
+    while let Some(node) = inside.get(at).copied() {
+        inside.extend(tree.children_of(node));
+        at += 1;
+    }
+    let buttons = inside.into_iter().filter(|n| n.role == "Button");
+    let labels = buttons.filter_map(|b| b.label.clone());
+    let of_a_game = |label: &String| label.contains("2048") || label.contains("Lantern");
+    labels.filter(of_a_game).collect()
+}
+
+/// The chosen game, by a screen reader.
+fn chosen(app: &mut Opened) -> Option<String> {
+    let tree = tree(app.cx);
+    let on = |n: &&crate::a11y_tree::A11yNode| n.toggled.as_deref() == Some("True");
+    tree.with_role("RadioButton")
+        .into_iter()
+        .find(on)
+        .and_then(|n| n.label.clone())
+}
+
+#[gpui::test]
+fn the_arrows_choose_and_the_foot_acts_on_it(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let [first, lantern] = listed(&mut app);
     let about = "2048: By Gabriele Cirulli · 1.0 · MIT · Works by keyboard";
     assert!(tree(app.cx).has("Status", about));
-    assert!(tree(app.cx).has("Button", "Play 2048"));
-    assert!(!tree(app.cx).has("Button", "Stop 2048"));
+    assert_eq!(chosen(&mut app).as_deref(), Some("2048"));
+    assert_eq!(foot(&mut app), ["Just me: 2048", "Play in #general: 2048"]);
+    let seen = "People in #general see that you play.";
+    assert!(tree(app.cx).has("Status", seen), "said before you press");
 
-    app.shell(move |s, _, _| s.client.pretend_game_now(id, GameNow::Fetching));
-    app.cx.run_until_parked();
+    app.cx.simulate_keystrokes("down");
+    assert_eq!(chosen(&mut app).as_deref(), Some("Lantern"));
+    assert_eq!(
+        foot(&mut app),
+        ["Just me: Lantern", "Play in #general: Lantern"]
+    );
+
+    app.shell(move |s, _, _| s.client.pretend_game_now(lantern, GameNow::Open));
+    assert_eq!(foot(&mut app), ["Stop Lantern", "Show Lantern"]);
+    assert!(tree(app.cx).has("Status", "Nobody else sees that you play."));
+    app.shell(move |s, _, _| {
+        let channel = s.channel.unwrap();
+        let place = GamePlace {
+            game: lantern,
+            channel,
+        };
+        s.client.pretend_shown_game(Some(place));
+    });
+    let keep = "Keep Lantern to myself";
+    assert_eq!(foot(&mut app), [keep, "Stop Lantern", "Show Lantern"]);
+    assert!(tree(app.cx).has("Status", seen));
+    app.tab_to(keep);
+    app.press("enter");
+    assert_eq!(foot(&mut app), ["Stop Lantern", "Show Lantern"]);
+    let now = app.shell(move |s, _, _| (s.client.shown_game(), s.client.game_now(lantern)));
+    assert_eq!(now, (None, GameNow::Open), "it goes on");
+
+    app.cx.simulate_keystrokes("up");
+    assert_eq!(
+        chosen(&mut app).as_deref(),
+        Some("2048"),
+        "the keys aren't lost"
+    );
+    app.shell(move |s, _, _| s.client.pretend_game_now(first, GameNow::Fetching));
     assert!(tree(app.cx).has("Status", "2048: Getting it…"));
-    app.tab_to("Stop 2048");
-    app.tab_to("Show 2048");
+    app.cx.simulate_keystrokes("escape");
+    assert!(!tree(app.cx).has("Dialog", LABEL));
+}
 
-    let stopped = GameNow::Stopped(GameStop::Stuck);
-    app.shell(move |s, _, _| s.client.pretend_game_now(id, stopped));
-    app.cx.run_until_parked();
+#[gpui::test]
+fn enter_plays_it_where_you_are_and_just_me_shows_nobody(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let [first, _] = listed(&mut app);
+    let stopped = |s: &mut Shell| matches!(s.client.game_now(first), GameNow::Stopped(_));
+    app.cx.simulate_keystrokes("enter");
+    assert!(app.until(stopped), "there's no server to get it from");
+    let (shown, here) = app.shell(|s, _, _| (s.client.shown_game(), s.channel));
+    let shown = shown.map(|p| (p.game, Some(p.channel)));
+    assert_eq!(shown, Some((first, here)), "the row says that it stopped");
+
+    app.tab_to("Just me: 2048");
+    app.press("enter");
+    assert!(app.until(|s| s.client.shown_game().is_none()));
+}
+
+#[gpui::test]
+fn one_that_stopped_says_why_and_what_helps(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    let [first, _] = listed(&mut app);
+    let stuck = GameNow::Stopped(GameStop::Stuck);
+    app.shell(move |s, _, _| s.client.pretend_game_now(first, stuck));
     let why = "2048: Stopped, as it didn't answer any more";
     assert!(tree(app.cx).has("Status", why));
-    app.tab_to("Play again 2048");
-    assert!(!tree(app.cx).has("Button", "Delete what 2048 saved"));
+    assert_eq!(foot(&mut app), ["Just me: 2048"], "an older server");
 
     let full = GameNow::Stopped(GameStop::TooFull);
-    app.shell(move |s, _, _| s.client.pretend_game_now(id, full));
-    app.cx.run_until_parked();
+    app.shell(move |s, _, _| s.client.pretend_game_now(first, full));
     app.tab_to("Delete what 2048 saved");
     // The window that would delete it isn't there.
     app.press("enter");
@@ -106,9 +184,75 @@ fn the_list_says_how_it_goes_and_works_by_keyboard(cx: &mut TestAppContext) {
     let heard = run_jobs_until(&app.rt, app.cx, |cx| tree(cx).has("Alert", said));
     assert!(heard, "{:#?}", tree(app.cx).nodes);
     assert!(tree(app.cx).has("Button", "Delete what 2048 saved"));
-    app.cx.simulate_keystrokes("escape");
+}
+
+#[gpui::test]
+fn where_it_cant_be_shown_the_dialog_says_why(cx: &mut TestAppContext) {
+    cx.update(pretend_window);
+    let mut studio = workspace("Studio", Role::Owner, &["general", "news", "help"]);
+    studio.channels[2].medium = ChannelMedium::Forum;
+    let (id, channels) = (studio.id, studio.channels.clone());
+    let news = channels[1].id;
+    let mut app = open(cx, vec![studio], vec![]);
+    app.shell(move |s, _, _| {
+        s.client.pretend_games(vec![game("2048")]);
+        s.client.pretend_game_seats(vec![]);
+        let read_only = not_for_you(ChannelUse::Post);
+        s.client.pretend_access(id, news, read_only);
+    });
+    let mut says = |channel: usize, why: &str| {
+        let channel = channels[channel].id;
+        app.shell(move |s, window, cx| {
+            s.select_channel(channel, cx);
+            s.open_games(window, cx);
+        });
+        assert!(
+            tree(app.cx).has("Status", why),
+            "{why}: {:#?}",
+            tree(app.cx).nodes
+        );
+        assert_eq!(foot(&mut app), ["Just me: 2048"], "{why}");
+        app.cx.simulate_keystrokes("escape");
+    };
+    says(1, "Only some roles may write in #news.");
+    says(2, "A forum has no chat to show a game over.");
+    app.shell(move |s, _, _| s.client.pretend_games_off(Some(id)));
+    let mut says = |why: &str| {
+        let channel = channels[0].id;
+        app.shell(move |s, window, cx| {
+            s.select_channel(channel, cx);
+            s.open_games(window, cx);
+        });
+        assert!(tree(app.cx).has("Status", why), "{:#?}", tree(app.cx).nodes);
+        assert_eq!(foot(&mut app), ["Just me: 2048"]);
+    };
+    says("Studio doesn't show games in its channels.");
+}
+
+#[gpui::test]
+fn in_a_small_window_the_list_gives_way_and_the_foot_stays(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.cx.simulate_resize(size(px(560.0), px(400.0)));
+    app.shell(|s, _, _| {
+        s.client.pretend_game_seats(vec![]);
+        s.client.pretend_my_status(Presence::Invisible, None);
+    });
+    listed(&mut app);
     app.cx.run_until_parked();
-    assert!(!tree(app.cx).has("Dialog", LABEL));
+    let foot = app.cx.debug_bounds("games-foot").unwrap();
+    assert!(foot.bottom() <= px(400.0), "{foot:?}");
+}
+
+#[gpui::test]
+fn whoever_is_invisible_is_told_that_playing_shows_them(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| {
+        s.client.pretend_game_seats(vec![]);
+        s.client.pretend_my_status(Presence::Invisible, None);
+    });
+    listed(&mut app);
+    let seen = "People in #general see that you play, even though you're invisible.";
+    assert!(tree(app.cx).has("Status", seen));
 }
 
 #[gpui::test]
@@ -126,6 +270,6 @@ fn a_game_that_stops_by_itself_is_said(cx: &mut TestAppContext) {
             .pretend_game_now(id, GameNow::Stopped(GameStop::Crashed));
         s.game_now_changed(id, cx);
         let said = s.toasts.showing().map(|(said, _)| said.to_string());
-        assert_eq!(said.as_deref(), Some("2048: Stopped by itself"));
+        assert_eq!(said.as_deref(), Some("2048 stopped by itself"));
     });
 }

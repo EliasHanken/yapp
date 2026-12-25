@@ -236,6 +236,9 @@ key escape
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
 | `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter |
+| `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
+| `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
+| `no-games` | As on a system that can't play games |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
@@ -260,7 +263,9 @@ microphone, speakers, camera or screen capture, no keychain, and the clipboard,
 notifications and file dialogs are GPUI's pretend ones. So copying and pasting works within
 one look, and a link that's opened goes nowhere. `YAPP_TEST_PICK` answers a file dialog here
 too. Updates, the icon by the clock, quick capture, web games, Play and sharing a terminal
-aren't started, so what offers them is missing or says so.
+aren't started, so what offers them is missing or says so. With `YAPP_LOOK_GAMES=/path/to/program`
+games can be played: the program stands in for their window (what the two say to each other is in
+`apps/game-window`).
 
 It **adds** to a walk and doesn't replace the last look on a real screen. It can't show:
 

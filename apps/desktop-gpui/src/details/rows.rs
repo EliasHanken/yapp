@@ -120,7 +120,11 @@ impl Shell {
             .flex()
             .items_center()
             .gap(Theme::space(2))
-            .child(self.render_faces(&people[..people.len().min(STACKED)], cx))
+            .child(self.render_faces(
+                &people[..people.len().min(STACKED)],
+                self.theme.colors.bg,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()

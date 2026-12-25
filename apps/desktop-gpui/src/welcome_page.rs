@@ -572,7 +572,7 @@ impl Render for WelcomeSheet {
 }
 
 /// Why something is closed to you while rules wait: `to` is what agreeing opens.
-fn rules_line(workspace: &str, to: &str) -> String {
+pub(crate) fn rules_line(workspace: &str, to: &str) -> String {
     format!("Agree to the rules of {workspace} to {to}.")
 }
 

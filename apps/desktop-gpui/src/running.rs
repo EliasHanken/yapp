@@ -54,6 +54,7 @@ pub(crate) mod apps;
 mod channels;
 mod emoji;
 mod event_settings;
+mod game_settings;
 mod github;
 mod invite_form;
 pub(crate) mod look;
@@ -192,6 +193,7 @@ pub struct RunPanel {
     /// Who may make temporary voice rooms, for owners and admins.
     room_settings: Option<gpui::Entity<room_settings::RoomSettings>>,
     event_settings: Option<gpui::Entity<event_settings::EventSettings>>,
+    game_settings: Option<gpui::Entity<game_settings::GameSettings>>,
     /// The pages that are views of their own.
     setup: setup::Setup,
     tz: TimeZone,
@@ -305,6 +307,7 @@ impl RunPanel {
             welcome_editor: None,
             room_settings: None,
             event_settings: None,
+            game_settings: None,
             setup: setup::Setup::default(),
             tz: TimeZone::system(),
             target,
@@ -349,6 +352,9 @@ impl RunPanel {
         }
         if let Some(events) = &self.event_settings {
             events.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        if let Some(games) = &self.game_settings {
+            games.update(cx, |g, cx| g.set_theme(theme, cx));
         }
         if let Some(roles) = &self.roles_of {
             roles.update(cx, |r, cx| r.set_theme(theme, cx));
@@ -1325,6 +1331,7 @@ impl RunPanel {
                 self.render_voice(cx),
                 (self.room_settings.clone()).map(IntoElement::into_any_element),
                 (self.event_settings.clone()).map(IntoElement::into_any_element),
+                (self.game_settings.clone()).map(IntoElement::into_any_element),
             ],
             RunPage::Invites => vec![self.render_invites(cx).map(IntoElement::into_any_element)],
             RunPage::Welcome => vec![self.render_welcome(cx), self.render_tone(cx)],

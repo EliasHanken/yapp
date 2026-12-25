@@ -371,7 +371,7 @@ impl Shell {
         match act {
             Some(Act::Deafen) => self.toggle_deafen(cx),
             Some(Act::Sounds) => self.open_sounds(window, cx),
-            Some(Act::Games) => self.open_games(window, cx),
+            Some(Act::Games) => self.open_games_for(self.client.voice_here(), window, cx),
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),

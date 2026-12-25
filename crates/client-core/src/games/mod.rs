@@ -3,8 +3,9 @@
 //!
 //! A game's package is kept beside the cache under its digest, and checked before it's kept.
 //! What a game itself keeps is the window's to store; which stores there are, and forgetting
-//! them, is in [`stores`].
+//! them, is in [`stores`]. Playing where others see it is in [`seats`].
 
+pub(crate) mod seats;
 mod stores;
 mod window;
 
@@ -165,6 +166,7 @@ fn now(sh: &Shared, game: GameId, now: GameNow) {
     if let Some(playing) = sh.games.lock().plays.get_mut(&game) {
         playing.now = now;
     }
+    sh.game_seats.game_is(game, now);
     let _ = sh.events.send(ClientEvent::GameNowChanged { game });
 }
 
@@ -284,8 +286,16 @@ impl ClientHandle {
         held.plays.get(&game).map(|p| p.now).unwrap_or_default()
     }
 
-    /// Play `game` in a window of its own, or show it if it's open.
+    /// Play `game` in a window of its own, or show it if it's open. Nobody else sees that you
+    /// do, unless it's open and shown already ([`Self::play_game_in`]).
     pub async fn play_game(&self, game: GameId, window: GameWindow) -> Result<()> {
+        if !self.game_now(game).is_on() {
+            self.shared.game_seats.game_is(game, GameNow::Closed);
+        }
+        self.open_game(game, window)
+    }
+
+    fn open_game(&self, game: GameId, window: GameWindow) -> Result<()> {
         let sh = self.shared.clone();
         let mut held = self.shared.games.lock();
         if held.plays.get(&game).is_some_and(|p| p.now.is_on()) {
@@ -384,6 +394,7 @@ impl ClientHandle {
             task: None,
         };
         self.shared.games.lock().plays.insert(game, playing);
+        self.shared.game_seats.game_is(game, now);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game });
     }
 }
