@@ -10,7 +10,7 @@ use yapp_client_core::call::{SharePicking, ShareSupport};
 
 use super::{SettingsPanel, helper_text, section};
 use crate::form;
-use crate::share_sound::no_sound_here;
+use crate::share_sound::{but_ours, no_sound_here};
 
 /// The page's lines: a heading and what it says, for `support` on `os`
 /// (`std::env::consts::OS`).
@@ -30,10 +30,12 @@ pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static s
         (SharePicking::List, _) => "From YAPP's list of your screens and windows.".to_owned(),
     };
     let sound = match support.system_audio {
-        true => "Off with every share, until you turn it on: as you pick what to share where \
-            that's YAPP's own list, or in the bar at the top while you share. A window's is all its app plays; a whole screen's is all this computer plays, \
-            except YAPP."
-            .to_owned(),
+        true => format!(
+            "Off with every share, until you turn it on: as you pick what to share where \
+             that's YAPP's own list, or in the bar at the top while you share. A window's is \
+             all its app plays; a whole screen's is all this computer plays, {}.",
+            but_ours(os)
+        ),
         false => format!(
             "{} Others hear your microphone as usual.",
             no_sound_here(os)
@@ -148,10 +150,12 @@ mod tests {
             system_audio: true,
             ..support(SharePicking::List)
         };
-        let later = support_lines(&later, "macos");
-        let sound = said(&later, "Sound");
-        assert!(sound.starts_with("Off with every share"), "{sound}");
-        assert!(sound.ends_with("except YAPP."), "{sound}");
+        for os in ["macos", "windows"] {
+            let lines = support_lines(&later, os);
+            let sound = said(&lines, "Sound");
+            assert!(sound.starts_with("Off with every share"), "{sound}");
+            assert!(sound.ends_with(&format!("{}.", but_ours(os))), "{sound}");
+        }
     }
 
     #[test]

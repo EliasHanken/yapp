@@ -132,6 +132,8 @@ since 0.0.6; 0.0.4 and 0.0.5 leave a share's sound alone, and only apps up to 0.
   picture's: it's started when you turn it on and stopped when you turn it off, so nothing is captured
   before, and no trouble with it touches the picture. The system may count it as another capture
   (**to verify**).
+- **A game's window is a program of its own**, so its sound goes along with a whole screen, and the words
+  there say so. The call plays in YAPP's own program and stays out.
 - **A window's sound needs macOS 15.2.** Before that macOS doesn't say which window was picked, so nothing
   notices it close, and its app would be heard on. A whole screen has its sound from 14.4.
 
@@ -146,7 +148,7 @@ since 0.0.6; 0.0.4 and 0.0.5 leave a share's sound alone, and only apps up to 0.
   "This window's sound can't be shared" where the switch would be. Weak spot: opened by the browser
   that downloaded it, YAPP can't share that browser's sound until YAPP is started again.
 - **A whole screen leaves out what YAPP started too.** A browser that wasn't running and was opened by a
-  link in YAPP may be silent in it (**to verify**). Sharing the browser's window has its sound.
+  link in YAPP may be silent in it (**to verify**), and the words there say so. Sharing the browser's window has its sound.
 - **An app from the Store** draws inside a window of Windows' own; the app itself is looked up.
 - **The name in the bar is the file's**, "Chrome" for `chrome.exe`. The proper name is inside the file;
   look again if a game's file name says nothing.

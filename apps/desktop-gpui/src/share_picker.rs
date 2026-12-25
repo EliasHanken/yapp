@@ -180,7 +180,7 @@ impl SharePickerDialog {
             15.0,
             t.colors.muted,
         );
-        let what = Some(sound_before(target).into());
+        let what = Some(sound_before(target, std::env::consts::OS).into());
         let row = switch_row(
             "share-picker-sound",
             picture,
@@ -567,7 +567,7 @@ mod tests {
         };
         let (label, on) = switch(cx);
         assert_eq!(on, "False");
-        assert!(label.ends_with("Everything this computer plays, except YAPP"));
+        assert!(label.contains("Everything this computer plays, except YAPP"));
         cx.simulate_keystrokes("down");
         assert!(switch(cx).0.ends_with("from its other windows too"));
 

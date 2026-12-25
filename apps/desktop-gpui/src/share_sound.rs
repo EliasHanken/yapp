@@ -37,7 +37,10 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
     };
     let (on, state, note) = match &sound.state {
         ShareSoundState::Off => {
-            let would = format!("With it on, everything {}", goes_along(&sound.of));
+            let would = format!(
+                "With it on, everything {}",
+                goes_along(&sound.of, std::env::consts::OS)
+            );
             (false, "off", Some(would))
         }
         ShareSoundState::Starting | ShareSoundState::On => {
@@ -45,7 +48,7 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
                 ShareSoundState::On => "on",
                 _ => "starting…",
             };
-            let does = format!("Everything {}", goes_along(&sound.of));
+            let does = format!("Everything {}", goes_along(&sound.of, std::env::consts::OS));
             (true, state, Some(does))
         }
         ShareSoundState::NotAllowed => (
@@ -85,13 +88,23 @@ pub(crate) fn no_sound_here(os: &str) -> &'static str {
     }
 }
 
+/// What a whole screen's sound leaves out on `os`. Windows leaves out what YAPP started with
+/// it: a browser that a link here opened, say. macOS leaves out YAPP's own program alone, and
+/// a game's window is another.
+pub(crate) fn but_ours(os: &str) -> &'static str {
+    match os {
+        "windows" => "except YAPP and what you opened from it",
+        _ => "except YAPP (its game windows are heard)",
+    }
+}
+
 /// The switch in the app's own picker, before the share: what it says of `target`, picked
-/// there.
-pub(crate) fn sound_before(target: ShareTarget) -> &'static str {
+/// there, on `os`.
+pub(crate) fn sound_before(target: ShareTarget, os: &str) -> String {
     match target {
-        ShareTarget::Screen(_) => "Everything this computer plays, except YAPP",
+        ShareTarget::Screen(_) => format!("Everything this computer plays, {}", but_ours(os)),
         ShareTarget::Window(_) | ShareTarget::SystemPicker => {
-            "Everything its app plays, from its other windows too"
+            "Everything its app plays, from its other windows too".to_owned()
         }
     }
 }
@@ -108,13 +121,13 @@ pub(crate) fn without_sound(
 }
 
 /// What others hear with it on, which may be more than you think: "Everything …".
-fn goes_along(of: &SoundOf) -> String {
+fn goes_along(of: &SoundOf, os: &str) -> String {
     let all = match of {
         SoundOf::App(name) => {
             let app = name.as_deref().unwrap_or("the app");
             format!("{app} plays is shared, from its other windows too.")
         }
-        SoundOf::Computer => "this computer plays is shared, except YAPP.".to_owned(),
+        SoundOf::Computer => format!("this computer plays is shared, {}.", but_ours(os)),
     };
     format!("{all} Use headphones, or others may hear it twice.")
 }
@@ -263,6 +276,23 @@ mod tests {
         assert!(unnamed.starts_with("Everything the app plays"), "{unnamed}");
         let all = switch(SoundOf::Computer, ShareSoundState::On).note.unwrap();
         assert!(all.contains("except YAPP"), "{all}");
+    }
+
+    #[test]
+    fn a_whole_screens_sound_says_what_it_leaves_out_on_each_system() {
+        for (os, left_out) in [
+            ("windows", "except YAPP and what you opened from it"),
+            ("macos", "except YAPP (its game windows are heard)"),
+        ] {
+            let before = sound_before(ShareTarget::Screen(1), os);
+            assert_eq!(
+                before,
+                format!("Everything this computer plays, {left_out}")
+            );
+            let on = goes_along(&SoundOf::Computer, os);
+            let said = format!("this computer plays is shared, {left_out}. ");
+            assert!(on.starts_with(&said), "{on}");
+        }
     }
 
     #[test]

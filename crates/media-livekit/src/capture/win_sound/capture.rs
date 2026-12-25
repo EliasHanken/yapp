@@ -342,6 +342,9 @@ fn activate(program: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient> {
             Some(&raw const *wrapped),
             &handler,
         )?;
+        // No time limit: Windows may read `asked` until it answers, so leaving earlier would
+        // free it too soon. Should it never answer, this thread waits on and captures
+        // nothing; whoever asked has given up by then (`START_TIMEOUT`).
         answered.recv().map_err(|_| Error::from(E_POINTER))?;
         let (mut how, mut client) = (HRESULT(0), None::<IUnknown>);
         asking.GetActivateResult(&mut how, &mut client)?;

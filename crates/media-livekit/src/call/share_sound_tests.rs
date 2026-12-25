@@ -896,8 +896,6 @@ async fn a_reconnect_that_loses_the_picture_ends_the_sound_with_it() {
     }
 }
 
-/// Someone who opened the share hears it only while its sharer has the sound on, and sees it
-/// all along.
 /// Music in stereo, and as good as it was sent, while the call goes on beside it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shares_sound_arrives_in_stereo_without_the_calls_own_voices() {
@@ -953,6 +951,8 @@ fn strength(samples: &[f64], hz: f64) -> f64 {
     f64::hypot(sin, cos) / samples.len() as f64
 }
 
+/// Someone who opened the share hears it only while its sharer has the sound on, and sees it
+/// all along.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shares_sound_is_turned_on_and_off_without_the_picture() {
     let Some(heard) = Heard::in_a_call(true, false).await else {
