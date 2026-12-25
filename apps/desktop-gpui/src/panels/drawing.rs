@@ -641,6 +641,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its submenu opened: it stays.
+        if matches!(event, MenuEvent::Opened(_)) {
+            return;
+        }
         let at = self.panels.menu.point();
         let key = self.panels.menu.close(window, cx);
         if let (MenuEvent::Chose(action), Some(key)) = (event, key) {
