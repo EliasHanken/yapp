@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>rude frame</title>
+<script>
+// A frame has no `yapp`, and what it posts by itself is nobody's word.
+const told = { has: typeof yapp, posted: false };
+try {
+  webkit.messageHandlers.yapp.postMessage('{"say":{"to":"all","m":"rude-7f3a-frame"}}');
+  told.posted = true;
+} catch (error) { told.error = String(error); }
+try { parent.rude.frame = told; } catch (error) {}
+</script>

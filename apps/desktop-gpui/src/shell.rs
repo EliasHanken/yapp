@@ -257,6 +257,8 @@ pub struct Shell {
     pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
     pub(crate) soundboard: crate::soundboard::Soundboard,
+    /// Who plays what, over the chat.
+    pub(crate) game_row: crate::games::row::GameRow,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
@@ -517,6 +519,8 @@ pub struct Shell {
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
+    /// The menu of the picture in it.
+    pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
@@ -695,6 +699,7 @@ impl Shell {
             toasts: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
+            game_row: crate::games::row::GameRow::new(cx),
             call_figures: Default::default(),
             figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
@@ -833,6 +838,7 @@ impl Shell {
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
+            picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
                 // The notice over your bar and the dot on Settings follow the updater.
@@ -1213,6 +1219,8 @@ impl Shell {
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
             Some(ClientEvent::GamesChanged) => self.games_changed(cx),
             Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
+            Some(ClientEvent::GameSeatsChanged) => self.game_seats_changed(cx),
+            Some(ClientEvent::GameNotShown { place, why }) => self.game_not_shown(place, &why, cx),
             // The core reads your call's anew and says so.
             Some(ClientEvent::SoundsChanged { workspace_id }) => {
                 if let Some(run) = self
@@ -2730,6 +2738,7 @@ impl Shell {
                         bell: self.client.has_room_bell(ch.id),
                         // A voice room lists who's in it instead.
                         in_call: false,
+                        playing: self.played_in(ch.id),
                         locked: voice::needs_lock(ch),
                         person: None,
                         tint,
@@ -2817,6 +2826,7 @@ impl Shell {
                         muted: d.muted,
                         bell: false,
                         in_call: !self.client.voice_in(d.id).is_empty(),
+                        playing: self.played_in(d.id),
                         locked: false,
                         person: match d.others.as_slice() {
                             [one] => Some(one.clone()),
@@ -3027,6 +3037,7 @@ impl Shell {
             muted,
             bell,
             in_call,
+            playing,
             locked,
             person,
             tint,
@@ -3044,6 +3055,10 @@ impl Shell {
         let aria = match in_call {
             true => format!("{aria}, call going"),
             false => aria,
+        };
+        let aria = match &playing {
+            Some(playing) => format!("{aria}, {playing}"),
+            None => aria,
         };
         let aria = match locked {
             true => format!("{aria}, private"),
@@ -3087,6 +3102,9 @@ impl Shell {
         }
         if in_call {
             row = row.after_label(icon(Icon::Call, 12.0, c.accent));
+        }
+        if playing.is_some() {
+            row = row.after_label(crate::games::signs::sign(12.0, &t));
         }
         if muted {
             row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
@@ -3660,9 +3678,13 @@ impl Render for Shell {
                     StyleRefinement::default().flex_1().w_full().min_h_0(),
                     window,
                 );
+                // Who plays there is the chat's top line, wherever the chat is.
+                let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
+                let playing = (chat_here.then(|| self.render_game_row(window, cx))).flatten();
                 let (chat, beside) = match watching {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
-                        let beside = self.render_chat_beside(width, [body, composer], cx);
+                        let chat = playing.into_iter().chain([body, composer]).collect();
+                        let beside = self.render_chat_beside(width, chat, cx);
                         (None, Some(beside))
                     }
                     Some(_) => (None, None),
@@ -3673,7 +3695,10 @@ impl Render for Shell {
                     }
                     // What you write goes to the chat, so its box waits there.
                     None if self.open_panel().is_some() => (Some(vec![body]), None),
-                    None => (Some(vec![body, composer]), None),
+                    None => {
+                        let chat = playing.into_iter().chain([body, composer]);
+                        (Some(chat.collect()), None)
+                    }
                 };
                 let around = (!alone).then(|| {
                     [
@@ -3867,6 +3892,8 @@ struct SidebarItem {
     bell: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
+    /// What people play there: a small sign after its name.
+    playing: Option<String>,
     /// A private channel whose icon doesn't say so: a small lock after its name.
     locked: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.

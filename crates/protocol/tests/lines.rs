@@ -142,12 +142,11 @@ fn lines_that_cant_be_read_cost_only_their_block() {
     );
 }
 
-/// The server takes them before the app can draw them.
 #[test]
-fn the_feature_is_the_servers_so_far() {
+fn both_sides_name_the_feature() {
     assert_eq!(LINES, "lines.v1");
     assert!(FEATURES.contains(&LINES));
-    assert!(!app_features().contains(&LINES));
+    assert!(app_features().contains(&LINES));
 }
 
 fn mended(line: Line) -> (String, Vec<LineMended>) {

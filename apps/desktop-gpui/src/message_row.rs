@@ -7,6 +7,8 @@
 //! offers is decided in `model`.
 
 mod cursor;
+#[cfg(test)]
+mod file_tests;
 mod keyboard;
 mod model;
 #[cfg(test)]
@@ -226,19 +228,20 @@ impl Shell {
         let author = MenuPlace::Author(pane, local_id);
         let keyboard_on = self.keyboard_row(pane) == Some(local_id);
         let bar_shown = !being_edited
-            && can.any()
-            && (crate::message_actions::toolbar_shown(
-                local_id,
-                self.hovered_row,
-                self.over_toolbar,
-                self.keyboard_row(pane),
-            ) || self.row_menu_open_on(local_id));
+            && (can.any()
+                && crate::message_actions::toolbar_shown(
+                    local_id,
+                    self.hovered_row,
+                    self.over_toolbar,
+                    self.keyboard_row(pane),
+                )
+                || self.row_menu_open_on(pane, local_id));
         let lit = highlighted
             || being_edited
             || keyboard_on
             || self.over_toolbar == Some(local_id)
             || self.quick_reactions.is_under(pane, local_id)
-            || self.row_menu_open_on(local_id)
+            || self.row_menu_open_on(pane, local_id)
             || self.person_menu.target().is_some_and(|m| m.place == author);
         div()
             .id(("msg", local_id as u64 as usize))

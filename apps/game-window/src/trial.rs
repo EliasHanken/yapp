@@ -1,14 +1,22 @@
 //! What trial/run.py needs of the window. Never in a release.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
+use yapp_web_game::link::talk::Counts;
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
-use crate::line;
 use crate::locks::{self, Locks};
-use crate::window::Limits;
+use crate::window::{Event, Fault, Limits};
+
+/// Tell the script.
+pub fn line(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+}
 
 /// `yapp-game pack <folder> <file>`: writes the package and prints its digest.
 pub fn packed() -> bool {
@@ -40,14 +48,83 @@ pub fn limits() -> Limits {
         walls: set("TRIAL_WALLS", ours.walls),
         policy: set("TRIAL_POLICY", ours.policy),
         patience: set("TRIAL_PATIENCE", ours.patience),
+        gives_up: set("TRIAL_GIVES_UP", ours.gives_up),
+        to_load: Duration::from_millis(set("TRIAL_TO_LOAD", ours.to_load.as_millis() as u64)),
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
         quiet: true,
+        any_system: set("TRIAL_ANY_SYSTEM", ours.any_system),
+        fault: std::env::var("TRIAL_FAULT").ok().map(|fault| {
+            let known = [
+                ("system", Fault::System),
+                ("calls", Fault::Calls),
+                ("number", Fault::Number),
+                ("drawn", Fault::Drawn),
+            ];
+            let found = known.into_iter().find(|(name, _)| *name == fault);
+            found.expect("a fault there is").1
+        }),
     }
 }
 
+/// On which display the trial's windows open, from `TRIAL_DISPLAY`: 1 is the first in the
+/// system's list, as for the app's `YAPP_DISPLAY`, and `None` is wherever the system puts
+/// them. Somebody may be working on another display, so a wrong word is an error and never
+/// "anywhere".
+#[cfg(target_os = "macos")]
+pub fn display() -> Result<Option<usize>, String> {
+    chosen_display(std::env::var("TRIAL_DISPLAY").ok().as_deref())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn chosen_display(named: Option<&str>) -> Result<Option<usize>, String> {
+    let Some(named) = named else {
+        return Ok(None);
+    };
+    let number = named.trim().parse::<usize>().ok();
+    let found = number.and_then(|number| number.checked_sub(1));
+    found
+        .map(Some)
+        .ok_or_else(|| "TRIAL_DISPLAY isn't a display's number".into())
+}
+
+/// `TRIAL_LOCKS_AFTER`: so many milliseconds pass before the page may load, as on a computer
+/// that is slow to put the locks on. Whether this word of the locks has to come again then.
+pub fn locks_later(to_loop: &winit::event_loop::EventLoopProxy<Event>) -> bool {
+    static WAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let after = std::env::var("TRIAL_LOCKS_AFTER").ok();
+    let Some(after) = after.and_then(|after| after.parse().ok()) else {
+        return false;
+    };
+    if WAITED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let to_loop = to_loop.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(after));
+        let _ = to_loop.send_event(Event::Locked);
+    });
+    true
+}
+
+/// What went through the page's door and what didn't, and what waits on the road to it. Only
+/// numbers: nothing a page said is printed here either.
+pub fn talked(door: Counts, (waiting, on_the_way, let_go): (usize, usize, u64)) {
+    let Counts {
+        passed,
+        too_long,
+        too_many,
+        unknown,
+    } = door;
+    line(&format!(
+        r#"trial talked {{"passed":{passed},"too_long":{too_long},"too_many":{too_many},"unknown":{unknown},"waiting":{waiting},"on_the_way":{on_the_way},"let_go":{let_go}}}"#
+    ));
+}
+
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
-/// `button` (the window's own, to close it) or `quit` (as the system's menu does).
+/// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
+/// of the question about a page that doesn't answer), `button` (the window's own, to close it)
+/// or `quit` (as the system's menu does). `talked` is answered by the window itself.
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
     match word {
@@ -69,11 +146,45 @@ pub fn asked(text: &str, locks: &Locks) {
         "selection" => locks.selection(),
         #[cfg(target_os = "macos")]
         "clipboard" => line(&format!("trial clipboard {}", locks::clipboard::text())),
+        #[cfg(target_os = "macos")]
+        "windows" => line(&format!(
+            "trial windows {}",
+            locks::windows_trial::on_screen()
+        )),
+        #[cfg(target_os = "macos")]
+        "question" => line(&format!("trial question {}", locks.asks_busy())),
+        #[cfg(target_os = "macos")]
+        "answer" => match rest {
+            "wait" => locks.answer(locks::Answer::Wait),
+            "close" => locks.answer(locks::Answer::Close),
+            _ => line("trial unknown"),
+        },
+        #[cfg(target_os = "macos")]
+        "room" => line(&format!("trial room {}", locks::windows_trial::room())),
+        #[cfg(target_os = "macos")]
+        "silent" => line(&format!("trial silent {}", locks.is_silent())),
+        #[cfg(target_os = "macos")]
+        "watch" => locks::windows_trial::watch(),
         "size" => {
             let pages = locks.pages().into_iter();
             let page: u64 = pages.filter_map(locks::footprint).sum();
             line(&format!("trial size {} {page}", locks::size(locks)));
         }
         _ => line("trial unknown"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_trials_display_is_a_number_from_one_or_an_error() {
+        assert_eq!(chosen_display(None), Ok(None));
+        assert_eq!(chosen_display(Some("1")), Ok(Some(0)));
+        assert_eq!(chosen_display(Some(" 2 ")), Ok(Some(1)));
+        for odd in ["0", "", "left", "-1", "1.5"] {
+            assert!(chosen_display(Some(odd)).is_err(), "{odd}");
+        }
     }
 }

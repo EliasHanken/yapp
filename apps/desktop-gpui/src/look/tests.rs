@@ -1,7 +1,7 @@
 use gpui::{Keystroke, point, px, size};
 use yapp_client_core::Appearance;
 
-use super::steps::{At, MadeUpCall, Press, Step, read};
+use super::steps::{At, MadeUpCall, Playing, Press, Step, Table, read};
 
 fn one(line: &str) -> Result<Step, String> {
     let mut steps = read(line)?;
@@ -72,6 +72,22 @@ fn a_key_has_as_many_modifiers_as_it_needs() {
 }
 
 #[test]
+fn who_plays_is_told_by_game() {
+    let table = |game: &str, people: &[&str]| Table {
+        game: game.into(),
+        people: people.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let both = vec![table("Lantern", &["bob", "carol"]), table("2048", &["you"])];
+    assert_eq!(
+        one("playing Lantern: bob carol; 2048: you"),
+        Ok(Step::Playing(both))
+    );
+    assert_eq!(one("playing"), Ok(Step::Playing(vec![])), "nobody any more");
+    let yours = Step::Yours("Moon Lander".into(), Playing::Stopped);
+    assert_eq!(one("yours Moon Lander stopped"), Ok(yours));
+}
+
+#[test]
 fn frames_are_of_a_step_that_does_something() {
     let Ok(Step::Frames(name, 8, step)) = one("frames glide 8 click @tab") else {
         panic!("frames")
@@ -103,6 +119,11 @@ fn what_cant_be_read_says_which_line() {
         "picture ../a.png",
         "picture /tmp/a.png",
         "picture a.jpg",
+        "playing Lantern",
+        "playing Lantern:",
+        "yours Lantern",
+        "yours Lantern soon",
+        "no-games please",
         "frames glide",
         "frames glide 8",
         "frames glide 0 key down",

@@ -4,7 +4,8 @@
 //! package right after that line. The window ends when its input does, so it never outlives
 //! the app.
 //!
-//! The window is told nothing about the person, and the page in it can say nothing here.
+//! The window is told nothing about the person. Of what the page in it says, only what it says
+//! through `yapp` comes here, read word by word in the window first ([`talk`]).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -12,6 +13,13 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+pub mod inside;
+pub mod later;
+pub mod talk;
+
+use inside::{PictureId, Place, ToPage};
+use talk::{Heard, LONGEST_HEARD_LINE, LONGEST_SAID, Said};
 
 /// Where a game keeps its things: a store of its own for each server, account and game, by a
 /// name that tells none of them.
@@ -55,7 +63,7 @@ impl FromStr for StoreId {
 }
 
 /// What the window's program is started for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Start {
     Play(Play),
@@ -67,7 +75,7 @@ pub enum Start {
 }
 
 /// A game to play.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Play {
     /// Of the package that follows, in bytes, and its digest.
     pub size: u64,
@@ -77,6 +85,9 @@ pub struct Play {
     pub store: StoreId,
     /// The folder with the stores of all games, where the system keeps none itself.
     pub stores: PathBuf,
+    /// Its place inside the app's window. Without one it opens in a window of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<Place>,
 }
 
 /// The oldest macOS a game opens on: the oldest where the window attacked itself and its walls
@@ -89,8 +100,12 @@ pub const LONGEST_START: u64 = 64 * 1024;
 /// How long a window may take to close once it's asked to, or once the app is gone, before it's
 /// ended.
 pub const TO_LEAVE: Duration = Duration::from_secs(3);
-/// The longest line the app reads: every [`Tell`] is far shorter.
-pub const LONGEST_TELL: usize = 64;
+/// The longest line the window reads after its start: every [`Ask`] is shorter. Only what a
+/// page hears is anywhere near as long.
+pub const LONGEST_ASK: usize = LONGEST_HEARD_LINE + 16;
+/// The longest line the app reads: every [`Tell`] is shorter. Only what a page said is
+/// anywhere near as long.
+pub const LONGEST_TELL: usize = LONGEST_SAID + 16;
 
 impl Start {
     /// The line that says it. An error if a folder's name isn't text.
@@ -104,12 +119,20 @@ impl Start {
 }
 
 /// What the app asks of the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     /// Come to the front.
     Show,
     /// Close.
     Leave,
+    /// Out of the app's window and into one of its own, with its page as it is.
+    Out,
+    /// Into the app's window: answered with [`Tell::Picture`], or [`Tell::OwnWindow`].
+    In(Place),
+    /// Something for the page, inside the app. In a window of its own it changes nothing.
+    Page(ToPage),
+    /// Something the page hears through `yapp`.
+    Hear(Heard),
 }
 
 /// Why a game's window closed, or never opened.
@@ -137,10 +160,19 @@ pub enum End {
 }
 
 /// What the window tells the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Tell {
     /// The game is there to be seen.
     Opened,
+    /// This is the game's picture, to show inside the app from now on.
+    Picture(PictureId),
+    /// The game is in a window of its own: it was asked out, or it can't be inside here.
+    OwnWindow,
+    /// The page hasn't answered for a while, and somebody is asked whether to wait or to close
+    /// it; or it answers again. One that never does is [`End::Stuck`] in the end.
+    Busy(bool),
+    /// The page said this through `yapp`.
+    Talk(Said),
     Ended(End),
     /// What a game kept is deleted.
     Forgotten,
@@ -169,7 +201,42 @@ macro_rules! words {
     };
 }
 
-words!(Ask { Ask::Show => "show", Ask::Leave => "leave" });
+impl fmt::Display for Ask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let json = |f: &mut fmt::Formatter<'_>, word, said: serde_json::Result<String>| {
+            write!(f, "{word} {}", said.map_err(|_| fmt::Error)?)
+        };
+        match self {
+            Ask::Show => f.write_str("show"),
+            Ask::Leave => f.write_str("leave"),
+            Ask::Out => f.write_str("out"),
+            Ask::In(place) => json(f, "in", serde_json::to_string(place)),
+            Ask::Page(said) => json(f, "page", serde_json::to_string(said)),
+            Ask::Hear(heard) => write!(f, "hear {}", heard.to_line()),
+        }
+    }
+}
+
+impl FromStr for Ask {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Ask, ()> {
+        match s.split_once(' ') {
+            None if s == "show" => Ok(Ask::Show),
+            None if s == "leave" => Ok(Ask::Leave),
+            None if s == "out" => Ok(Ask::Out),
+            Some(("in", place)) => serde_json::from_str(place).ok().map(Ask::In).ok_or(()),
+            Some(("page", said)) => serde_json::from_str(said)
+                .ok()
+                .filter(ToPage::is_sound)
+                .map(Ask::Page)
+                .ok_or(()),
+            Some(("hear", heard)) => Heard::read(heard).map(Ask::Hear).ok_or(()),
+            _ => Err(()),
+        }
+    }
+}
+
 words!(End {
     End::Closed => "closed",
     End::Stuck => "stuck",
@@ -182,12 +249,28 @@ words!(End {
     End::Failed => "failed",
 });
 
-impl fmt::Display for Tell {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/// The word before what a page said.
+const TALK: &str = "talk";
+
+impl Tell {
+    /// What a page said, if `line` is one that passes that on: not read yet. The app reads it
+    /// through a [`talk::Door`] of its own, which also counts it.
+    pub fn said_in(line: &str) -> Option<&str> {
+        line.strip_prefix(TALK)?.strip_prefix(' ')
+    }
+
+    /// The line that says it, for the pipe alone: a picture's number is in it. That's why
+    /// there's no `Display`, which a log would take.
+    pub fn to_line(&self) -> String {
         match self {
-            Tell::Opened => f.write_str("opened"),
-            Tell::Ended(end) => write!(f, "ended {end}"),
-            Tell::Forgotten => f.write_str("forgotten"),
+            Tell::Opened => "opened\n".into(),
+            Tell::Picture(id) => format!("picture {}\n", id.expose()),
+            Tell::OwnWindow => "own-window\n".into(),
+            Tell::Busy(true) => "busy\n".into(),
+            Tell::Busy(false) => "answers\n".into(),
+            Tell::Talk(said) => format!("{TALK} {}\n", said.to_line()),
+            Tell::Ended(end) => format!("ended {end}\n"),
+            Tell::Forgotten => "forgotten\n".into(),
         }
     }
 }
@@ -198,7 +281,20 @@ impl FromStr for Tell {
     fn from_str(s: &str) -> Result<Tell, ()> {
         match s.split_once(' ') {
             None if s == "opened" => Ok(Tell::Opened),
+            None if s == "own-window" => Ok(Tell::OwnWindow),
+            None if s == "busy" => Ok(Tell::Busy(true)),
+            None if s == "answers" => Ok(Tell::Busy(false)),
+            _ if Tell::said_in(s).is_some() => {
+                let said = Tell::said_in(s).map(Said::read);
+                said.and_then(Result::ok).map(Tell::Talk).ok_or(())
+            }
             None if s == "forgotten" => Ok(Tell::Forgotten),
+            Some(("picture", id)) if id.bytes().all(|b| b.is_ascii_digit()) => id
+                .parse()
+                .ok()
+                .and_then(PictureId::new)
+                .map(Tell::Picture)
+                .ok_or(()),
             Some(("ended", end)) => end.parse().map(Tell::Ended),
             _ => Err(()),
         }
@@ -216,7 +312,17 @@ mod tests {
             name: name.into(),
             store: StoreId([7; 16]),
             stores: "/tmp/a folder".into(),
+            inside: None,
         })
+    }
+
+    /// `play`, in a place this wide.
+    fn inside(width: f64) -> Start {
+        let Start::Play(mut game) = play("2048") else {
+            unreachable!()
+        };
+        game.inside = Place::new(width, 300.0, 2.0);
+        Start::Play(game)
     }
 
     fn forget() -> Start {
@@ -228,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_start_is_one_line_and_comes_out_as_it_went_in() {
-        for start in [play("Ada's -game: \"2\"\nleave"), forget()] {
+        for start in [play("Ada's -game: \"2\"\nleave"), inside(520.0), forget()] {
             let line = start.to_line().unwrap();
             assert_eq!(line.find('\n'), Some(line.len() - 1), "{line}");
             assert_eq!(Start::from_line(&line), Some(start));
@@ -241,6 +347,8 @@ mod tests {
         for odd in ["", "{}", "play", &line[..line.len() - 3]] {
             assert_eq!(Start::from_line(odd), None, "{odd}");
         }
+        let nothing_to_see = inside(520.0).to_line().unwrap().replace("520.0", "0.0");
+        assert_eq!(Start::from_line(&nothing_to_see), None);
         let other = line.replace("0707", "07.7");
         assert_eq!(Start::from_line(&other), None);
     }
@@ -262,16 +370,89 @@ mod tests {
 
     #[test]
     fn every_word_is_understood_and_nothing_else() {
-        for ask in Ask::ALL {
-            assert_eq!(ask.to_string().parse(), Ok(*ask));
+        for ask in [Ask::Show, Ask::Leave, Ask::Out] {
+            assert_eq!(ask.to_string().parse(), Ok(ask));
+        }
+        for odd in ["", "Show", "show ", "leave now", "in", "in {}", "page out"] {
+            assert_eq!(odd.parse::<Ask>(), Err(()), "{odd}");
         }
         let ends = End::ALL.iter().map(|end| Tell::Ended(*end));
-        for tell in ends.chain([Tell::Opened, Tell::Forgotten]) {
-            assert!(tell.to_string().len() < LONGEST_TELL);
-            assert_eq!(tell.to_string().parse(), Ok(tell));
+        let picture = PictureId::new(u32::MAX).map(Tell::Picture);
+        let busy = [Tell::Busy(true), Tell::Busy(false)];
+        let others = [Tell::Opened, Tell::OwnWindow, Tell::Forgotten];
+        for tell in ends.chain(others).chain(busy).chain(picture) {
+            let line = tell.to_line();
+            assert!(line.len() < 64);
+            let said = line.strip_suffix('\n').unwrap();
+            assert_eq!(said.parse(), Ok(tell));
         }
-        for odd in ["", "ended", "ended ", "ended well", "opened now", "Opened"] {
+        for odd in [
+            "",
+            "ended",
+            "ended ",
+            "ended well",
+            "opened now",
+            "Opened",
+            "picture",
+            "picture 0",
+            "picture -1",
+            "picture +1",
+            "picture 4294967296",
+            "busy now",
+            "Busy",
+            "answers ",
+        ] {
             assert_eq!(odd.parse::<Tell>(), Err(()), "{odd}");
         }
+    }
+
+    fn message(size: usize) -> talk::Message {
+        talk::Message::new(&format!("\"{}\"", "x".repeat(size - 2))).unwrap()
+    }
+
+    #[test]
+    fn what_a_page_says_and_hears_fits_a_line_of_the_pipe() {
+        let said = Said::Say {
+            to: talk::To::Seat(255),
+            m: message(talk::LONGEST_SAY),
+        };
+        let tell = Tell::Talk(said);
+        let line = tell.to_line();
+        assert_eq!(line.find('\n'), Some(line.len() - 1));
+        assert!(line.len() <= LONGEST_TELL, "{}", line.len());
+        assert_eq!(line.trim_end().parse(), Ok(tell));
+        let heard = Heard::Now {
+            from: talk::Who::Seat(255),
+            m: message(talk::LONGEST_HEARD),
+        };
+        let ask = Ask::Hear(heard);
+        let line = ask.to_string();
+        assert!(
+            !line.contains('\n') && line.len() < LONGEST_ASK,
+            "{}",
+            line.len()
+        );
+        assert_eq!(line.parse(), Ok(ask));
+    }
+
+    #[test]
+    fn a_page_cant_write_a_word_of_the_windows() {
+        // Whatever a page says stands behind "talk", on one line, or isn't said at all.
+        for odd in [
+            "talk",
+            "talk ",
+            "talk ended closed",
+            "talk {}",
+            r#"talk "listens""#,
+            r#"talk {"say":{"to":"all","m":1}} "#,
+            r#"talk  {"say":{"to":"all","m":1}}"#,
+            r#"hear {"say":{"to":"all","m":1}}"#,
+        ] {
+            assert_eq!(odd.parse::<Tell>(), Err(()), "{odd}");
+        }
+        for odd in ["hear", "hear {}", r#"hear "afresh""#, r#"hear  "missed""#] {
+            assert_eq!(odd.parse::<Ask>(), Err(()), "{odd}");
+        }
+        assert_eq!(r#"hear "missed""#.parse(), Ok(Ask::Hear(Heard::Missed)));
     }
 }

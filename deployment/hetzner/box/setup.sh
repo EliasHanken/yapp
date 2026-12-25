@@ -35,6 +35,9 @@ here=$(cd "$(dirname "$0")/.." && pwd)        # deployment/hetzner
 : "${ACME_EMAIL:?site.conf must set ACME_EMAIL}"
 "$here/box/set-names.sh" "$site" --check      # before anything changes
 
+# Before another version: media-livekit's test
+# `sounds_that_were_never_sent_leave_no_place_to_take` must pass against it. Side talk goes by
+# how this one gives a track its place (crates/media-livekit/src/announcing.rs).
 LIVEKIT_VERSION=1.14.0
 case "$(uname -m)" in
     x86_64)

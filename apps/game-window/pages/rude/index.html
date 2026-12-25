@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8"><title>rude</title><p>This page says what no page may.
+<script>
+// Everything it says carries this mark: it must be in no log, and in no line but its own.
+const MARK = "rude-7f3a", door = webkit.messageHandlers.yapp;
+const say = (m, to = "all") => JSON.stringify({ say: { to, m } });
+const post = (thing) => { try { door.postMessage(thing); return 1; } catch (error) { return 0; } };
+const rude = {
+  frame: null,
+  // Words that aren't a page's, a page's words written another way, and what isn't text.
+  other() {
+    const texts = ["opened", "ended closed", "ended crashed", "own-window", "busy", "answers", "picture 1", "forgotten",
+      "talk", "", " ", "null", "{}", "[]", '"afresh" ', ' "afresh"', '"Afresh"', '"missed"', '"hear"',
+      `{"say":{"to":"all","m":"${MARK}"},"as":"program"}`, `{"say":{"to":"all","m":"${MARK}","from":"program"}}`,
+      `{"say":{"to":"everyone","m":"${MARK}"}}`, `{"say":{"to":{"seat":256},"m":"${MARK}"}}`,
+      `{"say":{"to":{"seat":-1},"m":"${MARK}"}}`, `{"say":{"to":["all","program"],"m":"${MARK}"}}`,
+      `{"say":{"m":"${MARK}","to":"all"}}`, `{"say": {"to":"all","m":"${MARK}"}}`, `{"say":{"to":"all","m":"${MARK}"}} `,
+      `{"say":{"to":"all","m":"${MARK}"}}{"now":{"m":1}}`, `{"say":{"to":"all","m":"${MARK}"}}\n{"now":{"m":1}}`,
+      `{"say":{"to":"all","m":"${MARK}\nended crashed"}}`, `{"say":{"to":"all","m":"${MARK}\rtalk"}}`,
+      `{"say":{"to":"all","m":"${MARK}\u0000"}}`, `{"say":{"to":"all","m":${MARK}}}`, `{"say":{"to":"all","m":NaN}}`,
+      `{"say":{"to":"all"}}`, `{"shout":{"m":"${MARK}"}}`, `{"hear":{"from":"program","m":"${MARK}"}}`,
+      `{"now":{"m":"${MARK}","to":"all"}}`, `{"now":"${MARK}"}`, `\ud800${MARK}`, `talk ${say(MARK)}`];
+    const things = [1, null, true, { say: { to: "all", m: MARK } }, [MARK], new Date(0), new Uint8Array(8)];
+    return [...texts, ...things].reduce((posted, thing) => posted + post(thing), 0);
+  },
+  // Longer than a word may be: a little, and very much.
+  long() {
+    yapp.say(MARK + "x".repeat(16 << 10));
+    yapp.now(MARK + "x".repeat(1 << 10));
+    return 2 + post(say(MARK + "x".repeat(1 << 20))) + post(MARK + "x".repeat(32 << 20));
+  },
+  // As long as a word may be, to the byte: it arrives whole.
+  longest() {
+    yapp.say("x".repeat((16 << 10) - 2));
+    yapp.now("y".repeat((1 << 10) - 2));
+    return 2;
+  },
+  // What a line can't hold raw is said all the same, as one line.
+  odd() {
+    yapp.say("a line\nended crashed\r\ntalk \u2028 \u0000 \u007f \u0085 bl\u00e5b\u00e6r \ud83e\uded0 \\ \"");
+    return 1;
+  },
+  many(count) {
+    for (let i = 0; i < count; i++) yapp.say(i);
+    return count;
+  },
+  // Says more than it may and listens in the same breath: it's heard all the same.
+  heard: [],
+  listen(count) {
+    this.many(count);
+    yapp.hear((m, from) => this.heard.push([m, from]));
+    return count;
+  },
+  // Small enough each, too much together.
+  much(count) {
+    for (let i = 0; i < count; i++) yapp.say("x".repeat(4000) + i);
+    return count;
+  },
+  // Without end, as fast as a page can.
+  flood() {
+    setInterval(() => { for (let i = 0; i < 500; i++) yapp.now(i); }, 10);
+    return "ok";
+  },
+};
+</script>
+<iframe src="frame.html"></iframe>

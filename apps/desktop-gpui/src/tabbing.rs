@@ -369,7 +369,7 @@ mod tests {
             s.focus_composer(window, cx);
         });
         o.cx.simulate_keystrokes("tab");
-        assert_eq!(focused(&mut o).as_deref(), Some("Download…"));
+        assert_eq!(focused(&mut o).as_deref(), Some("Save…"));
     }
 
     #[gpui::test]

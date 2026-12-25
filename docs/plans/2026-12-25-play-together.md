@@ -130,8 +130,10 @@ they get nothing. Forums are out: they have no chat for the row to stand over.
 
 **Client core** (`games/seats.rs`) keeps the seats, and one pure function says what to ask of the server, from: the game's
 state, "shown where", idle, connected. Without a connection others' seats are forgotten. After every snapshot the app says
-again what it shows, `PUT` or `DELETE`: no frame says which device holds your seat, and it doesn't need one. It doesn't take
-yours back if you have one by then (another device). **A `game.left` the app didn't ask for is final:** the game stays open,
+again what it shows, `PUT` or `DELETE`: no frame says which device holds your seat, and it doesn't need one. Who has no seat,
+wants none and waits for no answer asks nothing. It doesn't take yours back if you have one by then (another device).
+Without an answer it asks again after half a second, then less often, up to a minute; getting up never waits for that. A
+request that's overtaken five times in a row counts as refused, and why is said. **A `game.left` the app didn't ask for is final:** the game stays open,
 just yours, and nothing asks again.
 
 ### The dialog
@@ -144,7 +146,8 @@ Today each game has its own Play. Now one game is chosen with ↑↓, and the fo
 | Open | **Stop** · **Show**, and if it's shown in a channel **Keep it to myself**, which only gives up the seat |
 | Stopped by itself | As closed, with why, and **Delete saves** where that helps |
 
-Under the list: "People in #games see that you play." Where you may not write, in a forum, or with games off, only **Just
+Under the list: "People in #games see that you play." In a conversation "Seen in your conversation with Ada.": nobody's name
+comes first, as people choose theirs. Where you may not write, in a forum, or with games off, only **Just
 me** is there, with why. From a call's More it's the call's room, else the open channel.
 
 ### The row
@@ -165,6 +168,9 @@ the sidebar's sign remains. The bar for *your own* share stays above the header,
 | A kind it doesn't know / you may not write | as others · *Update YAPP to play it* / nothing more | none |
 
 - **Leave** closes the game, as Pong will need it. Pressing **Play too** on a second game keeps the first one open, unshown.
+- **While you're invisible** Play too, Play here and Play again open the dialog on that game first, as it says who sees you.
+  Going invisible while you're seen playing says so once.
+- **Names** are cut at 24 characters, so "is playing" is always seen.
 - **Failed to sit** while the game opened: it stays open, and a notice says "Nobody sees that you play: only some
   roles may write in #games."
 - **Narrow** (under 400 points, so at 560 × 400 and beside a share): no faces and no second line, game first: "Lantern: Ada
