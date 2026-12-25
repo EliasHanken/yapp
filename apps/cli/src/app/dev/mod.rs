@@ -40,7 +40,6 @@ use anyhow::{Context as _, Result, bail};
 use panel_helper::process::{BotProcess, Interrupts};
 use panel_helper::{Output, http, secrets, shown, terminal_safe};
 use time::OffsetDateTime;
-use tokio::io::AsyncBufReadExt as _;
 use url::Url;
 use yapp_bot::api::TOKEN_FILE_ENV;
 use yapp_bot::secret::TOKEN_ENV;
@@ -56,6 +55,7 @@ use self::passthrough::{Gateway, NotConnected, PassThrough};
 use self::replay::Command;
 use self::template::{Template, WEBHOOK_SECRET_ENV, WEBHOOK_SECRET_FILE_ENV, Webhook};
 use super::install::MANIFEST;
+use crate::typed::TypedLines;
 
 /// A client for this machine alone: never through a proxy.
 pub fn local_http_client(timeout: Duration) -> Result<reqwest::Client> {
@@ -265,7 +265,7 @@ pub async fn run(
     };
     let mut prompt = Prompt::new(directory, bot, target, replays, Arc::clone(&out));
     eprintln!("[replay] {}", prompt.greeting());
-    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let mut lines = TypedLines::stdin();
     let mut reading = true;
     let status = loop {
         tokio::select! {
@@ -285,15 +285,15 @@ pub async fn run(
                 child.stop(interrupts.next()).await?;
                 return Ok(ExitCode::FAILURE);
             }
-            line = lines.next_line(), if reading => match line {
-                Ok(Some(line)) => match replay::parse(&line) {
+            line = lines.next(), if reading => match line {
+                Some(line) => match replay::parse(&line) {
                     Ok(Some(Command::Quit)) => break child.stop(interrupts.next()).await?,
                     Ok(Some(command)) => prompt.run(command),
                     Ok(None) => {}
                     Err(e) => out(format!("[replay] {e}")),
                 },
                 // No terminal (run in the background): the bot runs on, without a prompt.
-                Ok(None) | Err(_) => reading = false,
+                None => reading = false,
             },
         }
     };
