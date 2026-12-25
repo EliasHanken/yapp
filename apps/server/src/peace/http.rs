@@ -89,7 +89,7 @@ pub async fn timeouts(
 }
 
 /// Tell `user`'s own apps (on `moderation.v1`) that they are timed out until `until`,
-/// or no longer; and hold them to it in the call they're in.
+/// or no longer; and hold them to it in the call and at the game they're in.
 async fn tell_them(
     state: &AppState,
     workspace: WorkspaceId,
@@ -104,7 +104,7 @@ async fn tell_them(
         .hub
         .send_to_user_as(user, &frame, Audience::Moderation);
     match until {
-        Some(_) => crate::voice::recheck(state, &[user]).await,
+        Some(_) => state.recheck_seats(&[user]).await,
         None => crate::voice::give_back(state, &[user]).await,
     }
 }

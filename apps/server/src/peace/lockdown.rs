@@ -130,7 +130,7 @@ pub(super) async fn announce(
     if lifted {
         crate::voice::give_back(state, &members).await;
     } else {
-        crate::voice::recheck(state, &members).await;
+        state.recheck_seats(&members).await;
     }
     Ok(())
 }

@@ -460,6 +460,7 @@ fn sit_a_guest(hub: &Hub, room: ChannelId) -> tokio::sync::mpsc::Receiver<Encode
         wants_events: false,
         wants_panels: false,
         wants_later: false,
+        wants_games_together: false,
     });
     let arrival = Arrival::new(hub.seat_turn(), false, false);
     hub.join_voice(user, session, room, arrival).unwrap();

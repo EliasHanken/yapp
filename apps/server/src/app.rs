@@ -95,6 +95,8 @@ pub struct Config {
     pub sign_ups_per_workspace_per_hour: usize,
     /// How long a voice seat outlives its device's dropped connection.
     pub voice_grace: Duration,
+    /// How long a seat at a game outlives its device's dropped connection.
+    pub game_seat_grace: Duration,
     /// How long a temporary room stays with nobody in voice in it, and how often the open
     /// ones are looked at (docs/plans/2026-12-22-temporary-rooms.md).
     pub room_empty_for: Duration,
@@ -114,7 +116,7 @@ pub struct Config {
     /// How long after its start the server waits for people still in a call to take their
     /// seats back ([`crate::voice::restart`]).
     pub voice_reclaim: Duration,
-    /// How often what everyone in a call may do is read again, whatever has or hasn't
+    /// How often what everyone in a call, or at a game, may do is read again, whatever has or hasn't
     /// told us of a change ([`crate::voice::rights`]).
     pub voice_recheck: Duration,
     /// The GIF search provider (M1.5 slice 6); without one, there's no GIF search.
@@ -166,6 +168,9 @@ pub struct Config {
     /// Times a user may choose people to talk aside to in a call, or begin talking to them
     /// (`voice.aside.v1`): everyone who sees the call is told of each.
     pub asides_per_user: (usize, Duration),
+    /// Times a user may sit down at a game in a channel (`games.together.v1`): everyone who
+    /// reads the channel is told of each. Getting up is never limited.
+    pub game_seats_per_user: (usize, Duration),
     /// Crash reports an account may send (beta slice 8), and the whole server takes in
     /// a day, whoever sends them: a bound on the disk they fill.
     pub crash_reports_per_user: (usize, Duration),
@@ -265,6 +270,7 @@ impl Default for Config {
             workspace_sign_ups_per_hour: 30,
             sign_ups_per_workspace_per_hour: 10,
             voice_grace: crate::voice::DEFAULT_GRACE,
+            game_seat_grace: crate::games::seats::DEFAULT_GRACE,
             room_empty_for: crate::rooms::DEFAULT_EMPTY_FOR,
             rooms_every: crate::rooms::LOOK_EVERY,
             looks_every: crate::looks::operator::TOLD_EVERY,
@@ -299,6 +305,7 @@ impl Default for Config {
             role_changes_per_user: (30, Duration::from_secs(60)),
             // Someone tapping the key as fast as they can.
             asides_per_user: (20, Duration::from_secs(10)),
+            game_seats_per_user: (20, Duration::from_secs(60)),
             crash_reports_per_user: (10, Duration::from_secs(60 * 60)),
             crash_reports_per_user_per_day: 20,
             crash_reports_per_day: 500,
@@ -374,6 +381,7 @@ pub struct AppState {
     pub sound_limiter: Arc<LoginLimiter>,
     pub role_limiter: Arc<LoginLimiter>,
     pub aside_limiter: Arc<LoginLimiter>,
+    pub game_seat_limiter: Arc<LoginLimiter>,
     pub room_limiter: Arc<LoginLimiter>,
     pub room_people_limiter: Arc<LoginLimiter>,
     pub crash_report_limiter: Arc<LoginLimiter>,
@@ -542,6 +550,10 @@ impl AppState {
                 config.asides_per_user.0,
                 config.asides_per_user.1,
             )),
+            game_seat_limiter: Arc::new(LoginLimiter::new(
+                config.game_seats_per_user.0,
+                config.game_seats_per_user.1,
+            )),
             room_limiter: Arc::new(LoginLimiter::new(
                 config.rooms_per_user.0,
                 config.rooms_per_user.1,
@@ -625,7 +637,15 @@ impl AppState {
     /// anyone now in a voice channel they can't read leaves it.
     pub async fn access_changed(&self, users: &[yapp_domain::UserId]) {
         self.hub.access_changed(users);
+        self.recheck_seats(users).await;
+    }
+
+    /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
+    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]).
+    pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
+        // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
+        crate::games::seats::recheck(self, users).await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -726,6 +746,7 @@ impl AppState {
             RateLimitKind::Sounds => &self.sound_limiter,
             RateLimitKind::Roles => &self.role_limiter,
             RateLimitKind::Asides => &self.aside_limiter,
+            RateLimitKind::Games => &self.game_seat_limiter,
             RateLimitKind::CrashReports => &self.crash_report_limiter,
             _ => &self.send_limiter,
         };
@@ -918,6 +939,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sounds/{id}", get(crate::soundboard::http::file))
         .route("/v1/voice/sound", post(crate::soundboard::http::play))
         .route("/v1/games", get(crate::games::http::list))
+        .route(
+            "/v1/games/seat",
+            put(crate::games::http::sit).delete(crate::games::http::get_up),
+        )
+        .route("/v1/workspaces/{id}/games", put(crate::games::http::switch))
         .route(
             "/v1/games/{id}/packages/{digest}",
             get(crate::games::http::package),

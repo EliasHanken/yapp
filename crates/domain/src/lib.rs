@@ -59,7 +59,8 @@ pub use friends::{
     FriendRequestsFrom, MAX_FRIENDS, MAX_INCOMING_FRIEND_REQUESTS, MAX_OUTGOING_FRIEND_REQUESTS,
 };
 pub use game::{
-    GameDigest, GameDigestError, GameLabel, GameLabelError, MAX_GAME_LABEL_CHARS, MAX_GAMES,
+    GameDigest, GameDigestError, GameLabel, GameLabelError, MAX_GAME_LABEL_CHARS, MAX_GAME_SEATS,
+    MAX_GAMES,
 };
 pub use ids::{
     AccessTokenId, AppId, AttachmentId, ChannelEventId, ChannelId, ClientMessageId, CustomEmojiId,

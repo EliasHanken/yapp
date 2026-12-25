@@ -221,6 +221,23 @@ pub enum ServerFrame {
         by: UserId,
         sound_id: yapp_domain::SoundId,
     },
+    /// Sent after the voice snapshot (`games.together.v1`, see [`crate::game_seats`]), and
+    /// again when you gain a channel: everyone who sits at a game in a channel you read. It
+    /// replaces everything you held.
+    #[serde(rename = "game.snapshot")]
+    GameSnapshot {
+        seats: Vec<crate::game_seats::GameSeatDto>,
+    },
+    /// Someone, maybe you, sat down at a game in a channel you read, or took another one
+    /// there: it replaces their seat.
+    #[serde(rename = "game.joined")]
+    GameJoined(crate::game_seats::GameSeatDto),
+    /// They don't play in that channel any more. It doesn't say why.
+    #[serde(rename = "game.left")]
+    GameLeft {
+        user_id: UserId,
+        channel_id: ChannelId,
+    },
     /// Someone added or removed a reaction (M1.5). `reactions` is the message's full
     /// set at `rev`, without `me`; `user_id`, `emoji` and `added` say what changed, so
     /// your devices can update your own. Apply it only if `rev` is newer than the
@@ -559,6 +576,9 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.disconnected",
     "voice.rights",
     "voice.sound",
+    "game.snapshot",
+    "game.joined",
+    "game.left",
     "terminal.watchers",
     "terminal.unwatched",
     "typing.started",
