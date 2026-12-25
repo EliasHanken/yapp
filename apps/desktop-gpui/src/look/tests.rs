@@ -1,7 +1,7 @@
 use gpui::{Keystroke, point, px, size};
 use yapp_client_core::Appearance;
 
-use super::steps::{At, Playing, Press, Step, Table, read};
+use super::steps::{At, MadeUpCall, Playing, Press, Step, Table, read};
 
 fn one(line: &str) -> Result<Step, String> {
     let mut steps = read(line)?;
@@ -41,6 +41,26 @@ fn the_mouse_goes_to_a_point_or_to_what_the_code_named() {
         one("scroll 5 6 -70"),
         Ok(Step::Scroll(point(px(5.0), px(6.0)), px(-70.0)))
     );
+}
+
+#[test]
+fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
+    let call = |people, cameras, share, weak| {
+        Ok(Step::Call(MadeUpCall {
+            people,
+            cameras,
+            share,
+            weak,
+        }))
+    };
+    assert_eq!(one("call 9"), call(9, false, false, false));
+    assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
+    assert_eq!(one("call 25 cameras"), call(25, true, false, false));
+    assert_eq!(one("call 6 weak"), call(6, false, false, true));
+    for wrong in ["call", "call 0", "call 100", "call nine", "call 4 loudly"] {
+        let said = one(wrong).expect_err(wrong);
+        assert!(said.contains("call is `call 9`"), "{wrong}: {said}");
+    }
 }
 
 #[test]

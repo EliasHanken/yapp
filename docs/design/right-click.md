@@ -95,11 +95,15 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
-| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`); a share's tile has a Pop out button until tiles get menus of their own. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
+| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, and Put back at every size; a share's tile has a Pop out button until tiles get menus of their own. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
 | | Focus on their screen share | everyone, while they share | A press on the share's tile does it |
 | Danger | Move to ✅ (a voice room) | who may move people | |
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
 | | Disconnect… ✅ | who may disconnect people | Asks |
+
+From their tile or face on the stage, the menu ends with a line that isn't an action ✅: how long their voice takes to reach you and how good the connection is ("60 ms, a good connection"), or your round trip on your own.
+
+Your own share, while you've hidden it from yourself, stays on the stage as a grey tile. Right-click on it, or the Menu key: ✅ Show · ✅ Stop sharing, the same two as its buttons.
 
 ## Person (sidebar, member list, a message's name or avatar)
 

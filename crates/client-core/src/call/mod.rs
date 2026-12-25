@@ -72,7 +72,8 @@ pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
 pub use camera::{
-    CameraError, CameraStop, CameraView, CamerasApart, MAX_CAMERAS, SelfView, TileSize, YourCamera,
+    CameraError, CameraStop, CameraView, CamerasApart, MAX_CAMERAS, MAX_LARGE, SelfView, TileSize,
+    TileSizes, YourCamera, sizes_asked,
 };
 use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};
@@ -123,6 +124,8 @@ use crate::client::ClientHandle;
 
 /// The preference that keeps your own share hidden from your call's stage.
 const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
+/// The preference for how much of the window your call's stage takes.
+const STAGE_SHARE: &str = "stage.share_of_window";
 
 /// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -1014,7 +1017,7 @@ impl Calls {
     }
 
     pub(crate) fn camera_view(&self) -> CameraView {
-        self.lock().camera_view
+        self.lock().camera_view.clone()
     }
 
     pub(crate) fn cameras_apart(&self) -> CamerasApart {
@@ -1255,6 +1258,20 @@ impl ClientHandle {
         }
     }
 
+    /// How much of the window's height your call's stage takes on this device, if you
+    /// dragged its edge.
+    pub fn stage_share(&self) -> Option<f32> {
+        let stored = self.shared.cache.pref(STAGE_SHARE).ok().flatten()?;
+        stored.parse().ok().filter(|share: &f32| share.is_finite())
+    }
+
+    /// Keep how much of the window's height the stage takes; on this device.
+    pub fn keep_stage_share(&self, share: f32) {
+        if let Err(e) = (self.shared.cache).queue_pref(STAGE_SHARE, &share.to_string()) {
+            tracing::warn!(error = %e, "couldn't keep the stage's height");
+        }
+    }
+
     /// Whether what your share captures includes this app's own windows, so that,
     /// drawn here, it would show itself (false without a share).
     pub fn your_share_shows_this_app(&self) -> bool {
@@ -1372,7 +1389,9 @@ impl ClientHandle {
     pub fn show_cameras(&self, view: CameraView) {
         let changed = {
             let mut inner = self.shared.calls.lock();
-            std::mem::replace(&mut inner.camera_view, view) != view
+            let changed = inner.camera_view != view;
+            inner.camera_view = view;
+            changed
         };
         if changed {
             self.shared.calls.command(CallCommand::Follow);

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, UserId};
 
+use super::signs::Sign;
+
 /// How long the server rings a call (ADR-0013).
 pub(crate) const RING_FOR: Duration = Duration::from_secs(30);
 
@@ -31,6 +33,17 @@ impl Ghost {
             Ghost::Declined => "Declined",
             Ghost::NoAnswer => "No answer",
             Ghost::Away => "Not in the call",
+        }
+    }
+
+    /// What it says where there's no room for words. Nothing of someone who's only not
+    /// there: their faded face says that.
+    pub(super) fn sign(self) -> Option<Sign> {
+        match self {
+            Ghost::Ringing => Some(Sign::ComingIn),
+            Ghost::Declined => Some(Sign::Declined),
+            Ghost::NoAnswer => Some(Sign::NoAnswer),
+            Ghost::Away => None,
         }
     }
 }

@@ -24,9 +24,29 @@ struct State {
     accepting: AtomicBool,
     /// How often the connections there were have been forgotten.
     forgotten: tokio::sync::watch::Sender<u64>,
-    conns: Mutex<Vec<CancellationToken>>,
+    conns: Mutex<Vec<Conn>>,
     /// All that clients sent.
     asked: std::sync::Mutex<Vec<u8>>,
+}
+
+/// A connection that's open, or was.
+#[derive(Clone, Default)]
+struct Conn {
+    cut: CancellationToken,
+    /// What the client sent since the last answer it got.
+    unanswered: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// The server has answered, and that waits here.
+    answer_held: Arc<AtomicBool>,
+}
+
+impl Conn {
+    fn waits_for(&self, text: &str) -> bool {
+        has(&self.unanswered.lock().unwrap(), text)
+    }
+}
+
+fn has(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
 }
 
 impl FaultProxy {
@@ -55,7 +75,7 @@ impl FaultProxy {
                 let Ok(server) = TcpStream::connect(upstream).await else {
                     continue;
                 };
-                let token = CancellationToken::new();
+                let conn = Conn::default();
                 {
                     // Cut while it was connecting upstream (refused, then `cut_all`
                     // drained the list before it was in): it's cut too. Checked under
@@ -64,10 +84,10 @@ impl FaultProxy {
                     if !st.accepting.load(Ordering::SeqCst) {
                         continue;
                     }
-                    conns.push(token.clone());
+                    conns.push(conn.clone());
                 }
                 let st2 = st.clone();
-                tokio::spawn(async move { pipe(client, server, token, st2).await });
+                tokio::spawn(async move { pipe(client, server, conn, st2).await });
             }
         });
         FaultProxy { addr, state }
@@ -86,9 +106,29 @@ impl FaultProxy {
 
     /// Drop every open connection.
     pub async fn cut_all(&self) {
-        for t in self.state.conns.lock().await.drain(..) {
-            t.cancel();
+        for conn in self.state.conns.lock().await.drain(..) {
+            conn.cut.cancel();
         }
+    }
+
+    /// Drop the connections on which a request with `text`, such as a method and path, waits
+    /// for its answer: the client knows at once that none will come. The others go on. False
+    /// if there are none.
+    pub async fn cut_unanswered(&self, text: &str) -> bool {
+        let conns = self.state.conns.lock().await;
+        let asking = conns.iter().filter(|c| !c.cut.is_cancelled());
+        let asking: Vec<_> = asking.filter(|c| c.waits_for(text)).collect();
+        asking.iter().for_each(|conn| conn.cut.cancel());
+        !asking.is_empty()
+    }
+
+    /// Whether the server has answered a request with `text`, and that's held back here.
+    pub async fn holds_answer(&self, text: &str) -> bool {
+        let conns = self.state.conns.lock().await;
+        let mut held = conns
+            .iter()
+            .filter(|c| !c.cut.is_cancelled() && c.answer_held.load(Ordering::SeqCst));
+        held.any(|conn| conn.waits_for(text))
     }
 
     /// Nothing gets through any more on the connections there are, and neither end is told, as
@@ -122,7 +162,7 @@ impl FaultProxy {
     }
 }
 
-async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st: Arc<State>) {
+async fn pipe(client: TcpStream, server: TcpStream, conn: Conn, st: Arc<State>) {
     let (mut cr, mut cw) = client.into_split();
     let (mut sr, mut sw) = server.into_split();
     let mut forgotten = st.forgotten.subscribe();
@@ -136,8 +176,9 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
                 Ok(n) => n,
             };
             st.asked.lock().unwrap().extend(&buf[..n]);
-            let waits = (st.holding_answers.borrow().as_deref())
-                .is_some_and(|text| buf[..n].windows(text.len()).any(|w| w == text.as_bytes()));
+            conn.unanswered.lock().unwrap().extend(&buf[..n]);
+            let waits =
+                (st.holding_answers.borrow().as_deref()).is_some_and(|text| has(&buf[..n], text));
             answer_waits.store(waits, Ordering::SeqCst);
             if sw.write_all(&buf[..n]).await.is_err() {
                 return;
@@ -154,6 +195,7 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
             if st.blackhole_downstream.load(Ordering::SeqCst) {
                 continue;
             }
+            conn.answer_held.store(true, Ordering::SeqCst);
             let mut held = st.holding_downstream.subscribe();
             if held.wait_for(|on| !*on).await.is_err() {
                 return;
@@ -164,6 +206,8 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
                     return;
                 }
             }
+            conn.answer_held.store(false, Ordering::SeqCst);
+            conn.unanswered.lock().unwrap().clear();
             if cw.write_all(&buf[..n]).await.is_err() {
                 return;
             }
@@ -172,8 +216,8 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
     tokio::select! {
         () = up => {}
         () = down => {}
-        () = token.cancelled() => {}
+        () = conn.cut.cancelled() => {}
         // Both ends stay open: they're never told.
-        _ = forgotten.changed() => token.cancelled().await,
+        _ = forgotten.changed() => conn.cut.cancelled().await,
     }
 }

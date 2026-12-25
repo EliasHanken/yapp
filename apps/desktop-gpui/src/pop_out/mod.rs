@@ -28,10 +28,10 @@ mod tile;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WindowBounds,
-    WindowKind, WindowOptions, div, prelude::FluentBuilder as _, px,
+    AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FontWeight,
+    InteractiveElement as _, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WindowBounds, WindowKind,
+    WindowOptions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::CamerasApart;
 use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
@@ -46,8 +46,10 @@ use crate::icons::{Icon, icon};
 use crate::person_menu::PersonAction;
 use crate::share_video::Fit;
 use crate::shell::Shell;
+use crate::stage::{Detail, LABEL_ROOM, TileSize};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
+use crate::ui::focus::reachable;
 
 /// How long a tile's size rests before its camera is asked for at that size: a corner
 /// being dragged doesn't ask the media server for another layer at every step.
@@ -741,32 +743,35 @@ impl Shell {
         .detach();
     }
 
-    /// In the call view, where `target`'s tile was: that it is popped out, and the way
-    /// back. `named`: who or what it is, for a screen reader.
+    /// In the call view, where `target`'s tile of `size` was: that it is popped out, the
+    /// way back, and its label (`on_it`). `named`: who or what it is, for a screen reader.
+    /// A tile too small for a label is itself the way back.
     pub(crate) fn render_popped_out(
         &self,
         target: Target,
         named: &str,
-        (width, height): (f32, f32),
+        size: TileSize,
+        on_it: Option<Div>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
-        let roomy = width >= 120.0 && height >= 84.0;
+        let detail = size.detail();
         let id = match target {
             Target::Person(user) => format!("popped-out-{user}"),
             Target::Share(user) => format!("popped-out-share-{user}"),
         };
-        let put_back = secondary_button(SharedString::from(format!("{id}-back")), "Put back", &t)
-            .on_click(cx.listener(move |shell, _, _, cx| shell.put_tile_back(target, cx)));
-        div()
+        let put_back = cx.listener(move |shell, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            shell.put_tile_back(target, cx)
+        });
+        let button = secondary_button(SharedString::from(format!("{id}-back")), "Put back", &t);
+        let place = div()
             .id(SharedString::from(id))
             .debug_selector(|| "popped-out".into())
-            .role(Role::Group)
-            .aria_label(SharedString::from(format!("{named}, popped out")))
-            .w(px(width))
-            .h(px(height))
-            .flex_none()
+            .relative()
+            .w(px(size.width))
+            .h(px(size.height))
             .flex()
             .flex_col()
             .items_center()
@@ -775,20 +780,51 @@ impl Shell {
             .rounded(px(t.radius.md))
             .bg(c.rail)
             .border_1()
-            .border_color(c.line)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.muted)
-                    .child(icon(Icon::OpenExternally, 14.0, c.muted))
-                    .when(roomy, |d| d.child("Popped out")),
-            )
-            .child(put_back)
-            .into_any_element()
+            .border_color(c.line);
+        let group = |place: Stateful<Div>| {
+            place
+                .role(Role::Group)
+                .aria_label(SharedString::from(format!("{named}, popped out")))
+                // Clear of the label.
+                .pb(px(LABEL_ROOM))
+        };
+        let place = match detail {
+            Detail::Sign => place
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{named}, popped out. Put back")))
+                .map(reachable)
+                .cursor_pointer()
+                .hover(|s| s.border_color(c.accent))
+                .focus_visible(|s| s.border_color(c.focus_ring))
+                .on_click(put_back)
+                .child(icon(
+                    Icon::OpenExternally,
+                    (size.height * 0.4).min(16.0),
+                    c.muted,
+                )),
+            Detail::Label => group(place).child(
+                button
+                    .flex_none()
+                    .px(px(11.0))
+                    .py(px(2.0))
+                    .text_size(px(t.size.caption))
+                    .on_click(put_back),
+            ),
+            Detail::All => group(place)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(Theme::space(1))
+                        .text_size(px(t.size.small))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c.muted)
+                        .child(icon(Icon::OpenExternally, 14.0, c.muted))
+                        .child("Popped out"),
+                )
+                .child(button.on_click(put_back)),
+        };
+        place.children(on_it)
     }
 }
 

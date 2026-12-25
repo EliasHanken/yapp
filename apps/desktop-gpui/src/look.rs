@@ -20,6 +20,7 @@ use crate::shell::Shell;
 use hands::{FRAME, Hands};
 use steps::{At, Step};
 
+mod call;
 mod games;
 mod hands;
 mod steps;
@@ -136,6 +137,7 @@ impl Looking<'_> {
                 hands.update(|_, _, cx| crate::appearance::choose(*choice, cx))?
             }
             Step::Open(channel) => self.open(channel)?,
+            Step::Call(call) => call::make_up(hands, *call)?,
             Step::Click(press, at) => {
                 let at = self.place(at)?;
                 self.hands.click(*press, at);

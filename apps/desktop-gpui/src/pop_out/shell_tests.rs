@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, DisplayId, Entity, Pixels, Point, TestAppContext,
-    VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
+    AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Pixels, Point,
+    TestAppContext, VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
@@ -22,6 +22,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 use super::ports::{self, Display, Floating, Ports};
 use super::tile::{Tile, TileEvent};
 use super::{RESTS_AFTER, Target, window_options};
+use crate::a11y_tree::tree;
 use crate::camera_view::shell_tests::OneCamera;
 use crate::form::testing::offline_client_with;
 use crate::palette::Command;
@@ -173,6 +174,22 @@ fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> 
 }
 
 impl Call<'_> {
+    /// Tab in the app's window until the keys are on the button named `label`.
+    fn tab_to(&mut self, label: &str) {
+        let mut passed = Vec::new();
+        for _ in 0..120 {
+            self.cx.simulate_keystrokes("tab");
+            let drawn = tree(self.cx);
+            let mut on = (drawn.nodes.iter()).filter(|n| Some(&n.key) == drawn.focus.as_ref());
+            let on = on.next().and_then(|n| n.label.clone());
+            if on.as_deref() == Some(label) {
+                return;
+            }
+            passed.extend(on);
+        }
+        panic!("Tab never reached {label}, only {passed:?}");
+    }
+
     fn shell<R>(&mut self, f: impl FnOnce(&mut Shell, &mut Context<Shell>) -> R) -> R {
         let shell = self.shell.clone();
         let done = (self.cx).update(|_, cx| shell.update(cx, |s, cx| f(s, cx)));
@@ -681,6 +698,48 @@ fn it_is_offered_from_the_persons_menu_and_the_search(cx: &mut TestAppContext) {
     call.shell(|s, cx| s.put_tiles_back(cx));
     assert!(call.out().is_empty());
     assert!(call.tile_windows().is_empty());
+}
+
+/// Where their tile was says who it is, and has the way back at every size: a button, or on
+/// a small tile the place itself. The Menu key has their menu there.
+#[gpui::test]
+fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 11);
+    let user = call.others[0];
+    let friend = Target::Person(user);
+    let name = call.shell(|s, _| s.person_in_call(user).display_name);
+    for (window, small) in [([1440.0, 900.0], false), ([560.0, 400.0], true)] {
+        call.pop_out(friend);
+        call.cx.simulate_resize(size(px(window[0]), px(window[1])));
+        call.cx.run_until_parked();
+        let place = call.cx.debug_bounds("popped-out").expect("its place");
+        assert_eq!(place.size.width < px(96.0), small, "{place:?}");
+        let on_the_place = format!("{name}, camera on, popped out. Put back");
+        let button = match small {
+            true => on_the_place.as_str(),
+            false => "Put back",
+        };
+        let drawn = tree(call.cx);
+        assert!(drawn.has("Button", button), "{button}");
+        assert_eq!(drawn.has("Button", &on_the_place), small);
+        call.tab_to(button);
+
+        call.cx.dispatch_action(crate::ui::menu::ShowMenu);
+        call.cx.run_until_parked();
+        let menu = tree(call.cx);
+        assert!(menu.has("MenuItem", "Put back in the call"), "{window:?}");
+        call.cx.simulate_keystrokes("escape");
+        call.cx.run_until_parked();
+
+        call.tab_to(button);
+        call.cx.simulate_keystrokes("enter");
+        let keystroke = Keystroke::parse("enter").expect("a key");
+        call.cx.simulate_event(KeyUpEvent { keystroke });
+        call.cx.run_until_parked();
+        assert!(call.out().is_empty(), "back, {window:?}");
+        assert!(!call.says_popped_out());
+    }
 }
 
 #[gpui::test]

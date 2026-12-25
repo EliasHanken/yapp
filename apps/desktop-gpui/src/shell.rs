@@ -262,8 +262,6 @@ pub struct Shell {
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
-    /// Whose figures the stage has a place for, or with a screen reader, says.
-    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -294,9 +292,10 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
-    /// The call stage's height once you've dragged its edge (`None`: a share of the
-    /// window).
-    pub(crate) stage_height: Option<f32>,
+    /// What the call stage keeps between draws: its height, and where its tiles stand.
+    pub(crate) stage_look: crate::stage::Standing,
+    /// The menu of your own share's tile while you've hidden it.
+    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -589,10 +588,11 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
-            // Out of sight nothing is drawn, so this is said here: others' cameras pause,
-            // and come back with the redraw.
+            // Out of sight nothing is drawn, so this is said here: others' cameras and your
+            // own share's picture pause, and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
                 cx.notify();
@@ -651,6 +651,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
         let suggestion_recents = client.recent_picks();
@@ -703,7 +704,6 @@ impl Shell {
             soundboard: Default::default(),
             game_row: crate::games::row::GameRow::new(cx),
             call_figures: Default::default(),
-            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -718,7 +718,8 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
-            stage_height: None,
+            stage_look: crate::stage::Standing::new(stage_share),
+            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -1183,13 +1184,15 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
-                if !self.call_details.is_open() && !self.call_figures_changed() {
+                if !self.call_details.is_open()
+                    && !self.call_figures_changed(cx.background_executor().now())
+                {
                     return;
                 }
             }
             // Each person's delay, on the stage's tiles and in Call details.
             Some(ClientEvent::VoiceDelaysChanged) => {
-                if !self.call_figures_changed() {
+                if !self.call_figures_changed(cx.background_executor().now()) {
                     return;
                 }
             }
@@ -3475,7 +3478,7 @@ impl Render for Shell {
         self.follow_joining();
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
-        self.make_call_figures();
+        self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.go_if_its_here(window, cx);
         let t = self.theme;
@@ -3644,10 +3647,27 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
+                self.settle_hidden_share_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,
                     None => self.render_stage(window, cx),
+                };
+                // The chat keeps its floor under a stage; alone, all of the room is its.
+                let floor = match stage {
+                    Some(_) => crate::stage::chat_floor(f32::from(window.viewport_size().height)),
+                    None => 0.0,
+                };
+                let under_stage = |chat: Vec<AnyElement>| {
+                    div()
+                        .flex_grow(1.0)
+                        .flex_shrink_1()
+                        .flex_basis(px(floor))
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(chat)
                 };
                 let gone = self.render_gone(window, cx);
                 // Rules that wait for you open their page once, and close the composer.
@@ -3775,7 +3795,7 @@ impl Render for Shell {
                                         .children(banner)
                                         .children(catch_up)
                                         .children(stage)
-                                        .children(chat.into_iter().flatten())
+                                        .children(chat.map(under_stage))
                                 }
                             }),
                     )
