@@ -397,7 +397,7 @@ async fn a_code_works_once_and_says_whose_computer(pool: PgPool) {
     let typed = made.link.code.to_lowercase().replace('-', " ");
     let got = m.traded(&typed).await;
     assert_eq!(got.installation_id, made.installation_id);
-    assert_eq!(got.name, "Thursday");
+    assert_eq!((got.name.as_str(), got.maker), ("Thursday", m.c.s.alice));
     assert_eq!(m.c.bot_me(&got.token).await.status(), StatusCode::OK);
 
     let link = m.link(&m.alice, made.installation_id).await;

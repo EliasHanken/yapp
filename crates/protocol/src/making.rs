@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use yapp_domain::{ChannelId, InstallationId};
+use yapp_domain::{ChannelId, InstallationId, UserId};
 
 use crate::http::Redacted;
 
@@ -117,6 +117,8 @@ pub struct TradeCodeResponse {
     pub installation_id: InstallationId,
     /// The app's name.
     pub name: String,
+    /// Who made it, and the code. The program is told, so that a button can be for them alone.
+    pub maker: UserId,
 }
 
 impl std::fmt::Debug for TradeCodeResponse {
@@ -125,6 +127,7 @@ impl std::fmt::Debug for TradeCodeResponse {
             .field("token", &Redacted)
             .field("installation_id", &self.installation_id)
             .field("name", &self.name)
+            .field("maker", &self.maker)
             .finish()
     }
 }
