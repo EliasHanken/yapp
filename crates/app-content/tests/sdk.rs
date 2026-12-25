@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use time::OffsetDateTime;
 use yapp_app_content::page;
 use yapp_bot::types::{ChannelId, PageProblem, RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row};
+use yapp_bot::{Chart, PanelPage, Row};
 
 fn servers(page: &PanelPage) -> Vec<PageProblem> {
     let body = serde_json::to_value(page.clone().into_request()).unwrap();
@@ -45,6 +45,7 @@ enum Part {
     Channel,
     Divider,
     Row(Box<MadeRow>),
+    Chart(MadeChart),
     Button(String, String),
 }
 
@@ -62,6 +63,36 @@ struct MadeRow {
     person: bool,
     /// Its name, its label, and for how many it's on.
     button: Option<(String, String, usize)>,
+}
+
+#[derive(Debug, Clone)]
+struct MadeChart {
+    label: String,
+    unit: Option<String>,
+    from: OffsetDateTime,
+    every: u64,
+    ends: (Option<f64>, Option<f64>),
+    limit: Option<(f64, String)>,
+    /// Their names, and how many numbers each has.
+    series: Vec<(String, usize)>,
+    number: f64,
+}
+
+impl MadeChart {
+    fn build(self) -> Chart {
+        let mut chart = Chart::bars(self.label, self.from, Duration::from_secs(self.every));
+        chart = chart.low(self.ends.0).high(self.ends.1);
+        if let Some(unit) = self.unit {
+            chart = chart.unit(unit);
+        }
+        if let Some((at, label)) = self.limit {
+            chart = chart.limit(at, label);
+        }
+        self.series.into_iter().fold(chart, |chart, (name, n)| {
+            let values = (0..n).map(|i| (i % 5 != 1).then_some(self.number));
+            chart.series(name, values)
+        })
+    }
 }
 
 fn people(n: usize) -> Vec<UserId> {
@@ -115,6 +146,7 @@ fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
             Part::Channel => page.channel(ChannelId::new()),
             Part::Divider => page.divider(),
             Part::Row(row) => page.row(row.build()),
+            Part::Chart(chart) => page.chart(chart.build()),
             Part::Button(id, label) => page.button(id, label),
         });
     match fresh_for {
@@ -194,6 +226,35 @@ fn row() -> impl Strategy<Value = MadeRow> {
     })
 }
 
+/// Around what may be shown: numbers near the largest, too few and too many of them, and a
+/// last one past the years there are.
+fn chart() -> impl Strategy<Value = MadeChart> {
+    let number = || prop_oneof![8 => -100.0..100.0_f64, 1 => Just(1e12), 1 => Just(-1.5e12)];
+    let every = prop_oneof![8 => 1..90_000_u64, 1 => Just(0), 1 => 31_535_999..31_536_002_u64];
+    let count = prop_oneof![1 => 0..3_usize, 1 => 119..122_usize];
+    let series = (vec((words(), Just(0)), 0..5), vec(count, 5), any::<bool>());
+    let series = series.prop_map(|(names, counts, same)| {
+        let counts = counts.iter().map(|n| if same { counts[0] } else { *n });
+        let named = names.into_iter().zip(counts.collect::<Vec<_>>());
+        named.map(|((name, _), n)| (name, n)).collect()
+    });
+    let ends = (option::of(number()), option::of(number()));
+    let limit = option::of((number(), words()));
+    let words = (words(), option::of(words()));
+    (words, moment(), every, ends, limit, series, number()).prop_map(
+        |((label, unit), from, every, ends, limit, series, number)| MadeChart {
+            label,
+            unit,
+            from,
+            every,
+            ends,
+            limit,
+            series,
+            number,
+        },
+    )
+}
+
 fn part() -> impl Strategy<Value = Part> {
     let number = || prop_oneof![8 => 0..20_u32, 1 => 999_990..1_000_010_u32, 1 => any::<u32>()];
     prop_oneof![
@@ -207,6 +268,7 @@ fn part() -> impl Strategy<Value = Part> {
         1 => Just(Part::Channel),
         1 => Just(Part::Divider),
         6 => row().prop_map(|row| Part::Row(Box::new(row))),
+        3 => chart().prop_map(Part::Chart),
         2 => (name(), words()).prop_map(|(id, l)| Part::Button(id, l)),
     ]
 }
@@ -287,6 +349,18 @@ fn a_good_page_of_the_sdk_is_taken_as_it_is() {
                     OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
                 )
                 .toggle("in", "Ride along", [ada]),
+        )
+        .chart(
+            Chart::bars(
+                "Who came",
+                OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+                Duration::from_secs(604_800),
+            )
+            .unit("people")
+            .low(0)
+            .high(15)
+            .limit(9.5, "Enough")
+            .series("Thursdays", [Some(8), None, Some(12)]),
         )
         .primary("in", "I'm in")
         .button("out", "I can't")

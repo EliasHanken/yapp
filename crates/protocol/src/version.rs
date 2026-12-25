@@ -312,6 +312,10 @@ pub const VOICE_ASIDE: &str = "voice.aside.v1";
 /// A bot finds it in `features` of `GET /v1/bot/me`.
 pub const PANELS: &str = "panels.v1";
 
+/// Charts on panels ([`crate::chart`]). An older server refuses a page with one, so a bot
+/// looks for this in `features` of `GET /v1/bot/me` first.
+pub const PANEL_CHARTS: &str = "chart.v1";
+
 /// A bot that needs longer says so ([`crate::interactions::BotAnswerRequest::later`]), and
 /// has two minutes to answer a command or a press instead of three seconds. The
 /// `interaction.waiting` frame reaches only connections that name this. A bot finds it in
@@ -380,6 +384,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASIDE,
     GAMES,
     PANELS,
+    PANEL_CHARTS,
     ANSWER_LATER,
     APPS_MAKE,
 ];

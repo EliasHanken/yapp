@@ -682,6 +682,11 @@ const fn in_events(keys: &'static [&'static str], does: &'static str, action: su
     Key::new(keys, does, channel_events::LIST_CONTEXT, action)
 }
 
+/// A chart on a panel.
+const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, panels::CHART_CONTEXT, action)
+}
+
 /// A month to pick a day in.
 const fn in_month(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, day_grid::KEY_CONTEXT, action)
@@ -791,6 +796,13 @@ const USUAL_IN_LISTS: &[Key] = &[
         channel_events::PAGE_CONTEXT,
         || Box::new(channel_events::BackToEvents),
     ),
+    in_chart(&["left"], "The step before", || {
+        Box::new(panels::StepBefore)
+    })
+    .goes_on(),
+    in_chart(&["right"], "The step after", || Box::new(panels::StepAfter)).goes_on(),
+    in_chart(&["home"], "The first step", || Box::new(panels::FirstStep)),
+    in_chart(&["end"], "The last step", || Box::new(panels::LastStep)),
     in_month(&["left"], "The day before", || {
         Box::new(day_grid::DayBefore)
     })

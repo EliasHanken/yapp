@@ -11,6 +11,7 @@ use yapp_protocol::panels::{
 };
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use super::chart::Chart;
 use super::check;
 use super::runs::still_bar;
 
@@ -146,6 +147,11 @@ impl PanelPage {
     /// A row for each of `rows`.
     pub fn rows(self, rows: impl IntoIterator<Item = Row>) -> PanelPage {
         rows.into_iter().fold(self, PanelPage::row)
+    }
+
+    /// Numbers over time.
+    pub fn chart(self, chart: Chart) -> PanelPage {
+        self.block(WidgetNode::Chart(chart.0))
     }
 
     /// A button. Pressing it runs the [`crate::Bot::button`] of its route: `custom_id`, or
@@ -345,7 +351,7 @@ fn each_once(ids: impl IntoIterator<Item = UserId>) -> Vec<UserId> {
 }
 
 /// The same moment, as every zone can be written.
-fn in_utc(at: OffsetDateTime) -> OffsetDateTime {
+pub(super) fn in_utc(at: OffsetDateTime) -> OffsetDateTime {
     at.checked_to_offset(UtcOffset::UTC).unwrap_or(at)
 }
 

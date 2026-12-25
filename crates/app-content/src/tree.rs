@@ -11,10 +11,12 @@ use std::collections::HashSet;
 
 use time::UtcOffset;
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::chart::{Chart, ChartShape};
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{PageProblem, PanelRow, RowButton, RowIcon, RowTone};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use crate::chart::{self, CHART_CHARS, NAME_CHARS, UNIT_CHARS};
 use crate::runs::length_ok;
 pub use crate::text::{TEXT_CHARS, TEXT_LINES};
 use crate::text::{Wrong, custom_ok, label_ok, line_ok, paragraph_ok};
@@ -34,7 +36,7 @@ pub(crate) struct Limits {
     pub people: usize,
     /// Buttons outside rows, or why there can be none.
     pub buttons: Result<usize, &'static str>,
-    /// Whether it may hold `rows`. An app from before them would leave a hole.
+    /// Whether it may hold `rows` and charts. An app from before them would leave a hole.
     rows: bool,
     /// How many problems to tell of: all that's wrong with a page, else the first.
     problems: usize,
@@ -207,6 +209,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
                 out.extend(label.clone());
             }
             WidgetNode::Rows { rows } => out.extend(rows.iter().map(row_words)),
+            WidgetNode::Chart(chart) => out.push(chart::words(chart)),
             WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
     }
@@ -484,9 +487,16 @@ impl<'a> Check<'a> {
                 }
                 self.rows(rows, at);
             }
+            WidgetNode::Chart(chart) if self.limits.rows => {
+                if depth > 1 {
+                    let what = "A chart can't stand in a list.";
+                    self.wrong(at, Wrong::new(what, what, "Put it on the page itself."));
+                }
+                self.chart(chart, at);
+            }
             // The front said so (`page_problems`).
             WidgetNode::Unknown(_) if self.limits.rows => {}
-            WidgetNode::Rows { .. } | WidgetNode::Unknown(_) => {
+            WidgetNode::Rows { .. } | WidgetNode::Chart(_) | WidgetNode::Unknown(_) => {
                 let rule = "heading, text, list, key_value, progress, button, divider, time, \
                             people or channel";
                 let wrong = Wrong::new(rule, "This can't stand here.", format!("Use {rule}."));
@@ -582,6 +592,27 @@ impl<'a> Check<'a> {
         self.count_people(row.person.iter().len(), at);
         if let Some(button) = &row.button {
             self.row_button(button, &format!("{at}.button"));
+        }
+    }
+
+    fn chart(&mut self, chart: &Chart, at: &str) {
+        self.line(&chart.label, CHART_CHARS, at, "label");
+        self.some_line(chart.unit.as_ref(), UNIT_CHARS, at, "unit");
+        if chart.shape == ChartShape::Unknown {
+            let what = "There is no such shape.";
+            let fix = format!("Use {}.", ChartShape::WORDS.join(" or "));
+            self.wrong(format!("{at}.shape"), Wrong::new(what, what, fix));
+        }
+        self.year(chart.from, format!("{at}.from"));
+        self.year(chart::last(chart), format!("{at}.every_seconds"));
+        if let Some(limit) = &chart.limit {
+            self.line(&limit.label, NAME_CHARS, at, "limit.label");
+        }
+        for (i, series) in chart.series.iter().enumerate() {
+            self.line(&series.name, NAME_CHARS, at, &format!("series[{i}].name"));
+        }
+        for (field, wrong) in chart::problems(chart) {
+            self.wrong(format!("{at}.{field}"), wrong);
         }
     }
 

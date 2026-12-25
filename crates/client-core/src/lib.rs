@@ -17,6 +17,7 @@ pub mod cards;
 mod channel_access;
 mod channel_bans;
 pub mod channel_events;
+pub mod chart;
 mod client;
 pub mod commands;
 pub mod composer;

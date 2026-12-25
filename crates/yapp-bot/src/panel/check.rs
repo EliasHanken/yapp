@@ -9,9 +9,11 @@ use std::collections::HashSet;
 
 use time::{OffsetDateTime, UtcOffset};
 use yapp_domain::{has_hidden_characters, without_hidden_characters};
+use yapp_protocol::chart::Chart;
 use yapp_protocol::panels::{PageProblem, PanelRow};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use super::chart;
 use super::page::PanelPage;
 use super::runs::wrong_length;
 
@@ -255,6 +257,7 @@ impl<'a> Check<'a> {
                     self.row(row, &at);
                 }
             }
+            WidgetNode::Chart(chart) => self.chart(chart, at),
             // An id or nothing, and what the builder can't make.
             WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
@@ -263,6 +266,23 @@ impl<'a> Check<'a> {
     fn some_text(&mut self, text: Option<&String>, at: &str) {
         if let Some(text) = text {
             self.text(text, at);
+        }
+    }
+
+    fn chart(&mut self, chart: &Chart, at: &str) {
+        if let Some((field, what, fix)) = chart::wrong_step(chart) {
+            return self.wrong(format!("{at}.{field}"), what, fix);
+        }
+        self.text(&chart.label, at);
+        self.some_text(chart.unit.as_ref(), at);
+        self.year(chart.from, format!("{at}.from"));
+        self.year(chart::last(chart), format!("{at}.every_seconds"));
+        self.some_text(chart.limit.as_ref().map(|limit| &limit.label), at);
+        for series in &chart.series {
+            self.text(&series.name, at);
+        }
+        for (field, what, fix) in chart::problems(chart) {
+            self.wrong(format!("{at}.{field}"), what, fix);
         }
     }
 
@@ -337,6 +357,7 @@ fn mend(block: &mut WidgetNode) {
         | WidgetNode::People { label, .. } => mend_some(label, SHORT_CHARS),
         WidgetNode::Button { label, .. } => *label = line(label, LABEL_CHARS),
         WidgetNode::Rows { rows } => rows.iter_mut().for_each(mend_row),
+        WidgetNode::Chart(chart) => mend_chart(chart),
         WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
     }
 }
@@ -357,6 +378,16 @@ fn mend_row(row: &mut PanelRow) {
     }
     if let Some(button) = &mut row.button {
         button.label = line(&button.label, LABEL_CHARS);
+    }
+}
+
+fn mend_chart(chart: &mut Chart) {
+    chart.label = or_dash(line(&chart.label, SHORT_CHARS));
+    mend_some(&mut chart.unit, 8);
+    let limit = chart.limit.iter_mut().map(|limit| &mut limit.label);
+    let names = chart.series.iter_mut().map(|series| &mut series.name);
+    for name in limit.chain(names) {
+        *name = or_dash(line(name, LABEL_CHARS));
     }
 }
 

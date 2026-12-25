@@ -69,7 +69,8 @@ cards use.
 | heading, text, list, key and value, progress, divider, time, people, channel, button | There today | Step 1 |
 | **rows** | Scores, lifts with free seats, machines, tasks | Step 1 |
 | **link** | A map, a document, a shop's order page | Step 2 |
-| form, chart, picture | A sign-up, a temperature, a floor plan | When two makers ask |
+| **chart** | Memory, how wet the soil is, who came each week | `chart.v1`, below |
+| form, picture | A sign-up, a floor plan | When two makers ask |
 
 **Rows** ship whole in step 1, so there's never an app that knows rows but not their buttons:
 
@@ -115,6 +116,31 @@ reduced. It never sorts or counts. A person the reader can't see is "Someone els
 follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
 "You" in `lead` or `title`, so the word alone says nothing. It's a tinted ground across the row with a bar in the page's
 margin, where no block reaches, and "You" in a filled shape.
+
+**Chart** is numbers over time, one to three series with the same steps, as a line or as bars:
+
+```rust
+Chart { label, unit, shape,                  // line, bars
+        from, every_seconds,                 // the first number's moment, and a second to a year between two
+        low, high,                           // where the axis ends, unless a number goes further
+        limit: Option<{ at, label }>,        // one line across that means something
+        series: Vec<{ name, values }> }      // 2 to 120 each, and as many in each; null where there's none
+```
+
+- **A gap isn't zero.** A line has a hole there, a zero bar is flat and a missing one isn't there, and it reads "no number".
+- **It can't hide what it does with the axis.** Low and high are always written. Bars always grow from zero, whatever `low`
+  says. A number outside `low` and `high` makes the axis longer, it's never cut off.
+- **Numbers go as they came** (`serde_json::Number`), up to 1,000,000,000,000 either way. Only the app rounds, to write them.
+- **The app draws all of it:** three colours of its own, each with a contrast of 3 to 1 or more in both themes, and lines that
+  go differently too (whole, dashed, dotted; bars filled, striped, light). A bot chooses none of it. The first, one between and
+  the last moment stand under it on the reader's own clock, and the last is "now" while it is.
+- **One Tab stop.** ← and → read its steps, Home and End go to the ends, and the pointer reads what it's over. The keys stay on
+  a moment when newer numbers come. A screen reader hears what it's about, the number now, the lowest, the highest, and which
+  side of the limit it's on. It can't know which side is the bad one: the label says that.
+- **Only on panels,** like rows, and not in a list. `yapp_client_core::chart` works out places and words, so every app says
+  the same.
+- **An older server** refuses a page with a block it doesn't know, so it says `chart.v1` in `BotSelfDto.features`. The SDK leaves
+  charts out where that's missing, says so once in the log, and asks again when the bot is connected again.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,

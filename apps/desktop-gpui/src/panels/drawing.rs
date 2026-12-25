@@ -263,6 +263,7 @@ impl Shell {
             _ => None,
         };
         self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        self.settle_charts(page.map_or(&[], |page| page.content.as_slice()), window, cx);
         if let Some(open) = &self.panels.open {
             open.buttons.begin();
         }
@@ -716,6 +717,7 @@ impl Shell {
             )
         });
         let (mut lists, mut buttons) = (0usize, 0usize);
+        let mut charts = 0usize;
         for (i, run) in runs.enumerate() {
             let part = div().id(("panel-part", i));
             if let [WidgetNode::Unknown(_), ..] = run {
@@ -734,6 +736,12 @@ impl Shell {
                 };
                 parts.push(self.render_rows(on, rows, window, cx));
                 lists += 1;
+                continue;
+            }
+            if let [WidgetNode::Chart(chart)] = run {
+                let chart = self.render_chart(channel, charts, chart, window, cx);
+                parts.push(in_view(("panel-chart-part", charts), chart).into_any_element());
+                charts += 1;
                 continue;
             }
             let said = self.node_reader(channel).spoken(run);

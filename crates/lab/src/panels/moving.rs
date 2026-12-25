@@ -1,6 +1,9 @@
-//! Made-up pages where something goes on by itself, each sent once.
+//! Made-up pages of things that go on: what runs by itself, each sent once, and numbers over
+//! time.
 
+use serde_json::Number;
 use time::{Duration, OffsetDateTime};
+use yapp_protocol::chart::{Chart, ChartLimit, ChartShape, Series};
 use yapp_protocol::panels::{PanelRow, RowButton, RowIcon, RowTone, Runs};
 use yapp_protocol::widgets::WidgetNode;
 
@@ -61,4 +64,91 @@ pub(super) fn printers(now: OffsetDateTime) -> Vec<WidgetNode> {
         heading("Waiting"),
         WidgetNode::Rows { rows: vec![next] },
     ]
+}
+
+/// What charts may have to show: one line that comes near its limit, a curve that climbs into
+/// it, a gap, bars, and three lines at once. The numbers are made up.
+pub(super) fn greenhouse(now: OffsetDateTime) -> Vec<WidgetNode> {
+    let whole = |values: &mut dyn Iterator<Item = i64>| -> Vec<Option<Number>> {
+        values.map(|v| Some(v.into())).collect()
+    };
+    let tenths = |values: &mut dyn Iterator<Item = i64>| -> Vec<Option<Number>> {
+        values.map(|v| Number::from_f64(v as f64 / 10.0)).collect()
+    };
+    let wobble = |i: i64| [0, 2, 1, 3, 1, 0, 2][(i % 7) as usize];
+    let soil = whole(&mut (0..90).map(|i| 62 - i * 26 / 89 - wobble(i) / 2));
+    let memory = tenths(&mut (0..60).map(|i| 14 + i * i * 25 / 3481 + wobble(i) / 2));
+    let mut wind = tenths(&mut (0..96).map(|i| 60 + 30 * ((i / 9) % 3) + 4 * wobble(i)));
+    wind[40..52].fill(None);
+    let bed = |name: &str, from: i64, to: i64| Series {
+        name: name.into(),
+        values: whole(&mut (0..60).map(|i| from + (to - from) * i / 59 + wobble(i))),
+    };
+    let one = |name: &str, values| {
+        vec![Series {
+            name: name.into(),
+            values,
+        }]
+    };
+    // The last number was a moment ago.
+    let chart = |label: &str, unit: Option<&str>, every_seconds: u32, series: Vec<Series>| {
+        let steps = series[0].values.len() as i64 - 1;
+        Chart {
+            label: label.into(),
+            unit: unit.map(str::to_owned),
+            shape: ChartShape::Line,
+            from: now - Duration::seconds(i64::from(every_seconds) * steps),
+            every_seconds,
+            low: None,
+            high: None,
+            limit: None,
+            series,
+        }
+    };
+    let limit = |at: i64, label: &str| {
+        Some(ChartLimit {
+            at: at.into(),
+            label: label.into(),
+        })
+    };
+    let came = [8, 11, 9, 12, 7, 0, 10, 13, 12, 9, 11, 12];
+    let came = whole(&mut came.into_iter());
+    let charts = [
+        Chart {
+            low: Some(0.into()),
+            high: Some(80.into()),
+            limit: limit(30, "Too dry below 30 %"),
+            ..chart("How wet the soil is", Some("%"), 600, one("Soil", soil))
+        },
+        Chart {
+            low: Some(0.into()),
+            high: Some(4.into()),
+            limit: limit(4, "Full"),
+            ..chart("Memory", Some("GB"), 60, one("Server", memory))
+        },
+        Chart {
+            limit: limit(12, "We take the flag down at 12"),
+            ..chart("Wind", None, 900, one("Mast", wind))
+        },
+        Chart {
+            shape: ChartShape::Bars,
+            limit: limit(10, "Enough for two teams"),
+            ..chart("Who came on Thursdays", None, 604_800, one("Came", came))
+        },
+        Chart {
+            low: Some(0.into()),
+            high: Some(100.into()),
+            ..chart(
+                "Batteries",
+                Some("%"),
+                1_200,
+                vec![
+                    bed("Boat", 92, 74),
+                    bed("Cabin", 40, 62),
+                    bed("Shed", 70, 33),
+                ],
+            )
+        },
+    ];
+    charts.into_iter().map(WidgetNode::Chart).collect()
 }

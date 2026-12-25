@@ -129,6 +129,11 @@ tokens! {
     toast_line => ToastLine,
     /// A toast's action (Undo).
     toast_action => ToastAction,
+    /// The first series of a chart, its line or its bars; the others are told apart by how they go
+    /// too.
+    series_1 => Series1,
+    series_2 => Series2,
+    series_3 => Series3,
     /// Behind a dialog: dims the app.
     scrim => Scrim,
 }

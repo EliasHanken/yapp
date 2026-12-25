@@ -5,6 +5,7 @@
 
 mod adding;
 mod buttons;
+mod chart;
 mod drawing;
 mod looks;
 mod managing;
@@ -27,6 +28,9 @@ use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::chart::ChartStop;
+pub(crate) use self::chart::KEY_CONTEXT as CHART_CONTEXT;
+pub(crate) use self::chart::{FirstStep, LastStep, StepAfter, StepBefore};
 use self::looks::Look;
 use self::managing::Act;
 use self::moving::Tick;
@@ -89,6 +93,8 @@ struct OpenPanel {
     kept_in_view: KeptInView,
     /// Its lists of rows, first to last.
     rows: Vec<RowList>,
+    /// Its charts.
+    charts: Vec<ChartStop>,
     /// Its page is asked for, the `n`th time one is.
     asking: Option<u64>,
     /// Something happened since: ask once more after the answer.
@@ -392,6 +398,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
+            charts: Vec::new(),
             asking: None,
             again: false,
             slow: false,

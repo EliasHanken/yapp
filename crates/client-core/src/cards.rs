@@ -123,17 +123,25 @@ impl<'a> Reader<'a> {
             return "At an unknown time".to_owned();
         };
         let days = days_between(now.date(), then.date());
-        let day = match days {
+        let day = self.day(at);
+        let clock = then.strftime("%H:%M");
+        match distance((at - self.now).whole_seconds(), days) {
+            Some(off) => format!("{day} {clock}, {off}"),
+            None => format!("{day} {clock}"),
+        }
+    }
+
+    /// The day `at` is on: "Today", "Fri 2 Oct".
+    pub fn day(&self, at: OffsetDateTime) -> String {
+        let (Some(then), Some(now)) = (self.civil(at), self.civil(self.now)) else {
+            return "An unknown day".to_owned();
+        };
+        match days_between(now.date(), then.date()) {
             0 => "Today".to_owned(),
             1 => "Tomorrow".to_owned(),
             -1 => "Yesterday".to_owned(),
             _ if then.year() == now.year() => then.strftime("%a %-d %b").to_string(),
             _ => then.strftime("%a %-d %b %Y").to_string(),
-        };
-        let clock = then.strftime("%H:%M");
-        match distance((at - self.now).whole_seconds(), days) {
-            Some(off) => format!("{day} {clock}, {off}"),
-            None => format!("{day} {clock}"),
         }
     }
 
@@ -165,6 +173,12 @@ impl<'a> Reader<'a> {
         // Without how far off it is, which a sentence with "since" says already.
         let said = said.split(',').next().unwrap_or_default();
         said.strip_prefix("Today ").unwrap_or(said).to_owned()
+    }
+
+    /// The same with its seconds: "20:41:07".
+    pub fn since_to_the_second(&self, at: OffsetDateTime) -> String {
+        let seconds = self.civil(at).map_or(0, |at| at.second());
+        format!("{}:{seconds:02}", self.since(at))
     }
 
     fn civil(&self, at: OffsetDateTime) -> Option<jiff::civil::DateTime> {
@@ -266,6 +280,7 @@ impl<'a> Reader<'a> {
                 let rows: Vec<String> = rows.iter().map(|r| self.say_row(r)).collect();
                 rows.join(". ")
             }
+            WidgetNode::Chart(chart) => self.chart(chart).said,
             // A button says itself, and the rest says nothing.
             WidgetNode::Button { .. } | WidgetNode::Divider | WidgetNode::Unknown(_) => {
                 return None;

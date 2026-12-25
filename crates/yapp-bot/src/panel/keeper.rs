@@ -39,6 +39,7 @@ use yapp_protocol::http::ErrorCode;
 use yapp_protocol::panels::{BotPanelDto, SetPanelResponse};
 use yapp_protocol::version::PANELS;
 
+use super::newer::Newer;
 use super::{Bell, Panel, PanelPage};
 use crate::api::Client;
 use crate::error::{Error, Result};
@@ -70,7 +71,8 @@ const LOOK: Duration = Duration::from_secs(10 * 60);
 /// Whether a bot may have panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum May {
-    Yes,
+    /// And what it may show.
+    Yes(Newer),
     /// Its scope `widgets` isn't approved, or not asked for.
     NoScope,
     /// The server is from before panels.
@@ -99,7 +101,7 @@ impl Server for Client {
         Ok(if !has(&me.features, PANELS) {
             May::OldServer
         } else if has(&me.scopes, "widgets") {
-            May::Yes
+            May::Yes(Newer::of(&me.features))
         } else {
             May::NoScope
         })
@@ -261,6 +263,8 @@ pub(crate) struct Keeper<'a, S> {
     server: &'a S,
     /// The server said that the bot may have panels.
     may: bool,
+    /// What it said they may show.
+    newer: Newer,
     places: BTreeMap<Key, Place>,
     drawing: JoinSet<(Key, Draw, Drawn)>,
     /// How many were begun.
@@ -294,6 +298,7 @@ impl<'a, S: Server> Keeper<'a, S> {
             client,
             server,
             may: false,
+            newer: Newer::default(),
             places: BTreeMap::new(),
             drawing: JoinSet::new(),
             draws: 0,
@@ -334,6 +339,8 @@ impl<'a, S: Server> Keeper<'a, S> {
         }
         if self.bell.back.swap(false, Ordering::Relaxed) {
             (self.look, self.away) = (now, None);
+            // The server may be another version now.
+            self.may = false;
             self.draws_before = self.draws;
             self.places.values_mut().for_each(|p| p.start_afresh(now));
         }
@@ -369,9 +376,9 @@ impl<'a, S: Server> Keeper<'a, S> {
     async fn list(&mut self) -> Result<Option<Vec<BotPanelDto>>> {
         if !self.may {
             let may = self.server.takes_panels().await?;
-            self.may = may == May::Yes;
+            self.may = matches!(may, May::Yes(_));
             match may {
-                May::Yes => {}
+                May::Yes(newer) => self.newer = newer,
                 May::NoScope => self.say_once(NO_SCOPE.to_owned()),
                 May::OldServer => self.say_once(OLD_SERVER.to_owned()),
             }
@@ -529,6 +536,14 @@ impl<'a, S: Server> Keeper<'a, S> {
                 return;
             }
         };
+        let (page, less) = page.map_or((None, None), |page| {
+            let (page, less) = self.newer.without(page);
+            (Some(page), less)
+        });
+        if let Some(less) = less.filter(|less| !self.said.contains(*less)) {
+            tracing::warn!("{less}");
+            self.said.insert(less.to_owned());
+        }
         // It may have changed again while it was drawn: then it's due already.
         let changed = place.due;
         let every = |now: Instant| panel.every.map(|every| now + every);
@@ -714,8 +729,11 @@ mod tests {
         let panels = [Panel::new("list", |_, _| async { Ok(PanelPage::new()) })];
         let bell = Bell::default();
         let cases = [
-            (Has(May::Yes, "list"), None),
-            (Has(May::Yes, "lsit"), Some(["\"lsit\"", "only \"list\""])),
+            (Has(May::Yes(Newer::default()), "list"), None),
+            (
+                Has(May::Yes(Newer::default()), "lsit"),
+                Some(["\"lsit\"", "only \"list\""]),
+            ),
             (Has(May::NoScope, ""), Some(["\"widgets\"", "`scopes`"])),
             (Has(May::OldServer, ""), Some(["too old", "updated"])),
         ];
