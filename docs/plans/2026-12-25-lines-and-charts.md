@@ -141,8 +141,8 @@ Asked again on every delivery, so losing a role or leaving a private channel sto
 **Those who watch see each other** (`watching`), blocked and invisible people too. People should know they aren't alone,
 so the app says this before somebody looks. The panel's other readers don't see it.
 
-**What we promise, exactly:** kept nowhere; seen by our server on the way. Not end to end encrypted, and the panel says
-so in "About this panel".
+**What we promise, exactly:** kept nowhere; seen by our server on the way. Not end to end encrypted, and the app says so
+where you choose to watch, with who sees you. That's asked once on a device; "Stop watching" takes it back.
 
 ## 4. Input that means harm
 

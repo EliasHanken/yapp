@@ -351,63 +351,45 @@ impl Shown<'_> {
 
 /// Somebody's app looking at a live sheet of a panel.
 #[cfg(unix)]
-struct Looking {
-    http: reqwest::Client,
-    address: String,
-    token: String,
-    /// The run and the number of the last line it has.
-    has: Option<(u64, u64)>,
+struct Looking<'a> {
+    me: &'a Session,
+    path: Vec<String>,
     lines: Vec<yapp_protocol::lines::Line>,
 }
 
 #[cfg(unix)]
 impl Shown<'_> {
-    /// `me` turns to the live sheet `sheet`. The lab's own people don't follow live lines
-    /// before the app does, so this one says by itself that it can.
-    fn looks(&self, me: &Session, sheet: &str) -> Looking {
-        #[allow(deprecated)] // as the server's own TLS does
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let (_, hello) = me.hello(&[]).unwrap();
-        let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
-        let (address, channel, app) = (&self.place.address, &self.channel, self.app);
-        let panel = self.panel;
+    /// `me` turns to the live sheet `sheet`.
+    fn looks<'a>(&self, me: &'a Session, sheet: &str) -> Looking<'a> {
+        let app = self.app.to_string();
+        let path = [
+            "v1",
+            "channels",
+            &self.channel,
+            "panels",
+            &app,
+            self.panel,
+            "lines",
+            sheet,
+        ];
         Looking {
-            http: reqwest::Client::builder().no_proxy().build().unwrap(),
-            address: format!("{address}/v1/channels/{channel}/panels/{app}/{panel}/lines/{sheet}"),
-            token: hello["d"]["token"].as_str().unwrap().to_owned(),
-            has: None,
+            me,
+            path: path.map(str::to_owned).to_vec(),
             lines: Vec::new(),
         }
     }
 }
 
 #[cfg(unix)]
-impl Looking {
-    /// Ask for what's new, as an app does.
+impl Looking<'_> {
+    /// Ask for what's there, as an app does that has nothing.
     async fn asks(&mut self) -> yapp_protocol::live_lines::LinesAnswer {
         use yapp_protocol::live_lines::LinesAnswer;
-        let mut ask = (self.http.get(&self.address))
-            .bearer_auth(&self.token)
-            .header(yapp_protocol::version::FEATURES_HEADER, "lines.live.v1");
-        if let Some((run, after)) = self.has {
-            ask = ask.query(&[("run", run), ("after", after)]);
-        }
-        let answer = ask.send().await.unwrap();
-        assert!(answer.status().is_success(), "{}", answer.status());
-        let answer: LinesAnswer = answer.json().await.unwrap();
-        if let LinesAnswer::Live { run, parts, .. } = &answer {
-            if self.has.is_some_and(|(has, _)| has != *run) {
-                self.lines.clear();
-            }
-            let mut after = self
-                .has
-                .filter(|(has, _)| has == run)
-                .map_or(0, |has| has.1);
-            for part in parts {
-                self.lines.extend(part.lines.iter().cloned());
-                after = part.first + part.lines.len() as u64 - 1;
-            }
-            self.has = Some((*run, after));
+        let path: Vec<&str> = self.path.iter().map(String::as_str).collect();
+        let answer: LinesAnswer = self.me.get(&path).await.unwrap();
+        if let LinesAnswer::Live { parts, .. } = &answer {
+            let lines = parts.iter().flat_map(|part| part.lines.iter().cloned());
+            self.lines = lines.collect();
         }
         answer
     }

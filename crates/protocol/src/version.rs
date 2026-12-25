@@ -330,7 +330,8 @@ pub const LINES: &str = "lines.v1";
 
 /// Lines that come live on panels ([`crate::live_lines`]): the `panel.lines` and
 /// `panel.watching` frames reach only connections that name this, and only apps that name it may
-/// ask for such lines. No bot finds it in `features` before the app can show them.
+/// ask for such lines. A bot finds it in `features` of `GET /v1/bot/me`: a server without it
+/// refuses a page with a live sheet.
 pub const LINES_LIVE: &str = "lines.live.v1";
 
 /// Charts on panels ([`crate::chart`]). An older server refuses a page with one, so a bot
@@ -416,10 +417,7 @@ pub const FEATURES: &[&str] = &[
 ///
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-///
-/// `lines.live.v1` leaves it when the app can follow lines as they come; bots are told of it
-/// then, too.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, LINES_LIVE];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
