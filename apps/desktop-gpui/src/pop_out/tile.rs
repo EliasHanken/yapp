@@ -17,7 +17,7 @@ use gpui::{
 use yapp_client_core::{ClientHandle, Corner};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
-use super::placing::{STEP, dragged_width, tile_size};
+use super::placing::{STEP, dragged_width, parts, tile_size};
 use super::ports::Ports;
 use super::rules::Target;
 use crate::avatar::{ProfileImages, avatar_in, chosen_colour};
@@ -566,17 +566,12 @@ impl Render for Tile {
             ),
             _ => c.line,
         };
-        // The sizing corner is the one toward the middle of the display.
-        let (grip_left, grip_top) = match self.corner {
-            Corner::TopLeft => (false, false),
-            Corner::TopRight => (true, false),
-            Corner::BottomLeft => (false, true),
-            Corner::BottomRight => (true, true),
-        };
+        let parts = parts(self.corner);
+        let (grip_left, grip_top) = parts.sizing;
         let handled = self.pointed_at || has_keys || self.menu.target().is_some();
-        let buttons = handled.then(|| self.render_buttons(grip_left && grip_top, cx));
+        let buttons = handled.then(|| self.render_buttons(parts.buttons_left, cx));
         let grip = handled.then(|| self.render_sizing_corner(grip_left, grip_top, cx));
-        let name = self.render_name(grip_left && !grip_top, width);
+        let name = self.render_name(parts.name_right, width);
         let picture = self.render_picture(height, cx);
         let menu = self.menu.render(
             self.rows(),

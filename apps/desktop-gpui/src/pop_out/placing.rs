@@ -66,6 +66,30 @@ fn sides(corner: Corner) -> (bool, bool) {
     }
 }
 
+/// Where the parts of a tile standing in `corner` are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Parts {
+    /// The corner that sizes it, the one toward the middle of the display: on the left,
+    /// and at the top.
+    pub sizing: (bool, bool),
+    /// The buttons are along the top: on the left there.
+    pub buttons_left: bool,
+    /// The name is along the bottom: on the right there.
+    pub name_right: bool,
+}
+
+/// [`Parts`] for a tile in `corner`: its buttons and its name keep to the right and the
+/// left, but for the one the sizing corner would be under.
+pub(crate) fn parts(corner: Corner) -> Parts {
+    let (left, top) = sides(corner);
+    let (sizing_left, sizing_top) = (!left, !top);
+    Parts {
+        sizing: (sizing_left, sizing_top),
+        buttons_left: sizing_top && !sizing_left,
+        name_right: sizing_left && !sizing_top,
+    }
+}
+
 /// The corner of `room` a tile let go at `tile` snaps to: the one its middle is nearest.
 pub(crate) fn nearest_corner(room: Bounds<Pixels>, tile: Bounds<Pixels>) -> Corner {
     let (middle, of_room) = (tile.center(), room.center());
@@ -274,6 +298,29 @@ mod tests {
             assert_eq!(width(10.0, -45.0), 240.0, "{corner:?}: likewise");
             assert_eq!(tile_size(width(-900.0, 0.0)), tile_size(NARROWEST));
             assert_eq!(tile_size(width(900.0, 900.0)), tile_size(WIDEST));
+        }
+    }
+
+    #[test]
+    fn nothing_on_a_tile_is_under_its_sizing_corner() {
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let parts = parts(corner);
+            let (sizing_left, sizing_top) = parts.sizing;
+            let (at_left, at_top) = sides(corner);
+            assert_eq!(
+                (sizing_left, sizing_top),
+                (!at_left, !at_top),
+                "toward the middle"
+            );
+            match sizing_top {
+                true => assert_ne!(parts.buttons_left, sizing_left, "{corner:?}: the buttons"),
+                false => assert_ne!(parts.name_right, !sizing_left, "{corner:?}: the name"),
+            }
         }
     }
 }
