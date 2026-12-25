@@ -1,0 +1,237 @@
+# A place for friends who run machines together (scripts/showcase.sh): a game server and a rented
+# box with a mug shop on it. All of it is made up, and the machine is a pretend one
+# (scripts/showcase/machine/northside). How this file works is said at the top of ../story.toml.
+#
+# More rooms come with their panels: code, printers, night-bus, shop, greenhouse, football, roof.
+
+[community]
+name = "Northside"
+
+[community.look]
+colour = "green"
+shape = "peaks"
+emoji = "🌟"
+banner = true
+
+[community.welcome]
+description = """
+Friends with too many machines. One runs our game, one sells mugs, and somebody always has to press Restart.
+The machines are pretend ones, so break them and see what happens."""
+suggested = [
+  { channel = "general", to_do = "Say hello, and which machine is yours" },
+  { channel = "hangout", to_do = "Sit down with whoever is there" },
+]
+
+[[people]]
+name = "mira"
+shown = "Mira"
+role = "owner"
+
+[[people]]
+name = "ada"
+shown = "Ada"
+role = "admin"
+colour = "blue"
+bio = "Not technical. I press the button and it works again."
+
+[[people]]
+name = "bo"
+shown = "Bo"
+role = "member"
+roles = ["Machine room"]
+colour = "amber"
+bio = "The machines are at my place. If it hums, it's fine."
+
+[[people]]
+name = "robin"
+shown = "Robin"
+role = "member"
+colour = "green"
+bio = "Building a roof. In the game. Mostly in the game."
+status = "On the roof"
+
+[[people]]
+name = "tove"
+shown = "Tove"
+role = "moderator"
+colour = "violet"
+bio = "Makes the mugs that the shop sells."
+status = "Clay on my hands"
+presence = "do_not_disturb"
+
+[[people]]
+name = "sam"
+shown = "Sam"
+role = "member"
+colour = "coral"
+bio = "Football, weather, and asking if it's plugged in."
+status = "Out in the rain"
+presence = "idle"
+
+[[people]]
+name = "kim"
+shown = "Kim"
+role = "member"
+colour = "rose"
+bio = "Plays bass, loses picks."
+
+[[roles]]
+name = "Machine room"
+icon = "key"
+colour = "amber"
+switches = ["host_rooms"]
+
+[[sections]]
+name = "Hangout"
+channels = ["general", "hangout"]
+
+[[sections]]
+name = "Machines"
+channels = ["server-room", "harbor"]
+
+[[channels]]
+name = "general"
+topic = "Everything that doesn't hum"
+
+[[channels]]
+name = "hangout"
+medium = "voice"
+
+[[channels]]
+name = "server-room"
+topic = "Our game server, on the Server tab. Admins can press Restart."
+only = ["mira", "ada", "bo", "robin"]
+
+[[channels]]
+name = "harbor"
+topic = "The rented box with the mug shop, on the Machine tab"
+only = ["mira", "ada", "bo", "tove"]
+
+[[sounds]]
+name = "It's back"
+emoji = "🔔"
+file = "bell.ogg"
+
+[event]
+at = "-3 18:30"
+in = "general"
+by = "robin"
+name = "The roof gets finished"
+text = "Everyone brings ten stacks of slate. Bo promises that the server holds."
+starts = "+2 20:00"
+minutes = 120
+room = "hangout"
+going = ["robin", "bo", "kim", "ada"]
+interested = ["sam"]
+
+[[messages]]
+at = "-9 19:10"
+in = "general"
+by = "ada"
+text = "New place, same people. The game is in #server-room now, the shop in #harbor."
+reactions = { "🌟" = ["bo", "robin", "tove", "kim", "mira"] }
+
+[[messages]]
+at = "-9 19:22"
+in = "general"
+by = "sam"
+text = "Is it plugged in?"
+reactions = { "😂" = ["bo", "ada", "robin"] }
+
+[[messages]]
+at = "-8 20:15"
+in = "server-room"
+by = "bo"
+text = "The server has a tab of its own here: who's in it, how full its memory is, and when it was last backed up. If it goes down, the bot says so and why."
+reactions = { "👏" = ["ada", "robin"] }
+
+[[messages]]
+at = "-8 20:19"
+in = "server-room"
+by = "ada"
+text = "And I can press Restart without calling you at dinner?"
+id = "dinner"
+
+[[messages]]
+at = "-8 20:21"
+in = "server-room"
+by = "bo"
+text = "You and Mira. Even I can't press it. I have the cable."
+re = "dinner"
+reactions = { "🔌" = ["ada", "mira", "robin"] }
+
+[[messages]]
+at = "-7 18:40"
+in = "harbor"
+by = "tove"
+text = "The striped mugs are in the shop. If nobody can order one, I'd like to know before my aunt does."
+
+[[messages]]
+at = "-7 18:52"
+in = "harbor"
+by = "bo"
+text = "It's on the Machine tab now: the shop, its database, the program that sends the letters, and the backup at night. A new version goes out from there too."
+reactions = { "🏺" = ["tove"], "👀" = ["ada"] }
+
+[[messages]]
+at = "-5 21:05"
+in = "general"
+by = "kim"
+text = "Who has a spare string? Asking for a bass."
+
+[[messages]]
+at = "-5 21:11"
+in = "general"
+by = "robin"
+text = "I have slate. Lots of slate."
+
+[[messages]]
+at = "-4 20:30"
+in = "server-room"
+by = "robin"
+text = "It got slow for a minute while we were all in the Nether. Then it was fine."
+
+[[messages]]
+at = "-4 20:36"
+in = "server-room"
+by = "bo"
+text = "It fills up when everybody's in. It has 4 GB, and it could have 6. One day it'll want them."
+reactions = { "🐘" = ["robin", "ada"] }
+
+[[messages]]
+at = "-3 09:15"
+in = "harbor"
+by = "tove"
+text = "Forty orders this week! Who are these people?"
+reactions = { "🎉" = ["ada", "bo", "mira"] }
+
+[[messages]]
+at = "-3 09:31"
+in = "harbor"
+by = "bo"
+text = "1.8.2 is ready when you are. If it turns out bad, there's a button that goes back."
+
+[[messages]]
+at = "-2 19:48"
+in = "general"
+by = "tove"
+text = "Mugs for the roof party are glazed. They say *it holds* on the bottom."
+reactions = { "💚" = ["robin", "bo", "ada", "kim"] }
+
+[[messages]]
+at = "-1 21:20"
+in = "server-room"
+by = "robin"
+text = "Two more evenings and the roof is done. Nobody touch anything."
+
+[[messages]]
+at = "41 min ago"
+in = "general"
+by = "sam"
+text = "It's raining sideways here. Good evening to be indoors with a server."
+
+[[messages]]
+at = "22 min ago"
+in = "server-room"
+by = "robin"
+text = "Nearly done with the roof."

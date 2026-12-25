@@ -5,7 +5,7 @@
 //! operator's `yapp-server admin create-user` (scripts/lab.sh), and nothing may say that it
 //! was written two weeks ago ([`crate::backdate`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow};
 use reqwest::Method;
@@ -60,11 +60,12 @@ pub async fn seed(server: &str, db: &PgPool, story: &Story, now: Now) -> Result<
     let api = Api::new(server)?;
     let owner = story.owner();
     let owner = api.login(&owner.name, &password(&owner.name)).await?;
-    if community(&owner, story).await?.is_some() {
+    let places = workspaces(&owner).await?;
+    if places.iter().any(|w| w.name == story.community.name) {
         return Ok(Outcome::AlreadyThere);
     }
     let began = backdate::clock(db).await?;
-    let mut town = Town::make(api, owner, story, now).await?;
+    let mut town = Town::make(api, owner, places.is_empty(), story, now).await?;
     town.live().await?;
     town.catch_up().await?;
     backdate::backdate(db, began, &town.said).await?;
@@ -73,14 +74,21 @@ pub async fn seed(server: &str, db: &PgPool, story: &Story, now: Now) -> Result<
 
 /// The story's community, if `session`'s person is in it.
 pub async fn community(session: &Session, story: &Story) -> Result<Option<WorkspaceDto>> {
-    let all: ListWorkspacesResponse = session.get(&["v1", "workspaces"]).await?;
-    let mut all = all.workspaces.into_iter();
+    let mut all = workspaces(session).await?.into_iter();
     Ok(all.find(|w| w.name == story.community.name))
+}
+
+async fn workspaces(session: &Session) -> Result<Vec<WorkspaceDto>> {
+    let all: ListWorkspacesResponse = session.get(&["v1", "workspaces"]).await?;
+    Ok(all.workspaces)
 }
 
 /// The community while it's made.
 struct Town<'a> {
     story: &'a Story,
+    /// It's the owner's first place. In a later one they have a name already, maybe one they
+    /// chose themselves.
+    first: bool,
     now: Now,
     workspace: String,
     people: HashMap<&'a str, Session>,
@@ -102,7 +110,13 @@ enum Line<'a> {
 
 impl<'a> Town<'a> {
     /// The place itself: people, roles, channels, sections.
-    async fn make(api: Api, owner: Session, story: &'a Story, now: Now) -> Result<Town<'a>> {
+    async fn make(
+        api: Api,
+        owner: Session,
+        first: bool,
+        story: &'a Story,
+        now: Now,
+    ) -> Result<Town<'a>> {
         let req = CreateWorkspaceRequest {
             name: story.community.name.clone(),
             template: None,
@@ -112,6 +126,7 @@ impl<'a> Town<'a> {
         let workspace = made.workspace;
         let mut town = Town {
             story,
+            first,
             now,
             workspace: workspace.id.to_string(),
             people: HashMap::from([(story.owner().name.as_str(), owner)]),
@@ -190,8 +205,9 @@ impl<'a> Town<'a> {
 
     /// Fill in someone's profile.
     async fn introduce(&self, person: &Person) -> Result<()> {
+        let new = self.first || person.role != Role::Owner;
         let req = UpdateProfileRequest {
-            display_name: Some(person.shown.clone()),
+            display_name: new.then(|| person.shown.clone()),
             bio: person.bio.clone(),
             status_text: person.status.clone().map(Some),
             colour: person.colour.map(Some),
@@ -480,8 +496,10 @@ impl<'a> Town<'a> {
         Ok(sent)
     }
 
-    /// Everyone has read all but the last hour, and is done with what needed them before.
+    /// Everyone has read all but the last hour, and is done with what needed them before. In
+    /// other places their owner has read what they've read.
     async fn catch_up(&self) -> Result<()> {
+        let here: HashSet<MessageId> = self.said.iter().map(|said| said.id).collect();
         let old: Vec<MessageId> = (self.said.iter())
             .filter(|said| said.at < self.now.0 - UNREAD)
             .map(|said| said.id)
@@ -498,7 +516,8 @@ impl<'a> Town<'a> {
                 me.put(&["v1", "channels", &id, "read"], &req).await?;
             }
             let threads: FollowedThreadsResponse = me.get(&["v1", "account", "threads"]).await?;
-            for root in threads.threads.into_iter().map(|t| t.root) {
+            let roots = threads.threads.into_iter().map(|t| t.root);
+            for root in roots.filter(|root| here.contains(&root.id)) {
                 let (channel, id) = (root.channel_id.to_string(), root.id.to_string());
                 let seq = root
                     .thread
