@@ -1,4 +1,4 @@
-//! `yapp-cli app check`: run the maker's program once, without a server, and say all that's
+//! `yapp-panel check`: run the maker's program once, without a server, and say all that's
 //! wrong with its page and what to do. It presses no button.
 
 use std::fmt::Write as _;
@@ -14,11 +14,11 @@ use super::contract::{self, Asked, EXAMPLE, Why, problem};
 use super::folder::Panel;
 use super::link;
 use super::program::{Failure, Program, Stop};
-use crate::app::process::Interrupts;
+use crate::process::Interrupts;
 use crate::terminal_safe;
 
 /// How long a program may take for a page.
-pub const FOR_A_PAGE: Duration = Duration::from_secs(30);
+pub const FOR_A_PAGE: Duration = yapp_app_content::program::TIME;
 
 /// What a trial run showed.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -41,7 +41,7 @@ pub struct Report {
     pub no_answer: bool,
 }
 
-/// `app check`.
+/// `yapp-panel check`.
 pub async fn run(folder: &Path, json: bool) -> anyhow::Result<ExitCode> {
     let mut interrupts = Interrupts::new()?;
     let stop = Stop::default();

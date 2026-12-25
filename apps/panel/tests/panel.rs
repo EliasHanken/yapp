@@ -1,4 +1,4 @@
-//! `yapp-cli app run` as someone starts it who can't code: the real program, in a folder
+//! `yapp-panel run` as someone starts it who can't code: the real program, in a folder
 //! that may not be what it looks like.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -12,17 +12,17 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// `app run` in `folder`, which is also where this user's own things are.
+/// `yapp-panel run` in `folder`, which is also where this user's own things are.
 fn in_folder(folder: &Path) -> Command {
-    let mut run = Command::new(env!("CARGO_BIN_EXE_yapp-cli"));
-    run.args(["app", "run"])
+    let mut run = Command::new(env!("CARGO_BIN_EXE_yapp-panel"));
+    run.arg("run")
         .current_dir(folder)
         .env("HOME", folder)
         .env_remove("XDG_DATA_HOME");
     run
 }
 
-/// `app run` in `folder`, with nobody to answer a question.
+/// `yapp-panel run` in `folder`, with nobody to answer a question.
 async fn app_run(folder: &Path) -> Output {
     let run = tokio::process::Command::from(in_folder(folder))
         .stdin(Stdio::null())

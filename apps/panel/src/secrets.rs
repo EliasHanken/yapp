@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn a_written_token_reads_back_on_every_platform() {
         let project =
-            std::env::temp_dir().join(format!("yapp-cli-readback-{}", std::process::id()));
+            std::env::temp_dir().join(format!("yapp-panel-readback-{}", std::process::id()));
         let path = token_file(&project);
         write(&path, "yapp_b_first").unwrap();
         write(&path, "yapp_b_second").unwrap();
@@ -109,7 +109,8 @@ mod tests {
     #[test]
     fn secrets_are_written_for_their_owner_alone() {
         use std::os::unix::fs::PermissionsExt as _;
-        let project = std::env::temp_dir().join(format!("yapp-cli-secrets-{}", std::process::id()));
+        let project =
+            std::env::temp_dir().join(format!("yapp-panel-secrets-{}", std::process::id()));
         let path = token_file(&project);
         write(&path, "yapp_b_first").unwrap();
         // Loosen it, as a careless copy might; the next write makes a private file again.

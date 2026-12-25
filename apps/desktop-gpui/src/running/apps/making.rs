@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientError, ClientHandle};
 use yapp_domain::{ChannelId, ChannelKind, InstallationId, WorkspaceId};
+use yapp_helper_program::copy::NoHelper;
 use yapp_protocol::making::{
     AppLinkDto, LinkCodeDto, LinkedComputerDto, MadeWhereDto, MakePanelRequest,
 };
@@ -22,6 +23,7 @@ use self::line::System;
 use crate::dropdown::{Dropdown, DropdownOption, Picked};
 use crate::errors;
 use crate::job::{Job, Jobs};
+use crate::panel_helper::PanelHelper;
 use crate::running::webhooks::channel_choices;
 use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
@@ -57,12 +59,25 @@ pub(super) struct Making {
     step: Step,
     /// Which kind of computer runs it.
     system: System,
+    /// What the line on this computer starts.
+    helper: Helper,
     /// Why the last thing you asked for didn't work.
     problem: Option<String>,
     /// The page: the keys go here when it turns to the next step.
     focus: FocusHandle,
     keys_here: bool,
     asking: Option<Asking>,
+}
+
+enum Helper {
+    /// It's being put in place; given up when this is dropped.
+    Coming {
+        _task: Option<Task<()>>,
+    },
+    There(line::Helper),
+    /// It didn't come with this app.
+    Missing,
+    Failed(String),
 }
 
 enum Step {
@@ -89,8 +104,8 @@ struct Start {
     name: String,
     /// The code in the line.
     code: Option<LinkCodeDto>,
-    /// The line was copied.
-    copied: bool,
+    /// The line that was copied last.
+    copied: Option<String>,
     /// What your AI needs was copied, for this kind of computer.
     briefed: Option<System>,
     /// How the linking goes, once the server said.
@@ -164,6 +179,7 @@ impl Making {
             workspace_name: here.workspace.1,
             step,
             system: System::this_one(),
+            helper: Helper::Coming { _task: None },
             problem: None,
             focus: cx.focus_handle(),
             keys_here: false,
@@ -224,13 +240,14 @@ impl Making {
             installation,
             name,
             code: None,
-            copied: false,
+            copied: None,
             briefed: None,
             link: None,
             asked: Asked::Fine,
             watching: None,
         };
         let mut making = Making::at(here, Step::Start(start), cx);
+        making.get_helper(cx);
         making.watch(cx);
         making
     }
@@ -332,7 +349,7 @@ impl Making {
                     installation: made.installation_id,
                     name,
                     code: None,
-                    copied: false,
+                    copied: None,
                     briefed: None,
                     link: Some(AppLinkDto {
                         panel: Some(panel),
@@ -344,6 +361,7 @@ impl Making {
                 start.waits_for(made.link);
                 this.step = Step::Start(start);
                 this.keys_here = true;
+                this.get_helper(cx);
                 this.watch(cx);
                 cx.emit(MakingEvent::Made);
             },
@@ -383,23 +401,20 @@ impl Making {
 
     /// Copy what your AI needs to write it.
     fn brief(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        self.ask(
-            async move { client.panel_guide().await },
-            |this, guide, cx| {
-                let Step::Start(start) = &this.step else {
-                    return;
-                };
-                let system = this.system;
-                let place = this.place_of(start);
-                let text = brief::for_an_ai(&guide.text, &start.name, place.as_deref(), system);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                if let Step::Start(start) = &mut this.step {
-                    start.briefed = Some(system);
-                }
-            },
-            cx,
-        );
+        let Step::Start(start) = &self.step else {
+            return;
+        };
+        if self.helper_is_coming() {
+            return;
+        }
+        let place = self.place_of(start);
+        let runs_on = (self.system, self.helper_here());
+        let text = brief::for_an_ai(&start.name, place.as_deref(), runs_on);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Step::Start(start) = &mut self.step {
+            start.briefed = Some(self.system);
+        }
+        cx.notify();
     }
 
     /// The channel its panel is in, as it's said.
@@ -412,20 +427,64 @@ impl Making {
         let Some(line) = self.line() else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(line));
+        cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));
         if let Step::Start(start) = &mut self.step {
-            start.copied = true;
+            start.copied = Some(line);
         }
         cx.notify();
     }
 
-    /// The line that starts it.
+    /// The line that starts it on this computer: with its code while that waits, and without
+    /// one once a computer is linked.
     fn line(&self) -> Option<String> {
-        let Step::Start(start) = &self.step else {
+        let (Step::Start(start), Some(helper)) = (&self.step, self.helper_here()) else {
             return None;
         };
-        let code = start.code.as_ref()?;
-        line::start(&self.client.address_for_others(), &code.code)
+        match start.code_now() {
+            Code::Waits(_) => {
+                let code = start.code.as_ref()?;
+                line::start(helper, &self.client.address_for_others(), &code.code)
+            }
+            Code::Linked(_) => Some(line::again(helper)),
+            Code::None | Code::Over | Code::Used(_) => None,
+        }
+    }
+
+    /// The helper, if it's this kind of computer that is to run the program.
+    fn helper_here(&self) -> Option<&line::Helper> {
+        match &self.helper {
+            Helper::There(helper) if self.system == System::this_one() => Some(helper),
+            _ => None,
+        }
+    }
+
+    /// It's known in a moment how this computer checks the program.
+    fn helper_is_coming(&self) -> bool {
+        self.system == System::this_one() && matches!(self.helper, Helper::Coming { .. })
+    }
+
+    /// Put the helper where the line says it is.
+    fn get_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(helper) = cx.try_global::<PanelHelper>().cloned() else {
+            self.helper = Helper::Missing;
+            return cx.notify();
+        };
+        let ready = cx
+            .background_executor()
+            .spawn(async move { helper.ready() });
+        let task = cx.spawn(async move |this, cx| {
+            let ready = ready.await;
+            let _ = this.update(cx, |this, cx| {
+                this.helper = match ready {
+                    Ok(helper) => Helper::There(line::Helper::at(&helper)),
+                    Err(NoHelper::Missing) => Helper::Missing,
+                    Err(e) => Helper::Failed(e.to_string()),
+                };
+                cx.notify();
+            });
+        });
+        self.helper = Helper::Coming { _task: Some(task) };
+        cx.notify();
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
@@ -541,7 +600,7 @@ impl Start {
     fn waits_for(&mut self, code: LinkCodeDto) {
         self.link.get_or_insert_default().code_runs_out_at = Some(code.runs_out_at);
         self.code = Some(code);
-        self.copied = false;
+        self.copied = None;
     }
 }
 

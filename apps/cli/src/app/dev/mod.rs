@@ -37,6 +37,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use panel_helper::process::{BotProcess, Interrupts};
+use panel_helper::{Output, http, secrets, shown, terminal_safe};
 use time::OffsetDateTime;
 use tokio::io::AsyncBufReadExt as _;
 use url::Url;
@@ -53,29 +55,11 @@ use self::forwarder::{Forwarder, Listener};
 use self::passthrough::{Gateway, NotConnected, PassThrough};
 use self::replay::Command;
 use self::template::{Template, WEBHOOK_SECRET_ENV, WEBHOOK_SECRET_FILE_ENV, Webhook};
-use super::process::{BotProcess, Interrupts};
-use super::{install::MANIFEST, secrets};
+use super::install::MANIFEST;
 
-/// Where `app dev`'s own lines go: the terminal, or a test's list.
-pub type Output = Arc<dyn Fn(String) + Send + Sync>;
-
-/// A client for plain requests, with TLS as the SDK does it, following no redirects
-/// (the pass-through passes them on as they are).
-pub fn http_client(timeout: Duration) -> Result<reqwest::Client> {
-    Ok(http_builder(timeout)?.build()?)
-}
-
-/// [`http_client`] for this machine alone: never through a proxy.
+/// A client for this machine alone: never through a proxy.
 pub fn local_http_client(timeout: Duration) -> Result<reqwest::Client> {
-    Ok(http_builder(timeout)?.no_proxy().build()?)
-}
-
-fn http_builder(timeout: Duration) -> Result<reqwest::ClientBuilder> {
-    let tls = yapp_bot::tls::client_config()?;
-    Ok(reqwest::Client::builder()
-        .tls_backend_preconfigured((*tls).clone())
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none()))
+    Ok(http::builder(timeout)?.no_proxy().build()?)
 }
 
 /// Where the bot will find its token.
@@ -210,7 +194,7 @@ pub async fn run(
     let bot = yapp_bot::Client::new(server.as_str(), bot_token.clone())?
         .me()
         .await
-        .with_context(|| format!("asking {} who the bot is", crate::shown(server)))?;
+        .with_context(|| format!("asking {} who the bot is", shown(server)))?;
     let out: Output = Arc::new(|line| eprintln!("{line}"));
     let replays = Replays::new(bot.user.id, Arc::clone(&out));
     let pass = PassThrough::start(server.clone(), Arc::clone(&replays), Arc::clone(&out)).await?;
@@ -218,12 +202,12 @@ pub async fn run(
     eprintln!(
         "running the {} bot {} against {} (Ctrl-C stops it)",
         template.name(),
-        crate::terminal_safe(&bot.user.username),
-        crate::shown(server)
+        terminal_safe(&bot.user.username),
+        shown(server)
     );
     eprintln!(
         "[api] its calls to the bot API pass through {}, a line each",
-        crate::shown(&pass.url())
+        shown(&pass.url())
     );
     // From here on Ctrl-C stops the bot (its own process group doesn't get it).
     let mut interrupts = Interrupts::new().context("catching Ctrl-C")?;
@@ -431,7 +415,7 @@ impl Prompt {
             (Ok(_), None) => "the bot's workspace has no channel to replay in".to_owned(),
             (Ok(_), Some((name, _))) => format!(
                 "type /hello, press <button> or send message.created to replay in #{}; ? for help",
-                crate::terminal_safe(name)
+                terminal_safe(name)
             ),
         }
     }
@@ -454,7 +438,7 @@ impl Prompt {
             Command::Channel(name) => {
                 match self.channel(&name) {
                     Ok(found) => {
-                        self.say(format!("replaying in #{}", crate::terminal_safe(&found.0)));
+                        self.say(format!("replaying in #{}", terminal_safe(&found.0)));
                         self.current = Some(found);
                     }
                     Err(e) => self.say(e),
@@ -480,7 +464,7 @@ impl Prompt {
                 let message_id = self.replays.message_with_button(&custom_id).unwrap_or_else(|| {
                     self.say(format!(
                         "no caught answer has a {} button: pressing it on a message the server doesn't know",
-                        crate::terminal_safe(&custom_id)
+                        terminal_safe(&custom_id)
                     ));
                     MessageId::new()
                 });
@@ -574,11 +558,11 @@ impl Prompt {
                 let known: Vec<String> = self
                     .channels
                     .iter()
-                    .map(|(n, _)| format!("#{}", crate::terminal_safe(n)))
+                    .map(|(n, _)| format!("#{}", terminal_safe(n)))
                     .collect();
                 format!(
                     "no channel #{} in the bot's workspace; there's {}",
-                    crate::terminal_safe(name),
+                    terminal_safe(name),
                     known.join(", ")
                 )
             })

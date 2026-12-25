@@ -140,12 +140,13 @@ Each vendor fact is either cited or marked *to verify*.
    - builds `--profile dist` with the precompiled shaders (never a binary handed to it:
      `YAPP_RELEASE_BINARY` is for `--dry-run` only);
    - bundles `YAPP.app` (bundle id `dev.yapp.desktop`; the dev build is
-     `dev.yapp.desktop.dev`), with `yapp-term` and `yapp-game` beside the app's binary in `Contents/MacOS`,
+     `dev.yapp.desktop.dev`), with `yapp-term`, `yapp-game` and `yapp-panel` beside the app's binary in
+     `Contents/MacOS`,
      and refuses a `yapp-game` built for its trial;
    - **fails over the size budget**;
    - signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the
      microphone only) and a secure timestamp, then runs
-     `codesign --verify --deep --strict`; `yapp-term` and `yapp-game` are signed first, without entitlements;
+     `codesign --verify --deep --strict`; the three beside the app are signed first, without entitlements;
    - notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading
      the verdict from its JSON), staples it, and runs `stapler validate` and
      `spctl --assess -vv`;
@@ -226,7 +227,7 @@ is missing*).
 
 ## Windows signing (not chosen: a hook is waiting)
 
-The Windows build (`YAPP.exe`, `yapp-term.exe` and `yapp-game.exe`) ships **unsigned** until this is decided, so SmartScreen warns people.
+The Windows build (`YAPP.exe` and the programs beside it) ships **unsigned** until this is decided, so SmartScreen warns people.
 The workflow has a step marked `HOOK: Windows signing`. It is off unless the repository
 variable `YAPP_WINDOWS_SIGNING` is `on`. If it is switched on before a signing command is
 written, the build fails rather than ship unsigned by surprise.

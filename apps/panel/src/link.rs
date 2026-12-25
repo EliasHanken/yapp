@@ -15,8 +15,8 @@ use yapp_domain::{InstallationId, UserId};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::making::{TradeCodeRequest, TradeCodeResponse};
 
-use super::computer::Computer;
-use crate::app::{dev, secrets};
+use crate::computer::Computer;
+use crate::{http, secrets};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The most the server's answer may be.
@@ -231,7 +231,7 @@ fn readable(code: &str) -> Result<String> {
 /// Neither the token nor a code, which is as good for ten minutes, crosses a network in the
 /// open.
 fn may_carry_a_secret(server: &Url) -> Result<()> {
-    if server.scheme() == "https" || yapp_client_core::server_address::is_this_computer(server) {
+    if server.scheme() == "https" || yapp_server_address::is_this_computer(server) {
         return Ok(());
     }
     bail!("The server's address has to start with https://. Copy the line from YAPP again.")
@@ -247,7 +247,7 @@ async fn trade(server: &Url, code: &str, computer: &str) -> Result<TradeCodeResp
         code: code.to_owned(),
         computer: computer.to_owned(),
     })?;
-    let request = dev::http_client(PATIENCE)?
+    let request = http::client(PATIENCE)?
         .post(url)
         .header("content-type", "application/json")
         .body(asked);

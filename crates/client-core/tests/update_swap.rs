@@ -403,19 +403,29 @@ fn an_update_without_yapp_term_is_in_all_the_same_and_leaves_the_old_one() {
 }
 
 const GAME: &str = "C:/YAPP/yapp-game.exe";
+const PANEL: &str = "C:/YAPP/yapp-panel.exe";
 
-/// Whichever of the two the zip has, and whichever were here: those it has come along, and
+/// Whichever of them the zip has, and whichever were here: those it has come along, and
 /// those it hasn't stay as they were.
 #[test]
 fn on_windows_each_program_beside_the_app_comes_along_by_itself() {
-    let brings: [&'static [&'static str]; 4] = [
+    let brings: [&'static [&'static str]; 6] = [
         &[],
         &["yapp-term.exe"],
         &["yapp-game.exe"],
         &["yapp-term.exe", "yapp-game.exe"],
+        &["yapp-panel.exe"],
+        &["yapp-term.exe", "yapp-game.exe", "yapp-panel.exe"],
     ];
     for brings in brings {
-        for before in [&[][..], &[HELPER], &[GAME], &[HELPER, GAME]] {
+        let befores: [&[&str]; 5] = [
+            &[],
+            &[HELPER],
+            &[GAME],
+            &[HELPER, GAME],
+            &[HELPER, GAME, PANEL],
+        ];
+        for before in befores {
             let mut files = vec![(EXE, "old"), (ZIP, "zip")];
             files.extend(before.iter().map(|path| (*path, "old")));
             let f = Fake {
@@ -424,7 +434,12 @@ fn on_windows_each_program_beside_the_app_comes_along_by_itself() {
             };
             swap(&f, &windows(), Path::new(ZIP)).unwrap();
             assert_eq!(f.at(EXE), Some("new"));
-            for (path, name) in [(HELPER, "yapp-term.exe"), (GAME, "yapp-game.exe")] {
+            let programs = [
+                (HELPER, "yapp-term.exe"),
+                (GAME, "yapp-game.exe"),
+                (PANEL, "yapp-panel.exe"),
+            ];
+            for (path, name) in programs {
                 let now = match (brings.contains(&name), before.contains(&path)) {
                     (true, _) => Some("new"),
                     (false, true) => Some("old"),
