@@ -1,13 +1,13 @@
-//! What the panel shows. Two places wait for parts that YAPP doesn't have yet, each marked:
-//! THE CHART GOES HERE and THE MOVING BAR GOES HERE.
+//! What the panel shows. One place waits for a part that this page doesn't use yet, and is
+//! marked: THE MOVING BAR GOES HERE.
 
 use yapp_bot::types::{Ink, LineMark, RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row, Sheet};
+use yapp_bot::{Chart, PanelPage, Row, Sheet};
 use yapp_machine::Action;
 use yapp_machine::keeper::View;
 use yapp_machine::log::Log;
 use yapp_machine::parts::{self, percent, size};
-use yapp_machine::state::{Condition, Program, State, What};
+use yapp_machine::state::{Condition, Numbers, Program, State, What};
 use yapp_machine::watch::Trouble;
 
 /// From here on it's nearly full.
@@ -24,7 +24,11 @@ pub fn page(view: &View) -> PanelPage {
     let programs: Vec<&Program> = programs.filter_map(|id| state.program(id)).collect();
     let open = |program: &Program| open(view, program);
 
-    let mut page = PanelPage::new().heading("The machine").rows(numbers(state));
+    let mut page = PanelPage::new().heading("The machine");
+    page = match view.used(None).and_then(|used| last_day(used, state)) {
+        Some(chart) => page.chart(chart),
+        None => page.rows(numbers(state)),
+    };
     page = page.heading("What runs on it");
     page = page.rows(programs.iter().map(|program| row(program, open(program))));
     for program in &programs {
@@ -52,8 +56,27 @@ fn open<'a>(view: &'a View, program: &Program) -> Option<&'a Trouble<UserId>> {
     trouble.filter(|trouble| !trouble.over)
 }
 
-/// THE CHART GOES HERE, instead of these rows: the last day of all three
-/// (`Machine::all_numbers`), in percent.
+/// Its processor, memory and disk over the last day, each in percent of all there is. `None`
+/// for fewer than two numbers, which is no line: then the rows say how it is now.
+fn last_day(used: &Numbers, state: &State) -> Option<Chart> {
+    if used.cpu.iter().flatten().count() < 2 {
+        return None;
+    }
+    let of = |all: u64| move |mb: &Option<u64>| mb.map(|mb| percent(mb, all));
+    let every = std::time::Duration::from_secs(used.every_seconds.into());
+    let chart = Chart::line("This machine, the last day", used.from, every);
+    let chart = chart.unit("%").low(0).high(100);
+    let chart = chart.series("Processor", used.cpu.iter().copied());
+    let memory = used.memory_mb.iter().map(of(state.memory_most_mb));
+    let mut chart = chart.series("Memory", memory);
+    // A machine may keep none of its disk.
+    if !used.disk_mb.is_empty() {
+        chart = chart.series("Disk", used.disk_mb.iter().map(of(state.disk.size_mb)));
+    }
+    Some(chart)
+}
+
+/// How full it is now, for a machine that doesn't say what it used over time.
 fn numbers(state: &State) -> [Row; 3] {
     let full = |id, title, part, all| {
         let is = percent(part, all);
@@ -212,6 +235,7 @@ mod tests {
     use serde_json::{Value, json};
     use time::macros::datetime;
     use yapp_bot::types::{LineMark, WidgetNode};
+    use yapp_machine::keeper::Used;
     use yapp_machine::log::Log;
     use yapp_machine::settings::Settings;
     use yapp_machine::watch::Watch;
@@ -283,6 +307,64 @@ mod tests {
             }
         }
         labels
+    }
+
+    /// The page's chart, if it has one, as it's sent.
+    fn chart(page: &PanelPage) -> Option<Value> {
+        let sent: Value = serde_json::from_str(&all(page)).unwrap();
+        let mut blocks = sent.as_array().unwrap().iter();
+        blocks.find(|block| block["type"] == "chart").cloned()
+    }
+
+    #[test]
+    fn the_machines_last_day_is_a_chart_of_all_three_in_percent() {
+        let mut view = view();
+        sees(&mut view, "shop", json!({}), "");
+        assert_eq!(chart(&page(&view)), None, "nobody said what it used yet");
+        let rows = |page: &PanelPage| {
+            let all = all(page);
+            ["cpu", "memory", "disk"].map(|id| all.contains(&format!(r#""id":"{id}""#)))
+        };
+        assert_eq!(rows(&page(&view)), [true; 3], "so the rows");
+
+        // Of 100 MB of memory and 100 MB of disk, as `sees` has them.
+        let numbers = json!({"pretend": true, "from": "2026-12-24T21:12:00Z",
+            "every_seconds": 720, "cpu": [14, null, 83, 33], "memory_mb": [55, null, 66, 62],
+            "disk_mb": [70, null, 72, 74]});
+        let numbers = serde_json::from_value(numbers).unwrap();
+        view.used = vec![Used { by: None, numbers }];
+        let drawn = json!({"type": "chart", "label": "This machine, the last day", "unit": "%",
+            "from": "2026-12-24T21:12:00Z", "every_seconds": 720, "low": 0, "high": 100,
+            "series": [
+                {"name": "Processor", "values": [14, null, 83, 33]},
+                {"name": "Memory", "values": [55, null, 66, 62]},
+                {"name": "Disk", "values": [70, null, 72, 74]}]});
+        assert_eq!(chart(&page(&view)), Some(drawn));
+        assert_eq!(rows(&page(&view)), [false; 3], "not twice");
+    }
+
+    #[test]
+    fn a_machine_that_keeps_no_disk_numbers_gets_a_chart_of_the_other_two() {
+        let mut view = view();
+        sees(&mut view, "shop", json!({}), "");
+        let numbers = json!({"from": "2026-12-24T21:12:00Z", "every_seconds": 720,
+            "cpu": [14, 33], "memory_mb": [55, 62]});
+        let numbers = serde_json::from_value(numbers).unwrap();
+        view.used = vec![Used { by: None, numbers }];
+        let drawn = chart(&page(&view)).unwrap();
+        let names: Vec<_> = drawn["series"].as_array().unwrap().iter().collect();
+        assert_eq!(names.len(), 2);
+        assert_eq!(
+            (&names[0]["name"], &names[1]["name"]),
+            (&json!("Processor"), &json!("Memory"))
+        );
+
+        // And one number is no chart.
+        let numbers = json!({"from": "2026-12-24T21:12:00Z", "every_seconds": 720,
+            "cpu": [null, 33], "memory_mb": [null, 62]});
+        let numbers = serde_json::from_value(numbers).unwrap();
+        view.used = vec![Used { by: None, numbers }];
+        assert_eq!(chart(&page(&view)), None);
     }
 
     #[test]

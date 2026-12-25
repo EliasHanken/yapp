@@ -51,7 +51,8 @@ pub async fn bot(client: Client, settings: Settings) -> anyhow::Result<Bot> {
         panel: PANEL,
         signs: SIGNS,
         log_lines: page::LOG_LINES,
-        past: Past::Nothing,
+        // A day.
+        past: Past::Machine(1440),
         page: page::page,
     };
     keeper::bot(client, settings, about).await

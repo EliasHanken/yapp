@@ -1,13 +1,13 @@
-//! What the panel shows. Two places wait for parts that YAPP doesn't have yet, each marked:
-//! THE CHART GOES HERE and THE MOVING BAR GOES HERE.
+//! What the panel shows. One place waits for a part that this page doesn't use yet, and is
+//! marked: THE MOVING BAR GOES HERE.
 
 use yapp_bot::types::{LineMark, RowIcon, RowTone, UserId};
-use yapp_bot::{Line, PanelPage, Row, Sheet};
+use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 use yapp_machine::Action;
 use yapp_machine::chat::listed;
 use yapp_machine::keeper::View;
 use yapp_machine::parts::{self, percent, size};
-use yapp_machine::state::{Program, State, What};
+use yapp_machine::state::{Numbers, Program, State, What};
 use yapp_machine::watch::Trouble;
 
 /// From here on it's nearly full.
@@ -32,7 +32,7 @@ pub fn page(view: &View) -> PanelPage {
         page = page.heading("The rest");
     }
     page = page.row(playing(game, open)).rows(backup(game));
-    page = page.rows(memory(game)).row(disk(state));
+    page = memory(page, view, game).row(disk(state));
     if open.is_none() {
         page = buttons(page.lines(log), game);
         page = parts::who_may_press(page, view);
@@ -142,9 +142,40 @@ fn more_memory(game: &Program) -> u8 {
     u8::try_from(gb).unwrap_or(u8::MAX)
 }
 
-/// THE CHART GOES HERE, instead of this row: the memory of this evening
-/// (`Machine::numbers`), with all it may use as the limit.
-fn memory(game: &Program) -> Option<Row> {
+/// Its memory over the evening as a chart, once the machine said what it used. Until then,
+/// and with a machine that keeps no numbers, a row with what it uses now.
+fn memory(page: PanelPage, view: &View, game: &Program) -> PanelPage {
+    let used = view.used(Some(&game.id));
+    match used.and_then(|used| memory_chart(used, game)) {
+        Some(chart) => page.chart(chart),
+        None => page.rows(memory_row(game)),
+    }
+}
+
+/// With all it may use as the line that means something. `None` for fewer than two numbers,
+/// which is no line.
+fn memory_chart(used: &Numbers, game: &Program) -> Option<Chart> {
+    // In tenths of a GB, cut as `size` cuts them, so the chart and the words agree.
+    let gb = |mb: u64| u32::try_from(mb * 10 / 1024).map(|tenths| f64::from(tenths) / 10.0);
+    if used.memory_mb.iter().flatten().count() < 2 {
+        return None;
+    }
+    let every = std::time::Duration::from_secs(used.every_seconds.into());
+    let most = size(game.memory_most_mb);
+    let chart = Chart::line("Memory this evening", used.from, every);
+    let chart = chart.unit("GB").low(0);
+    let chart = chart.limit(
+        gb(game.memory_most_mb).ok(),
+        format!("All it may use: {most}"),
+    );
+    let memory = used
+        .memory_mb
+        .iter()
+        .map(|mb| mb.and_then(|mb| gb(mb).ok()));
+    Some(chart.series("Memory", memory))
+}
+
+fn memory_row(game: &Program) -> Option<Row> {
     let (used, most) = (game.memory_mb, game.memory_most_mb);
     if used == 0 {
         return None;
@@ -220,6 +251,7 @@ mod tests {
     use time::macros::{date, time};
     use yapp_bot::types::{LineMark, WidgetNode};
     use yapp_machine::Line;
+    use yapp_machine::keeper::Used;
     use yapp_machine::log::Log;
     use yapp_machine::settings::Settings;
     use yapp_machine::watch::Watch;
@@ -441,6 +473,56 @@ mod tests {
         let places = ["It used up its memory", "Game log", "do:memory"];
         let places = places.map(|part| shown.find(part).unwrap());
         assert!(places.is_sorted(), "{shown}");
+    }
+
+    /// The page's chart, if it has one, as it's sent.
+    fn chart(page: &PanelPage) -> Option<Value> {
+        let sent: Value = serde_json::from_str(&all(page)).unwrap();
+        let mut blocks = sent.as_array().unwrap().iter();
+        blocks.find(|block| block["type"] == "chart").cloned()
+    }
+
+    /// What the machine says the game used, a number every two minutes.
+    fn used(memory_mb: Value) -> Used {
+        let numbers = json!({"pretend": true, "from": "2026-12-25T16:42:00Z",
+            "every_seconds": 120, "cpu": [], "memory_mb": memory_mb});
+        Used {
+            by: Some("minecraft".parse().unwrap()),
+            numbers: serde_json::from_value(numbers).unwrap(),
+        }
+    }
+
+    #[test]
+    fn the_memory_of_the_evening_is_a_chart_with_all_it_may_use_as_its_line() {
+        let mut view = view();
+        sees(&mut view, "2026-12-25T20:40:00Z", running(), &[]);
+        assert_eq!(chart(&page(&view)), None, "nobody said what it used yet");
+        assert!(all(&page(&view)).contains(r#""id":"memory""#), "so the row");
+
+        view.used = vec![used(json!([2150, 3072, null, 3700]))];
+        let memory = chart(&page(&view)).unwrap();
+        // The numbers as the row would write them, and none where it didn't run: not zero.
+        let drawn = json!({"type": "chart", "label": "Memory this evening", "unit": "GB",
+            "from": "2026-12-25T16:42:00Z", "every_seconds": 120, "low": 0,
+            "limit": {"at": 4.0, "label": "All it may use: 4 GB"},
+            "series": [{"name": "Memory", "values": [2.0, 3.0, null, 3.6]}]});
+        assert_eq!(memory, drawn);
+        assert!(!all(&page(&view)).contains(r#""id":"memory""#), "not twice");
+
+        // It fell: the row is gone, and the chart tells how it got there.
+        sees(&mut view, "2026-12-25T20:42:00Z", fallen(), &[FELL]);
+        view.used = vec![used(json!([3700, 3990, 4096, null]))];
+        let fell = chart(&page(&view)).unwrap();
+        assert_eq!(fell["series"][0]["values"], json!([3.6, 3.8, 4.0, null]));
+    }
+
+    #[test]
+    fn one_number_is_no_chart() {
+        let mut view = view();
+        sees(&mut view, "2026-12-25T20:40:00Z", running(), &[]);
+        view.used = vec![used(json!([null, null, 3700]))];
+        assert_eq!(chart(&page(&view)), None);
+        assert!(all(&page(&view)).contains(r#""id":"memory""#));
     }
 
     #[test]
