@@ -68,6 +68,16 @@ int32_t SyntheticAudioDevice::Init() {
               n_samples_out, &elapsed_time_ms, &ntp_time_ms);
         }
 
+        // YAPP patch: 10 ms of silence, in one channel, in place of a microphone.
+        if (recording_ && audio_transport_) {
+          static const int16_t kSilence[kSamplesPer10Ms] = {};
+          uint32_t new_mic_level = 0;
+          audio_transport_->RecordedDataIsAvailable(
+              kSilence, kSamplesPer10Ms, sizeof(int16_t), 1, kSampleRate,
+              /*totalDelayMS=*/0, /*clockDrift=*/0, /*currentMicLevel=*/0,
+              /*keyPressed=*/false, new_mic_level);
+        }
+
         return webrtc::TimeDelta::Millis(10);
       });
 
@@ -170,16 +180,22 @@ bool SyntheticAudioDevice::Playing() const {
   return playing_;
 }
 
+// YAPP patch: records silence (`AdmProxy::set_recording_silent`).
 int32_t SyntheticAudioDevice::StartRecording() {
+  webrtc::MutexLock lock(&mutex_);
+  recording_ = true;
   return 0;
 }
 
 int32_t SyntheticAudioDevice::StopRecording() {
+  webrtc::MutexLock lock(&mutex_);
+  recording_ = false;
   return 0;
 }
 
 bool SyntheticAudioDevice::Recording() const {
-  return false;
+  webrtc::MutexLock lock(&mutex_);
+  return recording_;
 }
 
 int32_t SyntheticAudioDevice::InitSpeaker() {

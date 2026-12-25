@@ -18,7 +18,9 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, Level, Power, Role, Standing, Status, UserId, WorkspaceId};
+use yapp_domain::{
+    ChannelId, Level, Power, ProfileColour, Role, Standing, Status, UserId, WorkspaceId,
+};
 use yapp_protocol::http::{AuditLogResponse, BanDto, InviteDto, MemberDto, UserDto};
 use yapp_protocol::reports::ReportGroupDto;
 use yapp_protocol::roles::RoleDto;
@@ -967,7 +969,8 @@ impl RunPanel {
         let looks = self.looks.get(&id).map_or(&[][..], Vec::as_slice);
         let roles = role_look::tags(("member-roles", i), looks, ROW_ROLES, &t);
         let roles = roles.map(IntoElement::into_any_element);
-        let row = person_row(&m.user, roles, shown, &self.images, official, &t)
+        let colour = avatar::chosen_colour(&self.client, id);
+        let row = person_row(&m.user, colour, roles, shown, &self.images, official, &t)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
@@ -1029,6 +1032,7 @@ impl RunPanel {
                         let (user, name) = (u.clone(), name.clone());
                         person_row(
                             u,
+                            avatar::chosen_colour(&self.client, u.id),
                             None,
                             Some(self.client.status_of(u.id)),
                             &self.images,
@@ -1065,6 +1069,7 @@ impl RunPanel {
                 let id = u.id;
                 person_row(
                     u,
+                    None,
                     None,
                     Some(self.client.status_of(u.id)),
                     &self.images,
@@ -1187,10 +1192,11 @@ fn section(title: String, t: &Theme) -> gpui::Div {
         .child(section_label(title, t))
 }
 
-/// A person or bot (`official`: one of YAPP's own), with their roles if shown and their
-/// status if they have one; actions are added as further children.
+/// A person or bot (`official`: one of YAPP's own), on the `colour` they chose if that's
+/// known, with their roles if shown and their status if they have one; actions are added as further children.
 pub(crate) fn person_row(
     user: &UserDto,
+    colour: Option<ProfileColour>,
     roles: Option<gpui::AnyElement>,
     shown: Option<Status>,
     images: &ProfileImages,
@@ -1201,7 +1207,7 @@ pub(crate) fn person_row(
     let picture = user
         .avatar
         .and_then(|id| images.ready_picture(id, ROW_AVATAR));
-    let picture = avatar::avatar(user, picture, ROW_AVATAR);
+    let picture = avatar::avatar_in(user, picture, ROW_AVATAR, colour);
     div().flex().items_center().gap(Theme::space(3)).child(
         div()
             .flex_1()

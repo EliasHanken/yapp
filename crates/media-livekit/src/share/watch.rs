@@ -48,6 +48,7 @@ use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
 
 use super::repairs::Repairs;
 use super::stall::{self, Stall, Totals};
+use crate::asides::is_aside;
 use crate::camera::LAYERS;
 use crate::capture::preview::next_due;
 use crate::capture::{FrameSize, fit_within};
@@ -294,8 +295,14 @@ pub(super) fn as_it_says(kind: TrackKind, source: TrackSource) -> bool {
     }
 }
 
-/// Whether `publication` is one you hear without asking: a voice.
+/// Whether `publication` is one you hear without asking: a voice, unless it's meant for a
+/// few ([`crate::asides`]).
 pub(crate) fn always_heard(publication: &RemoteTrackPublication) -> bool {
+    is_a_voice(publication) && !is_aside(publication)
+}
+
+/// Whether `publication` is someone's voice, whoever it's for.
+pub(crate) fn is_a_voice(publication: &RemoteTrackPublication) -> bool {
     let source = publication.source();
     is_voice(source) && as_it_says(publication.kind(), source)
 }
