@@ -783,7 +783,7 @@ impl Shell {
 mod tests {
     use gpui::TestAppContext;
 
-    use super::super::looks::Looks;
+    use super::super::looks::{Looks, Widest};
     use super::*;
     use crate::theme::Theme;
 
@@ -798,7 +798,8 @@ mod tests {
             ..Line::plain("full")
         });
         cx.update(|window, _| {
-            let wide = |lines: &[Line]| Looks::of(lines, &t, window).that_grow().width;
+            let none = Widest::default();
+            let wide = |lines: &[Line]| Looks::of(lines, &none, &t, window).that_grow().width;
             assert_eq!(wide(&plain), wide(&marked));
         });
     }

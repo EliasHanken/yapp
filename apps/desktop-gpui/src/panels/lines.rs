@@ -8,7 +8,7 @@
 //!
 //! The bot says what a colour or a mark is for, and the app picks ones that can be read here
 //! (`lines/looks.rs`). A long line isn't wrapped, as then nothing lines up: it goes on to the
-//! side, and its number and sign stay in sight.
+//! side, with an arrow at the edge it goes past, and its number and sign stay in sight.
 //!
 //! A sheet may also be a log that's followed as it's written: `lines/live.rs`.
 
@@ -31,7 +31,7 @@ use yapp_protocol::lines::{Line, LineMark, Sheet};
 use yapp_protocol::widgets::WidgetNode;
 
 use self::live::{Follow, LiveFacts, LiveIn};
-use self::looks::{Cut, Looks};
+use self::looks::{Cut, Looks, Widest};
 use super::drawing::soft_ends;
 use crate::icons::Icon;
 use crate::shell::Shell;
@@ -63,6 +63,8 @@ const PAD: f32 = 7.0;
 const HEADER: f32 = 34.0;
 /// The longest a tab's name gets before it's cut.
 const TAB_NAME: f32 = 160.0;
+/// How wide the sign is that says that a line goes on to a side.
+pub(super) const GOES_ON: f32 = 17.0;
 /// Letters the left and right keys move by.
 const SIDEWAYS: f32 = 8.0;
 
@@ -106,6 +108,7 @@ struct Open {
     title: SharedString,
     live: bool,
     lines: Rc<[Line]>,
+    widest: Widest,
     /// The line you're on, and the one where marking began.
     at: usize,
     from: Option<usize>,
@@ -127,6 +130,7 @@ impl Open {
             title: sheet.title.clone().into(),
             live: sheet.live,
             lines: sheet.lines.as_slice().into(),
+            widest: Widest::default().now(&sheet.lines),
             at: here.unwrap_or(0),
             from: None,
             scroll,
@@ -154,6 +158,10 @@ impl Open {
             lines: match grew {
                 true => sheet.lines.as_slice().into(),
                 false => self.lines,
+            },
+            widest: match grew {
+                true => self.widest.now(&sheet.lines),
+                false => self.widest,
             },
             at: self.at.min(last),
             // Other lines are where the marked ones were.
@@ -418,7 +426,7 @@ impl LinesBox {
     ) -> AnyElement {
         let c = t.colors;
         let count = sheet.lines.len();
-        let looks = Looks::of(&sheet.lines, t, window);
+        let looks = Looks::of(&sheet.lines, &sheet.widest, t, window);
         let looks = Rc::new(match sheet.follow {
             Some(_) => looks.that_grow(),
             None => looks,
