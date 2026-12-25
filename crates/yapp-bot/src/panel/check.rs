@@ -26,6 +26,7 @@ const CHARS: usize = 12_000;
 const LINES: usize = NODES * TEXT_LINES;
 const PEOPLE: usize = 200;
 const BUTTONS: usize = 15;
+const CHARTS: usize = 8;
 const PEOPLE_IN_BLOCK: usize = 50;
 const TEXT_CHARS: usize = 1_000;
 const TEXT_LINES: usize = 10;
@@ -65,6 +66,7 @@ enum Total {
     Lines,
     People,
     Buttons,
+    Charts,
 }
 
 #[derive(Default)]
@@ -74,6 +76,7 @@ struct Check<'a> {
     chars: usize,
     lines: usize,
     people: usize,
+    charts: usize,
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
@@ -115,6 +118,10 @@ impl<'a> Check<'a> {
             Total::Buttons => (
                 format!("a page has at most {BUTTONS} buttons"),
                 "Take some out, or put them on rows.",
+            ),
+            Total::Charts => (
+                format!("a page has at most {CHARTS} charts"),
+                "Show fewer, or put several series in one chart.",
             ),
         };
         self.wrong(at, format!("From here on it's too much: {rule}."), fix);
@@ -272,6 +279,10 @@ impl<'a> Check<'a> {
     fn chart(&mut self, chart: &Chart, at: &str) {
         if let Some((field, what, fix)) = chart::wrong_step(chart) {
             return self.wrong(format!("{at}.{field}"), what, fix);
+        }
+        self.charts += 1;
+        if self.charts > CHARTS {
+            self.total(Total::Charts, at);
         }
         self.text(&chart.label, at);
         self.some_text(chart.unit.as_ref(), at);

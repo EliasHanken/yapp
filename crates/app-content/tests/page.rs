@@ -249,6 +249,13 @@ fn whats_wrong_with_a_chart_is_told_where_it_is() {
             "series[0].values[1]",
             "larger unit",
         ),
+        (series(json!([1, 1e-301])), "series[0].values[1]", "Send 0"),
+        (json!({ "low": -5e-324 }), "low", "Send 0"),
+        (
+            json!({ "limit": { "at": 5e-324, "label": "x" } }),
+            "limit.at",
+            "Send 0",
+        ),
         (json!({ "series": [] }), "series", "Show 1 to 3"),
         (
             json!({ "series": vec![one(json!([1, 2])); 4] }),
@@ -288,6 +295,25 @@ fn whats_wrong_with_a_chart_is_told_where_it_is() {
     let three = |values: Value| json!({ "series": vec![one(values); 3] });
     fine(chart(three(json!(vec![1; 120]))));
     fine(chart(three(json!([null, null]))));
+    fine(chart(three(json!([0, -0.0, 1e-300, -1e-300]))));
+}
+
+#[test]
+fn a_page_holds_eight_charts() {
+    let charts = |n: usize| Value::Array(vec![chart(json!({}))[0].clone(); n]);
+    fine(charts(8));
+    // Told once, where it begins. One that can't stand where it is counts too.
+    let list = json!({ "type": "list", "items": chart(json!({})) });
+    for mut many in [charts(10), charts(9)] {
+        many.as_array_mut().unwrap().insert(2, list.clone());
+        let told = problems(many);
+        assert_eq!(places(&told), ["content[2].items[0]", "content[8]"]);
+        assert_eq!(
+            told[1].what,
+            "From here on it's too much: a page has at most 8 charts."
+        );
+        assert!(told[1].fix.contains("several series"), "{}", told[1].fix);
+    }
 }
 
 #[test]

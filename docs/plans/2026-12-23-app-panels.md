@@ -129,8 +129,11 @@ Chart { label, unit, shape,                  // line, bars
 
 - **A gap isn't zero.** A line has a hole there, a zero bar is flat and a missing one isn't there, and it reads "no number".
 - **It can't hide what it does with the axis.** Low and high are always written. Bars always grow from zero, whatever `low`
-  says. A number outside `low` and `high` makes the axis longer, it's never cut off.
-- **Numbers go as they came** (`serde_json::Number`), up to 1,000,000,000,000 either way. Only the app rounds, to write them.
+  says. A number outside `low` and `high` makes the axis longer, it's never cut off. Numbers with next to nothing between
+  them count as the same all along: the axis begins at zero or makes room for a whole one, so its ends always read apart.
+- **Numbers go as they came** (`serde_json::Number`), up to 1,000,000,000,000 either way, and none nearer to zero than
+  1e-300 that isn't zero. Only the app rounds, to write them.
+- **At most 8 charts on a page:** each is drawn and measured anew whenever the page is, and is a Tab stop.
 - **The app draws all of it:** three colours of its own, each with a contrast of 3 to 1 or more in both themes, and lines that
   go differently too (whole, dashed, dotted; bars filled, striped, light). A bot chooses none of it. The first, one between and
   the last moment stand under it on the reader's own clock, and the last is "now" while it is.

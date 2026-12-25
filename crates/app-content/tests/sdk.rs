@@ -226,10 +226,17 @@ fn row() -> impl Strategy<Value = MadeRow> {
     })
 }
 
-/// Around what may be shown: numbers near the largest, too few and too many of them, and a
-/// last one past the years there are.
+/// Around what may be shown: numbers near the largest and the smallest, too few and too many of
+/// them, and a last one past the years there are.
 fn chart() -> impl Strategy<Value = MadeChart> {
-    let number = || prop_oneof![8 => -100.0..100.0_f64, 1 => Just(1e12), 1 => Just(-1.5e12)];
+    let number = || {
+        prop_oneof![
+            8 => -100.0..100.0_f64,
+            1 => Just(1e12),
+            1 => Just(-1.5e12),
+            1 => prop_oneof![Just(0.0), Just(5e-324), Just(-1e-301), Just(1e-300)],
+        ]
+    };
     let every = prop_oneof![8 => 1..90_000_u64, 1 => Just(0), 1 => 31_535_999..31_536_002_u64];
     let count = prop_oneof![1 => 0..3_usize, 1 => 119..122_usize];
     let series = (vec((words(), Just(0)), 0..5), vec(count, 5), any::<bool>());
@@ -313,6 +320,27 @@ fn both_allow_the_same_number_of_buttons() {
         }
     }
     assert!(!refused.is_empty() && refused.len() < 15, "{refused:?}");
+}
+
+/// Around the most charts a page may have, some of them with steps that can't be read.
+#[test]
+fn both_allow_the_same_number_of_charts() {
+    let chart = |every: u64| {
+        let from = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        Chart::line("Soil", from, Duration::from_secs(every)).series("Bed 1", [1, 2])
+    };
+    let mut refused = Vec::new();
+    for n in 7..=10_usize {
+        for unread in [None, Some(0), Some(n - 1)] {
+            let charts = (0..n).map(|i| chart(if Some(i) == unread { 0 } else { 60 }));
+            let page = charts.fold(PanelPage::new(), PanelPage::chart);
+            both_say_the_same(&page).unwrap();
+            if page.problems().iter().any(|p| p.what.contains("8 charts")) {
+                refused.push((n, unread));
+            }
+        }
+    }
+    assert_eq!(refused.len(), 4, "{refused:?}");
 }
 
 /// A page with everything on it, and nothing wrong.

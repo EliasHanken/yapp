@@ -12,6 +12,7 @@ const SERIES: std::ops::RangeInclusive<usize> = 1..=3;
 const POINTS: std::ops::RangeInclusive<usize> = 2..=120;
 const LONGEST_STEP: u32 = 31_536_000;
 const LARGEST: f64 = 1e12;
+const SMALLEST: f64 = 1e-300;
 
 /// Numbers over time, as a line or as bars: memory, how wet the soil is, who came each week.
 ///
@@ -30,8 +31,10 @@ const LARGEST: f64 = 1e12;
 /// - **A step without a number is `None`:** a gap in the line. Zero is a number.
 /// - **The app chooses the axis,** colours and size, and always writes the ends of the axis.
 ///   With [`low`](Self::low) and [`high`](Self::high) it stays the same from page to page.
-/// - **At most:** 3 series of 120 numbers. For a longer time take longer steps, each with its
-///   highest number, so nothing short is lost.
+/// - **At most:** 8 charts on a page, each with 3 series of 120 numbers. For a longer time take
+///   longer steps, each with its highest number, so nothing short is lost.
+/// - **No number** is further from zero than 1,000,000,000,000, nor nearer to it than 1e-300
+///   unless it is zero.
 /// - **An older server** knows no charts. A [`super::Panel`] leaves them out there and says so
 ///   in the log; the rest of the page is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,17 +171,15 @@ pub(super) fn last(chart: &Drawn) -> OffsetDateTime {
 pub(super) fn problems(chart: &Drawn) -> Vec<Wrong> {
     let mut found = Vec::new();
     let mut wrong = |at: String, what: String, fix: &str| found.push((at, what, fix.to_owned()));
-    let too_large = "This number is too large to show.";
     let as_f64 = |number: &Option<Number>| number.as_ref().and_then(Number::as_f64);
-    let is_large = |number: &Option<Number>| as_f64(number).is_some_and(|n| n.abs() > LARGEST);
     let limit = chart.limit.as_ref().map(|limit| limit.at.clone());
     for (at, number) in [
         ("low", &chart.low),
         ("high", &chart.high),
         ("limit.at", &limit),
     ] {
-        if is_large(number) {
-            wrong(at.into(), too_large.into(), "Use a larger unit.");
+        if let Some((what, fix)) = cant_show(number) {
+            wrong(at.into(), what.into(), fix);
         }
     }
     if let (Some(low), Some(high)) = (as_f64(&chart.low), as_f64(&chart.high))
@@ -218,11 +219,27 @@ pub(super) fn problems(chart: &Drawn) -> Vec<Wrong> {
                 "Give each as many, with null where there's none.",
             );
         }
-        if let Some(j) = series.values.iter().position(is_large) {
-            wrong(format!("{at}[{j}]"), too_large.into(), "Use a larger unit.");
+        let cant = |(j, number)| Some((j, cant_show(number)?));
+        if let Some((j, (what, fix))) = series.values.iter().enumerate().find_map(cant) {
+            wrong(format!("{at}[{j}]"), what.into(), fix);
         }
     }
     found
+}
+
+/// Why an app can't draw and write `number`, and what to do, if it can't.
+fn cant_show(number: &Option<Number>) -> Option<(&'static str, &'static str)> {
+    let size = number.as_ref()?.as_f64().map_or(f64::NAN, f64::abs);
+    if size == 0.0 || (SMALLEST..=LARGEST).contains(&size) {
+        None
+    } else if size < SMALLEST {
+        Some((
+            "This number is too near zero to show.",
+            "Send 0, or use a smaller unit.",
+        ))
+    } else {
+        Some(("This number is too large to show.", "Use a larger unit."))
+    }
 }
 
 #[cfg(test)]

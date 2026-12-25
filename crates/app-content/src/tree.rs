@@ -16,7 +16,7 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{PageProblem, PanelRow, RowButton, RowIcon, RowTone};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
-use crate::chart::{self, CHART_CHARS, NAME_CHARS, UNIT_CHARS};
+use crate::chart::{self, CHART_CHARS, CHARTS, NAME_CHARS, UNIT_CHARS};
 use crate::runs::length_ok;
 pub use crate::text::{TEXT_CHARS, TEXT_LINES};
 use crate::text::{Wrong, custom_ok, label_ok, line_ok, paragraph_ok};
@@ -274,6 +274,7 @@ enum Total {
     Lines,
     People,
     Buttons,
+    Charts,
 }
 
 struct Check<'a> {
@@ -282,6 +283,7 @@ struct Check<'a> {
     chars: usize,
     lines: usize,
     people: usize,
+    charts: usize,
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
@@ -298,6 +300,7 @@ impl<'a> Check<'a> {
             chars: 0,
             lines: 0,
             people: 0,
+            charts: 0,
             buttons: HashSet::new(),
             rows: HashSet::new(),
             over: HashSet::new(),
@@ -327,6 +330,7 @@ impl<'a> Check<'a> {
                 Total::Lines => "Use fewer line breaks.",
                 Total::People => "Show fewer people, or only say how many.",
                 Total::Buttons => "Take some out, or put them on rows.",
+                Total::Charts => "Show fewer, or put several series in one chart.",
             };
             let what = format!("From here on it's too much: {rule}.");
             self.wrong(at, Wrong::new(rule, what, fix));
@@ -596,6 +600,11 @@ impl<'a> Check<'a> {
     }
 
     fn chart(&mut self, chart: &Chart, at: &str) {
+        self.charts += 1;
+        if self.charts > CHARTS {
+            let rule = format!("{} has at most {CHARTS} charts", self.limits.what);
+            self.total(Total::Charts, at, rule);
+        }
         self.line(&chart.label, CHART_CHARS, at, "label");
         self.some_line(chart.unit.as_ref(), UNIT_CHARS, at, "unit");
         if chart.shape == ChartShape::Unknown {

@@ -81,8 +81,9 @@ fn rules(kind: &str) -> Option<String> {
             "1 to {ROWS} of them. Not inside a `list`. This is the one to use for most things."
         ),
         "chart" => format!(
-            "At most {} series of {} to {} numbers. Not inside a `list`. For a longer time take \
-             longer steps, each with its highest number.",
+            "At most {} on a page, each with at most {} series of {} to {} numbers. Not inside a \
+             `list`. For a longer time take longer steps, each with its highest number.",
+            chart::CHARTS,
             chart::SERIES.1,
             chart::POINTS.0,
             chart::POINTS.1,
