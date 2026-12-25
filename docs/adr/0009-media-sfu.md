@@ -38,8 +38,7 @@
   permissions to all but a few. Only the speaker's app sets that list, and LiveKit's API
   doesn't show it, so the app server can't check it. The server says who may be on it and
   tells everyone in the call who is, and whoever publishes such a track without the server
-  being told is taken out. A listener's app is to play one only if the server names its person;
-  until the app's part is built it plays any. A changed app can also keep its usual microphone
+  being told is taken out. A listener's app plays one only if the server names its person. A changed app can also keep its usual microphone
   to a few, now as before, and nothing here notices.
   The rights are LiveKit's for microphones: taken away, both tracks go.
 - The app opens signalling's connection itself and hands it to the SDK
