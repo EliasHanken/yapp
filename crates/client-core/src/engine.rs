@@ -601,6 +601,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
             crate::voice::ready(sh, ready.run.as_deref());
+            for channel in sh.interactions.reconnected() {
+                crate::interactions::changed(&sh.events, channel);
+            }
             sh.server_threads.store(
                 ready.features.iter().any(|f| f == THREADS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -988,6 +991,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
         },
         ServerFrame::InteractionAnswered { interaction_id, .. } => {
             if let Some(channel) = sh.interactions.answered(interaction_id) {
+                crate::interactions::changed(&sh.events, channel);
+            }
+        }
+        ServerFrame::InteractionWaiting {
+            interaction_id,
+            seconds,
+        } => {
+            let now = std::time::Instant::now();
+            if let Some(channel) = sh.interactions.at_work(interaction_id, seconds, now) {
                 crate::interactions::changed(&sh.events, channel);
             }
         }

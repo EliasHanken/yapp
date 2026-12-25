@@ -16,7 +16,8 @@
 //!   it, and it's asked again when the answer comes. Not a message's button: whoever posted
 //!   it put it before everyone who reads there.
 //! - **Who may answer**: only that installation's bot, with the scope still approved,
-//!   once, before the interaction expires. An answer in the channel needs what posting
+//!   once, before the interaction expires. A bot that needs longer says `later` first: that
+//!   gives it two minutes from the use, once, and tells the person that it's at work. An answer in the channel needs what posting
 //!   needs; an answer only to the person is sent to their connections alone and never
 //!   stored. So is any answer to a press on a panel someone is trying: nobody else knows of
 //!   the panel.
@@ -49,6 +50,7 @@ use crate::apps::widgets;
 use crate::authz;
 use crate::chat;
 use crate::error::AppError;
+use crate::hub::Audience;
 use crate::messaging::Content;
 
 /// `GET /v1/channels/{id}/commands`: the commands `person` may use in `channel`.
@@ -288,7 +290,7 @@ pub async fn answer(
     id: InteractionId,
     req: BotAnswerRequest,
 ) -> Result<BotAnswerResponse, AppError> {
-    let counted = if req.is_bare() {
+    let counted = if req.is_bare() || req.later {
         Use::Acknowledge
     } else {
         Use::Answer
@@ -314,7 +316,10 @@ pub async fn answer(
         ));
     }
     let take_there = req.take_there;
-    let reply = Reply::parse(bot, req)?;
+    let reply = match Said::parse(bot, req)? {
+        Said::Later => return later(state, bot, id, UserId::from_uuid(pending.user_id)).await,
+        Said::Answer(reply) => reply,
+    };
     // Posting is posting: an answer in the channel needs `messages:write`, whatever the
     // interaction came under. Only to the person, or a bare acknowledgement, needs only
     // the interaction's scope.
@@ -392,7 +397,60 @@ pub async fn answer(
         },
     );
     let message: Option<BotMessageDto> = posted.map(|m| crate::apps::api::bot_message(&m, true));
-    Ok(BotAnswerResponse { message })
+    Ok(BotAnswerResponse {
+        message,
+        expires_at: None,
+    })
+}
+
+/// The bot needs longer than the first few seconds. Said again, it changes nothing: the time
+/// counts from the use, so nobody waits for ever.
+async fn later(
+    state: &AppState,
+    bot: &BotPrincipal,
+    id: InteractionId,
+    person: UserId,
+) -> Result<BotAnswerResponse, AppError> {
+    let delivery = &state.config.delivery;
+    let more = (delivery.later_timeout).saturating_sub(delivery.interaction_timeout);
+    let given: Option<(OffsetDateTime, i32)> = sqlx::query_as(
+        "UPDATE app_interactions \
+         SET later = true, expires_at = expires_at + make_interval(secs => $3) \
+         WHERE id = $1 AND installation_id = $2 AND answered_at IS NULL AND expires_at > now() \
+         AND NOT later \
+         RETURNING expires_at, ceil(extract(epoch FROM expires_at - now()))::int4",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .bind(more.as_secs_f64())
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some((expires_at, left)) = given {
+        state.bot_limiter.acknowledged(bot.installation);
+        let waiting = ServerFrame::InteractionWaiting {
+            interaction_id: id,
+            seconds: u32::try_from(left).unwrap_or(0),
+        };
+        (state.hub).send_to_user_as(person, &waiting, Audience::Later);
+        return Ok(until(expires_at));
+    }
+    let before: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT expires_at FROM app_interactions WHERE id = $1 AND installation_id = $2 \
+         AND later AND answered_at IS NULL AND expires_at > now()",
+    )
+    .bind(id.as_uuid())
+    .bind(bot.installation.as_uuid())
+    .fetch_optional(&state.pool)
+    .await?;
+    before.map(until).ok_or(AppError::InteractionExpired)
+}
+
+/// To `later`: the answer has to be there by then.
+fn until(expires_at: OffsetDateTime) -> BotAnswerResponse {
+    BotAnswerResponse {
+        message: None,
+        expires_at: Some(expires_at),
+    }
 }
 
 /// Whether `person` may have an app say something in `channel`: use its commands there.
@@ -421,6 +479,31 @@ async fn release(state: &AppState, bot: &BotPrincipal, id: InteractionId) {
     .await;
     if let Err(e) = released {
         tracing::warn!(error = %e, "releasing an interaction whose answer failed");
+    }
+}
+
+/// What a bot says to an interaction.
+enum Said {
+    /// It needs longer.
+    Later,
+    Answer(Reply),
+}
+
+impl Said {
+    fn parse(bot: &BotPrincipal, req: BotAnswerRequest) -> Result<Said, AppError> {
+        if !req.later {
+            return Reply::parse(bot, req).map(Said::Answer);
+        }
+        let alone = BotAnswerRequest {
+            later: true,
+            ..BotAnswerRequest::default()
+        };
+        if req != alone {
+            return Err(AppError::InvalidRequest(
+                "later: nothing else with it; send the answer when it's ready".into(),
+            ));
+        }
+        Ok(Said::Later)
     }
 }
 

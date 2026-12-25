@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use yapp_protocol::interactions::LATER_SECONDS;
 
 use crate::app::AppState;
 use crate::apps::app_log::Problem;
@@ -75,6 +76,8 @@ pub struct DeliveryConfig {
     /// How long a bot has to answer an interaction, from when the person acted; also
     /// how long the event waits to be sent. Never retried.
     pub interaction_timeout: Duration,
+    /// How long it has, from then, once it said `later`.
+    pub later_timeout: Duration,
 }
 
 impl Default for DeliveryConfig {
@@ -107,6 +110,7 @@ impl Default for DeliveryConfig {
             poll: Duration::from_secs(1),
             development: false,
             interaction_timeout: Duration::from_secs(3),
+            later_timeout: Duration::from_secs(LATER_SECONDS.into()),
         }
     }
 }

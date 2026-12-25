@@ -36,7 +36,11 @@ MAX_BODY_BYTES = 1024 * 1024
 
 
 def interaction(i, answer):
-    """Someone used the bot: answer once, within three seconds."""
+    """Someone used the bot: answer once, within three seconds.
+
+    If it takes longer, answer {"later": True} first: the real answer then has two
+    minutes from the use. Give it from a thread of its own, and return here at once.
+    """
     if i.get("kind") == "command" and i.get("name") == "hello":
         # Answer in the channel, with a button.
         name = i["user"]["display_name"]
@@ -76,8 +80,10 @@ class Bot:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(request, timeout=left):
-                    pass
+                with urllib.request.urlopen(request, timeout=left) as response:
+                    # After "later" there's more time.
+                    said = json.loads(response.read() or b"{}")
+                    i["expires_at"] = said.get("expires_at", i["expires_at"])
             except urllib.error.HTTPError as e:
                 raise RuntimeError("answer refused: HTTP {}".format(e.code)) from None
 

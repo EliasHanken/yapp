@@ -121,15 +121,17 @@ const SENDABLE_UNINSTALLED: &str = concat!(
      (SELECT 1 FROM app_installations i WHERE i.id = e.installation_id)"
 );
 
-/// An interaction (`$1`), if its bot may still get it: not yet answered or expired, its
-/// installation enabled, its app neither killed nor paused, the scope it came by still approved,
-/// and its bot still able to read the channel.
+/// An interaction (`$1`), if its bot may still get it: not yet answered or expired, nor being
+/// worked on (the bot said `later`, so it has it), its installation enabled, its app
+/// neither killed nor paused, the scope it came by still approved, and its bot still able
+/// to read the channel.
 const SENDABLE_INTERACTION: &str = concat!(
     queued_columns!(),
     "FROM app_events e JOIN app_interactions x ON x.id = e.id \
      JOIN app_installations i ON i.id = e.installation_id \
      JOIN apps a ON a.id = i.app_id JOIN app_versions v ON v.id = i.version_id \
-     WHERE e.id = $1 AND e.dead_at IS NULL AND x.answered_at IS NULL AND x.expires_at > now() \
+     WHERE e.id = $1 AND e.dead_at IS NULL AND x.answered_at IS NULL AND NOT x.later \
+     AND x.expires_at > now() \
      AND ",
     installation_live!(),
     " AND x.scope = ANY(v.scopes) \

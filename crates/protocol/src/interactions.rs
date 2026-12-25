@@ -357,7 +357,8 @@ pub enum InteractionAction {
 /// `POST /v1/bot/interactions/{id}/answer` (`commands`): answer once. With a `body`, a
 /// message: in the channel (it may carry components), or with `ephemeral` only to the
 /// person, never stored and never sent to anyone else (text only). Without one, the
-/// click is just acknowledged (say, after editing the message it was on).
+/// click is just acknowledged (say, after editing the message it was on). `later` alone
+/// asks for more time first (`answer.later.v1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotAnswerRequest {
@@ -371,7 +372,15 @@ pub struct BotAnswerRequest {
     /// pressed on (`panels.v1`). Only with a message in the channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub take_there: bool,
+    /// This isn't the answer yet: it takes longer, up to [`LATER_SECONDS`] from the use
+    /// (`answer.later.v1`). Nothing else may be said with it. Once: said again, it changes
+    /// nothing. A bot reached by webhook answers that with `200` first, and works on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub later: bool,
 }
+
+/// How long a bot that said `later` has, from when someone used it.
+pub const LATER_SECONDS: u32 = 120;
 
 impl BotAnswerRequest {
     /// Whether it only acknowledges: no message, to anyone.
@@ -381,10 +390,17 @@ impl BotAnswerRequest {
 }
 
 /// The answer to [`BotAnswerRequest`]: the message posted in the channel, if it was.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotAnswerResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<BotMessageDto>,
+    /// To `later`: the answer must be in by then.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expires_at: Option<OffsetDateTime>,
 }
 
 /// What the `message.ephemeral` gateway frame carries: a bot's answer only you see.

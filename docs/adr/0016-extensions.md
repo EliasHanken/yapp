@@ -278,7 +278,7 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
 - **Ordered per channel.** Each installation has one lane per channel, and one for
   events without a channel (`workspace.member.joined`, `app.*`). A lane sends its next
   event only when the one before succeeded or was dead-lettered. Interactions jump the
-  queue and are never retried: they're useless after 3 seconds.
+  queue and are never retried: whoever used the app is waiting.
 - **Re-checked when sent.** Just before each attempt the rule in section 3 is checked
   again (enabled, not killed, scope, the bot may still read the channel); if it fails the
   event is dropped, not sent. So a bot removed from a channel stops getting it. An
@@ -341,7 +341,7 @@ Every webhook is a `POST` of the envelope as `application/json` with these heade
 
 An interaction is a person using an app: a slash command from its manifest, or a button
 or the select on one of its bot's messages. The bot gets it as an `interaction` event
-and answers it once, within 3 seconds.
+and answers it once, within 3 seconds, or within two minutes if it says so first.
 
 - **Which commands a person sees**: `GET /v1/channels/{id}/commands` lists the commands
   of installations in that channel's workspace that are enabled, not killed, approved
@@ -376,7 +376,7 @@ and answers it once, within 3 seconds.
   it are offered, and nothing runs until the person picks one. A `/name` no app in the channel has is not posted (the app says so); `//text`
   posts `/text`.
 - **Answering**: `POST /v1/bot/interactions/{id}/answer` with the bot's token, within 3 s
-  of the use. Only the installation the interaction was for can answer (anything else is
+  of the use (more with `later`, below). Only the installation the interaction was for can answer (anything else is
   `404`), it needs the scope the interaction came under, and one with a message counts
   against the installation's writes a minute and a day (a bare `{}` doesn't, since the
   [2026-12-22 amendment](#amendment-2026-12-22-bot-storage-and-official-apps)). An answer
@@ -385,6 +385,17 @@ and answers it once, within 3 seconds.
   claim back, so the bot may try again before expiry (the interaction's id is the post's
   idempotency key, so a post that did land is not doubled).
   - `{}` acknowledges without a word.
+  - `{"later": true}` (`answer.later.v1`, 2026-12-25), before the 3 seconds are over and
+    alone, says that the bot needs longer. It isn't the answer: that's due two minutes
+    after the use, which `expires_at` in the response says. Said again it changes
+    nothing, so nobody waits for ever. It needs the interaction's scope, and like `{}` it
+    doesn't count as a write. The event isn't sent again after it: the bot has it. The
+    person's connections that negotiated `answer.later.v1` get `interaction.waiting`
+    with the seconds left, and the app says that the bot is working on it. An app from
+    before says after its 4 seconds that the bot didn't answer, and shows the answer when it
+    comes. `GET /v1/bot/me` lists `answer.later.v1` in `features`; a server from before
+    answers `400`, and the bot has its 3 seconds as ever. What a person may do is asked
+    again when the answer comes, not when `later` was said.
   - `{"body": "…", "components": [...]}` posts a message in the channel as the bot.
     Posting is posting: it needs `messages:write` (and components `commands`) whatever
     the interaction came under, and the bot must be able to post there.
@@ -395,7 +406,7 @@ and answers it once, within 3 seconds.
     used /poll Dinner?"); the desktop shows the newest 3 above the composer, each for a
     minute (longer while the pointer is on them), until dismissed or Escape.
   - The person's connections get `interaction.answered` either way, so the app stops
-    waiting. A client that hasn't heard back in about 4 s shows the use failed.
+    waiting. A client that has heard nothing in about 4 s shows the use failed.
 - **Components**: a bot's message (posted, edited, or an answer) may carry at most 5
   buttons and one select of 1 to 25 options, and only with the `commands` scope. Labels
   and the placeholder are at most 40 characters, one line, no leading or trailing

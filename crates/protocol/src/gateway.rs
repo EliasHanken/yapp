@@ -407,6 +407,13 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take_there: Option<MessageId>,
     },
+    /// The bot is at work on your interaction (`answer.later.v1`): its answer comes within
+    /// `seconds`, or not at all. Sent only to your own connections.
+    #[serde(rename = "interaction.waiting")]
+    InteractionWaiting {
+        interaction_id: InteractionId,
+        seconds: u32,
+    },
     /// A bot's answer to your interaction that only you see (M3 slice 5). Sent only to
     /// your own connections, never stored: keep it in memory for as long as you show it.
     #[serde(rename = "message.ephemeral")]
@@ -587,6 +594,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "thread.updated",
     "thread.state",
     "interaction.answered",
+    "interaction.waiting",
     "message.ephemeral",
     "widgets.changed",
     "panels.changed",

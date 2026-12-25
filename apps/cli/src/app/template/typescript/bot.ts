@@ -111,7 +111,8 @@ async function interaction(i: Interaction): Promise<void> {
   return answer(i, { body: "Sorry, this bot doesn't know how to do that.", ephemeral: true });
 }
 
-/** Answer once, before the interaction expires (3 s after it was used). */
+/** Answer once, before the interaction expires (3 s after it was used). If it takes longer,
+ * answer `{ later: true }` first: the real answer then has two minutes from the use. */
 async function answer(i: Interaction, reply: object): Promise<void> {
   const left = Date.parse(i.expires_at) - Date.now();
   if (!(left > 0)) throw new Error("too late to answer");
@@ -122,6 +123,8 @@ async function answer(i: Interaction, reply: object): Promise<void> {
     signal: AbortSignal.timeout(left),
   });
   if (!r.ok) throw new Error(`answer refused: HTTP ${r.status}`);
+  const said = (await r.json()) as { expires_at?: string };
+  i.expires_at = said.expires_at ?? i.expires_at; // After `later` there's more time.
 }
 
 /** `name` from the environment, else from the file `${name}_FILE` names (or `file`),

@@ -421,6 +421,21 @@ impl Client {
         }
     }
 
+    /// Say that the answer to interaction `id` takes longer than three seconds, before they're
+    /// over: when it's due then, two minutes after the use. Said again, it's the same time.
+    /// A server without `answer.later.v1` refuses this, and the interaction stays as it was.
+    /// [`crate::Bot`] does this for you.
+    pub async fn later(&self, id: InteractionId) -> Result<OffsetDateTime> {
+        let url = self.url(&["interactions", &id.to_string(), "answer"]);
+        let later = BotAnswerRequest {
+            later: true,
+            ..BotAnswerRequest::default()
+        };
+        let sent = self.send(Method::POST, url, Some(&later)).await?;
+        let answer: BotAnswerResponse = decode(sent).await?;
+        (answer.expires_at).ok_or_else(|| Error::Decode("no time to answer by".into()))
+    }
+
     /// `message` as this server takes it: a server from before cards refuses a message
     /// with one, so it gets the text and the buttons. If it can't be asked right now, the
     /// message goes as it is.

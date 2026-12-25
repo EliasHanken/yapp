@@ -652,6 +652,7 @@ async fn a_crowd_hears_in_turns() {
             wants_passkeys: false,
             wants_events: false,
             wants_panels,
+            wants_later: false,
         });
         (user, rx)
     };

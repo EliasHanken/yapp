@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, InstallationId, InteractionId, MessageId};
 use yapp_protocol::http::MessageDto;
-use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest, OptionInputDto};
+use yapp_protocol::interactions::{
+    CommandDto, EphemeralMessage, InteractRequest, LATER_SECONDS, OptionInputDto,
+};
 use yapp_protocol::widgets::WidgetDto;
 
 use crate::client::{ClientEvent, ClientHandle};
@@ -19,8 +21,12 @@ use crate::error::Result;
 /// How long to wait for a bot's answer: the server gives it 3 s, and the answer a moment
 /// to travel.
 pub const WAIT_FOR_ANSWER: Duration = Duration::from_secs(4);
+/// What an answer may take from the server to here.
+const TO_TRAVEL: Duration = Duration::from_secs(1);
 /// How long a failed interaction shows as failed.
 pub const FAILED_SHOWN: Duration = Duration::from_secs(5);
+/// Bots' words about uses this app doesn't know yet; the oldest go first.
+const EARLY_KEPT: usize = 16;
 /// Answers only for you kept per channel; the oldest go first.
 pub const EPHEMERAL_KEPT: usize = 20;
 /// Answers only for you shown at once: the newest.
@@ -66,6 +72,8 @@ pub struct PendingView {
     /// The bot's name, for "Waiting for Poll…".
     pub bot: String,
     pub state: InteractionState,
+    /// While waiting: the bot said that it's at work on it and needs longer.
+    pub at_work: bool,
 }
 
 /// A bot's answer only you see.
@@ -98,6 +106,8 @@ struct Pending {
     cause: String,
     /// When it counts as failed.
     deadline: Instant,
+    /// The bot said that it needs longer.
+    at_work: bool,
 }
 
 #[derive(Default)]
@@ -106,6 +116,23 @@ struct Inner {
     /// Failed before an id came back (the request itself failed): by target, since.
     refused: HashMap<InteractionTarget, (ChannelId, String, Instant)>,
     ephemeral: HashMap<ChannelId, VecDeque<EphemeralView>>,
+    /// What came about uses not known here: from another device, or quicker than the
+    /// server's answer to the use itself.
+    early: VecDeque<(InteractionId, Early)>,
+}
+
+#[derive(Clone, Copy)]
+enum Early {
+    /// The bot is at work on it, and has until then.
+    AtWork(Instant),
+    Answered,
+}
+
+impl Inner {
+    fn keep_early(&mut self, id: InteractionId, what: Early) {
+        self.early.push_front((id, what));
+        self.early.truncate(EARLY_KEPT);
+    }
 }
 
 #[derive(Default)]
@@ -123,6 +150,12 @@ impl Interactions {
         inner.refused.remove(&target);
         // A new use replaces an older one still shown for the same thing.
         inner.pending.retain(|_, p| p.target != target);
+        let early = inner.early.iter().find(|(of, _)| *of == id);
+        let (deadline, at_work) = match early.map(|(_, what)| *what) {
+            None => (now + WAIT_FOR_ANSWER, false),
+            Some(Early::AtWork(deadline)) => (deadline, true),
+            Some(Early::Answered) => return,
+        };
         inner.pending.insert(
             id,
             Pending {
@@ -130,7 +163,8 @@ impl Interactions {
                 channel,
                 bot,
                 cause,
-                deadline: now + WAIT_FOR_ANSWER,
+                deadline,
+                at_work,
             },
         );
     }
@@ -144,7 +178,12 @@ impl Interactions {
 
     /// The bot answered `id`: the channel it was in, if it was still shown.
     pub(crate) fn answered(&self, id: InteractionId) -> Option<ChannelId> {
-        self.lock().pending.remove(&id).map(|p| p.channel)
+        let mut inner = self.lock();
+        let answered = inner.pending.remove(&id);
+        if answered.is_none() {
+            inner.keep_early(id, Early::Answered);
+        }
+        answered.map(|p| p.channel)
     }
 
     /// How the latest interaction for `target` is going at `now`, if it's still shown.
@@ -155,20 +194,74 @@ impl Interactions {
             return Some(PendingView {
                 bot: bot.clone(),
                 state: InteractionState::Failed,
+                at_work: false,
             });
         }
         inner
             .pending
             .values()
             .find(|p| p.target == *target)
-            .map(|p| PendingView {
-                bot: p.bot.clone(),
-                state: if now < p.deadline {
-                    InteractionState::Waiting
-                } else {
-                    InteractionState::Failed
-                },
+            .map(|p| {
+                let waiting = now < p.deadline;
+                PendingView {
+                    bot: p.bot.clone(),
+                    state: match waiting {
+                        true => InteractionState::Waiting,
+                        false => InteractionState::Failed,
+                    },
+                    at_work: waiting && p.at_work,
+                }
             })
+    }
+
+    /// The bot said at `now` that `id` takes longer, `seconds` at most: the channel it's in,
+    /// if it's still shown.
+    pub(crate) fn at_work(
+        &self,
+        id: InteractionId,
+        seconds: u32,
+        now: Instant,
+    ) -> Option<ChannelId> {
+        // Whatever the server says, nothing waits for an hour.
+        let seconds = Duration::from_secs(seconds.min(LATER_SECONDS).into());
+        let deadline = now + seconds + TO_TRAVEL;
+        let mut inner = self.lock();
+        let Some(pending) = inner.pending.get_mut(&id) else {
+            inner.keep_early(id, Early::AtWork(deadline));
+            return None;
+        };
+        (pending.at_work, pending.deadline) = (true, deadline);
+        Some(pending.channel)
+    }
+
+    /// Connected anew: whether what bots were at work on is answered isn't known any more, so
+    /// it stops showing. The channels it was in. An answer that still comes shows as always.
+    pub(crate) fn reconnected(&self) -> Vec<ChannelId> {
+        let mut channels = Vec::new();
+        self.lock().pending.retain(|_, p| {
+            if p.at_work {
+                channels.push(p.channel);
+            }
+            !p.at_work
+        });
+        channels
+    }
+
+    /// How long after `now` something shown here changes by itself: it counts as failed, or
+    /// has shown that for long enough.
+    fn next_change(&self, now: Instant) -> Option<Duration> {
+        let mut inner = self.lock();
+        prune(&mut inner, now);
+        let pending = inner.pending.values().map(|p| match now < p.deadline {
+            true => p.deadline,
+            false => p.deadline + FAILED_SHOWN,
+        });
+        let refused = inner
+            .refused
+            .values()
+            .map(|(.., since)| *since + FAILED_SHOWN);
+        let next = pending.chain(refused).min()?;
+        Some(next.saturating_duration_since(now))
     }
 
     /// An answer only for you came at `now`: the channel it's in.
@@ -395,10 +488,15 @@ impl ClientHandle {
     }
 
     /// How the latest interaction started at `target` is going, while it's shown: ask
-    /// again after [`ClientEvent::InteractionsChanged`], after [`WAIT_FOR_ANSWER`] (it
-    /// may have failed) and after [`FAILED_SHOWN`] more (it's gone).
+    /// again after [`ClientEvent::InteractionsChanged`], and after
+    /// [`Self::next_interaction_change`] (it may have failed, or be gone).
     pub fn interaction(&self, target: &InteractionTarget) -> Option<PendingView> {
         self.shared.interactions.state_of(target, Instant::now())
+    }
+
+    /// How long until an interaction shown somewhere changes by itself, if any is.
+    pub fn next_interaction_change(&self) -> Option<Duration> {
+        self.shared.interactions.next_change(Instant::now())
     }
 
     /// Bots' answers only you see in `channel`, to show now: the newest
@@ -545,6 +643,99 @@ mod tests {
         assert_eq!(i.answered(answered), Some(ch));
         assert_eq!(state(&i, &button(m), t0), None);
         assert_eq!(i.answered(answered), None, "once");
+    }
+
+    #[test]
+    fn a_bot_at_work_has_longer_and_fails_after_that() {
+        let i = Interactions::default();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let second = Duration::from_secs(1);
+        let id = InteractionId::new();
+        assert_eq!(i.next_change(t0), None);
+        i.started(id, used(button(m)), ch, t0);
+        assert_eq!(i.next_change(t0), Some(WAIT_FOR_ANSWER));
+        assert!(!i.state_of(&button(m), t0).unwrap().at_work);
+
+        assert_eq!(i.at_work(InteractionId::new(), 118, t0), None, "not ours");
+        let said = t0 + 2 * second;
+        assert_eq!(i.at_work(id, 118, said), Some(ch));
+        let view = |at| i.state_of(&button(m), at).map(|p| (p.state, p.at_work));
+        let long = t0 + 119 * second;
+        assert_eq!(view(long), Some((InteractionState::Waiting, true)));
+        assert_eq!(i.next_change(long), Some(2 * second));
+        let late = said + 119 * second;
+        assert_eq!(view(late), Some((InteractionState::Failed, false)));
+        assert_eq!(i.next_change(late), Some(FAILED_SHOWN));
+        assert_eq!(view(late + FAILED_SHOWN), None);
+        assert_eq!(i.next_change(late + FAILED_SHOWN), None);
+
+        // Whatever a server says, it isn't for ever.
+        let id = InteractionId::new();
+        i.started(id, used(button(m)), ch, t0);
+        i.at_work(id, u32::MAX, t0);
+        assert!(i.next_change(t0).unwrap() <= 121 * second);
+    }
+
+    /// The gateway may be quicker than the answer to the press itself.
+    #[test]
+    fn what_a_bot_said_before_the_press_was_confirmed_counts() {
+        let i = Interactions::default();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let id = InteractionId::new();
+        assert_eq!(i.at_work(id, 118, t0), None);
+        i.started(id, used(button(m)), ch, t0);
+        let view = i.state_of(&button(m), t0 + 2 * WAIT_FOR_ANSWER).unwrap();
+        assert_eq!(
+            (view.state, view.at_work),
+            (InteractionState::Waiting, true)
+        );
+
+        let id = InteractionId::new();
+        assert_eq!(i.at_work(id, 118, t0), None);
+        assert_eq!(i.answered(id), None);
+        i.started(id, used(button(m)), ch, t0);
+        assert_eq!(state(&i, &button(m), t0), None, "it's answered already");
+
+        // Mostly it's about something used on another device: not kept for long.
+        for _ in 0..100 {
+            i.answered(InteractionId::new());
+        }
+        assert!(i.lock().early.len() <= EARLY_KEPT);
+    }
+
+    #[test]
+    fn after_a_reconnect_only_what_a_bot_was_at_work_on_stops_showing() {
+        let i = Interactions::default();
+        let (ch, slow, quick) = (ChannelId::new(), MessageId::new(), MessageId::new());
+        let t0 = Instant::now();
+        let id = InteractionId::new();
+        i.started(id, used(button(slow)), ch, t0);
+        i.started(InteractionId::new(), used(button(quick)), ch, t0);
+        i.at_work(id, 118, t0);
+        assert_eq!(i.reconnected(), [ch]);
+        assert_eq!(state(&i, &button(slow), t0), None);
+        assert_eq!(
+            state(&i, &button(quick), t0),
+            Some(InteractionState::Waiting)
+        );
+    }
+
+    /// As in an app from before `later`, where "didn't answer" shows after four seconds.
+    #[test]
+    fn an_answer_after_it_counted_as_failed_still_shows() {
+        let i = Interactions::default();
+        let t0 = Instant::now();
+        let (ch, m) = (ChannelId::new(), MessageId::new());
+        let answer = ephemeral(ch, "Here it is.");
+        let id = answer.interaction_id;
+        i.started(id, used(button(m)), ch, t0);
+        let late = t0 + Duration::from_secs(60);
+        assert_eq!(state(&i, &button(m), late), None);
+        i.ephemeral(answer, late);
+        i.answered(id);
+        assert_eq!(bodies(i.cards(ch, late, false)), ["Here it is."]);
     }
 
     #[test]
