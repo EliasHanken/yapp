@@ -4055,9 +4055,10 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     };
     assert_eq!(
         SERVER_ONLY_FEATURES,
-        [CALLS_DIRECT, VOICE_ASIDE, LINES, LINES_LIVE]
+        [CALLS_DIRECT, VOICE_ASIDE, LINES_LIVE]
     );
     let named = app_features();
+    assert!(named.contains(&LINES), "the app draws them");
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES

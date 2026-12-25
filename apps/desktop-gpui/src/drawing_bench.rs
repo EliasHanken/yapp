@@ -5,6 +5,8 @@
 //! there a frame waits for the display, so a slower one looks the same until it's late.
 //! This tells what they can't: `docs/benchmarks/README.md`, "Drawing without a window".
 
+pub mod lines;
+
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -71,7 +73,7 @@ pub fn run(fixture: &Path) -> Result<(), String> {
     chat.frames(channels.len(), &mut switch)?;
     print("switch", &chat.frames(SWITCHES, &mut switch)?);
     print("picture", &pictures_made_small()?);
-    Ok(())
+    lines::run()
 }
 
 /// A profile picture straight from a camera, read and made as small as it's drawn. That's
