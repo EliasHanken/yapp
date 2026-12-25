@@ -29,6 +29,8 @@ use crate::voice_message::{clock, in_words, keyed_place, total};
 
 /// Narrower, there'd be no room for what's under the picture.
 const MIN_WIDTH: f32 = 240.0;
+/// Of the line that says how far it is: shorter, it couldn't be hit.
+const MIN_LINE: f32 = 64.0;
 const CALL_CANT_HEAR: &str = "The call can't hear you while its sound plays.";
 const DAMAGED: &str = "This video is damaged and can't be played.";
 const NOT_HERE: &str = "This computer can't play it. Save it to open it in another app.";
@@ -81,15 +83,17 @@ impl Shell {
                 .filter(|_| sounds)
                 .map(|_| CALL_CANT_HEAR),
         };
+        // In a narrow window the last two go under the others, so its line can still be hit.
         let controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(Theme::space(1))
             .when(refused != Some(&CantShow::Damaged), |d| {
                 d.child(self.render_watch_button(&seen, standing, cx))
                     .child(self.render_video_line(&seen, cx))
                     .child(self.render_video_time(&seen))
-                    .child(self.render_video_sound(cx))
+                    .child(self.render_video_sound(cx).ml_auto())
             })
             .when(refused == Some(&CantShow::Damaged), |d| d.justify_end())
             .child(self.render_video_save(file, cx));
@@ -115,7 +119,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(self.render_video_picture(&seen, standing, h, cx))
+                .child(self.render_video_picture(&seen, standing, (w, h), cx))
                 .child(controls)
                 .children(note.map(|note| {
                     div()
@@ -137,11 +141,12 @@ impl Shell {
         &self,
         seen: &Rc<Seen>,
         standing: Standing,
-        height: f32,
+        (width, height): (f32, f32),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = self.theme;
         let c = t.colors;
+        let damaged = self.video_player.refused.get(&seen.file.id) == Some(&CantShow::Damaged);
         let on = (self.video_player.on.as_ref()).filter(|on| on.is(seen));
         let drawn = on.map(|on| on.drawn.clone());
         let picture = self.video_player.picture(seen).cloned();
@@ -155,29 +160,37 @@ impl Shell {
         div()
             .id("video-picture")
             .debug_selector(|| "video-picture".into())
-            .role(Role::Button)
-            .aria_label(press)
             .relative()
             .w_full()
-            .h(px(height))
+            // As high as a narrow window makes it, so there's nothing above and below it.
+            .aspect_ratio(width / height)
+            .max_h(px(height))
+            // An upright one is narrower than what's under it.
+            .mx_auto()
             .overflow_hidden()
             .rounded(px(t.radius.sm))
             .bg(c.hover)
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                // The row under it would take the keys back for the list.
-                cx.stop_propagation();
-                this.press_watch(&clicked, window, cx)
-            }))
-            // GPUI would click its middle, which can be scrolled out of sight.
-            .on_a11y_action(AccessibleAction::Click, {
-                let shell = cx.weak_entity();
-                move |_, window, cx| {
-                    let _ = shell.update(cx, |this, cx| this.press_watch(&pressed, window, cx));
-                }
+            // Pressing a damaged one does nothing.
+            .when(!damaged, |d| {
+                d.role(Role::Button)
+                    .aria_label(press)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // The row under it would take the keys back for the list.
+                        cx.stop_propagation();
+                        this.press_watch(&clicked, window, cx)
+                    }))
+                    // GPUI would click its middle, which can be scrolled out of sight.
+                    .on_a11y_action(AccessibleAction::Click, {
+                        let shell = cx.weak_entity();
+                        move |_, window, cx| {
+                            let _ =
+                                shell.update(cx, |this, cx| this.press_watch(&pressed, window, cx));
+                        }
+                    })
             })
             .children(picture)
-            .when(standing != Standing::Playing, |d| {
+            .when(standing != Standing::Playing && !damaged, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -335,7 +348,7 @@ impl Shell {
             .map(reachable)
             .relative()
             .flex_1()
-            .min_w_0()
+            .min_w(px(MIN_LINE))
             .h(px(24.0))
             .px(px(4.0))
             .flex()

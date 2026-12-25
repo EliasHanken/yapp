@@ -485,11 +485,35 @@ fn a_damaged_one_says_so_and_can_be_saved(cx: &mut TestAppContext) {
         Standing::Stopped,
         "no use trying again"
     );
+    let tree = a11y_tree::tree(o.cx);
+    let buttons = tree.with_role("Button");
+    let plays = |n: &&a11y_tree::A11yNode| n.label.as_deref() == Some("Play harbour.mp4");
+    assert_eq!(
+        buttons.iter().filter(|n| plays(n)).count(),
+        1,
+        "the other's"
+    );
     // One that breaks off shows what there was.
     Film::in_this_test(|film| film.trouble = Some(Trouble::BreaksOffAt(MS(600))));
     press(&mut o, 1);
     o.wait_until("its end", |o| standing(o, 1) == Standing::Stopped);
     assert!(picture(&mut o).is_none());
+}
+
+/// Its picture is no higher than what it shows, and its line can still be hit.
+#[gpui::test]
+fn it_fits_a_narrow_window(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    for (window, is_narrow) in [(1200.0, false), (560.0, true)] {
+        o.cx.simulate_resize(gpui::size(gpui::px(window), gpui::px(700.0)));
+        o.cx.run_until_parked();
+        let mut size = |of: &'static str| o.cx.debug_bounds(of).expect("drawn").size;
+        let (picture, line) = (size("video-picture"), size("video-place"));
+        assert_eq!(picture.width < gpui::px(300.0), is_narrow, "{picture:?}");
+        let shape = picture.width / picture.height;
+        assert!((shape - 1280.0 / 720.0).abs() < 0.03, "{picture:?}");
+        assert!(line.width >= gpui::px(64.0), "{line:?}");
+    }
 }
 
 #[gpui::test]
