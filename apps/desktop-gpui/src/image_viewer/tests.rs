@@ -7,7 +7,9 @@ use yapp_domain::Role;
 use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto, WorkspaceDto};
 
 use crate::a11y_tree;
+use crate::attachments::LocalFile;
 use crate::gallery::testing::image;
+use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 /// `#general` of a workspace, and its messages `held`, those in `images` with an image
@@ -222,6 +224,9 @@ fn trying_the_image_again_takes_the_failure_away(cx: &mut TestAppContext) {
     view_newest(&mut o, &messages);
     save(&mut o, &file, folder.path());
     assert!(note_is(&mut o, true));
+    // Showing it fails by itself, maybe after saving it did.
+    let shown = |s: &mut Shell| matches!(s.local_files.get(&file.id), Some(LocalFile::Failed));
+    assert!(o.until(shown));
     o.tab_to("Try again");
     o.press("enter");
     assert_eq!(failure(&mut o), None);
