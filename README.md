@@ -51,6 +51,7 @@ This is what's on `main`. Some of it is newer than the latest download:
   push-to-talk, a volume for each person and a soundboard.
   Talk aside to a few people in it while the rest don't hear you.
   Share a screen, a camera or a terminal.
+  A share can have its sound.
   A call goes on while the server restarts.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
   you can watch as they're written. You can make your own with the AI you use, and run it from
@@ -72,6 +73,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Download | Yes, checked by Apple | Yes, not signed yet | Yes |
 | Tried by people | Every day | Yes, chat and calls, less than on macOS | **Not on a real desktop yet**; CI opens its window on X11 and Wayland |
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
+| The sound of what you share | Built, not heard on a real Mac yet; a window's needs macOS 15.2 | Built, not heard on a real PC yet; needs Windows 10 version 2004 or later | Not yet |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
 | Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Talking aside in a call | Built, not tried with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
