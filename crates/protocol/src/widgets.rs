@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, UserId};
 
+use crate::chart::Chart;
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
 use crate::lines::Sheet;
@@ -72,6 +73,8 @@ pub enum WidgetNode {
     /// Text in letters of one width, on sheets that each reader turns for themselves. Only
     /// on panels, as `Rows`.
     Lines { sheets: Vec<Sheet> },
+    /// Numbers over time, drawn by the app. Only on panels, like `Rows`.
+    Chart(Chart),
     /// A kind a newer server knows, or one an app can't read (`as_shown`), as it came: not
     /// shown. A bot may never send it.
     #[serde(skip)]
@@ -93,6 +96,7 @@ impl WidgetNode {
         "channel",
         "rows",
         "lines",
+        "chart",
     ];
 }
 
