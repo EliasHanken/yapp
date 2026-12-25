@@ -350,16 +350,18 @@ for it.
 
 Written for Ada, who can't code and has an AI. Ada needs the right to manage apps in the workspace.
 
-1. **Settings › Apps › Make your own.** A name, a channel, and where it will run. The server makes the app itself, with
-   one panel, the scopes `widgets` and `messages:write`, the id `ada.thursday`, and Ada as its developer. So **the AI
-   writes no manifest,** and Ada approves what's on that page. It counts as one of Ada's 5 apps (`developers.rs`).
+1. **Settings › Apps › Make your own,** and under the list in *Add a panel*. A name, a channel, and which kind of computer
+   keeps it going. The server makes the app itself, all of it or nothing: one panel that Ada tries, the scope `widgets`
+   (and `messages:write` if Ada ticks the box for it), the id `ada.thursday`, and Ada as its developer. So **the AI writes
+   no manifest,** and Ada approves what's on that page. It counts as one of Ada's 5 apps (`developers.rs`). A username that
+   can't start an id gives `made-7f3a9c1e.thursday`: only for apps the server makes, and never shown.
 2. **Copy for your AI.** One text, in English: the rules below, every block, the limits, two whole examples, and Ada's
    system. It comes from the server (`GET /v1/apps/panel-guide?system=linux`), so it matches that server. No secrets, no
    names. It ends: "Now ask what the panel should show."
 3. **The AI makes a folder:** a program and a `panel.toml`.
 4. **One line to run it:** `yapp-cli app run --server https://… --link K7QM-4M2B`, copied from the page with the address
-   in it. The code works once, for 10 minutes, and gives the helper this bot's token. `--link` again on another computer
-   moves it there. **It's `rotate_token` by another door, so it runs the same checks for Ada again when it's used:** still
+   in it. The code gives the helper this bot's token, once (*The link*, below). `--link` again on another computer moves
+   it there. **It's `rotate_token` by another door, so it runs the same checks for Ada again when it's used:** still
    managing apps, not an official bot, and reading every channel the bot reads. Then Ada is the token's holder, and it's
    in the audit log.
 5. **Try it in private.** The panel is in the channel, but only Ada sees it (`trying`), with "Only you see this. **Show to
@@ -418,11 +420,65 @@ YAPP writes no such line today, so it's a message by the bot's user with a new f
 set. New apps draw it as "From YAPP", older ones as the bot's words, which are written to be true either way. The bot
 can't edit or delete it. After a server start nobody counts as quiet until their time has passed again.
 
-**What step 2 stores:** `app_link_codes` (only a hash, its maker, until when), `app_kept_presses`, `messages.notice`, and
+**What step 2 stores:** `app_link_codes` (only a keyed hash and until when), `app_linked_computers` (its name, since
+when), `app_kept_presses`, `messages.notice`, and
 on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All go with the app.
 
-**New routes:** make an app and a link code (`Power::ManageApps`), trade a code for a token (limited by address, as
-signing in is), the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the helper.
+**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps), `GET` and `POST
+/v1/installations/{id}/link` for the maker (how the linking goes, and a new code), `POST /v1/installations/{id}/writes` for
+whoever may approve apps, `POST /v1/app-links`, the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the
+helper.
+
+### The link, and what the helper does with it
+
+The contract between the server, the page and the helper (`yapp-cli app run`), agreed on 25 December 2026.
+
+**Least rights.** The app starts with `widgets` alone: it can show panels, get presses and answer the one who pressed. One
+box adds `messages:write`, "**Write messages in the chat**", on the page or later on the app's page, for whoever may
+approve apps. A `say` needs no more than `widgets`; a `post` without the box is refused with `missing_scope`, and the
+helper says it in a sentence that names the box by those words.
+
+**The code.** 8 characters out of 30 that can't be mixed up (no I, L, O, U, 0 or 1), shown as `K7QM-4M2B`. It lives 10
+minutes and works once. One for each app: a new one ends the last. 30 made a day for each person; 10 tries in 10 minutes
+from each address, right or wrong. The server keeps a keyed hash.
+
+**The trade.** `POST /v1/app-links`, without signing in:
+
+```json
+{"code": "K7QM-4M2B", "computer": "ADA-LAPTOP"}
+{"token": "yapp_b_…", "installation_id": "0193…", "name": "Thursday"}
+```
+
+- Small letters, spaces and dashes in the code don't matter. `computer` is the computer's own name, 1 to 40 characters
+  without control characters. It often holds a person's name, so only the maker sees it: it isn't in the audit log, and
+  admins don't get it.
+- `404` with one sentence for every code that gives nothing: unknown, used, run out, or its maker may not any more. So a
+  guess learns nothing. The maker's page says which it was. `429` has Retry-After.
+- The checks of `rotate_token` run again for the maker, at that moment. The token before it ends at once, and an answer
+  that got lost costs a new code.
+- Where its panel is, the helper asks as ever: `GET /v1/bot/panels`. It doesn't guess the panel's id.
+
+**The helper:**
+
+- `yapp-cli app run --server <address> --link <code> [folder]`. It takes `https`, or `http` to this computer only, and
+  follows no redirect with the code.
+- **Everything local comes before the trade,** so a mistake doesn't cost the code: `panel.toml` is there and reads, the
+  folder's `.yapp/` takes a file and gives it back, and the program runs once without a server and its page passes.
+- That run has `"check": true` beside `why`, so a program can leave out what it does to the world. It must answer with
+  the same page as a real run. `app check` does the same.
+- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name. Never the code. It
+  adds `/.yapp/` to `.gitignore`. After that `yapp-cli app run` is enough. `--link` in a folder linked to another app
+  asks first, and refuses where there's nobody to ask.
+- It warns in one sentence when the folder looks synced or shared, and goes on. The guide says: send `panel.toml` and your
+  program to a friend, not `.yapp`.
+- A refused token can mean several things, so it says only what's sure, and doesn't try again: "This computer isn't
+  linked to Thursday any more. Someone linked another one, or removed the app. Get a new code in YAPP."
+- It prints the server's sentences as they are.
+
+**The line on the page is made in one place.** Ada has no `yapp-cli`, and Windows warns about programs from the web, so the
+helper is to ship in the app's own folder and the line then has its whole path. Open until it's measured: its size, a path
+that lasts on Linux (inside an AppImage there's none, so the line would start the AppImage with a word for the helper),
+quoting a path with spaces, and an update while the helper runs.
 
 ## 8. Step 3, one level less deep: a bot's promise
 
