@@ -246,9 +246,9 @@ fn served(
         way_in,
         manages_apps: false,
     };
-    let handle = rt.handle().clone();
+    let jobs = crate::job::Jobs::on(rt.handle());
     let (sheet, cx) = cx.add_window_view(|window, cx| {
-        AddPanel::new(handle, client, Theme::load(true), place, window, cx)
+        AddPanel::new(jobs, client, Theme::load(true), place, window, cx)
     });
     let added = Rc::new(RefCell::new(Vec::new()));
     let left = Rc::new(RefCell::new(0));
