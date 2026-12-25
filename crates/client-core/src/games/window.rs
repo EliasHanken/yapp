@@ -511,6 +511,8 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .with_writer(move || writer.clone())
             .finish();
+        // With one log alone, a line another test writes first, without a log, stays off here too.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         let logged = tracing::subscriber::set_default(to_log);
         // Rightly said, wrongly said, and far too long.
         let script = "read -r start; echo picture 305419896; echo picture 305419896 now; \
