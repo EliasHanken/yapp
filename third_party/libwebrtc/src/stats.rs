@@ -373,8 +373,12 @@ pub mod dictionaries {
         pub total_inter_frame_delay: f64,
         pub total_squared_inter_frame_delay: f64,
         pub pause_count: u32,
+        /// YAPP patch: by the name libwebrtc gives it.
+        #[serde(rename = "totalPausesDuration")]
         pub total_pause_duration: f64,
         pub freeze_count: u32,
+        /// YAPP patch: by the name libwebrtc gives it.
+        #[serde(rename = "totalFreezesDuration")]
         pub total_freeze_duration: f64,
         pub last_packet_received_timestamp: f64,
         pub header_bytes_received: u64,
