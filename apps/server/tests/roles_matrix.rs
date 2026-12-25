@@ -74,6 +74,7 @@ enum Door {
     SetLinkCards,
     SetTone,
     SetSoundboard,
+    SetGames,
     Rename,
     PutLookBack,
     SeeAiTools,
@@ -119,7 +120,7 @@ enum Door {
 }
 
 /// Every door, the power it asks for, and what it answers someone who has it.
-const DOORS: [(Door, Power, StatusCode); 62] = {
+const DOORS: [(Door, Power, StatusCode); 63] = {
     use Door as D;
     use Power as P;
     const OK: StatusCode = StatusCode::OK;
@@ -147,6 +148,7 @@ const DOORS: [(Door, Power, StatusCode); 62] = {
         (D::SetLinkCards, P::ManageSettings, OK),
         (D::SetTone, P::ManageSettings, DONE),
         (D::SetSoundboard, P::ManageSettings, DONE),
+        (D::SetGames, P::ManageSettings, OK),
         (D::Rename, P::ManageSettings, DONE),
         (D::PutLookBack, P::ChangeLook, NONE),
         (D::SeeAiTools, P::ManageSettings, OK),
@@ -308,7 +310,7 @@ impl Ctx {
             .bearer_auth(token)
             .header(
                 "Yapp-Features",
-                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1, soundboard.v1",
+                "rooms.v1, voice.host.v1, moderation.v1, channel.bans.v1, events.v1, sections.v1, soundboard.v1, games.together.v1",
             )
             .json(&body)
             .send()
@@ -415,6 +417,7 @@ impl Ctx {
             SetLinkCards => (put, format!("{ws}/link-cards"), json!({ "enabled": true })),
             SetTone => (put, format!("{ws}/tone"), json!({ "tone": "focus" })),
             SetSoundboard => (put, format!("{ws}/soundboard"), json!({ "enabled": false })),
+            SetGames => (put, format!("{ws}/games"), json!({ "enabled": false })),
             Rename => (put, format!("{ws}/name"), json!({ "name": "Night Owls" })),
             PutLookBack => (post, format!("{ws}/look/put-back"), json!({ "version": 0 })),
             SeeAiTools => (get, format!("{ws}/ai-tools"), none),

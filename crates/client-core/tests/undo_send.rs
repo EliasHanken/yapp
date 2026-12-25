@@ -55,6 +55,7 @@ async fn cache_with_channel() -> (tempfile::TempDir, Cache, ChannelId, UserDto) 
                 everyone_starts_rooms: false,
                 everyone_makes_events: false,
                 link_cards_off: false,
+                games_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,

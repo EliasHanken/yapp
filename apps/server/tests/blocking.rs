@@ -583,6 +583,7 @@ mod hub {
             wants_events: false,
             wants_panels: false,
             wants_later: false,
+            wants_games_together: false,
         });
         rx
     }

@@ -45,6 +45,7 @@ pub fn key_prefix(kind: RateLimitKind) -> &'static str {
         RateLimitKind::Sounds => "sound",
         RateLimitKind::Roles => "role",
         RateLimitKind::Asides => "aside",
+        RateLimitKind::Games => "game",
         RateLimitKind::ServerBusy => "server_busy",
         RateLimitKind::Unknown => "other",
     }

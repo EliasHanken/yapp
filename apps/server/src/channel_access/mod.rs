@@ -71,15 +71,16 @@ pub(crate) struct Done {
 }
 
 impl Done {
-    /// Make it count at once, in open apps and in the channel's call.
+    /// Make it count at once: in open apps, in the channel's call and in its games.
     async fn take_hold(self, state: &AppState, channel: ChannelId, as_of: Instant) {
         self.moved.for_them(state, as_of).await;
         self.moved.count_events(state).await;
         // Who sees it by a role and what's limited is in everybody's list.
         state.hub.directory_changed_in_turns(self.stayed);
         let seats = state.hub.voice_seats().into_iter();
-        let seated: Vec<UserId> = seats.filter(|s| s.1 == channel).map(|s| s.0).collect();
-        crate::voice::recheck(state, &seated).await;
+        let seated = seats.filter(|s| s.1 == channel).map(|s| s.0);
+        let seated: Vec<UserId> = seated.chain(state.hub.players_in(channel)).collect();
+        state.recheck_seats(&seated).await;
     }
 }
 

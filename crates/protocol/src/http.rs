@@ -563,6 +563,9 @@ pub struct WorkspaceDto {
     /// The workspace's owner or an admin turned link cards off (`link_cards.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_cards_off: bool,
+    /// The workspace's owner or an admin turned playing together off (`games.together.v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub games_off: bool,
     /// Sounds can be played in the workspace's voice rooms (`soundboard.v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub soundboard: bool,
@@ -1555,6 +1558,10 @@ pub enum AuditAction {
     PanelAdded,
     PanelShown,
     PanelRemoved,
+    /// Playing together in the workspace's channels was turned on, or off
+    /// (`games.together.v1`).
+    GamesEnabled,
+    GamesDisabled,
     /// Recorded by a newer server.
     #[serde(other)]
     Unknown,
@@ -1678,6 +1685,9 @@ pub enum RateLimitKind {
     /// Choosing people to talk aside to in a call, and beginning to (`voice.aside.v1`),
     /// together. Stopping is never limited.
     Asides,
+    /// Sitting down at a game in a channel (`games.together.v1`). Getting up is never
+    /// limited.
+    Games,
     /// Not a limit of theirs: the server has as much to do at once as it takes on.
     ServerBusy,
     /// A kind a newer server knows.
