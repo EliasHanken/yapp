@@ -836,7 +836,7 @@ fn grey_lines(slow: bool, t: &Theme) -> AnyElement {
 }
 
 /// `el` gets narrower long before what stands beside it does.
-fn gives_way(mut el: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
+pub(crate) fn gives_way<E: gpui::Styled>(mut el: E) -> E {
     el.style().flex_shrink = Some(1000.0);
     el
 }

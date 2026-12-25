@@ -161,6 +161,20 @@ fn a_channels_first_panel_is_added_from_the_header(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_header_keeps_its_buttons_and_the_name_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (mut o, _) = as_role(cx, Role::Owner, &[]);
+    resize(&mut o, (560.0, 400.0));
+    let title = o.cx.debug_bounds("channel-title").expect("the title");
+    let plus = o.cx.debug_bounds("panel-add").expect("the +");
+    let last =
+        o.cx.debug_bounds("toggle-details")
+            .expect("the last button");
+    assert!(last.right() <= px(560.0), "{last:?}");
+    assert!(title.right() <= plus.left(), "{title:?} {plus:?}");
+    assert!(title.size.width >= px(50.0), "{title:?}");
+}
+
+#[gpui::test]
 fn who_cant_manage_channels_sees_no_plus_in_the_header(cx: &mut TestAppContext) {
     let (mut o, channel) = as_role(cx, Role::Member, &[]);
     assert_eq!(ways_in(&mut o, channel), [false; 4]);
