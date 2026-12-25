@@ -503,7 +503,7 @@ fn a_damaged_one_says_so_and_can_be_saved(cx: &mut TestAppContext) {
 /// Its picture is no higher than what it shows, and its line can still be hit.
 #[gpui::test]
 fn it_fits_a_narrow_window(cx: &mut TestAppContext) {
-    let mut o = open(cx);
+    let o = open(cx);
     for (window, is_narrow) in [(1200.0, false), (560.0, true)] {
         o.cx.simulate_resize(gpui::size(gpui::px(window), gpui::px(700.0)));
         o.cx.run_until_parked();
