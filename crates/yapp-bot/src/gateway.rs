@@ -16,7 +16,10 @@
 //! - **Reconnect.** A dropped connection, a server restart or a missed `ready` reconnects
 //!   after a backoff that doubles from [`Options::min_backoff`] to
 //!   [`Options::max_backoff`], with jitter so many bots don't return at once; it starts
-//!   over after each connection that got `ready`.
+//!   over after a connection that lasted a minute.
+//! - **Silence.** A connection can die without a word: the computer slept, or a router
+//!   forgot it. So the bot pings every [`Options::ping_every`], which the server answers,
+//!   and reconnects once nothing came for [`Options::silent_for`].
 //! - **Out.** A refused or revoked token, or another connection taking over, ends
 //!   [`run`] with an error: reconnecting wouldn't help, and two copies of a bot would
 //!   take turns throwing each other out.
@@ -26,6 +29,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -48,6 +52,11 @@ pub struct Options {
     pub max_backoff: Duration,
     /// How long to wait for `ready` once connected.
     pub ready_timeout: Duration,
+    /// How often to ask the server for a sign of life.
+    pub ping_every: Duration,
+    /// How long nothing may come before the connection counts as lost: longer than
+    /// [`Self::ping_every`]. Connecting may take as long.
+    pub silent_for: Duration,
 }
 
 impl Default for Options {
@@ -56,6 +65,8 @@ impl Default for Options {
             min_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(60),
             ready_timeout: Duration::from_secs(10),
+            ping_every: Duration::from_secs(30),
+            silent_for: Duration::from_secs(60),
         }
     }
 }
@@ -63,7 +74,7 @@ impl Default for Options {
 /// How one connection ended.
 enum End {
     /// Try again: the connection dropped, or never got going. `ready` says whether it
-    /// got as far as `ready`, which resets the backoff.
+    /// got as far as `ready`.
     Retry { ready: bool, why: String },
     /// Stop: reconnecting can't help.
     Fatal(Error),
@@ -78,13 +89,17 @@ pub async fn run(bot: Arc<Bot>, options: Options) -> Result<()> {
     }
 }
 
+/// A connection that ends sooner is no sign that the next one holds.
+const LASTED: Duration = Duration::from_secs(60);
+
 async fn stay_connected(bot: &Arc<Bot>, options: &Options) -> Result<()> {
     let mut backoff = Backoff::new(options.min_backoff, options.max_backoff);
     loop {
+        let began = tokio::time::Instant::now();
         match connection(bot, options).await {
             End::Fatal(e) => return Err(e),
             End::Retry { ready, why } => {
-                if ready {
+                if ready && began.elapsed() >= LASTED {
                     backoff.reset();
                 }
                 let wait = backoff.next_wait();
@@ -106,43 +121,42 @@ async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
         Err(e) => return End::Fatal(e),
     };
     let connector = tokio_tungstenite::Connector::Rustls(bot.client().tls());
-    let connected =
-        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
-            .await;
-    let (mut sink, mut stream) = match connected {
-        Ok((ws, _)) => ws.split(),
-        Err(WsError::Http(answer)) => return refused(answer.status().as_u16()),
+    let connecting =
+        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector));
+    let (mut sink, mut stream) = match timeout(options.silent_for, connecting).await {
+        Ok(Ok((ws, _))) => ws.split(),
+        Ok(Err(WsError::Http(answer))) => return refused(answer.status().as_u16()),
         // Never the request itself: it holds the token.
-        Err(e) => return retry(false, format!("can't connect: {e}")),
+        Ok(Err(e)) => return retry(false, format!("can't connect: {e}")),
+        Err(_) => return retry(false, "can't connect: no answer in time".into()),
     };
-    match tokio::time::timeout(options.ready_timeout, ready(&mut stream)).await {
+    match timeout(options.ready_timeout, ready(&mut stream)).await {
         Ok(Ok(())) => bot.connected(),
         Ok(Err(end)) => return end,
         Err(_) => return retry(false, "no ready in time".into()),
     }
 
     let (acks, mut to_ack) = mpsc::unbounded_channel::<DeliveryId>();
+    let mut ping = interval_at(Instant::now() + options.ping_every, options.ping_every);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut heard = Instant::now();
     loop {
         tokio::select! {
-            frame = stream.next() => match frame {
-                Some(Ok(Frame::Text(text))) => match serde_json::from_str::<BotServerFrame>(&text) {
-                    Ok(BotServerFrame::Event { event }) => {
-                        // Detached on purpose: a handler may outlive this connection; its
-                        // ack is then dropped, and the event comes again on the next one.
-                        tokio::spawn(handle(Arc::clone(bot), *event, acks.clone()));
-                    }
-                    Ok(BotServerFrame::Ready { .. }) => {}
-                    // A frame a newer server sends: skip it.
-                    Ok(BotServerFrame::Unknown) => {
-                        tracing::debug!("gateway: skipped a frame it doesn't know");
-                    }
-                    Err(e) => tracing::warn!(error = %e, "gateway: skipped a frame it can't read"),
-                },
-                Some(Ok(Frame::Close(frame))) => return closed(frame, true),
-                Some(Ok(_)) => {}
-                Some(Err(e)) => return retry(true, format!("connection lost: {e}")),
-                None => return retry(true, "connection closed".into()),
-            },
+            () = sleep_until(heard + options.silent_for) => {
+                return retry(true, "nothing came for too long".into());
+            }
+            _ = ping.tick() => {
+                if let Err(e) = sink.send(Frame::Ping(Default::default())).await {
+                    return retry(true, format!("can't ping: {e}"));
+                }
+            }
+            frame = stream.next() => {
+                // Whatever it is, the server is there.
+                heard = Instant::now();
+                if let Some(end) = took(bot, frame, &acks) {
+                    return end;
+                }
+            }
             Some(id) = to_ack.recv() => {
                 let ack = BotClientFrame::Ack { delivery_id: id };
                 if let Err(e) = sink.send(Frame::text(to_json(&ack))).await {
@@ -151,6 +165,34 @@ async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
             }
         }
     }
+}
+
+/// Take what came from the server. If the connection is over with it, how.
+fn took(
+    bot: &Arc<Bot>,
+    frame: Option<std::result::Result<Frame, WsError>>,
+    acks: &mpsc::UnboundedSender<DeliveryId>,
+) -> Option<End> {
+    match frame {
+        Some(Ok(Frame::Text(text))) => match serde_json::from_str::<BotServerFrame>(&text) {
+            Ok(BotServerFrame::Event { event }) => {
+                // Detached on purpose: a handler may outlive this connection; its ack is then
+                // dropped, and the event comes again on the next one.
+                tokio::spawn(handle(Arc::clone(bot), *event, acks.clone()));
+            }
+            Ok(BotServerFrame::Ready { .. }) => {}
+            // A frame a newer server sends: skip it.
+            Ok(BotServerFrame::Unknown) => {
+                tracing::debug!("gateway: skipped a frame it doesn't know");
+            }
+            Err(e) => tracing::warn!(error = %e, "gateway: skipped a frame it can't read"),
+        },
+        Some(Ok(Frame::Close(frame))) => return Some(closed(frame, true)),
+        Some(Ok(_)) => {}
+        Some(Err(e)) => return Some(retry(true, format!("connection lost: {e}"))),
+        None => return Some(retry(true, "connection closed".into())),
+    }
+    None
 }
 
 /// The request that opens the gateway, the token in its `Authorization` header.

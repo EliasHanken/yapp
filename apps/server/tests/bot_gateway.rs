@@ -15,7 +15,7 @@ mod support;
 use std::time::Duration;
 
 use bot_ws::{ack, closed_with, connect, event, gateway, next};
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
@@ -303,4 +303,21 @@ async fn removing_a_gateway_app_leaves_nothing_queued_for_it(pool: PgPool) {
     assert_eq!(closed_with(&mut ws).await, close::REVOKED);
     // app.uninstalled can only go by webhook: the token went with the installation.
     assert_eq!(c.waiting().await, 0);
+}
+
+/// That's how a bot tells a quiet server from a connection that's gone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ping_is_answered_when_theres_nothing_else(pool: PgPool) {
+    let c = Ctx::with_config(pool, Config::default()).await;
+    let alice = c.login("alice").await;
+    let installed = c
+        .bot_app(&alice, "com.example.quiet", &["widgets"], "")
+        .await;
+    let mut ws = gateway(&c, &installed.token).await;
+    for _ in 0..3 {
+        ws.send(Message::Ping("there?".into())).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+        let answer = answer.expect("in time").unwrap().unwrap();
+        assert_eq!(answer, Message::Pong("there?".into()));
+    }
 }

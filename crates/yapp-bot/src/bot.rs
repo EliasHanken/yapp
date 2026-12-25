@@ -57,6 +57,7 @@ pub struct Bot {
     client: Client,
     commands: HashMap<String, InteractionHandler>,
     buttons: HashMap<String, InteractionHandler>,
+    other_buttons: Option<InteractionHandler>,
     selects: HashMap<String, InteractionHandler>,
     events: Option<EventHandler>,
     panels: Vec<Panel>,
@@ -84,6 +85,7 @@ impl Bot {
             client,
             commands: HashMap::new(),
             buttons: HashMap::new(),
+            other_buttons: None,
             selects: HashMap::new(),
             events: None,
             panels: Vec::new(),
@@ -111,6 +113,17 @@ impl Bot {
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.buttons.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle every button no [`Self::button`] takes: for a bot that only learns what buttons
+    /// there are while it runs.
+    pub fn other_buttons<F, Fut>(mut self, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.other_buttons = Some(boxed(handler));
         self
     }
 
@@ -230,7 +243,8 @@ impl Bot {
             InteractionAction::Command { name, .. } => self.commands.get(name),
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => {
-                self.buttons.get(split_custom_id(custom_id).0)
+                let known = self.buttons.get(split_custom_id(custom_id).0);
+                known.or(self.other_buttons.as_ref())
             }
             InteractionAction::Select { custom_id, .. } => {
                 self.selects.get(split_custom_id(custom_id).0)
