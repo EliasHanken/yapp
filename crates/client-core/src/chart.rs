@@ -59,8 +59,6 @@ pub struct Mark {
 pub struct LimitView {
     pub at: f32,
     pub label: String,
-    /// Its words stand over it: most of the first series is under it.
-    pub words_above: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,19 +143,9 @@ impl Reader<'_> {
                 }),
             }
         });
-        let limit_view = limit.map(|(at, label)| {
-            let first = series.first().map_or(&[][..], Vec::as_slice);
-            let under = first.iter().filter(|(_, number)| *number < at).count();
-            LimitView {
-                at: axis.place(at),
-                label: label.to_owned(),
-                words_above: match axis.place(at) {
-                    // They'd stand on the moments, or over the plot.
-                    low if low < 0.16 => true,
-                    high if high > 0.84 => false,
-                    _ => under * 2 > first.len(),
-                },
-            }
+        let limit_view = limit.map(|(at, label)| LimitView {
+            at: axis.place(at),
+            label: label.to_owned(),
         });
         ChartView {
             bars,
@@ -578,17 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn the_limits_words_stand_where_theres_room() {
-        let limit = json!({ "limit": { "at": 30, "label": "Full" } });
-        let above = |values: &[Option<f64>]| {
-            let drawn = view(&chart(limit.clone(), &[values]));
-            drawn.limit.unwrap().words_above
-        };
-        assert!(above(&[Some(10.0), Some(12.0), Some(40.0)]));
-        assert!(!above(&[Some(60.0), Some(42.0), Some(10.0)]));
-    }
-
-    #[test]
     fn the_moments_are_on_the_readers_clock_and_the_newest_is_now() {
         let long = vec![Some(1.0); 13];
         let mut five_minutes = chart(json!({}), &[&long]);
@@ -601,7 +578,7 @@ mod tests {
         );
         let days = chart(
             json!({ "from": "2026-12-20T12:00:00Z", "every_seconds": 86_400, "shape": "bars" }),
-            &[&vec![Some(1.0); 6]],
+            &[&[Some(1.0); 6]],
         );
         let drawn = view(&days);
         assert_eq!(texts(&drawn.times), ["Sun 20 Dec", "Wed 23 Dec", "Today"]);

@@ -127,13 +127,13 @@ pub(super) fn greenhouse(now: OffsetDateTime) -> Vec<WidgetNode> {
             ..chart("Memory", Some("GB"), 60, one("Server", memory))
         },
         Chart {
-            limit: limit(12, "We take the flag down at 12"),
-            ..chart("Wind", None, 900, one("Mast", wind))
+            limit: limit(12, "The flag comes down"),
+            ..chart("Wind", Some("m/s"), 900, one("Mast", wind))
         },
         Chart {
             shape: ChartShape::Bars,
             limit: limit(10, "Enough for two teams"),
-            ..chart("Who came on Thursdays", None, 604_800, one("Came", came))
+            ..chart("Who came each week", None, 604_800, one("Came", came))
         },
         Chart {
             low: Some(0.into()),

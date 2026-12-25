@@ -134,6 +134,8 @@ Chart { label, unit, shape,                  // line, bars
 - **The app draws all of it:** three colours of its own, each with a contrast of 3 to 1 or more in both themes, and lines that
   go differently too (whole, dashed, dotted; bars filled, striped, light). A bot chooses none of it. The first, one between and
   the last moment stand under it on the reader's own clock, and the last is "now" while it is.
+- **The limit's words** stand by its line where nothing is drawn, over or under it, left or right. Where there's no such place
+  they stand beside the title.
 - **One Tab stop.** ← and → read its steps, Home and End go to the ends, and the pointer reads what it's over. The keys stay on
   a moment when newer numbers come. A screen reader hears what it's about, the number now, the lowest, the highest, and which
   side of the limit it's on. It can't know which side is the bad one: the label says that.

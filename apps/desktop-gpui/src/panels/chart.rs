@@ -6,22 +6,25 @@
 //! read there is what a screen reader hears. The pointer reads the step it's over. Series are
 //! told apart by how their line goes too, not only by colour.
 
+pub(super) mod words;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Background, Bounds, Context, Corners, FocusHandle, Font, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, LineCap, LineJoin, MouseMoveEvent, ParentElement as _,
-    PathBuilder, PathStyle, Pixels, Point, Role, SharedString, StatefulInteractiveElement as _,
-    StrokeOptions, Styled as _, Window, actions, canvas, div, fill, pattern_slash, point,
-    prelude::FluentBuilder as _, px, relative, size,
+    PathBuilder, PathStyle, Pixels, Point, Role, SharedString, Size,
+    StatefulInteractiveElement as _, StrokeOptions, Styled as _, Window, actions, canvas, div,
+    fill, pattern_slash, point, prelude::FluentBuilder as _, px, relative, size,
 };
 use time::OffsetDateTime;
-use yapp_client_core::chart::{ChartView, LimitView, Mark, SeriesView, moment, step_of, steps};
+use yapp_client_core::chart::{ChartView, LimitView, SeriesView, moment, step_of, steps};
 use yapp_domain::ChannelId;
 use yapp_protocol::chart::Chart;
 use yapp_protocol::widgets::WidgetNode;
 
+use self::words::{by_the_limit, ends_apart, fitting};
 use crate::shell::Shell;
 use crate::theme::{Theme, ThemeColors};
 use crate::ui::focus::keeps_focus;
@@ -55,6 +58,8 @@ const ROUND_DOT: f32 = 2.0;
 /// The widest a bar gets, and the room between two.
 const BAR: f32 = 24.0;
 const BETWEEN_BARS: f32 = 2.0;
+/// What stands for a line beside its name.
+const SWATCH: f32 = 12.0;
 /// How each series' line goes: so long drawn, then so long not.
 const DASHES: [Option<[f32; 2]>; 3] = [None, Some([7.0, 4.0]), Some([2.0, 3.0])];
 
@@ -94,6 +99,16 @@ enum Go {
     After,
     First,
     Last,
+}
+
+/// The room around a chart's plot, and what's written at places of its own.
+struct Frame {
+    left: f32,
+    right: f32,
+    /// From where each stands under it.
+    times: Vec<(f32, String)>,
+    /// Where the limit's words begin, if there's a place for them in the plot.
+    limit: Option<Point<Pixels>>,
 }
 
 /// What a chart is painted with.
@@ -163,7 +178,10 @@ impl Shell {
         let read = read.filter(|step| *step < steps);
         let says = |step| SharedString::from(reader.chart_at(chart, step));
         let (heard, reads) = (says(on), read.map(|step| (view.place_of(step), says(step))));
-        let plot = self.plot(n, &view, reads, stop.plot.clone(), window, cx);
+        let drawn_at = stop.plot.clone();
+        let frame = self.chart_frame(&view, window);
+        let by_its_line = frame.limit.is_some();
+        let plot = self.plot(n, &view, frame, reads, drawn_at, cx);
         let named = |part: &str| {
             let name = format!("panel-chart-{n}{part}");
             move || name
@@ -174,20 +192,26 @@ impl Shell {
         };
         let (before, after) = (listens(Go::Before), listens(Go::After));
         let (first, last) = (listens(Go::First), listens(Go::Last));
+        let inks = Inks::of(&c);
+        let key = |swatch: gpui::Div, name: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .text_size(px(t.size.small))
+                .text_color(c.soft)
+                .child(swatch)
+                .child(div().min_w_0().child(name.to_owned()))
+        };
         let legend = (view.series.iter().enumerate())
             .filter(|_| view.series.len() > 1)
-            .map(|(k, series)| {
-                let ink = Inks::of(&c).series[k % 3];
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .text_size(px(t.size.small))
-                    .text_color(c.soft)
-                    .child(swatch(k, view.bars, ink))
-                    .child(div().min_w_0().truncate().child(series.name.clone()))
-            });
+            .map(|(k, series)| key(swatch(k, view.bars, inks.series[k % 3]), &series.name));
+        // Where there's no free place by its line, its words go up here.
+        let limit = (view.limit.as_ref()).filter(|_| !by_its_line).map(|limit| {
+            let dashes = pieces(&[5.0, 5.0], LIMIT, inks.limit);
+            key(dashes, &limit.label).debug_selector(named("-limit"))
+        });
         keeps_focus(div().id(("panel-chart", n)))
             .debug_selector(named(""))
             .role(Role::Slider)
@@ -200,6 +224,7 @@ impl Shell {
             .on_action(move |_: &FirstStep, _, cx| first(cx))
             .on_action(move |_: &LastStep, _, cx| last(cx))
             .relative()
+            .pb(px(UNDER))
             .font(number_font())
             .child(
                 div()
@@ -215,13 +240,36 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(chart.label.clone()),
                     )
-                    .children(legend),
+                    .children(legend)
+                    .children(limit),
             )
             .child(plot)
-            .when(has_keys, |d| {
-                d.child(ring(&t).left(px(-4.0)).right(px(-4.0)).top(px(-4.0)))
-            })
+            .when(has_keys, |d| d.child(ring(&t).inset(px(-4.0))))
             .into_any_element()
+    }
+
+    fn chart_frame(&self, view: &ChartView, window: &Window) -> Frame {
+        let text = window.text_system();
+        let sizes = self.theme.size;
+        let small = |words: &str| f32::from(width_of(text, words, sizes.caption, number_font()));
+        let bold = Font {
+            weight: FontWeight::SEMIBOLD,
+            ..number_font()
+        };
+        let bold = |words: &str| f32::from(width_of(text, words, sizes.small, bold.clone()));
+        let left = (view.ticks.iter()).map(|tick| small(&tick.text) + TO_TICKS);
+        let left = left.fold(LEFT, f32::max);
+        let right =
+            (ends_apart(&view.series).into_iter()).map(|end| bold(&end.text) + TO_ENDS + 2.0);
+        let right = right.fold(RIGHT, f32::max);
+        let room = (self.page_room(window) - left - right).max(1.0);
+        let limit = view.limit.as_ref();
+        Frame {
+            left,
+            right,
+            times: fitting(&view.times, room, small),
+            limit: limit.and_then(|limit| by_the_limit(view, room, small(&limit.label).ceil())),
+        }
     }
 
     /// The plot with all that's written around it. `reads`: where the step is that's read,
@@ -230,31 +278,14 @@ impl Shell {
         &self,
         n: usize,
         view: &ChartView,
+        frame: Frame,
         reads: Option<(f32, SharedString)>,
         drawn_at: Rc<Cell<Bounds<Pixels>>>,
-        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let text = window.text_system();
-        let wide = |words: &str, size: f32, weight| {
-            let font = Font {
-                weight,
-                ..number_font()
-            };
-            f32::from(width_of(text, words, size, font))
-        };
-        let caption = |words: &str| wide(words, t.size.caption, FontWeight::NORMAL);
-        let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max);
-        let left = widest(&mut view.ticks.iter().map(|tick| caption(&tick.text) + TO_TICKS));
         let ends = ends_apart(&view.series);
-        let right = widest(
-            &mut (ends.iter()).map(|end| wide(&end.text, t.size.small, FontWeight::SEMIBOLD)),
-        );
-        let (left, right) = (left.max(LEFT), (right + TO_ENDS + 2.0).max(RIGHT));
-        let room = (self.page_room(window) - left - right).max(1.0);
-        let times = fitting(&view.times, room, caption);
 
         let small = |d: gpui::Div| d.text_size(px(t.size.caption)).whitespace_nowrap();
         let ticks = view.ticks.iter().map(|tick| {
@@ -268,7 +299,7 @@ impl Shell {
                 .text_color(c.muted)
                 .child(tick.text.clone())
         });
-        let times = times.into_iter().map(|(from, words)| {
+        let times = frame.times.into_iter().map(|(from, words)| {
             small(div())
                 .absolute()
                 .left(px(from))
@@ -290,13 +321,16 @@ impl Shell {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(end.text)
         });
-        let limit = view.limit.as_ref().map(|limit| {
-            let words = small(div()).absolute().left_0().max_w_full().truncate();
-            let words = match limit.words_above {
-                true => words.bottom(relative(limit.at)).mb(px(2.0)),
-                false => words.top(relative(1.0 - limit.at)).mt(px(3.0)),
-            };
-            words.text_color(c.soft).child(limit.label.clone())
+        let limit = view.limit.as_ref().zip(frame.limit).map(|(limit, at)| {
+            small(div())
+                .debug_selector(move || format!("panel-chart-{n}-limit"))
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .h(px(WORDS))
+                .line_height(px(WORDS))
+                .text_color(c.soft)
+                .child(limit.label.clone())
         });
         let reads = reads.map(|(at, words)| {
             let line = div().absolute().top_0().bottom_0().left(relative(at));
@@ -335,9 +369,8 @@ impl Shell {
             .debug_selector(move || format!("panel-chart-{n}-plot"))
             .relative()
             .h(px(HIGH))
-            .ml(px(left))
-            .mr(px(right))
-            .mb(px(UNDER))
+            .ml(px(frame.left))
+            .mr(px(frame.right))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let plot = pointed.get();
                 let over = f32::from(event.position.x - plot.left()) / f32::from(plot.size.width);
@@ -415,63 +448,24 @@ pub(super) fn step_under(at: f32, steps: usize, bars: bool) -> Option<usize> {
     Some((step as usize).min(last))
 }
 
-/// The numbers at the lines' ends that don't touch one before them. The rest are read with the
-/// pointer or the keys.
-pub(super) fn ends_apart(series: &[SeriesView]) -> Vec<Mark> {
-    let mut shown: Vec<Mark> = Vec::new();
-    for end in series.iter().filter_map(|one| one.end.as_ref()) {
-        if shown
-            .iter()
-            .all(|other| (other.at - end.at).abs() * HIGH >= APART)
-        {
-            shown.push(end.clone());
-        }
-    }
-    shown
-}
-
-/// Where each of `times` begins on an axis `room` long, the first and the last within it. One
-/// between them that would touch either isn't there.
-pub(super) fn fitting(times: &[Mark], room: f32, wide: impl Fn(&str) -> f32) -> Vec<(f32, String)> {
-    let last = times.len().saturating_sub(1);
-    let placed: Vec<(f32, f32, &str)> = (times.iter().enumerate())
-        .map(|(i, time)| {
-            let wide = wide(&time.text);
-            let from = match i {
-                0 => 0.0,
-                i if i == last => room - wide,
-                _ => time.at * room - wide / 2.0,
-            };
-            (from, from + wide, time.text.as_str())
-        })
-        .collect();
-    let fits = |i: usize| {
-        let gap = Theme::space(2).into();
-        i == 0
-            || i == last
-            || (placed[i].0 - placed[0].1 >= gap && placed[last].0 - placed[i].1 >= gap)
-    };
-    (placed.iter().enumerate())
-        .filter(|(i, _)| fits(*i))
-        .map(|(_, (from, _, words))| (*from, (*words).to_owned()))
-        .collect()
-}
-
 /// What stands for series `k` beside its name, drawn like it.
 fn swatch(k: usize, bars: bool, ink: Hsla) -> gpui::Div {
-    let swatch = div().flex_none().w(px(12.0)).flex().items_center();
     if bars {
-        return swatch.child(div().size(px(10.0)).rounded(px(2.0)).bg(filling(k, ink)));
+        let bar = div().size(px(10.0)).rounded(px(2.0)).bg(filling(k, ink));
+        return div().flex_none().w(px(SWATCH)).child(bar);
     }
-    let pieces: &[f32] = match k {
-        0 => &[12.0],
-        1 => &[5.0, 5.0],
-        _ => &[2.0, 2.0, 2.0],
-    };
-    let pieces = pieces.iter().map(|wide| {
-        let piece = div().h(px(3.0)).w(px(*wide)).bg(ink);
-        piece.when(k == 0, |d| d.rounded(px(1.5)))
-    });
+    match k {
+        0 => pieces(&[SWATCH], 3.0, ink),
+        1 => pieces(&[5.0, 5.0], 3.0, ink),
+        _ => pieces(&[2.0, 2.0, 2.0], 3.0, ink),
+    }
+}
+
+/// A swatch of a line in pieces this wide.
+fn pieces(wide: &[f32], high: f32, ink: Hsla) -> gpui::Div {
+    let round = px(if wide.len() == 1 { high / 2.0 } else { 0.0 });
+    let pieces = (wide.iter()).map(|w| div().h(px(high)).w(px(*w)).rounded(round).bg(ink));
+    let swatch = div().flex_none().w(px(SWATCH)).flex().items_center();
     swatch.justify_between().children(pieces)
 }
 
@@ -526,12 +520,8 @@ fn paint_line(
     window: &mut Window,
 ) {
     let ink = inks.series[k % 3];
-    let last = series.points.len().saturating_sub(1).max(1) as f32;
-    let placed: Vec<Option<Point<Pixels>>> = (series.points.iter().enumerate())
-        .map(|(i, high)| {
-            let x = at.left() + at.size.width * (i as f32 / last);
-            high.map(|high| point(x, at.bottom() - at.size.height * high))
-        })
+    let placed: Vec<Option<Point<Pixels>>> = (line(series, at.size).into_iter())
+        .map(|place| place.map(|place| at.origin + place))
         .collect();
     for piece in placed.split(Option::is_none) {
         let piece: Vec<Point<Pixels>> = piece.iter().copied().flatten().collect();
@@ -579,37 +569,60 @@ fn dot(at: Point<Pixels>, wide: f32, ink: Hsla, window: &mut Window) {
     window.paint_quad(fill(place, ink).corner_radii(half));
 }
 
-/// All series as bars, those of one step side by side. Zero is a flat bar, and no number is
-/// none at all.
-fn paint_bars(view: &ChartView, at: Bounds<Pixels>, inks: &Inks, window: &mut Window) {
-    let slot = f32::from(at.size.width) / view.steps().max(1) as f32;
+/// Where a series' numbers stand in a plot so large.
+fn line(series: &SeriesView, plot: Size<Pixels>) -> Vec<Option<Point<Pixels>>> {
+    let last = series.points.len().saturating_sub(1).max(1) as f32;
+    (series.points.iter().enumerate())
+        .map(|(i, high)| {
+            let x = plot.width * (i as f32 / last);
+            high.map(|high| point(x, plot.height * (1.0 - high)))
+        })
+        .collect()
+}
+
+/// Every bar in a plot so large: whose it is, where, and whether it goes up from zero. Those
+/// of one step stand side by side. Zero is a flat bar, and no number is none at all.
+fn bars(view: &ChartView, plot: Size<Pixels>) -> Vec<(usize, Bounds<Pixels>, bool)> {
+    if !view.bars {
+        return Vec::new();
+    }
+    let slot = f32::from(plot.width) / view.steps().max(1) as f32;
     let many = view.series.len().max(1) as f32;
     let between = BETWEEN_BARS.min(slot / many * 0.3);
     let wide = (slot / many - between).min(BAR);
     let group = many * (wide + between) - between;
-    for (k, series) in view.series.iter().enumerate() {
+    let all = view.series.iter().enumerate().flat_map(|(k, series)| {
+        let numbers = series.points.iter().enumerate();
+        numbers.filter_map(move |(i, high)| Some((k, i, (*high)?)))
+    });
+    all.map(|(k, i, high)| {
+        let x = slot * (i as f32 + 0.5) - group / 2.0 + k as f32 * (wide + between);
+        let (low, top) = (view.zero.min(high), view.zero.max(high));
+        let tall = (f32::from(plot.height) * (top - low)).max(1.5);
+        let y = f32::from(plot.height) * (1.0 - low) - tall;
+        let bar = Bounds::new(point(px(x), px(y)), size(px(wide), px(tall)));
+        (k, bar, high >= view.zero)
+    })
+    .collect()
+}
+
+fn paint_bars(view: &ChartView, at: Bounds<Pixels>, inks: &Inks, window: &mut Window) {
+    for (k, bar, up) in bars(view, at.size) {
+        let round = px(4.0).min(bar.size.width / 2.0).min(bar.size.height);
+        let corners = match up {
+            true => Corners {
+                top_left: round,
+                top_right: round,
+                ..Corners::default()
+            },
+            false => Corners {
+                bottom_left: round,
+                bottom_right: round,
+                ..Corners::default()
+            },
+        };
+        let bar = Bounds::new(at.origin + bar.origin, bar.size);
         let ink = filling(k, inks.series[k % 3]);
-        let bars = (series.points.iter().enumerate()).filter_map(|(i, high)| Some((i, (*high)?)));
-        for (i, high) in bars {
-            let x = slot * (i as f32 + 0.5) - group / 2.0 + k as f32 * (wide + between);
-            let (low, top) = (view.zero.min(high), view.zero.max(high));
-            let tall = ((top - low) * HIGH).max(1.5);
-            let y = f32::from(at.size.height) * (1.0 - low) - tall;
-            let bar = Bounds::new(at.origin + point(px(x), px(y)), size(px(wide), px(tall)));
-            let round = px(4.0f32.min(wide / 2.0).min(tall));
-            let corners = match high >= view.zero {
-                true => Corners {
-                    top_left: round,
-                    top_right: round,
-                    ..Corners::default()
-                },
-                false => Corners {
-                    bottom_left: round,
-                    bottom_right: round,
-                    ..Corners::default()
-                },
-            };
-            window.paint_quad(fill(bar, ink).corner_radii(corners));
-        }
+        window.paint_quad(fill(bar, ink).corner_radii(corners));
     }
 }

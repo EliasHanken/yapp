@@ -3,10 +3,11 @@
 
 use gpui::{Modifiers, point};
 use time::Duration as Span;
-use yapp_client_core::chart::{Mark, SeriesView};
-use yapp_protocol::chart::{Chart, ChartLimit, Series};
+use yapp_client_core::chart::{ChartView, LimitView, Mark, SeriesView};
+use yapp_protocol::chart::{Chart, ChartLimit, ChartShape, Series};
 
-use super::super::chart::{ends_apart, fitting, step_under};
+use super::super::chart::step_under;
+use super::super::chart::words::{by_the_limit, ends_apart, fitting};
 use super::*;
 
 /// Every five minutes, the last of them just now.
@@ -146,6 +147,42 @@ fn the_pointer_reads_the_step_its_over(cx: &mut TestAppContext) {
     assert!(!reads(&mut o));
 }
 
+#[gpui::test]
+fn a_limits_words_are_never_over_whats_drawn(cx: &mut TestAppContext) {
+    let low = soil(&[("Bed 1", &[Some(20), Some(10), Some(12)])]);
+    let high = Chart {
+        shape: ChartShape::Bars,
+        ..soil(&[("Bed 1", &[Some(70); 40])])
+    };
+    let long = |mut chart: Chart| {
+        if let Some(limit) = &mut chart.limit {
+            limit.label = "Long words ".repeat(4).trim_end().into();
+        }
+        chart
+    };
+    let charts = vec![low.clone(), high.clone(), long(low), long(high)];
+    let o = on(cx, charts);
+    for (wide, tall) in [WIDE, NARROW] {
+        o.cx.simulate_resize(size(px(wide), px(tall)));
+        o.cx.run_until_parked();
+        let bounds = |cx: &mut gpui::VisualTestContext, n: usize, part: &str| {
+            let name: &'static str = format!("panel-chart-{n}{part}").leak();
+            cx.debug_bounds(name).expect(name)
+        };
+        for n in 0..4 {
+            let words = bounds(o.cx, n, "-limit");
+            let (plot, all) = (bounds(o.cx, n, "-plot"), bounds(o.cx, n, ""));
+            assert!(words.left() >= all.left(), "{n} at {wide}: {words:?}");
+            assert!(words.right() <= all.right(), "{n} at {wide}: {words:?}");
+            // By its line where the numbers are low, else beside the title.
+            match n == 0 || (n == 2 && wide == WIDE.0) {
+                true => assert!(plot.contains(&words.center()), "{n} at {wide}"),
+                false => assert!(words.bottom() <= plot.top(), "{n} at {wide}"),
+            }
+        }
+    }
+}
+
 /// The longest there may be, in the smallest window and a wide one.
 #[gpui::test]
 fn the_longest_words_stay_inside_the_page(cx: &mut TestAppContext) {
@@ -154,7 +191,7 @@ fn the_longest_words_stay_inside_the_page(cx: &mut TestAppContext) {
     let mut chart = soil(&[(&name, &many), (&name, &many), (&name, &many)]);
     chart.label = "What it is about ".repeat(5);
     chart.unit = Some("mm/hour".into());
-    let mut o = on(cx, vec![chart]);
+    let o = on(cx, vec![chart]);
     for (wide, high) in [NARROW, WIDE] {
         o.cx.simulate_resize(size(px(wide), px(high)));
         o.cx.run_until_parked();
@@ -163,6 +200,8 @@ fn the_longest_words_stay_inside_the_page(cx: &mut TestAppContext) {
         assert!(all.right() <= px(wide), "{all:?} at {wide}");
         let plot = o.cx.debug_bounds("panel-chart-0-plot").expect("a plot");
         assert!(plot.size.width > px(60.0), "{plot:?} at {wide}");
+        // The ring goes around the moments too.
+        assert!(all.bottom() >= plot.bottom() + px(16.0), "{all:?}");
         for key in ["home", "end"] {
             o.cx.simulate_keystrokes(key);
             let bubble = o.cx.debug_bounds("panel-chart-0-reads").expect("read");
@@ -212,4 +251,77 @@ fn numbers_that_would_touch_arent_written() {
     };
     assert_eq!(from(200.0), [0.0, 85.0, 170.0]);
     assert_eq!(from(80.0), [0.0, 50.0]);
+}
+
+/// A chart with these numbers, from 0 to 1, and its limit at `limit`.
+fn drawn(bars: bool, limit: f32, series: &[&[f32]]) -> ChartView {
+    let mark = |at: f32| Mark {
+        at,
+        text: String::new(),
+    };
+    ChartView {
+        bars,
+        ticks: [0.0, 0.5, 1.0].map(mark).into(),
+        times: Vec::new(),
+        zero: 0.0,
+        limit: Some(LimitView {
+            at: limit,
+            label: "Full".into(),
+        }),
+        series: (series.iter())
+            .map(|points| SeriesView {
+                name: String::new(),
+                points: points.iter().map(|at| Some(*at)).collect(),
+                end: None,
+            })
+            .collect(),
+        said: String::new(),
+    }
+}
+
+/// The plot is 120 high and 300 wide here, and the words 80.
+#[test]
+fn a_limits_words_go_where_nothing_is_drawn() {
+    let at = |bars, limit, points: &[f32]| {
+        let place = by_the_limit(&drawn(bars, limit, &[points]), 300.0, 80.0);
+        place.map(|at| (f32::from(at.x).round(), f32::from(at.y).round()))
+    };
+    let (above, below) = (30.0 - 18.0, 30.0 + 2.0);
+    for bars in [false, true] {
+        assert_eq!(at(bars, 0.75, &[0.1; 9]), Some((0.0, above)), "over it");
+    }
+    let begins_high = [1.0, 0.7, 0.9, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2];
+    assert_eq!(at(false, 0.75, &begins_high), Some((220.0, above)));
+    assert_eq!(
+        at(false, 0.75, &[1.0; 9]),
+        Some((0.0, above)),
+        "under the line"
+    );
+    assert_eq!(at(false, 0.75, &[0.8; 9]), Some((0.0, below)));
+    assert_eq!(
+        at(false, 1.0, &[0.1; 9]),
+        Some((0.0, 2.0)),
+        "none over the plot"
+    );
+    assert_eq!(
+        at(false, 0.02, &[0.9; 9]),
+        Some((0.0, 100.0)),
+        "nor on the moments"
+    );
+    let up_and_down: Vec<f32> = (0..60).map(|i| (i % 2) as f32).collect();
+    assert_eq!(at(false, 0.75, &up_and_down), None);
+    assert_eq!(at(true, 0.75, &[1.0; 9]), None);
+    let few = by_the_limit(&drawn(false, 0.75, &[&[0.1; 9]]), 60.0, 80.0);
+    assert_eq!(few, None, "there isn't room for all of it");
+    // With a gap where they'd stand.
+    let mut gap = drawn(
+        false,
+        0.75,
+        &[&[0.8, 0.8, 0.8, 0.8, 0.8, 0.7, 0.7, 0.8, 0.8]],
+    );
+    gap.series[0].points[..4].fill(None);
+    assert_eq!(
+        by_the_limit(&gap, 300.0, 80.0).map(|at| at.x),
+        Some(px(0.0))
+    );
 }
