@@ -270,6 +270,19 @@ pub fn has_hidden_characters(text: &str) -> bool {
 
 /// `text` less what [`has_hidden_characters`] finds in it.
 pub fn without_hidden_characters(text: &str) -> String {
+    with_each_hidden(text, |_, _| {})
+}
+
+/// `text` with what [`has_hidden_characters`] finds in it written out, like `‹U+202E›`: for
+/// code and logs, where taking it out would hide that it was there.
+pub fn with_hidden_characters_written_out(text: &str) -> String {
+    with_each_hidden(text, |out, hidden| {
+        out.push_str(&format!("‹U+{:04X}›", u32::from(hidden)));
+    })
+}
+
+/// `text`, where `put` says what stands for each character that's hidden.
+fn with_each_hidden(text: &str, put: impl Fn(&mut String, char)) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut kept = String::with_capacity(text.len());
     let mut i = 0;
@@ -283,6 +296,8 @@ pub fn without_hidden_characters(text: &str) -> String {
         }
         if !is_hidden_char(chars[i]) || is_joining(&chars, i) {
             kept.push(chars[i]);
+        } else {
+            put(&mut kept, chars[i]);
         }
         i += 1;
     }

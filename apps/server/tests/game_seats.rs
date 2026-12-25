@@ -665,6 +665,7 @@ fn shows_games(
         wants_panels: false,
         wants_later: false,
         wants_games_together: true,
+        wants_live_lines: false,
     }
 }
 

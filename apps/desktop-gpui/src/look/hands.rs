@@ -18,7 +18,7 @@ use gpui::{
 use image::RgbaImage;
 
 use super::steps::{Press, key_named};
-use crate::a11y_tree::{self, A11yTree};
+use crate::a11y_tree::{self, A11yNode, A11yTree};
 
 /// Between two frames, as on a 60 Hz display.
 pub(super) const FRAME: Duration = Duration::from_millis(16);
@@ -329,10 +329,32 @@ impl<V: Render> Hands<V> {
                 self.key(key_named("enter")?);
                 return Ok(());
             }
-            self.key(key_named("tab")?);
+            if !self.goes_to_its_row(&names, name)? {
+                self.key(key_named("tab")?);
+            }
             self.live(FRAME);
         }
         Err(format!("Tab never came to {name:?}"))
+    }
+
+    /// If the keys are on a list with the control called `name` on one of its rows, goes to
+    /// that row with the arrows and from there to it. Whether it did.
+    fn goes_to_its_row(&mut self, names: &A11yTree, name: &str) -> Result<bool, String> {
+        let list = (names.nodes.iter()).find(|n| Some(&n.key) == names.focus.as_ref());
+        let rows = list.map_or_else(Vec::new, |list| names.children_of(list));
+        let has = |row: &A11yNode| {
+            let mut inside = names.children_of(row).into_iter();
+            row.role == "ListItem" && inside.any(|n| n.label.as_deref() == Some(name))
+        };
+        let Some(at) = rows.into_iter().position(has) else {
+            return Ok(false);
+        };
+        self.key(key_named("home")?);
+        for key in std::iter::repeat_n("down", at).chain(["right"]) {
+            self.live(FRAME);
+            self.key(key_named(key)?);
+        }
+        Ok(true)
     }
 
     pub(super) fn picture(&mut self) -> Result<RgbaImage, String> {

@@ -640,6 +640,15 @@ fn card_line(cause: Option<&str>, bot: &str) -> String {
     }
 }
 
+/// What a screen reader says for a bot's button called `label`.
+pub(crate) fn spoken(label: &str, state: Option<InteractionState>, bot: &str) -> String {
+    match state {
+        None => label.to_owned(),
+        Some(InteractionState::Waiting) => format!("{label}, waiting for {bot}"),
+        Some(InteractionState::Failed) => format!("{label}, {bot} didn't answer"),
+    }
+}
+
 /// A bot's button, in our style: `style` sets its colours (primary in the accent);
 /// waiting, it says so and takes no clicks; failed, it says `bot` didn't answer.
 pub(crate) fn chip(
@@ -656,24 +665,16 @@ pub(crate) fn chip(
         ButtonStyle::Danger => (c.bg, c.danger, c.danger),
         ButtonStyle::Secondary | ButtonStyle::Unknown => (c.bg, c.text, c.line),
     };
-    let (edge, glyph, said) = match state {
-        None => (edge, None, label.to_owned()),
-        Some(InteractionState::Waiting) => (
-            c.muted,
-            Some((Icon::Pending, c.muted)),
-            format!("{label}, waiting for {bot}"),
-        ),
-        Some(InteractionState::Failed) => (
-            c.danger,
-            Some((Icon::Failed, c.danger)),
-            format!("{label}, {bot} didn't answer"),
-        ),
+    let (edge, glyph) = match state {
+        None => (edge, None),
+        Some(InteractionState::Waiting) => (c.muted, Some((Icon::Pending, c.muted))),
+        Some(InteractionState::Failed) => (c.danger, Some((Icon::Failed, c.danger))),
     };
     let primary = style == ButtonStyle::Primary;
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(SharedString::from(said))
+        .aria_label(SharedString::from(spoken(label, state, bot)))
         .map(reachable)
         .flex()
         .items_center()

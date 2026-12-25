@@ -1,5 +1,7 @@
 [
   "panel_added",
   "panel_shown",
-  "panel_removed"
+  "panel_removed",
+  "panel_lines_opened",
+  "panel_lines_closed"
 ]

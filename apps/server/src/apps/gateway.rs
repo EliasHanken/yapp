@@ -14,10 +14,13 @@
 //!   with the same backoff and dead letters as webhooks.
 //! - **Resume.** Nothing sent is recorded until it's acked or times out, so whatever a
 //!   connection hadn't had acked is sent again, the same `delivery_id`, on the next one.
+//! - **Live lines.** Which of its panels' sheets somebody looks at is told as it changes and
+//!   at the start ([`super::panels::looked_at`]): only how it is now, so nothing is queued,
+//!   acked or kept.
 //! - **Out.** The token is checked again at each poll: once it stops working (disabled,
 //!   removed, rotated, the app switched off) the connection closes with `REVOKED`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -27,13 +30,16 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use sqlx::FromRow;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::bot_gateway::{BotClientFrame, BotServerFrame, MAX_BOT_FRAME_BYTES, close};
 
 use crate::app::AppState;
 use crate::apps::app_log::Problem;
 use crate::apps::bot::{self, BotPrincipal};
+use crate::apps::panels;
 use crate::apps::queue::{self, Queued, Taken, Via};
 use crate::error::AppError;
 use crate::gateway::{close_with, send_bounded};
@@ -42,27 +48,51 @@ use crate::gateway::{close_with, send_bounded};
 #[derive(Debug, Default)]
 pub struct BotGateways {
     next: AtomicU64,
-    open: Mutex<HashMap<Uuid, (u64, CancellationToken)>>,
+    open: Mutex<HashMap<Uuid, Open>>,
+}
+
+/// An installation's connection, as others reach it.
+#[derive(Debug)]
+struct Open {
+    id: u64,
+    replaced: CancellationToken,
+    /// Who looks at its live sheets may have changed.
+    watching: Arc<Notify>,
 }
 
 impl BotGateways {
     /// Make a new connection the installation's one, ending the one open before.
     fn take_over(self: &Arc<Self>, installation: Uuid) -> Held {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let replaced = CancellationToken::new();
+        let (replaced, watching) = (CancellationToken::new(), Arc::new(Notify::new()));
+        let open = Open {
+            id,
+            replaced: replaced.clone(),
+            watching: Arc::clone(&watching),
+        };
         let before = self
             .open
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(installation, (id, replaced.clone()));
-        if let Some((_, old)) = before {
-            old.cancel();
+            .insert(installation, open);
+        if let Some(old) = before {
+            old.replaced.cancel();
         }
         Held {
             gateways: Arc::clone(self),
             installation,
             id,
             replaced,
+            watching,
+        }
+    }
+
+    /// Who looks at the live sheets of `installation`'s bot may have changed: its connection
+    /// tells it, if it has one.
+    pub(super) fn watching_changed(&self, installation: InstallationId) {
+        let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(open) = open.get(&installation.as_uuid()) {
+            open.watching.notify_one();
         }
     }
 }
@@ -74,6 +104,7 @@ struct Held {
     id: u64,
     /// Cancelled when another connection takes over.
     replaced: CancellationToken,
+    watching: Arc<Notify>,
 }
 
 impl Drop for Held {
@@ -81,7 +112,7 @@ impl Drop for Held {
         let mut open = self.gateways.open.lock().unwrap_or_else(|p| p.into_inner());
         if open
             .get(&self.installation)
-            .is_some_and(|(id, _)| *id == self.id)
+            .is_some_and(|open| open.id == self.id)
         {
             open.remove(&self.installation);
         }
@@ -153,6 +184,10 @@ async fn run(
     if send(socket, state, &ready).await.is_err() {
         return close::SERVER_RESTART;
     }
+    let mut watched = HashSet::new();
+    if (tell_watching(socket, state, principal, &mut watched).await).is_err() {
+        return close::SERVER_RESTART;
+    }
     let config = &state.config.delivery;
     let mut unacked: HashMap<Uuid, Unacked> = HashMap::new();
     let mut queued = state.bot_events.subscribe();
@@ -173,6 +208,11 @@ async fn run(
             () = held.replaced.cancelled() => return close::REPLACED,
             () = state.shutdown.cancelled() => return close::SERVER_RESTART,
             _ = queued.changed() => look = true,
+            () = held.watching.notified() => {
+                if (tell_watching(socket, state, principal, &mut watched).await).is_err() {
+                    return close::SERVER_RESTART;
+                }
+            }
             _ = tick.tick() => {
                 match bot::authenticate(&state.pool, token).await {
                     Ok(_) => {}
@@ -204,6 +244,28 @@ async fn run(
             () = std::future::ready(()), if look => {}
         }
     }
+}
+
+/// Tell the bot which of its live sheets somebody looks at now and didn't before, and the other
+/// way round; `told` is what it heard last. An error: it stopped reading.
+async fn tell_watching(
+    socket: &mut WebSocket,
+    state: &AppState,
+    principal: &BotPrincipal,
+    told: &mut HashSet<(ChannelId, String, String)>,
+) -> Result<(), ()> {
+    let now = panels::looked_at(state, principal.installation);
+    for (channel_id, panel_id, sheet) in now.symmetric_difference(told) {
+        let frame = BotServerFrame::Watching {
+            channel_id: *channel_id,
+            panel_id: panel_id.clone(),
+            sheet: sheet.clone(),
+            on: now.contains(&(*channel_id, panel_id.clone(), sheet.clone())),
+        };
+        send(socket, state, &frame).await?;
+    }
+    *told = now;
+    Ok(())
 }
 
 async fn acked(state: &AppState, u: &Unacked) {
