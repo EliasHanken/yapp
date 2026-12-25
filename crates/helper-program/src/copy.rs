@@ -37,9 +37,13 @@ pub enum NoHelper {
     Io(#[from] io::Error),
 }
 
+fn folder(data_dir: &Path) -> PathBuf {
+    data_dir.join("panel-helper")
+}
+
 /// Where the copy is, for an app with this data folder.
 pub fn place(data_dir: &Path) -> PathBuf {
-    data_dir.join("panel-helper").join(PROGRAM)
+    folder(data_dir).join(PROGRAM)
 }
 
 /// The copy, made or brought up to date from the one beside `app`. One that runs goes on as it
@@ -50,17 +54,23 @@ pub fn ready(app: &Path, data_dir: &Path) -> Result<PathBuf, NoHelper> {
     let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let place = place(data_dir);
     let ours = match fs::read(app.with_file_name(PROGRAM)) {
-        Ok(ours) => ours,
-        // The one from before still works.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && place.is_file() => return Ok(place),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(NoHelper::Missing),
+        Ok(ours) => Some(ours),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    let folder = data_dir.join("panel-helper");
+    if ours.is_none() && !place.exists() {
+        return Err(NoHelper::Missing);
+    }
+    let folder = folder(data_dir);
     fs::create_dir_all(data_dir)?;
     keep_to_us(data_dir, &folder)?;
     remove_leftovers(&folder);
-    if fs::read(&place).is_ok_and(|there| there == ours) && !place.is_symlink() {
+    let untouched = is_ours_alone(&place);
+    let Some(ours) = ours else {
+        // The one from before still works.
+        return untouched.then_some(place).ok_or(NoHelper::Missing);
+    };
+    if untouched && fs::read(&place).is_ok_and(|there| there == ours) {
         return Ok(place);
     }
     let new = folder.join(format!("{NEW}{}", std::process::id()));
@@ -72,9 +82,10 @@ pub fn ready(app: &Path, data_dir: &Path) -> Result<PathBuf, NoHelper> {
     Ok(place)
 }
 
-/// Bring the copy up to date if there's one.
+/// Bring the copy up to date if there has been one. Its folder says so: an app that ended
+/// halfway may have left that without the copy.
 pub fn refresh(app: &Path, data_dir: &Path) -> Result<(), NoHelper> {
-    match place(data_dir).exists() {
+    match folder(data_dir).exists() {
         true => ready(app, data_dir).map(drop),
         false => Ok(()),
     }
@@ -128,14 +139,8 @@ fn remove_leftovers(folder: &Path) {
 fn keep_to_us(data_dir: &Path, folder: &Path) -> Result<(), NoHelper> {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 
-    // All of a Mac's users are in one group; on Linux each has their own.
-    let others = if cfg!(target_os = "macos") {
-        0o022
-    } else {
-        0o002
-    };
     let around = fs::metadata(data_dir)?;
-    if around.permissions().mode() & others != 0 {
+    if others_may_write(around.mode(), around.uid(), around.gid()) {
         return Err(NoHelper::NotOurs(data_dir.to_owned()));
     }
     match fs::DirBuilder::new().mode(0o700).create(folder) {
@@ -153,7 +158,36 @@ fn keep_to_us(data_dir: &Path, folder: &Path) -> Result<(), NoHelper> {
     }
 }
 
-/// A user's own folders are theirs alone through their ACLs.
+/// Whether more than its owner may write to what has this mode, owner and group. Where each
+/// user has a group of their own, as on most Linux systems, it has the user's number. All of a
+/// Mac's users are in one.
+#[cfg(unix)]
+fn others_may_write(mode: u32, owner: u32, group: u32) -> bool {
+    let others = if owner == group { 0o002 } else { 0o022 };
+    mode & others != 0
+}
+
+/// Whether nobody else can have changed `copy`, or still may: through another name for it, or
+/// a file they opened while they could.
+#[cfg(unix)]
+fn is_ours_alone(copy: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let folder = copy.parent().and_then(|folder| fs::metadata(folder).ok());
+    let (Ok(about), Some(folder)) = (fs::symlink_metadata(copy), folder) else {
+        return false;
+    };
+    let kept = about.mode() & 0o7777 == 0o700 && about.uid() == folder.uid();
+    about.is_file() && kept && about.nlink() == 1
+}
+
+#[cfg(not(unix))]
+fn is_ours_alone(copy: &Path) -> bool {
+    fs::symlink_metadata(copy).is_ok_and(|about| about.is_file())
+}
+
+/// A user's own folders are theirs alone through their ACLs. One that `YAPP_DATA_DIR` names
+/// elsewhere has whatever rights it has.
 #[cfg(not(unix))]
 fn keep_to_us(_: &Path, folder: &Path) -> Result<(), NoHelper> {
     fs::create_dir_all(folder)?;
@@ -207,32 +241,115 @@ mod tests {
     fn without_one_beside_the_app_the_copy_still_works() {
         let (_at, app, data) = app_with(None);
         assert!(matches!(ready(&app, &data), Err(NoHelper::Missing)));
-        fs::create_dir_all(place(&data).parent().unwrap()).unwrap();
-        fs::write(place(&data), "from before").unwrap();
+        assert!(!data.exists());
+        fs::write(app.with_file_name(PROGRAM), "from before").unwrap();
+        ready(&app, &data).unwrap();
+        fs::remove_file(app.with_file_name(PROGRAM)).unwrap();
         assert_eq!(ready(&app, &data).unwrap(), place(&data));
         assert_eq!(fs::read_to_string(place(&data)).unwrap(), "from before");
+    }
+
+    /// On Windows the app may end after one is set aside and before the next has its name.
+    #[test]
+    fn a_copy_that_lost_its_place_comes_back() {
+        let (_at, app, data) = app_with(Some("one"));
+        let copy = ready(&app, &data).unwrap();
+        fs::rename(&copy, copy.with_file_name(".old-0")).unwrap();
+        refresh(&app, &data).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "one");
+        assert_eq!(files(&data), [PROGRAM]);
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Without one beside the app there's nothing to hold it against, so it's as strict.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_from_before_is_kept_from_others_too() {
+        let (_at, app, data) = app_with(Some("one"));
+        let copy = ready(&app, &data).unwrap();
+        fs::remove_file(app.with_file_name(PROGRAM)).unwrap();
+        let folder = copy.parent().unwrap();
+        set_mode(folder, 0o777);
+        ready(&app, &data).unwrap();
+        assert_eq!(mode(folder), 0o700);
+
+        set_mode(&data, 0o777);
+        assert!(matches!(ready(&app, &data), Err(NoHelper::NotOurs(at)) if at == data));
+        set_mode(&data, 0o700);
+        // Others could have changed what's in it.
+        set_mode(&copy, 0o722);
+        assert!(matches!(ready(&app, &data), Err(NoHelper::Missing)));
+    }
+
+    /// The right bytes aren't enough: whoever could write to it still may.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_others_have_a_hand_on_is_written_anew() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (at, app, data) = app_with(Some("one"));
+        let copy = ready(&app, &data).unwrap();
+        let same = |before: u64| fs::metadata(&copy).unwrap().ino() == before;
+        let first = fs::metadata(&copy).unwrap().ino();
+        ready(&app, &data).unwrap();
+        assert!(same(first), "nothing was wrong with it");
+
+        let linked = at.path().join("linked");
+        fs::hard_link(&copy, &linked).unwrap();
+        ready(&app, &data).unwrap();
+        fs::write(&linked, "theirs").unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "one");
+
+        let second = fs::metadata(&copy).unwrap().ino();
+        set_mode(&copy, 0o777);
+        ready(&app, &data).unwrap();
+        assert_eq!(mode(&copy), 0o700);
+        assert!(
+            !same(second),
+            "an open file would still be the one from before"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_is_no_other_only_if_its_the_users_own() {
+        for (mode, owner, group, may) in [
+            (0o755, 501, 20, false),
+            (0o775, 501, 20, true),
+            (0o775, 1000, 1000, false),
+            (0o775, 1000, 100, true),
+            (0o757, 1000, 1000, true),
+        ] {
+            let said = others_may_write(mode, owner, group);
+            assert_eq!(said, may, "{mode:o} {owner} {group}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn nobody_else_can_put_a_program_there() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let set = |path: &Path, mode| {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        };
         let (at, app, data) = app_with(Some("one"));
         let copy = ready(&app, &data).unwrap();
         let folder = copy.parent().unwrap().to_owned();
         assert_eq!((mode(&folder), mode(&copy)), (0o700, 0o700));
         // Loosened since.
-        set(&folder, 0o777);
+        set_mode(&folder, 0o777);
         ready(&app, &data).unwrap();
         assert_eq!(mode(&folder), 0o700);
 
-        set(&data, 0o777);
+        set_mode(&data, 0o777);
         assert!(matches!(ready(&app, &data), Err(NoHelper::NotOurs(at)) if at == data));
-        set(&data, 0o700);
+        set_mode(&data, 0o700);
         fs::remove_dir_all(&folder).unwrap();
         let elsewhere = at.path().join("elsewhere");
         fs::create_dir(&elsewhere).unwrap();

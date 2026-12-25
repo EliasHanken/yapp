@@ -29,7 +29,7 @@ pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
     cx.background_executor()
         .spawn(async move {
             if let Err(e) = copy::refresh(&copied.app, &copied.data_dir) {
-                log::warn!("the helper for panels is still an older one: {e}");
+                log::warn!("the helper for panels isn't up to date: {e}");
             }
         })
         .detach();
