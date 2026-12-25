@@ -48,6 +48,14 @@ impl BotProcess {
         Ok(status)
     }
 
+    /// Until it stops by itself. What it started may go on: it's for the program to say how
+    /// long that lives.
+    pub async fn ended(&mut self) -> std::io::Result<ExitStatus> {
+        let status = self.child.wait().await?;
+        self.id = None;
+        Ok(status)
+    }
+
     /// Stop it: ask, give it [`GRACE`] (cut short by another of `interrupts`), then
     /// kill whatever is left of it.
     pub async fn stop(&mut self, interrupts: &mut Interrupts) -> std::io::Result<ExitStatus> {
@@ -108,13 +116,16 @@ impl Drop for BotProcess {
     }
 }
 
-/// Ctrl-C, and on Unix `SIGTERM`, for as long as `app dev` runs: caught from the
-/// moment this is made, so neither can end `app dev` before it has stopped the bot.
+/// Ctrl-C, and on Unix `SIGTERM` and closing the terminal's window, for as long as `app dev`
+/// or `app run` does: caught from the moment this is made, so none of them can end it before
+/// it has stopped what it runs.
 pub struct Interrupts {
     #[cfg(unix)]
     int: tokio::signal::unix::Signal,
     #[cfg(unix)]
     term: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    window: tokio::signal::unix::Signal,
 }
 
 impl Interrupts {
@@ -125,6 +136,7 @@ impl Interrupts {
             Ok(Interrupts {
                 int: signal(SignalKind::interrupt())?,
                 term: signal(SignalKind::terminate())?,
+                window: signal(SignalKind::hangup())?,
             })
         }
         #[cfg(not(unix))]
@@ -137,6 +149,7 @@ impl Interrupts {
         tokio::select! {
             _ = self.int.recv() => {}
             _ = self.term.recv() => {}
+            _ = self.window.recv() => {}
         }
         #[cfg(not(unix))]
         {

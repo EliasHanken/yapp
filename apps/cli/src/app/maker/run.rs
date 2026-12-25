@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use url::Url;
 use yapp_bot::bot::UNHANDLED;
 use yapp_bot::{Bot, Client, Error, Interaction, PanelPage, WENT_WRONG};
-use yapp_domain::{ChannelId, ClientMessageId};
+use yapp_domain::{ChannelId, ClientMessageId, UserId};
 use yapp_protocol::events::Event;
 use yapp_protocol::http::ErrorCode;
 use yapp_protocol::interactions::InteractionAction;
@@ -108,7 +108,7 @@ async fn keep_going(
 ) -> Result<ExitCode> {
     let (program, link) = match link {
         Some((server, code)) => {
-            let (program, report) = check::try_out(panel, folder).await;
+            let (program, report) = check::try_out(panel, folder, None).await;
             let Some(program) = program.filter(|_| report.ok) else {
                 out(report.words());
                 out("Nothing was linked, so your code is still good.".to_owned());
@@ -164,12 +164,12 @@ pub async fn serve(
         program,
         every,
         name: link.name.clone(),
+        maker: link.maker,
         out: Arc::clone(&out),
         presses,
         moved: Arc::clone(&moved),
         places: Places::new(every),
         look: Instant::now(),
-        may_post: false,
         away: false,
         said_where: false,
     };
@@ -275,6 +275,17 @@ async fn press(
     Ok(())
 }
 
+/// Whether the panel may write in the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chat {
+    Open,
+    /// Only its maker sees the panel.
+    Tried,
+    /// The box for it isn't ticked.
+    NoBox,
+    Closed,
+}
+
 /// Whether its turn comes `until` then. If not, it never will: `turn` can't be sent any more.
 async fn gets_its_turn(mut turn: oneshot::Receiver<()>, until: Instant) -> bool {
     match timeout_at(until, &mut turn).await {
@@ -293,6 +304,7 @@ struct Runner {
     every: Option<Duration>,
     /// The app's.
     name: String,
+    maker: UserId,
     out: Output,
     presses: mpsc::Receiver<Waiting>,
     /// The panel was added somewhere, or taken away.
@@ -300,7 +312,6 @@ struct Runner {
     places: Places,
     /// When to ask where the panel is.
     look: Instant,
-    may_post: bool,
     /// The server couldn't be reached the last time, and that was said.
     away: bool,
     said_where: bool,
@@ -374,6 +385,7 @@ impl Runner {
         let asked = Asked {
             why,
             channel,
+            maker: self.maker,
             press: None,
             check: false,
         };
@@ -384,10 +396,14 @@ impl Runner {
             return Ok(());
         };
         self.show(channel, answer.page).await?;
-        if let Some(post) = answer.post
-            && let Some(post) = self.may_post(channel, post).await?
-        {
-            self.post(channel, post).await?;
+        if let Some(post) = answer.post {
+            match self.chat(channel).await? {
+                Chat::Open => self.post(channel, post).await?,
+                Chat::Tried => (self.out)(said_at(
+                    "a message for the chat wasn't posted: only you see this panel yet",
+                )),
+                Chat::NoBox | Chat::Closed => {}
+            }
         }
         Ok(())
     }
@@ -408,9 +424,11 @@ impl Runner {
         }
         let started = Instant::now();
         let what = format!("press \"{}\"", press.button);
+        let by_maker = press.by.id == self.maker;
         let asked = Asked {
             why: Why::Press,
             channel,
+            maker: self.maker,
             press: Some(press),
             check: false,
         };
@@ -423,17 +441,22 @@ impl Runner {
         (self.out)(said_at(&format!("{what}: answered in {took:.1} s")));
         self.show(channel, gave.page).await?;
 
-        let trying = gave.post.is_some() && self.is_tried(channel).await?;
         let (reply, post) = match (gave.say, gave.post) {
             (None, None) => (Reply::Nothing, None),
             (Some(say), None) => (Reply::Say(say), None),
             // They'd be told that they can't, though there's an answer for them.
             (Some(say), Some(_)) if private_only => (Reply::Say(say), None),
-            (say, Some(post)) if trying => (Reply::Say(only_tried(say, &post)), None),
-            (say, Some(post)) => match (say, self.may_post(channel, post).await?) {
-                (Some(say), post) => (Reply::Say(say), post),
-                (None, Some(post)) => (Reply::Post(post), None),
-                (None, None) => (Reply::Nothing, None),
+            (say, Some(post)) => match (say, self.chat(channel).await?) {
+                (Some(say), Chat::Open) => (Reply::Say(say), Some(post)),
+                (None, Chat::Open) => (Reply::Post(post), None),
+                (say, Chat::Tried) => (Reply::Say(only_tried(say, &post)), None),
+                // The one who can do something about it, and may not look at this window.
+                (say, Chat::NoBox) if by_maker => {
+                    let said: Vec<String> = say.into_iter().chain([NO_POST.to_owned()]).collect();
+                    (Reply::Say(said.join("\n\n")), None)
+                }
+                (Some(say), _) => (Reply::Say(say), None),
+                (None, _) => (Reply::Nothing, None),
             },
         };
         let _ = answer.send(reply);
@@ -549,31 +572,27 @@ impl Runner {
         Ok(tried(&self.places))
     }
 
-    /// `post`, if it may go in the chat of `channel`: not while the panel is only tried, and
-    /// not without the right to write there.
-    async fn may_post(
-        &mut self,
-        channel: ChannelId,
-        post: String,
-    ) -> yapp_bot::Result<Option<String>> {
+    /// Whether something may be posted in the chat of `channel`: not while the panel is only
+    /// tried, and not without the right to write there. Asked each time, since that box can be
+    /// ticked meanwhile.
+    async fn chat(&mut self, channel: ChannelId) -> yapp_bot::Result<Chat> {
         if self.is_tried(channel).await? {
-            let why = "a message for the chat wasn't posted: only you see this panel yet";
-            (self.out)(said_at(why));
-            return Ok(None);
+            return Ok(Chat::Tried);
         }
-        if !self.may_post {
-            match self.client.me().await {
-                Ok(me) => self.may_post = me.scopes.iter().any(|s| s == "messages:write"),
-                Err(e) => {
-                    self.trouble(e)?;
-                    return Ok(None);
-                }
+        if self.places.get(channel).is_none() {
+            return Ok(Chat::Closed);
+        }
+        match self.client.me().await {
+            Ok(me) if me.scopes.iter().any(|s| s == "messages:write") => Ok(Chat::Open),
+            Ok(_) => {
+                (self.out)(said_at(NO_POST));
+                Ok(Chat::NoBox)
+            }
+            Err(e) => {
+                self.trouble(e)?;
+                Ok(Chat::Closed)
             }
         }
-        if !self.may_post {
-            (self.out)(said_at(NO_POST));
-        }
-        Ok(self.may_post.then_some(post))
     }
 
     /// Post in the chat. The server takes one message a second there: a second one waits.
@@ -600,7 +619,6 @@ impl Runner {
                 return Err(e);
             }
             if e.is(ErrorCode::MissingScope) {
-                self.may_post = false;
                 (self.out)(said_at(NO_POST));
             } else {
                 let why = format!("a message for the chat wasn't posted: {e}");
@@ -661,7 +679,6 @@ fn said_at(what: &str) -> String {
 #[cfg(unix)]
 mod tests {
     use yapp_bot::BotToken;
-    use yapp_domain::UserId;
 
     use super::*;
 
@@ -692,12 +709,12 @@ mod tests {
             program,
             every: None,
             name: "Thursday".into(),
+            maker: UserId::new(),
             out: Arc::new(|_| {}),
             presses: waiting,
             moved: Arc::default(),
             places: Places::new(None),
             look: Instant::now() + LOOK,
-            may_post: false,
             away: false,
             said_where: false,
         };

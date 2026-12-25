@@ -7,11 +7,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use serde::Serialize;
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::panels::PageProblem;
 
 use super::contract::{self, Asked, EXAMPLE, Why, problem};
 use super::folder::Panel;
+use super::link;
 use super::program::{Failure, Program};
 use crate::terminal_safe;
 
@@ -42,7 +43,10 @@ pub struct Report {
 /// `app check`.
 pub async fn run(folder: &Path, json: bool) -> ExitCode {
     let report = match Panel::in_folder(folder) {
-        Ok(panel) => try_out(&panel, folder).await.1,
+        Ok(panel) => {
+            let maker = link::of(folder).ok().flatten().map(|link| link.maker);
+            try_out(&panel, folder, maker).await.1
+        }
         Err(e) => Report::none("panel.toml", &format!("{e:#}"), ""),
     };
     match json {
@@ -56,15 +60,21 @@ pub async fn run(folder: &Path, json: bool) -> ExitCode {
     report.exit_code()
 }
 
-/// Run the program of `panel` once, as a trial. The program too, if there is one.
-pub async fn try_out(panel: &Panel, folder: &Path) -> (Option<Program>, Report) {
+/// Run the program of `panel` by `maker` once, as a trial. The program too, if there is one.
+pub async fn try_out(
+    panel: &Panel,
+    folder: &Path,
+    maker: Option<UserId>,
+) -> (Option<Program>, Report) {
     let program = match Program::find(panel.run.clone(), folder).await {
         Ok(program) => program,
         Err(e) => return (None, Report::failed(&e)),
     };
     let asked = Asked {
         why: Why::Time,
+        // Made up, like the maker of a folder that isn't linked yet.
         channel: ChannelId::new(),
+        maker: maker.unwrap_or_else(UserId::new),
         press: None,
         check: true,
     };
@@ -208,7 +218,7 @@ mod tests {
             run: ["sh", "-c", script].map(str::to_owned).to_vec(),
             every: Some(Duration::from_secs(60)),
         };
-        try_out(&panel, folder.path()).await.1
+        try_out(&panel, folder.path(), None).await.1
     }
 
     #[tokio::test]

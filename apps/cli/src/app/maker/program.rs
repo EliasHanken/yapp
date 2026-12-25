@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::Stdio;
@@ -11,10 +12,11 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::contract::Asked;
 use crate::app::process::BotProcess;
+use crate::app::secrets;
 
 /// The most an answer may be.
 const ANSWER_BYTES: usize = 64 * 1024;
@@ -22,6 +24,11 @@ const ANSWER_BYTES: usize = 64 * 1024;
 const ERRORS_BYTES: usize = 4 * 1024;
 /// How long to go on reading once the program has ended.
 const LEFT_OPEN: Duration = Duration::from_millis(500);
+/// `CREATE_NO_WINDOW`, for starting a process on Windows.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// How often to see whether another run is done.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// How long a Python may take to say which one it is.
 const WHICH_PYTHON: Duration = Duration::from_secs(10);
 
@@ -94,8 +101,10 @@ impl Program {
         self.run.join(" ")
     }
 
-    /// Start it with `asked`, and give it `limit`. Whatever it started goes with it.
+    /// Start it with `asked`, and give it `limit`. If it takes longer it's stopped, with
+    /// whatever it started. What it leaves behind when it ends by itself goes on.
     pub async fn once(&self, asked: &Asked, limit: Duration) -> Result<Ran, Failure> {
+        let _alone = self.alone().await;
         let mut command = self.command();
         let line = asked
             .line()
@@ -115,8 +124,8 @@ impl Program {
                 tokio::join!(give, wrote.read(output), said.read(errors));
             });
             tokio::select! {
-                () = &mut heard => process.wait().await,
-                ended = process.wait() => {
+                () = &mut heard => process.ended().await,
+                ended = process.ended() => {
                     // Something it left behind may hold these open for good.
                     let _ = timeout(LEFT_OPEN, &mut heard).await;
                     ended
@@ -137,6 +146,19 @@ impl Program {
         }
     }
 
+    /// Until no other helper is at it: the maker's AI checks the page while the panel runs, and
+    /// both would be at the same notes. Only a folder that was linked has runs to wait for.
+    async fn alone(&self) -> Option<File> {
+        let turn = secrets::dir(&self.folder).join("turn");
+        let mut how = File::options();
+        let turn = how.create(true).truncate(false).write(true).open(turn);
+        let turn = turn.ok()?;
+        while let Err(TryLockError::WouldBlock) = turn.try_lock() {
+            sleep(LOOK_AGAIN).await;
+        }
+        Some(turn)
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.run[0]);
         command
@@ -147,6 +169,10 @@ impl Program {
             .stderr(Stdio::piped())
             // On Windows, Python writes the system's old encoding into a pipe otherwise.
             .env("PYTHONUTF8", "1");
+        // A console of its own, which nobody sees: Ctrl-C and closing our window would reach
+        // all that's on ours, also a game server the program started long ago.
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         // Ours may hold a token or a password.
         for (name, _) in std::env::vars_os() {
             if is_ours(&name.to_string_lossy()) {
@@ -249,7 +275,7 @@ impl End {
 mod tests {
     use std::time::Instant;
 
-    use yapp_domain::ChannelId;
+    use yapp_domain::{ChannelId, UserId};
 
     use super::super::contract::Why;
     use super::*;
@@ -260,6 +286,7 @@ mod tests {
         Asked {
             why: Why::Time,
             channel: ChannelId::new(),
+            maker: UserId::new(),
             press: None,
             check: true,
         }
@@ -335,21 +362,45 @@ mod tests {
         );
     }
 
-    /// One that hangs ends with everything it started, and one that leaves something behind
-    /// is done when it says so.
+    /// Also when a check comes in the middle of the helper's run.
     #[tokio::test]
-    async fn nothing_outlives_a_run() {
+    async fn two_helpers_run_it_one_after_the_other() {
         let folder = tempfile::tempdir().unwrap();
-        let mark = folder.path().join("still-here");
-        let later = format!("(sleep 2; touch '{}') &", mark.display());
+        std::fs::create_dir(folder.path().join(".yapp")).unwrap();
+        let script = "echo begins >> log; sleep 0.3; echo ends >> log";
+        let line = ["sh", "-c", script].map(str::to_owned).to_vec();
+        let program = Program::find(line, folder.path()).await.unwrap();
+        let (one, two) = (asked(), asked());
+        let (one, two) = tokio::join!(program.once(&one, LONG), program.once(&two, LONG));
+        assert!(one.is_ok() && two.is_ok());
+        let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
+        assert_eq!(log, "begins\nends\n".repeat(2));
+    }
+
+    /// One that hangs ends with everything it started. One that starts a game server and says
+    /// so is done, also while that holds on to its output, and the server goes on.
+    #[tokio::test]
+    async fn only_what_it_leaves_by_itself_goes_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let later = |name: &str| {
+            let mark = folder.path().join(name);
+            format!("(sleep 2; touch '{}') &", mark.display())
+        };
         let started = Instant::now();
-        let e = run(&format!("{later} sleep 60"), Duration::from_millis(500)).await;
+        let e = run(
+            &format!("{} sleep 60", later("hung")),
+            Duration::from_millis(500),
+        )
+        .await;
         assert_eq!(e, Err(Failure::TooSlow(Duration::from_millis(500))));
-        let ran = run(&format!("{later} echo done"), LONG).await.unwrap();
+        let ran = run(&format!("{} echo done", later("server")), LONG)
+            .await
+            .unwrap();
         assert_eq!(ran.wrote, b"done\n");
         assert!(started.elapsed() < Duration::from_secs(2));
         tokio::time::sleep(Duration::from_millis(2_500)).await;
-        assert!(!mark.exists());
+        let there = |name: &str| folder.path().join(name).exists();
+        assert!(!there("hung") && there("server"));
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub struct Asked {
     pub why: Why,
     /// Each channel the panel is in has a page of its own.
     pub channel: ChannelId,
+    /// Who made the panel: what only they may do is for the program to say.
+    pub maker: UserId,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub press: Option<Press>,
     /// Only a trial: the same page as ever, and nothing done to the world.
@@ -214,10 +216,11 @@ mod tests {
 
     #[test]
     fn a_program_gets_one_line_with_what_it_needs() {
-        let channel = ChannelId::new();
+        let (channel, maker) = (ChannelId::new(), UserId::new());
         let mut asked = Asked {
             why: Why::Time,
             channel,
+            maker,
             press: None,
             check: false,
         };
@@ -226,13 +229,17 @@ mod tests {
             assert!(line.is_ascii() && line.trim_end().lines().count() == 1);
             serde_json::from_str(&line).unwrap()
         };
-        assert_eq!(line(&asked), json!({ "why": "time", "channel": channel }));
+        assert_eq!(
+            line(&asked),
+            json!({ "why": "time", "channel": channel, "maker": maker })
+        );
         asked.check = true;
         assert_eq!(line(&asked)["check"], true);
         let who = UserId::new();
         asked = Asked {
             why: Why::Press,
             channel,
+            maker,
             press: Some(Press {
                 button: "in".into(),
                 row: Some("lift-2".into()),
@@ -246,7 +253,7 @@ mod tests {
         };
         assert_eq!(
             line(&asked),
-            json!({ "why": "press", "channel": channel, "button": "in", "row": "lift-2",
+            json!({ "why": "press", "channel": channel, "maker": maker, "button": "in", "row": "lift-2",
                 "by": { "id": who, "name": "Zoë \"🎲\"\n" },
                 "pressed_at": "1970-01-01T00:00:00Z" })
         );

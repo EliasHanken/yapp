@@ -120,6 +120,7 @@ impl Env {
             server: origin(&self.srv),
             installation_id: self.app.installation.id,
             name: "Thursday".into(),
+            maker: self.s.alice,
         };
         let token = BotToken::new(self.app.token.clone()).unwrap();
         let client = Client::new(link.server.as_str(), token).unwrap();
@@ -295,10 +296,13 @@ async fn only_a_channel_that_comes_later_is_greeted(pool: PgPool) {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(asked[0], json!({ "why": "time", "channel": other }));
+    assert_eq!(
+        asked[0],
+        json!({ "why": "time", "channel": other, "maker": env.s.alice })
+    );
     assert_eq!(
         asked[1],
-        json!({ "why": "added", "channel": env.s.a_general })
+        json!({ "why": "added", "channel": env.s.a_general, "maker": env.s.alice })
     );
 
     // The next start greets nobody.
@@ -353,6 +357,7 @@ async fn a_post_goes_to_the_chat_only_if_it_may(pool: PgPool) {
     let script = format!(
         "{PAGE}
         if pressed post; then more=', \"post\": \"Eight are in\"'; fi
+        if pressed in; then more=', \"post\": \"Nine are in\"'; page 'Nine'; exit; fi
         if pressed both; then more=', \"say\": \"See you!\", \"post\": \"Bob is in\"'; fi
         page 'Who is in'"
     );
@@ -378,7 +383,9 @@ async fn a_post_goes_to_the_chat_only_if_it_may(pool: PgPool) {
         .execute(&env.pool)
         .await
         .unwrap();
-    env.press("both").await;
+    // The page is sent all the same.
+    env.press("in").await;
+    env.shows(channel, "Nine").await;
     let box_name = "\"Write messages in the chat\"";
     eventually(box_name, async || env.said().contains(box_name)).await;
     assert_eq!(env.chat().await.len(), posts);

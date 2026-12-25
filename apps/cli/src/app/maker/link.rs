@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use yapp_bot::{BotToken, Client};
-use yapp_domain::InstallationId;
+use yapp_domain::{InstallationId, UserId};
 use yapp_protocol::http::ErrorBody;
 
 use crate::app::{dev, secrets};
@@ -39,6 +39,8 @@ pub struct Link {
     pub installation_id: InstallationId,
     /// The app's name.
     pub name: String,
+    /// Who made it, and the code.
+    pub maker: UserId,
 }
 
 /// `POST /v1/app-links`.
@@ -54,6 +56,7 @@ struct Traded {
     token: String,
     installation_id: InstallationId,
     name: String,
+    maker: UserId,
 }
 
 /// A folder with a panel's program, held by this helper alone.
@@ -87,22 +90,9 @@ impl Folder {
         })
     }
 
-    fn link_file(&self) -> PathBuf {
-        secrets::dir(&self.path).join("link.toml")
-    }
-
     /// What it's linked to, if it is.
     pub fn link(&self) -> Result<Option<Link>> {
-        let file = self.link_file();
-        match std::fs::read_to_string(&file) {
-            Ok(text) => {
-                let link = toml::from_str(&text);
-                link.map(Some)
-                    .map_err(|_| anyhow!("Can't read {}. {NEW_CODE}", file.display()))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).with_context(|| format!("Can't read {}", file.display())),
-        }
+        of(&self.path)
     }
 
     /// The app of `link`, as this folder's token opens it.
@@ -128,15 +118,17 @@ impl Folder {
             token,
             installation_id,
             name,
+            maker,
         } = trade(server, &code).await?;
         let token = BotToken::new(token).context("The server gave a token that can't be used")?;
         let link = Link {
             server: server.clone(),
             installation_id,
             name,
+            maker,
         };
         secrets::write(&secrets::token_file(&self.path), token.expose())?;
-        secrets::write(&self.link_file(), &toml::to_string(&link)?)?;
+        secrets::write(&link_file(&self.path), &toml::to_string(&link)?)?;
         // The link is made: this is no reason to stop.
         let _ = self.keep_out_of_git();
         Ok(link)
@@ -176,6 +168,24 @@ impl Folder {
         let path = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
         let path = path.to_string_lossy().to_lowercase();
         path.starts_with(r"\\") || SYNCED.iter().any(|name| path.contains(name))
+    }
+}
+
+fn link_file(folder: &Path) -> PathBuf {
+    secrets::dir(folder).join("link.toml")
+}
+
+/// What `folder` is linked to, if it is.
+pub fn of(folder: &Path) -> Result<Option<Link>> {
+    let file = link_file(folder);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => {
+            let link = toml::from_str(&text);
+            link.map(Some)
+                .map_err(|_| anyhow!("Can't read {}. {NEW_CODE}", file.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("Can't read {}", file.display())),
     }
 }
 
@@ -289,7 +299,8 @@ mod tests {
 
     const CODE: &str = "K7QM-4M2B";
     const GOOD: &str = r#"{"token": "yapp_b_fine", "installation_id":
-        "0193f7a0-0000-7000-8000-000000000001", "name": "Thursday"}"#;
+        "0193f7a0-0000-7000-8000-000000000001", "name": "Thursday",
+        "maker": "0193f7a0-0000-7000-8000-000000000002"}"#;
 
     /// A server that answers the trade with this, and what it was asked.
     async fn pretend(status: u16, body: &'static str) -> (Url, Arc<Mutex<Vec<String>>>) {
