@@ -31,7 +31,7 @@ use std::ffi::OsString;
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -102,20 +102,27 @@ impl Machine {
         Ok(lines.map(Line::read).collect())
     }
 
-    /// The last lines of a log, at most `last`, and then each new one. It ends for the
-    /// machine too once the [`Follow`] is dropped.
-    pub fn follow(&self, log: &Id, last: u16) -> Result<Follow> {
+    /// The last lines of a log, at most `last`, and then each new one. Once this returns, the
+    /// machine listens: whatever is written from then on comes. It ends for the machine too
+    /// once the [`Follow`] is dropped.
+    pub async fn follow(&self, log: &Id, last: u16) -> Result<Follow> {
         let mut child = self
             .command(&["follow", log.as_str(), &last.to_string()])
             .stdin(Stdio::piped())
             .spawn()
             .with_context(|| self.cannot_run())?;
         let lines = child.stdout.take().context("no output to read")?;
-        Ok(Follow {
+        let mut follow = Follow {
             _input: child.stdin.take(),
-            _child: child,
+            child,
             lines: BufReader::new(lines),
-        })
+        };
+        let begun = tokio::time::timeout(PATIENCE, follow.begins()).await;
+        begun
+            .context("the machine took too long")
+            .flatten()
+            .with_context(|| format!("can't follow {log}"))?;
+        Ok(follow)
     }
 
     /// Have `action` done. It only begins here, and takes a while: how it's going is in the
@@ -189,11 +196,24 @@ async fn at_most(from: impl AsyncRead + Unpin, most: usize) -> Result<Vec<u8>> {
 pub struct Follow {
     /// Closed with this, which tells the machine that nobody reads any more.
     _input: Option<ChildStdin>,
-    _child: Child,
+    child: Child,
     lines: BufReader<ChildStdout>,
 }
 
 impl Follow {
+    /// Wait for the empty line with which the machine says that it listens.
+    async fn begins(&mut self) -> Result<()> {
+        match log::read_line(&mut self.lines, LONGEST_LINE).await? {
+            Some(line) if line.trim_ascii().is_empty() => Ok(()),
+            Some(_) => bail!("the machine doesn't say when it listens"),
+            None => {
+                let problem = self.child.stderr.take().context("no errors to read")?;
+                let problem = at_most(problem, LONGEST_LINE).await?;
+                bail!("{}", String::from_utf8_lossy(&problem).trim())
+            }
+        }
+    }
+
     /// The next line, once there is one; `None` when the machine stopped telling. Dropped
     /// before it's done, it may lose the line it was reading.
     pub async fn next(&mut self) -> Result<Option<Line>> {

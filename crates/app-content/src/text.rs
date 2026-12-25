@@ -149,6 +149,8 @@ pub(crate) const DASH: &str = "–";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mended {
     Hidden,
+    /// Hidden, in a line of code or a log: there it's told, not taken out.
+    WrittenOut,
     Empty,
     OneLine,
     TooLong,
@@ -160,6 +162,10 @@ impl Mended {
     pub(crate) fn said(self) -> (&'static str, &'static str) {
         match self {
             Mended::Hidden => ("This held characters nobody can see.", "We took them out."),
+            Mended::WrittenOut => (
+                "This held characters nobody can see.",
+                "We wrote them out, like ‹U+202E›.",
+            ),
             Mended::Empty => ("This was empty.", "We put a – there."),
             Mended::OneLine => ("This wasn't one line.", "We put it on one line."),
             Mended::TooLong => ("This was too long.", "We cut it."),

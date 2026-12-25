@@ -180,7 +180,8 @@ fn took(
                 // dropped, and the event comes again on the next one.
                 tokio::spawn(handle(Arc::clone(bot), *event, acks.clone()));
             }
-            Ok(BotServerFrame::Ready { .. }) => {}
+            // No bot of ours has live lines yet: nobody is told that a server takes them.
+            Ok(BotServerFrame::Ready { .. } | BotServerFrame::Watching { .. }) => {}
             // A frame a newer server sends: skip it.
             Ok(BotServerFrame::Unknown) => {
                 tracing::debug!("gateway: skipped a frame it doesn't know");

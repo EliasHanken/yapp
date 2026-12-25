@@ -324,6 +324,15 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
+/// server without it refuses a page that has them. Only the server names it so far.
+pub const LINES: &str = "lines.v1";
+
+/// Lines that come live on panels ([`crate::live_lines`]): the `panel.lines` and
+/// `panel.watching` frames reach only connections that name this, and only apps that name it may
+/// ask for such lines. No bot finds it in `features` before the app can show them.
+pub const LINES_LIVE: &str = "lines.live.v1";
+
 /// The server makes an app for someone who has no manifest, and a code links the computer that
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
@@ -388,6 +397,8 @@ pub const FEATURES: &[&str] = &[
     ANSWER_LATER,
     APPS_MAKE,
     GAMES_TOGETHER,
+    LINES,
+    LINES_LIVE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -400,7 +411,10 @@ pub const FEATURES: &[&str] = &[
 ///
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
+///
+/// `lines.v1` leaves it when the app can draw them, and `lines.live.v1` when it can follow them;
+/// bots are told of that one then, too.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, LINES, LINES_LIVE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
