@@ -110,8 +110,8 @@ pub use share::{
 pub use share_volume::ShareVolume;
 pub use sound::{SoundRoute, SoundToPlay, StopSound};
 pub use stats::{
-    CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames, PersonStats,
-    Reception, ShareRecovery, ShareStats, ShareVideo,
+    CallContact, CallQuality, CallStats, MeasuredPerson, MeasuredShare, MeasuredStats, NoiseFrames,
+    PersonStats, Reception, ShareRecovery, ShareStats, ShareVideo,
 };
 #[cfg(feature = "testing")]
 pub use terminals::PretendAnswers;
@@ -575,7 +575,7 @@ pub enum CallState {
     Connecting,
     /// Connected: sending (unless muted) and hearing (unless deafened).
     Connected,
-    /// The connection dropped or failed; trying again.
+    /// The connection dropped or failed, or nothing comes over it any more; trying again.
     Reconnecting,
     /// You hold a seat but there's no audio for it: the server has no media service,
     /// or one this app can't speak to. Checked again now and then.

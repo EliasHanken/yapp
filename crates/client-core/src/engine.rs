@@ -416,6 +416,7 @@ pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
                 return;
             }
             Outcome::Retry => {
+                sh.api.way_was_lost();
                 attempt = attempt.saturating_add(1);
                 attempt - 1
             }
