@@ -769,11 +769,12 @@ impl EventsPage {
                 let picture = user.avatar.and_then(|id| {
                     (self.images).picture(id, size, &self.client, &self.rt, cx, |p| &mut p.images)
                 });
+                let colour = avatar::chosen_colour(&self.client, user.id);
                 div()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
-                    .child(avatar::avatar(user, picture, size))
+                    .child(avatar::avatar_in(user, picture, size, colour))
                     .child(
                         div()
                             .min_w_0()

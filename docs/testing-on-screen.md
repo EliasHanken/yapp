@@ -235,7 +235,7 @@ key escape
 | `scroll x y 300` | The wheel over that point, down; up for `-300` |
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
-| `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter |
+| `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |

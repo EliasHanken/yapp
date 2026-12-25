@@ -96,6 +96,12 @@ impl ClientHandle {
             .store(has, Ordering::Relaxed);
     }
 
+    /// Pretend you chose `colour`, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_colour(&self, colour: Option<ProfileColour>) {
+        self.shared.extras.lock().colour = colour;
+    }
+
     /// `user`'s status sentence (yours too), while it shows: they show as connected and
     /// not invisible, and its end hasn't passed. Changes arrive as
     /// [`ClientEvent::PresenceChanged`]; an end passing doesn't send one, so a view
