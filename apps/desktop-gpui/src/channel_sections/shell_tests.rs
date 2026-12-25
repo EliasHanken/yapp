@@ -1,7 +1,7 @@
 //! The channel list inside the shell: folding, Quiet, menus, the keyboard and dragging.
 //! Nothing connects, so what's asked of the server is looked at, not answered.
 
-use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
+use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use yapp_domain::{
     ChannelId, ChannelKind, ChannelMedium, Level, PasskeyId, Role, SectionId, Standing, Switch,
     Switches, UserId,
@@ -629,4 +629,23 @@ fn starting_a_room_isnt_part_of_the_last_section(cx: &mut TestAppContext) {
         gap < px(4.0),
         "without sections it follows the channels: {gap:?}"
     );
+}
+
+/// Room for a shaky hand or a trackpad, without pushing the list apart.
+#[gpui::test]
+fn the_buttons_beside_the_headings_are_24_wide_and_the_headings_stay_put(cx: &mut TestAppContext) {
+    let home = home(Role::Owner);
+    let o = home.open(cx);
+    for (heading, button) in [
+        ("heading-Channels", "new-channel"),
+        ("heading-Direct messages", "new-direct"),
+    ] {
+        let heading = o.cx.debug_bounds(heading).expect("drawn");
+        let bounds = o.cx.debug_bounds(button).expect("offered");
+        assert_eq!(bounds.size, size(px(24.0), px(24.0)), "{button}");
+        // As it was when the button was 20: 4 above and below it, and 8 after it.
+        assert_eq!(heading.size.height, px(28.0), "beside {button}");
+        let icon = point(heading.right() - px(18.0), heading.center().y);
+        assert_eq!(bounds.center(), icon, "{button}");
+    }
 }
