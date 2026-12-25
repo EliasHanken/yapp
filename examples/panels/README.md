@@ -23,6 +23,9 @@ Whole examples of a program behind a panel, to copy and change. Each is a folder
 - **[Roof](roof/panel.py)**: the wind of half a day as a chart, a countdown to when the space
   station flies over, and the newest lines of what a radio hears. All made up from the time
   alone, so it keeps no notes but who saw the station.
+- **[Shop](shop/panel.py)**: what's left on a small shop's shelf and for how long, and what sold
+  today. It only looks: ordering more is a promise to somebody outside. The shop is a pretend one,
+  and part of the program.
 
 All but the first two are in the showcase ([testing on screen](../../docs/testing-on-screen.md)).
 Football and Printers were each made as anyone makes one: from the text that YAPP gives you for

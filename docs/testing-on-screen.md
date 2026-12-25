@@ -205,8 +205,8 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   `scripts/showcase.sh break northside memory` (or `crash`, `hang`, `disk`, `deploy`, `letters`), and
   `mend northside`, or bring it back on the page. `scripts/check-northside.sh` checks all of that in a
   minute or two, in a machine of its own.
-- **Small panels** in Python: Saturday in #football and Printers in #printers, from
-  [`examples/panels`](../examples/panels). They were made as anyone makes one, so mira has them under
+- **Small panels** in Python in the other rooms, from [`examples/panels`](../examples/panels):
+  Saturday in #football, Printers in #printers, Stock in #shop and so on. They were made as anyone makes one, so mira has them under
   her own bots, and `yapp-panel` runs them.
 - **The people** are there while an app is open, about half of each place. They talk now and
   then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the

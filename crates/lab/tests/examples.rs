@@ -989,6 +989,70 @@ fn those_who_saw_the_station_are_counted() {
     assert!(ids.values().all(|id| on.contains(id)), "{on:?}");
 }
 
+/// As in the drawing: what's left of each thing, how it's doing, and what sold today.
+#[cfg(unix)]
+#[test]
+fn the_shelf_says_whats_left_and_what_sold() {
+    use yapp_protocol::panels::RowTone;
+    let page = Program::of("shop").page(&asked("time"));
+    let rows = rows_of(&page);
+    let told: Vec<_> = (rows.iter())
+        .map(|row| {
+            let title = row.title.as_deref().unwrap();
+            (title, row.value.as_deref().unwrap(), row.tone, row.bar)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("Blue mugs", "6 left", Some(RowTone::Bad), Some(8)),
+            ("Tea towels", "41 left", Some(RowTone::Good), Some(62)),
+            ("Lantern posters", "18 left", Some(RowTone::Warning), Some(30)),
+            ("Sold today", "14", None, None),
+        ]
+    );
+    let notes: Vec<_> = rows.iter().map(|row| row.note.as_deref()).collect();
+    assert_eq!(notes[..3], [Some("About 3 days, at this pace"), None, None]);
+    let more = notes[3].unwrap();
+    assert!(more.starts_with("412 kr more than last "), "{more}");
+    // Sending an order is a promise to somebody outside: it needs a person's yes, which no
+    // plain button is.
+    let presses = |block: &WidgetNode| matches!(block, WidgetNode::Button { .. });
+    assert!(!page.iter().any(presses) && rows.iter().all(|row| row.button.is_none()));
+}
+
+/// Things sell while nobody looks, and a shelf that's empty is filled again: also after a week
+/// in which the program didn't run.
+#[cfg(unix)]
+#[test]
+fn the_shelf_empties_and_is_filled_again() {
+    let shop = Program::of("shop");
+    let left = |page: &[WidgetNode]| -> Vec<String> {
+        let rows = rows_of(page).into_iter().take(3);
+        rows.map(|row| row.value.unwrap()).collect()
+    };
+    let notes = |ago: f64, mugs: i32| {
+        serde_json::json!({
+            "sold_until": seconds_now() - ago, "next": 0, "day": "2020-01-01",
+            "left": { "mugs": mugs, "towels": 41, "posters": 18 },
+            "sold": 0, "money": 0, "days": {},
+        })
+    };
+    // A towel, a poster, a towel and a mug went.
+    let step = 24.0 * 3600.0 / 14.0;
+    shop.remembers(&notes(4.5 * step, 1));
+    let page = shop.page(&asked("time"));
+    assert_eq!(left(&page), ["Sold out", "39 left", "17 left"]);
+    // Asked again a moment later nothing sold twice.
+    assert_eq!(left(&shop.page(&asked("time"))), left(&page));
+
+    shop.remembers(&notes(7.0 * 24.0 * 3600.0, 6));
+    let page = shop.page(&asked("time"));
+    let sold: u32 = rows_of(&page)[3].value.as_ref().unwrap().parse().unwrap();
+    assert!(sold <= 14, "{sold} today");
+    assert!(left(&page).iter().all(|left| left != "0 left"));
+}
+
 /// Making one can stop halfway, and the next try makes a second of the name. Whichever is
 /// listed first, the one whose program runs is shown, and the other stays as it was.
 #[sqlx::test(migrations = "../../apps/server/migrations")]

@@ -133,6 +133,7 @@ code northside code Changes Reviewer
 night-bus northside night-bus Songs Night bus
 greenhouse northside greenhouse Greenhouse Plant sitter
 roof northside roof Sky Roof station
+shop northside shop Stock Shopkeeper
 "
 
 # Run the panel in folder $1, linked before, or with what follows.
