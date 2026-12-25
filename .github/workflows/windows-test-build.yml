@@ -116,7 +116,7 @@ jobs:
           sleep 30 & echo "ps:"; ps -ww -o command= -p $! || true; echo "cmdline:"; tr '\0' ' ' </proc/$!/cmdline; echo
           set +e; for step in "up" "app bob" "up bob" "shot" "offline" "online" "down" "tasks" "reset"; do
             if [ "$step" = tasks ]; then tasklist | grep -i yapp || echo none; continue; fi
-            if [ "$step" = shot ]; then cat target/sandbox/*.pid; sleep 6
+            if [ "$step" = shot ]; then for f in target/sandbox/*.pid; do cat $f; p=$(head -1 $f); echo "cmdline $p:"; od -c /proc/$p/cmdline | head -20; cat /proc/$p/exename; echo; ps -p $p; done; sleep 1; continue
               powershell -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$env:RUNNER_TEMP\\s.png")'
               echo SHOT-BEGIN; base64 -w 200 "$RUNNER_TEMP/s.png"; echo SHOT-END; continue; fi
             echo "=== $step"; scripts/sandbox.sh $step; echo "exit $?"
