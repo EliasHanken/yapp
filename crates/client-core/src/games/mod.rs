@@ -186,11 +186,12 @@ fn now(sh: &Shared, game: GameId, now: GameNow) {
 
 /// How it goes with `game`, from its window.
 fn heard(sh: &Shared, game: GameId, news: News) {
-    change(sh, game, |playing| match news {
-        News::Opened => playing.now = GameNow::Open,
-        News::Inside(picture) => playing.picture = Some(picture),
-        News::Outside => playing.picture = None,
-    });
+    match news {
+        // Through `now`, so the seats hear that it opened.
+        News::Opened => now(sh, game, GameNow::Open),
+        News::Inside(picture) => change(sh, game, |playing| playing.picture = Some(picture)),
+        News::Outside => change(sh, game, |playing| playing.picture = None),
+    }
 }
 
 fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
