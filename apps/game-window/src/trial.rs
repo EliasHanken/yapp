@@ -66,7 +66,7 @@ pub fn limits() -> Limits {
 }
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
-/// `windows`, `watch`, `silent`, `button` (the window's own, to close it) or `quit` (as the system's menu does).
+/// `windows`, `room`, `watch`, `silent`, `button` (the window's own, to close it) or `quit` (as the system's menu does).
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
     match word {
@@ -93,6 +93,8 @@ pub fn asked(text: &str, locks: &Locks) {
             "trial windows {}",
             locks::windows_trial::on_screen()
         )),
+        #[cfg(target_os = "macos")]
+        "room" => line(&format!("trial room {}", locks::windows_trial::room())),
         #[cfg(target_os = "macos")]
         "silent" => line(&format!("trial silent {}", locks.is_silent())),
         #[cfg(target_os = "macos")]

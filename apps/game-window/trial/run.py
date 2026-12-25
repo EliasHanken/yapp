@@ -483,8 +483,10 @@ class Trial:
         said = window.wait("own-window", 5)
         time.sleep(0.5)
         out = window.value("now()")
-        self.its_own(window, "out", asked=True)
-        self.check("out: the same page in a window of its own", said and out["started"] == before["started"] and (out["width"], out["height"]) == (900, 700) and not out["hidden"], out)
+        frame = self.its_own(window, "out", asked=True)
+        # A window cut short by a low display has that much less for its page, under its title.
+        whole = out["height"] == 700 if not frame or frame["h"] > 700 else 0 < frame["h"] - out["height"] < 60
+        self.check("out: the same page in a window of its own", said and out["started"] == before["started"] and out["width"] == 900 and whole and not out["hidden"], out)
         window.page(place={"width": 200, "height": 100, "scale": 2})
         time.sleep(0.3)
         self.check("out: the app gives it no place", window.value("''+innerWidth") == 900)
@@ -515,16 +517,22 @@ class Trial:
         return [w for w in window.ask("windows") or [] if w["alpha"] > 0 and w["seen"]]
 
     def its_own(self, window, when, asked):
-        """It has one window that can be seen, and took the front only if somebody asked."""
+        """It has one window that can be seen, and took the front only if somebody asked. The
+        window's frame, if it's as it should be."""
         for _ in range(20):
             seen = self.in_sight(window)
             if seen:
                 break
             time.sleep(0.05)
-        right = len(seen) == 1 and seen[0]["alpha"] == 1 and seen[0]["w"] == 900 and 700 < seen[0]["h"] < 760
-        self.check(f"{when}: its window can be seen", right, seen)
+        # 900 by 700 and its title. Where the display hasn't that much room between the menu bar
+        # and the Dock, as GitHub's of 1024 by 768, macOS makes it as tall as there is room.
+        room = window.ask("room")
+        tall = bool(seen) and (700 < seen[0]["h"] < 760 or bool(room) and seen[0]["h"] < 760 and abs(seen[0]["h"] - room) <= 1)
+        right = len(seen) == 1 and seen[0]["alpha"] == 1 and seen[0]["w"] == 900 and tall
+        self.check(f"{when}: its window can be seen", right, (seen, f"room for {room}"))
         self.check(f"{when}: it comes to the front{'' if asked else ' only when asked'}", window.said("to-the-front") == asked, window.lines)
         self.check(f"{when}: it can be heard", window.ask("silent") is False, window.lines)
+        return seen[0] if right else None
 
     def put_away(self, place):
         """Put away before it's there: nothing happens until it's shown again."""
@@ -547,8 +555,12 @@ class Trial:
         """A page that never says it's loaded: it isn't out of sight for long, and no limit waits for it."""
         with self.window("chain", inside=place, TRIAL_TO_LOAD=2500) as window:
             time.sleep(1.5)
-            state = window.value("now()")
-            waits = not window.wait("opened", 0) and self.in_sight(window) == [] and window.ask("silent") and state["state"] == "interactive" and state["links"] > 3
+            # On a slow computer the page isn't there yet, and nothing answers for it.
+            state, end = window.value("now()"), time.perf_counter() + 10
+            while not (isinstance(state, dict) and state["links"] > 3) and time.perf_counter() < end and not window.wait("opened", 0):
+                time.sleep(0.1)
+                state = window.value("now()")
+            waits = isinstance(state, dict) and not window.wait("opened", 0) and self.in_sight(window) == [] and window.ask("silent") and state["state"] == "interactive" and state["links"] > 3
             self.check("a page that never finishes loading: unseen and silent at first", waits, (window.lines, state))
             opened = window.wait("opened", 5)
             self.check(f"then a window of its own after {opened and round(opened[0])} ms", opened and window.wait("own-window", 0) and not window.pictures, window.lines)
