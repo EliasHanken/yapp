@@ -22,21 +22,21 @@ fn ladder(names: &[&str]) -> WidgetNode {
 }
 
 /// The open panel shows `content` now.
-fn shows(o: &mut Opened<'_>, content: Vec<WidgetNode>) {
+pub(super) fn shows(o: &mut Opened<'_>, content: Vec<WidgetNode>) {
     let rev = o.shell(|s, _, _| s.panels.asked) + 10;
     answers(o, Ok(page(rev, content)));
     o.cx.run_until_parked();
 }
 
 /// A window on a panel that shows `content`.
-fn on<'a>(cx: &'a mut TestAppContext, content: Vec<WidgetNode>) -> Opened<'a> {
+pub(super) fn on<'a>(cx: &'a mut TestAppContext, content: Vec<WidgetNode>) -> Opened<'a> {
     let (mut o, _) = games(cx, &["Scores", "Thursday"]);
     open_nth(&mut o, 0);
     shows(&mut o, content);
     o
 }
 
-fn at(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
+pub(super) fn at(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
     maybe_at(o, what).unwrap_or_else(|| panic!("{what} isn't drawn"))
 }
 
@@ -46,7 +46,7 @@ fn maybe_at(o: &mut Opened<'_>, what: &str) -> Option<Bounds<Pixels>> {
 }
 
 /// What a screen reader is on.
-fn lit(o: &mut Opened<'_>) -> String {
+pub(super) fn lit(o: &mut Opened<'_>) -> String {
     let tree = a11y_tree::tree(o.cx);
     let on = tree.active.clone().or(tree.focus.clone());
     let node = tree.nodes.into_iter().find(|n| Some(&n.key) == on.as_ref());

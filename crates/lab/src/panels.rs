@@ -1,9 +1,10 @@
 //! Made-up panels for a throwaway server (`scripts/sandbox.sh panels`), to look at them in
-//! the app: a channel with good pages, one with a panel in each state that has none, and a
-//! private one to add some to, whose bots can't see it yet.
+//! the app: a channel with good pages, one with lines on them, one with a panel in each state
+//! that has none, and a private one to add some to, whose bots can't see it yet.
 //! [`bot`] answers the presses on Game night's; nothing runs behind the others.
 
 pub mod bot;
+mod lines;
 
 use anyhow::{Context as _, Result, ensure};
 use reqwest::Method;
@@ -27,6 +28,8 @@ use yapp_protocol::widgets::WidgetNode;
 use crate::api::{Api, Session};
 use crate::bots::as_asked;
 use crate::seed::password;
+
+pub use lines::LINES;
 
 /// The channel with pages to look at.
 pub const GOOD: &str = "panels";
@@ -87,6 +90,7 @@ pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result
     let fill = Fill { api, owner, place };
     fill.channel(PRIVATE, ChannelKind::Private).await?;
     fill.good_ones().await?;
+    fill.with_lines().await?;
     fill.those_without(db).await?;
     Ok(true)
 }

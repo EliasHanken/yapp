@@ -6,6 +6,7 @@
 mod adding;
 mod buttons;
 mod drawing;
+pub(crate) mod lines;
 mod looks;
 mod managing;
 mod presses;
@@ -25,6 +26,7 @@ use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::lines::LinesOn;
 use self::looks::Look;
 use self::managing::Act;
 use self::presses::{Going, Press, Pressing};
@@ -86,6 +88,8 @@ struct OpenPanel {
     kept_in_view: KeptInView,
     /// Its lists of rows, first to last.
     rows: Vec<RowList>,
+    /// Its blocks of lines, the same way.
+    lines: Vec<LinesOn>,
     /// Its page is asked for, the `n`th time one is.
     asking: Option<u64>,
     /// Something happened since: ask once more after the answer.
@@ -387,6 +391,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
+            lines: Vec::new(),
             asking: None,
             again: false,
             slow: false,

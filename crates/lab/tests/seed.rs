@@ -256,6 +256,10 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
         ],
     );
     is(
+        shown(&channel(panels::LINES)).await,
+        &[("Changes", "3"), ("Game log", "2")],
+    );
+    is(
         shown(&channel(panels::STATES)).await,
         &[
             ("Nothing sent", "nothing"),

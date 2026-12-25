@@ -320,7 +320,7 @@ pub const PANELS: &str = "panels.v1";
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
 /// Lines on panels ([`crate::lines`]). A bot finds it in `features` of `GET /v1/bot/me`: a
-/// server without it refuses a page that has them. Only the server names it so far.
+/// server without it refuses a page that has them.
 pub const LINES: &str = "lines.v1";
 
 /// The server makes an app for someone who has no manifest, and a code links the computer that
@@ -399,9 +399,7 @@ pub const FEATURES: &[&str] = &[
 ///
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
-///
-/// `lines.v1` leaves it when the app can draw them.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, LINES];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
