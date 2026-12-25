@@ -75,7 +75,8 @@ pub struct TalkingAside {
     pub refused: Option<String>,
 }
 
-/// Why you can't talk aside to those you chose. Whom you had chosen before stands.
+/// Why you can't talk aside to those you chose. Whom you had chosen before stands, but for
+/// those you left out.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AsideError {
     /// One of them can't be reached aside, as a sentence. Why isn't said. `who` if they're
@@ -212,7 +213,8 @@ impl ClientHandle {
 
     /// You hold the key, or let go of it. While you do, those you chose hear you if they can
     /// ([`talking_aside`](Self::talking_aside)), and the room doesn't; it hears you again a
-    /// moment after you let go, unless you're muted. Nothing happens if you chose nobody.
+    /// moment after you let go, unless you're muted. Nothing happens if you chose nobody; while
+    /// you're choosing the first of them, nobody hears you until they can.
     ///
     /// Only letting go ends it, not another call nor a lost connection. So say that too when
     /// the key can't be seen any more, as when the window loses the keyboard.

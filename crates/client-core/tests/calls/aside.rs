@@ -260,13 +260,60 @@ async fn nothing_goes_to_anyone_before_the_server_agreed(pool: PgPool) {
     let (app, bob) = (t.alice.app.clone(), t.bob.id);
     let asking = tokio::spawn(async move { app.talk_aside_to(&[bob]).await });
     t.shows(&[&t.bob], false).await;
-    // The key, too early, means nothing.
+    // The key, too early, goes to nobody: you believe it's for bob alone.
     t.alice.app.hold_aside(true);
+    t.alice.comes_to(t.aside(&[], true, false)).await;
+    let nobody = |now: &TalkingAside| now.held && now.to.is_empty();
+    t.alice.shows(|now| now.as_ref().is_some_and(nobody)).await;
     tokio::time::sleep(ms(300)).await;
-    assert_eq!(t.alice.times_told(), 0);
+    assert_eq!(t.alice.told(), t.aside(&[], true, false));
     t.alice.proxy.set_holding_downstream(false);
     asking.await.unwrap().unwrap();
-    t.alice.comes_to(t.aside(&[&t.bob], false, true)).await;
+    t.alice.comes_to(t.aside(&[&t.bob], true, true)).await;
+}
+
+/// The key goes down before the server says no.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_no_with_the_key_down_doesnt_open_you_to_the_room(pool: PgPool) {
+    let t = Three::new(pool).await;
+    t.bob.app.set_reachable_aside(false).await.unwrap();
+    t.alice.proxy.set_holding_downstream(true);
+    let (app, bob) = (t.alice.app.clone(), t.bob.id);
+    let asking = tokio::spawn(async move { app.talk_aside_to(&[bob]).await });
+    // Asked by then.
+    tokio::time::sleep(ms(200)).await;
+    t.alice.app.hold_aside(true);
+    t.alice.comes_to(t.aside(&[], true, false)).await;
+    t.alice.proxy.set_holding_downstream(false);
+    assert!(asking.await.unwrap().is_err());
+    tokio::time::sleep(ms(200)).await;
+    assert_eq!(
+        t.alice.told(),
+        t.aside(&[], true, false),
+        "until you let go"
+    );
+    t.alice.app.hold_aside(false);
+    t.alice.comes_to(t.aside(&[], false, false)).await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_you_take_off_hears_no_more_before_the_server_answered(pool: PgPool) {
+    let t = Three::new(pool).await;
+    let both = [t.bob.id, t.carol.id];
+    t.alice.app.talk_aside_to(&both).await.unwrap();
+    t.alice.app.hold_aside(true);
+    t.alice
+        .comes_to(t.aside(&[&t.bob, &t.carol], true, true))
+        .await;
+    t.shows(&[&t.bob, &t.carol], true).await;
+    t.alice.proxy.set_holding_downstream(true);
+    let (app, carol) = (t.alice.app.clone(), t.carol.id);
+    let asking = tokio::spawn(async move { app.talk_aside_to(&[carol]).await });
+    t.alice.comes_to(t.aside(&[&t.carol], true, true)).await;
+    assert!(!asking.is_finished(), "nothing was answered yet");
+    t.alice.proxy.set_holding_downstream(false);
+    asking.await.unwrap().unwrap();
+    t.alice.comes_to(t.aside(&[&t.carol], true, true)).await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

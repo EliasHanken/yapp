@@ -307,6 +307,23 @@ fn whom_you_took_off_stays_off_though_the_server_hasnt_answered(cx: &mut TestApp
     assert_eq!(c.toast(), None, "you took Bo off yourself");
 }
 
+/// You press it as you choose the first of them: you believe it's for them already.
+#[gpui::test]
+fn the_key_counts_while_the_server_hasnt_answered(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.sets_key(Some("f8"));
+    c.call.hold_asides_up();
+    c.picks("Bo", "Talk aside to Bo");
+    assert_eq!(c.yours(), None);
+    c.o.cx.simulate_keystrokes("f8");
+    assert!(c.is_held());
+    c.call.answer_aside(None);
+    assert!(c.is_held());
+    assert_eq!(c.to(), ["Bo"]);
+    c.o.comes_up("f8");
+    assert!(!c.is_held());
+}
+
 #[gpui::test]
 fn a_no_is_said_and_the_next_choice_goes_by_who_is_left(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);

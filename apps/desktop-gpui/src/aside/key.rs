@@ -81,11 +81,11 @@ impl Shell {
             self.aside_key_chosen(keystroke, cx);
             return true;
         }
-        // Settings may be waiting for one of its own. With nobody chosen it's a key like any
-        // other.
+        // Settings may be waiting for one of its own. With nobody chosen, nor asked
+        // for, it's a key like any other.
         let settings = self.settings_panel();
         if settings.is_some_and(|panel| panel.read(cx).waits_for_talk_key())
-            || self.client.talking_aside().is_none()
+            || self.client.talking_aside().is_none() && self.aside_wanted().is_empty()
             || !is_alone(keystroke, self.client.aside_key().as_deref())
         {
             return false;

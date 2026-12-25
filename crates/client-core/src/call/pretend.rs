@@ -243,7 +243,10 @@ impl PretendCall {
                 answered = Some(reply);
             }
             AsideWord::End => to = None,
-            AsideWord::Key => self.aside_held = self.holds_aside() && to.is_some(),
+            AsideWord::Key => {
+                let chose = to.is_some() || self.choosing.is_some();
+                self.aside_held = self.holds_aside() && chose;
+            }
         }
         self.show_aside(to);
         if let Some(reply) = answered {
