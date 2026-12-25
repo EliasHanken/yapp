@@ -122,12 +122,23 @@ pub fn what_happened(page: PanelPage, trouble: &Trouble<UserId>) -> PanelPage {
     let steps = trouble.steps.iter().enumerate();
     page.rows(steps.map(|(n, step)| {
         let row = Row::new(format!("step-{n}")).at(step.at);
+        let row = row.title(self::step(&step.what));
         match &step.what {
-            Happened::Wrong(why) => row.icon(RowIcon::Clock).title(why),
-            Happened::Did(who, what, to) => row.person(*who).title(did(*what, to.as_deref())),
-            Happened::Well => row.icon(RowIcon::Star).title("Well again"),
+            Happened::Wrong(_) => row.icon(RowIcon::Clock),
+            Happened::OnIt(who) | Happened::Did(who, ..) => row.person(*who),
+            Happened::Well => row.icon(RowIcon::Star),
         }
     }))
+}
+
+/// One step of the story, in words.
+pub(crate) fn step(what: &Happened<UserId>) -> String {
+    match what {
+        Happened::Wrong(why) => why.clone(),
+        Happened::OnIt(_) => "On it".to_owned(),
+        Happened::Did(_, what, to) => did(*what, to.as_deref()),
+        Happened::Well => "Well again".to_owned(),
+    }
 }
 
 fn did(what: What, to: Option<&str>) -> String {

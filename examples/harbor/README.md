@@ -7,7 +7,8 @@ A rented server on a tab: how busy it is, what runs on it, a restart for each pr
 for the shop, and the end of each program's log on a tab of its own. When something goes wrong, the
 bot reads that program's log and says why in one sentence, with the line that shows it, which is
 marked in the log too. If it was the new version, the button says "Go back". In the
-chat it says two things: what isn't well and why, and that it's back.
+chat it says two things: what isn't well and why, with a button to say "I'm on it", and that it's
+back.
 
 | File | What's in it |
 |---|---|

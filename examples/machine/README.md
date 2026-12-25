@@ -27,7 +27,8 @@ match machine.act(&Action::Restart(shop)).await? {
 Most of a bot that keeps a machine on a panel is the same for every machine, so it's here
 ([`keeper.rs`](src/keeper.rs)): it looks every few seconds, reads the log when something goes wrong,
 says so in the chat once and once more when it's well again, remembers what happened, and has done
-what an admin presses. If the page shows logs, it reads the end of each every few seconds
+what an admin presses. The first of the two says what else it looked at, and has an "I'm on it" for
+anyone who reads it: that only says so, and changes nothing on the machine. If the page shows logs, it reads the end of each every few seconds
 (`log_lines`, and `View::logs` for the page). A bot adds its page and how to read its logs:
 
 ```rust

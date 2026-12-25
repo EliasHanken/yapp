@@ -42,7 +42,7 @@ struct Place {
 async fn place(pool: &PgPool, story: &str) -> Place {
     // Shown only when a test fails.
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("yapp_bot=debug,yapp_server=warn")
+        .with_env_filter("yapp_bot=debug,yapp_server=warn,yapp_machine=debug")
         .with_test_writer()
         .try_init();
     let story = Story::called(story).unwrap();
@@ -341,11 +341,29 @@ impl Shown<'_> {
     }
 
     /// What the bot said in the chat so far, the oldest first.
-    async fn said(&self, me: &Session) -> Vec<String> {
+    async fn said(&self, me: &Session) -> Vec<MessageDto> {
         let path = ["v1", "channels", &self.channel, "messages"];
         let page: yapp_protocol::http::HistoryResponse = me.get(&path).await.unwrap();
         let of_bot = page.messages.into_iter().filter(|m| m.author.bot);
-        of_bot.map(|m| m.body).collect()
+        of_bot.collect()
+    }
+
+    /// Wait until the first of them is as `it` says.
+    async fn first_is(&self, me: &Session, what: &str, it: impl Fn(&str) -> bool) {
+        let mut parts = String::new();
+        let wait = async {
+            loop {
+                if let Some(first) = self.said(me).await.first() {
+                    parts = serde_json::to_string(&first.components).unwrap();
+                    if it(&parts) {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let came = tokio::time::timeout(SOON, wait).await;
+        assert!(came.is_ok(), "never {what}: {parts}");
     }
 }
 
@@ -367,6 +385,23 @@ async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPo
     game.says(&ada, "game", "Down").await;
     game.has(&ada, "It used up its memory and stopped.").await;
     game.has(&ada, "Out of memory: it has 4096 MB").await;
+
+    // The chat has why, what else the bot looked at, and a button to say who's on it. That one
+    // is for anyone.
+    let asks = |parts: &str| parts.contains("Out of memory") && parts.contains("I'm on it");
+    game.first_is(&bo, "why, and who's on it?", asks).await;
+    let fine = |parts: &str| parts.contains("Everything else on it is fine");
+    game.first_is(&bo, "the rest", fine).await;
+    let ask = InteractRequest::Button {
+        message_id: game.said(&bo).await[0].id,
+        custom_id: "on-it:minecraft".to_owned(),
+    };
+    let path = ["v1", "channels", &game.channel, "interactions"];
+    bo.send(Method::POST, &path, Some(&ask)).await.unwrap();
+    let bos = bo.user.to_string();
+    let taken = |parts: &str| parts.contains(&bos) && !parts.contains("I'm on it");
+    game.first_is(&ada, "Bo is on it", taken).await;
+    game.has(&ada, "On it").await;
 
     // Bo sees the button too, and nothing happens when Bo presses it.
     let more = "do:memory:minecraft:6";
@@ -392,11 +427,9 @@ async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPo
     tokio::time::timeout(SOON, said).await.unwrap();
     let said = game.said(&ada).await;
     assert_eq!(said.len(), 2, "{said:?}");
-    assert_eq!(said[0], "**Minecraft** is down. @ada @mira");
-    assert!(
-        said[1].starts_with("**Minecraft** is back after "),
-        "{said:?}"
-    );
+    assert_eq!(said[0].body, "**Minecraft** is down. @ada @mira");
+    let back = &said[1].body;
+    assert!(back.starts_with("**Minecraft** is back after "), "{back}");
 }
 
 #[cfg(unix)]
@@ -1007,7 +1040,12 @@ fn the_shelf_says_whats_left_and_what_sold() {
         [
             ("Blue mugs", "6 left", Some(RowTone::Bad), Some(8)),
             ("Tea towels", "41 left", Some(RowTone::Good), Some(62)),
-            ("Lantern posters", "18 left", Some(RowTone::Warning), Some(30)),
+            (
+                "Lantern posters",
+                "18 left",
+                Some(RowTone::Warning),
+                Some(30)
+            ),
             ("Sold today", "14", None, None),
         ]
     );

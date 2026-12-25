@@ -6,16 +6,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Result;
+use time::OffsetDateTime;
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
-use yapp_bot::types::UserId;
+use yapp_bot::types::{ErrorCode, UserId};
 use yapp_bot::{Bot, Client, Interaction, Message, Panel, PanelPage};
 
 use crate::action::{Action, Answer, BUTTON};
 use crate::log::Log;
 use crate::settings::Settings;
 use crate::state::{Doing, Id, Numbers, State, What};
-use crate::watch::{News, Sign, Watch};
+use crate::watch::{News, Sign, Takes, Watch};
 use crate::{Machine, chat};
 
 /// Where the bot keeps what went wrong, in its storage.
@@ -35,6 +36,10 @@ const FOLLOWS: Duration = Duration::from_secs(5);
 const DRAWS: Duration = Duration::from_secs(60);
 /// As many numbers as a chart holds.
 const POINTS: u8 = 120;
+/// An app may write only so often in a channel, and its page is written there too: wait so long,
+/// and so many times.
+const WRITE_AGAIN: Duration = Duration::from_millis(1_200);
+const WRITE_TRIES: u32 = 5;
 
 /// Whose numbers over time the page draws ([`View::used`]), and over how many minutes: 240 for
 /// an evening, 1440 for a day.
@@ -151,11 +156,16 @@ pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot
     keeper.look(&panel).await;
     tokio::spawn(keeper.clone().keep(panel.clone()));
     let bot = Bot::new(client).panel(&panel);
+    let (taken, taken_on) = (keeper.clone(), panel.clone());
+    let takes = move |interaction| {
+        let (keeper, panel) = (taken.clone(), taken_on.clone());
+        async move { keeper.take(interaction, &panel).await }
+    };
     let pressed = move |interaction| {
         let (keeper, panel) = (keeper.clone(), panel.clone());
         async move { keeper.press(interaction, &panel).await }
     };
-    Ok(bot.button(BUTTON, pressed))
+    Ok(bot.button(BUTTON, pressed).button(chat::ON_IT, takes))
 }
 
 impl Keeper {
@@ -209,7 +219,11 @@ impl Keeper {
         };
         let mut explained = false;
         for id in &puzzles {
-            explained |= self.explain(id).await;
+            if self.explain(id).await {
+                explained = true;
+                // What the chat was told already didn't say why. What's new is said below.
+                self.say_again(id).await;
+            }
         }
         changed |= explained;
         // With what's new, so that the page that says it's down ends with why.
@@ -314,14 +328,41 @@ impl Keeper {
         let Some(message) = self.in_words(news) else {
             return;
         };
+        if let News::Well(id) = news {
+            // Nobody has to be on it any more.
+            self.say_again(id).await;
+        }
+        let mut said = Vec::new();
         let places = match self.client.panels().await {
             Ok(places) => places.into_iter(),
             Err(e) => return tracing::warn!("news nobody heard, but it's on the panel: {e}"),
         };
         for place in places.filter(|place| place.panel_id == self.about.panel) {
             let channel = place.channel_id;
-            if let Err(e) = self.client.post(channel, message.clone()).await {
-                tracing::warn!(%channel, "news nobody heard, but it's on the panel: {e}");
+            let mut tries = 0;
+            let posted = loop {
+                let posted = self.client.post(channel, message.clone()).await;
+                if !too_soon(posted.as_ref().err(), &mut tries).await {
+                    break posted;
+                }
+            };
+            match posted {
+                Ok(posted) => said.push((channel, posted.id)),
+                Err(e) => {
+                    tracing::warn!(%channel, "news nobody heard, but it's on the panel: {e}");
+                }
+            }
+        }
+        if let News::Wrong(id) = news {
+            let taken = {
+                let mut now = self.now();
+                now.watch.told(id, said);
+                now.watch.trouble(id).is_some_and(|t| t.on_it.is_some())
+            };
+            self.remember().await;
+            if taken {
+                // Somebody was quicker than this could write down where the button is.
+                self.say_again(id).await;
             }
         }
     }
@@ -332,9 +373,70 @@ impl Keeper {
         let name = &now.state.as_ref()?.program(id)?.name;
         let trouble = now.watch.trouble(id)?;
         Some(match news {
-            News::Wrong(_) => chat::wrong(name, trouble, &now.settings.admins),
+            News::Wrong(_) => chat::wrong(id, name, trouble, &now.settings.admins),
             News::Well(_) => chat::well(name, trouble),
         })
+    }
+
+    /// Change what the chat was told of `program`'s trouble to how it is now, in its place.
+    async fn say_again(&self, program: &Id) {
+        let said = self.now().watch.trouble(program).map(|t| t.said.clone());
+        for (channel, id) in said.into_iter().flatten() {
+            let mut tries = 0;
+            let changed = loop {
+                // As it is now, also if this had to wait.
+                let Some(message) = self.in_words(&News::Wrong(program.clone())) else {
+                    return;
+                };
+                let changed = self.client.edit(channel, id, message).await;
+                if !too_soon(changed.as_ref().err(), &mut tries).await {
+                    break changed;
+                }
+            };
+            if let Err(e) = changed {
+                tracing::warn!(%channel, "the chat still says how it was: {e}");
+            }
+        }
+    }
+
+    /// "I'm on it": it changes nothing on the machine, so anyone who reads it may say so.
+    async fn take(&self, pressed: Interaction, panel: &Panel) -> yapp_bot::Result<()> {
+        let (who, at) = (pressed.user().id, OffsetDateTime::now_utc());
+        let takes = match pressed.custom_data().parse::<Id>() {
+            Ok(program) => {
+                let mut now = self.now();
+                // A message may be about something from before. If it isn't known yet where this
+                // was said, it was said just now.
+                let still = now.watch.trouble(&program).is_some_and(|trouble| {
+                    let on = |(_, id): &(_, _)| Some(*id) == pressed.message_id();
+                    trouble.said.is_empty() || trouble.said.iter().any(on)
+                });
+                match still {
+                    true => now.watch.takes(&program, who, at),
+                    false => Takes::Over,
+                }
+            }
+            Err(_) => Takes::Over,
+        };
+        match takes {
+            Takes::Yours => {
+                self.remember().await;
+                if let Ok(program) = pressed.custom_data().parse() {
+                    self.say_again(&program).await;
+                }
+                panel.changed_everywhere();
+                pressed.ack().await
+            }
+            Takes::Theirs(_) => {
+                let quicker =
+                    "Somebody was quicker: the message says who. Two can look, of course.";
+                pressed.reply_private(quicker).await
+            }
+            Takes::Over => {
+                let over = "That's over already. Thank you all the same!";
+                pressed.reply_private(over).await
+            }
+        }
     }
 
     async fn find_admins(&self) -> yapp_bot::Result<()> {
@@ -417,6 +519,17 @@ fn already(doing: &Doing) -> String {
         What::Back => format!("It's going back to {to} already."),
         What::Unknown => "Something is being done with it already.".to_owned(),
     }
+}
+
+/// Whether something wasn't written because it came too soon after something else. Then this
+/// waited, and it's worth another try.
+async fn too_soon(why: Option<&yapp_bot::Error>, tries: &mut u32) -> bool {
+    *tries += 1;
+    let again = *tries < WRITE_TRIES && why.is_some_and(|e| e.is(ErrorCode::RateLimited));
+    if again {
+        tokio::time::sleep(WRITE_AGAIN).await;
+    }
+    again
 }
 
 #[cfg(test)]

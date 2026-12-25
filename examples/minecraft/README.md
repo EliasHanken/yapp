@@ -6,8 +6,9 @@ point a copy at a real server, read [What to watch](#what-to-watch).
 A game server on a tab: who plays, how full its memory is, when it was last backed up, and the end
 of its log, which follows what the game writes every few seconds. When it goes down, the bot says
 why in one sentence, and the line that shows it is marked in the log. An admin
-presses, it's back, and the page tells what happened. In the chat it says two things: that it's down
-and why, and that it's back.
+presses, it's back, and the page tells what happened. In the chat it says two things: that it's down,
+why, and what else it looked at, with a button to say "I'm on it"; and that it's back, with what
+happened when.
 
 It isn't Minecraft and it isn't from its makers: it's a small bot that works for any game server.
 
