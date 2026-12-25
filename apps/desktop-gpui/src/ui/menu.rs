@@ -380,6 +380,7 @@ impl Menu<Action> {
         let rooms: Vec<_> = (0..self.entries.len())
             .map(|i| row::room(&self.entries, i, c.line))
             .collect();
+        let name = self.name.clone();
         let entries = self.entries.into_iter().zip(ids).zip(rooms).enumerate();
         let drawn = entries.map(|(i, ((entry, id), room))| {
             let look = Look {
@@ -391,7 +392,11 @@ impl Menu<Action> {
                 // Drawn with the row after it.
                 Entry::Separator => return div().flex_none().into_any_element(),
                 Entry::Note(text, color) => {
+                    // The menu's own name is said already.
+                    let says_more = text != name;
                     let words = div()
+                        .id(SharedString::from(format!("{id}-note")))
+                        .when(says_more, |d| d.role(Role::Label).aria_label(text.clone()))
                         .px(Theme::space(2))
                         .py(px(4.0))
                         .text_size(px(t.size.caption))

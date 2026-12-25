@@ -14,9 +14,9 @@ pub(super) enum Step {
     Appearance(Appearance),
     /// `open #general`.
     Open(String),
-    /// `call 9`, `call 4 cameras share`: a made-up call in the open voice room or
-    /// conversation, of that many people with you; with every other camera on, and with a
-    /// share of your own.
+    /// `call 9`, `call 4 cameras share weak`: a made-up call in the open voice room or
+    /// conversation, of that many people with you; with every other camera on, with a
+    /// share of your own, and with some whose connection isn't good.
     Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
@@ -57,6 +57,7 @@ pub(super) struct MadeUpCall {
     pub people: usize,
     pub cameras: bool,
     pub share: bool,
+    pub weak: bool,
 }
 
 /// More than a call holds.
@@ -151,8 +152,7 @@ fn step(line: &str) -> Result<Step, String> {
 }
 
 fn call(text: &str) -> Result<MadeUpCall, String> {
-    let how =
-        || format!("call is `call 9`, with `cameras` or `share` after it: 1 to {MOST_PEOPLE}");
+    let how = || format!("call is `call 9`, and `cameras`, `share` or `weak`: 1 to {MOST_PEOPLE}");
     let mut words = text.split_whitespace();
     let people = words.next().and_then(|n| n.parse().ok());
     let people = people.filter(|n| (1..=MOST_PEOPLE).contains(n));
@@ -160,11 +160,13 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         people: people.ok_or_else(how)?,
         cameras: false,
         share: false,
+        weak: false,
     };
     for word in words {
         match word {
             "cameras" => call.cameras = true,
             "share" => call.share = true,
+            "weak" => call.weak = true,
             _ => return Err(how()),
         }
     }

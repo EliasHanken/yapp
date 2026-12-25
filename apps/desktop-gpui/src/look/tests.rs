@@ -45,16 +45,18 @@ fn the_mouse_goes_to_a_point_or_to_what_the_code_named() {
 
 #[test]
 fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
-    let call = |people, cameras, share| {
+    let call = |people, cameras, share, weak| {
         Ok(Step::Call(MadeUpCall {
             people,
             cameras,
             share,
+            weak,
         }))
     };
-    assert_eq!(one("call 9"), call(9, false, false));
-    assert_eq!(one("call 4 share cameras"), call(4, true, true));
-    assert_eq!(one("call 25 cameras"), call(25, true, false));
+    assert_eq!(one("call 9"), call(9, false, false, false));
+    assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
+    assert_eq!(one("call 25 cameras"), call(25, true, false, false));
+    assert_eq!(one("call 6 weak"), call(6, false, false, true));
     for wrong in ["call", "call 0", "call 100", "call nine", "call 4 loudly"] {
         let said = one(wrong).expect_err(wrong);
         assert!(said.contains("call is `call 9`"), "{wrong}: {said}");
