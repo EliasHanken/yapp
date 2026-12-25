@@ -1,5 +1,6 @@
-//! Made-up people in a call, for practising a server update (scripts/lab/update.sh): each says
-//! a tone, and the log says when their app lost the server, the call or somebody's voice. No
+//! Made-up people in a call, for practising a server update (scripts/lab/update.sh) and bad
+//! internet (scripts/lab/internet.sh): each says a tone, and the log says when their app lost
+//! the server, the call or somebody's voice, and once a second how good the call is. No
 //! microphone and no speakers.
 //!
 //! It's built again inside the older release's tree, to be that release's app: so it uses
@@ -52,6 +53,9 @@ const FRAMES: u32 = 10;
 struct Ear {
     frames: u32,
     ups: u32,
+    /// The last sample, as it may go up between two frames: always there, if the tone happens
+    /// to lie that way.
+    last: i16,
 }
 
 impl Ear {
@@ -61,13 +65,15 @@ impl Ear {
             *self = Ear::default();
             return None;
         }
-        let ups = samples.windows(2).filter(|s| s[0] < 0 && s[1] >= 0);
-        self.ups += ups.count() as u32;
+        for sample in samples {
+            self.ups += u32::from(self.last < 0 && *sample >= 0);
+            self.last = *sample;
+        }
         self.frames += 1;
         if self.frames < FRAMES {
             return None;
         }
-        let Ear { ups, frames } = std::mem::take(self);
+        let Ear { ups, frames, .. } = std::mem::take(self);
         Some((ups * 100 / frames + 50) / 100 * 100)
     }
 }
@@ -123,6 +129,25 @@ impl Person {
             tell(&self.name, &format!("{what} {now}"));
             self.told.insert(what, now);
         }
+    }
+
+    /// How good the call is, as the app measures it: what's lost of what they hear, in
+    /// percent, how long it waits in the jitter buffer and the way to the server and back, in
+    /// ms, and what the app calls that.
+    fn measure(&self) {
+        let Some(stats) = self.client.call_stats() else {
+            return;
+        };
+        let ms = |time: Option<Duration>| time.map_or(-1, |time| time.as_millis() as i64);
+        let quality = stats.quality().map(|quality| format!("{quality:?}"));
+        let what = format!(
+            "measures {:.1} {} {} {}",
+            stats.received.loss.unwrap_or(0.0) * 100.0,
+            ms(stats.received.jitter_buffer),
+            ms(stats.round_trip),
+            quality.as_deref().unwrap_or("-"),
+        );
+        tell(&self.name, &what);
     }
 
     fn look(&mut self) {
@@ -192,9 +217,14 @@ async fn main() {
         people.push((person, channel, how));
     }
     let mut again = false;
+    let mut measured = Instant::now();
     while !folder.join("end").exists() {
         for (person, ..) in &mut people {
             person.look();
+        }
+        if measured.elapsed() >= Duration::from_secs(1) {
+            measured = Instant::now();
+            people.iter().for_each(|(person, ..)| person.measure());
         }
         if !again && folder.join("again").exists() {
             again = true;
