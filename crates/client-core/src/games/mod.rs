@@ -7,6 +7,7 @@
 
 pub(crate) mod seats;
 mod stores;
+pub mod talk;
 mod window;
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,7 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
+use talk::Ears;
 pub use window::GameWindow;
 use window::{Asked, Asks, News};
 
@@ -82,6 +84,8 @@ struct Held {
     /// `None` until the server said.
     list: Option<Listed>,
     plays: HashMap<GameId, Playing>,
+    /// The tables games talk at. `None`: nobody is at any yet.
+    tables: Option<Arc<dyn talk::Tables>>,
 }
 
 #[derive(Clone)]
@@ -111,6 +115,8 @@ struct Playing {
     /// Whether it was last asked to be inside the app, and its picture while it is.
     wanted_inside: bool,
     picture: Option<PictureId>,
+    /// Its page doesn't answer, and somebody is asked whether to wait or to close it.
+    busy: bool,
     asks: Asks,
     task: Option<JoinHandle<()>>,
 }
@@ -180,6 +186,7 @@ fn now(sh: &Shared, game: GameId, now: GameNow) {
         playing.now = now;
         if !now.is_on() {
             playing.picture = None;
+            playing.busy = false;
         }
     });
 }
@@ -191,6 +198,7 @@ fn heard(sh: &Shared, game: GameId, news: News) {
         News::Opened => now(sh, game, GameNow::Open),
         News::Inside(picture) => change(sh, game, |playing| playing.picture = Some(picture)),
         News::Outside => change(sh, game, |playing| playing.picture = None),
+        News::Busy(busy) => change(sh, game, |playing| playing.busy = busy),
     }
 }
 
@@ -200,9 +208,9 @@ fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
         let Some(playing) = held.plays.get_mut(&game) else {
             return;
         };
-        let before = (playing.now, playing.shown());
+        let before = (playing.now, playing.shown(), playing.busy);
         to(playing);
-        before != (playing.now, playing.shown())
+        before != (playing.now, playing.shown(), playing.busy)
     };
     if changed {
         let _ = sh.events.send(ClientEvent::GameNowChanged { game });
@@ -236,6 +244,7 @@ async fn play(
     game: &GameDto,
     inside: Option<Place>,
     mut asks: Asked,
+    ears: Ears,
 ) -> GameNow {
     let dir = games_dir(&sh.cache_path, sh.user.id);
     let package = tokio::select! {
@@ -269,7 +278,11 @@ async fn play(
             stores: window.stores(),
             inside,
         });
-        window::run(&window.program, &start, Some(file), asks, news).await
+        // Only now, with its window about to be there, is the game at a table.
+        let tables = sh.games.lock().tables.clone();
+        let tables = tables.unwrap_or_else(|| Arc::new(talk::Nobody));
+        let mut table = tables.open(game.id, ears);
+        window::run(&window.program, &start, Some(file), asks, news, &mut *table).await
     };
     let end = match running.await {
         Ok(end) => end,
@@ -324,6 +337,16 @@ impl ClientHandle {
         held.plays.get(&game).map(|p| p.now).unwrap_or_default()
     }
 
+    /// Whether the page of `game` doesn't answer, and somebody should be asked whether to
+    /// wait for it or to close it ([`Self::stop_game`]). A game in a window of its own asks
+    /// there too; one inside the app can only be asked about here. Waiting needs no word: one
+    /// that never answers is [`GameStop::Stuck`] after three minutes.
+    /// [`ClientEvent::GameNowChanged`] says when that changes.
+    pub fn game_is_busy(&self, game: GameId) -> bool {
+        let held = self.shared.games.lock();
+        held.plays.get(&game).is_some_and(|playing| playing.busy)
+    }
+
     /// The picture of `game`, while it's inside the app: for the system to show, and to be
     /// written down nowhere. `None` when the game has a window of its own, or isn't there.
     /// [`ClientEvent::GameNowChanged`] says when that changes.
@@ -369,10 +392,11 @@ impl ClientHandle {
         let game = found.ok_or(ClientError::NotFound)?;
         let (asks, asked) = window::asks();
         let id = game.id;
+        let ears = Ears::of(asks.clone());
         // The lock is held until the task is written down: it can't end before that.
         let task = crate::spawning::spawn(async move {
             let end = tokio::select! {
-                end = play(&sh, &window, &game, inside, asked) => end,
+                end = play(&sh, &window, &game, inside, asked, ears) => end,
                 // Dropped, the window's process is ended.
                 () = sh.cancel.cancelled() => GameNow::Closed,
             };
@@ -384,6 +408,7 @@ impl ClientHandle {
                 now: GameNow::Fetching,
                 wanted_inside: inside.is_some(),
                 picture: None,
+                busy: false,
                 asks,
                 task: Some(task),
             },
@@ -460,6 +485,12 @@ impl ClientHandle {
         let _ = self.shared.events.send(ClientEvent::GamesChanged);
     }
 
+    /// The tables games talk at from now on, for those that open after this.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_tables(&self, tables: Arc<dyn talk::Tables>) {
+        self.shared.games.lock().tables = Some(tables);
+    }
+
     /// Pretend it goes so with `game`, without a window.
     #[cfg(feature = "testing")]
     pub fn pretend_game_now(&self, game: GameId, now: GameNow) {
@@ -468,6 +499,7 @@ impl ClientHandle {
             now,
             wanted_inside: false,
             picture: None,
+            busy: false,
             asks,
             task: None,
         };

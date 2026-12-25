@@ -31,10 +31,14 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    and so are the system's own ways to hand a page's words on: its menu, Services, Look Up, dragging out.
    A system gets games once the window has attacked itself there (`apps/game-window/trial`, which CI runs on
    Windows, macOS 15 and macOS 26). So far that's the Mac, from macOS 15 on.
-5. **The window knows nothing of the person.** It gets no token, no name and no folder but the game's own, and a clean
-   environment. All it needs comes over a pipe from the app, the package too: any program can read another's
-   arguments. The same pipe says Show and Stop, and hands over the picture, the keys and the pointer of a game inside
-   the app. The window ends with it, once the game's last save is written.
+5. **The window knows nothing of the person by itself.** It gets no token, no name and no folder but the game's own,
+   and a clean environment. All it needs comes over a pipe from the app, the package too: any program can read
+   another's arguments. The same pipe says Show and Stop, and hands over the picture, the keys and the pointer of a
+   game inside the app. **The page may say and hear messages through that pipe** (`yapp` in the page,
+   [the plan](../plans/2026-12-25-networked-games.md)), one line at a time, under a word of their own, limited in
+   length and number by the window and again by the app. It never learns an address or an account's id. Of people at
+   its table it may know a seat, a name and a picture, and where the game has a program, never more than that program
+   was given. The window ends with the pipe, once the game's last save is written.
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.

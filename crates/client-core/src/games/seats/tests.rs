@@ -562,6 +562,7 @@ impl Here {
             now,
             wanted_inside: false,
             picture: None,
+            busy: false,
             asks,
             task: None,
         };
