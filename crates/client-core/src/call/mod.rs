@@ -528,10 +528,12 @@ impl CallEvents {
 /// after [`CallError::Devices`] ([`CallState::NoDevices`]).
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
-    /// The media server couldn't be reached, turned the pass down, or the connection
-    /// failed partway.
+    /// The media server couldn't be reached, or the connection failed partway.
     #[error("couldn't connect to the media server: {0}")]
     Connect(String),
+    /// The media server is there and turned the pass down: another may do.
+    #[error("the media server refused the pass: {0}")]
+    PassRefused(String),
     /// The microphone or speakers couldn't be opened.
     #[error("couldn't open the microphone or speakers: {0}")]
     Devices(String),
