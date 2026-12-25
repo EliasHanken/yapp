@@ -67,7 +67,8 @@ pub(super) fn printers(now: OffsetDateTime) -> Vec<WidgetNode> {
 }
 
 /// What charts may have to show: one line that comes near its limit, a curve that climbs into
-/// it, a gap, bars, and three lines at once. The numbers are made up.
+/// it, a gap, bars, three lines at once, and numbers too long to stand beside it whole. The
+/// numbers are made up.
 pub(super) fn greenhouse(now: OffsetDateTime) -> Vec<WidgetNode> {
     let whole = |values: &mut dyn Iterator<Item = i64>| -> Vec<Option<Number>> {
         values.map(|v| Some(v.into())).collect()
@@ -111,6 +112,8 @@ pub(super) fn greenhouse(now: OffsetDateTime) -> Vec<WidgetNode> {
             label: label.into(),
         })
     };
+    let lake =
+        whole(&mut (0..30).map(|i| 181_250_000_000 + i * 1_900_000_000 + wobble(i) * 400_000_000));
     let came = [8, 11, 9, 12, 7, 0, 10, 13, 12, 9, 11, 12];
     let came = whole(&mut came.into_iter());
     let charts = [
@@ -147,6 +150,15 @@ pub(super) fn greenhouse(now: OffsetDateTime) -> Vec<WidgetNode> {
                     bed("Cabin", 40, 62),
                     bed("Shed", 70, 33),
                 ],
+            )
+        },
+        Chart {
+            limit: limit(250_000_000_000, "The lake is full"),
+            ..chart(
+                "Water in the lake",
+                Some("litres"),
+                86_400,
+                one("Lake", lake),
             )
         },
     ];
