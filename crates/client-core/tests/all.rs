@@ -57,6 +57,7 @@ mod profile_extras;
 mod profiles;
 mod reactions;
 mod reading;
+mod recent_picks;
 mod recovery;
 mod reminders;
 mod renewing;

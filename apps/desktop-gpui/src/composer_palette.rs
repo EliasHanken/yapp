@@ -311,6 +311,8 @@ impl Shell {
             PaletteOutcome::Unhandled => {}
             PaletteOutcome::Close => self.close_actions(window, cx),
             PaletteOutcome::Run(action) | PaletteOutcome::Fill(action) => {
+                // The model noted the pick.
+                self.keep_picks();
                 let Some(open) = self.actions.as_ref() else {
                     return;
                 };
@@ -945,8 +947,11 @@ mod tests {
 
     use gpui::{FocusHandle, Render, TestAppContext};
 
+    use yapp_domain::Role;
+
     use super::*;
     use crate::shell::SwitchWorkspace;
+    use crate::shell_fixture::{self, Opened};
 
     /// The shell's keys around the palette's, focus inside the palette.
     struct Nested {
@@ -992,6 +997,61 @@ mod tests {
         cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
         cx.simulate_keystrokes("cmd-2 cmd-4 up");
         assert_eq!(*heard.borrow(), ["scope 2", "workspace 3", "up"]);
+    }
+
+    /// The keys of `recents`, newest first.
+    fn keys(recents: &yapp_client_core::composer::Recents) -> Vec<String> {
+        recents.iter().map(|k| k.as_str().to_owned()).collect()
+    }
+
+    /// Picks something with `pick`, then opens the shell anew, as a restart does: the pick,
+    /// whose key ends in `picked`, is the newest there.
+    fn is_newest_after_a_restart(
+        cx: &mut TestAppContext,
+        picked: &str,
+        pick: impl FnOnce(&mut Opened<'_>),
+    ) {
+        let club = shell_fixture::workspace("Club", Role::Member, &["general"]);
+        let mut o = shell_fixture::open(cx, vec![club], Vec::new());
+        let client = o.shell(|s, _, _| s.client.clone());
+        pick(&mut o);
+        let newest = o.shell(|s, _, _| keys(&s.suggestion_recents).first().cloned());
+        let newest = newest.expect("something was picked");
+        assert!(newest.ends_with(picked), "{newest}");
+
+        let written = o.until(|_| keys(&client.recent_picks()).first() == Some(&newest));
+        assert!(written, "{newest} is kept");
+        let jobs = crate::job::Jobs::on(o.rt.handle());
+        let next = o.cx.update(|window, cx| {
+            cx.new(|cx| Shell::new(jobs, client, false, None, Rc::default(), window, cx))
+        });
+        let after = next.read_with(o.cx, |s, _| keys(&s.suggestion_recents));
+        assert_eq!(after.first(), Some(&newest));
+    }
+
+    #[gpui::test]
+    fn a_pick_in_the_palette_is_remembered_after_a_restart(cx: &mut TestAppContext) {
+        is_newest_after_a_restart(cx, ":mention", |o| {
+            o.shell(|s, window, cx| s.toggle_actions(window, cx));
+            o.cx.simulate_input("mention");
+            o.cx.simulate_keystrokes("enter");
+        });
+    }
+
+    #[gpui::test]
+    fn an_emoji_picked_while_writing_is_remembered_after_a_restart(cx: &mut TestAppContext) {
+        is_newest_after_a_restart(cx, ":🍕", |o| {
+            o.cx.simulate_input(":pizza");
+            o.cx.simulate_keystrokes("tab");
+        });
+    }
+
+    #[gpui::test]
+    fn a_command_picked_while_writing_is_remembered_after_a_restart(cx: &mut TestAppContext) {
+        is_newest_after_a_restart(cx, ":poll", |o| {
+            o.cx.simulate_input("/pol");
+            o.cx.simulate_keystrokes("tab");
+        });
     }
 
     /// The list's children are each group's label, then its actions: arrowing to an
