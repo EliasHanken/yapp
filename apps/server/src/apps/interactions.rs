@@ -332,7 +332,8 @@ pub async fn answer(
         let mut conn = state.pool.acquire().await?;
         authz::ensure_can_post(&mut conn, bot.user.id, channel).await?;
         // Only widgets and panels come under this scope.
-        if scope == Scope::Widgets && !may_start(&mut conn, person, channel).await? {
+        let may_say = scope != Scope::Widgets || may_start(&mut conn, person, channel).await?;
+        if !may_say || !may_act_still(&mut conn, person, channel).await? {
             return Err(AppError::PrivateOnly);
         }
     }
@@ -341,8 +342,12 @@ pub async fn answer(
         true => reply.only_to_the_person(),
         false => reply,
     };
-    if matches!(reply, Reply::OnlyTo(_)) && !reads(state, person, channel).await? {
-        return Err(AppError::NotFound);
+    if let Reply::OnlyTo(_) = reply {
+        let both =
+            reads(state, bot.user.id, channel).await? && reads(state, person, channel).await?;
+        if !both {
+            return Err(AppError::NotFound);
+        }
     }
     let claimed: Option<bool> = sqlx::query_scalar(
         "UPDATE app_interactions SET answered_at = now() \
@@ -461,6 +466,23 @@ async fn may_start(
 ) -> Result<bool, AppError> {
     let may = authz::uses(conn, person, channel).await?;
     Ok(may.is_some_and(|may| may.has(ChannelUse::Commands)))
+}
+
+/// Whether `person` may still do in `channel` what they could when they used the app: an
+/// answer can come two minutes later. Removed, banned or timed out since, they may not.
+async fn may_act_still(
+    conn: &mut PgConnection,
+    person: UserId,
+    channel: ChannelId,
+) -> Result<bool, AppError> {
+    if !authz::can_read(conn, person, channel).await? {
+        return Ok(false);
+    }
+    match crate::peace::ensure_may_act(conn, person, channel).await {
+        Ok(()) => Ok(true),
+        Err(AppError::TimedOut(_) | AppError::Forbidden | AppError::RulesNotAccepted) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 async fn reads(state: &AppState, person: UserId, channel: ChannelId) -> Result<bool, AppError> {

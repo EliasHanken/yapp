@@ -394,8 +394,12 @@ and answers it once, within 3 seconds, or within two minutes if it says so first
     with the seconds left, and the app says that the bot is working on it. An app from
     before says after its 4 seconds that the bot didn't answer, and shows the answer when it
     comes. `GET /v1/bot/me` lists `answer.later.v1` in `features`; a server from before
-    answers `400`, and the bot has its 3 seconds as ever. What a person may do is asked
-    again when the answer comes, not when `later` was said.
+    answers `400`, and the bot has its 3 seconds as ever. When the
+    answer comes, a message in the channel is refused (`private_only`) if the person can't
+    read the channel by then or may not act there: removed, banned or timed out since. The
+    right to use commands isn't asked again for a command or a message's button, only for a
+    widget's or a panel's (section 8). An answer only for them needs both them and the bot to
+    read the channel.
   - `{"body": "…", "components": [...]}` posts a message in the channel as the bot.
     Posting is posting: it needs `messages:write` (and components `commands`) whatever
     the interaction came under, and the bot must be able to post there.

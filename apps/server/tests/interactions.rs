@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, InteractionId};
+use yapp_domain::{ChannelId, InteractionId, UserId};
 use yapp_protocol::apps::InstallAppResponse;
 use yapp_protocol::bot::BotMessageDto;
 use yapp_protocol::events::{Event, EventEnvelope};
@@ -1605,4 +1605,68 @@ async fn an_interaction_being_worked_on_isnt_sent_again(pool: PgPool) {
     assert_eq!(next_interaction(&mut bot).await.interaction_id, second);
     let r = c.answer(&poll.token, id, json!({})).await;
     assert_eq!(r.status(), StatusCode::OK, "and may still be answered");
+}
+
+/// Two minutes are long: whoever used the app may be timed out or gone by then, and the bot
+/// out of the channel.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_answer_is_said_only_if_it_still_may_be(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let later = json!({ "later": true });
+    let everyone = json!({ "body": "Counted, everyone" });
+    let only_you = json!({ "body": "Counted", "ephemeral": true });
+
+    // Timed out since: nothing in the channel for them, but they may read their answer.
+    let id = c.used(&bob, &poll, "poll").await;
+    let r = c.answer(&poll.token, id, later.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let path = format!("/v1/workspaces/{}/timeouts/{}", c.s.ws_a, c.s.bob);
+    let r = c.http.put(c.url(&path)).bearer_auth(&alice);
+    let r = r.json(&json!({ "minutes": 5 })).send().await.unwrap();
+    assert!(r.status().is_success());
+    let r = c.answer(&poll.token, id, everyone.clone()).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "private_only");
+    assert!(c.history(&alice, c.s.a_general).await.is_empty());
+    let r = c.answer(&poll.token, id, only_you.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // A private channel, which whoever asked or the bot was taken out of since.
+    let (private, bot) = (c.s.a_private, poll.installation.bot.id);
+    let joins = "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) \
+                 ON CONFLICT DO NOTHING";
+    let leaves = "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2";
+    let set = async |what: &'static str, who: UserId| {
+        let done = sqlx::query(what)
+            .bind(private.as_uuid())
+            .bind(who.as_uuid());
+        done.execute(&c.pool).await.unwrap();
+    };
+    for (gone, answer) in [
+        (bot, only_you.clone()),
+        (c.s.alice, only_you),
+        (c.s.alice, everyone),
+    ] {
+        set(joins, bot).await;
+        set(joins, c.s.alice).await;
+        let r = c.use_command(&alice, private, &poll, "poll", "").await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        let id = r.json::<InteractResponse>().await.unwrap();
+        let id = id.interaction_id;
+        let r = c.answer(&poll.token, id, later.clone()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        set(leaves, gone).await;
+        let r = c.answer(&poll.token, id, answer.clone()).await;
+        assert!(r.status().is_client_error(), "{answer} after {gone} left");
+    }
+    let said: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE channel_id = $1")
+        .bind(private.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(said, 0);
 }

@@ -520,7 +520,7 @@ impl<'a, S: Server> Keeper<'a, S> {
             Err(why) => {
                 tracing::warn!(panel = panel.id(), %channel, %why, "a panel's page wasn't drawn");
                 match why {
-                    NotDrawn::Failed(e) if is_trouble(&e) => {
+                    NotDrawn::Failed(e) if e.is_trouble() => {
                         let before = draw.number <= self.draws_before;
                         place.wait_until(if before { now } else { now + TRY_AGAIN });
                     }
@@ -609,7 +609,7 @@ impl<'a, S: Server> Keeper<'a, S> {
                         _ if place.server_failed.is_some_and(|then| then < self.through) => {
                             place.wait(now);
                         }
-                        _ if is_trouble(&e) => {
+                        _ if e.is_trouble() => {
                             self.away = Some(now + AWAY);
                             place.server_failed = Some(self.through);
                             place.due = Some(now);
@@ -641,11 +641,6 @@ fn unknown_panel(id: &str, panels: &[Panel]) -> String {
          manifest (yapp-app.toml).",
         drawn.join(" and ")
     )
-}
-
-/// The server can't be reached or fails, whatever it's asked.
-fn is_trouble(e: &Error) -> bool {
-    matches!(e, Error::Network(_) | Error::Api { status: 500.., .. })
 }
 
 /// How long the server said to wait, if it did.

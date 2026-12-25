@@ -46,10 +46,11 @@ pub enum Error {
     /// pressed alone, so there's no message. Return it from the handler: that's fine.
     #[error("this panel is being tried: only the person who pressed saw the answer")]
     OnlyTried,
-    /// Whoever pressed may look at the widget or panel, but only some roles may start things in that
-    /// channel. So nothing was posted, and they were told so privately. Return it from the
-    /// handler: that's fine. [`crate::Interaction::private_only`] says it before.
-    #[error("whoever pressed may not start things in this channel: only they were told")]
+    /// Whoever used the bot may not start things in that channel: their role doesn't let them
+    /// press this widget or panel for everyone, or they were timed out or left since. So
+    /// nothing was posted, and they were told so privately. Return it from the handler: that's
+    /// fine. [`crate::Interaction::private_only`] says the first before.
+    #[error("whoever used the bot may not start things in this channel: only they were told")]
     PrivateOnly,
     /// The server sent something this SDK can't read.
     #[error("unexpected answer from the server: {0}")]
@@ -60,6 +61,11 @@ impl Error {
     /// Whether the server said `code`.
     pub fn is(&self, code: ErrorCode) -> bool {
         matches!(self, Error::Api { code: c, .. } if *c == code)
+    }
+
+    /// The server can't be reached or fails, whatever it's asked.
+    pub(crate) fn is_trouble(&self) -> bool {
+        matches!(self, Error::Network(_) | Error::Api { status: 500.., .. })
     }
 }
 

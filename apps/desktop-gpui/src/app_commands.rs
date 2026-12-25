@@ -140,6 +140,11 @@ fn is_command(text: &str) -> bool {
     after.is_some_and(|rest| !rest.starts_with(|c: char| c == '/' || c.is_whitespace()))
 }
 
+/// What's said while `bot` needs longer than its first seconds.
+pub(crate) fn working_line(bot: &str) -> String {
+    format!("{bot} is working on it…")
+}
+
 impl Shell {
     /// `target`'s draft changed. As it becomes a command, look which there are now:
     /// apps come and go while a channel is open, and nothing says so.
@@ -542,11 +547,9 @@ impl Shell {
             .interaction(&InteractionTarget::Command { channel })?;
         let c = self.theme.colors;
         let (glyph, tone, line) = match shown.state {
-            InteractionState::Waiting if shown.at_work => (
-                Icon::Pending,
-                c.muted,
-                format!("{} is working on it…", shown.bot),
-            ),
+            InteractionState::Waiting if shown.at_work => {
+                (Icon::Pending, c.muted, working_line(&shown.bot))
+            }
             InteractionState::Waiting => (
                 Icon::Pending,
                 c.muted,

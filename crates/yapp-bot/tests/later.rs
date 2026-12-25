@@ -17,8 +17,20 @@ use yapp_bot::{Bot, BotToken, Client, Dispatched, Error};
 /// What the bot said, each with the time since the start.
 type Said = Arc<Mutex<Vec<Value>>>;
 
-/// A server that takes every answer; `knows_later`, or is from before.
-async fn server(knows_later: bool) -> (Client, Said) {
+/// How a server takes `later`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Later,
+    /// It's from before.
+    Nothing,
+    /// It takes its time to say so.
+    LaterSlowly(Duration),
+    /// What it says the first time gets lost.
+    LaterButLosesIt,
+}
+
+/// A server that takes every answer.
+async fn server(takes: Takes) -> (Client, Said) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let said = Said::default();
@@ -39,8 +51,15 @@ async fn server(knows_later: bool) -> (Client, Said) {
                     }
                 };
                 let later = body["later"] == true;
+                let first = !log.lock().unwrap().contains(&body);
+                log.lock().unwrap().push(body);
+                match takes {
+                    Takes::LaterSlowly(time) if later => tokio::time::sleep(time).await,
+                    Takes::LaterButLosesIt if later && first => return,
+                    _ => {}
+                }
                 let (status, answer) = match later {
-                    true if knows_later => {
+                    true if takes != Takes::Nothing => {
                         let until = OffsetDateTime::now_utc() + time::Duration::seconds(10);
                         let until = until.format(&Rfc3339).unwrap();
                         ("200 OK", json!({ "expires_at": until }))
@@ -51,7 +70,6 @@ async fn server(knows_later: bool) -> (Client, Said) {
                     ),
                     false => ("200 OK", json!({})),
                 };
-                log.lock().unwrap().push(body);
                 let answer = answer.to_string();
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
@@ -111,7 +129,7 @@ fn only_you(body: &str) -> Value {
 
 #[tokio::test]
 async fn a_quick_handler_never_asks_for_more() {
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", |i| async move { i.reply_private("Here").await });
     assert_eq!(bot.dispatch(used()).await.unwrap(), Dispatched::Handled);
     assert_eq!(heard(&said, 1).await, [only_you("Here")]);
@@ -119,7 +137,7 @@ async fn a_quick_handler_never_asks_for_more() {
 
 #[tokio::test]
 async fn a_slow_handler_gets_more_time_and_the_event_is_taken_meanwhile() {
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", |i| async move {
         let first = i.expires_at();
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -137,7 +155,7 @@ async fn whoever_was_told_to_wait_hears_how_it_ended() {
     let slowly = || tokio::time::sleep(Duration::from_millis(900));
     let went_wrong = only_you(yapp_bot::WENT_WRONG);
 
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", move |_i| async move {
         slowly().await;
         Err(Error::Config("no".into()))
@@ -145,7 +163,7 @@ async fn whoever_was_told_to_wait_hears_how_it_ended() {
     bot.dispatch(used()).await.unwrap();
     assert_eq!(heard(&said, 2).await, [later(), went_wrong.clone()]);
 
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", move |_i| async move {
         slowly().await;
         panic!("a mistake in the bot")
@@ -154,7 +172,7 @@ async fn whoever_was_told_to_wait_hears_how_it_ended() {
     assert_eq!(heard(&said, 2).await, [later(), went_wrong]);
 
     // It ends without a word: that's an acknowledgement.
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", move |_i| async move {
         slowly().await;
         Ok(())
@@ -163,7 +181,7 @@ async fn whoever_was_told_to_wait_hears_how_it_ended() {
     assert_eq!(heard(&said, 2).await, [later(), json!({})]);
 
     // It gave the interaction to something else, which answers.
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", move |i| async move {
         slowly().await;
         tokio::spawn(async move {
@@ -178,7 +196,7 @@ async fn whoever_was_told_to_wait_hears_how_it_ended() {
 
 #[tokio::test]
 async fn a_handler_can_ask_by_itself_and_an_older_server_changes_nothing() {
-    let (client, said) = server(true).await;
+    let (client, said) = server(Takes::Later).await;
     let bot = Bot::new(client).command("slow", |i| async move {
         i.later().await?;
         tokio::spawn(async move {
@@ -190,11 +208,71 @@ async fn a_handler_can_ask_by_itself_and_an_older_server_changes_nothing() {
     bot.dispatch(used()).await.unwrap();
     assert_eq!(heard(&said, 2).await, [later(), only_you("Here")]);
 
-    let (client, said) = server(false).await;
+    let (client, said) = server(Takes::Nothing).await;
     let bot = Bot::new(client).command("slow", |i| async move {
         tokio::time::sleep(Duration::from_millis(800)).await;
         i.reply_private("Just in time").await
     });
     bot.dispatch(used()).await.unwrap();
     assert_eq!(heard(&said, 2).await, [later(), only_you("Just in time")]);
+}
+
+/// It said by itself that it takes longer, and then fails at once: they were told to wait.
+#[tokio::test]
+async fn whoever_was_told_at_once_hears_how_it_ended_too() {
+    let went_wrong = only_you(yapp_bot::WENT_WRONG);
+
+    let (client, said) = server(Takes::Later).await;
+    let bot = Bot::new(client).command("slow", |i| async move {
+        i.later().await?;
+        Err(Error::Config("no".into()))
+    });
+    assert!(bot.dispatch(used()).await.is_err());
+    assert_eq!(heard(&said, 2).await, [later(), went_wrong.clone()]);
+
+    let (client, said) = server(Takes::Later).await;
+    let bot = Bot::new(client).command("slow", |i| async move {
+        i.later().await?;
+        panic!("a mistake in the bot")
+    });
+    let _ = tokio::spawn(async move { bot.dispatch(used()).await }).await;
+    assert_eq!(heard(&said, 2).await, [later(), went_wrong.clone()]);
+
+    let (client, said) = server(Takes::Later).await;
+    let bot = Bot::new(client).command("slow", |i| async move { i.later().await });
+    bot.dispatch(used()).await.unwrap();
+    assert_eq!(heard(&said, 2).await, [later(), json!({})]);
+
+    // While the bot asks for more time.
+    let (client, said) = server(Takes::LaterSlowly(Duration::from_millis(700))).await;
+    let bot = Bot::new(client).command("slow", |_i| async move {
+        tokio::time::sleep(Duration::from_millis(850)).await;
+        Err(Error::Config("no".into()))
+    });
+    assert!(bot.dispatch(used()).await.is_err());
+    assert_eq!(heard(&said, 2).await, [later(), went_wrong]);
+}
+
+#[tokio::test]
+async fn an_answer_waits_for_nothing_and_a_lost_yes_is_asked_for_again() {
+    let (client, said) = server(Takes::LaterSlowly(Duration::from_secs(2))).await;
+    let bot = Bot::new(client).command("slow", |i| async move {
+        tokio::time::sleep(Duration::from_millis(850)).await;
+        i.reply_private("In time").await
+    });
+    let started = std::time::Instant::now();
+    bot.dispatch(used()).await.unwrap();
+    while said.lock().unwrap().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(said.lock().unwrap()[1], only_you("In time"));
+
+    let (client, said) = server(Takes::LaterButLosesIt).await;
+    let bot = Bot::new(client).command("slow", |i| async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        i.reply_private("Here").await
+    });
+    bot.dispatch(used()).await.unwrap();
+    assert_eq!(heard(&said, 3).await, [later(), later(), only_you("Here")]);
 }

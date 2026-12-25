@@ -30,9 +30,10 @@ use crate::error::{Error, Result};
 use crate::later::Answering;
 use crate::message::{Message, split_custom_id};
 
-/// What someone is told whose press would post something they may not start.
+/// What someone is told for whom the bot may not post: their role doesn't let them start
+/// things there, or they were timed out since.
 pub const PRIVATE_ONLY: &str =
-    "Only some roles may start things in this channel, so nothing was posted.";
+    "You can't start things in this channel right now, so nothing was posted.";
 
 /// One use of the bot, waiting for its answer.
 #[derive(Debug)]
@@ -86,10 +87,7 @@ impl Interaction {
     /// use then. The bot does this by itself while a handler is at work; it's for a handler
     /// that knows at once, or gives the interaction to a task of its own.
     pub async fn later(&self) -> Result<()> {
-        self.answering
-            .later(&self.client, &self.data)
-            .await
-            .map(drop)
+        self.answering.later(&self.client, &self.data).await
     }
 
     /// What follows a command's name (`2d6` in `/roll 2d6`); empty for a button.
