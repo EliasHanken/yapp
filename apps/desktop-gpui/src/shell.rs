@@ -191,7 +191,7 @@ pub struct Shell {
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
     pub(crate) fixture: bool,
-    signing_out: bool,
+    pub(crate) signing_out: bool,
     /// Asking to delete the account (`leaving`).
     pub(crate) leaving: crate::leaving::Leaving,
     /// Redraws the user bar when your status sentence ends.
@@ -956,6 +956,8 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        // Nor does anyone's face or screen stay over other apps meanwhile.
+        self.put_tiles_back(cx);
         self.video_player.end(cx);
         crate::video_message::decoder::sweep();
         self.voice_messages.drop_it();
@@ -2548,6 +2550,7 @@ impl Shell {
             Command::FoldCall => self.fold_or_show_call(cx),
             Command::PopOut => self.pop_out_next(cx),
             Command::PutBack => self.put_tiles_back(cx),
+            Command::GoToTile => self.go_to_a_tile(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),

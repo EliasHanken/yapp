@@ -141,7 +141,9 @@ impl Shell {
         {
             self.enlarged_camera = None;
         }
-        self.camera_videos.keep_only(&drawn, cx);
+        let mut kept = drawn.clone();
+        kept.extend(self.popped_out_cameras());
+        self.camera_videos.keep_only(&kept, cx);
         for user in drawn {
             self.take_camera_frame(user, cx);
         }

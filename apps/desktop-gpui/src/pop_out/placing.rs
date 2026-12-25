@@ -56,6 +56,17 @@ pub(crate) fn stacked(
         .collect()
 }
 
+/// The corner after `corner`, clockwise round the display, and whether that was the last
+/// of them: from [`Corner::BottomRight`], where the first tile opens, round to it again.
+pub(crate) fn next_corner(corner: Corner) -> (Corner, bool) {
+    match corner {
+        Corner::BottomRight => (Corner::BottomLeft, false),
+        Corner::BottomLeft => (Corner::TopLeft, false),
+        Corner::TopLeft => (Corner::TopRight, false),
+        Corner::TopRight => (Corner::BottomRight, true),
+    }
+}
+
 /// Whether `corner` is on the left, and at the top.
 fn sides(corner: Corner) -> (bool, bool) {
     match corner {

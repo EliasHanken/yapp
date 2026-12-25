@@ -42,7 +42,7 @@ pub(crate) struct CallNow {
     pub seats: Vec<VoiceStateDto>,
     /// Whose shares you watch.
     pub watched: HashSet<UserId>,
-    /// Who of those in it you blocked.
+    /// Who of those in it, or in a tile, you blocked.
     pub blocked: HashSet<UserId>,
     /// Your own share may show a window this app opens now: a whole screen, where the
     /// system can't leave this app out of it.
@@ -67,7 +67,8 @@ pub(crate) enum Gone {
 }
 
 /// Why `target`, popped out, must go away now, if it must. While who is in the call
-/// isn't known (the server is away, your call goes on) nobody is taken to have left.
+/// isn't known (the server is away, your call goes on) nobody is taken to have left; what
+/// you did yourself, blocking them or no longer watching, is known here all the same.
 pub(crate) fn gone(target: Target, now: &CallNow) -> Option<Gone> {
     if !now.here {
         return Some(Gone::CallOver);
@@ -75,22 +76,20 @@ pub(crate) fn gone(target: Target, now: &CallNow) -> Option<Gone> {
     if now.your_share_shows_windows {
         return Some(Gone::InYourShare);
     }
-    if !now.known {
-        return None;
-    }
     let user = target.user();
-    let Some(seat) = now.seats.iter().find(|seat| seat.user_id == user) else {
-        return Some(Gone::Left);
-    };
     if now.blocked.contains(&user) {
         return Some(Gone::Blocked);
     }
-    match target {
-        Target::Person(_) => None,
-        Target::Share(_) if seat.sharing.is_none() => Some(Gone::ShareOver),
-        Target::Share(_) if !now.watched.contains(&user) => Some(Gone::NotWatched),
-        Target::Share(_) => None,
+    if now.known {
+        let Some(seat) = now.seats.iter().find(|seat| seat.user_id == user) else {
+            return Some(Gone::Left);
+        };
+        if matches!(target, Target::Share(_)) && seat.sharing.is_none() {
+            return Some(Gone::ShareOver);
+        }
     }
+    let unwatched = matches!(target, Target::Share(_)) && !now.watched.contains(&user);
+    unwatched.then_some(Gone::NotWatched)
 }
 
 /// Why `target` can't be popped out.
@@ -319,6 +318,11 @@ mod tests {
         now.seats.clear();
         assert_eq!(gone(Target::Person(ada), &now), None, "your call goes on");
         assert_eq!(gone(Target::Share(ada), &now), None);
+        // What you did yourself is known here all the same.
+        now.watched.clear();
+        assert_eq!(gone(Target::Share(ada), &now), Some(Gone::NotWatched));
+        now.blocked.insert(ada);
+        assert_eq!(gone(Target::Person(ada), &now), Some(Gone::Blocked));
     }
 
     #[test]

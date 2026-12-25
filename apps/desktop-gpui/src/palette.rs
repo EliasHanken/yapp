@@ -71,6 +71,8 @@ pub enum Command {
     PopOut,
     /// Every popped-out tile back into the call.
     PutBack,
+    /// The keyboard to a popped-out tile, the next one each time.
+    GoToTile,
     StartRoom,
     StartPrivateRoom,
     Status(Presence),
@@ -87,7 +89,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 56] = [
+    pub(crate) const ALL: [Command; 57] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -130,6 +132,7 @@ impl Command {
         Command::FoldCall,
         Command::PopOut,
         Command::PutBack,
+        Command::GoToTile,
         Command::StartRoom,
         Command::StartPrivateRoom,
         Command::Status(Presence::Online),
@@ -191,6 +194,7 @@ impl Command {
             Command::FoldCall => "Fold the call away, or show it again",
             Command::PopOut => "Pop out a tile of the call",
             Command::PutBack => "Put popped-out tiles back",
+            Command::GoToTile => "Go to a popped-out tile",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
             Command::Status(Presence::Online) => "Status: online",
@@ -257,6 +261,9 @@ impl Command {
                 "float window over game always on top picture in picture pip camera share"
             }
             Command::PutBack => "pop out float window close picture in picture pip",
+            Command::GoToTile => {
+                "keyboard keys focus move corner larger smaller resize pop out float window pip"
+            }
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
             Command::Status(Presence::Online) => "available back here",
@@ -320,6 +327,7 @@ impl Command {
             | Command::FoldCall
             | Command::PopOut
             | Command::PutBack
+            | Command::GoToTile
             | Command::StartRoom
             | Command::StartPrivateRoom
             | Command::Status(_)
@@ -373,6 +381,7 @@ impl Command {
             Command::FoldCall => Icon::FoldCall,
             Command::PopOut => Icon::OpenExternally,
             Command::PutBack => Icon::PutBack,
+            Command::GoToTile => Icon::OpenExternally,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
             Command::Status(_) => Icon::Profile,
@@ -419,7 +428,7 @@ impl Command {
             }
             Command::FoldCall => here.call_open,
             Command::PopOut => here.can_pop_out,
-            Command::PutBack => here.popped_out,
+            Command::PutBack | Command::GoToTile => here.popped_out,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,
             Command::Friends | Command::AddFriend => here.friends,

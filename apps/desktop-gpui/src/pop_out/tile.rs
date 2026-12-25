@@ -1,8 +1,8 @@
 //! A popped-out tile, as its own small window draws it: what its tile in the call shows
 //! (the camera or the picture, the name, the ring while they speak, the mute mark; or
 //! the share), and, while the pointer is on it or it has the keyboard, Put back and the
-//! corner that sizes it. A drag moves it; a plain click gives it the keyboard, and
-//! nothing else does. It decides nothing about where it stands or when it goes: it says
+//! corner that sizes it. A drag moves it; a plain click, or "Go to a popped-out tile"
+//! in the search, gives it the keyboard, and nothing else does. It decides nothing about where it stands or when it goes: it says
 //! what was done to it ([`TileEvent`]) and the shell does the rest (`mod.rs`).
 
 use std::time::Duration;
@@ -17,7 +17,7 @@ use gpui::{
 use yapp_client_core::{ClientHandle, Corner};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
-use super::placing::{STEP, dragged_width, parts, tile_size};
+use super::placing::{NARROWEST, STEP, WIDEST, dragged_width, parts, tile_size};
 use super::ports::Ports;
 use super::rules::Target;
 use crate::avatar::{ProfileImages, avatar_in, chosen_colour};
@@ -52,16 +52,24 @@ pub(crate) enum TileEvent {
     LetGo,
     /// It was asked to be this wide; `done` once the corner is let go, or by a key.
     Sized { width: f32, done: bool },
+    /// Into the next corner of its display, after the last one that of the next display.
+    NextCorner,
+    /// The keyboard to YAPP's own window; the tile stays out.
+    GoToApp,
     /// Whether it can be seen, or the display it is on, changed: what to receive for it
     /// may have ([`Tile::asks`]).
     Sight,
 }
 
-/// What its menu offers: the same as its buttons, in words.
+/// What its menu offers: all that the pointer can do to it, in words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     PutBack,
     StopWatching,
+    Larger,
+    Smaller,
+    NextCorner,
+    GoToApp,
 }
 
 /// What a drag going on does.
@@ -243,7 +251,8 @@ impl Tile {
         format!("{what}. Popped out of your call. Escape puts it back.")
     }
 
-    /// A plain click: it takes the keyboard, without bringing YAPP to the front.
+    /// A plain click, or "Go to a popped-out tile": it takes the keyboard, without bringing
+    /// YAPP to the front.
     pub(super) fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         window.activate_window();
@@ -357,11 +366,28 @@ impl Tile {
                 .icon(Icon::PutBack)
                 .shortcut(keys::TILE_BACK.shown()),
         );
-        match self.target {
+        let menu = match self.target {
             Target::Person(_) => menu,
             Target::Share(_) => menu
                 .item(MenuItem::new(Row::StopWatching, "Stop watching").icon(Icon::StopWatching)),
+        };
+        // Only what does something: at its limits it has no Larger, or no Smaller.
+        let larger = MenuItem::new(Row::Larger, "Larger")
+            .icon(Icon::Enlarge)
+            .shortcut(keys::TILE_LARGER.shown());
+        let smaller = MenuItem::new(Row::Smaller, "Smaller")
+            .icon(Icon::Shrink)
+            .shortcut(keys::TILE_SMALLER.shown());
+        let mut menu = menu.separator();
+        if self.width < WIDEST {
+            menu = menu.item(larger);
         }
+        if self.width > NARROWEST {
+            menu = menu.item(smaller);
+        }
+        menu.item(MenuItem::new(Row::NextCorner, "Next corner"))
+            .separator()
+            .item(MenuItem::new(Row::GoToApp, "Go to YAPP"))
     }
 
     fn menu_chose(&mut self, event: MenuEvent<Row>, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,6 +399,10 @@ impl Tile {
         match event {
             MenuEvent::Chose(Row::PutBack) => cx.emit(TileEvent::PutBack),
             MenuEvent::Chose(Row::StopWatching) => cx.emit(TileEvent::StopWatching),
+            MenuEvent::Chose(Row::Larger) => self.size_by(STEP, cx),
+            MenuEvent::Chose(Row::Smaller) => self.size_by(-STEP, cx),
+            MenuEvent::Chose(Row::NextCorner) => cx.emit(TileEvent::NextCorner),
+            MenuEvent::Chose(Row::GoToApp) => cx.emit(TileEvent::GoToApp),
             _ => {}
         }
     }

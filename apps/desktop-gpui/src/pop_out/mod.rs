@@ -86,7 +86,11 @@ pub(crate) struct PopOuts {
     /// Where the next tile opens, once read or changed in this run: what is kept on
     /// disk is written behind, and a read straight after could miss it.
     prefs: Option<PopOutPrefs>,
+    /// The last one given the keyboard from the search: the next time it's the one after.
+    went_to: Option<Target>,
     _released: Subscription,
+    /// A display came, went or changed.
+    _displays: Subscription,
 }
 
 impl PopOuts {
@@ -98,12 +102,18 @@ impl PopOuts {
             }
             shell.client.show_cameras_apart(CamerasApart::new());
         });
+        let shell = cx.weak_entity();
+        let displays = cx.observe_displays(move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.pop_outs_put_again(cx));
+        });
         PopOuts {
             ports: ports::ports(cx),
             out: Vec::new(),
             resting: None,
             prefs: None,
+            went_to: None,
             _released: released,
+            _displays: displays,
         }
     }
 
@@ -215,6 +225,25 @@ impl Shell {
         }
     }
 
+    /// "Go to a popped-out tile": the keyboard to the first of them, and each time after
+    /// that to the next.
+    pub(crate) fn go_to_a_tile(&mut self, cx: &mut Context<Self>) {
+        let opened = || self.pop_outs.out.iter().filter(|out| out.opened.is_some());
+        let after = (self.pop_outs.went_to)
+            .and_then(|last| opened().position(|out| out.target == last))
+            .map_or(0, |last| last + 1);
+        let next = opened().cycle().nth(after);
+        let Some((target, opened)) = next.and_then(|out| Some((out.target, out.opened.as_ref()?)))
+        else {
+            return;
+        };
+        let (window, tile) = (opened.window, opened.tile.clone());
+        self.pop_outs.went_to = Some(target);
+        let _ = window.update(cx, |_, window, cx| {
+            tile.update(cx, |tile, cx| tile.take_keys(window, cx))
+        });
+    }
+
     /// What a person's menu offers about their tile of your call: popping it out, or
     /// putting it back.
     pub(crate) fn pop_out_action(&self, user: UserId) -> Option<PersonAction> {
@@ -230,11 +259,14 @@ impl Shell {
         let seats = here
             .map(|room| self.client.voice_in(room))
             .unwrap_or_default();
-        let blocked = (seats.iter().map(|seat| seat.user_id))
+        // Those in a tile too: the seats are empty while the server is away.
+        let shown = self.pop_outs.out.iter().map(|out| out.target.user());
+        let blocked = (seats.iter().map(|seat| seat.user_id).chain(shown))
             .filter(|user| self.client.is_blocked(*user))
             .collect();
         CallNow {
-            here: here.is_some(),
+            // Signing out ends it, though the server may take a while to say so.
+            here: here.is_some() && !self.signing_out,
             known: self.client.voice_known(),
             me: Some(self.client.user_id()),
             seats,
@@ -483,7 +515,7 @@ impl Shell {
         };
         let user = target.user();
         let (video, level) = match target {
-            Target::Person(_) if self.drawn_cameras().contains(&user) => (
+            Target::Person(_) if self.pop_out_has_camera(user) => (
                 self.camera_videos.draw(user, Fit::Filled, cx),
                 self.speaking_level(user, cx),
             ),
@@ -495,6 +527,25 @@ impl Shell {
             Target::Share(_) => (self.share_videos.draw(user, Fit::Whole, cx), None),
         };
         tile.update(cx, |tile, cx| tile.refresh(video, level, cx));
+    }
+
+    /// Whether `user`'s camera is there to draw in a tile. While the server is away nobody
+    /// is listed with one, and those received go on.
+    fn pop_out_has_camera(&self, user: UserId) -> bool {
+        match self.client.voice_known() {
+            true => self.drawn_cameras().contains(&user),
+            false => self.client.received_cameras().contains(&user),
+        }
+    }
+
+    /// The cameras drawn in tiles that are out: their videos are kept, whatever the main
+    /// window draws.
+    pub(crate) fn popped_out_cameras(&self) -> impl Iterator<Item = UserId> {
+        let people = self.pop_outs.out.iter().filter_map(|out| match out.target {
+            Target::Person(user) => Some(user),
+            Target::Share(_) => None,
+        });
+        people.filter(|user| self.pop_out_has_camera(*user))
     }
 
     /// Tell client-core whose cameras are drawn in tiles that are out, and how big:
@@ -521,6 +572,9 @@ impl Shell {
             }
             TileEvent::LetGo => self.pop_out_let_go(target, cx),
             TileEvent::Sized { width, done } => self.pop_out_sized(target, width, done, cx),
+            TileEvent::NextCorner => self.pop_out_next_corner(target, cx),
+            // Later: the tile's own window is being updated.
+            TileEvent::GoToApp => cx.defer(crate::lifecycle::bring_back),
             TileEvent::Sight => {
                 // What waited while it couldn't be seen.
                 self.pop_out_frame(target, cx);
@@ -554,6 +608,30 @@ impl Shell {
         }
         // Wherever it was let go, it isn't where it was put.
         opened.at = None;
+        self.pop_out_remember(target);
+        self.pop_outs_arrange(cx);
+    }
+
+    /// `target`'s tile goes one corner on, after the last one to the next display.
+    fn pop_out_next_corner(&mut self, target: Target, cx: &mut Context<Self>) {
+        let Some(ports) = self.pop_outs.ports.clone() else {
+            return;
+        };
+        let displays = (ports.displays)();
+        let Some(out) = self.pop_outs.find(target) else {
+            return;
+        };
+        let (corner, was_last) = placing::next_corner(out.corner);
+        out.corner = corner;
+        if was_last {
+            let on = displays
+                .iter()
+                .position(|display| display.name == out.display);
+            let next = on.and_then(|on| displays.get((on + 1) % displays.len()));
+            if let Some(next) = next {
+                out.display.clone_from(&next.name);
+            }
+        }
         self.pop_out_remember(target);
         self.pop_outs_arrange(cx);
     }
@@ -597,6 +675,15 @@ impl Shell {
             self.client.set_pop_out_prefs(&prefs);
             self.pop_outs.prefs = Some(prefs);
         }
+    }
+
+    /// The displays changed: one may be gone, and the system may have moved any window. Every
+    /// tile is put where it belongs again. What is remembered for the next one stays.
+    fn pop_outs_put_again(&mut self, cx: &mut Context<Self>) {
+        for opened in (self.pop_outs.out.iter_mut()).filter_map(|out| out.opened.as_mut()) {
+            opened.at = None;
+        }
+        self.pop_outs_arrange(cx);
     }
 
     /// Put every tile where it belongs: those of one corner in a row along the edge,

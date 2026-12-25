@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Entity, Pixels, Point, TestAppContext, VisualTestContext,
-    Window, WindowKind, WindowVisibility, point, px, size,
+    AnyWindowHandle, Bounds, Context, DisplayId, Entity, Pixels, Point, TestAppContext,
+    VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
@@ -33,10 +33,12 @@ thread_local! {
     static PLACED: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
     /// Where the tile asked about was dragged to, if it was.
     static DRAGGED_TO: RefCell<Option<Bounds<Pixels>>> = const { RefCell::new(None) };
+    /// The displays there are.
+    static DISPLAYS: RefCell<Vec<Display>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A laptop's own display with a menu bar, and a bigger one to its right.
-fn displays() -> Vec<Display> {
+fn two_displays() -> Vec<Display> {
     let laptop = Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)));
     let beside = Bounds::new(point(px(1440.0), px(0.0)), size(px(1920.0), px(1080.0)));
     vec![
@@ -63,7 +65,7 @@ fn float(_: &Window) -> Option<Floating> {
 fn made_up() -> Ports {
     Ports {
         float,
-        displays,
+        displays: || DISPLAYS.with_borrow(Vec::clone),
         pointer: || None,
         held: || false,
     }
@@ -123,6 +125,7 @@ fn in_call(cx: &mut TestAppContext, others: usize) -> Call<'_> {
 fn in_call_on(cx: &mut TestAppContext, others: usize, system: Option<Ports>) -> Call<'_> {
     PLACED.with_borrow_mut(Vec::clear);
     DRAGGED_TO.set(None);
+    DISPLAYS.set(two_displays());
     let mut spec = FixtureSpec::v1();
     spec.users = 12;
     spec.workspaces = vec![WorkspaceSpec {
@@ -698,6 +701,239 @@ fn the_point_a_drag_starts_from_is_the_pointers_on_the_desktop(_: &mut TestAppCo
     let to = point(px(1000.0), px(700.0));
     let width = super::placing::dragged_width(Corner::BottomRight, 320.0, from, to);
     assert_eq!(width, 420.0, "pulled a hundred points toward the middle");
+}
+
+/// Signing out waits for the server: meanwhile nobody's face or screen stays over the
+/// other apps, and no new one comes.
+#[gpui::test]
+fn signing_out_takes_every_tile_away_before_the_server_answers(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 3);
+    let (a, b, c) = (call.others[0], call.others[1], call.others[2]);
+    call.watch_share_of(a);
+    call.pop_out(Target::Share(a));
+    call.pop_out(Target::Person(b));
+    let left = call.shell(|s, cx| {
+        s.end_session(None, cx);
+        s.pop_outs.targets()
+    });
+    assert!(left.is_empty(), "at once: {left:?}");
+    assert!(call.tile_windows().is_empty());
+
+    call.pop_out(Target::Person(c));
+    assert!(call.out().is_empty(), "nor is a new one popped out");
+}
+
+/// Whose shares you watch and whom you blocked is known here, whatever the server says.
+#[gpui::test]
+fn what_you_stopped_yourself_goes_also_while_the_server_is_away(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 3);
+    let (a, b, c) = (call.others[0], call.others[1], call.others[2]);
+    call.watch_share_of(a);
+    call.pop_out(Target::Share(a));
+    call.pop_out(Target::Person(b));
+    call.pop_out(Target::Person(c));
+    call.shell(|s, _| s.client.pretend_voice_unknown());
+    call.news();
+    assert_eq!(call.out().len(), 3, "the call goes on");
+
+    call.does(Target::Share(a), TileEvent::StopWatching);
+    assert_eq!(call.out(), [Target::Person(b), Target::Person(c)]);
+    assert_eq!(call.tile_windows().len(), 2);
+
+    call.shell(|s, _| s.client.pretend_blocked(b));
+    call.news();
+    assert_eq!(call.out(), [Target::Person(c)]);
+}
+
+#[gpui::test]
+fn a_camera_goes_on_in_its_tile_while_the_server_is_away(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let (a, room) = (call.others[0], call.room);
+    call.pop_out(Target::Person(a));
+    let tile = call.tile(Target::Person(a));
+    let picture = |call: &mut Call<'_>, size: (u32, u32)| {
+        call.shell(|s, cx| {
+            s.client.pretend_camera_frame(a, frame(size));
+            s.on_event(Some(ClientEvent::CameraFrame { user_id: a }), cx);
+            s.camera_videos.size(a, cx)
+        })
+    };
+    let video = |call: &mut Call<'_>| call.cx.update(|_, cx| tile.read(cx).has_video());
+    let drawn = |call: &mut Call<'_>| call.cx.update(|_, cx| tile.read(cx).drawn);
+    picture(&mut call, (320, 180));
+    assert!(video(&mut call));
+
+    call.shell(|s, _| s.client.pretend_voice_unknown());
+    call.news();
+    assert!(video(&mut call), "not their face instead");
+    let before = drawn(&mut call);
+    assert_eq!(picture(&mut call, (640, 360)), Some((640, 360)));
+    assert!(video(&mut call));
+    assert_eq!(drawn(&mut call), before + 1, "a new picture draws it once");
+
+    // The server is back, and their camera went off meanwhile.
+    call.shell(|s, _| {
+        let me = seat(s.client.user_id(), room);
+        let off = VoiceStateDto {
+            camera: false,
+            ..seat(a, room)
+        };
+        s.client.pretend_voice(vec![me, off]);
+    });
+    call.news();
+    assert!(!video(&mut call), "their face again");
+    assert_eq!(call.out(), [Target::Person(a)]);
+}
+
+#[gpui::test]
+fn a_tile_on_a_display_that_is_unplugged_goes_to_its_corner_of_the_main_one(
+    cx: &mut TestAppContext,
+) {
+    let mut call = in_call(cx, 2);
+    let (a, b) = (
+        Target::Person(call.others[0]),
+        Target::Person(call.others[1]),
+    );
+    let beside = DisplayId::new(77);
+    call.cx.cx.simulate_display_added(beside, None);
+    call.pop_out(a);
+    call.pop_out(b);
+    let dropped = Bounds::new(point(px(1500.0), px(140.0)), size(px(320.0), px(180.0)));
+    DRAGGED_TO.set(Some(dropped));
+    call.does(b, TileEvent::LetGo);
+    let remembered = call.shell(|s, _| s.pop_out_prefs());
+    let moved = call.placed().len();
+
+    DISPLAYS.with_borrow_mut(|displays| displays.truncate(1));
+    call.cx.cx.simulate_display_removed(beside);
+    call.cx.run_until_parked();
+    // Both: the system may have moved any window meanwhile.
+    let top_left = Bounds::new(point(px(16.0), px(41.0)), size(px(320.0), px(180.0)));
+    assert_eq!(call.placed()[moved..], [bottom_right(320.0, 0), top_left]);
+    assert_eq!(call.out(), [a, b]);
+    assert_eq!(
+        call.shell(|s, _| s.pop_out_prefs()),
+        remembered,
+        "the next one opens on it again once it's back"
+    );
+
+    // No display at all for a moment (a closed lid): they wait for the next one.
+    let main = DISPLAYS.take();
+    call.cx.cx.simulate_display_added(beside, None);
+    call.cx.run_until_parked();
+    let moved = call.placed().len();
+    DISPLAYS.set(main);
+    call.cx.cx.simulate_display_removed(beside);
+    call.cx.run_until_parked();
+    assert_eq!(call.placed()[moved..], [bottom_right(320.0, 0), top_left]);
+}
+
+/// From the search to a tile, through all of its menu, and back: no pointer anywhere.
+#[gpui::test]
+fn everything_about_a_tile_works_by_keyboard_alone(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 2);
+    let (a, b) = (
+        Target::Person(call.others[0]),
+        Target::Person(call.others[1]),
+    );
+    let go = (Command::ALL.into_iter())
+        .find(|command| command.label() == "Go to a popped-out tile")
+        .expect("in the search");
+    let offered = |call: &mut Call<'_>| {
+        let here = call.shell(|s, cx| s.here(&[], cx));
+        crate::palette::commands("popped-out tile", &here).contains(&go)
+    };
+    assert!(!offered(&mut call), "none is out");
+    call.pop_out(a);
+    call.pop_out(b);
+    assert!(offered(&mut call));
+
+    let to_a_tile = |call: &mut Call<'_>| {
+        let shell = call.shell.clone();
+        (call.cx).update(|window, cx| shell.update(cx, |s, cx| s.run_command(go, window, cx)));
+        call.cx.run_until_parked();
+        call.cx.update(|_, cx| cx.active_window())
+    };
+    let (window_a, window_b) = (call.tile_window(a), call.tile_window(b));
+    assert_eq!(to_a_tile(&mut call), Some(window_a));
+    assert_eq!(to_a_tile(&mut call), Some(window_b), "the next one");
+    assert_eq!(to_a_tile(&mut call), Some(window_a), "and round again");
+
+    // Its menu, by the keys: the row `label`, `down` from the top.
+    let choose = |call: &mut Call<'_>, label: &'static str, down: usize| {
+        call.cx.cx.simulate_keystrokes(window_a, "shift-f10");
+        call.cx.run_until_parked();
+        let mut there = VisualTestContext::from_window(window_a, &call.cx.cx);
+        assert!(there.debug_bounds(label).is_some(), "{label}");
+        let keys = format!("{}enter", "down ".repeat(down));
+        call.cx.cx.simulate_keystrokes(window_a, &keys);
+        call.cx.run_until_parked();
+        assert_eq!(call.out(), [a, b], "{label}");
+        *call.placed().last().expect("placed")
+    };
+    let one = |x: f32, y: f32, wide: f32, high: f32| {
+        Bounds::new(point(px(x), px(y)), size(px(wide), px(high)))
+    };
+    // Each makes the one above it move too: the last one placed is b, over a.
+    choose(&mut call, "menu: Larger", 2);
+    let widths = |call: &mut Call<'_>| {
+        call.shell(|s, _| {
+            s.pop_outs
+                .out
+                .iter()
+                .map(|out| out.width)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(widths(&mut call), [368.0, 320.0]);
+    choose(&mut call, "menu: Smaller", 3);
+    assert_eq!(widths(&mut call), [320.0, 320.0]);
+
+    // Round the corners of one display, then on to the next display.
+    choose(&mut call, "menu: Next corner", 4);
+    let corner = |call: &mut Call<'_>| {
+        call.shell(|s, _| {
+            let out = &s.pop_outs.out[0];
+            (out.display.clone(), out.corner)
+        })
+    };
+    let mut went = vec![corner(&mut call)];
+    for _ in 0..3 {
+        choose(&mut call, "menu: Next corner", 4);
+        went.push(corner(&mut call));
+    }
+    let on = |display: &str, corner| (display.to_owned(), corner);
+    let expected = [
+        on("Built-in", Corner::BottomLeft),
+        on("Built-in", Corner::TopLeft),
+        on("Built-in", Corner::TopRight),
+        on("Beside", Corner::BottomRight),
+    ];
+    assert_eq!(went, expected);
+    let there = one(3360.0 - 336.0, 1080.0 - 196.0, 320.0, 180.0);
+    assert_eq!(call.placed().last(), Some(&there));
+    let kept = call.shell(|s, _| s.pop_out_prefs());
+    assert_eq!(
+        (kept.display.as_deref(), kept.corner),
+        (Some("Beside"), Corner::BottomRight),
+        "and the next tile opens there"
+    );
+
+    // The keys back to the app, and the tile stays out.
+    let main = call.main;
+    main.update(&mut call.cx.cx, |_, window, cx| {
+        crate::lifecycle::manage(window, cx)
+    })
+    .expect("the main window");
+    choose(&mut call, "menu: Go to YAPP", 5);
+    assert_eq!(call.cx.update(|_, cx| cx.active_window()), Some(main));
+
+    // And Escape puts a tile back.
+    assert_eq!(to_a_tile(&mut call), Some(window_b));
+    call.cx.cx.simulate_keystrokes(window_b, "escape");
+    call.cx.run_until_parked();
+    assert_eq!(call.out(), [a]);
 }
 
 /// `YAPP_MEASURE_POP_OUT=1` times what a new picture costs the UI thread when it is
