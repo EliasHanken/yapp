@@ -618,7 +618,9 @@
                   "computer",
                   "tool",
                   "money",
-                  "star"
+                  "star",
+                  "code",
+                  "box"
                 ]
               },
               "id": {
@@ -717,6 +719,10 @@
       "additionalProperties": false,
       "description": "A paragraph. It may have line breaks.",
       "properties": {
+        "small": {
+          "description": "Small and grey, for a remark. Right after `lines` it's at the foot of their box, after a button beside it.",
+          "type": "boolean"
+        },
         "text": {
           "description": "The words.",
           "maxLength": 1000,

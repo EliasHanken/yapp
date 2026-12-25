@@ -209,7 +209,7 @@ impl<'a> Reader<'a> {
         let mut lines: Vec<String> = Vec::new();
         for node in nodes {
             match node {
-                WidgetNode::Text { text } => lines.push(text.clone()),
+                WidgetNode::Text { text, .. } => lines.push(text.clone()),
                 WidgetNode::List { items } => {
                     let items = items.iter().filter_map(|item| self.say(item));
                     lines.extend(items.map(|item| format!("- {item}")));
@@ -256,7 +256,7 @@ impl<'a> Reader<'a> {
 
     fn say(&self, node: &WidgetNode) -> Option<String> {
         Some(match node {
-            WidgetNode::Heading { text } | WidgetNode::Text { text } => text.replace('\n', " "),
+            WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => text.replace('\n', " "),
             WidgetNode::List { items } => {
                 let items: Vec<String> = items.iter().filter_map(|n| self.say(n)).collect();
                 items.join(", ")
@@ -477,10 +477,7 @@ mod tests {
             text: "Scores".into(),
         };
         let list = WidgetNode::List {
-            items: vec![
-                WidgetNode::Text { text: "one".into() },
-                WidgetNode::Text { text: "two".into() },
-            ],
+            items: vec![WidgetNode::text("one"), WidgetNode::text("two")],
         };
         let all = [
             heading,
@@ -693,7 +690,7 @@ mod tests {
     fn a_card_is_said_in_one_go() {
         let here = [person("Ada"), person("Bo"), person("Cy")];
         let r = reader(Some(&here), &UTC);
-        let text = |t: &str| WidgetNode::Text { text: t.into() };
+        let text = |t: &str| WidgetNode::text(t);
         let nodes = [
             WidgetNode::Heading {
                 text: "Ranked?".into(),

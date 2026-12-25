@@ -70,6 +70,7 @@ cards use.
 | **rows** | Scores, lifts with free seats, machines, tasks | Step 1 |
 | **link** | A map, a document, a shop's order page | Step 2 |
 | **chart** | Memory, how wet the soil is, who came each week | `chart.v1`, below |
+| **small text** | What the colours mean, "twice a day at most", that it's a pretend shop | `panels.v2`, below |
 | form, picture | A sign-up, a floor plan | When two makers ask |
 
 **Rows** ship whole in step 1, so there's never an app that knows rows but not their buttons:
@@ -106,7 +107,7 @@ pub struct PanelRow {
   and shows `bar`, standing still, so a bot sends both, and the SDK does that by itself.
 - **A press names its row,** so every row's button may be called "in".
 
-**The 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
+**The first 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
 money, star. Ten are new files in `assets/icons`, from the set we have. Both lists will grow, and one value an app doesn't
 know would fail the whole page (`kinds.rs` reads a known block strictly). So `RowIcon` and `RowTone` end in
 `#[serde(other)] Unknown`, as `ButtonStyle` does: drawn as no icon and no tone, and refused from bots.
@@ -116,6 +117,25 @@ reduced. It never sorts or counts. A person the reader can't see is "Someone els
 follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
 "You" in `lead` or `title`, so the word alone says nothing. It's a tinted ground across the row with a bar in the page's
 margin, where no block reaches, and "You" in a filled shape.
+
+**`panels.v2`** added two pictures, code and box. An app from before shows none in their place. An older server refuses a
+word it doesn't know, so the SDK leaves the picture out there, and the row stays.
+
+**A row without a button ends with its value,** at the page's edge, and rows with one line their values up beside the
+buttons. Only where a row has a bar and a button both does every row with a bar leave that room, so the bars stay as long
+as each other and can be compared.
+
+**Small text** is a text with `small: true`: a remark, small and grey.
+
+- **After `lines`** it stands at the foot of their box, one for each. Not if a sheet comes live: YAPP's own words are
+  there, and a bot's could pass for them, so then it's under the box.
+- **After buttons** it stands beside the last, or under them where there's no room. Anywhere else it has its own line.
+- **It's only a look.** An app from before `panels.v2` shows it like other text, and to an older server, which would refuse
+  the field, the SDK sends the words without it.
+- **A screen reader** reads it as any text: small to the eye isn't less said.
+
+**How old a page is** stands over it. It's "changed" and since when, but on a page with a chart "heard from" and since when:
+of something measured it matters how old it is, also if nothing changed.
 
 **Chart** is numbers over time, one to three series with the same steps, as a line or as bars:
 
@@ -492,7 +512,8 @@ can't edit or delete it. After a server start nobody counts as quiet until their
 when), `app_kept_presses`, `messages.notice`, and
 on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All go with the app.
 
-**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps), `GET` and `POST
+**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps; the bot is called as its tab
+is, unless `bot` says another name), `GET` and `POST
 /v1/installations/{id}/link` for the maker (how the linking goes, and a new code), `POST /v1/installations/{id}/writes` for
 whoever may approve apps, `POST /v1/app-links`, the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the
 helper.

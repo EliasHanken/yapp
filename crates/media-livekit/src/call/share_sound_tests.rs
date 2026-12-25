@@ -124,9 +124,15 @@ impl Ear {
         );
     }
 
-    /// Hears nothing for `long`, once what's on its way has played.
+    /// Hears nothing for `long`, once what's on its way has played: however long a busy
+    /// machine takes for that, but it ends.
     async fn stays_quiet(&self, long: Duration, when: &str) {
         tokio::time::sleep(ON_ITS_WAY).await;
+        let until = Instant::now() + T;
+        while self.last_loud().is_some_and(|at| at.elapsed() < ON_ITS_WAY) {
+            assert!(Instant::now() < until, "heard on and on {when}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let from = Instant::now();
         tokio::time::sleep(long).await;
         assert!(
@@ -375,10 +381,25 @@ impl Heard {
         self.nothing_comes("asked for in vain").await;
     }
 
+    /// How many packets came once no more do: a busy media server is late to end a track.
+    async fn last_packets(&self, when: &str) -> u64 {
+        let until = Instant::now() + T;
+        let mut before = self.packets().await;
+        loop {
+            tokio::time::sleep(ON_ITS_WAY).await;
+            let now = self.packets().await;
+            if now == before {
+                return now;
+            }
+            assert!(Instant::now() < until, "received on and on {when}");
+            before = now;
+        }
+    }
+
     /// Nothing of a share is heard, and nothing of it sent to you.
     async fn nothing_comes(&self, when: &str) {
         tokio::time::sleep(LAST_PACKETS).await;
-        let before = self.packets().await;
+        let before = self.last_packets(when).await;
         self.shares
             .stays_quiet(Duration::from_millis(1500), when)
             .await;

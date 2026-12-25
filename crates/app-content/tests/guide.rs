@@ -509,6 +509,7 @@ fn against(all: &Value, schema: &Value, value: &Value, at: &str) -> Option<Strin
                     "integer" => value.is_u64(),
                     "number" => value.is_number(),
                     "null" => value.is_null(),
+                    "boolean" => value.is_boolean(),
                     other => panic!("{other}"),
                 };
                 says.as_array()

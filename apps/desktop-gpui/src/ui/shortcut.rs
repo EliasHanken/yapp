@@ -61,8 +61,8 @@ pub(crate) mod testing {
 /// `keys` in words for macOS (`mac`) or for Windows and Linux.
 fn label_for(keys: &str, mac: bool) -> String {
     let mut parts: Vec<&str> = keys.split('-').collect();
-    // "mod--" is the minus key: splitting leaves two empty parts at the end.
-    if keys.ends_with("--") {
+    // "-" and "mod--" are the minus key: splitting leaves two empty parts at the end.
+    if keys == "-" || keys.ends_with("--") {
         parts.truncate(parts.len() - 2);
         parts.push("-");
     }
@@ -133,6 +133,14 @@ mod tests {
         assert_eq!(label_for("shift-alt-ctrl-mod-x", true), "⌃⌥⇧⌘X");
         assert_eq!(label_for("mod-shift-z", false), "Ctrl+Shift+Z");
         assert_eq!(label_for("alt-shift-down", false), "Alt+Shift+↓");
+    }
+
+    #[test]
+    fn a_minus_by_itself_is_the_minus_key() {
+        for mac in [true, false] {
+            assert_eq!(label_for("-", mac), "-");
+            assert_eq!(label_for("+", mac), "+");
+        }
     }
 
     #[test]

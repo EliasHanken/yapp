@@ -8,20 +8,10 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _};
 
-use crate::state::Id;
-
 /// Instead of what [`Line::shown`] hides.
 const HIDDEN: &str = "hidden";
 /// What comes before `=` or `:` where a secret often follows, in small letters.
 const SECRETS: [&str; 6] = ["password", "passwd", "secret", "token", "api_key", "apikey"];
-
-/// The end of a log, the oldest line first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Log {
-    /// The log's name on its machine ([`crate::state::Program::logs`]).
-    pub id: Id,
-    pub lines: Vec<Line>,
-}
 
 /// One line of a log.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -35,6 +35,7 @@ use crate::fetching::fetch_until_held;
 use crate::games::seats::{Heard, Seats};
 use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
+use crate::live_lines::{self, LinesPlace, LiveLines};
 use crate::presence::Presences;
 use crate::reads::PendingReads;
 use crate::renewal::Next;
@@ -90,6 +91,8 @@ pub(crate) struct Shared {
     pub(crate) offline: bool,
     /// Statuses the server shows us, and our own choice.
     pub(crate) presence: Presences,
+    /// The live sheets that are followed here.
+    pub(crate) live_lines: crate::live_lines::LiveLines,
     /// The people you've blocked.
     pub(crate) blocks: crate::moderation::Blocks,
     /// Slow mode, lockdowns and your time-outs, as the server last said (beta slice 5b).
@@ -261,6 +264,7 @@ impl Shared {
                 let _ = self.events.send(ClientEvent::PresenceChanged);
             }
             if s != ConnectionState::Online {
+                LiveLines::disconnected(self);
                 // Your share goes on as the same one if the server restarted.
                 if let Some(share) = self.voice.my_share_here(self.user.id) {
                     self.calls.share_seen_since(share.since);
@@ -626,6 +630,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
             crate::voice::ready(sh, ready.run.as_deref());
+            LiveLines::connected(sh);
             for channel in sh.interactions.reconnected() {
                 crate::interactions::changed(&sh.events, channel);
             }
@@ -943,6 +948,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
         }
         ServerFrame::ChannelUnavailable { channel_id } => {
+            LiveLines::lost(sh, channel_id);
             if let Err(e) = sh.cache.remove_channel(channel_id).await {
                 tracing::warn!(error = %e, "removing channel failed");
             }
@@ -1057,6 +1063,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             let _ = sh.events.send(ClientEvent::WidgetsChanged { channel_id });
         }
         ServerFrame::PanelsChanged { channel_id, went } => {
+            sh.live_lines.may_be_there(channel_id, None);
             let _ = (sh.events).send(ClientEvent::PanelsChanged { channel_id, went });
         }
         ServerFrame::PanelChanged {
@@ -1065,12 +1072,14 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             panel_id,
             rev,
         } => {
+            let panel = crate::panels::PanelKey {
+                installation: installation_id,
+                panel: panel_id,
+            };
+            sh.live_lines.may_be_there(channel_id, Some(&panel));
             let _ = sh.events.send(ClientEvent::PanelChanged {
                 channel_id,
-                panel: crate::panels::PanelKey {
-                    installation: installation_id,
-                    panel: panel_id,
-                },
+                panel,
                 rev,
             });
         }
@@ -1103,8 +1112,38 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             user_id,
             channel_id,
         } => Seats::hear(sh, Heard::Left(user_id, channel_id)),
-        // The app names `lines.live.v1` once it follows them; until then a server sends none.
-        ServerFrame::PanelLines { .. } | ServerFrame::PanelWatching { .. } => {}
+        ServerFrame::PanelLines {
+            channel_id,
+            installation_id,
+            panel_id,
+            sheet,
+            run,
+            part,
+            watching_rev,
+        } => {
+            let at = LinesPlace::of(channel_id, installation_id, panel_id, sheet);
+            let heard = live_lines::Heard::Lines {
+                run,
+                part,
+                watching_rev,
+            };
+            LiveLines::hear(sh, &at, heard);
+        }
+        ServerFrame::PanelWatching {
+            channel_id,
+            installation_id,
+            panel_id,
+            sheet,
+            watching,
+            watching_rev,
+        } => {
+            let at = LinesPlace::of(channel_id, installation_id, panel_id, sheet);
+            let heard = live_lines::Heard::Watching {
+                people: watching,
+                rev: watching_rev,
+            };
+            LiveLines::hear(sh, &at, heard);
+        }
         ServerFrame::SoundsChanged { workspace_id } => crate::soundboard::changed(sh, workspace_id),
         ServerFrame::ReactionChanged(change) => {
             let channel = change.channel_id;

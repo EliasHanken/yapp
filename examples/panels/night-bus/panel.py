@@ -139,7 +139,8 @@ def page(heard):
         {"type": "heading", "text": "Waiting for your ears"},
         {"type": "rows", "rows": songs},
         {"type": "lines", "sheets": SHEETS},
-        {"type": "text", "text": "Letters of one width keep each chord over its word."},
+        # Right after the lines, a small text is at the foot of their box.
+        {"type": "text", "text": "Letters of one width keep each chord over its word.", "small": True},
     ]
 
 

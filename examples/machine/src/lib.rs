@@ -9,6 +9,7 @@
 //! - [`state`]: how everything is.
 //! - [`action`]: what can be asked for.
 //! - [`log`]: lines, as they were written and as you can show them.
+//! - [`live`]: a log on a panel that people follow as it's written.
 //!
 //! A bot with the machine on a panel is a page and a few lines more:
 //!
@@ -21,6 +22,7 @@
 pub mod action;
 pub mod chat;
 pub mod keeper;
+pub mod live;
 pub mod log;
 pub mod parts;
 pub mod settings;

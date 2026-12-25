@@ -50,11 +50,11 @@ fn being_done(doing: &Doing) -> &'static str {
     }
 }
 
-/// The longest a log's line gets on a page before it's cut: a page holds 12,000 characters.
-pub const LOG_LINE: usize = 96;
+/// The longest a log's line gets before it's cut: what a sheet shows of one.
+pub const LOG_LINE: usize = 400;
 
-/// How a log's line begins on a page: when it was written, by the machine's own clock, in the
-/// pale ink. Nothing where the machine doesn't say when.
+/// How a log's line begins on a sheet: when it was written, by the machine's own clock (in the
+/// zone the machine says), in the pale ink. Nothing where the machine doesn't say when.
 pub fn clock(line: &log::Line) -> Line {
     match line.at {
         Some(at) => {
@@ -122,12 +122,23 @@ pub fn what_happened(page: PanelPage, trouble: &Trouble<UserId>) -> PanelPage {
     let steps = trouble.steps.iter().enumerate();
     page.rows(steps.map(|(n, step)| {
         let row = Row::new(format!("step-{n}")).at(step.at);
+        let row = row.title(self::step(&step.what));
         match &step.what {
-            Happened::Wrong(why) => row.icon(RowIcon::Clock).title(why),
-            Happened::Did(who, what, to) => row.person(*who).title(did(*what, to.as_deref())),
-            Happened::Well => row.icon(RowIcon::Star).title("Well again"),
+            Happened::Wrong(_) => row.icon(RowIcon::Clock),
+            Happened::OnIt(who) | Happened::Did(who, ..) => row.person(*who),
+            Happened::Well => row.icon(RowIcon::Star),
         }
     }))
+}
+
+/// One step of the story, in words.
+pub(crate) fn step(what: &Happened<UserId>) -> String {
+    match what {
+        Happened::Wrong(why) => why.clone(),
+        Happened::OnIt(_) => "On it".to_owned(),
+        Happened::Did(_, what, to) => did(*what, to.as_deref()),
+        Happened::Well => "Well again".to_owned(),
+    }
 }
 
 fn did(what: What, to: Option<&str>) -> String {

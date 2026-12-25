@@ -299,9 +299,7 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
     );
     assert_eq!(
         opened.content[1],
-        WidgetNode::Text {
-            text: "Nobody has checked in yet.".into()
-        }
+        WidgetNode::text("Nobody has checked in yet.")
     );
     // alice and bob are people; the bot doesn't count.
     assert!(matches!(
@@ -332,7 +330,7 @@ async fn the_standup_widget_updates_after_check_in(pool: PgPool) {
     assert_eq!(
         updated.content[1],
         WidgetNode::List {
-            items: vec![WidgetNode::Text { text: "Bob".into() }]
+            items: vec![WidgetNode::text("Bob")]
         }
     );
     assert_eq!(
@@ -393,7 +391,7 @@ async fn the_standup_goes_on_after_its_message_is_deleted(pool: PgPool) {
     })
     .await
     .expect("the widget still follows the board");
-    let bob_in = WidgetNode::Text { text: "Bob".into() };
+    let bob_in = WidgetNode::text("Bob");
     assert_eq!(
         updated.content[1],
         WidgetNode::List {

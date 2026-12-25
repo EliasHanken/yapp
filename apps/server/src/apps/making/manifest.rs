@@ -40,9 +40,9 @@ pub(super) fn name(
     Ok(name)
 }
 
-/// The manifest of a new app `id` called `name`: one panel by that name, and no more rights
+/// The manifest of a new app `id` called `name`: one panel called `tab`, and no more rights
 /// than asked for.
-pub(super) fn write(id: &str, name: &str, writes: bool) -> Result<Manifest, AppError> {
+pub(super) fn write(id: &str, name: &str, tab: &str, writes: bool) -> Result<Manifest, AppError> {
     let mut scopes = vec![Scope::Widgets.as_str()];
     if writes {
         scopes.push(Scope::MessagesWrite.as_str());
@@ -54,7 +54,7 @@ pub(super) fn write(id: &str, name: &str, writes: bool) -> Result<Manifest, AppE
         "version": "1.0.0",
         "host_api": "^1",
         "scopes": scopes,
-        "widgets": [{ "id": PANEL, "slot": "channel.panel", "title": name }],
+        "widgets": [{ "id": PANEL, "slot": "channel.panel", "title": tab }],
     });
     Manifest::from_json(&manifest.to_string()).map_err(|errors| {
         // All but the name is the server's own.
@@ -178,7 +178,7 @@ mod tests {
                 .take(NUMBERED + 2)
                 .collect();
             for id in &ids {
-                let manifest = write(id, "Thursday", false).unwrap();
+                let manifest = write(id, "Thursday", "Thursday", false).unwrap();
                 assert_eq!(manifest.id().as_str(), id);
             }
             let own = username == "ada" || username.len() == 32;
@@ -207,14 +207,14 @@ mod tests {
 
     #[test]
     fn it_asks_for_no_more_than_it_needs() {
-        let quiet = write("ada.thursday", "Thursday", false).unwrap();
+        let quiet = write("ada.thursday", "Thursday", "Thursday", false).unwrap();
         assert_eq!(Vec::from_iter(quiet.scopes()), [&Scope::Widgets]);
         assert!(quiet.events().is_empty());
 
         let writes = with_scope(&quiet, Scope::MessagesWrite).unwrap().unwrap();
         assert_eq!(writes.version().to_string(), "1.1.0");
         assert_eq!(writes.widgets(), quiet.widgets());
-        let asked = write("ada.thursday", "Thursday", true).unwrap();
+        let asked = write("ada.thursday", "Thursday", "Thursday", true).unwrap();
         assert_eq!(writes.scopes(), asked.scopes());
         assert!(with_scope(&writes, Scope::MessagesWrite).unwrap().is_none());
     }
@@ -225,7 +225,7 @@ mod tests {
         let official = OfficialBots::default();
         let said = |typed: &str| {
             let name = name(typed, &ada, &official);
-            let made = name.and_then(|name| write("ada.x", &name, false));
+            let made = name.and_then(|name| write("ada.x", &name, &name, false));
             made.err().map(|e| e.to_string())
         };
         assert_eq!(said(" Thursday "), None);

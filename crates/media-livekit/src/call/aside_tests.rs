@@ -98,6 +98,8 @@ type Word = (Instant, BTreeSet<String>);
 #[derive(Clone, Default)]
 struct Said {
     now: Arc<AtomicUsize>,
+    /// When what's said is for all again, if it is by itself.
+    ends: Arc<Mutex<Option<Instant>>>,
     /// Since when each word is said, and to whom. The first is number 1.
     words: Arc<Mutex<Vec<Word>>>,
 }
@@ -112,12 +114,39 @@ impl Said {
 
     /// Nothing is said for a moment, so what comes next can't be begun too early.
     async fn pause(&self) {
-        self.now.store(NOTHING, Ordering::SeqCst);
+        self.says(NOTHING);
         tokio::time::sleep(A_PIECE).await;
     }
 
     fn is_for_all(&self) {
-        self.now.store(TO_ALL, Ordering::SeqCst);
+        self.says(TO_ALL);
+    }
+
+    /// From now on, until told otherwise.
+    fn says(&self, tone: usize) {
+        self.now.store(tone, Ordering::SeqCst);
+        // Only then: the word before must not come back in between.
+        *self.ends.lock().unwrap() = None;
+    }
+
+    /// What you say is for all from `at` on. The microphone goes by that itself, piece by
+    /// piece: a test that slept until then may wake too late, and would say to the room what
+    /// isn't for it.
+    fn is_for_all_from(&self, at: Instant) {
+        *self.ends.lock().unwrap() = Some(at);
+    }
+
+    /// What the microphone takes now.
+    fn piece(&self) -> usize {
+        if self
+            .ends
+            .lock()
+            .unwrap()
+            .is_some_and(|at| Instant::now() >= at)
+        {
+            return TO_ALL;
+        }
+        self.now.load(Ordering::SeqCst)
     }
 
     /// The latest word that sounds like `tone`, as of `at`: which it is, and whom it was for.
@@ -356,16 +385,16 @@ impl Scene {
         let turn = turn().await;
         let media = livekit()?;
         let (channel, said) = (ChannelId::new(), Said::default());
-        let says = said.now.clone();
+        let says = said.clone();
         let tones: Vec<_> = (0..=WORDS).map(|n| Headless::tone(hz(n))).collect();
         let speaking = Headless {
-            say: Arc::new(move |n, samples| match says.load(Ordering::SeqCst) {
+            say: Arc::new(move |n, samples| match says.piece() {
                 TO_ALL => tones[TO_ALL](n, samples),
                 NOTHING => samples.fill(0),
                 STOPPED => {
                     samples.fill(0);
                     tokio::task::block_in_place(|| {
-                        while says.load(Ordering::SeqCst) == STOPPED {
+                        while says.now.load(Ordering::SeqCst) == STOPPED {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                     });
@@ -477,10 +506,12 @@ impl Scene {
     /// You let go, and say to them until nearly the last moment what isn't for the room.
     async fn let_go(&mut self) -> Instant {
         self.wish.held = false;
-        self.tell();
+        // The room hears you no sooner than so long after the call is told.
         let up = Instant::now();
-        tokio::time::sleep(AGAIN - Duration::from_millis(100)).await;
-        self.said.is_for_all();
+        let nearly = AGAIN - Duration::from_millis(100);
+        self.said.is_for_all_from(up + nearly);
+        self.tell();
+        tokio::time::sleep(nearly).await;
         up
     }
 

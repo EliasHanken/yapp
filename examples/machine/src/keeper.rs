@@ -6,16 +6,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Result;
+use time::OffsetDateTime;
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
-use yapp_bot::types::UserId;
+use yapp_bot::types::{ErrorCode, UserId};
 use yapp_bot::{Bot, Client, Interaction, Message, Panel, PanelPage};
 
 use crate::action::{Action, Answer, BUTTON};
-use crate::log::Log;
+use crate::live::{self, Shown};
 use crate::settings::Settings;
 use crate::state::{Doing, Id, Numbers, State, What};
-use crate::watch::{News, Sign, Watch};
+use crate::watch::{News, Sign, Takes, Watch};
 use crate::{Machine, chat};
 
 /// Where the bot keeps what went wrong, in its storage.
@@ -28,13 +29,14 @@ const FRESH: Duration = Duration::from_secs(5 * 60);
 const WHO: Duration = Duration::from_secs(10 * 60);
 /// How far back to read a log for why something went wrong.
 const LINES: u16 = 200;
-/// A log on the page is read again this often at most. The server takes 20 new pages a minute,
-/// and what somebody presses needs some of them.
-const FOLLOWS: Duration = Duration::from_secs(5);
 /// What was used over time is asked for again this often at most: a step of it is longer.
 const DRAWS: Duration = Duration::from_secs(60);
 /// As many numbers as a chart holds.
 const POINTS: u8 = 120;
+/// An app may write only so often in a channel, and its page is written there too: wait so long,
+/// and so many times.
+const WRITE_AGAIN: Duration = Duration::from_millis(1_200);
+const WRITE_TRIES: u32 = 5;
 
 /// Whose numbers over time the page draws ([`View::used`]), and over how many minutes: 240 for
 /// an evening, 1440 for a day.
@@ -62,9 +64,9 @@ pub struct About {
     pub panel: &'static str,
     /// What to look for in a log, the likeliest first.
     pub signs: &'static [Sign],
-    /// How many of the newest lines of each program's logs the page shows ([`View::logs`]):
-    /// 0 for a page without logs.
-    pub log_lines: u16,
+    /// How a line of the logs people follow is shown ([`Settings::logs`]). Their sheets on the
+    /// page are [`live::sheet`]s.
+    pub line: Shown,
     pub past: Past,
     pub page: fn(&View) -> PanelPage,
 }
@@ -78,8 +80,6 @@ pub struct View {
     pub watch: Watch<UserId>,
     /// Those of [`Settings::admins`] who are here.
     pub admins: Vec<UserId>,
-    /// The end of each log the page shows ([`About::log_lines`]), as it was a moment ago.
-    pub logs: Vec<Log>,
     /// What was used over time ([`About::past`]).
     pub used: Vec<Used>,
 }
@@ -89,8 +89,6 @@ struct Keeper {
     machine: Machine,
     about: About,
     now: Mutex<View>,
-    /// When the logs for the page were read last.
-    logs_read: Mutex<Option<Instant>>,
     /// When the machine was last asked what was used over time.
     used_asked: Mutex<Option<Instant>>,
     /// Something was begun: look again right away.
@@ -98,11 +96,6 @@ struct Keeper {
 }
 
 impl View {
-    /// The end of the log `id`, if the page shows it and it could be read.
-    pub fn log(&self, id: &Id) -> Option<&Log> {
-        self.logs.iter().find(|log| log.id == *id)
-    }
-
     /// What `program` used over time, or the whole machine for `None`, if the page draws it
     /// and the machine could say.
     pub fn used(&self, program: Option<&Id>) -> Option<&Numbers> {
@@ -124,6 +117,7 @@ impl View {
 /// The bot on `client`.
 pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot> {
     let watch = client.stored(KEPT).await?.unwrap_or_default();
+    let logs = settings.logs.clone();
     let keeper = Arc::new(Keeper {
         machine: Machine::new(&settings.command)?,
         client: client.clone(),
@@ -133,10 +127,8 @@ pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot
             state: None,
             watch,
             admins: Vec::new(),
-            logs: Vec::new(),
             used: Vec::new(),
         }),
-        logs_read: Mutex::new(None),
         used_asked: Mutex::new(None),
         begun: Notify::new(),
     });
@@ -150,12 +142,21 @@ pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot
     // Before the first page, or it would say that nobody knows.
     keeper.look(&panel).await;
     tokio::spawn(keeper.clone().keep(panel.clone()));
-    let bot = Bot::new(client).panel(&panel);
+    let mut bot = Bot::new(client).panel(&panel);
+    for log in logs {
+        let log = live::log(keeper.machine.clone(), log, about.panel, about.line);
+        bot = bot.live_lines(&log);
+    }
+    let (taken, taken_on) = (keeper.clone(), panel.clone());
+    let takes = move |interaction| {
+        let (keeper, panel) = (taken.clone(), taken_on.clone());
+        async move { keeper.take(interaction, &panel).await }
+    };
     let pressed = move |interaction| {
         let (keeper, panel) = (keeper.clone(), panel.clone());
         async move { keeper.press(interaction, &panel).await }
     };
-    Ok(bot.button(BUTTON, pressed))
+    Ok(bot.button(BUTTON, pressed).button(chat::ON_IT, takes))
 }
 
 impl Keeper {
@@ -209,16 +210,13 @@ impl Keeper {
         };
         let mut explained = false;
         for id in &puzzles {
-            explained |= self.explain(id).await;
+            if self.explain(id).await {
+                explained = true;
+                // What the chat was told already didn't say why. What's new is said below.
+                self.say_again(id).await;
+            }
         }
         changed |= explained;
-        // With what's new, so that the page that says it's down ends with why.
-        if self.about.log_lines > 0 && due(&self.logs_read, FOLLOWS, changed) {
-            let logs = self.logs().await;
-            let mut now = self.now();
-            changed |= now.logs != logs;
-            now.logs = logs;
-        }
         // A chart that ends before something stopped would hide what it's there to show.
         if self.about.past != Past::Nothing && due(&self.used_asked, DRAWS, changed) {
             let used = self.used().await;
@@ -236,31 +234,6 @@ impl Keeper {
         for new in &news {
             self.say(new).await;
         }
-    }
-
-    /// The end of each log of the programs this is about, for the page. One that can't be read
-    /// now stays as it was.
-    ///
-    /// THE LIVE LINES GO HERE. Once YAPP can follow lines while somebody looks, the page's
-    /// sheets say that they're live, [`Machine::follow`] feeds them, and this goes.
-    async fn logs(&self) -> Vec<Log> {
-        let ids: Vec<Id> = {
-            let now = self.now();
-            let programs = now.settings.programs.iter();
-            let programs = programs.filter_map(|id| now.state.as_ref()?.program(id));
-            programs.flat_map(|program| program.logs.clone()).collect()
-        };
-        let mut logs = Vec::with_capacity(ids.len());
-        for id in ids {
-            match self.machine.log(&id, self.about.log_lines).await {
-                Ok(lines) => logs.push(Log { id, lines }),
-                Err(e) => {
-                    tracing::warn!(log = %id, "couldn't read it for the page: {e:#}");
-                    logs.extend(self.now().log(&id).cloned());
-                }
-            }
-        }
-        logs
     }
 
     /// What the page draws over time. What the machine can't say now stays as it was.
@@ -314,14 +287,41 @@ impl Keeper {
         let Some(message) = self.in_words(news) else {
             return;
         };
+        if let News::Well(id) = news {
+            // Nobody has to be on it any more.
+            self.say_again(id).await;
+        }
+        let mut said = Vec::new();
         let places = match self.client.panels().await {
             Ok(places) => places.into_iter(),
             Err(e) => return tracing::warn!("news nobody heard, but it's on the panel: {e}"),
         };
         for place in places.filter(|place| place.panel_id == self.about.panel) {
             let channel = place.channel_id;
-            if let Err(e) = self.client.post(channel, message.clone()).await {
-                tracing::warn!(%channel, "news nobody heard, but it's on the panel: {e}");
+            let mut tries = 0;
+            let posted = loop {
+                let posted = self.client.post(channel, message.clone()).await;
+                if !too_soon(posted.as_ref().err(), &mut tries).await {
+                    break posted;
+                }
+            };
+            match posted {
+                Ok(posted) => said.push((channel, posted.id)),
+                Err(e) => {
+                    tracing::warn!(%channel, "news nobody heard, but it's on the panel: {e}");
+                }
+            }
+        }
+        if let News::Wrong(id) = news {
+            let taken = {
+                let mut now = self.now();
+                now.watch.told(id, said);
+                now.watch.trouble(id).is_some_and(|t| t.on_it.is_some())
+            };
+            self.remember().await;
+            if taken {
+                // Somebody was quicker than this could write down where the button is.
+                self.say_again(id).await;
             }
         }
     }
@@ -332,9 +332,70 @@ impl Keeper {
         let name = &now.state.as_ref()?.program(id)?.name;
         let trouble = now.watch.trouble(id)?;
         Some(match news {
-            News::Wrong(_) => chat::wrong(name, trouble, &now.settings.admins),
+            News::Wrong(_) => chat::wrong(id, name, trouble, &now.settings.admins),
             News::Well(_) => chat::well(name, trouble),
         })
+    }
+
+    /// Change what the chat was told of `program`'s trouble to how it is now, in its place.
+    async fn say_again(&self, program: &Id) {
+        let said = self.now().watch.trouble(program).map(|t| t.said.clone());
+        for (channel, id) in said.into_iter().flatten() {
+            let mut tries = 0;
+            let changed = loop {
+                // As it is now, also if this had to wait.
+                let Some(message) = self.in_words(&News::Wrong(program.clone())) else {
+                    return;
+                };
+                let changed = self.client.edit(channel, id, message).await;
+                if !too_soon(changed.as_ref().err(), &mut tries).await {
+                    break changed;
+                }
+            };
+            if let Err(e) = changed {
+                tracing::warn!(%channel, "the chat still says how it was: {e}");
+            }
+        }
+    }
+
+    /// "I'm on it": it changes nothing on the machine, so anyone who reads it may say so.
+    async fn take(&self, pressed: Interaction, panel: &Panel) -> yapp_bot::Result<()> {
+        let (who, at) = (pressed.user().id, OffsetDateTime::now_utc());
+        let takes = match pressed.custom_data().parse::<Id>() {
+            Ok(program) => {
+                let mut now = self.now();
+                // A message may be about something from before. If it isn't known yet where this
+                // was said, it was said just now.
+                let still = now.watch.trouble(&program).is_some_and(|trouble| {
+                    let on = |(_, id): &(_, _)| Some(*id) == pressed.message_id();
+                    trouble.said.is_empty() || trouble.said.iter().any(on)
+                });
+                match still {
+                    true => now.watch.takes(&program, who, at),
+                    false => Takes::Over,
+                }
+            }
+            Err(_) => Takes::Over,
+        };
+        match takes {
+            Takes::Yours => {
+                self.remember().await;
+                if let Ok(program) = pressed.custom_data().parse() {
+                    self.say_again(&program).await;
+                }
+                panel.changed_everywhere();
+                pressed.ack().await
+            }
+            Takes::Theirs(_) => {
+                let quicker =
+                    "Somebody was quicker: the message says who. Two can look, of course.";
+                pressed.reply_private(quicker).await
+            }
+            Takes::Over => {
+                let over = "That's over already. Thank you all the same!";
+                pressed.reply_private(over).await
+            }
+        }
     }
 
     async fn find_admins(&self) -> yapp_bot::Result<()> {
@@ -419,6 +480,17 @@ fn already(doing: &Doing) -> String {
     }
 }
 
+/// Whether something wasn't written because it came too soon after something else. Then this
+/// waited, and it's worth another try.
+async fn too_soon(why: Option<&yapp_bot::Error>, tries: &mut u32) -> bool {
+    *tries += 1;
+    let again = *tries < WRITE_TRIES && why.is_some_and(|e| e.is(ErrorCode::RateLimited));
+    if again {
+        tokio::time::sleep(WRITE_AGAIN).await;
+    }
+    again
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -442,7 +514,6 @@ mod tests {
             state: Some(serde_json::from_value(state).unwrap()),
             watch: Watch::default(),
             admins: Vec::new(),
-            logs: Vec::new(),
             used: Vec::new(),
         };
         let game: Id = "game".parse().unwrap();
