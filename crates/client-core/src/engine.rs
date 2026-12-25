@@ -19,8 +19,8 @@ use yapp_protocol::http::{
 use yapp_protocol::version::{
     APPS_DEV, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS,
     FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
-    OFFICIAL_APPS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES,
-    ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
     VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
@@ -31,6 +31,7 @@ use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
 use crate::fetching::fetch_until_held;
+use crate::interactions::InteractionTarget;
 use crate::known_servers::KnownServers;
 use crate::presence::Presences;
 use crate::reads::PendingReads;
@@ -188,6 +189,8 @@ pub(crate) struct Shared {
     pub(crate) server_soundboard: std::sync::atomic::AtomicBool,
     /// Whether it has games (`games.v1`).
     pub(crate) server_games: std::sync::atomic::AtomicBool,
+    /// Whether it has panels (`panels.v1`).
+    pub(crate) server_panels: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -719,6 +722,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             if games {
                 crate::games::look_again(sh);
             }
+            sh.server_panels.store(
+                ready.features.iter().any(|f| f == PANELS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
             sh.server_reminders
                 .store(reminders, std::sync::atomic::Ordering::Relaxed);
@@ -998,16 +1005,45 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                 return Some(Outcome::Retry);
             }
         },
-        ServerFrame::InteractionAnswered { interaction_id, .. } => {
-            if let Some(channel) = sh.interactions.answered(interaction_id) {
-                crate::interactions::changed(&sh.events, channel);
+        ServerFrame::InteractionAnswered {
+            interaction_id,
+            take_there,
+        } => {
+            // On your other devices nothing was pressed, so they stay where they are.
+            if let Some((channel_id, target)) = sh.interactions.answered(interaction_id) {
+                crate::interactions::changed(&sh.events, channel_id);
+                if let (Some(message), InteractionTarget::WidgetButton(button)) =
+                    (take_there, target)
+                {
+                    let _ = sh.events.send(ClientEvent::TakeThere {
+                        channel_id,
+                        panel: button.place(),
+                        message,
+                    });
+                }
             }
         }
         ServerFrame::WidgetsChanged { channel_id } => {
             let _ = sh.events.send(ClientEvent::WidgetsChanged { channel_id });
         }
-        // The app doesn't name `panels.v1` yet (slice 1c), so no server sends these.
-        ServerFrame::PanelsChanged { .. } | ServerFrame::PanelChanged { .. } => {}
+        ServerFrame::PanelsChanged { channel_id, went } => {
+            let _ = (sh.events).send(ClientEvent::PanelsChanged { channel_id, went });
+        }
+        ServerFrame::PanelChanged {
+            channel_id,
+            installation_id,
+            panel_id,
+            rev,
+        } => {
+            let _ = sh.events.send(ClientEvent::PanelChanged {
+                channel_id,
+                panel: crate::panels::PanelKey {
+                    installation: installation_id,
+                    panel: panel_id,
+                },
+                rev,
+            });
+        }
         ServerFrame::EphemeralMessage(answer) => {
             let channel = sh.interactions.ephemeral(answer, std::time::Instant::now());
             crate::interactions::changed(&sh.events, channel);

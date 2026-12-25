@@ -14,7 +14,8 @@ use yapp_protocol::interactions::{CommandDto, EphemeralMessage, InteractRequest,
 use yapp_protocol::widgets::WidgetDto;
 
 use crate::client::{ClientEvent, ClientHandle};
-use crate::error::Result;
+use crate::error::{ClientError, Result};
+use crate::panels::PanelKey;
 
 /// How long to wait for a bot's answer: the server gives it 3 s, and the answer a moment
 /// to travel.
@@ -42,13 +43,30 @@ pub enum InteractionTarget {
         message: MessageId,
         custom_id: String,
     },
-    /// A button in an app's widget in a channel (M3 slice 6).
-    WidgetButton {
-        channel: ChannelId,
-        installation: InstallationId,
-        widget: String,
-        custom_id: String,
-    },
+    /// A button in an app's widget (M3 slice 6) or panel in a channel.
+    WidgetButton(WidgetButton),
+}
+
+/// A button in an app's widget or panel.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WidgetButton {
+    pub channel: ChannelId,
+    pub installation: InstallationId,
+    /// The widget's id in the app's manifest, or the panel's.
+    pub widget: String,
+    pub custom_id: String,
+    /// The row it's on, by the bot's name for it.
+    pub row: Option<String>,
+}
+
+impl WidgetButton {
+    /// The widget or panel it's in.
+    pub fn place(&self) -> PanelKey {
+        PanelKey {
+            installation: self.installation,
+            panel: self.widget.clone(),
+        }
+    }
 }
 
 /// How an interaction is going.
@@ -78,6 +96,8 @@ pub struct EphemeralView {
     /// The message whose button or select it answers: it shows under that message.
     /// `None` for a command's answer, or if this app no longer knew.
     pub under: Option<MessageId>,
+    /// The widget or panel whose button it answers, likewise.
+    pub place: Option<PanelKey>,
     /// When it goes by itself: [`CARD_LIFETIME`] after it came or was last held, sooner
     /// once the message it sits under changed ([`OUTDATED_SHOWN`]).
     until: Instant,
@@ -142,9 +162,11 @@ impl Interactions {
         inner.refused.insert(target, (channel, bot, now));
     }
 
-    /// The bot answered `id`: the channel it was in, if it was still shown.
-    pub(crate) fn answered(&self, id: InteractionId) -> Option<ChannelId> {
-        self.lock().pending.remove(&id).map(|p| p.channel)
+    /// The bot answered `id`: the channel it was in and where it started, if it was still
+    /// shown.
+    pub(crate) fn answered(&self, id: InteractionId) -> Option<(ChannelId, InteractionTarget)> {
+        let pending = self.lock().pending.remove(&id);
+        pending.map(|p| (p.channel, p.target))
     }
 
     /// How the latest interaction for `target` is going at `now`, if it's still shown.
@@ -182,6 +204,10 @@ impl Interactions {
             InteractionTarget::Component { message, .. } => Some(message),
             _ => None,
         });
+        let place = pending.and_then(|p| match &p.target {
+            InteractionTarget::WidgetButton(button) => Some(button.place()),
+            _ => None,
+        });
         let kept = inner.ephemeral.entry(channel).or_default();
         if kept.len() == EPHEMERAL_KEPT {
             kept.pop_front();
@@ -191,6 +217,7 @@ impl Interactions {
             message: e.message,
             cause,
             under,
+            place,
             until: now + CARD_LIFETIME,
         });
         channel
@@ -347,29 +374,19 @@ impl ClientHandle {
         Ok(self.shared.api.widgets(channel).await?)
     }
 
-    /// Press button `custom_id` (shown as `label`) in `widget`, shown in `channel`. Its
-    /// state shows under [`InteractionTarget::WidgetButton`].
-    pub async fn press_widget(
-        &self,
-        channel: ChannelId,
-        widget: &WidgetDto,
-        custom_id: &str,
-        label: &str,
-    ) -> Result<()> {
+    /// Press `button` (shown as `label`), which `bot` answers. Its state shows under
+    /// [`InteractionTarget::WidgetButton`].
+    pub async fn press_widget(&self, button: WidgetButton, bot: &str, label: &str) -> Result<()> {
         let req = InteractRequest::WidgetButton {
-            installation_id: widget.installation_id,
-            widget_id: widget.widget_id.clone(),
-            custom_id: custom_id.to_owned(),
-            row: None,
+            installation_id: button.installation,
+            widget_id: button.widget.clone(),
+            custom_id: button.custom_id.clone(),
+            row: button.row.clone(),
         };
+        let channel = button.channel;
         let what = Use {
-            target: InteractionTarget::WidgetButton {
-                channel,
-                installation: widget.installation_id,
-                widget: widget.widget_id.clone(),
-                custom_id: custom_id.to_owned(),
-            },
-            bot: widget.bot.display_name.clone(),
+            target: InteractionTarget::WidgetButton(button),
+            bot: bot.to_owned(),
             cause: format!("You pressed {label}"),
         };
         self.interact(channel, what, req).await
@@ -384,14 +401,53 @@ impl ClientHandle {
                     .started(started.interaction_id, what, channel, Instant::now())
             }
             Err(e) => {
+                let e = ClientError::from(e);
+                // Something with buttons changed under the click: the bot wasn't asked, so
+                // it isn't one that didn't answer.
+                let not_there = matches!(e, ClientError::NotFound);
+                if not_there && matches!(what.target, InteractionTarget::WidgetButton(_)) {
+                    return Err(e);
+                }
                 sh.interactions
                     .refused(what.target, channel, what.bot, Instant::now());
                 changed(&sh.events, channel);
-                return Err(e.into());
+                return Err(e);
             }
         }
         changed(&sh.events, channel);
         Ok(())
+    }
+
+    /// As if you had pressed `button` of `bot` just now, and with `answer` it answered only
+    /// you, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_pressed(&self, button: WidgetButton, bot: &str, answer: Option<MessageDto>) {
+        let (id, now, channel) = (InteractionId::new(), Instant::now(), button.channel);
+        let what = Use {
+            cause: format!("You pressed {}", button.custom_id),
+            target: InteractionTarget::WidgetButton(button),
+            bot: bot.to_owned(),
+        };
+        let interactions = &self.shared.interactions;
+        interactions.started(id, what, channel, now);
+        if let Some(message) = answer {
+            let answer = EphemeralMessage {
+                interaction_id: id,
+                message,
+            };
+            interactions.ephemeral(answer, now);
+            interactions.answered(id);
+        }
+    }
+
+    /// As if a bot had answered only you just now, not to a press: to a command, say.
+    #[cfg(feature = "testing")]
+    pub fn pretend_answered(&self, message: MessageDto) {
+        let answer = EphemeralMessage {
+            interaction_id: InteractionId::new(),
+            message,
+        };
+        self.shared.interactions.ephemeral(answer, Instant::now());
     }
 
     /// How the latest interaction started at `target` is going, while it's shown: ask
@@ -542,7 +598,7 @@ mod tests {
 
         let answered = InteractionId::new();
         i.started(answered, used(button(m)), ch, t0);
-        assert_eq!(i.answered(answered), Some(ch));
+        assert_eq!(i.answered(answered), Some((ch, button(m))));
         assert_eq!(state(&i, &button(m), t0), None);
         assert_eq!(i.answered(answered), None, "once");
     }
@@ -665,6 +721,25 @@ mod tests {
         i.ephemeral(ephemeral(ch, "unknown"), t0);
         let under: Vec<_> = i.cards(ch, t0, false).iter().map(|c| c.under).collect();
         assert_eq!(under, [Some(m), None, None], "a command's has no message");
+    }
+
+    #[test]
+    fn an_answer_to_a_panels_button_knows_the_panel() {
+        let i = Interactions::default();
+        let (t0, ch) = (Instant::now(), ChannelId::new());
+        let press = WidgetButton {
+            channel: ch,
+            installation: InstallationId::new(),
+            widget: "scores".into(),
+            custom_id: "rules".into(),
+            row: None,
+        };
+        let answer = ephemeral(ch, "First to 11.");
+        let target = InteractionTarget::WidgetButton(press.clone());
+        i.started(answer.interaction_id, used(target), ch, t0);
+        i.ephemeral(answer, t0);
+        let shown = i.cards(ch, t0, false).remove(0);
+        assert_eq!((shown.under, shown.place), (None, Some(press.place())));
     }
 
     #[test]

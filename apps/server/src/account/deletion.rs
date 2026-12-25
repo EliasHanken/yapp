@@ -17,6 +17,7 @@ use yapp_domain::{ChannelId, MessageId, UserId, WorkspaceId};
 use yapp_protocol::gateway::ServerFrame;
 
 use crate::app::AppState;
+use crate::apps::panels::{self, Whose};
 use crate::error::AppError;
 use crate::messaging;
 use crate::profiles::user_dto;
@@ -278,6 +279,8 @@ async fn purge(state: &AppState, user: UserId) -> Result<(), AppError> {
     // It left every workspace: anything still held for it (a voice seat) goes. Others
     // only see a new name, so their connections stay.
     state.access_changed(&[user]).await;
+    // Nor is it kept out of a channel any more, and the bots whose token it holds with it.
+    panels::tell_of(state, Whose::Keeper(user, None)).await;
     Ok(())
 }
 

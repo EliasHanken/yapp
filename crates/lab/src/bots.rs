@@ -101,7 +101,7 @@ pub async fn use_command(
 }
 
 /// Install `app` with what its latest version asks for.
-fn as_asked(app: &AppDto) -> Result<InstallAppRequest> {
+pub(crate) fn as_asked(app: &AppDto) -> Result<InstallAppRequest> {
     let version = app.manifest["version"].as_str();
     let scopes = app.manifest["scopes"].as_array();
     Ok(InstallAppRequest {

@@ -129,6 +129,27 @@ pub(crate) async fn readers_of(
     Ok(readers.into_iter().map(UserId::from_uuid).collect())
 }
 
+/// Those of `people` who may read `channel` now, in their order.
+pub(crate) async fn readers_among(
+    conn: &mut PgConnection,
+    channel: ChannelId,
+    people: &[UserId],
+) -> Result<Vec<UserId>, sqlx::Error> {
+    const SQL: &str = concat!(
+        "SELECT asked.id FROM unnest($2::uuid[]) WITH ORDINALITY AS asked(id, place) \
+         JOIN channels c ON c.id = $1 WHERE ",
+        readable_predicate!("asked.id"),
+        " ORDER BY asked.place"
+    );
+    let asked: Vec<uuid::Uuid> = people.iter().map(|id| id.as_uuid()).collect();
+    let readers: Vec<uuid::Uuid> = sqlx::query_scalar(SQL)
+        .bind(channel.as_uuid())
+        .bind(asked)
+        .fetch_all(conn)
+        .await?;
+    Ok(readers.into_iter().map(UserId::from_uuid).collect())
+}
+
 /// What a personal AI token reaches (ADR-0020 §4): [`readable_predicate`] for the token's
 /// person `$u`, narrowed, never widened, to channels of the token's workspace `$w`
 /// (which leaves out every conversation: they have no workspace, 0006's CHECK), public

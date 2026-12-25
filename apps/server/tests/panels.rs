@@ -7,6 +7,9 @@
 mod app_support;
 #[path = "support/bot_gateway.rs"]
 mod bot_ws;
+#[path = "support/hooks.rs"]
+mod hooks;
+mod live;
 #[path = "support/peace.rs"]
 mod peace;
 #[path = "support/mod.rs"]
@@ -52,6 +55,7 @@ fn quick() -> Config {
             panel_change_every: Duration::ZERO,
             ..Budget::default()
         },
+        panel_told_every: Duration::ZERO,
         ..Config::default()
     }
 }

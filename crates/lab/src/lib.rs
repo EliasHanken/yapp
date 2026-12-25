@@ -7,9 +7,11 @@
 //! - [`backdate`]: the one thing the API rightly can't do, saying that it happened two
 //!   weeks ago.
 //! - [`bots`]: YAPP's own bots, added the way an owner adds them.
+//! - [`panels`]: made-up panels for the sandbox, to look at them in the app.
 
 pub mod api;
 pub mod backdate;
 pub mod bots;
+pub mod panels;
 pub mod seed;
 pub mod story;

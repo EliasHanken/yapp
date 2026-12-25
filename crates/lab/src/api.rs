@@ -70,6 +70,15 @@ impl Api {
         self.session(answer).await
     }
 
+    /// The bot `user`, whose token an app's owner was given.
+    pub(crate) fn as_bot(&self, user: UserId, token: String) -> Session {
+        Session {
+            api: self.clone(),
+            user,
+            token,
+        }
+    }
+
     async fn session(&self, answer: Response) -> Result<Session> {
         let answer: LoginResponse = answer.json().await?;
         Ok(Session {
