@@ -646,6 +646,8 @@ pub(crate) struct JoinTicket {
     telling: Telling,
     /// `Mine::join_words` when it began.
     join_words: u64,
+    /// `State::snapshots` when it began.
+    snapshots: u64,
 }
 
 #[derive(Default)]
@@ -719,6 +721,8 @@ struct State {
     seats_known: bool,
     /// Counts the snapshots.
     snapshots: u64,
+    /// Whom the gateway spoke of since the last join began: that join's answer may be older.
+    spoken_of: HashSet<UserId>,
     /// The room this device is leaving: the server's words on your seat there are from
     /// before the leave, until it echoes the leave (or the leave fails).
     leaving: Option<ChannelId>,
@@ -1315,6 +1319,7 @@ impl Voices {
     /// Someone joined or changed: replaces what we held for them.
     pub(crate) fn joined(&self, me: UserId, seat: VoiceStateDto) {
         let mut state = self.lock();
+        state.spoken_of.insert(seat.user_id);
         state.seats.insert(seat.user_id, seat);
         if seat.user_id == me {
             state.hear(me, Some(seat));
@@ -1328,6 +1333,7 @@ impl Voices {
         if Some(user) == state.mine.me && state.leaving == Some(channel) {
             state.leaving = None;
         }
+        state.spoken_of.insert(user);
         if state
             .seats
             .get(&user)
@@ -1387,15 +1393,17 @@ impl Voices {
             None
         };
         // The gateway said where your seat is since the join began: the answer's word on
-        // it is older.
+        // it is older. So it may be of anyone else the gateway spoke of since, and of everyone
+        // if new seats came: what changed after the answer follows over the gateway.
         let mine_newer = state.mine.join_words != ticket.join_words;
-        state.seats.retain(|user, s| match *user == me {
+        let all_newer = state.snapshots != ticket.snapshots;
+        let spoken_of = std::mem::take(&mut state.spoken_of);
+        let newer = |user: UserId| match user == me {
             true => mine_newer,
-            false => s.channel_id != channel,
-        });
-        let answered = states
-            .into_iter()
-            .filter(|s| !(mine_newer && s.user_id == me));
+            false => all_newer || spoken_of.contains(&user),
+        };
+        (state.seats).retain(|user, s| newer(*user) || (*user != me && s.channel_id != channel));
+        let answered = states.into_iter().filter(|s| !newer(s.user_id));
         state.seats.extend(answered.map(|s| (s.user_id, s)));
         // The server took the join's choice. Its answer is its word on your seat too,
         // unless the gateway has said something since the join began.
@@ -1680,6 +1688,7 @@ impl State {
         self.joining_muted = muted;
         self.asked = Some(channel);
         self.joining_on = self.connections;
+        self.spoken_of.clear();
         self.mine.give_up_louder();
         let wanted = self.mine.wanted;
         let carried = VoiceChoice {
@@ -1699,6 +1708,7 @@ impl State {
             connection: self.connections,
             telling,
             join_words: self.mine.join_words,
+            snapshots: self.snapshots,
         }
     }
 
@@ -2910,6 +2920,62 @@ mod tests {
         voices.left_channel(me, room);
         voices.joined_room(me, room, vec![seat(me, room, false, false)], None, ticket);
         assert!(voices.of(me).is_none(), "the gateway's later word stands");
+    }
+
+    /// Who the gateway spoke of since the join began is as it said: the answer may be older,
+    /// and whatever changed after it comes over the gateway too. Of anyone else the answer
+    /// tells.
+    #[test]
+    fn a_joins_answer_undoes_nothing_the_gateway_said_of_others_meanwhile() {
+        let (me, room, other) = (UserId::new(), ChannelId::new(), ChannelId::new());
+        let [came, left, muted, moved, told, gone] = [(); 6].map(|()| UserId::new());
+        let sits = |who| seat(who, room, false, false);
+        let voices = Voices::default();
+        voices.connected();
+        voices.replace(me, [left, muted, moved].map(sits).to_vec());
+        // Before the join: the answer is newer.
+        voices.joined(me, sits(gone));
+
+        let ticket = voices.begin_join(room);
+        voices.joined(me, sits(came));
+        voices.left_channel(left, room);
+        voices.joined(me, seat(muted, room, true, false));
+        voices.joined(me, seat(moved, other, false, false));
+        let answer = [me, left, muted, moved, told].map(sits).to_vec();
+        voices.joined_room(me, room, answer, None, ticket);
+
+        assert_eq!(voices.of(came), Some(sits(came)));
+        assert_eq!(voices.of(left), None);
+        assert!(voices.of(muted).unwrap().self_mute);
+        assert_eq!(voices.of(moved).unwrap().channel_id, other);
+        assert_eq!(voices.of(told), Some(sits(told)));
+        assert_eq!(voices.of(gone), None);
+        assert_eq!(voices.of(me), Some(sits(me)));
+
+        // The next join's answer is newer than all that.
+        let ticket = voices.begin_join(room);
+        voices.joined_room(me, room, vec![sits(me)], None, ticket);
+        assert_eq!(voices.of(came), None);
+    }
+
+    /// The connection dropped and came back during the join: everyone in its snapshot is as
+    /// that says, and whoever isn't in it isn't there.
+    #[test]
+    fn a_joins_answer_undoes_nothing_of_a_snapshot_that_came_meanwhile() {
+        let (me, room) = (UserId::new(), ChannelId::new());
+        let [came, left] = [(); 2].map(|()| UserId::new());
+        let sits = |who| seat(who, room, false, false);
+        let voices = Voices::default();
+        voices.connected();
+        voices.replace(me, vec![sits(left)]);
+        let ticket = voices.begin_join(room);
+        voices.forget();
+        voices.connected();
+        voices.replace(me, vec![sits(came), sits(me)]);
+        voices.joined_room(me, room, vec![sits(me), sits(left)], None, ticket);
+        assert_eq!(voices.of(came), Some(sits(came)));
+        assert_eq!(voices.of(left), None);
+        assert_eq!(voices.of(me), Some(sits(me)));
     }
 
     #[test]
