@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use yapp_client_core::call::{Picture, ShareFrame};
 use yapp_protocol::videos::MAX_BYTES;
-use yapp_video_file::{LONG_SIDE, LONGEST, MAX_INDEX, Turn};
+use yapp_video_file::{Cut, Cuts, LONG_SIDE, LONGEST, MAX_INDEX, Turn};
 
 use super::shape::PIXEL;
 use crate::videos::{Frame, Refused, Sound, Wanted};
@@ -44,13 +44,20 @@ const NO_MORE: u8 = b'-';
 const DAMAGED: u8 = b'd';
 const NOT_HERE: u8 = b'h';
 
+/// What the file no longer says of how it's to be shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Changes {
+    pub(crate) turn: Turn,
+    pub(crate) cuts: Cuts,
+}
+
 /// What YAPP asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Ask {
     /// From now on it's about this video. The only one without an answer.
     File(Vec<u8>),
-    /// The size is the one it's shown in, once turned.
-    Open(Wanted, Turn),
+    /// The size is the one it's shown in, once turned, and the time the one it's then, once cut.
+    Open(Wanted, Changes),
     Frame,
     Sound,
 }
@@ -93,13 +100,39 @@ pub(super) fn put_file(to: &mut impl Write, file: impl Read, length: u64) -> io:
     to.flush()
 }
 
-pub(super) fn put_open(to: &mut impl Write, wanted: Wanted, turn: Turn) -> io::Result<()> {
+/// In nanoseconds. Longer than any there is, it's as long as can be said.
+fn put_time(to: &mut impl Write, time: Duration) -> io::Result<()> {
+    let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+    to.write_all(&nanos.to_le_bytes())
+}
+
+fn put_cut(to: &mut impl Write, cut: Cut) -> io::Result<()> {
+    put_time(to, cut.begins)?;
+    put_time(to, cut.after)?;
+    // As long as can be said is to its end.
+    put_time(to, cut.length.unwrap_or(Duration::MAX))
+}
+
+fn cut(from: &mut impl Read) -> io::Result<Cut> {
+    let mut next = || Ok::<_, io::Error>(u64::from_le_bytes(number(from)?));
+    let (begins, after, length) = (next()?, next()?, next()?);
+    Ok(Cut {
+        begins: Duration::from_nanos(begins),
+        after: Duration::from_nanos(after),
+        length: (length < u64::MAX).then(|| Duration::from_nanos(length)),
+    })
+}
+
+pub(super) fn put_open(to: &mut impl Write, wanted: Wanted, changes: Changes) -> io::Result<()> {
+    let Changes { turn, cuts } = changes;
     to.write_all(&[OPEN])?;
     to.write_all(&micros(wanted.from))?;
     for n in [wanted.width, wanted.height, wanted.rate.unwrap_or(0)] {
         to.write_all(&n.to_le_bytes())?;
     }
     to.write_all(&[turn.on_its_side, turn.right_to_left, turn.upside_down].map(u8::from))?;
+    put_cut(to, cuts.pictures)?;
+    put_cut(to, cuts.sound)?;
     to.flush()
 }
 
@@ -151,7 +184,11 @@ pub(super) fn asked(from: &mut impl Read) -> io::Result<Option<Ask>> {
                 right_to_left,
                 upside_down,
             };
-            Ask::Open(wanted, turn)
+            let cuts = Cuts {
+                pictures: cut(from)?,
+                sound: cut(from)?,
+            };
+            Ask::Open(wanted, Changes { turn, cuts })
         }
         FRAME => Ask::Frame,
         SOUND => Ask::Sound,

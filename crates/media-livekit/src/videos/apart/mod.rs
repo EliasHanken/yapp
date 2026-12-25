@@ -8,10 +8,11 @@
 //! none of them for that.
 
 mod child;
+mod cutting;
 mod link;
 pub(super) mod shape;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(windows)]
 mod walls;
 
@@ -24,8 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub use child::{OpenFile, serve};
-
-use yapp_video_file::Turn;
+pub(super) use link::Changes;
 
 use super::{Decoder, Frame, Refused, Sound, Wanted};
 
@@ -170,7 +170,7 @@ impl Process {
 /// A video's decoder, kept from one place it's opened at to the next.
 pub(super) struct Kept {
     program: Program,
-    turn: Turn,
+    changes: Changes,
     state: Mutex<State>,
 }
 
@@ -210,11 +210,11 @@ impl State {
 }
 
 impl Kept {
-    /// `program` decodes it, and its pictures are to be turned by `turn`.
-    pub(super) fn new(program: Program, turn: Turn) -> Kept {
+    /// `program` decodes it, which is to be shown with these `changes`.
+    pub(super) fn new(program: Program, changes: Changes) -> Kept {
         Kept {
             program,
-            turn,
+            changes,
             state: Mutex::default(),
         }
     }
@@ -235,9 +235,9 @@ impl Kept {
         if state.process.is_none() {
             state.process = Some(Process::start(&self.program, file)?);
         }
-        let turn = self.turn;
+        let changes = self.changes;
         let opened = state.ask(move |mut to, mut from| {
-            link::put_open(&mut to, wanted, turn)?;
+            link::put_open(&mut to, wanted, changes)?;
             link::opened(&mut from)
         });
         if let Err(refused) = opened {

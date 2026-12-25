@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use support::{at, cleaned, holds, number, role, samples, tracks};
 use yapp_video_file::samples::{CAMERA, HDR, LIGHT, MADE, PLACE, Recipe, TURNED};
-use yapp_video_file::{Codec, Error, Kind, Sound, Turn, Video};
+use yapp_video_file::{Codec, Cut, Cuts, Error, Kind, Sound, Turn, Video};
 
 fn recipes() -> Vec<Recipe> {
     let mut all = Vec::new();
@@ -589,6 +589,39 @@ fn pictures_can_be_left_as_they_are_encoded() {
         (about.width, about.height, about.plays()),
         (1920, 1080, true)
     );
+}
+
+/// For a player that may go by its edit list or not: it's told of none, and all is in there.
+#[test]
+fn what_is_cut_off_can_be_left_in() {
+    let good = Recipe::MP4.video();
+    let plain = |bytes: &[u8]| {
+        let mut file = Cursor::new(bytes);
+        let (video, _, cuts) = Video::read_plain(&mut file).expect("a video");
+        let mut written = Vec::new();
+        video.write(&mut file, &mut written).expect("written");
+        (written, cuts)
+    };
+    let (written, cuts) = plain(&good);
+    let cuts = cuts.expect("one stretch");
+    // 40 of 600 a second, and 2,112 of 48,000; both for 1,200 of the movie's 600.
+    let length = Some(Duration::from_secs(2));
+    let begins = |nanos| Cut {
+        begins: Duration::from_nanos(nanos),
+        after: Duration::ZERO,
+        length,
+    };
+    assert_eq!(cuts.pictures, begins(66_666_666));
+    assert_eq!(cuts.sound, begins(44_000_000));
+    assert!(!written.windows(4).any(|w| w == b"edts"));
+    assert_eq!(plain(&written).1, Some(Cuts::default()));
+    // The same pictures and sound, whatever is said of them.
+    let ends = |bytes: &[u8]| bytes[bytes.len() - 64..].to_vec();
+    let mut usual = Vec::new();
+    let mut file = Cursor::new(&good);
+    let video = Video::read(&mut file).expect("a video");
+    video.write(&mut file, &mut usual).expect("written");
+    assert_eq!(ends(&written), ends(&usual));
 }
 
 /// What decodes it may do that in the app itself: only the usual reaches it.

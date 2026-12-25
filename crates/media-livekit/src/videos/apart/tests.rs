@@ -5,6 +5,7 @@ use std::io::{PipeReader, PipeWriter, pipe};
 use std::time::Instant;
 
 use yapp_client_core::call::{Picture, ShareFrame};
+use yapp_video_file::{Cut, Cuts, Turn};
 
 use super::*;
 
@@ -52,7 +53,7 @@ fn it_runs() -> Program {
 
 /// What it has open, once it's asked for it.
 fn opened(process: Process) -> Remote {
-    let kept = Kept::new(it_runs(), Turn::default());
+    let kept = Kept::new(it_runs(), Changes::default());
     *kept.state() = State {
         process: Some(process),
         opened: 1,
@@ -263,11 +264,22 @@ fn a_whole_video_goes_through() {
     process.greet(VERSION, file.path()).expect("greeted");
     let kept = Arc::new(Kept::new(
         it_runs(),
-        // Held upright.
-        Turn {
-            on_its_side: true,
-            right_to_left: true,
-            upside_down: false,
+        Changes {
+            // Held upright.
+            turn: Turn {
+                on_its_side: true,
+                right_to_left: true,
+                upside_down: false,
+            },
+            // Its first picture is where it begins, a little into the video.
+            cuts: Cuts {
+                pictures: Cut {
+                    begins: MS(40),
+                    after: MS(5),
+                    length: None,
+                },
+                ..Cuts::default()
+            },
         },
     ));
     kept.state().process = Some(process);
@@ -284,14 +296,14 @@ fn a_whole_video_goes_through() {
     let shown: Vec<u8> = pixels.iter().skip(1).step_by(4).copied().collect();
     // Encoded as 0 1 2 3 above 4 5 6 7.
     assert_eq!(shown, [4, 0, 5, 1, 6, 2, 7, 3]);
-    assert_eq!((pixels[0], frame.at), (1, MS(40)));
+    assert_eq!((pixels[0], frame.at), (1, MS(5)));
 
     // A jump: opened again before the first is let go of, which has nothing to say now.
     let mut second = kept.open(file.path(), wanted).expect("open again");
     assert!(first.frame().is_err());
     drop(first);
     let next = second.frame().expect("a picture").expect("one");
-    assert_eq!(next.at, MS(40));
+    assert_eq!(next.at, MS(5));
     assert!(second.frame().expect("a picture").is_some());
     assert!(second.frame().expect("no more").is_none());
     let Err(Refused::Damaged(why)) = second.sound() else {
@@ -313,7 +325,7 @@ fn the_decoder_believes_no_size_either() {
     };
     let open = |width: u32, height: u32, rate: u32| {
         let numbers = [width, height, rate].map(u32::to_le_bytes);
-        [&b"O"[..], &[0; 8], numbers.as_flattened(), &[0; 3]].concat()
+        [&b"O"[..], &[0; 8], numbers.as_flattened(), &[0; 51]].concat()
     };
     for asked in [
         [&b"V"[..], &u64::MAX.to_le_bytes()].concat(),
@@ -327,4 +339,25 @@ fn the_decoder_believes_no_size_either() {
     ] {
         ends(&asked);
     }
+}
+
+/// The video at `file` as Windows is given it, decoded by the Mac and cut as it is there.
+#[cfg(target_os = "macos")]
+pub(in crate::videos) fn cut_here(
+    file: &Path,
+    from: Duration,
+    rate: Option<u32>,
+) -> (Box<dyn Decoder>, Cuts, crate::videos::Prepared) {
+    use crate::videos::{Prepared, mac};
+    let video = Prepared::apart(file, it_runs()).expect("prepared");
+    let changes = video.apart.as_ref().expect("apart").changes;
+    let wanted = Wanted {
+        from: cutting::opens_at(&changes.cuts, from),
+        width: video.about.width,
+        height: video.about.height,
+        rate,
+    };
+    let decoder = mac::Reader::open(&video.file, wanted, changes.turn).expect("open");
+    let cut = cutting::Cutting::new(Box::new(decoder), changes.cuts, from, rate);
+    (Box::new(cut), changes.cuts, video)
 }

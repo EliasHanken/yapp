@@ -43,10 +43,12 @@ is mostly BT.709:** red 200,40,40 came out as 185,21,41. Asked for BT.601, the r
 
 **Windows** draws through `img`, so we ask for BGRA at the size shown, 960 pixels along the longer side at
 most; its cost is **to verify**. GitHub's Windows machines decode H.264 and AAC, so the tests play videos there.
-Whether every version of Windows follows a file's edit list, which keeps sound and pictures in step, is
-**to verify**: others found that newer ones don't. No real PC has played a video yet: until one did, videos stay
-files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`. HEVC, which iPhones record by default, needs an
-add-on many PCs lack: the card says so and offers Save….
+A file's edit list says which part of it plays, and keeps sound and pictures in step. GitHub's Windows follows it
+but gives the first sound several times over; newer versions, others found, ignore it. So Windows gets a copy
+without one, and we cut what it decodes ourselves (`apart/cutting.rs`). A video whose list joins several parts
+with something left out between them doesn't play there. No real PC has played a video yet: until one did, videos
+stay files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`. HEVC, which iPhones record by default, needs
+an add-on many PCs lack: the card says so and offers Save….
 **Linux** has nothing to count on: picture, length and Save….
 
 ## 2. Safety

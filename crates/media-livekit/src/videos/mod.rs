@@ -102,6 +102,10 @@ pub struct Prepared {
     file: TempPath,
     about: About,
     /// How its pictures are turned once they're decoded: the copy doesn't say.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only a Mac decodes in YAPP itself")
+    )]
     turn: Turn,
     /// What decodes it, if that's another process.
     apart: Option<Arc<apart::Kept>>,
@@ -176,6 +180,29 @@ impl Prepared {
     /// Writes the video at `file`, which may be anyone's bytes, again as our own reader
     /// knows it. Refused if it's damaged, or longer or larger than what plays.
     pub fn new(file: &Path) -> Result<Prepared, Refused> {
+        let (turn, prepared) = Prepared::with(file, Video::read_unturned)?;
+        Ok(Prepared { turn, ..prepared })
+    }
+
+    /// The same, to be decoded in a process of its own, which `program` is. It's open in one
+    /// place at a time: whoever opened it before gets nothing more.
+    pub fn apart(file: &Path, program: apart::Program) -> Result<Prepared, Refused> {
+        let read = |file: &mut File| {
+            let (video, turn, cuts) = Video::read_plain(file)?;
+            Ok((video, (turn, cuts)))
+        };
+        let ((turn, cuts), prepared) = Prepared::with(file, read)?;
+        let cuts = cuts.ok_or(Refused::Failed("it's put together from several parts"))?;
+        let changes = apart::Changes { turn, cuts };
+        let apart = Some(Arc::new(apart::Kept::new(program, changes)));
+        Ok(Prepared { apart, ..prepared })
+    }
+
+    /// What's written is what `read` makes of it, beside what the copy doesn't say.
+    fn with<T>(
+        file: &Path,
+        read: impl FnOnce(&mut File) -> Result<(Video, T), Error>,
+    ) -> Result<(T, Prepared), Refused> {
         // No disk to write to is this computer's trouble, not the file's.
         let here = |e: std::io::Error| {
             tracing::warn!("a copy of a video wasn't made: {e}");
@@ -190,7 +217,7 @@ impl Prepared {
             Error::File(kind) => here(kind.into()),
             e => Refused::Damaged(e.to_string()),
         };
-        let (video, turn) = Video::read_unturned(&mut file).map_err(refused)?;
+        let (video, unsaid) = read(&mut file).map_err(refused)?;
         let about = video.about();
         if !about.plays() {
             return Err(Refused::Damaged(
@@ -201,20 +228,14 @@ impl Prepared {
         let written = copy_in(&folder, video.ending(), |copy| video.write(&mut file, copy))
             .map_err(refused)?;
         let (in_use, file) = written.into_parts();
-        Ok(Prepared {
+        let prepared = Prepared {
             _in_use: in_use,
             file,
             about,
-            turn,
+            turn: Turn::default(),
             apart: None,
-        })
-    }
-
-    /// The same, to be decoded in a process of its own, which `program` starts. It's open in one
-    /// place at a time: whoever opened it before gets nothing more.
-    pub fn apart(mut self, program: apart::Program) -> Prepared {
-        self.apart = Some(Arc::new(apart::Kept::new(program, self.turn)));
-        self
+        };
+        Ok((unsaid, prepared))
     }
 
     pub fn about(&self) -> About {

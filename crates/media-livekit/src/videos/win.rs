@@ -26,7 +26,7 @@ use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::core::{GUID, HRESULT, Interface as _, Result, s, w};
 use yapp_client_core::call::{Picture, ShareFrame};
 
-use super::apart::shape::{Count, PIXEL, TICK, pixel_shape, since_start, top_down};
+use super::apart::shape::{PIXEL, TICK, pixel_shape, since_start, top_down};
 use super::{Decoder, Frame, Refused, Sound, Wanted};
 use crate::capture::win_camera::media_foundation::{MediaFoundation, created, function, library};
 
@@ -44,11 +44,13 @@ struct Reader {
     /// Let go of before Media Foundation is.
     reader: IMFSourceReader,
     wanted: Wanted,
-    sound: Count,
+    /// The first picture from there on, while the one before it is handed out.
+    waiting: Option<Decoded>,
     _media_foundation: MediaFoundation,
 }
 
-/// Opens the video that is `file`, all of it.
+/// Opens the video that is `file`, all of it. Its pictures begin with the one that's there
+/// where it's wanted from, its sound somewhat before. Whoever asks leaves out the rest.
 pub(super) fn open(file: &[u8], wanted: Wanted) -> std::result::Result<Box<dyn Decoder>, Refused> {
     Ok(Box::new(read(file, wanted)?))
 }
@@ -73,7 +75,7 @@ fn read(file: &[u8], wanted: Wanted) -> std::result::Result<Reader, Refused> {
     let reader = Reader {
         reader,
         wanted,
-        sound: Count::new(wanted.from, wanted.rate.unwrap_or(1)),
+        waiting: None,
         _media_foundation: media_foundation,
     };
     reader
@@ -244,6 +246,26 @@ impl Reader {
         unsafe { (self.reader).SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(ticks)) }
     }
 
+    /// The next picture. Of those on the way there from one that needs no other, which can be
+    /// hundreds, only the last: it may be there still.
+    fn picture(&mut self) -> Result<Option<Decoded>> {
+        if let Some(waiting) = self.waiting.take() {
+            return Ok(Some(waiting));
+        }
+        let mut before = None;
+        while let Some(picture) = self.next(PICTURES)? {
+            if since_start(picture.0) >= self.wanted.from {
+                if before.is_none() {
+                    return Ok(Some(picture));
+                }
+                self.waiting = Some(picture);
+                break;
+            }
+            before = Some(picture);
+        }
+        Ok(before)
+    }
+
     /// The next of `stream`; `None` once there's no more.
     fn next(&self, stream: u32) -> Result<Option<Decoded>> {
         loop {
@@ -305,44 +327,35 @@ fn samples(bytes: &[u8]) -> Vec<f32> {
 
 impl Decoder for Reader {
     fn frame(&mut self) -> std::result::Result<Option<Frame>, Refused> {
-        loop {
-            let Some((ticks, buffer)) = self.next(PICTURES).map_err(damaged)? else {
-                return Ok(None);
-            };
-            let at = since_start(ticks).unwrap_or_default();
-            // On the way there from a picture that needs no other.
-            if at < self.wanted.from {
-                continue;
-            }
-            let (width, height) = (self.wanted.width, self.wanted.height);
-            let bottom_up = self.is_bottom_up().map_err(damaged)?;
-            let pixels = bytes_of(&buffer, |bytes| top_down(bytes, width, height, bottom_up));
-            let pixels = pixels.map_err(damaged)?;
-            let pixels = pixels.ok_or_else(|| Refused::Damaged("too small a picture".into()))?;
-            return Ok(Some(Frame {
-                at,
-                picture: ShareFrame {
-                    width,
-                    height,
-                    picture: Picture::Bgra(std::sync::Arc::new(pixels)),
-                },
-            }));
-        }
+        let Some((ticks, buffer)) = self.picture().map_err(damaged)? else {
+            return Ok(None);
+        };
+        let (width, height) = (self.wanted.width, self.wanted.height);
+        let bottom_up = self.is_bottom_up().map_err(damaged)?;
+        let pixels = bytes_of(&buffer, |bytes| top_down(bytes, width, height, bottom_up));
+        let pixels = pixels.map_err(damaged)?;
+        let pixels = pixels.ok_or_else(|| Refused::Damaged("too small a picture".into()))?;
+        Ok(Some(Frame {
+            at: since_start(ticks),
+            picture: ShareFrame {
+                width,
+                height,
+                picture: Picture::Bgra(std::sync::Arc::new(pixels)),
+            },
+        }))
     }
 
     fn sound(&mut self) -> std::result::Result<Option<Sound>, Refused> {
         if self.wanted.rate.is_none() {
             return Ok(None);
         }
-        loop {
-            let Some((ticks, buffer)) = self.next(SOUND).map_err(damaged)? else {
-                return Ok(None);
-            };
-            let samples = bytes_of(&buffer, samples).map_err(damaged)?;
-            if let Some(sound) = self.sound.heard(ticks, samples) {
-                return Ok(Some(sound));
-            }
-        }
+        let Some((ticks, buffer)) = self.next(SOUND).map_err(damaged)? else {
+            return Ok(None);
+        };
+        Ok(Some(Sound {
+            at: since_start(ticks),
+            samples: bytes_of(&buffer, samples).map_err(damaged)?,
+        }))
     }
 
     fn goes_on(&self) -> bool {
@@ -361,8 +374,9 @@ mod tests {
     const RATE: u32 = 44_100;
 
     /// The times Windows gives, as they are. Microsoft doesn't say whether they follow a
-    /// file's edit list, and versions of Windows differ in it. So the next to look into that
-    /// finds them in the log, passed or not.
+    /// file's edit list, and versions of Windows differ in it, so it's not left in. Whoever
+    /// looks into that next finds them in the log, passed or not. Those without edits are in
+    /// `apart/cutting/tests.rs`.
     #[test]
     fn what_windows_says_of_times() {
         for name in ["halves.mp4", "lead-in.mov"] {

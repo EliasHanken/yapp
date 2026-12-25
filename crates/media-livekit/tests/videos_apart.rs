@@ -55,6 +55,8 @@ fn tests() {
             windows::it_leaves_out_the_lead_in,
         ),
         #[cfg(windows)]
+        ("windows_plays_what_is_left", windows::it_plays_what_is_left),
+        #[cfg(windows)]
         ("windows_turns_it_upright", windows::it_turns_it_upright),
         #[cfg(windows)]
         ("windows_survives_damage", windows::it_survives_damage),
@@ -87,8 +89,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn halves(what: &'static str) -> Prepared {
-    let video = Prepared::new(&fixture("halves.mp4")).expect("prepared");
-    video.apart(this(what))
+    Prepared::apart(&fixture("halves.mp4"), this(what)).expect("prepared")
 }
 
 /// Three grey pictures, each as bright as the process's id says, to tell them apart by.
@@ -250,8 +251,7 @@ mod windows {
     const RATE: u32 = 44_100;
 
     fn prepared(name: &str) -> Prepared {
-        let video = Prepared::new(&fixture(name)).expect("prepared");
-        video.apart(this("windows"))
+        Prepared::apart(&fixture(name), this("windows")).expect("prepared")
     }
 
     /// Its colour at a place given in quarters: red, green and blue, each on or off.
@@ -332,6 +332,59 @@ mod windows {
         }
     }
 
+    /// Cut at both ends, as a phone does it: it's all still in the file.
+    pub(super) fn it_plays_what_is_left() {
+        let mut bytes = std::fs::read(fixture("halves.mp4")).unwrap();
+        // How long each track plays, and from where. The movie and the sound count 48,000 a
+        // second and the pictures 15,360: 0.5 s from 0.3 s on, past what comes before the sound.
+        let lists: Vec<usize> = (0..bytes.len() - 20)
+            .filter(|at| &bytes[*at..*at + 4] == b"elst")
+            .collect();
+        assert_eq!(lists.len(), 2);
+        for (at, begins) in lists.into_iter().zip([4_608_u32, 1_024 + 14_400]) {
+            bytes[at + 12..at + 16].copy_from_slice(&24_000_u32.to_be_bytes());
+            bytes[at + 16..at + 20].copy_from_slice(&begins.to_be_bytes());
+        }
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        let video = Prepared::apart(file.path(), this("windows")).expect("prepared");
+        for (from, pictures) in [(Duration::ZERO, 15), (MS(100), 12)] {
+            let mut decoder = video.open(from, Some(RATE)).expect("open");
+            let frames = all(&mut *decoder);
+            let due: Vec<Duration> = frames.iter().map(|frame| frame.0).collect();
+            assert_eq!(due.len(), pictures, "{due:?}");
+            assert!(due[0].abs_diff(from) < MS(2), "{due:?}");
+            for (at, picture) in &frames {
+                let is = colour(picture, (192, 128), (2, 2));
+                assert_eq!(is, if *at < MS(199) { RED } else { BLUE }, "{at:?}");
+            }
+            let mut end = from;
+            let mut tone = None;
+            while let Some(sound) = decoder.sound().expect("sound") {
+                let after = |n: usize| sound.at + Duration::from_secs(n as u64) / RATE;
+                let loud = sound.samples.iter().position(|s| s.abs() > 0.02);
+                tone = tone.or(loud.map(|n| after(n / 2)));
+                assert!(
+                    sound.at.abs_diff(end) < MS(1),
+                    "{:?} after {end:?}",
+                    sound.at
+                );
+                end = after(sound.samples.len() / 2);
+            }
+            assert!(end.abs_diff(HALF) < MS(1), "the sound ends at {end:?}");
+            let tone = tone.expect("a tone");
+            assert!(
+                tone.abs_diff(MS(200)) < MS(30),
+                "the tone begins at {tone:?}"
+            );
+            // In between two, it's the one that's there still.
+            let between = from + MS(15);
+            let mut decoder = video.open(between, None).expect("open");
+            let there = decoder.frame().expect("a picture").expect("one").at;
+            assert_eq!(there, between);
+        }
+    }
+
     /// Four corners in four colours, encoded lying on its side.
     pub(super) fn it_turns_it_upright() {
         let video = prepared("corners.mov");
@@ -358,8 +411,7 @@ mod windows {
         bytes[data..end].iter_mut().for_each(|b| *b ^= 0x5A);
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(&bytes).unwrap();
-        let video = Prepared::new(file.path()).expect("prepared");
-        let video = video.apart(this("windows"));
+        let video = Prepared::apart(file.path(), this("windows")).expect("prepared");
         let Ok(mut decoder) = video.open(Duration::ZERO, None) else {
             return;
         };

@@ -7,13 +7,14 @@ use std::time::Duration;
 use yapp_client_core::call::Picture;
 use yapp_video_file::Turn;
 
-use super::link::{self, Ask};
+use super::cutting::{Cutting, opens_at};
+use super::link::{self, Ask, Changes};
 use super::shape::PIXEL;
 use crate::videos::turned::{Rows, turned};
 use crate::videos::{Decoder, Frame, Refused, Wanted};
 
 /// Opens a video, all of its file, as `Wanted`. Its pictures are `Picture::Bgra`, the way
-/// they're encoded: they're turned after.
+/// they're encoded, and it may begin earlier than asked: they're turned and cut after.
 pub type OpenFile<'a> = &'a mut dyn FnMut(&[u8], Wanted) -> Result<Box<dyn Decoder>, Refused>;
 
 /// Answers what comes `from` YAPP, until it's gone or done. What can't be asked ends it too.
@@ -35,19 +36,21 @@ pub fn serve(
                 (file, opened) = (new, None);
                 Ok(())
             }
-            (Ask::Open(wanted, turn), _) => {
+            (Ask::Open(wanted, Changes { turn, cuts }), _) => {
                 // The one before first: two would take twice the memory.
                 opened = None;
                 let (width, height) = wanted.encoded(turn);
                 let encoded = Wanted {
+                    from: opens_at(&cuts, wanted.from),
                     width,
                     height,
                     ..wanted
                 };
                 match open(&file, encoded) {
                     Ok(decoder) => {
+                        let cutting = Cutting::new(decoder, cuts, wanted.from, wanted.rate);
                         opened = Some(Opened {
-                            decoder,
+                            decoder: Box::new(cutting),
                             wanted,
                             turn,
                         });
