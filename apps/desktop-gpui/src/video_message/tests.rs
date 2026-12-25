@@ -376,9 +376,8 @@ fn a_call_hears_you_while_its_silent(cx: &mut TestAppContext) {
     assert!(sounds(&mut o));
     o.wait_until("its silence", |o| !sounds(o));
     assert!(place(&mut o, 0) >= MS(1_000), "not at once");
-    o.cx.executor().advance_clock(LAST_SOUND);
-    o.cx.run_until_parked();
-    assert_eq!(o.client.call_quiet(), None);
+    // The page notices at its next look, and then the last sound fades.
+    o.wait_until("the call", |o| o.client.call_quiet().is_none());
     // Back to its sound: the call is quiet before there's any.
     let seen = video(&mut o, 0);
     o.update(|s, window, cx| s.go_to_video_place(&seen, MS(0), false, window, cx));
