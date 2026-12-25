@@ -46,6 +46,8 @@ fn the_copy_starts_from_the_line() {
         let ran = in_a_shell(&copy, "check", at.path());
         assert!(!ran.status.success());
         assert!(says(&ran).contains("panel.toml"), "{data}: {}", says(&ran));
+        let name = at.path().file_name().unwrap().to_string_lossy();
+        assert!(says(&ran).contains(&*name), "which folder: {}", says(&ran));
     }
 }
 
