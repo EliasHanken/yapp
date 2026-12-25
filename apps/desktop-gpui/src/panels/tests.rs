@@ -113,7 +113,7 @@ fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
 }
 
 fn text(text: &str) -> WidgetNode {
-    WidgetNode::Text { text: text.into() }
+    WidgetNode::text(text)
 }
 
 fn button(custom_id: &str) -> WidgetNode {

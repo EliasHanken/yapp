@@ -200,7 +200,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
     let mut out = Vec::new();
     for node in content {
         match node {
-            WidgetNode::Heading { text } | WidgetNode::Text { text } => out.push(text.clone()),
+            WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => out.push(text.clone()),
             WidgetNode::List { items } => out.extend(words(items)),
             WidgetNode::KeyValue { rows } => {
                 out.extend(rows.iter().map(|r| format!("{}: {}", r.key, r.value)));
@@ -457,7 +457,7 @@ impl<'a> Check<'a> {
     fn node(&mut self, node: &'a WidgetNode, depth: usize, at: &str) {
         match node {
             WidgetNode::Heading { text } => self.line(text, SHORT_CHARS, at, "text"),
-            WidgetNode::Text { text } => {
+            WidgetNode::Text { text, .. } => {
                 self.is_ok(format!("{at}.text"), paragraph_ok(text));
                 self.text(text, at);
             }
@@ -681,7 +681,7 @@ mod tests {
     const MAX_BUTTONS: usize = 5;
 
     fn text(t: &str) -> WidgetNode {
-        WidgetNode::Text { text: t.into() }
+        WidgetNode::text(t)
     }
 
     fn button(id: &str) -> WidgetNode {

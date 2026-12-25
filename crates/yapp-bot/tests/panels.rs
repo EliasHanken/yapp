@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use yapp_bot::types::{ChannelId, DeliveryId, EventEnvelope, InteractionId, UserId};
+use yapp_bot::types::{ChannelId, DeliveryId, EventEnvelope, InteractionId, RowIcon, UserId};
 use yapp_bot::{Bot, BotToken, Chart, Client, Dispatched, Error, PanelPage, Row, Sheet};
 
 /// A server that answers one request with `status` and `body`; the request comes back.
@@ -129,6 +129,40 @@ async fn a_server_from_before_charts_gets_the_rest_of_the_page() {
     assert_eq!(kinds(&seen[1]), ["heading", "text"]);
     assert_eq!(kinds(&seen[3]), ["heading", "chart", "text"]);
     assert_eq!(kinds(&seen[4]), ["heading", "chart", "text"]);
+}
+
+/// Of what only looks different, the words stay.
+#[tokio::test]
+async fn a_server_from_before_small_text_gets_the_same_words() {
+    let set = json!({ "rev": 7, "changed": true });
+    let row = |id, icon| Row::new(id).title("Shop").icon(icon);
+    let page = || {
+        let rows = [row("a", RowIcon::Box), row("b", RowIcon::Star)];
+        PanelPage::new().rows(rows).small("A pretend shop")
+    };
+    let old = json!(["panels.v1", "lines.v1", "chart.v1"]);
+    let new = json!(["panels.v1", "lines.v1", "chart.v1", "panels.v2"]);
+    let (client, seen) = one_by_one(vec![
+        ("200 OK", me(old)),
+        ("200 OK", set.clone()),
+        ("200 OK", me(new)),
+        ("200 OK", set),
+    ])
+    .await;
+    for _ in 0..2 {
+        let set = client.set_panel(ChannelId::new(), "stock", page()).await;
+        set.unwrap();
+    }
+    let seen = seen.await.unwrap();
+    let looks = |request: &str| {
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        let (rows, text) = (&body["content"][0]["rows"], &body["content"][1]);
+        assert_eq!(text["text"], "A pretend shop");
+        json!([rows[0]["icon"], rows[1]["icon"], text["small"]])
+    };
+    assert_eq!(looks(&seen[1]), json!([null, "star", null]));
+    assert_eq!(looks(&seen[3]), json!(["box", "star", true]));
 }
 
 #[tokio::test]

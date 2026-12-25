@@ -126,6 +126,9 @@ struct Columns {
     after: Option<Pixels>,
     /// A row's button, unless it's on a line of its own (`narrow`).
     button: Option<Pixels>,
+    /// A row with a bar leaves room for a button it doesn't have, because another with a bar
+    /// has one: all bars are as long, or they couldn't be compared.
+    even_bars: bool,
     narrow: bool,
 }
 
@@ -151,6 +154,12 @@ struct Shown<'a> {
     under: Vec<String>,
     /// How far it is, if it runs by itself.
     running: Option<Running>,
+}
+
+impl Shown<'_> {
+    fn has_bar(&self) -> bool {
+        self.running.is_some() || self.row.bar.is_some()
+    }
 }
 
 impl Shell {
@@ -358,6 +367,7 @@ impl Shell {
             let button = r.row.button.as_ref()?;
             Some(wide(&button.label, size.small, FontWeight::MEDIUM) + px(AROUND_BUTTON))
         }));
+        let even_bars = (rows.iter()).any(|r| r.has_bar() && r.row.button.is_some());
         let room = self.page_room(window);
         Columns {
             lead,
@@ -365,6 +375,7 @@ impl Shell {
             picture,
             after: after.map(|after| after.min(px(room * MOST_AFTER))),
             button,
+            even_bars,
             narrow: self.little_room(window),
         }
     }
@@ -438,7 +449,12 @@ impl Shell {
         });
         let (beside, under) = match columns.narrow {
             true => (None, button),
-            false => (columns.button.map(|width| (width, button)), None),
+            // A row without one ends with its value, at the page's edge.
+            false => {
+                let holds = button.is_some() || (columns.even_bars && shown.has_bar());
+                let width = columns.button.filter(|_| holds);
+                (width.map(|width| (width, button)), None)
+            }
         };
         let long = shown.name.chars().count() > LONG_NAME
             || row
@@ -724,6 +740,8 @@ fn glyph(icon: RowIcon) -> Option<Icon> {
         RowIcon::Tool => Icon::Tool,
         RowIcon::Money => Icon::Money,
         RowIcon::Star => Icon::Star,
+        RowIcon::Code => Icon::Code,
+        RowIcon::Box => Icon::Package,
         RowIcon::Unknown => return None,
     })
 }

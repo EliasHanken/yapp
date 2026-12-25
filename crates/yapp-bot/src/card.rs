@@ -48,15 +48,12 @@ impl Card {
 
     /// A paragraph; may hold line breaks.
     pub fn text(self, text: impl Into<String>) -> Card {
-        self.node(WidgetNode::Text { text: text.into() })
+        self.node(WidgetNode::text(text))
     }
 
     /// Lines with a bullet each. None at all adds nothing.
     pub fn list<T: Into<String>>(self, items: impl IntoIterator<Item = T>) -> Card {
-        let items: Vec<WidgetNode> = items
-            .into_iter()
-            .map(|text| WidgetNode::Text { text: text.into() })
-            .collect();
+        let items: Vec<WidgetNode> = items.into_iter().map(WidgetNode::text).collect();
         match items.is_empty() {
             true => self,
             false => self.node(WidgetNode::List { items }),

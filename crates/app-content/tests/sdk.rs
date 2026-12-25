@@ -46,6 +46,7 @@ fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
 enum Part {
     Heading(String),
     Text(String),
+    Small(String),
     List(Vec<String>),
     Pair(String, String),
     Progress(String, u32, u32),
@@ -152,6 +153,7 @@ fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
         .fold(PanelPage::new(), |page, part| match part {
             Part::Heading(text) => page.heading(text),
             Part::Text(text) => page.text(text),
+            Part::Small(text) => page.small(text),
             Part::List(items) => page.list(items),
             Part::Pair(key, value) => page.pair(key, value),
             Part::Progress(label, value, max) => page.progress(label, value, max),
@@ -307,6 +309,7 @@ fn part() -> impl Strategy<Value = Part> {
     prop_oneof![
         1 => words().prop_map(Part::Heading),
         3 => words().prop_map(Part::Text),
+        2 => words().prop_map(Part::Small),
         1 => vec(words(), 0..4).prop_map(Part::List),
         2 => (words(), words()).prop_map(|(k, v)| Part::Pair(k, v)),
         1 => (words(), number(), number()).prop_map(|(l, v, m)| Part::Progress(l, v, m)),

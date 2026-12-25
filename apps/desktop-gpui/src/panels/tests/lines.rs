@@ -63,6 +63,54 @@ fn into_the_text(o: &mut Opened<'_>) {
     o.tab_to("server.rs, 3 lines");
 }
 
+fn small(text: &str) -> WidgetNode {
+    WidgetNode::Text {
+        text: text.into(),
+        small: true,
+    }
+}
+
+#[gpui::test]
+fn a_remark_after_lines_is_at_the_foot_of_their_box(cx: &mut TestAppContext) {
+    let remark = "Green lines are new. The bot chose the colours.";
+    let mut o = on(cx, vec![change(1), small(remark), text("After it")]);
+    let (all, foot) = (at(&mut o, "lines-box"), at(&mut o, "lines-foot"));
+    assert!(all.contains(&foot.center()) && foot.bottom() <= all.bottom());
+    assert!(a11y_tree::tree(o.cx).has("Note", remark));
+    // The next page has none.
+    shows(&mut o, vec![change(1), text(remark)]);
+    assert!(o.cx.debug_bounds("lines-foot").is_none());
+}
+
+/// YAPP's own words are at the foot of lines that come live.
+#[gpui::test]
+fn no_remark_of_a_bot_is_at_the_foot_of_live_lines(cx: &mut TestAppContext) {
+    let live = Sheet {
+        live: true,
+        ..sheet("log", Vec::new())
+    };
+    let o = on(cx, vec![lines(vec![live]), small("Mira is watching")]);
+    assert!(o.cx.debug_bounds("lines-foot").is_none());
+    assert!(
+        a11y_tree::tree(o.cx).has("Group", "Mira is watching."),
+        "it's under the box"
+    );
+}
+
+#[gpui::test]
+fn a_remark_after_a_button_is_beside_it_where_theres_room(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![button("water"), small("Twice a day at most")]);
+    let page = at(&mut o, "panel-content");
+    let remark = at(&mut o, "panel-remark");
+    assert!(remark.left() > page.left() && remark.top() < page.bottom() - px(8.0));
+    assert!(a11y_tree::tree(o.cx).has("Group", "Twice a day at most."));
+    let many = (0..4).map(|n| button(&format!("a-long-name-{n}")));
+    shows(&mut o, many.chain([small("Twice a day at most")]).collect());
+    resize(&mut o, NARROW);
+    let (remark, page) = (at(&mut o, "panel-remark"), at(&mut o, "panel-content"));
+    assert!(remark.right() <= page.right());
+}
+
 #[gpui::test]
 fn a_line_is_said_with_its_number_and_what_it_is(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![change(1)]);

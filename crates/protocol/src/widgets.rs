@@ -29,7 +29,13 @@ pub enum WidgetNode {
     /// A short title for what follows.
     Heading { text: String },
     /// A paragraph; may hold line breaks.
-    Text { text: String },
+    Text {
+        text: String,
+        /// A remark beside what matters: the app draws it small and grey. Only on panels
+        /// (`panels.v2`), and an app from before it draws it like the rest.
+        #[serde(default, skip_serializing_if = "is_false")]
+        small: bool,
+    },
     /// Items one under another; an item may itself be a list (nesting is limited).
     List { items: Vec<WidgetNode> },
     /// Rows of a name and its value ("Votes: 12").
@@ -81,7 +87,19 @@ pub enum WidgetNode {
     Unknown(Value),
 }
 
+fn is_false(it: &bool) -> bool {
+    !it
+}
+
 impl WidgetNode {
+    /// A paragraph like any other.
+    pub fn text(text: impl Into<String>) -> WidgetNode {
+        WidgetNode::Text {
+            text: text.into(),
+            small: false,
+        }
+    }
+
     /// Every kind above, as `type` names it.
     pub const KINDS: &[&str] = &[
         "heading",

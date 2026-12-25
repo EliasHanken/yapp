@@ -270,7 +270,7 @@ async fn set_page(
 }
 
 fn text(text: &str) -> WidgetNode {
-    WidgetNode::Text { text: text.into() }
+    WidgetNode::text(text)
 }
 
 fn heading(text: &str) -> WidgetNode {

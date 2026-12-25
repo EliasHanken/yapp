@@ -155,7 +155,7 @@ mod tests {
         let says = |trouble: &_| wrong(&id, "Minecraft", trouble, &["ada".to_owned()]);
         let down = says(&trouble);
         assert_eq!(down.body, "**Minecraft** is down. @ada");
-        let text = |text: &str| WidgetNode::Text { text: text.into() };
+        let text = |text: &str| WidgetNode::text(text);
         assert_eq!(
             card(&down),
             [

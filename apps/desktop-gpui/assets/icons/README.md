@@ -15,7 +15,7 @@ bars and a square.
 icons without `-solid`: filled, for what you're sending now.
 
 `map-pin.svg`, `house.svg`, `car.svg`, `utensils.svg`, `gamepad.svg`, `trophy.svg`, `book-open.svg`, `banknote.svg` and
-`star.svg` are our own, on the same grid: what a bot may put on a panel's row. So are `wrench.svg`, and
+`star.svg` are our own, on the same grid: what a bot may put on a panel's row. So are `wrench.svg`, `box.svg`, and
 `circle-help.svg` for a value that nobody knows yet.
 
 `git-pull-request.svg`, `circle-dot.svg`, `workflow.svg`, `corner-down-left.svg` and `music.svg` are drawn by hand after Lucide's

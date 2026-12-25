@@ -27,7 +27,7 @@ use yapp_protocol::lines::{Line, LineMark, Sheet};
 use yapp_protocol::widgets::WidgetNode;
 
 use self::looks::{Cut, Looks};
-use super::drawing::{NEEDS_NEWER, soft_ends};
+use super::drawing::{NEEDS_NEWER, foot, soft_ends};
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::terminal_grid::Cells;
@@ -77,6 +77,8 @@ pub(crate) struct LinesBox {
     focus: FocusHandle,
     tabs: Tabs,
     tabs_scroll: ScrollHandle,
+    /// The bot's remark under the text (`drawing::foot`).
+    foot: Option<String>,
 }
 
 /// A sheet, and where it's read.
@@ -159,11 +161,13 @@ impl LinesBox {
             focus: cx.focus_handle(),
             tabs: Tabs::new(cx),
             tabs_scroll: ScrollHandle::new(),
+            foot: None,
         }
     }
 
     /// Shows `sheets` from now on. You stay on the sheet you're on, by its id.
-    pub(crate) fn set(&mut self, sheets: &[Sheet]) {
+    pub(crate) fn set(&mut self, sheets: &[Sheet], foot: Option<&String>) {
+        self.foot = foot.cloned();
         let shown = self.sheets.get(self.on).map(|sheet| sheet.id.clone());
         let mut before = std::mem::take(&mut self.sheets);
         self.sheets = (sheets.iter())
@@ -476,6 +480,20 @@ impl Render for LinesBox {
             .bg(looks::ground(&t))
             .child(self.render_header(sheet, &t, window, cx))
             .child(text)
+            .children(self.foot.clone().map(|foot| {
+                div()
+                    .id("lines-foot")
+                    .debug_selector(|| "lines-foot".into())
+                    .role(Role::Note)
+                    .aria_label(foot.clone())
+                    .border_t_1()
+                    .border_color(c.line)
+                    .px(Theme::space(3))
+                    .py(px(6.0))
+                    .text_size(px(t.size.small))
+                    .text_color(c.muted)
+                    .children(foot.split('\n').map(|line| div().child(line.to_owned())))
+            }))
             .into_any_element()
     }
 }
@@ -523,12 +541,12 @@ impl Shell {
         let Some(open) = &mut self.panels.open else {
             return;
         };
-        let now = content.iter().filter_map(|node| match node {
-            WidgetNode::Lines { sheets } => Some(sheets),
+        let now = (content.iter().enumerate()).filter_map(|(i, node)| match node {
+            WidgetNode::Lines { sheets } => Some((sheets, foot(node, content.get(i + 1)))),
             _ => None,
         });
         let mut count = 0;
-        for sheets in now {
+        for (sheets, foot) in now {
             if open.lines.len() == count {
                 let view = cx.new(|cx| LinesBox::new(cx));
                 let heard = cx.subscribe_in(&view, window, Self::lines_say);
@@ -539,7 +557,7 @@ impl Shell {
             }
             open.lines[count]
                 .view
-                .update(cx, |view, _| view.set(sheets));
+                .update(cx, |view, _| view.set(sheets, foot));
             count += 1;
         }
         let gone = open.lines.split_off(count);

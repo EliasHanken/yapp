@@ -105,6 +105,7 @@ icons! {
     Trophy => "trophy",
     Book => "book-open",
     Money => "banknote",
+    Package => "box",
     Star => "star",
     RateLimits => "gauge",
     Profile => "user",

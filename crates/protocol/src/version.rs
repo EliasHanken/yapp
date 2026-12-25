@@ -337,6 +337,12 @@ pub const LINES_LIVE: &str = "lines.live.v1";
 /// looks for this in `features` of `GET /v1/bot/me` first.
 pub const PANEL_CHARTS: &str = "chart.v1";
 
+/// What a panel's page may have since: small text ([`crate::widgets::WidgetNode::Text`]) and the
+/// pictures `code` and `box` on a row ([`crate::panels::RowIcon::is_second`]). An older server
+/// refuses a page with them, so a bot looks for this in `features` of `GET /v1/bot/me` first; an
+/// older app shows the text like the rest, and no picture.
+pub const PANELS_2: &str = "panels.v2";
+
 /// The server makes an app for someone who has no manifest, and a code links the computer that
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
@@ -404,6 +410,7 @@ pub const FEATURES: &[&str] = &[
     LINES,
     LINES_LIVE,
     PANEL_CHARTS,
+    PANELS_2,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part

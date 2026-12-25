@@ -9,7 +9,7 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
 };
-use yapp_protocol::version::{LINES, PANEL_CHARTS};
+use yapp_protocol::version::{LINES, PANEL_CHARTS, PANELS_2};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 use super::chart::Chart;
@@ -62,15 +62,22 @@ impl PanelPage {
 
     /// A paragraph; may hold line breaks.
     pub fn text(self, text: impl Into<String>) -> PanelPage {
-        self.block(WidgetNode::Text { text: text.into() })
+        self.block(WidgetNode::text(text))
+    }
+
+    /// A remark, small and grey. Right after [`Self::lines`] it's at the foot of their box, and
+    /// after a button beside it.
+    pub fn small(self, text: impl Into<String>) -> PanelPage {
+        self.block(WidgetNode::Text {
+            text: text.into(),
+            small: true,
+        })
     }
 
     /// Lines with a bullet each. None at all adds nothing.
     pub fn list<T: Into<String>>(self, items: impl IntoIterator<Item = T>) -> PanelPage {
         let items = items.into_iter();
-        let items: Vec<WidgetNode> = items
-            .map(|text| WidgetNode::Text { text: text.into() })
-            .collect();
+        let items: Vec<WidgetNode> = items.map(WidgetNode::text).collect();
         match items.is_empty() {
             true => self,
             false => self.block(WidgetNode::List { items }),
@@ -217,13 +224,18 @@ impl PanelPage {
 
     /// What the server has to be able to do for its blocks, beyond panels.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
-        self.content.iter().filter_map(needs)
+        let second = self.content.iter().any(is_second).then_some(PANELS_2);
+        self.content.iter().filter_map(needs).chain(second)
     }
 
-    /// Without the blocks a server that can do no more than `features` would refuse.
+    /// Without what a server that can do no more than `features` would refuse: some blocks, and
+    /// of others only how they look.
     pub(crate) fn for_a_server_with(mut self, features: &[String]) -> PanelPage {
         let can = |need: &str| features.iter().any(|f| f == need);
         self.content.retain(|block| needs(block).is_none_or(can));
+        if !can(PANELS_2) {
+            self.content.iter_mut().for_each(as_before);
+        }
         self
     }
 
@@ -374,6 +386,32 @@ fn needs(block: &WidgetNode) -> Option<&'static str> {
         WidgetNode::Lines { .. } => Some(LINES),
         WidgetNode::Chart(_) => Some(PANEL_CHARTS),
         _ => None,
+    }
+}
+
+/// Whether something in it takes `panels.v2`.
+fn is_second(block: &WidgetNode) -> bool {
+    match block {
+        WidgetNode::Text { small, .. } => *small,
+        WidgetNode::List { items } => items.iter().any(is_second),
+        WidgetNode::Rows { rows } => {
+            (rows.iter()).any(|row| row.icon.is_some_and(RowIcon::is_second))
+        }
+        _ => false,
+    }
+}
+
+/// The same words without it.
+fn as_before(block: &mut WidgetNode) {
+    match block {
+        WidgetNode::Text { small, .. } => *small = false,
+        WidgetNode::List { items } => items.iter_mut().for_each(as_before),
+        WidgetNode::Rows { rows } => {
+            for row in rows {
+                row.icon = row.icon.filter(|icon| !icon.is_second());
+            }
+        }
+        _ => {}
     }
 }
 

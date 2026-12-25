@@ -43,18 +43,12 @@ fn content() -> Vec<WidgetNode> {
         WidgetNode::Heading {
             text: "Lunch?".into(),
         },
-        WidgetNode::Text {
-            text: "Vote by noon.\nResults at one.".into(),
-        },
+        WidgetNode::text("Vote by noon.\nResults at one."),
         WidgetNode::List {
             items: vec![
-                WidgetNode::Text {
-                    text: "Pizza".into(),
-                },
+                WidgetNode::text("Pizza"),
                 WidgetNode::List {
-                    items: vec![WidgetNode::Text {
-                        text: "Margherita".into(),
-                    }],
+                    items: vec![WidgetNode::text("Margherita")],
                 },
             ],
         },
@@ -142,7 +136,7 @@ fn a_client_skips_node_kinds_it_doesnt_know() {
         vec![
             WidgetNode::Unknown(serde_json::json!({ "type": "hologram", "points": [1, 2] })),
             WidgetNode::Divider,
-            WidgetNode::Text { text: "hi".into() }
+            WidgetNode::text("hi")
         ]
     );
 }
