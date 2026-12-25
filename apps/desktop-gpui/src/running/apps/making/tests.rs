@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use time::macros::datetime;
+use yapp_helper_program::copy;
 use yapp_protocol::making::{MadePanelResponse, PanelGuideResponse};
 
 use super::*;
@@ -86,7 +87,7 @@ struct Opened<'a> {
     cx: &'a mut VisualTestContext,
     page: Entity<Making>,
     server: Server,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn open<'a>(
@@ -106,6 +107,11 @@ fn open<'a>(
         theme: Theme::load(false),
         workspace: (WorkspaceId::new(), "Friends".into()),
     };
+    // A helper beside the app, and a place for its copy.
+    let app = dir.path().join("YAPP");
+    std::fs::write(app.with_file_name(copy::PROGRAM), "helper").unwrap();
+    let data_dir = dir.path().join("data");
+    cx.update(|cx| cx.set_global(PanelHelper { app, data_dir }));
     let (page, cx) = cx.add_window_view(|_, cx| {
         let mut page = make(here, cx);
         page.tz = TimeZone::UTC;
@@ -120,7 +126,7 @@ fn open<'a>(
         cx,
         page,
         server,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -235,9 +241,12 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     let copied = copied.expect("a line");
     assert!(
-        copied.starts_with("yapp-cli app run --server http://127.0.0.1:"),
+        copied.contains(" run --server http://127.0.0.1:"),
         "{copied}"
     );
+    let program = copy::place(&o.dir.path().join("data"));
+    assert!(copied.contains(&*program.to_string_lossy()), "{copied}");
+    assert_eq!(std::fs::read_to_string(program).unwrap(), "helper");
     assert!(copied.ends_with(" --link K7QM-4M2B"), "{copied}");
     assert!(o.says("Copied"));
 
@@ -290,6 +299,8 @@ fn what_an_ai_needs_is_copied_with_the_panels_name_in_it(cx: &mut TestAppContext
     let copied = copied.expect("a text");
     assert!(copied.starts_with("# Make a panel\n\n## This panel"));
     assert!(copied.contains("\"Thursday\"") && copied.contains("Windows"));
+    let here = System::this_one() == System::Windows;
+    assert_eq!(copied.contains("yapp-panel"), here, "{copied}");
     assert_eq!(o.server.asked("GET", "/v1/apps/panel-guide"), [""]);
 
     // For another computer it's another text.
@@ -324,13 +335,52 @@ fn opened_again_it_says_which_computer_and_makes_a_code_when_asked(cx: &mut Test
         Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
     });
     o.comes_to_say("ADA-LAPTOP has sent its page.");
-    assert!(o.says("yapp-cli app run") && !o.says("--link"));
+    o.comes_to_say("yapp-panel");
+    assert!(!o.says("--link"));
+    o.press("Copy the line");
+    let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert!(copied.is_some_and(|line| line.ends_with(" run")));
     assert!(o.server.asked("POST", "/link").is_empty());
 
     o.server.link.lock().unwrap().code_runs_out_at = Some(RUNS_OUT);
     o.press("New code");
     o.comes_to_say("--link QQQQ-2222");
     assert_eq!(o.server.asked("POST", "/link").len(), 1);
+}
+
+/// The panel is made all the same, and the page says what to do.
+#[gpui::test]
+fn without_the_helper_it_says_where_to_get_it(cx: &mut TestAppContext) {
+    let mut o = open(cx, Server::default(), |here, cx| {
+        let PanelHelper { app, .. } = cx.global::<PanelHelper>();
+        std::fs::remove_file(app.with_file_name(copy::PROGRAM)).unwrap();
+        Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
+    });
+    o.press("New code");
+    o.comes_to_say("Download YAPP again to get it.");
+    assert!(o.says("Your panel is there."));
+    assert!(!o.says("--link") && !o.says("Copy the line"));
+    assert!(!o.tree().nodes.iter().any(|n| n.role == "Alert"));
+    o.press("Go to the download");
+    assert_eq!(
+        o.cx.opened_url().as_deref(),
+        Some(crate::updates::DOWNLOAD_PAGE)
+    );
+}
+
+/// This computer's own path is no use on another.
+#[gpui::test]
+fn for_another_computer_the_line_is_copied_there(cx: &mut TestAppContext) {
+    let mut o = to_make(cx, Server::default());
+    o.name_it("Thursday");
+    o.press("Make it");
+    o.comes_to_say("--link K7QM-4M2B");
+    let other = System::ALL.into_iter().find(|s| *s != System::this_one());
+    o.page.update(o.cx, |page, cx| {
+        page.system = other.unwrap();
+        cx.notify();
+    });
+    assert!(!o.says("--link") && !o.says("Copy the line"));
 }
 
 #[gpui::test]
@@ -358,7 +408,7 @@ fn what_became_of_the_code() {
         installation: InstallationId::new(),
         name: "Thursday".into(),
         code: code.map(a_code),
-        copied: false,
+        copied: None,
         briefed: None,
         link: Some(AppLinkDto {
             code_runs_out_at: waits,

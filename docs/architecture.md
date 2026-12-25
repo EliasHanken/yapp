@@ -63,17 +63,20 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | Crate or app | Licence | What it does | YAPP crates it uses |
 |---|---|---|---|
 | `apps/server` | AGPL-3.0-only | HTTP API, live gateway, sign-in, permissions, storage | domain, protocol, app-content, app-manifest, crash, official-bots, ogg-opus, picture-notes, picture-size, web-game |
-| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, marks, picture-size, rendition, single-instance, terminal |
+| `apps/desktop-gpui` | AGPL-3.0-only | The desktop app (GPUI) | client-core, box-game, media-livekit, protocol, domain, app-manifest, crash, global-keys, helper-program, marks, picture-size, rendition, single-instance, terminal |
 | `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
-| `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot |
+| `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot, panel |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
 | `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |
+| `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md) | yapp-bot, app-content, domain, protocol, server-address |
 | `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |
 | `crates/protocol` | Apache-2.0 OR MIT | What goes over the wire, with versions | domain |
-| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, terminal, updater, picture-notes, picture-size, video-file, web-game, box-game |
+| `crates/client-core` | Apache-2.0 OR MIT | Everything a client does except drawing | domain, protocol, crash, server-address, terminal, updater, picture-notes, picture-size, video-file, web-game, box-game |
 | `crates/media-livekit` | Apache-2.0 OR MIT | Calls, cameras and shares on LiveKit | client-core, protocol, ogg-opus |
 | `crates/terminal` | Apache-2.0 OR MIT | A shared terminal's updates, and a viewer's checked copy | none |
+| `crates/server-address` | Apache-2.0 OR MIT | Reads a server's address as people type it | none |
+| `crates/helper-program` | AGPL-3.0-only | The programs beside the app that people start themselves: a copy that stays where it is, and the line for their shell | none |
 | `crates/ogg-opus` | Apache-2.0 OR MIT | Reads and writes the files of voice messages | none |
 | `crates/picture-notes` | Apache-2.0 OR MIT | Takes the hidden notes out of pictures, without encoding them again | none |
 | `crates/picture-size` | Apache-2.0 OR MIT | Says how large a picture is, every part of it, and whether it can be shown | none |

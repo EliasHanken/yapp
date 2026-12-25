@@ -365,8 +365,8 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
    system and the line that checks it, on Ada's computer: the server isn't told. It ends: "Now ask what the panel should
    show, unless the person has said so already."
 3. **The AI makes a folder:** a program and a `panel.toml`.
-4. **One line to run it:** `yapp-cli app run --server https://… --link K7QM-4M2B`, copied from the page with the address
-   in it. The code gives the helper this bot's token, once (*The link*, below). `--link` again on another computer moves
+4. **One line to run it:** `…/yapp-panel run --server https://… --link K7QM-4M2B`, copied from the page with the address
+   in it, and the path of the helper on this computer. The code gives the helper this bot's token, once (*The link*, below). `--link` again on another computer moves
    it there. **It's `rotate_token` by another door, so it runs the same checks for Ada again when it's used:** still
    managing apps, not an official bot, and reading every channel the bot reads. Then Ada is the token's holder, and it's
    in the audit log.
@@ -411,11 +411,11 @@ every = "1m"                      # 10 s to 1 day. Without it: at the start, whe
 - The program never sees the token: it isn't in its environment, and the file is only for the helper's user (as
   `yapp-cli app install` keeps it today). A program of the same user could still read that file. We say so.
 
-**`yapp-cli app check`** runs the program once with `time` and prints every problem with its fix, `--json` for an AI
+**`yapp-panel check`** runs the program once with `time` and prints every problem with its fix, `--json` for an AI
 that runs commands. It never presses a button, since that may do something. It ends with 0 for a good page, 1 for one
 that can't be shown and 2 if there was none.
 
-**`yapp-cli app keep`** starts it with the computer: a systemd user unit, a launchd agent, Windows Task Scheduler. *Not
+**`yapp-panel keep`** starts it with the computer: a systemd user unit, a launchd agent, Windows Task Scheduler. *Not
 checked* on any of the three.
 
 **The program must run somewhere.** We don't host people's code. On a laptop it sleeps with the laptop, and the page goes
@@ -450,7 +450,7 @@ helper.
 
 ### The link, and what the helper does with it
 
-The contract between the server, the page and the helper (`yapp-cli app run`), agreed on 25 December 2026.
+The contract between the server, the page and the helper (`yapp-panel run`), agreed on 25 December 2026.
 
 **Least rights.** The app starts with `widgets` alone: it can show panels, get presses and answer the one who pressed. One
 box adds `messages:write`, "**Write messages in the chat**", on the page or later on the app's page, for whoever may
@@ -484,16 +484,21 @@ from each address, right or wrong. The server keeps a keyed hash.
 
 **The helper:**
 
-- `yapp-cli app run --server <address> --link <code> [folder]`. It takes `https`, or `http` to this computer only, and
+- **It comes with the app:** `yapp-panel`, a small program beside it in every package. `yapp-cli app run` and `app check`
+  are the same code. The app keeps a copy in its data folder and the line names that one, since the app's own folder
+  moves (an AppImage) or gets in the way of an update (Windows). The copy is made when the line is shown, and renewed
+  when a newer app starts. A running one goes on, and says in its window that there's a newer one. Nobody else may write
+  where it is, or there's no line. For another kind of computer the page says to open it there.
+- `yapp-panel run --server <address> --link <code> [folder]`. It takes `https`, or `http` to this computer only, and
   follows no redirect with the code.
 - **Everything local comes before the trade,** so a mistake doesn't cost the code: `panel.toml` is there and reads, the
   folder's `.yapp/` takes a file and gives it back, and the program runs once without a server and its page passes.
 - That run has `"check": true` beside `why`, so a program can leave out what it does to the world. It must answer with
-  the same page as a real run. `app check` does the same.
+  the same page as a real run. `yapp-panel check` does the same.
 - It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name, maker, this
-  computer's name, and a random number it has for itself. Never the code. `.yapp` has a `.gitignore` of its own, so git leaves it alone. After that `yapp-cli
-  app run` is enough. `--link` in a folder linked to another app asks first, and so does a folder that was linked on
-  another computer. Where there's nobody to ask it refuses.
+  computer's name, and a random number it has for itself. Never the code. `.yapp` has a `.gitignore` of its own, so git
+  leaves it alone. After that `yapp-panel run` is enough. `--link` in a folder linked to another app asks first, and so
+  does a folder that was linked on another computer. Where there's nobody to ask it refuses.
 - It warns in one sentence when the folder looks synced or shared, and goes on. The guide says: send `panel.toml` and your
   program to a friend, not `.yapp`.
 - A refused token can mean several things, so it says only what's sure, and doesn't try again: "This computer isn't
@@ -502,10 +507,10 @@ from each address, right or wrong. The server keeps a keyed hash.
 - After the computer slept, every page is due at once.
 - It prints the server's sentences as they are.
 
-**The line on the page is made in one place.** Ada has no `yapp-cli`, and Windows warns about programs from the web, so the
-helper is to ship in the app's own folder and the line then has its whole path. Open until it's measured: its size, a path
-that lasts on Linux (inside an AppImage there's none, so the line would start the AppImage with a word for the helper),
-quoting a path with spaces, and an update while the helper runs.
+**The line on the page is made in one place,** with the whole path of the helper's copy, quoted for the shell: `sh` and its
+like, or PowerShell, which the page tells people to open on Windows. A path without anything to quote works in `cmd` too.
+An app that updated itself on Windows from a version that didn't know the helper has none until the next one: the page
+says so, with the way to the download.
 
 ## 8. Step 3, one level less deep: a bot's promise
 
@@ -628,10 +633,10 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **2a** | `later`: an answer may take 2 minutes | Slow bots work, everywhere | S | A bot that answers after 1, 20 and 130 seconds |
 | **2b** | App: trying in private (the server knows it since 1b-1), and looking at it as quiet, empty, long, narrow | Any maker can test on a real server | S to M | Two seeded people side by side: one sees it, one doesn't |
 | **2c** | Make your own: the page in Settings, the app made by the server, link codes with their threat row | Hidden until 2e | M | A code used twice, late, from another machine, and by an admin who lost the role or can't read one of the bot's channels |
-| **2d** | The helper: `app run`, `app check`, the contract (built; not run on Windows or Linux yet) | Works for those with the CLI | L | On the pretend machine: it shows the game, and the game is broken on command |
+| **2d** | The helper: `run`, `check`, the contract, and its place beside the app (built; not walked on Windows or Linux yet) | Works from the line in YAPP | L | On the pretend machine: it shows the game, and the game is broken on command |
 | **2e** | The guide for AIs from the table, JSON Schema, Copy for your AI, Problems, the two examples | **Ada makes one** | M | Both examples run there. Whether an AI gets it right: by hand, then two people |
 | **2f** | A press can wait (`keep`) | Thursday works with a sleeping laptop | M | The machine is stopped, presses come, one person is removed from the channel, it starts again |
-| **2g** | `app keep` on three systems, from the `yapp-cli` download (step 0) | It survives a restart | M | No: section 11 says where |
+| **2g** | `yapp-panel keep` on three systems | It survives a restart | M | No: section 11 says where |
 | **2h** | Quiet, said in the chat | A dead machine is noticed | M | The machine is stopped for longer than its time, and started. The server is restarted meanwhile |
 | **2i** | `link` | Maps and documents | S | A seeded page with a link that says one host and goes to another |
 | | *Go on when two people made one without us. If not, stop here* | | | |
@@ -650,8 +655,8 @@ night can't use `crates/app-content` (section 3). The SDK checks a page itself, 
 seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.
 
 **Step 0** is being built with the lab: its bot, Server watch from today's parts, watches the pretend machine. `yapp-cli`
-as a download is the other half of step 0, and 2g needs it. Our releases have none today. On Windows an unsigned program
-gets a warning. *Not checked.*
+as a download was the other half of step 0. The helper comes with the app instead (section 7), so nobody needs it for a
+panel.
 
 ## 13. What I cut, and why
 

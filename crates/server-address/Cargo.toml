@@ -1,0 +1,16 @@
+[package]
+name = "yapp-server-address"
+version = "0.0.1"
+description = "A server's address as people type it, read the same way by every YAPP program."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+thiserror = "2"
+url = "2"
+
+[lints]
+workspace = true

@@ -18,8 +18,8 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::contract::Asked;
-use crate::app::process::BotProcess;
-use crate::app::secrets;
+use crate::process::BotProcess;
+use crate::secrets;
 
 /// The most an answer may be.
 const ANSWER_BYTES: usize = 64 * 1024;

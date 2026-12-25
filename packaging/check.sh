@@ -134,19 +134,24 @@ assert 'ValueData: """{app}\\YAPP.exe"" ""%1"""' in iss, "the link as one quoted
 assert 'ValueName: "URL Protocol"; ValueData: ""' in iss
 assert "packaging\\windows\\yapp.iss" in workflow and "ISCC.exe isn't on this runner image" in workflow, \
     "the release builds the installer, and says so plainly when Inno Setup is missing"
-# The app looks for yapp-term and yapp-game beside itself, whichever way it came. No game
-# opens on Linux yet, so it isn't there.
+# The app looks for yapp-term, yapp-game and yapp-panel beside itself, whichever way it came.
+# No game opens on Linux yet, so that one isn't there.
 assert workflow.count("-p yapp-desktop -p yapp-term") == 2, "Windows and Linux are built with yapp-term"
 # Built as yapp-gpui, all of it would be made small, what a call sounds like too (Cargo.toml).
 for name, text in (("desktop-release.yml", workflow), ("release-macos.sh", open("scripts/release-macos.sh").read())):
     assert "-p yapp-gpui" not in text, f"{name}: a release is built as yapp-desktop"
 assert workflow.count("--locked -p yapp-game\n") == 1, "Windows is built with yapp-game"
+assert workflow.count("--profile dist-panel --locked -p yapp-panel --bin yapp-panel\n") == 2, "both are built with yapp-panel"
 assert 'Source: "{#TermExe}"; DestDir: "{app}"; DestName: "yapp-term.exe"' in iss, "the installer has yapp-term"
 assert '"/DTermExe=$PWD\\dist\\windows\\yapp-term.exe"' in workflow
 assert 'Source: "{#GameExe}"; DestDir: "{app}"; DestName: "yapp-game.exe"' in iss, "the installer has yapp-game"
 assert '"/DGameExe=$PWD\\dist\\windows\\yapp-game.exe"' in workflow
-assert "YAPP.exe yapp-term.exe yapp-game.exe)" in workflow, "the zip has them both"
-for helper in ("yapp-term", "yapp-game"):
+assert 'Source: "{#PanelExe}"; DestDir: "{app}"; DestName: "yapp-panel.exe"' in iss, "the installer has yapp-panel"
+assert '"/DPanelExe=$PWD\\dist\\windows\\yapp-panel.exe"' in workflow
+assert "YAPP.exe yapp-term.exe yapp-game.exe yapp-panel.exe)" in workflow, "the zip has them all"
+assert '-czf "$asset" yapp yapp-term yapp-panel\n' in workflow, "the Linux archive has both"
+assert '"$appdir/usr/bin/yapp-panel"' in workflow, "the AppImage has yapp-panel"
+for helper in ("yapp-term", "yapp-game", "yapp-panel"):
     assert f"stat -c %s dist/windows/{helper}.exe" in workflow, f"{helper} counts for the size"
 assert "features trial" not in workflow + open("scripts/release-macos.sh").read(), "yapp-game's walls stay up"
 assert "-setup.exe" in workflow and "gh release upload" in workflow
@@ -226,6 +231,7 @@ if [ "$(uname)" = Darwin ]; then
     cp /usr/bin/true "$tmp/yapp-gpui"
     cp /usr/bin/true "$tmp/yapp-term"
     cp /usr/bin/true "$tmp/yapp-game"
+    cp /usr/bin/true "$tmp/yapp-panel"
     YAPP_RELEASE_BINARY="$tmp/yapp-gpui" YAPP_RELEASE_OUT="$tmp/ok" \
         scripts/release-macos.sh --dry-run > "$tmp/ok.log" 2>&1 \
         || { cat "$tmp/ok.log"; echo "release-macos.sh --dry-run failed" >&2; exit 1; }
@@ -233,7 +239,7 @@ if [ "$(uname)" = Darwin ]; then
         || { echo "the dry run made no DMG" >&2; exit 1; }
     grep -q '^\[dry run, not run\] xcrun notarytool submit .* --keychain-profile yapp-notary --wait$' "$tmp/ok.log" \
         || { echo "the dry run didn't show the notarytool command" >&2; exit 1; }
-    for name in yapp-term yapp-game; do
+    for name in yapp-term yapp-game yapp-panel; do
         helper="$tmp/ok/YAPP.app/Contents/MacOS/$name"
         [ -x "$helper" ] || { echo "the app has no $name" >&2; exit 1; }
         codesign --verify --strict "$helper"
@@ -244,6 +250,7 @@ if [ "$(uname)" = Darwin ]; then
     mkdir "$tmp/trial"
     cp /usr/bin/true "$tmp/trial/yapp-gpui"
     cp /usr/bin/true "$tmp/trial/yapp-term"
+    cp /usr/bin/true "$tmp/trial/yapp-panel"
     { cat /usr/bin/true; echo "yapp-game: a trial, never for a release"; } > "$tmp/trial/yapp-game"
     if YAPP_RELEASE_BINARY="$tmp/trial/yapp-gpui" YAPP_RELEASE_OUT="$tmp/trial-out" \
         scripts/release-macos.sh --dry-run > "$tmp/trial.log" 2>&1; then

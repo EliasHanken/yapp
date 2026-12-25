@@ -1,0 +1,18 @@
+[package]
+name = "yapp-helper-program"
+version = "0.0.1"
+description = "The small programs beside the app that people start themselves: a copy in a place that lasts, and the line that starts one."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

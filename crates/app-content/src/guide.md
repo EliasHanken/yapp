@@ -65,7 +65,7 @@ What it writes. Each part may be left out:
 Good to know:
 
 - Print nothing but the answer. Errors and notes go to stderr.
-- It never runs twice at the same moment, so it can remember things in a file in its folder. The first time, that file isn't there yet.
+- It never runs twice at the same moment, so it can remember things in a file in its folder. The first time, that file isn't there yet. It may be stopped at any moment, so never write over that file: write a new one beside it and rename it to the old one's name (`os.replace`), as the example does.
 - Two people may press the same button at the same moment, and somebody may press twice by mistake. So for something that everyone shares, a button says what will be ("Turn off", "Done"), each meaning has its own `custom_id`, and a second press changes nothing. If "I'll take it" turns into "Done" in the same place, those are two ids as well. Only what is each person's own, like "I'm in", may switch back and forth: `on` shows them which way it is.
 - For something that can't be taken back, a second press of the same button isn't a yes: a double-click does that too. Show another button on the next page ("Yes, restart"), with an id of its own, and take it away again after a few minutes. It stays on the page until the next run, so when it's pressed, check in the program that its time isn't over.
 - **A reminder** is a `post` in a `time` run. Look at the clock each time, post once when the moment has come, and write down for each channel that you did, but not in a check. Be honest about it: it's a message in the chat that notifies nobody by name, and it comes with the first run after the moment, so `every` decides how late.
@@ -102,6 +102,7 @@ Show people by their id, in `person`, `people` or `on`, and not by writing their
 - Never ask the person to paste a password, a token or a key to you. If the program needs one, it reads it from a file in its folder, and you tell the person how to make that file.
 - Never make a button that promises more than the program does. If it only writes something down, it says so.
 - Never touch the folder `.yapp`. It belongs to the helper.
+- If the helper asks whether to keep a panel going that was linked on another computer, never answer it yourself. Ask the person whose folder it is, and let them answer.
 
 ## A whole example
 

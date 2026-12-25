@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use panel_helper::terminal_safe;
 use serde::Serialize;
 use time::format_description::well_known::Rfc3339;
 use yapp_client_core::{
@@ -15,7 +16,7 @@ use yapp_domain::MessageId;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::inbox::InboxKind;
 
-use crate::{terminal_safe, wait_synced};
+use crate::wait_synced;
 
 #[derive(Subcommand)]
 pub enum InboxCmd {

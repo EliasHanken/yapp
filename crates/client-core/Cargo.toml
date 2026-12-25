@@ -21,6 +21,7 @@ yapp-picture-notes = { path = "../picture-notes" }
 yapp-picture-size = { path = "../picture-size" }
 # Terminals shared in a call: a viewer's copy of the screen, and `yapp-term`'s channel.
 yapp-terminal = { path = "../terminal" }
+yapp-server-address = { path = "../server-address" }
 yapp-updater = { path = "../updater" }
 yapp-video-file = { path = "../video-file" }
 # Games: a package's digest, and what the app and the game window say to each other.

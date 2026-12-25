@@ -2,10 +2,10 @@
 //! it into a terminal, and what's in it came from the server, so nothing goes in that a terminal
 //! could take for more than words.
 
-use yapp_client_core::server_address;
+use std::path::Path;
 
-/// The helper that runs the program.
-pub(super) const HELPER: &str = "yapp-cli";
+use yapp_client_core::server_address;
+use yapp_helper_program::line;
 
 /// Which kind of computer it's for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,22 +65,30 @@ pub(super) fn refused(server: &str) -> Option<&'static str> {
     )
 }
 
-/// The line that links a computer with `code` and starts the program.
-pub(super) fn start(server: &str, code: &str) -> Option<String> {
+/// The line that links this computer with `code` and has `helper` start the program.
+pub(super) fn start(helper: &Path, server: &str, code: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
     let address = address(server)?;
     (!code.is_empty() && code.chars().all(plain))
-        .then(|| format!("{} --server {address} --link {code}", again()))
+        .then(|| format!("{} --server {address} --link {code}", again(helper)))
 }
 
-/// The line that starts it once its computer is linked.
-pub(super) fn again() -> String {
-    format!("{HELPER} app run")
+/// The line that starts it once this computer is linked.
+pub(super) fn again(helper: &Path) -> String {
+    format!("{} run", word(helper))
 }
 
 /// The line that tries the program in this folder, without a server.
-pub(super) fn check() -> String {
-    format!("{HELPER} app check")
+pub(super) fn check(helper: &Path) -> String {
+    format!("{} check", word(helper))
+}
+
+/// `helper` for the terminal that [`System::terminal_in_folder`] opens on this computer.
+fn word(helper: &Path) -> String {
+    match System::this_one() {
+        System::Windows => line::for_powershell(helper, None),
+        System::Mac | System::Linux => line::for_sh(helper, None),
+    }
 }
 
 /// `server` as it goes in a line.
@@ -106,6 +114,10 @@ fn address(server: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn helper() -> &'static Path {
+        Path::new("/opt/yapp-panel")
+    }
+
     #[test]
     fn it_has_the_servers_address_and_the_code() {
         for (server, inside) in [
@@ -121,13 +133,31 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                start(server, "K7QM-4M2B"),
+                start(helper(), server, "K7QM-4M2B"),
                 Some(format!(
-                    "yapp-cli app run --server {inside} --link K7QM-4M2B"
+                    "/opt/yapp-panel run --server {inside} --link K7QM-4M2B"
                 ))
             );
             assert_eq!(refused(server), None);
         }
+    }
+
+    /// Where a Mac keeps an app's data has a space in it.
+    #[test]
+    fn the_helpers_path_is_one_word() {
+        let helper = Path::new("/Users/ola/Library/Application Support/yapp/yapp-panel");
+        let quoted = "'/Users/ola/Library/Application Support/yapp/yapp-panel'";
+        let quoted = match System::this_one() {
+            System::Windows => format!("& {quoted}"),
+            System::Mac | System::Linux => quoted.to_owned(),
+        };
+        assert_eq!(again(helper), format!("{quoted} run"));
+        assert_eq!(check(helper), format!("{quoted} check"));
+        let start = start(helper, "https://chat.example.org", "K7QM-4M2B").unwrap();
+        assert!(
+            start.starts_with(&format!("{quoted} run --server")),
+            "{start}"
+        );
     }
 
     #[test]
@@ -139,16 +169,23 @@ mod tests {
             "https://`reboot`",
             "https://a'b",
         ] {
-            assert_eq!(start(server, "K7QM-4M2B"), None, "{server}");
+            assert_eq!(start(helper(), server, "K7QM-4M2B"), None, "{server}");
         }
         for code in ["", "K7QM;reboot", "K7QM 4M2B", "$(reboot)", "K7QM\n4M2B"] {
-            assert_eq!(start("https://chat.example.org", code), None, "{code}");
+            assert_eq!(
+                start(helper(), "https://chat.example.org", code),
+                None,
+                "{code}"
+            );
         }
     }
 
     #[test]
     fn a_code_isnt_sent_where_it_can_be_read() {
-        assert_eq!(start("http://chat.example.org", "K7QM-4M2B"), None);
+        assert_eq!(
+            start(helper(), "http://chat.example.org", "K7QM-4M2B"),
+            None
+        );
         assert!(refused("http://chat.example.org").is_some());
     }
 }

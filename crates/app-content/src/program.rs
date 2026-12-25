@@ -1,4 +1,4 @@
-//! What the program behind a panel may take: `yapp-cli app run` holds it to this, and the
+//! What the program behind a panel may take: `yapp-panel run` holds it to this, and the
 //! [guide](crate::guide) says so to whoever writes one.
 
 use std::time::Duration;
@@ -12,5 +12,6 @@ pub const EVERY: [(&str, Duration); 2] = [
 /// For an answer when it's time, when it was just added, and in a check.
 pub const TIME: Duration = Duration::from_secs(30);
 
-/// For an answer to a press, from the moment it was pressed.
-pub const PRESS: Duration = Duration::from_secs(2 * 60);
+/// For an answer to a press, from the moment it was pressed. The server takes one for two
+/// minutes: the rest is for sending it.
+pub const PRESS: Duration = Duration::from_secs(105);

@@ -146,6 +146,7 @@ mod offline_banner;
 mod one_at_a_time;
 mod paged;
 mod palette;
+mod panel_helper;
 mod panels;
 mod passkey_added;
 mod peace;
@@ -353,6 +354,7 @@ pub fn run() {
         play::install(cx);
         if let bridge::Source::Live { servers } = &source {
             games::install(servers.data_dir().to_owned(), cx);
+            panel_helper::install(servers.data_dir().to_owned(), cx);
         }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(

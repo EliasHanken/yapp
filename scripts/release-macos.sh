@@ -19,8 +19,8 @@
 # Environment:
 #   YAPP_SIGN_IDENTITY    the Developer ID Application identity (not needed for --dry-run)
 #   YAPP_NOTARY_PROFILE   the notarytool keychain profile (default: yapp-notary)
-#   YAPP_RELEASE_BINARY   bundle this binary, and the yapp-term and yapp-game beside it,
-#                         instead of building (--dry-run only: the offline checks)
+#   YAPP_RELEASE_BINARY   bundle this binary, and the yapp-term, yapp-game and
+#                         yapp-panel beside it, instead of building (--dry-run only: the offline checks)
 #   YAPP_RELEASE_OUT      where to put everything (default: target/release-macos)
 #   YAPP_UPDATE_SOURCE    where the app looks for updates (https, ends in /); needed
 #                         for a real release
@@ -148,6 +148,7 @@ if [ -n "${YAPP_RELEASE_BINARY:-}" ]; then
     binary=$YAPP_RELEASE_BINARY
     helper=$(dirname "$binary")/yapp-term
     game=$(dirname "$binary")/yapp-game
+    panel=$(dirname "$binary")/yapp-panel
     dsym=''
 else
     # What ships uses Metal shaders compiled at build time, which needs Xcode's Metal
@@ -167,9 +168,12 @@ else
     # By itself: built together, the app would get parts of crates only the web view needs.
     nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
         cargo build --profile dist-game --locked -p yapp-game
+    nice -n 19 env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
+        cargo build --profile dist-panel --locked -p yapp-panel --bin yapp-panel
     binary=target/dist/yapp-desktop
     helper=target/dist/yapp-term
     game=target/dist-game/yapp-game
+    panel=target/dist-panel/yapp-panel
     dsym=target/dist/yapp-desktop.dSYM
 fi
 
@@ -181,6 +185,8 @@ cp "$binary" "$app/Contents/MacOS/yapp-gpui"
 cp "$helper" "$app/Contents/MacOS/yapp-term"
 # A web game's window; only the app starts it.
 cp "$game" "$app/Contents/MacOS/yapp-game"
+# Keeps a person's panel going; the app copies it to its data folder, and people start that.
+cp "$panel" "$app/Contents/MacOS/yapp-panel"
 for program in "$app"/Contents/MacOS/*; do
     # What the game window's `trial` feature says as it starts (apps/game-window).
     ! grep -q "yapp-game: a trial, never for a release" "$program" \
@@ -212,6 +218,7 @@ sign_args=(--force --options runtime --sign "$identity")
 # What is inside comes first. It needs no microphone and no camera, so no entitlements.
 codesign "${sign_args[@]}" --identifier dev.yapp.desktop.term "$app/Contents/MacOS/yapp-term"
 codesign "${sign_args[@]}" --identifier dev.yapp.desktop.game "$app/Contents/MacOS/yapp-game"
+codesign "${sign_args[@]}" --identifier dev.yapp.desktop.panel "$app/Contents/MacOS/yapp-panel"
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signed_entitlements=$(codesign --display --entitlements - --xml "$app" 2>/dev/null)
@@ -219,7 +226,7 @@ for entitlement in com.apple.security.device.audio-input com.apple.security.devi
     grep -q "$entitlement" <<<"$signed_entitlements" \
         || { echo "the signature doesn't carry $entitlement" >&2; exit 1; }
 done
-for signed in "$app" "$app/Contents/MacOS/yapp-term" "$app/Contents/MacOS/yapp-game"; do
+for signed in "$app" "$app"/Contents/MacOS/yapp-{term,game,panel}; do
     grep -q 'flags=.*runtime' <<<"$(codesign --display --verbose=2 "$signed" 2>&1)" \
         || { echo "the signature of $signed isn't under the hardened runtime" >&2; exit 1; }
 done

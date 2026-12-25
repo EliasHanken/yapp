@@ -1,17 +1,17 @@
-//! The line that starts `yapp-term`, for the shell that a person has. Whatever is in a path,
-//! the shell takes it as one word and does nothing it says.
+//! The start of a line that starts a program, for the shell that a person has. Whatever is in
+//! a path, the shell takes it as one word and does nothing it says.
 
 use std::path::Path;
 
 /// Runs `program` in `sh` and its like, for an app with the data folder `data`.
-pub(super) fn for_sh(program: &Path, data: Option<&Path>) -> String {
+pub fn for_sh(program: &Path, data: Option<&Path>) -> String {
     let data = data.map(|data| format!("YAPP_DATA_DIR={} ", quoted(&data.to_string_lossy())));
     data.unwrap_or_default() + &quoted(&program.to_string_lossy())
 }
 
 /// The same in PowerShell, which Windows Terminal opens too. Without anything to quote it
 /// also runs in `cmd`.
-pub(super) fn for_powershell(program: &Path, data: Option<&Path>) -> String {
+pub fn for_powershell(program: &Path, data: Option<&Path>) -> String {
     let data = data.map(|data| {
         let data = powershell_quoted(&data.to_string_lossy());
         format!("$env:YAPP_DATA_DIR = {data}; ")

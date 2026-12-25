@@ -38,6 +38,7 @@ yapp-crash = { path = "../../crates/crash", features = ["native"] }
 yapp-domain = { path = "../../crates/domain" }
 # The quick capture shortcut, which works in any app.
 yapp-global-keys = { path = "../../crates/global-keys" }
+yapp-helper-program = { path = "../../crates/helper-program" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-picture-size = { path = "../../crates/picture-size" }

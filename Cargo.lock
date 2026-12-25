@@ -13054,7 +13054,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "nix 0.31.4",
  "reqwest 0.13.5",
  "ring",
  "rpassword",
@@ -13065,17 +13064,14 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
- "toml 1.2.3+spec-1.1.0",
  "tracing-subscriber",
  "url",
- "uuid",
- "whoami",
- "yapp-app-content",
  "yapp-app-manifest",
  "yapp-bot",
  "yapp-client-core",
  "yapp-domain",
  "yapp-fixtures",
+ "yapp-panel",
  "yapp-protocol",
  "yapp-server",
 ]
@@ -13125,6 +13121,7 @@ dependencies = [
  "yapp-picture-size",
  "yapp-protocol",
  "yapp-server",
+ "yapp-server-address",
  "yapp-terminal",
  "yapp-updater",
  "yapp-video-file",
@@ -13276,6 +13273,7 @@ dependencies = [
  "yapp-domain",
  "yapp-fixtures",
  "yapp-global-keys",
+ "yapp-helper-program",
  "yapp-marks",
  "yapp-media-livekit",
  "yapp-ogg-opus",
@@ -13286,6 +13284,14 @@ dependencies = [
  "yapp-single-instance",
  "yapp-terminal",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "yapp-helper-program"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -13427,6 +13433,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-panel"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "dirs 7.0.0",
+ "futures-util",
+ "jiff 0.2.46",
+ "nix 0.31.4",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "uuid",
+ "whoami",
+ "yapp-app-content",
+ "yapp-bot",
+ "yapp-client-core",
+ "yapp-domain",
+ "yapp-helper-program",
+ "yapp-protocol",
+ "yapp-server",
+ "yapp-server-address",
+]
+
+[[package]]
 name = "yapp-picture-notes"
 version = "0.0.1"
 dependencies = [
@@ -13559,6 +13597,14 @@ dependencies = [
  "yapp-server",
  "yapp-web-game",
  "zip",
+]
+
+[[package]]
+name = "yapp-server-address"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]

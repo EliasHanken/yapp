@@ -141,9 +141,9 @@ impl Drop for BotProcess {
     }
 }
 
-/// Ctrl-C, and on Unix `SIGTERM` and closing the terminal's window, for as long as `app dev`
-/// or `app run` does: caught from the moment this is made, so none of them can end it before
-/// it has stopped what it runs.
+/// Ctrl-C, and on Unix `SIGTERM` and closing the terminal's window, for as long as
+/// `yapp-cli app dev` or `yapp-panel run` does: caught from the moment this is made, so none of
+/// them can end it before it has stopped what it runs.
 pub struct Interrupts {
     #[cfg(unix)]
     int: tokio::signal::unix::Signal,
@@ -206,8 +206,11 @@ mod tests {
     }
 
     async fn grandchild(script: &str) -> (BotProcess, i32, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("yapp-cli-proc-{}-{}", std::process::id(), nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "yapp-panel-proc-{}-{}",
+            std::process::id(),
+            nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let pidfile = dir.join("pid");
         let mut cmd = Command::new("sh");
