@@ -6281,6 +6281,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-media",
  "objc2-foundation 0.3.2",
 ]
@@ -13359,6 +13360,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
+ "objc2-avf-audio",
  "objc2-core-audio",
  "objc2-core-audio-types",
  "objc2-core-foundation",
@@ -13392,6 +13394,7 @@ dependencies = [
  "yapp-protocol",
  "yapp-server",
  "yapp-terminal",
+ "yapp-video-file",
 ]
 
 [[package]]
@@ -13552,6 +13555,7 @@ dependencies = [
  "yapp-picture-size",
  "yapp-protocol",
  "yapp-server",
+ "yapp-video-file",
  "yapp-web-game",
  "zip",
 ]

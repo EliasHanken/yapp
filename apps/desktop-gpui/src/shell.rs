@@ -226,13 +226,11 @@ pub struct Shell {
     /// The poll menu's highlight and keys.
     pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
     /// The message whose More menu is open (#166).
-    pub(crate) row_menu: Option<crate::message_row::RowMenu>,
+    pub(crate) row_menu: crate::ui::menu::ContextMenu<crate::message_row::RowMenu>,
     /// The row the keyboard is on (#238), in the channel's list or the thread's.
     pub(crate) row_cursor: Option<crate::message_row::RowCursor>,
     /// Which message list has focus, if one does: its keyboard row shows its bar.
     pub(crate) rows_focused: Option<ComposeTarget>,
-    /// The message menu's highlight and keys.
-    pub(crate) row_menu_keys: crate::ui::menu::MenuState,
     /// On its Remind me page: "Only if nobody replies" is on.
     pub(crate) remind_unless_replied: bool,
     /// The open channel you marked unread: it isn't marked read again while you stay.
@@ -380,6 +378,8 @@ pub struct Shell {
     pub(crate) sending: HashSet<Timeline>,
     /// The voice message being recorded, listened to or sent.
     pub(crate) voice_messages: crate::voice_message::VoiceMessages,
+    /// The video that plays in a message.
+    pub(crate) video_player: crate::video_message::VideoPlayer,
     /// Local copies of messages' files, as fetched.
     pub(crate) local_files: HashMap<AttachmentId, LocalFile>,
     /// The moving pictures here, as far as they've played.
@@ -587,6 +587,7 @@ impl Shell {
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
                 this.mind_voice_message_sight(window, cx);
+                this.mind_video_sight(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
@@ -594,6 +595,7 @@ impl Shell {
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
                 this.voice_messages_put_away(cx);
+                this.pause_video(cx);
                 this.sight_changed(true, cx);
             }),
             cx.observe_global::<crate::screen_lock::TellsOfLocks>(|_, cx| cx.notify()),
@@ -674,11 +676,10 @@ impl Shell {
             profile_card: Default::default(),
             poll_menu: None,
             poll_menu_keys: crate::ui::menu::MenuState::new(cx),
-            row_menu: None,
+            row_menu: crate::ui::menu::ContextMenu::new(cx),
             row_cursor: None,
             rows_focused: None,
             remind_unless_replied: false,
-            row_menu_keys: crate::ui::menu::MenuState::new(cx),
             kept_unread: None,
             catch_up: crate::catch_up::CatchUp::new(cx),
             composer_focus: cx.focus_handle(),
@@ -770,6 +771,7 @@ impl Shell {
             draft_gifs: Default::default(),
             sending: HashSet::new(),
             voice_messages,
+            video_player: Default::default(),
             local_files: HashMap::new(),
             pictures: Default::default(),
             profile_images: ProfileImages::default(),
@@ -943,6 +945,8 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        self.video_player.end(cx);
+        crate::video_message::sweep();
         self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
@@ -1517,7 +1521,7 @@ impl Shell {
 
     /// Going somewhere else: the menus open belong to what's left or covered.
     pub(crate) fn close_menus(&mut self) {
-        self.row_menu = None;
+        self.row_menu.dismiss();
         self.person_menu.dismiss();
         self.channel_menu.dismiss();
         for menu in [
@@ -1818,6 +1822,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.card_gives_way(window, cx);
+        self.close_menus();
         window.focus(&view.focus_handle(cx), cx);
         self.modal = Some(Modal {
             kind,
@@ -3353,6 +3358,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.begin_drawing_voice_messages(ComposeTarget::Channel);
+        self.video_player.begin_drawing(ComposeTarget::Channel);
         if let Some(panel) = self.render_panel(window, cx) {
             return panel;
         }

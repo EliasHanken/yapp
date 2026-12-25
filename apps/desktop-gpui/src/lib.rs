@@ -236,6 +236,7 @@ mod unsent;
 mod update_notice;
 mod updates;
 mod user_card;
+mod video_message;
 mod views;
 mod voice;
 mod voice_host;
@@ -282,6 +283,7 @@ pub fn run() {
     // Before signing in fills the data folder: is this a first install?
     if let bridge::Source::Live { servers } = &source {
         whats_new::at_launch(servers.data_dir());
+        video_message::sweep();
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

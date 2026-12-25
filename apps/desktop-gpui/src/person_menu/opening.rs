@@ -47,10 +47,8 @@ impl MenuPlace {
         match self {
             MenuPlace::Window => None,
             MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
-            MenuPlace::Author(ComposeTarget::Channel, _) => Some(Part::Messages),
-            MenuPlace::Author(ComposeTarget::Thread, _) | MenuPlace::ThreadAuthor => {
-                Some(Part::Side)
-            }
+            MenuPlace::Author(pane, _) => Some(Part::of(pane)),
+            MenuPlace::ThreadAuthor => Some(Part::Side),
             MenuPlace::Stage(_) => Some(Part::Shell),
         }
     }
