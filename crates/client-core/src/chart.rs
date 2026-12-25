@@ -19,6 +19,13 @@ pub const NO_NUMBER: &str = "no number";
 /// rest would be a flat line, or the sums run out of numbers.
 const LARGEST: f64 = 1e15;
 
+/// How many decimals a number is written with at most, and what the last of them is worth.
+const DECIMALS: usize = 9;
+const FINEST: f64 = 1e-9;
+/// Numbers nearer each other than this part of their size can't be told apart on an axis: the
+/// sums that place them have too few digits left.
+const NEAREST: f64 = 1e-12;
+
 /// A chart ready to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartView {
@@ -80,7 +87,13 @@ struct Axis {
 
 impl Axis {
     fn place(&self, number: f64) -> f32 {
-        ((number - self.low) / (self.high - self.low)).clamp(0.0, 1.0) as f32
+        let at = (number - self.low) / (self.high - self.low);
+        // An axis always has room ([`axis`]). If one hadn't, this would be no number, and
+        // nothing may be drawn there.
+        match at.is_nan() {
+            true => 0.0,
+            false => at.clamp(0.0, 1.0) as f32,
+        }
     }
 }
 
@@ -336,28 +349,48 @@ fn ends(numbers: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
     })
 }
 
+/// How far apart the ends of an axis are at least: so that they never read the same, and
+/// that every number between them has a place of its own.
+fn room_between(low: f64, high: f64) -> f64 {
+    (low.abs().max(high.abs()) * NEAREST).max(2.0 * FINEST)
+}
+
 /// From where to where the axis goes: as the bot said, further if a number or the limit is,
 /// and to round numbers where it said nothing. Bars always have zero on it, or the higher of
 /// two would look many times the other.
+///
+/// Whatever the numbers are, its low end is under its high end with [`room_between`] them.
 fn axis(chart: &Chart, series: &[Vec<Point>], limit: Option<f64>, bars: bool) -> Axis {
     let zero = bars.then_some(0.0);
     let all = series.iter().flatten().map(|(_, n)| *n);
     let (least, most) = ends(all.chain(limit).chain(zero)).unwrap_or((0.0, 0.0));
     let wish = |number: &Option<Number>| number.as_ref().and_then(drawable);
-    let low = wish(&chart.low).filter(|low| *low <= least);
-    let high = wish(&chart.high).filter(|high| *high >= most);
+    let (low, high) = match (wish(&chart.low), wish(&chart.high)) {
+        // Ends with nothing between them are no wish.
+        (Some(low), Some(high)) if high - low < room_between(low, high) => (None, None),
+        wishes => wishes,
+    };
+    let low = low.filter(|low| *low <= least);
+    let high = high.filter(|high| *high >= most);
     let (mut from, mut to) = (low.unwrap_or(least), high.unwrap_or(most));
     // Near enough to zero to begin there.
     if low.is_none() && from > 0.0 && from <= to * 0.5 {
         from = 0.0;
     }
-    if from >= to {
-        // The same all along: with zero, it can be seen how much that is.
-        match (low, high) {
-            (None, _) if from > 0.0 => from = 0.0,
-            (_, None) if to < 0.0 => to = 0.0,
-            (_, None) => to = from + 1.0,
-            _ => from = to - 1.0,
+    if to - from < room_between(from, to) {
+        // The same all along, or as good as: with zero, it can be seen how much that is.
+        if low.is_none() && from > 0.0 {
+            from = 0.0;
+        } else if high.is_none() && to < 0.0 {
+            to = 0.0;
+        }
+    }
+    let room = room_between(from, to);
+    if to - from < room {
+        // Nothing but zero, or as good as: the end nobody wished makes room for a whole one.
+        match high {
+            None => to = from + room.max(1.0),
+            Some(_) => from = to - room.max(1.0),
         }
     }
     let step = round_step((to - from) / 3.0);
@@ -404,7 +437,7 @@ fn written<'a>(chart: &'a Chart, axis: &Axis) -> Written<'a> {
     let fine = 2.0 - (axis.high - axis.low).log10().floor();
     Written {
         unit: chart.unit.as_deref(),
-        decimals: fine.clamp(2.0, 9.0) as usize,
+        decimals: fine.clamp(2.0, DECIMALS as f64) as usize,
     }
 }
 
@@ -412,6 +445,10 @@ fn written<'a>(chart: &'a Chart, axis: &Axis) -> Written<'a> {
 mod tests {
     use super::*;
     use jiff::tz::TimeZone;
+    use proptest::collection::vec;
+    use proptest::option;
+    use proptest::prelude::*;
+    use proptest::sample::select;
     use serde_json::json;
     use time::macros::datetime;
     use yapp_domain::UserId;
@@ -542,6 +579,143 @@ mod tests {
             );
             assert_eq!(drawn.series[0].points[0], None);
             assert!(drawn.ticks.len() >= 2 && drawn.ticks.len() < 12);
+        }
+    }
+
+    /// From where to where `chart`'s axis goes.
+    fn axis_ends(chart: &Chart) -> (f64, f64) {
+        let series: Vec<Vec<Point>> = chart.series.iter().map(|s| numbers(&s.values)).collect();
+        let limit = chart.limit.as_ref().and_then(|limit| drawable(&limit.at));
+        let Axis { low, high } = axis(chart, &series, limit, chart.shape == ChartShape::Bars);
+        (low, high)
+    }
+
+    /// What's wrong with how `chart` is drawn and read, if anything: everything on it has a
+    /// place from 0 to 1, and its axis two ends with room between them.
+    fn unsound(chart: &Chart) -> Option<String> {
+        let (low, high) = axis_ends(chart);
+        if !(low.is_finite() && high.is_finite() && low < high) {
+            return Some(format!("an axis from {low} to {high}"));
+        }
+        let drawn = view(chart);
+        let points = drawn.series.iter().flat_map(|one| &one.points).flatten();
+        let ends = drawn
+            .series
+            .iter()
+            .filter_map(|one| Some(&one.end.as_ref()?.at));
+        let limit = drawn.limit.iter().map(|limit| &limit.at);
+        let ticks = drawn.ticks.iter().map(|tick| &tick.at);
+        let mut places = points
+            .chain(ends)
+            .chain(limit)
+            .chain(ticks)
+            .chain([&drawn.zero]);
+        if !places.all(|at| (0.0..=1.0).contains(at)) {
+            return Some(format!("a place that's none: {drawn:?}"));
+        }
+        let (first, last) = (drawn.ticks.first()?, drawn.ticks.last()?);
+        if drawn.ticks.len() >= 12 || (first.at, last.at) != (0.0, 1.0) || first.text == last.text {
+            return Some(format!("its ends aren't written: {:?}", drawn.ticks));
+        }
+        let zone = TimeZone::UTC;
+        let read = (0..steps(chart)).map(|step| reader(&zone).chart_at(chart, step));
+        let words = read.chain([drawn.said]).collect::<Vec<_>>().join(" ");
+        (words.contains("NaN") || words.contains("inf")).then_some(words)
+    }
+
+    /// Numbers a server lets through with nothing between them that an axis could show.
+    #[test]
+    fn numbers_with_nothing_between_them_still_have_an_axis() {
+        let no_unit = json!({ "unit": null });
+        let near: &[Option<f64>] = &[Some(123_456_789_012.3), Some(123_456_789_012.300_02)];
+        let near = chart(no_unit.clone(), &[near]);
+        assert_eq!(unsound(&near), None);
+        // As good as the same all along: from zero, it can be seen how much that is.
+        assert_eq!(
+            texts(&view(&near).ticks),
+            ["0", "50,000,000,000", "100,000,000,000", "150,000,000,000"]
+        );
+        let least = chart(no_unit.clone(), &[&[Some(0.0), Some(5e-324)]]);
+        assert_eq!(unsound(&least), None);
+        assert_eq!(texts(&view(&least).ticks), ["0", "0.5", "1"]);
+        assert_eq!(view(&least).series[0].points, [Some(0.0), Some(0.0)]);
+        // Ends a bot wished that are as near.
+        for ends in [
+            json!({ "low": 0, "high": 5e-324 }),
+            json!({ "low": 90, "high": 90.000_000_000_01 }),
+            json!({ "low": 7, "high": 7 }),
+            json!({ "low": 123_456_789_012.3_f64, "high": 123_456_789_012.300_02_f64 }),
+        ] {
+            for values in [[0.0, 5e-324], [7.0, 7.0], [90.0, 90.0], [-1e-10, 0.0]] {
+                let odd = chart(ends.clone(), &[&values.map(Some)]);
+                assert_eq!(unsound(&odd), None, "{ends} {values:?}");
+            }
+        }
+    }
+
+    /// Whatever an axis is, nothing on it is without a place.
+    #[test]
+    fn an_axis_without_room_still_places_every_number() {
+        for (low, high) in [
+            (1.0, 1.0),
+            (0.0, f64::NAN),
+            (f64::NEG_INFINITY, f64::INFINITY),
+        ] {
+            let at = Axis { low, high }.place(1.0);
+            assert!((0.0..=1.0).contains(&at), "{low} to {high}: {at}");
+        }
+    }
+
+    /// A number as a server may send one, and some it may not: of any size, most of all the
+    /// smallest and the largest there are.
+    fn any_number() -> impl Strategy<Value = f64> {
+        let edges = vec![
+            0.0,
+            5e-324,
+            f64::MIN_POSITIVE,
+            1e-300,
+            1e-9,
+            1.0,
+            1e12,
+            1e15,
+            1e300,
+        ];
+        let sized = (-330..=13_i32, 1.0..10.0_f64).prop_map(|(ten, n)| n * 10f64.powi(ten));
+        let size = prop_oneof![2 => select(edges), 3 => sized, 2 => 0.0..100.0_f64];
+        (size, any::<bool>()).prop_map(|(size, below)| if below { -size } else { size })
+    }
+
+    /// Numbers that often have next to nothing between them: each is another one, the next
+    /// few there are after the first, or `None`.
+    fn any_numbers() -> impl Strategy<Value = Vec<Option<f64>>> {
+        let near = |first: f64| (0..4_u64).prop_map(move |by| f64::from_bits(first.to_bits() + by));
+        any_number().prop_flat_map(move |first| {
+            let one = prop_oneof![3 => near(first), 2 => any_number()];
+            vec(option::weighted(0.9, one), 2..6)
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn whatever_the_numbers_everything_has_a_place(
+            series in vec(any_numbers(), 1..=3),
+            ends in any_numbers(),
+            wishes in any::<[bool; 3]>(),
+            bars in any::<bool>(),
+        ) {
+            let mut more = json!({ "shape": if bars { "bars" } else { "line" } });
+            let fields = ["low", "high", "limit"].into_iter().zip(ends).zip(wishes);
+            for ((field, number), wished) in fields {
+                match (field, number.filter(|_| wished)) {
+                    (_, None) => {}
+                    ("limit", Some(at)) => more[field] = json!({ "at": at, "label": "Full" }),
+                    (_, Some(number)) => more[field] = number.into(),
+                }
+            }
+            let series: Vec<&[Option<f64>]> = series.iter().map(Vec::as_slice).collect();
+            prop_assert_eq!(unsound(&chart(more, &series)), None);
         }
     }
 
