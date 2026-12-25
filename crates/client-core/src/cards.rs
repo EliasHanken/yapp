@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use time::{Duration, OffsetDateTime};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::UserDto;
+use yapp_protocol::lines::Line;
 use yapp_protocol::panels::{PanelRow, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
@@ -217,6 +218,12 @@ impl<'a> Reader<'a> {
                     lines.extend(rows.iter().map(|r| format!("{}: {}", r.key, r.value)));
                 }
                 WidgetNode::Rows { rows } => lines.extend(rows.iter().map(|r| self.say_row(r))),
+                WidgetNode::Lines { sheets } => {
+                    for sheet in sheets {
+                        lines.push(sheet.title.clone());
+                        lines.extend(sheet.lines.iter().map(Line::words));
+                    }
+                }
                 other => lines.extend(self.say(other)),
             }
         }
@@ -279,6 +286,11 @@ impl<'a> Reader<'a> {
             WidgetNode::Rows { rows } => {
                 let rows: Vec<String> = rows.iter().map(|r| self.say_row(r)).collect();
                 rows.join(". ")
+            }
+            // Each line says itself (`apps/desktop-gpui`).
+            WidgetNode::Lines { sheets } => {
+                let titles: Vec<&str> = sheets.iter().map(|s| s.title.as_str()).collect();
+                titles.join(", ")
             }
             WidgetNode::Chart(chart) => self.chart(chart).said,
             // A button says itself, and the rest says nothing.

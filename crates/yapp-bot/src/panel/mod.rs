@@ -78,7 +78,7 @@
 mod chart;
 mod check;
 pub(crate) mod keeper;
-mod newer;
+mod lines;
 mod page;
 mod runs;
 #[cfg(test)]
@@ -95,6 +95,7 @@ use tokio::sync::Notify;
 use yapp_domain::ChannelId;
 
 pub use chart::{Chart, Point};
+pub use lines::{Line, Sheet};
 pub use page::{PanelPage, Row};
 
 use crate::api::Client;

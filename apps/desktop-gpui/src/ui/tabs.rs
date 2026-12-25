@@ -32,6 +32,10 @@ impl Tabs {
         }
     }
 
+    pub fn has_keys(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     /// `el` as the row, on choice `at` of `count`. `go` is told which to choose.
     pub fn row(
         &self,
@@ -42,7 +46,7 @@ impl Tabs {
         go: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Stateful<gpui::Div> {
         let el = keeps_focus(el).track_focus(&self.focus.clone().tab_stop(count > 0));
-        if !self.focus.is_focused(window) {
+        if !self.has_keys(window) {
             return el;
         }
         let go = Rc::new(go);

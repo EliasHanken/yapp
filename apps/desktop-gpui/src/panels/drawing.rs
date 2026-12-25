@@ -273,6 +273,7 @@ impl Shell {
             _ => None,
         };
         self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        self.settle_lines(page.map_or(&[], |page| page.content.as_slice()), window, cx);
         self.settle_charts(page.map_or(&[], |page| page.content.as_slice()), window, cx);
         if let Some(open) = &self.panels.open {
             open.buttons.begin();
@@ -727,6 +728,7 @@ impl Shell {
             )
         });
         let (mut lists, mut buttons) = (0usize, 0usize);
+        let mut boxes = 0..;
         let mut charts = 0usize;
         for (i, run) in runs.enumerate() {
             let part = div().id(("panel-part", i));
@@ -746,6 +748,10 @@ impl Shell {
                 };
                 parts.push(self.render_rows(on, rows, window, cx));
                 lists += 1;
+                continue;
+            }
+            if let [WidgetNode::Lines { .. }] = run {
+                parts.push(self.render_lines(boxes.next().unwrap_or_default()));
                 continue;
             }
             if let [WidgetNode::Chart(chart)] = run {
@@ -789,7 +795,7 @@ impl Shell {
     }
 }
 
-const NEEDS_NEWER: &str = "This part needs a newer YAPP";
+pub(super) const NEEDS_NEWER: &str = "This part needs a newer YAPP";
 
 /// A line of ours over a page, with a button if there's something to do.
 fn note(
@@ -850,7 +856,7 @@ pub(crate) fn gives_way<E: gpui::Styled>(mut el: E) -> E {
 }
 
 /// A soft edge at each end of what scrolls sideways, where it goes on.
-fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
+pub(super) fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
     let (scroll, ground) = (scroll.clone(), t.colors.bg);
     let paint = move |at: Bounds<Pixels>, window: &mut Window| {
         let gone = -scroll.offset().x;

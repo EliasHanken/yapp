@@ -7,6 +7,7 @@ mod adding;
 mod buttons;
 mod chart;
 mod drawing;
+pub(crate) mod lines;
 mod looks;
 mod managing;
 mod moving;
@@ -32,6 +33,7 @@ use self::buttons::Buttons;
 use self::chart::ChartStop;
 pub(crate) use self::chart::KEY_CONTEXT as CHART_CONTEXT;
 pub(crate) use self::chart::{FirstStep, LastStep, StepAfter, StepBefore};
+use self::lines::LinesOn;
 use self::looks::Look;
 use self::managing::Act;
 use self::moving::Tick;
@@ -94,6 +96,8 @@ struct OpenPanel {
     kept_in_view: KeptInView,
     /// Its lists of rows, first to last.
     rows: Vec<RowList>,
+    /// Its blocks of lines, the same way.
+    lines: Vec<LinesOn>,
     /// Its charts.
     charts: Vec<ChartStop>,
     /// Its page is asked for, the `n`th time one is.
@@ -399,6 +403,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
+            lines: Vec::new(),
             charts: Vec::new(),
             asking: None,
             again: false,

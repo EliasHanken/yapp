@@ -35,8 +35,8 @@ const SMALLEST: f64 = 1e-300;
 ///   longer steps, each with its highest number, so nothing short is lost.
 /// - **No number** is further from zero than 1,000,000,000,000, nor nearer to it than 1e-300
 ///   unless it is zero.
-/// - **An older server** knows no charts. A [`super::Panel`] leaves them out there and says so
-///   in the log; the rest of the page is shown.
+/// - **An older server** knows no charts. They're left out of the page there, the log says so
+///   once, and the rest of the page is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chart(pub(super) Drawn);
 

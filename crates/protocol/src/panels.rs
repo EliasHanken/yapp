@@ -7,7 +7,8 @@
 //! /v1/bot/channels/{id}/panels/{panel_id}` ([`SetPanelRequest`]). For people: `GET`/`POST
 //! /v1/channels/{id}/panels` ([`PanelsResponse`], [`AddPanelRequest`]), `GET …/available`
 //! ([`AvailablePanelsResponse`]), and `GET`/`PATCH`/`DELETE …/{installation}/{panel_id}`
-//! ([`PanelAnswer`], [`ChangePanelRequest`]). A press is a widget's
+//! ([`PanelAnswer`], [`ChangePanelRequest`]); lines that come live are apart
+//! ([`crate::live_lines`]). A press is a widget's
 //! ([`InteractRequest::WidgetButton`](crate::interactions::InteractRequest::WidgetButton)),
 //! with the panel's id as `widget_id`.
 //!
@@ -286,6 +287,11 @@ pub struct PanelDto {
         skip_serializing_if = "Option::is_none"
     )]
     pub quiet_since: Option<OffsetDateTime>,
+    /// The ids of its live sheets that everyone who reads the channel may look at, not only those
+    /// who may manage channels ([`crate::live_lines::OpenLinesRequest`]). One may be on its page
+    /// no more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_sheets: Vec<String>,
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what someone who manages the channel may add.

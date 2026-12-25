@@ -1,0 +1,7 @@
+{
+  "channel_id": "01900000-0000-7000-8000-000000000005",
+  "on": true,
+  "panel_id": "minecraft",
+  "sheet": "log",
+  "type": "panel.watching"
+}

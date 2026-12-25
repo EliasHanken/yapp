@@ -12,8 +12,6 @@ use yapp_machine::watch::Trouble;
 
 /// From here on it's nearly full.
 const NEARLY_FULL: u64 = 90;
-/// Of more players than this it says how many more there are.
-const MOST_PLAYERS: usize = 20;
 
 pub fn page(view: &View) -> PanelPage {
     let Some((state, game)) = found(view) else {
@@ -29,13 +27,12 @@ pub fn page(view: &View) -> PanelPage {
         }
         page = page.heading("The rest");
     }
-    page = page.rows(memory(game)).row(disk(state)).rows(backup(game));
-    // The buttons come before those who play: a long list would push them out of sight.
+    page = page.row(playing(game, open)).rows(backup(game));
+    page = page.rows(memory(game)).row(disk(state));
     if open.is_none() {
         page = buttons(page, game);
         page = parts::who_may_press(page, view);
     }
-    page = playing(page, game, open);
     if let Some(trouble) = trouble {
         page = parts::what_happened(page, trouble);
     }
@@ -131,44 +128,28 @@ fn backup(game: &Program) -> Option<Row> {
     Some(row.note(size(backup.mb)).at(backup.at))
 }
 
-fn playing(page: PanelPage, game: &Program, trouble: Option<&Trouble<UserId>>) -> PanelPage {
-    let row = Row::new("playing")
-        .icon(RowIcon::People)
-        .title("Playing now");
+/// Who plays, or who did when it fell. In one row, so that a full game doesn't push the buttons
+/// out of sight.
+fn playing(game: &Program, trouble: Option<&Trouble<UserId>>) -> Row {
+    let row = Row::new("playing").icon(RowIcon::Game).title("Playing now");
     if game.players.is_empty() {
         let row = row.value("Nobody");
         let were = trouble
             .map(|trouble| &trouble.playing[..])
             .unwrap_or_default();
-        return page.row(match were {
+        return match were {
             [] => row,
             [one] => row.note(format!("{one} was in it")),
             names => row.note(format!("{} were in it", listed(names))),
-        });
+        };
     }
     let here = game.players.len();
-    let row = match game.seats {
+    let names: Vec<String> = game.players.iter().map(|one| one.name.clone()).collect();
+    let row = row.note(listed(&names));
+    match game.seats {
         Some(seats) => row.value(format!("{here} of {seats}")),
         None => row.value(here.to_string()),
-    };
-    let more = Some(here.saturating_sub(MOST_PLAYERS)).filter(|more| *more > 0);
-    let more = more.map(|more| Row::new("more").title(format!("And {more} more")));
-    let players = game
-        .players
-        .iter()
-        .take(MOST_PLAYERS)
-        .enumerate()
-        .map(|(n, player)| {
-            let row = Row::new(format!("player-{n}")).icon(RowIcon::Person);
-            let row = row
-                .title(&player.name)
-                .note(player.doing.as_deref().unwrap_or_default());
-            match player.since {
-                Some(since) => row.at(since),
-                None => row,
-            }
-        });
-    page.row(row).rows(players).rows(more)
+    }
 }
 
 fn buttons(page: PanelPage, game: &Program) -> PanelPage {
@@ -265,12 +246,15 @@ mod tests {
 
         sees(&mut view, "2026-12-25T20:30:00Z", running(), &[]);
         let well = page(&view);
-        assert!(all(&well).contains("2 of 8") && all(&well).contains("in the Nether"));
+        assert!(all(&well).contains("2 of 8") && all(&well).contains("Mira and Robin"));
         assert!(!all(&well).contains("What happened"));
         let restart = ("do:restart:minecraft".to_owned(), "Restart".to_owned());
         assert_eq!(buttons(&well)[0], restart);
+        // What you press stands under everything it's about.
         let shown = all(&well);
-        assert!(shown.find("do:restart") < shown.find("in the Nether"));
+        let places = ["Playing now", "Last backup", "Memory", "Disk", "do:restart"];
+        let places = places.map(|part| shown.find(part).unwrap());
+        assert!(places.is_sorted(), "{shown}");
 
         sees(&mut view, "2026-12-25T20:41:12Z", fallen(), &[FELL]);
         let down = page(&view);
@@ -328,7 +312,7 @@ mod tests {
         let game = json!({"state": "running", "players": players, "memory_mb": 9999});
         sees(&mut view, "2026-12-25T20:30:00Z", game, &[]);
         let page = page(&view);
-        assert!(all(&page).contains("And 280 more"));
+        assert!(all(&page).contains("and 295 more"));
         assert!(all(&page).contains("Nobody here can press"));
     }
 }

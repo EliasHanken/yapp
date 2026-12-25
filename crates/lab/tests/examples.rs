@@ -2,21 +2,28 @@
 //! press what's on their panels, and the panels say what came of it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(unix)]
+use std::io::Write as _;
+#[cfg(unix)]
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Method;
 use sqlx::PgPool;
 use time::macros::offset;
-use yapp_bot::{Bot, BotToken, Client};
+use yapp_bot::{Bot, BotToken, Client, Panel, PanelPage};
 use yapp_domain::InstallationId;
 use yapp_lab::api::{Api, Session};
 use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk, command, installation};
+use yapp_lab::making::{make_panel, show_panel};
 use yapp_lab::seed::{channel_named, community, password, seed, words};
 use yapp_lab::story::{Now, Story};
 use yapp_protocol::apps::{InstallAppResponse, ManifestUpload, RegisterAppResponse};
 use yapp_protocol::http::MessageDto;
 use yapp_protocol::interactions::InteractRequest;
-use yapp_protocol::panels::{PanelAnswer, PanelRow};
+use yapp_protocol::making::{TradeCodeRequest, TradeCodeResponse};
+use yapp_protocol::panels::{PanelAnswer, PanelRow, PanelState, PanelsResponse};
 use yapp_protocol::widgets::WidgetNode;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::testing::server_pool;
@@ -502,4 +509,151 @@ async fn the_tour_sees_what_it_can_and_believes_the_rest(pool: PgPool) {
     tour.says(&mira, "react", "Done").await;
     tour.press(&mira, "again", None).await;
     tour.says(&mira, "so-far", &so_far(0)).await;
+}
+
+/// The program of a panel in examples/panels, run as `yapp-panel` does, without a server.
+#[cfg(unix)]
+struct Program {
+    folder: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl Program {
+    fn of(name: &str) -> Program {
+        let folder = tempfile::tempdir().unwrap();
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/panels");
+        let program = from.join(name).join("panel.py");
+        std::fs::copy(program, folder.path().join("panel.py")).unwrap();
+        Program { folder }
+    }
+
+    fn page(&self, asked: &serde_json::Value) -> Vec<WidgetNode> {
+        let mut program = std::process::Command::new("python3")
+            .arg("panel.py")
+            .current_dir(self.folder.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(program.stdin.take().unwrap(), "{asked}").unwrap();
+        let done = program.wait_with_output().unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+        serde_json::from_value(answer["page"]["content"].clone()).unwrap()
+    }
+}
+
+/// Everyone of the story finds the button they press, and then it's as in the drawing.
+#[cfg(unix)]
+#[test]
+fn on_saturday_nine_come_and_one_car_is_full() {
+    let story = Story::called("northside").unwrap();
+    let football = Program::of("football");
+    let asked = |why| serde_json::json!({ "why": why, "channel": "c", "maker": "m" });
+    let mut page = football.page(&asked("time"));
+    let rows = |page: &[WidgetNode]| -> Vec<PanelRow> {
+        let rows = page.iter().filter_map(|block| match block {
+            WidgetNode::Rows { rows } => Some(rows.clone()),
+            _ => None,
+        });
+        rows.flatten().collect()
+    };
+    let presses = story.presses.iter().filter(|p| p.channel == "football");
+    let mut ids = std::collections::HashMap::new();
+    for press in presses.flat_map(|p| &p.who) {
+        let there = match &press.row {
+            Some(id) => rows(&page).iter().any(|row| {
+                let button = row.button.as_ref();
+                row.id == *id && button.is_some_and(|b| b.custom_id == press.button)
+            }),
+            None => page.iter().any(
+                |block| matches!(block, WidgetNode::Button { custom_id, .. } if *custom_id == press.button),
+            ),
+        };
+        assert!(there, "{press:?} finds no button");
+        let id = ids
+            .entry(&press.by)
+            .or_insert_with(yapp_domain::UserId::new);
+        let shown = story.people.iter().find(|p| p.name == press.by).unwrap();
+        let mut asked = asked("press");
+        asked["button"] = press.button.as_str().into();
+        asked["by"] = serde_json::json!({ "id": id, "name": shown.shown });
+        if let Some(row) = &press.row {
+            asked["row"] = row.as_str().into();
+        }
+        page = football.page(&asked);
+    }
+    let headings: Vec<&str> = (page.iter())
+        .filter_map(|block| match block {
+            WidgetNode::Heading { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headings[1], "Coming, 9 of 11");
+    let values: Vec<_> = rows(&page)
+        .into_iter()
+        .map(|r| (r.value.unwrap(), r.note))
+        .collect();
+    let row = |value: &str, note: Option<&str>| (value.to_owned(), note.map(str::to_owned));
+    assert_eq!(
+        values,
+        [
+            row("2 seats free", Some("from the station, 12:15")),
+            row("Full", Some("from the school, 12:20")),
+            row("Bo", Some("third time in a row")),
+            row("Nobody yet", None),
+        ]
+    );
+}
+
+/// Made, linked and shown as people do it, and then used.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {
+    let mut place = place(&pool, "northside").await;
+    let press = |by: &str| yapp_lab::story::Press {
+        by: by.to_owned(),
+        button: "coming".to_owned(),
+        row: None,
+    };
+    place.story.presses[0].who = vec![press("ada"), press("bo")];
+    let (server, story) = (&place.address, &place.story);
+    let code = make_panel(server, story, "football", "Saturday")
+        .await
+        .unwrap();
+    let mira = place.person("mira").await;
+    let trade = TradeCodeRequest {
+        code,
+        computer: "in the shed".to_owned(),
+    };
+    let traded: TradeCodeResponse = mira.post(&["v1", "app-links"], &trade).await.unwrap();
+    let client = Client::new(server, BotToken::new(traded.token).unwrap()).unwrap();
+
+    let football = channel_named(&mira, story, "football").await.unwrap();
+    let ada = place.person("ada").await;
+    let path = ["v1", "channels", &football.to_string(), "panels"];
+    let there: PanelsResponse = ada.get(&path).await.unwrap();
+    assert_eq!(there.panels[0].state, PanelState::Trying);
+    let pressed = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&pressed);
+    let page = Panel::new("panel", async |_, _| {
+        Ok(PanelPage::new().button("coming", "I'm coming"))
+    });
+    let bot = Bot::new(client)
+        .panel(&page)
+        .button("coming", move |press| {
+            noted.lock().unwrap().push(press.user().username.clone());
+            async { Ok(()) }
+        });
+    tokio::spawn(bot.run());
+    let done = show_panel(server, story, "football", "Saturday").await;
+    assert_eq!(done.unwrap(), 2);
+    let there: PanelsResponse = ada.get(&path).await.unwrap();
+    assert_eq!(there.panels[0].title, "Saturday");
+    assert_eq!(there.panels[0].state, PanelState::Shown);
+    let all = async {
+        while pressed.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(SOON, all).await.unwrap();
+    assert_eq!(*pressed.lock().unwrap(), ["ada", "bo"]);
 }

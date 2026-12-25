@@ -9,6 +9,7 @@ mod app_support;
 mod bot_ws;
 #[path = "support/hooks.rs"]
 mod hooks;
+mod lines;
 mod live;
 #[path = "support/peace.rs"]
 mod peace;
@@ -53,6 +54,8 @@ fn quick() -> Config {
             panel_requests_per_minute: 10_000,
             panel_changes_per_minute: 10_000,
             panel_change_every: Duration::ZERO,
+            lines_per_second: 10_000,
+            sheet_lines_per_second: 10_000,
             ..Budget::default()
         },
         panel_told_every: Duration::ZERO,

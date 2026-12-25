@@ -19,6 +19,7 @@ use yapp_domain::{ChannelId, InstallationId, UserId};
 use crate::chart::Chart;
 use crate::http::UserDto;
 use crate::interactions::ButtonStyle;
+use crate::lines::Sheet;
 use crate::panels::PanelRow;
 
 /// One thing a widget shows.
@@ -69,6 +70,9 @@ pub enum WidgetNode {
     /// People, things or tasks one under another, in columns the app lines up. Only on
     /// panels ([`crate::panels`]): an app from before them would leave a hole in a card.
     Rows { rows: Vec<PanelRow> },
+    /// Text in letters of one width, on sheets that each reader turns for themselves. Only
+    /// on panels, as `Rows`.
+    Lines { sheets: Vec<Sheet> },
     /// Numbers over time, drawn by the app. Only on panels, like `Rows`.
     Chart(Chart),
     /// A kind a newer server knows, or one an app can't read (`as_shown`), as it came: not
@@ -91,6 +95,7 @@ impl WidgetNode {
         "people",
         "channel",
         "rows",
+        "lines",
         "chart",
     ];
 }

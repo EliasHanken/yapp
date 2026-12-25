@@ -13,7 +13,6 @@ use yapp_protocol::http::ErrorCode;
 use yapp_protocol::panels::{BotPanelDto, PanelState, SetPanelResponse};
 
 use super::keeper::{Keeper, May, Server};
-use super::newer::Newer;
 use super::{Bell, Panel, PanelPage};
 use crate::api::Client;
 use crate::error::{Error, Result};
@@ -122,7 +121,7 @@ impl Fake {
 impl Server for Fake {
     async fn takes_panels(&self) -> Result<May> {
         Ok(match self.state().may {
-            true => May::Yes(Newer::default()),
+            true => May::Yes,
             false => May::NoScope,
         })
     }

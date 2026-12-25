@@ -735,6 +735,11 @@ for what section 8 describes: a page on a tab of its own in a channel.
   sees it, but an answer for the channel needs that the one who pressed may use commands there. A button on a message
   stays as it was: reading is enough, since the message put it before everyone. `private_only` in the event says that they may not, and
   is the error an answer for the channel then gets.
+- **A new block is a feature of the server's.** `lines` (`lines.v1`, [plan](../plans/2026-12-25-lines-and-charts.md),
+  2026-12-25) is text in letters of one width on up to 8 sheets. An older server refuses a whole page for a block it
+  doesn't know, so a bot looks in `features` of `GET /v1/bot/me` first, as the SDK does. An older app shows the rest of
+  the page and says that this part needs a newer YAPP. Its limits and what's mended are in `yapp_protocol::lines`, for
+  the server and the SDK alike.
 - **A bot can be a program that knows nothing of YAPP.** `yapp-cli app run` holds the connection and the token, and starts
   the maker's program for each page and each press, one at a time: a line of JSON in, one out. It's an ordinary bot to the
   server. `app check` runs the program once and says what's wrong with its page, with the server's own checker

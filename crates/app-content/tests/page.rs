@@ -76,12 +76,13 @@ fn every_example_passes_and_uses_every_field() {
 
 /// `from` has each of `fields`, in one of its things at least where there are many.
 fn all_used(from: &Value, fields: &[Field], at: &str) {
-    for field in fields {
+    // What nobody is told of yet isn't in an example either.
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let at = format!("{at}.{}", field.name);
         let value = &from[field.name];
         assert!(!value.is_null(), "{at} isn't in the example");
         match field.holds {
-            Holds::Each(fields) => all_used(&value[0], fields, &at),
+            Holds::Each(fields) | Holds::Lines(fields) => all_used(&value[0], fields, &at),
             Holds::One(fields) => all_used(value, fields, &at),
             _ => {}
         }
@@ -142,7 +143,7 @@ fn other_names_are_clear() {
     fn fields(all: &[Field], at: &str) {
         clear(all.iter().map(|f| (f.name, f.also)).collect(), at);
         for field in all {
-            if let Holds::Each(inner) | Holds::One(inner) = field.holds {
+            if let Holds::Each(inner) | Holds::One(inner) | Holds::Lines(inner) = field.holds {
                 fields(inner, &format!("{at}.{}", field.name));
             }
         }

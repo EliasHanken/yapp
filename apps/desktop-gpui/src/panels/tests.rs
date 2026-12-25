@@ -4,6 +4,7 @@
 
 mod adding;
 mod chart;
+mod lines;
 mod looks;
 mod moving;
 mod rows;
@@ -45,6 +46,7 @@ fn panel(title: &str) -> PanelDto {
         rev: 1,
         added_by: None,
         quiet_since: None,
+        open_sheets: Vec::new(),
     }
 }
 

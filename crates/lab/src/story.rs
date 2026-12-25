@@ -59,10 +59,12 @@ pub struct Story {
     pub roles: Vec<OwnRole>,
     pub sections: Vec<Section>,
     pub channels: Vec<Channel>,
-    pub event: Event,
+    pub event: Option<Event>,
     pub messages: Vec<Message>,
     /// On its soundboard.
     pub sounds: Vec<Sound>,
+    #[serde(default)]
+    pub presses: Vec<Presses>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -268,6 +270,25 @@ pub struct Poll {
     pub votes: BTreeMap<String, usize>,
 }
 
+/// What people press on a channel's panel once it's there, one after the other.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Presses {
+    #[serde(rename = "in")]
+    pub channel: String,
+    pub who: Vec<Press>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Press {
+    pub by: String,
+    /// The button's id.
+    pub button: String,
+    /// The id of the row it's on, if it's on one.
+    pub row: Option<String>,
+}
+
 /// When something happens, seen from the moment of seeding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -357,6 +378,44 @@ impl Story {
             .is_none_or(|only| only.iter().any(|name| name == person))
     }
 
+    /// Only what's about these channels, and of that only what these people do: a story that's
+    /// added to a place where the rest of it happened already.
+    pub fn only_in(mut self, channels: &[&str], people: &[&str]) -> Story {
+        let channel = |name: &String| channels.contains(&name.as_str());
+        let person = |name: &String| people.contains(&name.as_str());
+        self.people.retain(|p| person(&p.name));
+        self.channels.retain(|c| channel(&c.name));
+        for channel in &mut self.channels {
+            channel.only.iter_mut().for_each(|only| only.retain(person));
+        }
+        for section in &mut self.sections {
+            section.channels.retain(channel);
+        }
+        self.sections.retain(|section| !section.channels.is_empty());
+        let welcome = &mut self.community.welcome;
+        welcome.suggested.retain(|s| channel(&s.channel));
+        self.event = None;
+        self.presses.retain(|panel| channel(&panel.channel));
+        for panel in &mut self.presses {
+            panel.who.retain(|press| person(&press.by));
+        }
+        self.messages
+            .retain(|m| channel(&m.channel) && person(&m.by));
+        let said: HashSet<String> = self.messages.iter().filter_map(|m| m.id.clone()).collect();
+        for message in &mut self.messages {
+            message.re.take_if(|re| !said.contains(re));
+            message.thread.retain(|reply| person(&reply.by));
+            message
+                .reactions
+                .values_mut()
+                .for_each(|who| who.retain(person));
+            if let Some(poll) = &mut message.poll {
+                poll.votes.retain(|who, _| person(who));
+            }
+        }
+        self
+    }
+
     /// What `at` says of each message holds, whoever seeds it and whenever: everyone and
     /// everything named is there, and each channel's messages go oldest first.
     fn check(&self) -> Result<()> {
@@ -385,7 +444,15 @@ impl Story {
             let channel = self.known_channel(&suggested.channel)?;
             ensure!(channel.only.is_none(), "a welcome suggests open channels");
         }
-        self.check_event()?;
+        if let Some(event) = &self.event {
+            self.check_event(event)?;
+        }
+        for panel in &self.presses {
+            let channel = self.known_channel(&panel.channel)?;
+            for press in &panel.who {
+                self.may_be_there(&press.by, channel)?;
+            }
+        }
 
         let any_day = Now(time::macros::datetime!(2026-06-15 00:01 UTC));
         let mut newest: HashMap<&str, OffsetDateTime> = HashMap::new();
@@ -446,8 +513,7 @@ impl Story {
         Ok(())
     }
 
-    fn check_event(&self) -> Result<()> {
-        let e = &self.event;
+    fn check_event(&self, e: &Event) -> Result<()> {
         let channel = self.known_channel(&e.channel)?;
         past(e.at)?;
         ensure!(
@@ -534,6 +600,23 @@ mod tests {
         let looks: HashSet<_> = all.iter().map(|s| &s.community.look.sign).collect();
         assert_eq!(looks.len(), all.len());
         assert!(Story::called("moon").is_err());
+    }
+
+    #[test]
+    fn a_part_of_a_story_is_one_too() {
+        let whole = Story::called("northside").unwrap();
+        let there = ["mira", "ada", "sam"];
+        let part = whole.only_in(&["shop", "night-bus"], &there);
+        part.check().unwrap();
+        assert_eq!(part.sections.len(), 1);
+        assert!(
+            part.messages
+                .iter()
+                .any(|m| m.poll.is_some() || m.by == "sam")
+        );
+        assert!(part.messages.iter().all(|m| m.re.is_none()), "to nobody");
+        let shop = part.channel("shop").unwrap();
+        assert_eq!(shop.only.as_ref().unwrap(), &["mira", "ada"]);
     }
 
     #[test]

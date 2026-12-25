@@ -1,5 +1,7 @@
 # Right-click menus and editable details
 
+**Whatever has buttons answers a right-click with the same actions in words.** The same words, in the same order, and only what works now. Moving about (arrows, scrolling, going to a place in a video) isn't an action on the thing and gets no row.
+
 What you can do to each thing in YAPP, and what you can change about it. One page, so menus stay the same everywhere and nothing is only reachable by mouse.
 
 Founder, 2026-12-18: "write down right click actions and editable details like for voice channels, and channels etc". This is the plan, built one small slice at a time in today's look.
@@ -213,20 +215,43 @@ Right-click on a thread summary, or in the thread panel's header. Neither has a 
 | Close thread | everyone | A button in the thread's header |
 | Lock replies | moderators | |
 
-## Files, images, GIFs and links in a message
+## Pictures, videos and files
+
+A right-click on one in a message, or the Menu key or ⇧F10 on it, opens a menu of its own: these rows, a line, then its message's rows as above. Beside it, it's the message's menu alone. Atop a thread it has only these.
+
+| Thing | Row | Notes |
+|---|---|---|
+| Picture, sticker | Open ✅ | A press does the same |
+| | Copy image ✅ | |
+| | Save… ✅ | |
+| | Show in folder ✅ · Open in default app ✅ | |
+| | Try again ✅ | First, and with Save… alone, when it couldn't be loaded. While it loads or if it's damaged there's Save… only |
+| | Forward… | A message with an image can't be forwarded yet |
+| Video | Play ✅ / Pause ✅ / Stop loading ✅ · Sound off ✅ / Sound on ✅ · Save… ✅ | What its buttons say then. One that doesn't play here is a file |
+| File | Save… ✅ | |
+| | Open · Show in folder | To build: YAPP doesn't keep where you saved it |
+| Voice message | | To build: a right-click opens the message's menu |
+
+## The opened picture
+
+Right-click anywhere in the viewer, or the Menu key or ⇧F10. The press that closes the menu does nothing else, so it can't close the viewer.
+
+| Group | Row | Shows when |
+|---|---|---|
+| Look | Actual size (1) ✅ / Fit to window (0) ✅ | It's here, and there's something to switch to |
+| | Zoom in (+) · Zoom out (−) | To build, with the buttons for them |
+| The file | Copy image (⌘C) ✅ · Save… ✅ · Show in folder ✅ · Open in default app ✅ | As in a message, Try again too |
+| Its message | Reply ✅ · Go to the message ✅ · Copy link to the message ✅ | It's in one, which is still there. Reply where you may, and it goes where the picture was seen: the channel, or the thread |
+| Close | Close (Esc) ✅ | Always |
+
+Not there: React, whose picker belongs to the message (Go to the message gets you there), and an address to open in a browser, as files need a sign-in.
+
+## GIFs, links and code in a message
 
 None has a menu of its own yet: a right-click opens the message's.
 
 | Thing | Row | Where you do it today |
 |---|---|---|
-| Image | Open | A press opens the viewer |
-| | Copy image · Save as… | Buttons in the viewer |
-| | Copy link | |
-| | Forward… | A message with an image can't be forwarded yet |
-| File | Open | |
-| | Show in Finder | Only for an image: a button in the viewer |
-| | Save as… | A button on the file |
-| | Copy link | |
 | GIF | Add to my GIFs | The star on it |
 | | Copy link | |
 | | Forward… | The message's menu |
@@ -270,5 +295,5 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 3. ✅ The workspace menu. Conversations still have only the person's menu, and groups none.
 4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md), ✅ move, mute for everyone and disconnect. Focus on their share is left.
 5. Voice channel details: people limit, audio quality. ✅ Who can join, speak, share and use a camera.
-6. Files and images: Save as, Copy image, Show in Finder.
+6. ✅ Pictures, videos and files, in a message and opened. GIFs, links, code and voice messages are left.
 7. Profile details: ✅ a status sentence. Pronouns are left.

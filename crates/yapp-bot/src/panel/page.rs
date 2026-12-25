@@ -9,11 +9,12 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
 };
+use yapp_protocol::version::{LINES, PANEL_CHARTS};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 use super::chart::Chart;
-use super::check;
 use super::runs::still_bar;
+use super::{Sheet, check};
 
 /// A panel's page, built block by block. The app draws it in its own style.
 ///
@@ -149,6 +150,16 @@ impl PanelPage {
         rows.into_iter().fold(self, PanelPage::row)
     }
 
+    /// Text in letters of one width: code, a log, what a program printed. With two sheets or
+    /// more, each gets a tab. None at all adds nothing.
+    pub fn lines(self, sheets: impl IntoIterator<Item = Sheet>) -> PanelPage {
+        let sheets: Vec<_> = sheets.into_iter().map(|sheet| sheet.0).collect();
+        match sheets.is_empty() {
+            true => self,
+            false => self.block(WidgetNode::Lines { sheets }),
+        }
+    }
+
     /// Numbers over time.
     pub fn chart(self, chart: Chart) -> PanelPage {
         self.block(WidgetNode::Chart(chart.0))
@@ -202,6 +213,18 @@ impl PanelPage {
             label: label.into(),
             style,
         })
+    }
+
+    /// What the server has to be able to do for its blocks, beyond panels.
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
+        self.content.iter().filter_map(needs)
+    }
+
+    /// Without the blocks a server that can do no more than `features` would refuse.
+    pub(crate) fn for_a_server_with(mut self, features: &[String]) -> PanelPage {
+        let can = |need: &str| features.iter().any(|f| f == need);
+        self.content.retain(|block| needs(block).is_none_or(can));
+        self
     }
 
     fn block(mut self, block: WidgetNode) -> PanelPage {
@@ -342,6 +365,15 @@ impl Row {
     fn with(mut self, button: RowButton) -> Row {
         self.0.button = Some(button);
         self
+    }
+}
+
+/// The feature a server must have for this block, if it's newer than panels.
+fn needs(block: &WidgetNode) -> Option<&'static str> {
+    match block {
+        WidgetNode::Lines { .. } => Some(LINES),
+        WidgetNode::Chart(_) => Some(PANEL_CHARTS),
+        _ => None,
     }
 }
 

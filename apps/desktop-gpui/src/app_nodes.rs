@@ -184,8 +184,9 @@ impl Shell {
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
                 // Only a panel's page has them, which draws them itself (`panels/rows.rs`),
                 // whatever a newer server lets by elsewhere.
-                WidgetNode::Rows { .. } => continue,
-                WidgetNode::Chart(_) => continue,
+                WidgetNode::Rows { .. } | WidgetNode::Lines { .. } | WidgetNode::Chart(_) => {
+                    continue;
+                }
                 // A panel says that there's something (`panels/drawing.rs`); elsewhere it's
                 // left out.
                 WidgetNode::Unknown(_) => continue,

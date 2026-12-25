@@ -10,8 +10,9 @@ use proptest::option;
 use proptest::prelude::*;
 use time::OffsetDateTime;
 use yapp_app_content::page;
-use yapp_bot::types::{ChannelId, PageProblem, RowIcon, RowTone, UserId};
-use yapp_bot::{Chart, PanelPage, Row};
+use yapp_app_content::tree::MAX_PROBLEMS;
+use yapp_bot::types::{ChannelId, Ink, LineMark, PageProblem, RowIcon, RowTone, UserId};
+use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 
 fn servers(page: &PanelPage) -> Vec<PageProblem> {
     let body = serde_json::to_value(page.clone().into_request()).unwrap();
@@ -20,6 +21,14 @@ fn servers(page: &PanelPage) -> Vec<PageProblem> {
 
 fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
     let (mut sdks, mut servers) = (page.problems(), servers(page));
+    // Of more than can be told the server leaves out how long the page holds, which it reads
+    // last.
+    if sdks.len() == MAX_PROBLEMS && servers.len() == MAX_PROBLEMS {
+        for problems in [&mut sdks, &mut servers] {
+            problems.retain(|p| p.at != "fresh_for");
+            problems.truncate(MAX_PROBLEMS - 1);
+        }
+    }
     // A block whose numbers can't be read weighs nothing for the server, which refuses the
     // page for them. The SDK tells of its weight too.
     let unread = |p: &PageProblem| p.at != "fresh_for" && p.what.contains("a whole number");
@@ -47,7 +56,12 @@ enum Part {
     Row(Box<MadeRow>),
     Chart(MadeChart),
     Button(String, String),
+    /// Each sheet's id, its title, and its lines.
+    Lines(Vec<(String, String, Vec<MadeLine>)>),
 }
+
+/// Its words, some more in a colour, its number, and as often as it's there.
+type MadeLine = (String, Option<String>, Option<u32>, usize);
 
 #[derive(Debug, Clone)]
 struct MadeRow {
@@ -148,11 +162,26 @@ fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
             Part::Row(row) => page.row(row.build()),
             Part::Chart(chart) => page.chart(chart.build()),
             Part::Button(id, label) => page.button(id, label),
+            Part::Lines(sheets) => page.lines(sheets.into_iter().map(sheet)),
         });
     match fresh_for {
         Some(seconds) => page.fresh_for(Duration::from_secs(seconds.into())),
         None => page,
     }
+}
+
+fn sheet((id, title, lines): (String, String, Vec<MadeLine>)) -> Sheet {
+    let line = |(text, more, n, times): MadeLine| {
+        let mut line = Line::new(text).mark(LineMark::Bad);
+        if let Some(more) = more {
+            line = line.ink(more, Ink::Red);
+        }
+        if let Some(n) = n {
+            line = line.number(n);
+        }
+        std::iter::repeat_n(line, times)
+    };
+    Sheet::new(id, title).lines(lines.into_iter().flat_map(line))
 }
 
 /// Words as bots send them: short, long, empty, on many lines, or with something hidden.
@@ -226,6 +255,17 @@ fn row() -> impl Strategy<Value = MadeRow> {
     })
 }
 
+fn line() -> impl Strategy<Value = MadeLine> {
+    let number = prop_oneof![8 => 0..200_u32, 1 => 9_999_990..10_000_010_u32];
+    let times = prop_oneof![8 => 1..4_usize, 1 => 60..90_usize];
+    (words(), option::of(words()), option::of(number), times)
+}
+
+fn lines() -> impl Strategy<Value = Part> {
+    let sheet = || (name(), words(), vec(line(), 0..5));
+    prop_oneof![8 => vec(sheet(), 1..4), 1 => vec(sheet(), 7..10)].prop_map(Part::Lines)
+}
+
 /// Around what may be shown: numbers near the largest and the smallest, too few and too many of
 /// them, and a last one past the years there are.
 fn chart() -> impl Strategy<Value = MadeChart> {
@@ -277,6 +317,7 @@ fn part() -> impl Strategy<Value = Part> {
         6 => row().prop_map(|row| Part::Row(Box::new(row))),
         3 => chart().prop_map(Part::Chart),
         2 => (name(), words()).prop_map(|(id, l)| Part::Button(id, l)),
+        3 => lines(),
     ]
 }
 
@@ -378,6 +419,16 @@ fn a_good_page_of_the_sdk_is_taken_as_it_is() {
                 )
                 .toggle("in", "Ride along", [ada]),
         )
+        .lines([
+            Sheet::new("code", "server.rs")
+                .line(
+                    Line::new("let seats = 8;")
+                        .number(41)
+                        .mark(LineMark::Removed),
+                )
+                .line(Line::default().ink("let", Ink::Purple).text(" seats = 10;")),
+            Sheet::new("log", "Game log").line(Line::from_ansi("\u{1b}[32mready\u{1b}[0m")),
+        ])
         .chart(
             Chart::bars(
                 "Who came",

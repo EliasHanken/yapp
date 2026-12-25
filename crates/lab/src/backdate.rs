@@ -63,9 +63,9 @@ pub async fn clock(db: &PgPool) -> Result<OffsetDateTime> {
     Ok(sqlx::query_scalar("SELECT now()").fetch_one(db).await?)
 }
 
-/// Date everything written since `began`: messages as `said`, what belongs to them
-/// shortly after, and the place itself before the first.
-pub async fn backdate(db: &PgPool, began: OffsetDateTime, said: &[Said]) -> Result<()> {
+/// Date a place that was made since `began`: before the first that was said in it, and that as
+/// [`messages`] does.
+pub async fn place(db: &PgPool, began: OffsetDateTime, said: &[Said]) -> Result<()> {
     let Some(first) = said.iter().map(|s| s.at).min() else {
         return Ok(());
     };
@@ -82,6 +82,13 @@ pub async fn backdate(db: &PgPool, began: OffsetDateTime, said: &[Said]) -> Resu
             .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
+    messages(db, said).await
+}
+
+/// Date messages as `said`, and what belongs to them shortly after.
+pub async fn messages(db: &PgPool, said: &[Said]) -> Result<()> {
+    let mut tx = db.begin().await?;
     let ids: Vec<_> = said.iter().map(|s| s.id.as_uuid()).collect();
     let times: Vec<OffsetDateTime> = said.iter().map(|s| s.at).collect();
     for sql in SAID {
