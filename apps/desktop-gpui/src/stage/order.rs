@@ -70,8 +70,16 @@ mod tests {
         let closed = [Stands::Person(bo), Stands::Share(bo), Stands::Person(mira)];
         assert_eq!(order.follow(call, &with_mira), closed);
         // Someone who comes back is new.
-        let back = [Stands::Person(ada), Stands::Person(bo), Stands::Person(mira)];
-        let last = [Stands::Person(bo), Stands::Person(mira), Stands::Person(ada)];
+        let back = [
+            Stands::Person(ada),
+            Stands::Person(bo),
+            Stands::Person(mira),
+        ];
+        let last = [
+            Stands::Person(bo),
+            Stands::Person(mira),
+            Stands::Person(ada),
+        ];
         assert_eq!(order.follow(call, &back), last);
     }
 

@@ -125,10 +125,13 @@ impl Grid {
                 Some((score(cell) * staying, columns, cell))
             })
             // The fewest columns of those that are as good.
-            .fold(None, |best: Option<(f32, usize, TileSize)>, next| match best {
-                Some(best) if best.0 >= next.0 => Some(best),
-                _ => Some(next),
-            });
+            .fold(
+                None,
+                |best: Option<(f32, usize, TileSize)>, next| match best {
+                    Some(best) if best.0 >= next.0 => Some(best),
+                    _ => Some(next),
+                },
+            );
         match best {
             Some((_, columns, cell)) => {
                 let rows = rows_of(count, columns) as f32;
@@ -351,7 +354,11 @@ mod tests {
     #[test]
     fn the_stage_takes_a_share_of_the_window() {
         assert_eq!(stage_height(0.5, 1000.0), 500.0);
-        assert_eq!(stage_height(0.5, 300.0), STAGE_MIN, "never shorter than that");
+        assert_eq!(
+            stage_height(0.5, 300.0),
+            STAGE_MIN,
+            "never shorter than that"
+        );
         assert_eq!(stage_height(2.0, 1000.0), 900.0, "nor all of the window");
         // Dragged, it's kept as a share, so it fits the next window too.
         let share = stage_share(380.0, 760.0);

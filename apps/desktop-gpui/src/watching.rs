@@ -168,7 +168,9 @@ pub(crate) fn your_preview(
         Drawn::Tile(width, height) => {
             // Smaller both ways alike, so it keeps the tile's shape.
             let (wide, high) = (pixels(width), pixels(height));
-            let fits = (MOST_ON_A_TILE.0 / wide).min(MOST_ON_A_TILE.1 / high).min(1.0);
+            let fits = (MOST_ON_A_TILE.0 / wide)
+                .min(MOST_ON_A_TILE.1 / high)
+                .min(1.0);
             ((wide * fits).round(), (high * fits).round(), TILE_FPS)
         }
         Drawn::Enlarged(width, height) => (pixels(width), pixels(height), ENLARGED_FPS),
@@ -644,9 +646,9 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|s| s.border_color(c.accent))
                 .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.hidden_share_does(HiddenShare::Show, cx)
-                })),
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.hidden_share_does(HiddenShare::Show, cx)),
+                ),
             _ => frame
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{title}. {HIDDEN_FOR_YOU}"))),
@@ -849,7 +851,11 @@ mod tests {
             "nothing captured yet"
         );
         assert_eq!(your_tile(&ScreenShare::Off, me, false), None);
-        assert_eq!(your_tile(&ScreenShare::Off, me, true), None, "no tile to show");
+        assert_eq!(
+            your_tile(&ScreenShare::Off, me, true),
+            None,
+            "no tile to show"
+        );
     }
 
     #[test]

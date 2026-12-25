@@ -82,7 +82,11 @@ mod tests {
         assert_eq!(shown.told(), None);
         assert_eq!(shown.see(tile(311.0, 175.0), t), Next::Tell);
         assert_eq!(shown.told(), Some((311.0, 175.0)));
-        assert_eq!(shown.see(tile(311.2, 175.1), at(16)), Next::Same, "no other picture");
+        assert_eq!(
+            shown.see(tile(311.2, 175.1), at(16)),
+            Next::Same,
+            "no other picture"
+        );
 
         // The window's edge is dragged: nothing is told while the size keeps changing.
         let wait = |ms| Next::Wait(Duration::from_millis(ms));
@@ -101,7 +105,10 @@ mod tests {
         let at = |ms| t + Duration::from_millis(ms);
         let mut shown = ShownSize::default();
         shown.see(tile(311.0, 175.0), t);
-        assert!(matches!(shown.see(tile(400.0, 225.0), at(100)), Next::Wait(_)));
+        assert!(matches!(
+            shown.see(tile(400.0, 225.0), at(100)),
+            Next::Wait(_)
+        ));
         assert_eq!(shown.see(tile(311.0, 175.0), at(200)), Next::Same);
         // And the other one starts to rest anew.
         let again = shown.see(tile(400.0, 225.0), at(350));

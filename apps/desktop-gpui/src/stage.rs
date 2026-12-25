@@ -321,47 +321,56 @@ impl Shell {
                             this.drag_stage_to(stage_share(wanted, tall), cx);
                         }),
                     )
-                .child(
-                    // The grab handle: a small bar at the bottom edge that shows it can be
-                    // dragged, and lights up under the pointer. The band is wider than the
-                    // bar, so it's easy to catch.
-                    div()
-                        .id("stage-edge")
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(-5.0))
-                        .h(px(10.0))
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .cursor(CursorStyle::ResizeUpDown)
-                        .group("stage-edge")
-                        .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview))
-                        .child(
-                            div()
-                                .w(px(36.0))
-                                .h(px(4.0))
-                                .rounded_full()
-                                .bg(c.line)
-                                .group_hover("stage-edge", |s| s.bg(c.accent)),
-                        ),
-                )
-                .p(Theme::space(4))
-                .gap(Theme::space(3))
-                .child(self.render_stage_tiles(
-                    channel,
-                    mode,
-                    people.clone(),
-                    shares,
-                    terminals,
-                    ghosts,
-                    cx,
-                ))
-                .children(declined.map(|line| div().flex().justify_center().child(line)))
-                .child(div().flex().justify_center().child(
-                    self.render_call_controls(mode, bar_place, voice_room, people.is_empty(), cx),
-                ))
+                    .child(
+                        // The grab handle: a small bar at the bottom edge that shows it can be
+                        // dragged, and lights up under the pointer. The band is wider than the
+                        // bar, so it's easy to catch.
+                        div()
+                            .id("stage-edge")
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom(px(-5.0))
+                            .h(px(10.0))
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .cursor(CursorStyle::ResizeUpDown)
+                            .group("stage-edge")
+                            .on_drag(StageDrag, |_, _, _, cx| cx.new(|_| NoPreview))
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(c.line)
+                                    .group_hover("stage-edge", |s| s.bg(c.accent)),
+                            ),
+                    )
+                    .p(Theme::space(4))
+                    .gap(Theme::space(3))
+                    .child(self.render_stage_tiles(
+                        channel,
+                        mode,
+                        people.clone(),
+                        shares,
+                        terminals,
+                        ghosts,
+                        cx,
+                    ))
+                    .children(declined.map(|line| div().flex().justify_center().child(line)))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .child(self.render_call_controls(
+                                mode,
+                                bar_place,
+                                voice_room,
+                                people.is_empty(),
+                                cx,
+                            )),
+                    )
             }
         };
         Some(element.into_any_element())
@@ -461,7 +470,11 @@ impl Shell {
         let listed = (shares.into_iter().map(OnStage::Share))
             .chain(terminals.into_iter().map(OnStage::Terminal))
             .chain(people.into_iter().map(OnStage::Person))
-            .chain(ghosts.into_iter().map(|(user, ghost)| OnStage::Ghost(user, ghost)));
+            .chain(
+                ghosts
+                    .into_iter()
+                    .map(|(user, ghost)| OnStage::Ghost(user, ghost)),
+            );
         let mut tiles: Vec<OnStage> = listed.collect();
         let live = mode == StageMode::Live;
         if live {
@@ -521,11 +534,7 @@ impl Shell {
                 OnStage::Ghost(user, ghost) => self.render_ghost_tile(*user, *ghost, size, cx),
             };
             let (left, top) = grid.place(nth);
-            let placed = div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .child(drawn);
+            let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
             gliding.row(tile.place_id().into(), nth, placed)
         });
         let placed: Vec<_> = placed.collect();
@@ -655,7 +664,12 @@ impl Shell {
     /// A quiet tile: their face (ringed while they speak) and, where there's room, the
     /// label with their name; faded for someone who isn't in the call, with why. A
     /// right-click opens their menu (#144).
-    fn render_face_tile(&mut self, tile: Tile, size: TileSize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_face_tile(
+        &mut self,
+        tile: Tile,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let face = size.face();
         let detail = size.detail();
         let t = self.theme;

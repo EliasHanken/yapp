@@ -28,7 +28,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     let people = others.clone();
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
-        drop(shell.rt.spawn(async move { known.pretend_people(people).await }));
+        drop(
+            shell
+                .rt
+                .spawn(async move { known.pretend_people(people).await }),
+        );
         Some(())
     })?;
     // Their names are kept by the time their tiles are drawn.
@@ -61,7 +65,9 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         let with_camera: Vec<UserId> = (seats.iter().filter(|seat| seat.camera))
             .map(|seat| seat.user_id)
             .collect();
-        shell.client.pretend_in_call(channel, seats, YourCamera::Off);
+        shell
+            .client
+            .pretend_in_call(channel, seats, YourCamera::Off);
         if call.share {
             let screen = ShareTarget::Screen(1);
             (shell.client).pretend_sharing(screen, ShareStarted::default());
@@ -111,7 +117,12 @@ fn other(nth: usize) -> UserDto {
 /// What the `nth` camera shows: one colour, lighter towards the top, each its own.
 fn picture(nth: usize) -> ShareFrame {
     let (width, height) = PICTURE;
-    let tint = [(96, 140, 190), (150, 120, 170), (110, 160, 130), (180, 140, 100)][nth % 4];
+    let tint = [
+        (96, 140, 190),
+        (150, 120, 170),
+        (110, 160, 130),
+        (180, 140, 100),
+    ][nth % 4];
     let mut bytes = Vec::with_capacity((width * height * 4) as usize);
     for row in 0..height {
         let light = 1.15 - 0.5 * row as f32 / height as f32;

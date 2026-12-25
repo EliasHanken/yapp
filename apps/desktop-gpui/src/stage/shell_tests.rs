@@ -159,7 +159,11 @@ fn with_a_terminal_too_all_are_whole(cx: &mut TestAppContext) {
         tiles.push(format!("terminal-{}", people[others - 1]));
         for [wide, high] in windows() {
             resize(&mut o, [wide, high]);
-            assert_whole(&mut o, &tiles, &format!("{others} others at {wide} × {high}"));
+            assert_whole(
+                &mut o,
+                &tiles,
+                &format!("{others} others at {wide} × {high}"),
+            );
         }
     }
 }
@@ -203,9 +207,15 @@ fn tiles_are_one_shape_and_take_the_room_there_is(cx: &mut TestAppContext) {
             // Nothing is left over both ways: they reach the room's sides, or its top and
             // bottom, unless one tile alone has all the room it can take.
             let across = placed.iter().map(|t| t.right()).fold(px(0.0), Pixels::max)
-                - placed.iter().map(|t| t.left()).fold(px(f32::MAX), Pixels::min);
+                - placed
+                    .iter()
+                    .map(|t| t.left())
+                    .fold(px(f32::MAX), Pixels::min);
             let down = placed.iter().map(|t| t.bottom()).fold(px(0.0), Pixels::max)
-                - placed.iter().map(|t| t.top()).fold(px(f32::MAX), Pixels::min);
+                - placed
+                    .iter()
+                    .map(|t| t.top())
+                    .fold(px(f32::MAX), Pixels::min);
             assert!(
                 across > room.size.width - px(1.0) || down > room.size.height - px(1.0),
                 "{at}: {across:?} × {down:?} of {room:?}"
@@ -220,9 +230,7 @@ fn tiles_are_one_shape_and_take_the_room_there_is(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_stage_takes_its_share_of_the_window_and_the_chat_keeps_its_floor(
-    cx: &mut TestAppContext,
-) {
+fn the_stage_takes_its_share_of_the_window_and_the_chat_keeps_its_floor(cx: &mut TestAppContext) {
     let (mut o, _, _) = in_a_call_of(cx, 4);
     // Where there's room: 62 % of the window.
     resize(&mut o, [1200.0, 1000.0]);
@@ -234,8 +242,14 @@ fn the_stage_takes_its_share_of_the_window_and_the_chat_keeps_its_floor(
     assert!(stage.size.height >= px(STAGE_MIN), "{stage:?}");
     assert!(stage.size.height < px(400.0 * 0.62), "{stage:?}");
     let send = bounds(&mut o, "send");
-    assert!(send.bottom() <= px(400.0), "the composer is whole: {send:?}");
-    assert!(send.top() >= stage.bottom(), "and under the stage: {send:?}");
+    assert!(
+        send.bottom() <= px(400.0),
+        "the composer is whole: {send:?}"
+    );
+    assert!(
+        send.top() >= stage.bottom(),
+        "and under the stage: {send:?}"
+    );
 }
 
 #[gpui::test]
@@ -248,7 +262,10 @@ fn a_height_someone_chose_stays_as_a_share_of_the_window(cx: &mut TestAppContext
     for high in [833.0, 1200.0] {
         resize(&mut o, [1200.0, high]);
         let stage = bounds(&mut o, "stage").size.height;
-        assert!((stage - px(high * 0.4)).abs() < px(1.0), "{stage:?} of {high}");
+        assert!(
+            (stage - px(high * 0.4)).abs() < px(1.0),
+            "{stage:?} of {high}"
+        );
         let mut tiles = tiles_of(&people);
         tiles.push(format!("terminal-{}", people[2]));
         assert_whole(&mut o, &tiles, &format!("{high} high"));

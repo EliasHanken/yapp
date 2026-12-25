@@ -59,7 +59,11 @@ fn show_by_keyboard_draws_it_for_you_again_and_starts_nothing(cx: &mut TestAppCo
     assert!(!o.shell(|s, _, _| s.your_share_hidden));
     assert!(tree(o.cx).has("Button", "Your screen, enlarge"));
     assert!(o.shell(|s, _, _| s.client.your_share_preview()).is_some());
-    assert_eq!(catch_up(&mut o, &mut call), ScreenShare::On(SCREEN), "as it was");
+    assert_eq!(
+        catch_up(&mut o, &mut call),
+        ScreenShare::On(SCREEN),
+        "as it was"
+    );
     assert_eq!(call.shares_started(), 0, "nothing was captured anew");
 }
 
@@ -70,7 +74,10 @@ fn stop_sharing_by_keyboard_stops_it(cx: &mut TestAppContext) {
     o.tab_to("Show");
     o.cx.simulate_keystrokes("tab");
     let tree = tree(o.cx);
-    let on = tree.nodes.iter().find(|n| Some(&n.key) == tree.focus.as_ref());
+    let on = tree
+        .nodes
+        .iter()
+        .find(|n| Some(&n.key) == tree.focus.as_ref());
     assert_eq!(
         on.and_then(|n| n.label.as_deref()),
         Some("Stop sharing"),

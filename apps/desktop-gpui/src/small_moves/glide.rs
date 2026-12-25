@@ -133,10 +133,7 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (at, now) = (
-            at.origin - self.list.get(),
-            cx.background_executor().now(),
-        );
+        let (at, now) = (at.origin - self.list.get(), cx.background_executor().now());
         // No further than what's in view: the rest wouldn't be seen, only be fast.
         let most = match cx.reduce_motion() {
             true => Size::default(),

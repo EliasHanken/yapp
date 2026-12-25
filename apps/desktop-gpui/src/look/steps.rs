@@ -125,7 +125,8 @@ fn step(line: &str) -> Result<Step, String> {
 }
 
 fn call(text: &str) -> Result<MadeUpCall, String> {
-    let how = || format!("call is `call 9`, with `cameras` or `share` after it: 1 to {MOST_PEOPLE}");
+    let how =
+        || format!("call is `call 9`, with `cameras` or `share` after it: 1 to {MOST_PEOPLE}");
     let mut words = text.split_whitespace();
     let people = words.next().and_then(|n| n.parse().ok());
     let people = people.filter(|n| (1..=MOST_PEOPLE).contains(n));

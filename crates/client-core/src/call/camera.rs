@@ -425,7 +425,11 @@ mod tests {
         );
         assert_eq!(got(sized(1920, 1080)), sized(1920, 1080), "the large one");
         // A tile higher for its width than a camera's picture: the picture fills it.
-        assert_eq!(got(sized(320, 240)), sized(427, 240), "so not the small one");
+        assert_eq!(
+            got(sized(320, 240)),
+            sized(427, 240),
+            "so not the small one"
+        );
         assert_eq!(got(sized(1104, 720)), sized(1280, 720));
     }
 
@@ -437,7 +441,11 @@ mod tests {
         let spoke = [people[7], people[4]];
         let got = to_receive(&seats, me, view, &spoke, |_| false);
         let large: Vec<usize> = (0..9).filter(|i| got[&people[*i]] == big).collect();
-        assert_eq!(large, [0, 4, 7], "the two who spoke, then as the room lists them");
+        assert_eq!(
+            large,
+            [0, 4, 7],
+            "the two who spoke, then as the room lists them"
+        );
         let middle = (0..9).filter(|i| got[&people[*i]] == MIDDLE).count();
         assert_eq!(middle, 6, "the others still look good");
     }
