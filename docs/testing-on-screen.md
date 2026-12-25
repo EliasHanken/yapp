@@ -191,8 +191,10 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
   a football team, a band. mira owns all four.
 - **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
-  before it, and so with new rooms in Northside. What's there keeps its messages, pages, names
-  and what's unread. A room of your own that has the name of a new one stays yours.
+  before it, and so with new rooms in Northside, and with a new panel for a room that's there.
+  What's there keeps its messages, pages, names and what's unread. A room of your own that has
+  the name of a new one stays yours; a new panel for a room of that name goes on a tab there.
+  A panel that couldn't be added is tried again by the next `up`.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   first little machine in Docker; the others pretend, and say so in their descriptions or on their panels.
 - **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
