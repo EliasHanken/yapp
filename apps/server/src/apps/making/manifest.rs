@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 use yapp_app_manifest::developer::{id_prefix, reserved_word_in};
-use yapp_app_manifest::{Manifest, Problem, Scope, Version, bounds};
+use yapp_app_manifest::{Manifest, Problem, Scope, Version};
 
 use crate::apps::developers::{Developer, NameProblem};
 use crate::apps::official::OfficialBots;
@@ -117,7 +117,7 @@ fn slug(name: &str) -> String {
     for c in name.chars().flat_map(char::to_lowercase) {
         match c {
             'a'..='z' | '0'..='9' => slug.push(c),
-            'à'..='å' => slug.push('a'),
+            'à'..='ã' | 'å' => slug.push('a'),
             'æ' | 'ä' => slug.push_str("ae"),
             'è'..='ë' => slug.push('e'),
             'ì'..='ï' => slug.push('i'),

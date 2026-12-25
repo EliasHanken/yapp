@@ -21,6 +21,7 @@ use yapp_protocol::making::{AppLinkDto, LinkCodeDto, MadePanelResponse, TradeCod
 use yapp_protocol::panels::{BotPanelsResponse, PanelState, PanelsResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::developers;
+use yapp_server::apps::limits::Budget;
 
 /// Alice owns the workspace, bob is an admin there.
 struct Making {
@@ -32,6 +33,10 @@ struct Making {
 impl Making {
     async fn new(pool: PgPool) -> Making {
         let config = Config {
+            bot_limits: Budget {
+                channel_writes_per_second: 100,
+                ..Budget::default()
+            },
             link_codes_per_ip: (1_000, Duration::from_secs(60)),
             changes: (1_000, Duration::from_secs(60)),
             ..Config::default()
@@ -48,8 +53,12 @@ impl Making {
     }
 
     async fn role(&self, user: UserId, role: &str) {
-        self.sql("UPDATE memberships SET role = $2 WHERE user_id = $1", user, role)
-            .await;
+        self.sql(
+            "UPDATE memberships SET role = $2 WHERE user_id = $1",
+            user,
+            role,
+        )
+        .await;
     }
 
     async fn sql(&self, sql: &'static str, user: UserId, word: &str) {
@@ -65,7 +74,9 @@ impl Making {
     /// `token`'s person makes Thursday in the general channel.
     async fn thursday(&self, token: &str) -> MadePanelResponse {
         let general = self.c.s.a_general;
-        let r = self.make(token, general, json!({ "name": "Thursday" })).await;
+        let r = self
+            .make(token, general, json!({ "name": "Thursday" }))
+            .await;
         assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
         r.json().await.unwrap()
     }
@@ -93,8 +104,8 @@ impl Making {
         let body: Value = r.json().await.unwrap();
         assert_eq!(
             body,
-            json!({ "code": "not_found", "message":
-                "this code doesn't work. It works once, for 10 minutes: get a new one in YAPP" })
+            json!({ "error": { "code": "not_found", "message":
+                "this code doesn't work. It works once, for 10 minutes: get a new one in YAPP" } })
         );
     }
 
@@ -104,8 +115,8 @@ impl Making {
     }
 
     async fn link(&self, token: &str, id: InstallationId) -> AppLinkDto {
-        let r = self.c.get(token, &format!("/v1/installations/{id}/link"));
-        r.await.json().await.unwrap()
+        let path = format!("/v1/installations/{id}/link");
+        self.c.get(token, &path).await.json().await.unwrap()
     }
 
     async fn let_write(&self, token: &str, id: InstallationId) -> Response {
@@ -138,7 +149,10 @@ async fn a_name_and_a_channel_make_an_app_you_try(pool: PgPool) {
     let hers: PanelsResponse = m.c.get(&m.alice, &list).await.json().await.unwrap();
     let panel = &hers.panels[0];
     assert_eq!(panel.panel_id, made.panel_id);
-    assert_eq!((panel.title.as_str(), panel.state), ("Thursday", PanelState::Trying));
+    assert_eq!(
+        (panel.title.as_str(), panel.state),
+        ("Thursday", PanelState::Trying)
+    );
 
     // Everyone sees the app, and only its maker that it's theirs to start.
     let summary = format!("/v1/workspaces/{}/apps/summary", m.c.s.ws_a);
@@ -203,7 +217,7 @@ async fn whoever_may_not_makes_nothing(pool: PgPool) {
 
     for (name, why) in [
         ("  ", "give it a name"),
-        ("Official news", "can't have \"official\" in it"),
+        ("Official news", "for YAPP's own"),
         ("Chat", "pick another name"),
     ] {
         let r = m.make(&m.alice, general, json!({ "name": name })).await;
@@ -228,7 +242,9 @@ async fn two_by_one_name_at_once_are_two_apps(pool: PgPool) {
     let sql = "SELECT 1 FROM workspaces WHERE id = ANY($1) FOR UPDATE";
     let held = m.c.hold(sql, &[m.c.s.ws_a.as_uuid()]).await;
     let one = m.thursday(&m.alice);
-    let (one, other) = m.c.one_behind_the_other(held, one, m.thursday(&m.alice)).await;
+    let (one, other) =
+        m.c.one_behind_the_other(held, one, m.thursday(&m.alice))
+            .await;
     assert_ne!(one.installation_id, other.installation_id);
     let id = async |made: &MadePanelResponse| {
         let app = m.c.installation(&m.alice, made.installation_id).await;
@@ -242,8 +258,12 @@ async fn two_by_one_name_at_once_are_two_apps(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_name_that_starts_no_id_gets_one_too(pool: PgPool) {
     let m = Making::new(pool).await;
-    m.sql("UPDATE users SET username = $2 WHERE id = $1", m.c.s.alice, "ada_l")
-        .await;
+    m.sql(
+        "UPDATE users SET username = $2 WHERE id = $1",
+        m.c.s.alice,
+        "ada_l",
+    )
+    .await;
     let made = m.thursday(&m.alice).await;
     let app = m.c.installation(&m.alice, made.installation_id).await;
     let id = app.manifest["id"].as_str().unwrap();
@@ -286,7 +306,10 @@ async fn a_code_works_once_and_says_whose_computer(pool: PgPool) {
     let link = m.link(&m.alice, made.installation_id).await;
     assert_eq!(link.code_runs_out_at, None);
     let computer = link.computer.unwrap();
-    assert_eq!((computer.name.as_str(), computer.sent_a_page), ("ADA-LAPTOP", false));
+    assert_eq!(
+        (computer.name.as_str(), computer.sent_a_page),
+        ("ADA-LAPTOP", false)
+    );
     let general = m.c.s.a_general;
     let path = format!("/v1/bot/channels/{general}/panels/{}", made.panel_id);
     let page = json!({ "content": [{ "type": "text", "text": "Hi" }] });
@@ -330,7 +353,11 @@ async fn a_new_code_ends_the_last_and_moves_it(pool: PgPool) {
         .await
         .unwrap();
     m.refused(&one.code).await;
-    assert_eq!(m.c.bot_me(&old).await.status(), StatusCode::OK, "goes on until it's used");
+    assert_eq!(
+        m.c.bot_me(&old).await.status(),
+        StatusCode::OK,
+        "goes on until it's used"
+    );
     let new = m.trade_as(&two.code, "ADA-DESKTOP").await;
     assert_eq!(new.status(), StatusCode::OK);
     assert_eq!(m.c.bot_me(&old).await.status(), StatusCode::UNAUTHORIZED);
@@ -398,8 +425,8 @@ async fn only_its_maker_links_it_and_sees_the_computer(pool: PgPool) {
     let r = m.c.get(&m.alice, &path).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     for path in ["audit", "apps", "apps/summary"] {
-        let r = m.c.get(&m.alice, &format!("/v1/workspaces/{}/{path}", m.c.s.ws_a));
-        let text = r.await.text().await.unwrap();
+        let door = format!("/v1/workspaces/{}/{path}", m.c.s.ws_a);
+        let text = m.c.get(&m.alice, &door).await.text().await.unwrap();
         assert!(text.contains("Thursday"), "{path}: {text}");
         assert!(!text.contains("ADA-LAPTOP"), "{path}: {text}");
     }
@@ -419,7 +446,9 @@ async fn only_its_maker_links_it_and_sees_the_computer(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn only_an_app_the_server_made_has_codes(pool: PgPool) {
     let m = Making::new(pool).await;
-    let app = (m.c).bot_app(&m.alice, "com.example.own", &["widgets"], "").await;
+    let app = (m.c)
+        .bot_app(&m.alice, "com.example.own", &["widgets"], "")
+        .await;
     let id = app.installation.id;
     assert_eq!(app.installation.made_by, None);
     let r = m.new_code(&m.alice, id).await;
@@ -437,7 +466,10 @@ async fn a_computers_name_is_one_short_line(pool: PgPool) {
         let r = m.trade_as(code, computer).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{computer:?}");
     }
-    assert_eq!(m.trade_as(code, &"å".repeat(40)).await.status(), StatusCode::OK);
+    assert_eq!(
+        m.trade_as(code, &"å".repeat(40)).await.status(),
+        StatusCode::OK
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -497,13 +529,20 @@ async fn whoever_manages_apps_can_let_it_write_later(pool: PgPool) {
     assert_eq!(error_code(r).await, "missing_scope");
 
     let carol = m.c.login("carol").await;
-    assert_eq!(m.let_write(&carol, id).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        m.let_write(&carol, id).await.status(),
+        StatusCode::NOT_FOUND
+    );
     let r = m.let_write(&m.alice, id).await;
     assert_eq!(r.status(), StatusCode::OK);
     let app: InstallationDto = r.json().await.unwrap();
     assert_eq!(app.scopes, ["messages:write", "widgets"]);
     assert_eq!((app.version.as_str(), app.pending_upgrade), ("1.1.0", None));
-    assert_eq!(post().await.status(), StatusCode::OK, "with the token it has");
+    assert_eq!(
+        post().await.status(),
+        StatusCode::OK,
+        "with the token it has"
+    );
 
     // Asked again, nothing changes.
     let r = m.let_write(&m.bob, id).await;

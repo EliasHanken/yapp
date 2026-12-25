@@ -476,6 +476,9 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::OK);
+    let served = Json(json!({ "name": "Friday" }));
+    let served = ("POST", format!("/v1/channels/{ch}/panels/make"), served);
+    let served = id(&made(served).await, "/installation_id");
     let word = json!({ "pattern": "durian", "action": "hold" });
     let word = made(("POST", workspace("/word-filter"), Json(word))).await;
     let word = id(&word, "/id");
@@ -546,7 +549,7 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         ("POST", app_at("/enable"), None),
         ("POST", app_at("/token"), None),
         ("POST", app_at("/test-event"), None),
-        ("POST", app_at("/writes"), None),
+        ("POST", format!("/v1/installations/{served}/writes"), None),
         (
             "POST",
             channel("/panels/make"),
