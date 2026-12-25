@@ -6,8 +6,8 @@
 //! isn't in the call yet (`ringing`). The tiles of your own call keep their order, so
 //! whoever comes stands last (`stage/order.rs`). The call's controls are under them
 //! (`call_controls.rs`); before you join, who's in it and Join. It folds down to a strip of
-//! faces. Where there's room, a tile says how long that person's voice takes to reach you
-//! (`call_delay.rs`). The voice bar by your card stays as the small marker for when you're
+//! faces. After the name, a tile has small signs of what isn't as usual (`stage/signs.rs`),
+//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small marker for when you're
 //! looking elsewhere.
 
 use gpui::{
@@ -24,9 +24,9 @@ use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use crate::call_controls::BarPlace;
-use crate::call_delay::{Drawn, StageFigures, name_and_delay};
+use crate::call_delay::{self, Connection, StageFigures, connection_words};
 use crate::calls::declined_line;
-use crate::icons::icon;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
@@ -39,12 +39,14 @@ mod ringing;
 #[cfg(test)]
 mod shell_tests;
 mod shown_size;
+mod signs;
 mod tile_size;
 
 use order::{Order, Stands};
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
 use shown_size::{Next, ShownSize};
+use signs::Sign;
 #[cfg(test)]
 pub(crate) use tile_size::SMALLEST_TERMINAL;
 pub(crate) use tile_size::{Detail, TileSize, chat_floor};
@@ -149,10 +151,10 @@ struct Tile {
     label: String,
     /// Not in the call, and why: faded.
     ghost: Option<Ghost>,
-    /// Muted or deafened, and whether it's you: yours is red.
-    mark: Option<(crate::icons::Icon, bool)>,
-    /// How long their voice takes, or your round trip (`call_delay.rs`), if it's measured.
-    delay: Option<Drawn>,
+    /// What its label says after the name.
+    signs: Vec<Sign>,
+    /// How their connection is (`call_delay.rs`), if it's measured.
+    connection: Option<Connection>,
 }
 
 /// What has a tile.
@@ -192,17 +194,12 @@ const LABEL_INSET: f32 = 6.0;
 /// The room a label takes at the bottom of a tile, which a face stands clear of.
 const LABEL_ROOM: f32 = 22.0;
 
-/// The one sign of a tile too small for a label, in its corner: small, and smaller still on
-/// the smallest tiles, so the face or the picture under it still shows.
-pub(crate) fn tile_sign(
-    sign: crate::icons::Icon,
-    ink: gpui::Hsla,
-    size: TileSize,
-    t: &Theme,
-) -> Div {
-    let (glyph, around) = match size.height < 40.0 {
-        true => (8.0, 1.0),
-        false => (10.0, 2.0),
+/// Around the one sign of a tile too small for a label, in its corner: small, and smaller
+/// still on the smallest tiles, so the face or the picture under it still shows.
+fn sign_corner(size: TileSize, t: &Theme) -> Div {
+    let around = match size.height < SMALLEST_SIGNS {
+        true => 1.0,
+        false => 2.0,
     };
     div()
         .absolute()
@@ -211,7 +208,42 @@ pub(crate) fn tile_sign(
         .p(px(around))
         .rounded(px(t.radius.sm))
         .bg(t.colors.bg.opacity(0.9))
-        .child(icon(sign, glyph, ink))
+}
+
+/// Tiles lower than this have the smallest signs.
+const SMALLEST_SIGNS: f32 = 40.0;
+
+/// How big a sign is on a tile of `size`.
+fn sign_size(size: TileSize) -> f32 {
+    match size.detail() {
+        Detail::Sign if size.height < SMALLEST_SIGNS => 8.0,
+        Detail::Sign => 10.0,
+        Detail::Label | Detail::All => 12.0,
+    }
+}
+
+/// Someone being called, as a sign: three dots, `high` across.
+fn coming_in(high: f32, t: &Theme) -> AnyElement {
+    let dot = || div().size(px(high / 4.0)).rounded_full().bg(t.colors.muted);
+    div()
+        .debug_selector(|| "coming-in".into())
+        .flex_none()
+        .h(px(high))
+        .flex()
+        .items_center()
+        .gap(px(high / 8.0))
+        .children([dot(), dot(), dot()])
+        .into_any_element()
+}
+
+/// Someone who was called and doesn't come, as a sign: `what` came of it, `high` across.
+fn came_to_nothing(called: &'static str, what: Icon, high: f32, t: &Theme) -> AnyElement {
+    div()
+        .debug_selector(|| called.into())
+        .flex_none()
+        // Their tile is faded: in the text's colour it still stands out.
+        .child(icon(what, high, t.colors.text))
+        .into_any_element()
 }
 
 /// The label at a tile's bottom left, the same on every kind of tile: on a backing of its
@@ -537,14 +569,6 @@ impl Shell {
         let cameras = self.drawn_cameras();
         // In your call, where the server passes round trips.
         let figures = self.call_figures.stage.clone();
-        // A screen reader says each one's, also where none is drawn.
-        let said = window.is_a11y_active() || size.roomy();
-        self.figures_on_screen = (tiles.iter())
-            .filter_map(|tile| match tile {
-                OnStage::Person(state) if said => Some(state.user_id),
-                _ => None,
-            })
-            .collect();
         let gliding = Gliding::default();
         let placed = tiles.iter().enumerate().map(|(nth, tile)| {
             let drawn = match tile {
@@ -624,21 +648,22 @@ impl Shell {
         let person = self.person_in_call(state.user_id);
         let level = self.speaking_level(state.user_id, cx);
         let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
-        let delay = figures.and_then(|f| f.of(state.user_id));
-        if let Some(delay) = delay {
-            label.push_str(&format!(", {}", delay.figure.words()));
+        let connection = figures.and_then(|f| f.of(state.user_id));
+        if let Some(quality) = connection.and_then(|connection| connection.sign) {
+            label.push_str(&format!(", {}", connection_words(quality)));
         }
+        let signs = self.signs_of(state, connection);
         if cameras.contains(&state.user_id) {
-            return self.render_camera_tile(person, state, level, label, delay, size, cx);
+            let on_it = self.render_person_label("camera", &person, signs, connection, None, size);
+            return self.render_camera_tile(person, level, label, on_it, size, cx);
         }
-        let yours = state.user_id == self.client.user_id();
         let tile = Tile {
             person,
             level,
             label,
             ghost: None,
-            mark: self.mark_in_call(state).map(|mark| (mark, yours)),
-            delay,
+            signs,
+            connection,
         };
         let who = tile.person.id;
         let tile = self.render_face_tile(tile, size, cx);
@@ -646,6 +671,82 @@ impl Shell {
             true => small_moves::stepping_in(tile, who),
             false => tile,
         }
+    }
+
+    /// What the label of `state`'s tile says after the name, in the order it does.
+    fn signs_of(&self, state: &VoiceStateDto, connection: Option<Connection>) -> Vec<Sign> {
+        let sharing = match (state.sharing, state.terminal) {
+            (Some(_), _) => Some(Icon::Share),
+            (None, Some(_)) => Some(Icon::Terminal),
+            (None, None) => None,
+        };
+        let volume = self.volume_in_words(state.user_id).map(|_| Sign::Volume);
+        let connection = connection.and_then(|connection| connection.sign);
+        (self.mark_in_call(state).map(Sign::Cut).into_iter())
+            .chain(volume)
+            .chain(sharing.map(Sign::Sharing))
+            .chain(connection.map(Sign::Connection))
+            .collect()
+    }
+
+    /// The label of `person`'s tile, face or camera: the name, which never moves, then
+    /// those of `signs` there's room for, then `why` they aren't in the call. A tile too
+    /// small for a name has one sign, if any. `place` tells its parts from another tile's.
+    fn render_person_label(
+        &self,
+        place: &'static str,
+        person: &UserDto,
+        signs: Vec<Sign>,
+        connection: Option<Connection>,
+        why: Option<&'static str>,
+        size: TileSize,
+    ) -> Option<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let who = person.id;
+        let high = sign_size(size);
+        let cut_off = match who == self.client.user_id() {
+            true => c.danger,
+            false => c.muted,
+        };
+        let signs = signs::fitting(signs, size).into_iter();
+        let mut signs = signs.filter_map(|sign| match sign {
+            Sign::ComingIn => Some(coming_in(high, &t)),
+            Sign::Declined => Some(came_to_nothing("declined", Icon::LeaveVoice, high, &t)),
+            Sign::NoAnswer => Some(came_to_nothing("no-answer", Icon::Pending, high, &t)),
+            Sign::Cut(mark) => Some(icon(mark, high, cut_off).into_any_element()),
+            Sign::Volume => self.volume_sign(place, who, high),
+            Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
+            Sign::Connection(_) => {
+                call_delay::render_sign("connection", who, connection?, high, &t)
+            }
+        });
+        if size.detail() == Detail::Sign {
+            return signs.next().map(|sign| sign_corner(size, &t).child(sign));
+        }
+        let name = div()
+            .debug_selector(move || format!("{place}-name-{who}"))
+            .min_w_0()
+            .truncate()
+            .child(person.display_name.clone());
+        let why = why.map(|why| {
+            div()
+                .flex_none()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(c.muted)
+                .child(why)
+        });
+        let label = tile_label(size, &t)
+            .child(name)
+            .children(signs)
+            .children(why);
+        Some(label.children(self.played_sign(place, who)))
+    }
+
+    /// The sign of `user`'s connection on what they share, beside its name.
+    pub(crate) fn connection_sign(&self, place: &'static str, user: UserId) -> Option<AnyElement> {
+        let connection = self.call_figures.stage.as_ref()?.of(user)?;
+        call_delay::render_sign(place, user, connection, 12.0, &self.theme)
     }
 
     /// Someone in the open conversation who isn't in its call: their face, faded, and why.
@@ -663,8 +764,12 @@ impl Shell {
             level: None,
             label,
             ghost: Some(ghost),
-            mark: None,
-            delay: None,
+            signs: match size.roomy() {
+                // It says so in words.
+                true => Vec::new(),
+                false => ghost.sign().into_iter().collect(),
+            },
+            connection: None,
         };
         self.render_face_tile(tile, size, cx)
     }
@@ -703,39 +808,9 @@ impl Shell {
             false => c.line,
         };
         let who = tile.person.id;
-        let mark = tile.mark.map(|(mark, yours)| {
-            let ink = match yours {
-                true => c.danger,
-                false => c.muted,
-            };
-            (mark, ink)
-        });
-        let label = match detail {
-            // Too small for a name: the one thing that matters most.
-            Detail::Sign => mark.map(|(mark, ink)| tile_sign(mark, ink, size, &t)),
-            Detail::Label | Detail::All => {
-                // Only while they're in the call: until then there's nothing to hear.
-                let volume = (tile.ghost.is_none())
-                    .then(|| self.volume_sign("tile", who, 12.0))
-                    .flatten();
-                let why = tile.ghost.filter(|_| size.roomy()).map(|ghost| {
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(c.muted)
-                        .child(ghost.line())
-                });
-                let delay = tile.delay.filter(|_| size.roomy());
-                Some(
-                    tile_label(size, &t)
-                        .children(mark.map(|(mark, ink)| icon(mark, 12.0, ink)))
-                        .children(volume)
-                        .child(name_and_delay(&tile.person, delay, &t))
-                        .children(why)
-                        .children(self.played_sign("tile", who)),
-                )
-            }
-        };
+        let why = tile.ghost.filter(|_| size.roomy()).map(Ghost::line);
+        let label =
+            self.render_person_label("tile", &tile.person, tile.signs, tile.connection, why, size);
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))

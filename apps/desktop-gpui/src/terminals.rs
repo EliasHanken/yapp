@@ -566,10 +566,11 @@ impl Shell {
                         .child(stop),
                 )
             })
-            .children(
-                (detail != Detail::Sign)
-                    .then(|| tile_label(size, &t).child(div().min_w_0().truncate().child(title))),
-            )
+            .children((detail != Detail::Sign).then(|| {
+                let name = div().min_w_0().truncate().child(title);
+                let sign = self.connection_sign("terminal-connection", user);
+                tile_label(size, &t).child(name).children(sign)
+            }))
             .into_any_element()
     }
 }
