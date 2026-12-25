@@ -96,7 +96,15 @@ impl Making {
             .into_any_element(),
             in_view("making-name-part", name).into_any_element(),
             in_view("making-place-part", place).into_any_element(),
-            in_view("making-system-part", self.render_system(cx)).into_any_element(),
+            in_view(
+                "making-system-part",
+                self.render_system(cx).child(helper_text(
+                    "This one is fine to start with. While it sleeps or is off, the panel goes \
+                     quiet.",
+                    &t,
+                )),
+            )
+            .into_any_element(),
             in_view("making-writes-part", writes).into_any_element(),
             in_view(
                 "making-end-part",
@@ -135,10 +143,6 @@ impl Making {
             .gap(Theme::space(1))
             .child(label(name, &t))
             .child(segmented("making-system", name, &t).children(choices))
-            .child(helper_text(
-                "This one is fine to start with. While it sleeps or is off, the panel goes quiet.",
-                &t,
-            ))
     }
 
     /// What pressing the button does, in words that follow what's chosen.
@@ -202,12 +206,6 @@ impl Making {
     fn render_line(&self, code: Code<'_>, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let body = div().flex().flex_col().items_start().gap(Theme::space(2));
-        let where_to = |what: &str| {
-            format!(
-                "Open {} in that folder and paste {what}. Not sure how? Your AI can tell you.",
-                self.system.terminal()
-            )
-        };
         match code {
             Code::Waits(until) => {
                 let Some(line) = self.line() else {
@@ -217,7 +215,11 @@ impl Making {
                 let copied = matches!(&self.step, Step::Start(start) if start.copied);
                 let copy = if copied { "Copied" } else { "Copy the line" };
                 body.child(self.render_system(cx))
-                    .child(where_to("this line"))
+                    .child(format!(
+                        "Open {} in that folder and paste this line. Not sure how? Your AI can \
+                         tell you.",
+                        self.system.terminal()
+                    ))
                     .child(line_box("making-line", line, &t))
                     .child(
                         buttons()
@@ -260,9 +262,9 @@ impl Making {
                 .child(self.render_new_code(cx)),
             Code::Linked(computer) => body
                 .child(format!(
-                    "It's linked to {}. To start it there again: {}",
-                    computer.name,
-                    where_to("this")
+                    "It's linked to {}. To start it there again, open a terminal in its folder \
+                     and paste this.",
+                    computer.name
                 ))
                 .child(line_box("making-again", line::again(), &t))
                 .child("To move it to another computer, make a code. That ends the other one.")

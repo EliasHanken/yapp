@@ -211,25 +211,20 @@ fn each_thing_there_is_to_say_when_there_is_no_page(cx: &mut TestAppContext) {
     assert!(says(&mut o, "Can't reach the server"));
     assert!(says(&mut o, "Try again"));
 
-    let words = |o: &mut Opened<'_>, words: &'static str| {
-        let shell = o.shell.clone();
-        o.cx.update(|_, cx| shell.read_with(cx, |s, _| s.panel_words()))
-            .is_some_and(|said| said.contains(words))
-    };
     answers(&mut o, Ok(PanelAnswer::Nothing { rev: 2 }));
-    assert!(words(&mut o, "Game night hasn't put anything here yet."));
-    assert!(!words(&mut o, "Is its program running?"));
+    assert!(says(&mut o, "Game night hasn't put anything here yet."));
+    assert!(!says(&mut o, "Is its program running?"));
     o.shell(|s, _, cx| {
         let mut mine = s.panels_here()[0].clone();
         mine.added_by = Some(s.client.user_id());
         s.panels_listed(channel, vec![mine], cx);
     });
-    assert!(words(&mut o, "Is its program running?"), "who added it");
+    assert!(says(&mut o, "Is its program running?"), "who added it");
 
     answers(&mut o, Ok(page(3, vec![])));
-    assert!(words(&mut o, "Nothing here right now."));
+    assert!(says(&mut o, "Nothing here right now."));
     answers(&mut o, Ok(PanelAnswer::Unknown));
-    assert!(words(&mut o, "This part needs a newer YAPP"));
+    assert!(says(&mut o, "This part needs a newer YAPP"));
 }
 
 /// Someone who may take it out sees its tab, but not what it showed.
@@ -252,11 +247,8 @@ fn a_stopped_panel_and_anothers_trial_say_why_there_is_no_page(cx: &mut TestAppC
             s.panels_listed(channel, vec![other], cx);
             // One that stopped while it's open goes back to the chat; it can be opened again.
             s.show_panel(key.clone(), cx);
-            assert!(
-                s.panel_words().is_some_and(|w| w.contains(says_so)),
-                "{says_so}"
-            );
         });
+        assert!(says(&mut o, says_so), "{says_so}");
     }
 }
 

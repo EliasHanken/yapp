@@ -311,7 +311,14 @@ impl Shell {
                             this.how_to_start(channel, &panel, window, cx)
                         }))
                 });
+                let said = [
+                    Some(line.clone()),
+                    hint.as_ref().map(|hint| hint.to_string()),
+                ];
                 empty_state(glyph, line, hint, &t)
+                    .id("panel-words")
+                    .role(Role::Status)
+                    .aria_label(said.into_iter().flatten().collect::<Vec<_>>().join(" "))
                     .children(moves_row(start))
                     .into_any_element()
             }
@@ -475,17 +482,6 @@ impl Shell {
             ),
         };
         note("panel-trial", Icon::Hide, line.to_owned(), show, &t)
-    }
-
-    /// The words in the open panel's place, when there's no page.
-    #[cfg(test)]
-    pub(super) fn panel_words(&self) -> Option<String> {
-        match self.shown(self.open_panel()?, true)? {
-            Shown::Words(_, line, hint) => {
-                Some([line].into_iter().chain(hint.map(String::from)).collect())
-            }
-            _ => None,
-        }
     }
 
     /// Our own line over whatever the bot shows: what it is, whose, when it changed, and ⋯.
