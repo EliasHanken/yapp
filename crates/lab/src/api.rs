@@ -190,14 +190,13 @@ impl Session {
         path: &[&str],
         query: &[(&str, &String)],
         file: &'static [u8],
-    ) -> Result<()> {
+    ) -> Result<Response> {
         let mut url = self.api.url(path)?;
         url.query_pairs_mut().extend_pairs(query);
         let token = Some(self.token.as_str());
-        let sent = self
-            .api
-            .send_with(token, Method::POST, url, |req| req.body(file));
-        sent.await.map(drop)
+        self.api
+            .send_with(token, Method::POST, url, |req| req.body(file))
+            .await
     }
 
     /// Where a gateway connection of this person goes, and what it says first: that it

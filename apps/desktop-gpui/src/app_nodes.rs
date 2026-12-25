@@ -163,6 +163,7 @@ impl Shell {
                         },
                         bot,
                         label,
+                        row: None,
                         style: *style,
                         on: false,
                         off,

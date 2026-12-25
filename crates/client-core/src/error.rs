@@ -365,6 +365,7 @@ mod tests {
             message: "rate limited".into(),
             retry_after_s,
             limit,
+            user_id: None,
         }
     }
 
@@ -375,6 +376,7 @@ mod tests {
             message: message.into(),
             retry_after_s: None,
             limit: None,
+            user_id: None,
         }
     }
 
@@ -431,6 +433,7 @@ mod tests {
             message: "from the server".into(),
             retry_after_s: None,
             limit: None,
+            user_id: None,
         }
     }
 
@@ -463,6 +466,7 @@ mod tests {
             message: "invalid_two_factor".into(),
             retry_after_s: None,
             limit: None,
+            user_id: None,
         });
         assert!(matches!(e, ClientError::Refused(m) if m == crate::two_factor::WRONG_CODE));
     }

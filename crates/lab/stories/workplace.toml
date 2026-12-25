@@ -7,8 +7,8 @@ name = "Vane & Crane"
 [community.look]
 colour = "blue"
 shape = "arch"
-emoji = "☂️"
-banner = true
+sign = "☂️"
+banner = "drawn"
 
 [community.welcome]
 description = """
