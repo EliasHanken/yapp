@@ -764,6 +764,46 @@ fn a_change_waits_for_one_who_looks_and_its_tests_run_again() {
     assert!(!again(&page), "nobody starts them twice");
 }
 
+/// Making one can stop halfway, and the next try makes a second of the name. Whichever is
+/// listed first, the one whose program runs is shown, and the other stays as it was.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn of_two_panels_with_a_name_the_one_that_runs_is_shown(pool: PgPool) {
+    let mut place = place(&pool, "northside").await;
+    place.story.presses.clear();
+    let (server, story) = (&place.address, &place.story);
+    let mira = place.person("mira").await;
+    let mut linked = Vec::new();
+    for computer in ["gave up", "in the shed"] {
+        let code = make_panel(server, story, "football", "Saturday")
+            .await
+            .unwrap();
+        let computer = computer.to_owned();
+        let trade = TradeCodeRequest { code, computer };
+        let traded: TradeCodeResponse = mira.post(&["v1", "app-links"], &trade).await.unwrap();
+        linked.push(traded);
+    }
+    let football = channel_named(&mira, story, "football").await.unwrap();
+    let path = ["v1", "channels", &football.to_string(), "panels"];
+    let there: PanelsResponse = mira.get(&path).await.unwrap();
+    let last = there.panels.last().unwrap().installation_id;
+    let runs = linked.iter().find(|l| l.installation_id == last).unwrap();
+
+    let page = Panel::new("panel", async |_, _| Ok(PanelPage::new().text("Here")));
+    let token = BotToken::new(runs.token.clone()).unwrap();
+    let bot = Bot::new(Client::new(server, token).unwrap()).panel(&page);
+    tokio::spawn(bot.run());
+    let done = show_panel(server, story, "football", "Saturday").await;
+    assert_eq!(done.unwrap(), 0);
+    let there: PanelsResponse = mira.get(&path).await.unwrap();
+    let states: Vec<_> = (there.panels.iter())
+        .map(|p| (p.installation_id == last, p.state))
+        .collect();
+    assert_eq!(
+        states,
+        [(false, PanelState::Trying), (true, PanelState::Shown)]
+    );
+}
+
 /// Made, linked and shown as people do it, and then used.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {

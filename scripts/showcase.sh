@@ -309,28 +309,39 @@ make_rooms() {
   rm "$dir/making"
 }
 
-# The rooms of Northside's panels that came after their room was made: the room is there, and
-# the panel was never linked. A room of your own that had the name first counts as there too.
+# The rooms of Northside whose panel came after the room was made: the room is there, and its
+# panel was never linked, or a try at it stopped halfway. A room of your own that had the name
+# first counts as there too.
 late_panels() {
   local folder story channel there
   [[ -f "$dir/rooms" ]] || return 0
   there="$(<"$dir/rooms")"
   while read -r -u 3 folder story channel _; do
     [[ -n "$folder" && "$story" == northside && " $there " == *" $channel "* ]] || continue
-    [[ -f "$dir/panels/$folder/.yapp/bot-token" ]] || echo "$channel"
+    if [[ -f "$dir/panel-$folder.late" || ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
+      echo "$channel"
+    fi
   done 3<<<"$panels"
 }
 
-# Make the panels of these rooms of Northside, which are there already.
+# Give each of these rooms of Northside its panel. What a try before this one got done is
+# kept: a folder that's linked is only shown. Fails at the first that doesn't work.
 make_late_panels() {
+  local folder story channel title code
   if ! command -v python3 >/dev/null; then
-    echo "$name: Northside's new panels wait: they need python3, which isn't here." \
-      "Nothing was changed; \"$command up\" adds them once it is" >&2
-    return 0
+    echo "$name: they need python3, which isn't here" >&2
+    return 1
   fi
-  echo "Northside's new panels" >"$dir/making"
-  make_panels northside "$*"
-  rm "$dir/making"
+  while read -r -u 3 folder story channel title; do
+    [[ -n "$folder" && "$story" == northside && " $* " == *" $channel "* ]] || continue
+    : >"$dir/panel-$folder.late"
+    if [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
+      code="$(lab --story northside make-panel --channel "$channel" "$title")" || return 1
+      start_panel "$folder" --server "$server" --link "$code" || return 1
+    fi
+    lab --story northside show-panel --channel "$channel" "$title" || return 1
+    rm "$dir/panel-$folder.late"
+  done 3<<<"$panels"
 }
 
 # ---- all of it --------------------------------------------------------------------------
@@ -422,11 +433,12 @@ up() {
     make_rooms $rooms
   fi
   # After the rooms, whose own panels were made with them.
-  late="$([[ -n "$half" ]] || late_panels | paste -sd ' ' -)"
-  if [[ -n "$late" ]]; then
+  late="$(late_panels | paste -sd ' ' -)"
+  if [[ -z "$half" && -n "$late" ]]; then
     doing "adding new panels to Northside's rooms, only this once"
     # shellcheck disable=SC2086 # each a word of its own
-    make_late_panels $late
+    make_late_panels $late || echo "$name: a new panel of Northside isn't there yet." \
+      "The rest is fine, and the next \"$command up\" tries again" >&2
   fi
   start_people
   status
