@@ -3,8 +3,10 @@
 
 pub(crate) mod lines;
 
+use yapp_protocol::chart::ChartShape;
 use yapp_protocol::panels::{RowIcon, RowTone};
 
+use crate::chart::{CHART_CHARS, LONGEST_STEP, NAME_CHARS, UNIT_CHARS};
 use crate::text::LABEL_CHARS;
 use crate::tree::{
     BAR_FULL, LEAD_CHARS, NOTE_CHARS, PROGRESS_MAX, ROW_VALUE_CHARS, SHORT_CHARS, VALUE_CHARS,
@@ -64,6 +66,10 @@ pub enum Holds {
     Number(u32, u32),
     /// Yes or no.
     YesOrNo,
+    /// Any number, also one with decimals.
+    Amount,
+    /// Such numbers, and null where there's none.
+    Amounts,
     /// A moment with its zone, as in RFC 3339.
     Time,
     /// A person's id.
@@ -259,6 +265,75 @@ const ROW: &[Field] = &[
     .also(&["action", "buttons"]),
 ];
 
+const CHART: &[Field] = &[
+    Field::needed("label", Holds::Line(CHART_CHARS), "What it's about.")
+        .or(Empty::Dash)
+        .also(&["title", "name", "text"]),
+    Field::optional(
+        "unit",
+        Holds::Line(UNIT_CHARS),
+        "Written after each number: %, GB.",
+    )
+    .also(&["suffix", "units"]),
+    Field::optional(
+        "shape",
+        Holds::Word(ChartShape::WORDS),
+        "A line if you don't say. Bars are for what's counted anew each step.",
+    )
+    .also(&["kind", "style", "chart_type"]),
+    Field::needed("from", Holds::Time, "When the first number was.")
+        .also(&["start", "since", "begin"]),
+    Field::needed(
+        "every_seconds",
+        Holds::Number(1, LONGEST_STEP),
+        "How long after a number the next one was.",
+    )
+    .also(&["every", "step", "interval", "seconds"]),
+    Field::optional(
+        "low",
+        Holds::Amount,
+        "Where the axis begins, unless a number is lower.",
+    )
+    .also(&["min", "minimum"]),
+    Field::optional(
+        "high",
+        Holds::Amount,
+        "Where the axis ends, unless a number is higher.",
+    )
+    .also(&["max", "maximum"]),
+    Field::optional(
+        "limit",
+        Holds::One(LIMIT),
+        "One line across that means something.",
+    )
+    .also(&["threshold", "target", "line"]),
+    Field::needed(
+        "series",
+        Holds::Each(SERIES),
+        "What was counted. Each has as many numbers as the others.",
+    )
+    .also(&["data", "lines", "datasets", "values"]),
+];
+
+const LIMIT: &[Field] = &[
+    Field::needed("at", Holds::Amount, "At which number.").also(&["value", "y"]),
+    Field::needed("label", Holds::Line(NAME_CHARS), "What it means: Full.")
+        .or(Empty::Dash)
+        .also(&["name", "text", "title"]),
+];
+
+const SERIES: &[Field] = &[
+    Field::needed("name", Holds::Line(NAME_CHARS), "What it is.")
+        .or(Empty::Dash)
+        .also(&["label", "title"]),
+    Field::needed(
+        "values",
+        Holds::Amounts,
+        "The oldest first. null where there was none: a gap, which isn't zero.",
+    )
+    .also(&["data", "points", "numbers"]),
+];
+
 const KEY_AND_VALUE: &[Field] = &[
     Field::needed("key", Holds::Line(SHORT_CHARS), "What it is.")
         .or(Empty::Dash)
@@ -308,6 +383,16 @@ pub const BLOCKS: &[Block] = &[
         also: &["table", "grid", "leaderboard", "status"],
     },
     lines::BLOCK,
+    Block {
+        kind: "chart",
+        says: "Numbers over time, as lines or bars. The app draws it and its axis.",
+        fields: CHART,
+        example: r#"{"type": "chart", "label": "Memory", "unit": "%", "shape": "bars",
+            "from": "2026-12-24T17:00:00Z", "every_seconds": 300, "low": 0, "high": 100,
+            "limit": {"at": 90.5, "label": "Nearly full"},
+            "series": [{"name": "Server", "values": [41, 44.5, null, 62]}]}"#,
+        also: &["graph", "plot", "sparkline", "line_chart", "bar_chart"],
+    },
     Block {
         kind: "list",
         says: "Blocks one under another, further in. A list may hold one more list.",

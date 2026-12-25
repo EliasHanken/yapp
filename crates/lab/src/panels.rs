@@ -52,7 +52,11 @@ const GAME: [Panel; 3] = [
 const GAME_ID: &str = "game-night";
 /// What else Game night's manifest has: a command.
 const GAME_ASK: &str = "[[commands]]\nname = \"referee\"\ndescription = \"Ask the referee\"\n";
-const MILL: [Panel; 2] = [("machines", "Machines"), ("printers", "Printers")];
+const MILL: [Panel; 3] = [
+    ("machines", "Machines"),
+    ("printers", "Printers"),
+    ("greenhouse", "Greenhouse"),
+];
 const EMPTY: [Panel; 4] = [
     ("nothing", "Nothing sent"),
     ("empty", "Empty"),
@@ -148,6 +152,8 @@ impl Fill {
             .await?;
         let moving = self.channel(MOVING, ChannelKind::Public).await?;
         self.add(moving, &mill, "printers", Some(moving::printers(now)))
+            .await?;
+        self.add(moving, &mill, "greenhouse", Some(moving::greenhouse(now)))
             .await
     }
 

@@ -97,6 +97,8 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 ring = "0.17"
 # Capturing logs, to check what's never in them (the server uses it already).
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
+# Made-up numbers for the chart's axis (the server's page check uses it already).
+proptest = "1"
 
 [lints]
 workspace = true
