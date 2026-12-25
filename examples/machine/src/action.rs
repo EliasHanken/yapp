@@ -5,6 +5,9 @@ use serde::Deserialize;
 
 use crate::state::{Doing, Id};
 
+/// The route of the buttons that ask for one ([`Action::button`]).
+pub const BUTTON: &str = "do";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Restart(Id),
@@ -25,6 +28,29 @@ impl Action {
             | Action::Memory(id, _)
             | Action::Deploy(id)
             | Action::Back(id) => id,
+        }
+    }
+
+    /// The id of a button for it: `do:memory:minecraft:6`.
+    pub fn button(&self) -> String {
+        self.words().join(":")
+    }
+
+    /// What a button asks for, from what comes after its route: `memory:minecraft:6`.
+    pub fn of_button(data: &str) -> Option<Action> {
+        let words: Vec<&str> = data.split(':').collect();
+        let (what, id, more) = match words[..] {
+            [what, id] => (what, id.parse().ok()?, None),
+            [what, id, more] => (what, id.parse().ok()?, Some(more)),
+            _ => return None,
+        };
+        match (what, more) {
+            ("restart", None) => Some(Action::Restart(id)),
+            ("backup", None) => Some(Action::Backup(id)),
+            ("memory", Some(gb)) => Some(Action::Memory(id, gb.parse().ok()?)),
+            ("deploy", None) => Some(Action::Deploy(id)),
+            ("back", None) => Some(Action::Back(id)),
+            _ => None,
         }
     }
 
@@ -55,4 +81,40 @@ pub enum Answer {
     Busy(Doing),
     /// Nothing began, and this sentence says why.
     No(String),
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    #[test]
+    fn a_button_asks_for_what_it_was_made_for_and_for_nothing_else() {
+        let id = || "my-game".parse::<Id>().unwrap();
+        for action in [
+            Action::Restart(id()),
+            Action::Backup(id()),
+            Action::Memory(id(), 6),
+            Action::Deploy(id()),
+            Action::Back(id()),
+        ] {
+            let button = action.button();
+            let (route, data) = button.split_once(':').unwrap();
+            assert_eq!(route, BUTTON);
+            assert_eq!(Action::of_button(data), Some(action));
+        }
+        for bad in [
+            "",
+            "restart",
+            "restart:",
+            "restart:a;ls",
+            "restart:a:6",
+            "memory:a",
+            "memory:a:600",
+            "memory:a:6:7",
+            "remove:a",
+        ] {
+            assert_eq!(Action::of_button(bad), None, "{bad:?}");
+        }
+    }
 }

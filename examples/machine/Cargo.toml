@@ -10,11 +10,14 @@ publish.workspace = true
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+yapp-bot = { path = "../../crates/yapp-bot" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-time = { version = "0.3", features = ["serde", "parsing", "formatting"] }
-tokio = { version = "1", features = ["process", "io-util", "time"] }
+time = { version = "0.3", features = ["serde", "parsing", "formatting", "macros"] }
+tokio = { version = "1", features = ["process", "io-util", "macros", "rt", "sync", "time"] }
+toml = "1"
+tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

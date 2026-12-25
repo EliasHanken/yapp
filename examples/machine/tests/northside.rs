@@ -269,11 +269,17 @@ async fn out_of_memory_a_restart_does_not_help_and_more_memory_does() {
     let again = |p: &Program| stopped(p) && p.since > down.since;
     northside.program("down again", "minecraft", again).await;
 
-    northside.begins(Action::Memory(game, 6)).await;
+    let more = Action::Memory(game, 6);
+    northside.begins(more.clone()).await;
+    // Somebody else pressed it too: it's under way, which isn't the same as done.
+    let second = northside.machine.act(&more).await.unwrap();
+    assert!(matches!(second, Answer::Busy(_)), "{second:?}");
     // More than it had before, and still up.
     let grown = |p: &Program| p.memory_mb > 4500 && p.state == Condition::Running;
     let up = northside.program("up with more", "minecraft", grown).await;
     assert_eq!(up.memory_most_mb, 6144);
+    // There's no more than that, so it isn't offered either.
+    assert_eq!(up.can, [What::Restart, What::Backup]);
 }
 
 #[tokio::test]

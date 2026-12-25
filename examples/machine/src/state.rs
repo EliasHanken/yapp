@@ -137,6 +137,13 @@ pub struct Program {
     pub logs: Vec<Id>,
 }
 
+impl Program {
+    /// Whether somebody has seen to it already, and it's a matter of waiting.
+    pub fn underway(&self) -> bool {
+        self.doing.is_some() || self.state == Condition::Starting
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -146,7 +153,7 @@ pub enum Kind {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Condition {
     Starting,
@@ -184,7 +191,7 @@ pub struct Backup {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Doing {
     pub what: What,
-    /// The version or the memory it's about.
+    /// The version it's about, or how many GB of memory.
     #[serde(default)]
     pub to: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -206,7 +213,7 @@ pub struct Done {
 }
 
 /// The kinds of things that can be asked for ([`crate::Action`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum What {
     Restart,

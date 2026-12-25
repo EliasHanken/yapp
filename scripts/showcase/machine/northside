@@ -40,6 +40,7 @@ my $SEATS   = 8;
 my $GB      = 1024;
 my $OUTGROW = 5.2 * $GB;     # what the game wants once its world has outgrown 4 GB
 my $ALL     = 8 * $GB;       # what the machine has
+my $MOST_GB = 6;             # what one program may have of that
 my $SYSTEM  = 900;           # what it uses itself, in MB
 
 # Not a secret: made up, for whoever shows logs. It's how real ones get into them.
@@ -291,9 +292,12 @@ sub order {
     my $program = known($id);
     return refused("$program->{name} can't do that.")
       unless grep { $_ eq ( $what // '' ) } @{ $program->{can} };
+    my $busy = kept_json("$id.doing");
+    return { busy => $busy } if $busy;
     my $conf = kept_json("$id.conf") // {};
     if ( $what eq 'memory' ) {
-        return refused('Between 2 and 6 GB, in whole numbers.') unless ( $to // '' ) =~ /\A[2-6]\z/;
+        return refused("Between 2 and $MOST_GB GB, in whole numbers.")
+          unless ( $to // '' ) =~ /\A[2-9]\z/ && $to <= $MOST_GB;
         return refused("It has $to GB already.") if $to * $GB == $conf->{most};
     }
     elsif ( $what eq 'deploy' ) { $to = next_version($conf) }
@@ -688,9 +692,13 @@ sub state_of {
     my $doing     = kept_json("$id.doing");
     my $last      = kept_json("$id.last");
     my $deploys   = grep { $_ eq 'deploy' } @{ $program->{can} };
+    my %never     = (
+        back   => !$conf->{previous},
+        memory => ( $conf->{most} // 0 ) >= $MOST_GB * $GB,
+    );
     return {
         ( map { $_ => $program->{$_} } qw(id name kind) ),
-        can            => [ grep { $_ ne 'back' || $conf->{previous} } @{ $program->{can} } ],
+        can            => [ grep { !$never{$_} } @{ $program->{can} } ],
         logs           => $program->{logs} // [$id],
         memory_most_mb => $conf->{most} // $program->{most},
         ( map { $conf->{$_} ? ( $_ => $conf->{$_} ) : () } qw(version previous backup) ),

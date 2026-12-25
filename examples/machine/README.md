@@ -1,6 +1,6 @@
 # Machine
 
-Not a bot: what bots use to look at a machine. It asks how the programs on it are, reads their
+Not a bot: what bots use to look at a machine and to keep it on a panel. It asks how the programs on it are, reads their
 numbers and logs, and does the few things the machine's own list has. The bots stay short, and
 none of them runs a command of its own.
 
@@ -21,6 +21,28 @@ match machine.act(&Action::Restart(shop)).await? {
 
 `act` only begins something. How it goes is in the next `state`: `doing` while it lasts, then
 `last` with whether it went well.
+
+## A bot around it
+
+Most of a bot that keeps a machine on a panel is the same for every machine, so it's here
+([`keeper.rs`](src/keeper.rs)): it looks every few seconds, reads the log when something goes wrong,
+says so in the chat once and once more when it's well again, remembers what happened, and has done
+what an admin presses. A bot adds its page and how to read its logs:
+
+```rust
+const SIGNS: &[Sign] = &[Sign {
+    words: &["/ERROR]", "Out of memory"],
+    means: Some("It used up its memory and stopped."),
+    helps: Some(What::Memory),
+}];
+let about = About { panel: "server", signs: SIGNS, page };
+keeper::bot(client, Settings::read(path)?, about).await?.run().await
+```
+
+- **Who may press is decided when somebody presses**, by the names in the settings and what the
+  server says of who pressed. That the button is on the page means nothing.
+- [`minecraft`](../minecraft) and [`harbor`](../harbor) are two of these. Copy one of them and this
+  folder comes along.
 
 ## See it at work
 

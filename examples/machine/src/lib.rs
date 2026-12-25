@@ -9,10 +9,23 @@
 //! - [`state`]: how everything is.
 //! - [`action`]: what can be asked for.
 //! - [`log`]: lines, as they were written and as you can show them.
+//!
+//! A bot with the machine on a panel is a page and a few lines more:
+//!
+//! - [`keeper`]: looks, says what went wrong and that it's well again, and has done what an
+//!   admin presses.
+//! - [`watch`]: what went wrong, and what came of it.
+//! - [`settings`]: which machine, and who may press.
+//! - [`chat`] and [`parts`]: its few words, and what pages have in common.
 
 pub mod action;
+pub mod chat;
+pub mod keeper;
 pub mod log;
+pub mod parts;
+pub mod settings;
 pub mod state;
+pub mod watch;
 
 use std::ffi::OsString;
 use std::process::Stdio;
