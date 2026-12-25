@@ -194,8 +194,11 @@ impl Call<'_> {
     }
 }
 
+/// Something done in a call.
+type Does = fn(&mut Call<'_>);
+
 /// Each way to hold it: begins, and is what the check is about.
-const WAYS: [(&str, fn(&mut Call<'_>)); 3] = [
+const WAYS: [(&str, Does); 3] = [
     ("the key", |c| c.o.cx.simulate_keystrokes("f8")),
     ("the mouse", |c| c.presses_the_chip()),
     ("Enter", |c| c.locks()),

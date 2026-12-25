@@ -131,6 +131,9 @@ impl ClientHandle {
     }
 }
 
+/// Whoever chose, waiting to hear how it went.
+type Reply = oneshot::Sender<Result<(), AsideError>>;
+
 /// Stands in for the driver of a call: it does what the app asked for its camera and its
 /// share, but only when told to, as one that has something else to do first.
 pub struct PretendCall {
@@ -140,7 +143,7 @@ pub struct PretendCall {
     camera: Option<CameraAsk>,
     /// Whom you choose to talk aside to waits for an answer, and here it does.
     asides_wait: bool,
-    choosing: Option<(BTreeSet<UserId>, oneshot::Sender<Result<(), AsideError>>)>,
+    choosing: Option<(BTreeSet<UserId>, Reply)>,
     /// You hold the key, and had chosen someone by then.
     aside_held: bool,
 }
