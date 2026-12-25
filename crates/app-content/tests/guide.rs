@@ -136,7 +136,9 @@ fn what_the_guide_shows_is_true() {
 fn the_guide_stays_short_and_plain() {
     let text = guide::text();
     let words = text.split_whitespace().count();
-    assert!(words < 3_500, "{words} words");
+    // Every block is told with its fields and one written out, so each new kind adds some hundred
+    // words. The rest of the text doesn't grow with them.
+    assert!(words < 3_700, "{words} words");
     assert!(
         text.is_ascii(),
         "it goes through any clipboard and terminal"
