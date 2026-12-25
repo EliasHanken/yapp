@@ -13,7 +13,7 @@ use support::{Env, eventually};
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{ClientError, ClientHandle, ConnectionState, UploadKind};
 use yapp_domain::ChannelId;
-use yapp_protocol::http::ImageInfo;
+use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 const T: Duration = Duration::from_secs(5);
 /// The test server's attachment limit (its default).
@@ -185,6 +185,37 @@ async fn a_file_over_the_limit_is_refused_with_a_reason(pool: PgPool) {
         "files can be up to 25 MB",
         "the reason names the limit"
     );
+}
+
+/// Whatever the server allows, and whatever it says of its size.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_more_of_a_video_is_fetched_than_one_can_be(pool: PgPool) {
+    let config = yapp_server::app::Config {
+        max_attachment_bytes: 2 * LIMIT,
+        ..support::server_config()
+    };
+    let env = Env::with_config(pool, config).await;
+    let (alice, bob) = (env.client("alice").await, env.client("bob").await);
+    online(&alice).await;
+    let ch = env.s.a_general;
+    let long = file(&env, "long.mp4", &vec![1; LIMIT as usize + 1]);
+    let long = alice.upload_attachment(ch, &long).await.unwrap();
+    alice
+        .send_message_with(ch, "", vec![long.clone()])
+        .await
+        .unwrap();
+    for size in [LIMIT + 1, 9] {
+        let said = AttachmentDto {
+            size,
+            ..long.clone()
+        };
+        // Until it's sent, Bob may not fetch it at all.
+        let given_up = eventually(T, || async {
+            let asked = bob.video_file(&said).await;
+            matches!(asked, Err(ClientError::FileTooLarge { .. }))
+        });
+        assert!(given_up.await, "said to be {size}");
+    }
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

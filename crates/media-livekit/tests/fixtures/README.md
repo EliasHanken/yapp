@@ -11,3 +11,10 @@ where the other has noise alone).
   (Valentini-Botinhao, 2017, University of Edinburgh, doi:10.7488/ds/2117). CC BY 4.0.
 - Noise: MS-SNSD `Typing` clips (Microsoft, https://github.com/microsoft/MS-SNSD), from
   Freesound, CC0 per MS-SNSD's README.
+
+# Test videos
+
+`videos/halves.mp4`: one second made with ffmpeg, 192 by 128 at 30 pictures a second, H.264
+and AAC. Red for half a second and then blue, silent and then a tone of 440 Hz from the same
+moment on. `videos/turned.mov` is the same, said to be shown a quarter turned. Nobody is in
+them and no camera was involved.

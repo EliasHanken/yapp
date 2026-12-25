@@ -3,9 +3,9 @@
 //! and the bar's keys act on it (`toolbar.rs`); Enter does the likeliest thing (tries again
 //! what wasn't sent, opens its thread, opens its picture), ⌘E edits it, `.` repeats your
 //! last reaction, M (or the Menu key) opens More, A its author's menu, Space plays its
-//! voice message, and Escape closes what's open (not the composer's own), else goes back to
-//! the composer (Tab moves focus on). Focus stays on the list, and the row is reported to
-//! screen readers as the focused item (`aria_active_descendant`).
+//! voice message or video, and Escape closes what's open (not the composer's own), else goes
+//! back to the composer (Tab moves focus on). Focus stays on the list, and the row is reported
+//! to screen readers as the focused item (`aria_active_descendant`).
 
 use gpui::{
     App, Context, FocusHandle, Focusable as _, InteractiveElement, Subscription, Window, actions,
@@ -14,6 +14,7 @@ use yapp_client_core::cache::DeliveryState;
 
 use super::cursor::{self, Move, RowCursor};
 use super::model::Tool;
+use super::toolbar::RowMenu;
 use crate::composer::ComposeTarget;
 use crate::search::Reply;
 use crate::shell::Shell;
@@ -35,15 +36,15 @@ pub fn keys_hint(pane: ComposeTarget) -> &'static str {
             "Up and Down move through messages. Enter opens a thread or a picture, \
              or tries again what wasn't sent. E reacts, Period repeats your last reaction, \
              R replies, T replies in a thread, S saves, P pins, Command E edits, \
-             M opens more, A opens the author's menu, Space plays a voice message, \
-             Backspace deletes. Escape goes back to writing."
+             M opens more, A opens the author's menu, Space plays a voice message or \
+             a video, Backspace deletes. Escape goes back to writing."
         }
         ComposeTarget::Thread => {
             "Up and Down move through replies. Enter opens a picture, or tries again what \
              wasn't sent. E reacts, Period repeats your last reaction, R replies, S saves, \
              P pins, Command E edits, \
-             M opens more, A opens the author's menu, Space plays a voice message, \
-             Backspace deletes. Escape goes back to writing."
+             M opens more, A opens the author's menu, Space plays a voice message or \
+             a video, Backspace deletes. Escape goes back to writing."
         }
     }
 }
@@ -333,7 +334,7 @@ impl Shell {
         }
     }
 
-    /// Space: play the row's voice message, or stop it.
+    /// Space: play the row's voice message or video, or stop it.
     fn play_cursor_row(
         &mut self,
         pane: ComposeTarget,
@@ -341,7 +342,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let row = self.key_target_row(pane, window);
-        if !row.is_some_and(|row| self.play_row(&row, pane, window, cx)) {
+        let played = row.is_some_and(|row| {
+            self.play_row(&row, pane, window, cx) || self.play_video_row(&row, pane, window, cx)
+        });
+        if !played {
             cx.propagate();
         }
     }
@@ -360,7 +364,9 @@ impl Shell {
         if super::model::more(&can).is_empty() {
             return;
         }
-        self.open_row_menu(row.local_id, pane, None, window, cx);
+        let local_id = row.local_id;
+        self.row_menu.keyed(RowMenu { local_id, pane }, window, cx);
+        cx.notify();
     }
 
     /// ⌘C with no text selected: the keyboard's row's words (not a folded one's).

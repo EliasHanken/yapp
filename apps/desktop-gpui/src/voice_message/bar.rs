@@ -35,18 +35,18 @@ const METER: f32 = 36.0;
 const ENDING_SOON: Duration = Duration::from_secs(30);
 
 /// `length` as `m:ss`.
-pub(super) fn clock(length: Duration) -> String {
+pub(crate) fn clock(length: Duration) -> String {
     let seconds = length.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// How long a recording is, as `m:ss`: whatever can be sent is a second at least.
-pub(super) fn total(length: Duration) -> String {
+pub(crate) fn total(length: Duration) -> String {
     clock(length.max(Duration::from_secs(1)))
 }
 
 /// `length` in words, for a screen reader.
-pub(super) fn in_words(length: Duration) -> String {
+pub(crate) fn in_words(length: Duration) -> String {
     let count = |n: u64, one: &str| match n {
         1 => format!("1 {one}"),
         n => format!("{n} {one}s"),

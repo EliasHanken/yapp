@@ -5,10 +5,11 @@
 mod support;
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::time::Duration;
 
 use support::{at, cleaned, holds, number, role, samples, tracks};
 use yapp_video_file::samples::{CAMERA, HDR, LIGHT, MADE, PLACE, Recipe, TURNED};
-use yapp_video_file::{Error, Kind, Video};
+use yapp_video_file::{Codec, Error, Kind, Sound, Video};
 
 fn recipes() -> Vec<Recipe> {
     let mut all = Vec::new();
@@ -99,6 +100,22 @@ fn it_looks_and_plays_as_before() {
         let picture = at(tracks(&clean)[0], "mdia/minf/stbl/stsd").unwrap();
         assert!(holds(picture, HDR) && holds(picture, &LIGHT));
         assert_eq!(number(at(&clean, "moov/mvhd").unwrap(), 12), 600);
+    }
+}
+
+/// 1920 by 1080 and turned a quarter; the edit list plays 1200 parts of which the movie has
+/// 600 in a second.
+#[test]
+fn it_says_what_it_is() {
+    for recipe in recipes() {
+        let about = Video::read(&mut Cursor::new(recipe.video()))
+            .unwrap()
+            .about();
+        assert_eq!((about.width, about.height), (1080, 1920));
+        assert_eq!(about.length, Duration::from_secs(2));
+        assert_eq!((about.pictures, about.sound), (12, Sound::Plain));
+        assert_eq!(about.codec == Codec::Hevc, recipe.codec == *b"hvc1");
+        assert!(about.plays());
     }
 }
 
@@ -423,4 +440,163 @@ fn a_file_that_became_shorter_since_is_noticed() {
     let cut = &video[..video.len() - 200];
     let written = read.write(&mut Cursor::new(cut), &mut Vec::new());
     assert_eq!(written, Err(Error::Damaged));
+}
+
+/// The track says 1920 by 1080, and would be taken at its word.
+#[test]
+fn pictures_of_another_size_than_the_file_says_dont_play() {
+    let about = |bytes: &[u8]| {
+        let video = Video::read(&mut Cursor::new(bytes));
+        video.expect("a video").about()
+    };
+    for codec in [*b"avc1", *b"hvc1", *b"av01"] {
+        let good = Recipe {
+            codec,
+            ..Recipe::MP4
+        };
+        assert_eq!(about(&good.video()).coded, Some((1920, 1088)));
+        let huge = Recipe {
+            coded: (16_384, 16_384),
+            ..good
+        };
+        assert!(!about(&huge.video()).plays(), "{codec:?}");
+    }
+    let good = Recipe::MP4.video();
+    // A hundred by a hundred, and a hundred times as large.
+    let small = changed(
+        &good,
+        &[[7, 0x80, 0, 0], [4, 0x38, 0, 0]].concat(),
+        &[[0, 100, 0, 0], [0, 100, 0, 0]].concat(),
+    );
+    let turned = [0, 1, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0];
+    let enlarged = changed(
+        &good,
+        &turned,
+        &[0, 100, 0, 0, 0, 0, 0, 0, 0xFF, 0x9C, 0, 0],
+    );
+    for bytes in [small, enlarged] {
+        assert_ne!(bytes, good);
+        assert!(!about(&bytes).plays());
+    }
+}
+
+/// The last picture due in weeks: whoever waits for it keeps the microphone off till then.
+#[test]
+fn a_picture_that_comes_absurdly_late_is_refused() {
+    let good = Recipe::MP4.video();
+    let table = good.windows(4).position(|w| w == b"ctts").unwrap() + 12;
+    for (late, ok) in [(600, true), (0x7FFF_FFFF, false), (0x8000_0000_u32, false)] {
+        let mut video = good.clone();
+        video[table + 4..table + 8].copy_from_slice(&late.to_be_bytes());
+        let read = Video::read(&mut Cursor::new(video)).map(|_| ());
+        assert_eq!(
+            read,
+            if ok { Ok(()) } else { Err(Error::Damaged) },
+            "{late}"
+        );
+    }
+}
+
+/// These may change their size in between their pictures: nobody read it beforehand.
+#[test]
+fn a_size_left_to_the_pictures_doesnt_play() {
+    let about = |bytes: &[u8]| {
+        let video = Video::read(&mut Cursor::new(bytes));
+        video.expect("a video").about()
+    };
+    for (stated, left) in [(*b"avc1", b"avc3"), (*b"hvc1", b"hev1")] {
+        let video = Recipe {
+            codec: stated,
+            ..Recipe::MP4
+        }
+        .video();
+        assert!(about(&video).plays());
+        let video = changed(&video, &stated, left);
+        assert_eq!(about(&video).coded, None);
+        assert!(!about(&video).plays(), "{left:?}");
+    }
+}
+
+/// Without a size of its own it's shown at its codec's, and the new file says so: a system
+/// that takes 0 at its word draws nothing, or worse.
+#[test]
+fn a_size_that_isnt_said_is_written_down() {
+    let good = Recipe::MP4.video();
+    let sides = [[7, 0x80, 0, 0], [4, 0x38, 0, 0]];
+    // The picture's: its track is the first.
+    let at = good.windows(8).position(|w| w == sides.concat()).unwrap();
+    for said in [
+        [[0; 4], [0; 4]],
+        [[0; 4], sides[1]],
+        [sides[0], [0; 4]],
+        // Half a pixel.
+        [[0, 0, 0x80, 0], sides[1]],
+    ] {
+        let mut video = good.clone();
+        video[at..at + 8].copy_from_slice(&said.concat());
+        assert_eq!(cleaned(&video), cleaned(&good), "{said:?}");
+    }
+}
+
+/// Not every system's decoder copes with a stretch that's sped up, or that stands still.
+#[test]
+fn another_speed_doesnt_play() {
+    let plays = |bytes: &[u8]| {
+        let video = Video::read(&mut Cursor::new(bytes)).expect("a video");
+        assert_eq!(video.about().plays(), video.about().own_speed);
+        video.about().own_speed
+    };
+    for good in [Recipe::MP4.video(), Recipe::PHONE.video()] {
+        assert!(plays(&good));
+        // The end of each track's one edit. The third track is one nobody plays.
+        let starts = good.windows(4).enumerate().filter(|(_, w)| *w == b"elst");
+        let ends = starts.map(|(at, _)| {
+            let long = u32::from_be_bytes(*good[at - 4..].first_chunk().unwrap());
+            at - 4 + long as usize
+        });
+        let ends: Vec<usize> = ends.take(2).collect();
+        assert_eq!(ends.len(), 2);
+        for end in ends {
+            // Still, a little faster, half, double, and backwards.
+            for speed in [0, 0x1_0001, 0x8000, 0x2_0000, 0xFFFF_0000_u32] {
+                let mut video = good.clone();
+                video[end - 4..end].copy_from_slice(&speed.to_be_bytes());
+                assert!(!plays(&video), "{speed:#x} up to {end}");
+            }
+        }
+    }
+}
+
+/// What decodes it may do that in the app itself: only the usual reaches it.
+#[test]
+fn unusual_sound_doesnt_play() {
+    let sound = |bytes: &[u8]| {
+        let about = Video::read(&mut Cursor::new(bytes))
+            .expect("a video")
+            .about();
+        assert_eq!(about.plays(), about.sound != Sound::Other);
+        about.sound
+    };
+    for good in [Recipe::MP4.video(), Recipe::PHONE.video()] {
+        assert_eq!(sound(&good), Sound::Plain);
+        // AAC's own setup: two bytes for 48 kHz and two channels.
+        let setup = |to: &[u8]| changed(&good, b"\x05\x02\x11\x90", to);
+        for other in [
+            // Another kind, channels said in its first samples, more than there are.
+            &b"\x05\x02\x09\x90"[..],
+            b"\x05\x02\x11\x80",
+            b"\x05\x02\x11\xD8",
+        ] {
+            assert_eq!(sound(&setup(other)), Sound::Other, "{other:x?}");
+        }
+        // MP3, called AAC; and more channels than it has.
+        let mp3 = changed(&good, b"\x04\x11\x40\x15", b"\x04\x11\x6B\x15");
+        assert_eq!(sound(&mp3), Sound::Other);
+        let many = changed(
+            &good,
+            b"\0\x02\0\x10\0\0\0\0\xBB\x80",
+            b"\0\xFF\0\x10\0\0\0\0\xBB\x80",
+        );
+        assert_eq!(sound(&many), Sound::Other);
+    }
 }

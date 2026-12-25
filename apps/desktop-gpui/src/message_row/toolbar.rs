@@ -6,10 +6,9 @@
 //! docs/design/hover.md.
 
 use gpui::{
-    Anchor, ClickEvent, ClipboardItem, Context, Div, InteractiveElement, IntoElement,
-    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, div, point,
-    prelude::FluentBuilder as _, px,
+    ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement, MouseDownEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 
@@ -17,11 +16,12 @@ use super::model::{self, MoreAction, RowActions, Tool, ToolKey};
 use crate::composer::ComposeTarget;
 use crate::icons::Icon;
 use crate::reminders::menu::RemindAction;
+use crate::sections::Part;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
-use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
+use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 
 actions!(
     yapp_message,
@@ -38,49 +38,36 @@ actions!(
 /// The message list's own context: the keys work while it has focus.
 pub(crate) const LIST_CONTEXT: &str = "MessageList";
 
-/// The open More menu: on which row, in which pane, and where it floats: at the pointer
-/// after a right-click (`at`), else under More. Every opener says where, so a menu opened
-/// by keys never floats where an old right-click was.
+/// Whose More menu is open: which row's, in which pane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowMenu {
     pub local_id: i64,
     pub pane: ComposeTarget,
-    pub at: Option<Point<Pixels>>,
 }
 
 impl Shell {
     /// Whether row `local_id`'s More menu is open (it holds the bar shown).
     pub(crate) fn row_menu_open_on(&self, local_id: i64) -> bool {
-        self.row_menu.is_some_and(|m| m.local_id == local_id)
+        (self.row_menu.target()).is_some_and(|m| m.local_id == local_id)
     }
 
-    /// Where the More menu floats: at the pointer after a right-click, else under the More
-    /// button, right edges lined up.
-    fn place_row_menu(&self, built: Stateful<Div>) -> gpui::Div {
-        let at = self.row_menu.and_then(|m| m.at);
-        let (anchor, offset) = match at {
-            Some(_) => (Anchor::TopLeft, point(px(0.0), px(0.0))),
-            None => (Anchor::TopRight, point(px(0.0), px(4.0))),
-        };
-        div()
-            .absolute()
-            .top_full()
-            .right_0()
-            .child(menu::floating(built, anchor, offset, at))
-    }
-
-    /// Open row `local_id`'s More menu in `pane`: at the point `at`, or under More.
-    pub(crate) fn open_row_menu(
+    /// Call as `part` is about to be drawn: a row's menu there closes after it if the row
+    /// wasn't drawn (it scrolled out of sight, or was deleted), or it would keep the keys.
+    pub(crate) fn close_row_menu_unless_drawn(
         &mut self,
-        local_id: i64,
-        pane: ComposeTarget,
-        at: Option<Point<Pixels>>,
+        part: Part,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.row_menu = Some(RowMenu { local_id, pane, at });
-        self.row_menu_keys.opened(window, cx);
-        cx.notify();
+        if self.row_menu.target().map(|m| Part::of(m.pane)) != Some(part) {
+            return;
+        }
+        self.row_menu.to_be_drawn();
+        cx.defer_in(window, |this, window, cx| {
+            if this.row_menu.close_unseen(window, cx) {
+                cx.notify();
+            }
+        });
     }
 
     /// The message keys, on `pane`'s message list (`.on_action` on its element).
@@ -231,7 +218,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_row_menu(local_id, pane, Some(press.position), window, cx);
+        let target = RowMenu { local_id, pane };
+        self.row_menu.right_clicked(target, press, window, cx);
+        cx.notify();
     }
 
     /// The bar, top right of a row: drawn only while shown.
@@ -333,18 +322,17 @@ impl Shell {
                     .look(Look::open(open))
                     .build(&t)
                     .debug_selector(|| "More".to_owned())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        match this.row_menu_open_on(local_id) {
-                            true => this.row_menu = None,
-                            false => this.open_row_menu(local_id, pane, None, window, cx),
-                        }
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        let target = RowMenu { local_id, pane };
+                        this.row_menu.button_clicked(target, click, window, cx);
                         cx.notify();
                     })),
             )
             .when(open, |d| {
-                let built = menu.build(
-                    &self.row_menu_keys,
-                    |this: &mut Self| &mut this.row_menu_keys,
+                // At the pointer from a right-click; under More from More.
+                d.children(self.row_menu.render(
+                    menu,
+                    |this: &mut Self| &mut this.row_menu,
                     move |this, event, window, cx| {
                         cx.notify();
                         match event {
@@ -354,23 +342,17 @@ impl Shell {
                                 this.remind_unless_replied = !this.remind_unless_replied
                             }
                             MenuEvent::Chose(action) => {
-                                this.row_menu = None;
+                                this.row_menu.close(window, cx);
                                 this.run_more(action, pane, &row, window, cx)
                             }
-                            MenuEvent::Dismissed => {
-                                this.row_menu = None;
-                                if let Some(rows) = this.rows_focus(pane).cloned() {
-                                    window.focus(&rows, cx)
-                                }
+                            MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => {
+                                this.row_menu.close(window, cx);
                             }
-                            MenuEvent::PressedOutside(_) => this.row_menu = None,
                         }
                     },
                     &t,
                     cx,
-                );
-                // At the pointer from a right-click; under More from More.
-                d.child(self.place_row_menu(built))
+                ))
             })
     }
 }
