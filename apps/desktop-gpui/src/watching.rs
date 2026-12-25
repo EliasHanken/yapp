@@ -416,6 +416,10 @@ impl Shell {
         let c = t.colors;
         let title = self.share_title(tile);
         let user = tile.user;
+        let out = crate::pop_out::Target::Share(user);
+        if self.popped_out(out) {
+            return self.render_popped_out(out, &title, (width, height), cx);
+        }
         let frame = div()
             .id(SharedString::from(format!("share-{user}")))
             .relative()
@@ -493,6 +497,20 @@ impl Shell {
                                 },
                             )),
                         )
+                        .children(self.can_pop_out(out).then(|| {
+                            icon_button(
+                                SharedString::from(format!("share-pop-out-{user}")),
+                                Icon::OpenExternally,
+                                "Pop out",
+                                &t,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pop_out(out, cx)
+                                },
+                            ))
+                        }))
                         .child(
                             icon_button(
                                 SharedString::from(format!("share-stop-watching-{user}")),

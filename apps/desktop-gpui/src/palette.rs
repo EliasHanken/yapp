@@ -66,6 +66,11 @@ pub enum Command {
     StopEverything,
     /// Fold the open call away, or show it again.
     FoldCall,
+    /// A tile of your call into a small window over other apps: what fills the main
+    /// area, else the next one that isn't out yet.
+    PopOut,
+    /// Every popped-out tile back into the call.
+    PutBack,
     StartRoom,
     StartPrivateRoom,
     Status(Presence),
@@ -82,7 +87,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 54] = [
+    pub(crate) const ALL: [Command; 56] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -123,6 +128,8 @@ impl Command {
         Command::StopTerminal,
         Command::StopEverything,
         Command::FoldCall,
+        Command::PopOut,
+        Command::PutBack,
         Command::StartRoom,
         Command::StartPrivateRoom,
         Command::Status(Presence::Online),
@@ -182,6 +189,8 @@ impl Command {
             Command::StopTerminal => "Stop sharing your terminal",
             Command::StopEverything => "Stop everything you're sending",
             Command::FoldCall => "Fold the call away, or show it again",
+            Command::PopOut => "Pop out a tile of the call",
+            Command::PutBack => "Put popped-out tiles back",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
             Command::Status(Presence::Online) => "Status: online",
@@ -244,6 +253,10 @@ impl Command {
             Command::StopTerminal => "shell console yapp-term end",
             Command::StopEverything => "camera screen share terminal end private privacy",
             Command::FoldCall => "hide stage smaller strip unfold",
+            Command::PopOut => {
+                "float window over game always on top picture in picture pip camera share"
+            }
+            Command::PutBack => "pop out float window close picture in picture pip",
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
             Command::Status(Presence::Online) => "available back here",
@@ -305,6 +318,8 @@ impl Command {
             | Command::CaptureScreen
             | Command::Camera
             | Command::FoldCall
+            | Command::PopOut
+            | Command::PutBack
             | Command::StartRoom
             | Command::StartPrivateRoom
             | Command::Status(_)
@@ -356,6 +371,8 @@ impl Command {
             Command::StopTerminal => Icon::TerminalShared,
             Command::StopEverything => Icon::StopSharing,
             Command::FoldCall => Icon::FoldCall,
+            Command::PopOut => Icon::OpenExternally,
+            Command::PutBack => Icon::PutBack,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
             Command::Status(_) => Icon::Profile,
@@ -401,6 +418,8 @@ impl Command {
                 here.sharing || here.terminal_runs || Command::TurnCameraOff.fits(here)
             }
             Command::FoldCall => here.call_open,
+            Command::PopOut => here.can_pop_out,
+            Command::PutBack => here.popped_out,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,
             Command::Friends | Command::AddFriend => here.friends,

@@ -38,6 +38,9 @@ pub struct Here {
     pub terminal_runs: bool,
     /// The call you're in is open on screen.
     pub call_open: bool,
+    /// A tile of your call could be popped out now, and one is out.
+    pub can_pop_out: bool,
+    pub popped_out: bool,
     /// This app takes a picture of part of the screen.
     pub capture: bool,
     /// What the server has.
@@ -82,6 +85,8 @@ impl Shell {
             camera_now: self.camera_action(crate::camera::camera_shown()),
             terminal_runs: self.terminal_runs(),
             call_open: self.call_in_view(),
+            can_pop_out: self.next_to_pop_out().is_some(),
+            popped_out: self.any_popped_out(),
             capture: crate::quick_capture::available(cx),
             friends: client.server_has_friends(),
             requests: client.server_has_dm_requests(),

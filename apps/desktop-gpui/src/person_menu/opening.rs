@@ -18,6 +18,7 @@ use super::{
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
 use crate::person_volume::volume_actions;
+use crate::pop_out::Target;
 use crate::profile_card::Opener;
 use crate::sections::Part;
 use crate::shell::Shell;
@@ -235,6 +236,8 @@ impl Shell {
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Call => self.call_person(&user, cx),
+            PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
+            PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
@@ -461,6 +464,7 @@ impl Shell {
             actions.extend(talk.join.is_none().then_some(mute));
         }
         actions.extend(self.sounds_action(user.id));
+        actions.extend(self.pop_out_action(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);

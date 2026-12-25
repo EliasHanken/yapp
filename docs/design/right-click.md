@@ -93,6 +93,7 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
+| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`); a share's tile has a Pop out button until tiles get menus of their own |
 | | Focus on their screen share | everyone, while they share | A press on the share's tile does it |
 | Danger | Move to ✅ (a voice room) | who may move people | |
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |

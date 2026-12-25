@@ -495,6 +495,15 @@ impl Shell {
             if let Some(delay) = delay {
                 label.push_str(&format!(", {}", delay.figure.words()));
             }
+            let out = crate::pop_out::Target::Person(state.user_id);
+            if self.popped_out(out) {
+                let place = match cameras.contains(&state.user_id) {
+                    true => size.picture(),
+                    false => size.around_face(),
+                };
+                tiles.push(self.render_popped_out(out, &person.display_name, place, cx));
+                continue;
+            }
             if cameras.contains(&state.user_id) {
                 tiles.push(self.render_camera_tile(person, state, level, label, delay, size, cx));
                 continue;

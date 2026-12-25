@@ -157,6 +157,7 @@ mod person_volume;
 mod pins;
 mod play;
 mod poll_card;
+mod pop_out;
 mod popover;
 mod presence_choice;
 mod profile_card;
@@ -343,6 +344,8 @@ pub fn run() {
         flags::register(cx);
         keys::bind_keys(cx);
         install_quick_capture(cx);
+        #[cfg(target_os = "macos")]
+        pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),
