@@ -6,9 +6,12 @@
 //! then it sends each event as `event` and waits for the bot's `ack` before sending the
 //! next in the same lane. Events not acked are sent again, the same `delivery_id`, after
 //! a reconnect.
+//!
+//! `panel.watching` is no event: it says how things are now, isn't acked, and is never kept
+//! for later.
 
 use serde::{Deserialize, Serialize};
-use yapp_domain::{AppId, DeliveryId, InstallationId, WorkspaceId};
+use yapp_domain::{AppId, ChannelId, DeliveryId, InstallationId, WorkspaceId};
 
 use crate::events::EventEnvelope;
 use crate::gateway::DecodeError;
@@ -57,6 +60,16 @@ pub enum BotServerFrame {
     },
     /// An event; answer with an `ack` naming its `delivery_id`.
     Event { event: Box<EventEnvelope> },
+    /// Somebody looks at this live sheet of the bot's panel now, or nobody does any more
+    /// ([`crate::live_lines`]): never who, or how many. A new connection hears of each sheet
+    /// that somebody looks at.
+    #[serde(rename = "panel.watching")]
+    Watching {
+        channel_id: ChannelId,
+        panel_id: String,
+        sheet: String,
+        on: bool,
+    },
     /// A frame a newer server sends: skipped. Never sent.
     #[serde(other)]
     Unknown,

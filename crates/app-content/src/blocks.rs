@@ -1,6 +1,8 @@
 //! Every block a panel's page may hold, its fields, and what each is for: the one table
 //! behind [`crate::page`], the JSON [`crate::schema`] and the [`crate::guide`] for people's own AIs.
 
+pub(crate) mod lines;
+
 use yapp_protocol::panels::{RowIcon, RowTone};
 
 use crate::text::LABEL_CHARS;
@@ -34,6 +36,8 @@ pub struct Field {
     pub says: &'static str,
     /// What people call it elsewhere.
     pub also: &'static [&'static str],
+    /// It's read, and neither the schema, the guide nor a problem names it: no app shows it yet.
+    pub unsaid: bool,
 }
 
 /// What becomes of a field whose words have nothing in them.
@@ -58,6 +62,8 @@ pub enum Holds {
     Name,
     /// A whole number, from and to.
     Number(u32, u32),
+    /// Yes or no.
+    YesOrNo,
     /// A moment with its zone, as in RFC 3339.
     Time,
     /// A person's id.
@@ -74,6 +80,10 @@ pub enum Holds {
     Each(&'static [Field]),
     /// One thing with these fields.
     One(&'static [Field]),
+    /// Lines of letters of one width, each words or a thing with these fields.
+    Lines(&'static [Field]),
+    /// The words of such a line, some in a colour.
+    Runs,
 }
 
 impl Field {
@@ -85,6 +95,7 @@ impl Field {
             empty: Empty::Gone,
             says,
             also: &[],
+            unsaid: false,
         }
     }
 
@@ -101,6 +112,13 @@ impl Field {
 
     const fn also(self, also: &'static [&'static str]) -> Self {
         Field { also, ..self }
+    }
+
+    const fn unsaid(self) -> Self {
+        Field {
+            unsaid: true,
+            ..self
+        }
     }
 }
 
@@ -289,6 +307,7 @@ pub const BLOCKS: &[Block] = &[
         ]}"#,
         also: &["table", "grid", "leaderboard", "status"],
     },
+    lines::BLOCK,
     Block {
         kind: "list",
         says: "Blocks one under another, further in. A list may hold one more list.",

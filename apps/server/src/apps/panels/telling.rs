@@ -18,6 +18,7 @@ use yapp_domain::{AppId, ChannelId, InstallationId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::panels::PanelGone;
 
+use super::live_lines::{self, look_again};
 use super::lookers::Place;
 use super::rounds::News;
 use super::{BY_KEEPER, OF_APP, OF_BOTS, OF_INSTALLATION, Placed, Row, placed};
@@ -65,6 +66,7 @@ async fn read(state: &AppState, whose: Whose) -> Result<Vec<Placed>, AppError> {
 /// Tell those who see `panels`, or did, that they changed: with why, where one is gone.
 /// Returns at once.
 pub fn tell(state: &AppState, panels: &[Placed]) {
+    look_again(state, panels.iter().map(Placed::place));
     let mut shown: BTreeMap<ChannelId, News> = BTreeMap::new();
     for panel in panels {
         match (panel.trying, panel.added_by) {
@@ -114,6 +116,7 @@ fn tell_everyone(state: &AppState, channel: ChannelId, news: News) {
 /// [`tell`] of `panels` that are gone, for this reason.
 pub fn tell_gone(state: &AppState, mut panels: Vec<Placed>, why: PanelGone) {
     for panel in &mut panels {
+        live_lines::gone(state, panel);
         panel.why = Some(why);
     }
     tell(state, &panels);
@@ -122,6 +125,8 @@ pub fn tell_gone(state: &AppState, mut panels: Vec<Placed>, why: PanelGone) {
 /// The panel at `place` has another page than before: those who look are told, now or once
 /// they may be again. Returns at once.
 pub(super) fn page_changed(state: &AppState, place: Place) {
+    // It may not have the live sheet any more that someone looks at.
+    look_again(state, [place.clone()]);
     let every = state.config.panel_told_every;
     let Some(wait) = state.panel_lookers.changed(&place, Instant::now(), every) else {
         return;
