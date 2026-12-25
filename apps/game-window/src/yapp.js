@@ -1,0 +1,56 @@
+// `yapp`: all a game's page has to say something and to hear something. YAPP puts this into
+// every page before the page's own scripts run. What it posts is checked in the window, word
+// by word: whatever a page changes in here, it changes for itself alone.
+(() => {
+  const door = window.webkit?.messageHandlers?.yapp;
+  if (!door) return;
+  const post = (said) => door.postMessage(JSON.stringify(said));
+  const ears = [];
+  // What arrives before the page listens. The window holds nearly all of it back itself; this
+  // is for what was already on its way. More than a megabyte is let go, and the page is told.
+  let early = [], room = 1 << 20, missed = false;
+
+  const give = (m, from) => {
+    for (const ear of ears) {
+      try { ear(m, from); } catch (error) { console.error(error); }
+    }
+  };
+  const take = (text) => {
+    const heard = JSON.parse(text);
+    if (heard === "missed") {
+      // Something that was meant for this page is gone. It hears so, and comes in afresh.
+      give({ missed: true }, "yapp");
+      return post("afresh");
+    }
+    const { from, m } = heard.say ?? heard.now;
+    give(m, from === "program" ? from : from.seat);
+  };
+  const arrives = (text) => {
+    if (ears.length) return take(text);
+    if (missed) return;
+    room -= text.length;
+    if (room >= 0) return void early.push(text);
+    early = [];
+    missed = true;
+  };
+
+  Object.defineProperty(window, "__yapp", { value: (text) => { arrives(String(text)); } });
+  Object.defineProperty(window, "yapp", { value: Object.freeze({
+    // Arrives, in order. `to`: "all" at the table, "program", "lead", or a seat's number.
+    say: (m, to = "all") => post({ say: { to: typeof to === "number" ? { seat: to } : to, m } }),
+    // Only the newest counts: where I stand now.
+    now: (m) => post({ now: { m } }),
+    // `ear(message, from)`: from a seat's number, "program", or "yapp" for a word of YAPP's own.
+    // What came before the first `hear` waited, and comes first.
+    hear: (ear) => {
+      if (typeof ear !== "function") throw new TypeError("yapp.hear takes a function");
+      ears.push(ear);
+      if (ears.length > 1) return;
+      if (missed) take('"missed"');
+      missed = false;
+      for (const text of early.splice(0)) take(text);
+      post("listens");
+    },
+  }) });
+  post("begins");
+})();

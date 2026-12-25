@@ -226,7 +226,7 @@ impl ToPage {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Ask, LONGEST_ASK};
+    use super::super::Ask;
     use super::*;
 
     const PLACE: Place = Place {
@@ -288,7 +288,7 @@ mod tests {
         ];
         for ask in all.map(Ask::Page).into_iter().chain([Ask::In(PLACE)]) {
             let line = ask.to_string();
-            assert!(!line.contains('\n') && line.len() < LONGEST_ASK, "{line}");
+            assert!(!line.contains('\n') && line.len() < 1024, "{line}");
             assert_eq!(line.parse(), Ok(ask), "{line}");
         }
     }
