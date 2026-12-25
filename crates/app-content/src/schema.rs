@@ -1,0 +1,106 @@
+//! The JSON Schema of a panel's page, from the [table](crate::blocks): for editors and AIs that
+//! take one. It's kept in `panel-page.schema.json`.
+//!
+//! It says what's worth writing, so it's stricter than [`crate::page`] about words that would be
+//! mended, and knows less: totals over the whole page, and names used twice, only the check sees.
+
+use serde_json::{Map, Value, json};
+
+use crate::blocks::{self, BLOCKS, Block, Field, Holds};
+use crate::text::{CUSTOM_ID_CHARS, TEXT_CHARS};
+use crate::tree::{PEOPLE, ROWS};
+
+/// The schema of `{"content": [...], "fresh_for": ...}`.
+pub fn page() -> Value {
+    let mut page = object(blocks::PAGE, None);
+    page["$schema"] = "https://json-schema.org/draft/2020-12/schema".into();
+    page["title"] = "A panel's page in YAPP".into();
+    let all: Vec<Value> = BLOCKS.iter().map(|b| to(b.kind)).collect();
+    let mut defs: Map<String, Value> = BLOCKS
+        .iter()
+        .map(|b| (b.kind.to_owned(), block(b)))
+        .collect();
+    let in_list = (BLOCKS.iter()).filter(|b| b.kind != "rows");
+    let in_list: Vec<Value> = in_list.map(|b| to(b.kind)).collect();
+    defs.insert(ANY.into(), json!({ "oneOf": all }));
+    defs.insert(IN_LIST.into(), json!({ "oneOf": in_list }));
+    page["$defs"] = defs.into();
+    page
+}
+
+/// Any block, and any that may stand in a list.
+const ANY: &str = "block";
+const IN_LIST: &str = "block_in_list";
+
+fn to(def: &str) -> Value {
+    json!({ "$ref": format!("#/$defs/{def}") })
+}
+
+fn block(block: &Block) -> Value {
+    let mut said = object(block.fields, Some(block.kind));
+    said["description"] = block.says.into();
+    match block.kind {
+        "rows" => {
+            let rows = &mut said["properties"]["rows"];
+            rows["maxItems"] = ROWS.into();
+            rows["items"]["anyOf"] = json!([{ "required": ["title"] }, { "required": ["person"] }]);
+        }
+        "list" => said["properties"]["items"]["items"] = to(IN_LIST),
+        "people" => {
+            said["properties"]["ids"]["minItems"] = 1.into();
+            said["properties"]["ids"]["maxItems"] = PEOPLE.into();
+        }
+        _ => {}
+    }
+    said
+}
+
+/// Something with these `fields` and no others, and a `type` if it's a block.
+fn object(fields: &[Field], kind: Option<&str>) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    if let Some(kind) = kind {
+        properties.insert("type".into(), json!({ "const": kind }));
+        required.push("type");
+    }
+    for field in fields {
+        let mut said = holds(&field.holds);
+        said["description"] = field.says.into();
+        properties.insert(field.name.into(), said);
+        if field.required {
+            required.push(field.name);
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+fn holds(holds: &Holds) -> Value {
+    match holds {
+        Holds::Line(most) => json!({ "type": "string", "minLength": 1, "maxLength": most }),
+        Holds::Paragraph => json!({ "type": "string", "minLength": 1, "maxLength": TEXT_CHARS }),
+        Holds::Name => {
+            json!({ "type": "string", "pattern": format!("^[!-~]{{1,{CUSTOM_ID_CHARS}}}$") })
+        }
+        Holds::Number(least, most) => {
+            json!({ "type": "integer", "minimum": least, "maximum": most })
+        }
+        Holds::Time => json!({ "type": "string", "format": "date-time" }),
+        Holds::Person | Holds::Channel => json!({ "type": "string", "format": "uuid" }),
+        Holds::People => json!({
+            "type": "array",
+            "items": { "type": "string", "format": "uuid" },
+            "uniqueItems": true,
+        }),
+        Holds::Word(words) => json!({ "enum": words }),
+        Holds::Blocks => json!({ "type": "array", "items": to(ANY) }),
+        Holds::Each(fields) => {
+            json!({ "type": "array", "minItems": 1, "items": object(fields, None) })
+        }
+        Holds::One(fields) => object(fields, None),
+    }
+}

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use time::macros::datetime;
-use yapp_protocol::making::MadePanelResponse;
+use yapp_protocol::making::{MadePanelResponse, PanelGuideResponse};
 
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
@@ -56,6 +56,9 @@ impl Server {
             }
             ("POST", Some("link")) => serde_json::to_string(&a_code("QQQQ-2222")),
             ("GET", Some("link")) => serde_json::to_string(&*self.link.lock().unwrap()),
+            ("GET", Some("panel-guide")) => serde_json::to_string(&PanelGuideResponse {
+                text: "# Make a panel".into(),
+            }),
             _ => return (500, String::new()),
         };
         (200, said.unwrap())
@@ -268,6 +271,32 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     assert_eq!(*opened.lock().unwrap(), ["panel"]);
 }
 
+/// The panel's name and its kind of computer are in what's copied, and the server isn't told.
+#[gpui::test]
+fn what_an_ai_needs_is_copied_with_the_panels_name_in_it(cx: &mut TestAppContext) {
+    let mut o = open(cx, Server::default(), |here, cx| {
+        Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
+    });
+    let system = |o: &mut Opened<'_>, system| {
+        o.page.update(o.cx, |page, cx| {
+            page.system = system;
+            cx.notify();
+        });
+    };
+    system(&mut o, System::Windows);
+    o.press("Copy for your AI");
+    o.comes_to_say("Copied");
+    let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    let copied = copied.expect("a text");
+    assert!(copied.starts_with("# Make a panel\n\n## This panel"));
+    assert!(copied.contains("\"Thursday\"") && copied.contains("Windows"));
+    assert_eq!(o.server.asked("GET", "/v1/apps/panel-guide"), [""]);
+
+    // For another computer it's another text.
+    system(&mut o, System::Linux);
+    assert!(o.says("Copy for your AI"));
+}
+
 #[gpui::test]
 fn a_no_is_said_and_what_was_typed_stays(cx: &mut TestAppContext) {
     let refuses = Some((403, r#"{"error":{"code":"forbidden","message":"-"}}"#));
@@ -330,6 +359,7 @@ fn what_became_of_the_code() {
         name: "Thursday".into(),
         code: code.map(a_code),
         copied: false,
+        briefed: None,
         link: Some(AppLinkDto {
             code_runs_out_at: waits,
             computer,

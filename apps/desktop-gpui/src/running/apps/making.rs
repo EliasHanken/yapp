@@ -27,6 +27,7 @@ use crate::shell::input_colors;
 use crate::text_input::{Changed, Submit, TextInput};
 use crate::theme::Theme;
 
+mod brief;
 mod line;
 #[cfg(test)]
 mod tests;
@@ -90,6 +91,8 @@ struct Start {
     code: Option<LinkCodeDto>,
     /// The line was copied.
     copied: bool,
+    /// What your AI needs was copied, for this kind of computer.
+    briefed: Option<System>,
     /// How the linking goes, once the server said.
     link: Option<AppLinkDto>,
     /// How asking about it went last.
@@ -222,6 +225,7 @@ impl Making {
             name,
             code: None,
             copied: false,
+            briefed: None,
             link: None,
             asked: Asked::Fine,
             watching: None,
@@ -329,6 +333,7 @@ impl Making {
                     name,
                     code: None,
                     copied: false,
+                    briefed: None,
                     link: Some(AppLinkDto {
                         panel: Some(panel),
                         ..AppLinkDto::default()
@@ -374,6 +379,33 @@ impl Making {
             },
             cx,
         );
+    }
+
+    /// Copy what your AI needs to write it.
+    fn brief(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self.ask(
+            async move { client.panel_guide().await },
+            |this, guide, cx| {
+                let Step::Start(start) = &this.step else {
+                    return;
+                };
+                let system = this.system;
+                let place = this.place_of(start);
+                let text = brief::for_an_ai(&guide.text, &start.name, place.as_deref(), system);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                if let Step::Start(start) = &mut this.step {
+                    start.briefed = Some(system);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The channel its panel is in, as it's said.
+    fn place_of(&self, start: &Start) -> Option<String> {
+        let there = start.link.as_ref()?.panel.as_ref()?;
+        self.name_of(there.channel_id)
     }
 
     fn copy_line(&mut self, cx: &mut Context<Self>) {
