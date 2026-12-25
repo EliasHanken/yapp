@@ -3,14 +3,16 @@
 
 use gpui::{Bounds, Pixels, TestAppContext, px, size};
 use time::OffsetDateTime;
+use yapp_client_core::cache::DirectView;
 use yapp_client_core::call::YourCamera;
-use yapp_domain::{ChannelId, ChannelMedium, Role, TerminalId, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Role, Seq, TerminalId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
 use yapp_protocol::terminal::TerminalShareDto;
 
 use super::tile_size::{Grid, STAGE_MIN};
-use crate::shell_fixture::{Opened, open, workspace};
+use crate::a11y_tree::tree;
+use crate::shell_fixture::{Opened, open, person, workspace};
 
 /// Narrow and wide windows, low and high ones.
 fn windows() -> impl Iterator<Item = [f32; 2]> {
@@ -338,4 +340,36 @@ fn a_crowd_starts_at_the_top_also_when_it_doesnt_fit(cx: &mut TestAppContext) {
             people.len()
         );
     }
+}
+
+/// Whoever your call rings is there in words where there's room, else as a sign.
+#[gpui::test]
+fn someone_being_called_has_a_sign_where_the_words_dont_fit(cx: &mut TestAppContext) {
+    let (mut o, _, _) = in_a_call_of(cx, 1);
+    let dm = ChannelId::new();
+    o.shell(|s, _, cx| {
+        s.directs = vec![DirectView {
+            id: dm,
+            others: vec![person("Mira")],
+            latest_seq: Seq::ZERO,
+            unread: 0,
+            muted: false,
+            muted_until: None,
+        }];
+        let yours = seat(dm, s.client.user_id());
+        s.client.pretend_in_call(dm, vec![yours], YourCamera::Off);
+        s.ring_clock.started(dm, std::time::Instant::now());
+        s.select_channel(dm, cx);
+    });
+    resize(&mut o, [1200.0, 1000.0]);
+    let said = tree(o.cx);
+    assert!(
+        said.nodes
+            .iter()
+            .any(|n| n.label.as_deref() == Some("Mira, Ringing…"))
+    );
+    assert_eq!(o.cx.debug_bounds("coming-in"), None, "it says so in words");
+    resize(&mut o, [560.0, 400.0]);
+    let (sign, tiles) = (bounds(&mut o, "coming-in"), bounds(&mut o, "stage-tiles"));
+    assert!(tiles.contains(&sign.center()), "{sign:?} in {tiles:?}");
 }

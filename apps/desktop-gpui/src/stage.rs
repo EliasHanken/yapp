@@ -226,6 +226,7 @@ fn sign_size(size: TileSize) -> f32 {
 fn coming_in(high: f32, t: &Theme) -> AnyElement {
     let dot = || div().size(px(high / 4.0)).rounded_full().bg(t.colors.muted);
     div()
+        .debug_selector(|| "coming-in".into())
         .flex_none()
         .h(px(high))
         .flex()

@@ -100,6 +100,8 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
 | | Disconnect… ✅ | who may disconnect people | Asks |
 
+From their tile or face on the stage, the menu ends with a line that isn't an action ✅: how long their voice takes to reach you and how good the connection is ("60 ms, a good connection"), or your round trip on your own.
+
 Your own share, while you've hidden it from yourself, stays on the stage as a grey tile. Right-click on it, or the Menu key: ✅ Show · ✅ Stop sharing, the same two as its buttons.
 
 ## Person (sidebar, member list, a message's name or avatar)

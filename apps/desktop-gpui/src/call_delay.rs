@@ -439,7 +439,9 @@ pub(crate) fn render_sign(
     high: f32,
     t: &Theme,
 ) -> Option<AnyElement> {
-    let signal = signal(connection.sign?);
+    let (signal, c) = (signal(connection.sign?), t.colors);
+    // Seen on the label too: how many are out is what tells a poor one from a weak one.
+    let out = c.muted.opacity(0.4);
     let id = format!("{place}-{user}");
     let sign = div()
         .id(SharedString::from(id.clone()))
@@ -449,7 +451,7 @@ pub(crate) fn render_sign(
         .items_end()
         .gap(px(1.5))
         .tooltip(Tooltip::builder(connection.hover(), *t))
-        .children(signal_bars(signal, high, t.colors));
+        .children(signal_bars(signal, high, out, &c));
     Some(sign.into_any_element())
 }
 
