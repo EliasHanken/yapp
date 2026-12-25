@@ -10,7 +10,7 @@ use time::macros::offset;
 use yapp_bot::{Bot, BotToken, Client};
 use yapp_domain::InstallationId;
 use yapp_lab::api::{Api, Session};
-use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk};
+use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk, command, installation};
 use yapp_lab::seed::{channel_named, community, password, seed, words};
 use yapp_lab::story::{Now, Story};
 use yapp_protocol::apps::{InstallAppResponse, ManifestUpload, RegisterAppResponse};
@@ -152,6 +152,16 @@ impl Shown<'_> {
     }
 
     async fn press(&self, me: &Session, button: &str, row: Option<&str>) {
+        self.try_press(me, button, row).await.unwrap();
+    }
+
+    /// As people do. The second comes too late if the page has changed by then, and that's fine.
+    async fn press_twice(&self, me: &Session, button: &str, row: Option<&str>) {
+        self.press(me, button, row).await;
+        let _ = self.try_press(me, button, row).await;
+    }
+
+    async fn try_press(&self, me: &Session, button: &str, row: Option<&str>) -> anyhow::Result<()> {
         let ask = InteractRequest::WidgetButton {
             installation_id: self.app,
             widget_id: self.panel.to_owned(),
@@ -159,7 +169,7 @@ impl Shown<'_> {
             row: row.map(str::to_owned),
         };
         let path = ["v1", "channels", &self.channel, "interactions"];
-        me.send(Method::POST, &path, Some(&ask)).await.unwrap();
+        me.send(Method::POST, &path, Some(&ask)).await.map(drop)
     }
 }
 
@@ -174,13 +184,13 @@ async fn mission_control_counts_when_the_whole_crew_says_go(pool: PgPool) {
     let (juno, emeka) = (place.person("juno").await, place.person("emeka").await);
 
     mission.says(&juno, "engines", "Nobody yet").await;
-    mission.press(&emeka, "say", Some("engines")).await;
+    mission.press(&emeka, "go", Some("engines")).await;
     let engines = mission.says(&juno, "engines", "Go").await;
     assert_eq!(engines.person, Some(emeka.user));
     // Juno can't speak for Emeka, and has the others.
-    mission.press(&juno, "say", Some("engines")).await;
+    mission.press(&juno, "no-go", Some("engines")).await;
     for station in ["guidance", "weather", "parachute"] {
-        mission.press(&juno, "say", Some(station)).await;
+        mission.press(&juno, "go", Some(station)).await;
         mission.says(&juno, station, "Go").await;
     }
     let engines = mission.says(&juno, "engines", "Go").await;
@@ -201,7 +211,8 @@ async fn the_workshop_switches_and_the_build_line_ships(pool: PgPool) {
     let hana = place.person("hana").await;
 
     workshop.says(&hana, "work-light", "Off").await;
-    workshop.press(&hana, "switch", Some("work-light")).await;
+    let light = Some("work-light");
+    workshop.press_twice(&hana, "on", light).await;
     workshop.says(&hana, "work-light", "On").await;
     workshop.press(&hana, "print", Some("printer")).await;
     workshop.says(&hana, "signal", "Blue").await;
@@ -234,6 +245,16 @@ async fn the_front_desk_keeps_what_people_need(pool: PgPool) {
     let bot = yapp_front_desk::bot(client);
     let app = "dev.yapp.front-desk";
     let desk = place.run(id, app, bot, "front-desk", "requests").await;
+    // Where the list isn't, nothing is written down that nobody would see.
+    let owner = place.person(&place.story.owner().name).await;
+    let home = community(&owner, &place.story).await.unwrap().unwrap();
+    let installed = installation(&owner, &home.id.to_string(), app).await;
+    let installed = installed.unwrap();
+    let elsewhere = channel_named(&owner, &place.story, "design").await.unwrap();
+    let elsewhere = elsewhere.to_string();
+    command(&owner, &installed, &elsewhere, "request", "A lost wish")
+        .await
+        .unwrap();
     let asked = ask_the_front_desk(&desk.place.address, &place.story).await;
     assert_eq!(asked.unwrap(), 4);
     let noor = place.person("noor").await;
@@ -245,16 +266,26 @@ async fn the_front_desk_keeps_what_people_need(pool: PgPool) {
         "{asked:?}"
     );
 
-    desk.press(&noor, "press", Some("1")).await;
-    // Hers now, and hers to end.
+    // Theirs, and not done.
+    desk.press_twice(&noor, "take", Some("1")).await;
+    // Theirs now, and theirs to end.
     let taken = async {
         while !(desk.rows(&noor).await.iter()).any(|r| r.id == "1" && r.person == Some(noor.user)) {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
     tokio::time::timeout(SOON, taken).await.unwrap();
-    desk.press(&noor, "press", Some("1")).await;
+    desk.press(&noor, "done", Some("1")).await;
     desk.says(&noor, "done", "1").await;
+
+    add_panels(&place.address, &place.story, app, "design")
+        .await
+        .unwrap();
+    let design = Shown {
+        channel: elsewhere,
+        ..desk
+    };
+    design.says(&owner, "oldest", "Nobody").await;
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

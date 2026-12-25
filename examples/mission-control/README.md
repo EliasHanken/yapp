@@ -24,9 +24,9 @@ Then, in a channel: Details, Panels, Add a panel, **Mission control**.
 
 ## Make it yours
 
-Copy the folder and tell your AI what to change: "make it a submarine", "add a station for the
-band", "it should fly for two minutes". The stations are the list at the top of `flight.rs` and
-the flight is the table under it.
+[Copy it](../README.md#make-one-yours) and tell your AI what to change: "make it a submarine", "add
+a station for the band", "it should fly for two minutes". The stations are the list at the top of
+`flight.rs` and the flight is the table under it.
 
 A bot's panels get 18 new pages a minute in all, so a flight has a slower page the higher it is
 (`Flight::next_page`).

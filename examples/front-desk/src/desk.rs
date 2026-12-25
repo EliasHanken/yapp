@@ -30,11 +30,10 @@ pub struct Request {
 }
 
 /// What a press came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pressed {
-    Taken,
-    /// Done: what it was, and who asked.
-    Done(String, UserId),
+    /// As they wanted it.
+    Fine,
     /// Another has it.
     Theirs,
     /// It isn't on the list any more.
@@ -58,28 +57,33 @@ impl Desk {
         Some(self.last_number)
     }
 
-    /// `who` pressed at request `number`: they take it, or it's done if they had it.
-    pub fn press(&mut self, number: &str, who: UserId) -> Pressed {
-        let found = self
-            .open
-            .iter()
-            .position(|r| r.number.to_string() == number);
-        let Some(place) = found else {
+    /// `who` takes request `number`. Theirs already is fine too: people press twice.
+    pub fn take(&mut self, number: &str, who: UserId) -> Pressed {
+        let Some(place) = self.place(number) else {
             return Pressed::Gone;
         };
-        let request = &mut self.open[place];
-        match request.taken {
-            None => {
-                request.taken = Some(who);
-                Pressed::Taken
-            }
-            Some(taken) if taken == who => {
-                let request = self.open.remove(place);
-                self.done += 1;
-                Pressed::Done(request.what, request.by)
-            }
-            Some(_) => Pressed::Theirs,
+        match *self.open[place].taken.get_or_insert(who) == who {
+            true => Pressed::Fine,
+            false => Pressed::Theirs,
         }
+    }
+
+    /// `who` is done with request `number`, which they took.
+    pub fn finish(&mut self, number: &str, who: UserId) -> Pressed {
+        let Some(place) = self.place(number) else {
+            return Pressed::Gone;
+        };
+        if self.open[place].taken != Some(who) {
+            return Pressed::Theirs;
+        }
+        self.open.remove(place);
+        self.done += 1;
+        Pressed::Fine
+    }
+
+    fn place(&self, number: &str) -> Option<usize> {
+        let mut open = self.open.iter();
+        open.position(|r| r.number.to_string() == number)
     }
 
     /// Those nobody took yet.
@@ -123,10 +127,14 @@ mod tests {
         let (ada, ben, cleo) = (UserId::new(), UserId::new(), UserId::new());
         let mut desk = Desk::default();
         assert_eq!(desk.ask("A key", ada, NOON), Some(1));
-        assert_eq!(desk.press("1", ben), Pressed::Taken);
-        assert_eq!(desk.press("1", cleo), Pressed::Theirs);
-        assert_eq!(desk.press("1", ben), Pressed::Done("A key".into(), ada));
-        assert_eq!(desk.press("1", ben), Pressed::Gone);
+        assert_eq!(desk.take("1", ben), Pressed::Fine);
+        assert_eq!(desk.take("1", cleo), Pressed::Theirs);
+        assert_eq!(desk.finish("1", cleo), Pressed::Theirs);
+        // Pressed twice it's still theirs, and not done.
+        assert_eq!(desk.take("1", ben), Pressed::Fine);
+        assert_eq!((desk.open.len(), desk.done), (1, 0));
+        assert_eq!(desk.finish("1", ben), Pressed::Fine);
+        assert_eq!(desk.finish("1", ben), Pressed::Gone);
         assert_eq!((desk.open.len(), desk.done), (0, 1));
         // A number is never used again.
         assert_eq!(desk.ask("Another", ada, NOON), Some(2));
@@ -140,7 +148,7 @@ mod tests {
         desk.ask("Old", who, NOON);
         desk.ask("New", who, NOON + Duration::hours(2));
         assert_eq!(desk.oldest(), Some(NOON));
-        desk.press("1", who);
+        desk.take("1", who);
         assert_eq!(desk.oldest(), Some(NOON + Duration::hours(2)));
     }
 

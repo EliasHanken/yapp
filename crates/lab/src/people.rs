@@ -141,7 +141,7 @@ const HABITS: [Habit; 4] = [
         app: "dev.yapp.workshop",
         channel: "workshop",
         people: &["hana"],
-        next: |seen| after(seen, 180, "print"),
+        next: |seen| after(seen, 1_200, "print"),
     },
     Habit {
         story: "dev",
@@ -162,13 +162,14 @@ const HABITS: [Habit; 4] = [
 /// Once somebody who isn't crew has a station, the crew takes the free ones, one a beat.
 fn say_go(seen: &Seen) -> Option<Press<'_>> {
     let taken = |row: &&PanelRow| row.person.is_some_and(|who| !seen.crew.contains(&who));
-    let asked = seen.rows.iter().filter(|r| button(r) == Some("say"));
+    let asked = seen.rows.iter();
+    let asked = asked.filter(|r| matches!(button(r), Some("go" | "no-go")));
     asked.clone().find(taken)?;
     let free = asked.clone().find(|r| r.person.is_none())?;
     let busy: Vec<UserId> = asked.filter_map(|r| r.person).collect();
     let by = seen.crew.iter().position(|who| !busy.contains(who))?;
     Some(Press {
-        button: "say",
+        button: "go",
         row: &free.id,
         by,
     })
@@ -190,34 +191,31 @@ fn help_out(seen: &Seen) -> Option<Press<'_>> {
     if seen.since < Duration::from_secs(150) {
         return None;
     }
-    let press = |row, by| Press {
-        button: "press",
-        row,
-        by,
+    let with = |name| {
+        let rows = seen.rows.iter();
+        rows.filter(move |r| button(r) == Some(name))
     };
-    let open: Vec<&PanelRow> = (seen.rows.iter())
-        .filter(|r| button(r) == Some("press"))
-        .collect();
-    let mine = open.iter().filter(|r| label(r) == Some("Done"));
-    let mut mine = mine.filter_map(|r| {
+    let mut mine = with("done").filter_map(|r| {
         let by = seen.crew.iter().position(|who| r.person == Some(*who))?;
-        Some(press(r.id.as_str(), by))
+        Some(Press {
+            button: "done",
+            row: &r.id,
+            by,
+        })
     });
-    if let Some(done) = mine.next() {
-        return Some(done);
-    }
-    let waiting: Vec<_> = (open.iter())
-        .filter(|r| label(r) == Some("I'll take it"))
-        .collect();
-    (waiting.len() > 1).then(|| press(&waiting[0].id, waiting.len() % seen.crew.len()))
+    mine.next().or_else(|| {
+        let waiting = with("take").count();
+        let oldest = with("take").next().filter(|_| waiting > 1)?;
+        Some(Press {
+            button: "take",
+            row: &oldest.id,
+            by: waiting % seen.crew.len(),
+        })
+    })
 }
 
 fn button(row: &PanelRow) -> Option<&str> {
     row.button.as_ref().map(|b| b.custom_id.as_str())
-}
-
-fn label(row: &PanelRow) -> Option<&str> {
-    row.button.as_ref().map(|b| b.label.as_str())
 }
 
 /// A panel as it was the last time.
@@ -359,9 +357,11 @@ fn somebody_looks(dir: &Path) -> bool {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let pids = files.map(|f| f.path()).filter(|path| is_an_apps(path));
     let mut pids = pids.filter_map(|path| std::fs::read_to_string(path).ok());
-    pids.any(|pid| {
+    pids.any(|started| {
+        // Its number, and on the next line the command it was started with.
+        let pid = started.lines().next().unwrap_or_default();
         let ps = Command::new("ps")
-            .args(["-o", "command=", "-p", pid.trim()])
+            .args(["-ww", "-o", "command=", "-p", pid])
             .output();
         ps.is_ok_and(|ps| String::from_utf8_lossy(&ps.stdout).contains("yapp-gpui"))
     })
@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn the_crew_waits_for_somebody_to_take_a_station() {
         let (crew, mira) = ([UserId::new(), UserId::new()], UserId::new());
-        let go = Some(("say", "Go"));
+        let go = Some(("go", "Go"));
         let free = || row("engines", None, go);
         assert_eq!(say_go(&seen(&crew, 999, vec![free()])), None);
         // Those of the crew alone don't start it either.
@@ -542,8 +542,8 @@ mod tests {
     #[test]
     fn the_front_desk_ends_what_it_has_and_leaves_one_for_you() {
         let (noor, mira) = (UserId::new(), UserId::new());
-        let waits = |id: &str| row(id, Some(mira), Some(("press", "I'll take it")));
-        let has = |id: &str, who| row(id, Some(who), Some(("press", "Done")));
+        let waits = |id: &str| row(id, Some(mira), Some(("take", "I'll take it")));
+        let has = |id: &str, who| row(id, Some(who), Some(("done", "Done")));
         assert_eq!(help_out(&seen(&[noor], 999, vec![waits("1")])), None);
         assert_eq!(help_out(&seen(&[noor], 9, vec![has("3", noor)])), None);
         let page = seen(&[noor], 999, vec![waits("1"), waits("2"), has("3", mira)]);

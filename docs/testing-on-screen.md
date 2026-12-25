@@ -160,7 +160,8 @@ scripts/showcase.sh reset              # stop, and delete its database and files
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   little machine in Docker; the others pretend, and say so in their descriptions.
 - **The people** are there while an app is open, about half of each place. They talk now and
-  then, silently, and use the panels too: the crew takes the other stations once you took one.
+  then, silently: every line once, so after some hours it's quiet. They use the panels too: the
+  crew takes the other stations once you took one, and Hana prints something every 20 minutes.
   For pictures without a window: `YAPP_SHOWCASE_PEOPLE=always scripts/showcase.sh people on`.
 - **Calls** go over a LiveKit of its own on this machine, with new keys each time. Use
   headphones: two windows on one computer hear each other.
@@ -168,6 +169,8 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   `yapp-game.toml` ([self-hosting.md](self-hosting.md)) and name the folder around them:
   `YAPP_SHOWCASE_GAMES=~/games scripts/showcase.sh up`. They need macOS 15 or later.
 - Port 7305 and the four after it, database `yapp_showcase`, files in `target/yapp_showcase/`.
+  A second copy of the repository leaves the first one's alone: give it a `YAPP_SHOWCASE_PORT`
+  and a `YAPP_SHOWCASE_DB` of its own.
 
 ## Without a window
 

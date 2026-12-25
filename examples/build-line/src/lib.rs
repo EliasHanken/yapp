@@ -83,7 +83,11 @@ async fn change<R>(
 async fn answer(pressed: Interaction, did: bool) -> Result<()> {
     match did {
         true => pressed.ack().await,
-        false => pressed.reply_private("Somebody was quicker.").await,
+        false => {
+            pressed
+                .reply_private("That's done already, or somebody else is on it.")
+                .await
+        }
     }
 }
 

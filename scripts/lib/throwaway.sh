@@ -15,6 +15,8 @@
 
 pg="${YAPP_PG_CONTAINER:-yapp-dev-postgres-1}"
 server="http://127.0.0.1:$port"
+# This folder, however it was reached.
+here="$(pwd -P)"
 cli=target/debug/yapp-cli
 export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:${YAPP_PG_PORT:-55532}/$db"
 
@@ -28,33 +30,71 @@ doing() { echo "$name: $*…"; }
 case "$db" in yapp | yapp_shared | postgres | template*) fail "$db isn't a throwaway database" ;; esac
 mkdir -p "$dir"
 
-# Whether process $1 is program $2, which started it: after a restart of the computer the
-# number in an old pid file may be anyone's.
-is_running() { ps -o command= -p "$1" 2>/dev/null | grep -qF -- "$2"; }
+# What process $1 was started as.
+command_of() { ps -ww -o command= -p "$1" 2>/dev/null; }
 
-# The pid in file $1, if it's still running program $2.
+# The pid in file $1, if it's still what we started: the number may be another program's by
+# now, and that may be another YAPP. So the file's second line is the whole command.
 running_pid() {
-  local pid
-  pid="$(cat "$1" 2>/dev/null)" && is_running "$pid" "$2" && echo "$pid"
+  local pid='' started=''
+  [[ -f "$1" ]] || return 1
+  { read -r pid && read -r started; } <"$1" || return 1
+  [[ "$(command_of "$pid")" == "$started" ]] && echo "$pid"
 }
 
-# Stop what pid file $1 names, if it's still program $2, and wait until it's gone.
+# Stop what pid file $1 names, and wait until it's gone.
 stop() {
   local pid
-  if pid="$(running_pid "$1" "$2")"; then
+  if pid="$(running_pid "$1")"; then
     kill "$pid" 2>/dev/null || true
-    for _ in $(seq 60); do is_running "$pid" "$2" || break; sleep 0.25; done
+    # A server takes up to 15 seconds.
+    for _ in $(seq 80); do running_pid "$1" >/dev/null || break; sleep 0.25; done
+    ! running_pid "$1" >/dev/null || fail "$(basename "$1" .pid) ($pid) doesn't stop"
     echo "$name: stopped $(basename "$1" .pid) ($pid)"
   fi
   rm -f "$1"
 }
 
-# Run "$@" beside this script, as $1: its pid in $dir/$1.pid, what it prints in $dir/$1.log.
+# Run program $2 of this folder with the rest beside this script, as $1: its pid in
+# $dir/$1.pid, what it prints in $dir/$1.log.
 start() {
-  local as="$1"
-  shift
-  nohup "$@" >"$dir/$as.log" 2>&1 &
-  echo $! >"$dir/$as.pid"
+  local as="$1" program="$here/$2"
+  shift 2
+  nohup "$program" "$@" >"$dir/$as.log" 2>&1 &
+  printf '%s\n' "$!" "$program $*" >"$dir/$as.pid"
+}
+
+# ---- whose it is ------------------------------------------------------------------------
+
+# Another folder with this repository has the same names for the database, the port and the
+# containers. Before anything is started, stopped or deleted, stop here if they're its.
+only_ours() {
+  local whose
+  if curl -s -o /dev/null --max-time 2 "$server/healthz" &&
+    ! running_pid "$dir/server.pid" >/dev/null; then
+    fail "port $port is taken by a server that wasn't started here. Stop it where it was, or take another port and database."
+  fi
+  whose="$(sql_of_all "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '$db'" 2>/dev/null)" ||
+    return 0 # no Postgres, so no database either
+  if [[ -n "$whose" && "$whose" != "$here" && -d "$whose" ]]; then
+    fail "database $db belongs to $whose. Reset it there, or take another port and database."
+  fi
+}
+
+# One at a time: one that fills the database and one that deletes it don't go together.
+# Until this script ends.
+one_at_a_time() {
+  local lock="$dir.lock" pid
+  # The link names the process that made it, and there's no such file.
+  if ! ln -s "$$" "$lock" 2>/dev/null; then
+    pid="$(readlink "$lock")"
+    [[ "$(command_of "$pid")" != *"$(basename "$0")"* ]] ||
+      fail "it's being started or deleted already (process $pid)"
+    # Left by one that was killed.
+    rm -f "$lock"
+    ln -s "$$" "$lock"
+  fi
+  trap 'rm -f "$dir.lock"' EXIT
 }
 
 # Build these programs, each the only one of the package it's named after.
@@ -88,25 +128,28 @@ start_postgres() {
   fail "the database didn't start (docker logs $pg)"
 }
 
-has_database() {
-  docker exec "$pg" psql -U yapp -d postgres -tAc \
-    "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1
-}
+sql_of_all() { docker exec "$pg" psql -U yapp -d postgres -tAc "$1"; }
+
+has_database() { sql_of_all "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1; }
 
 make_database() {
   start_postgres
+  only_ours
   has_database || docker exec "$pg" createdb -U yapp "$db"
+  # Whose it is, for [only_ours].
+  sql_of_all "COMMENT ON DATABASE $db IS '${here//\'/\'\'}'" >/dev/null
 }
 
 drop_database() {
   start_postgres
+  only_ours
   docker exec --env PGOPTIONS=--client-min-messages=warning "$pg" \
     dropdb -U yapp --if-exists --force "$db"
 }
 
 # Start the server, with "$@" beside what every throwaway has, and wait until it answers.
 start_server() {
-  stop "$dir/server.pid" yapp-server
+  stop "$dir/server.pid"
   ! curl -s -o /dev/null "$server/healthz" || fail "something else answers on port $port"
   local klipy=()
   [[ -f "$HOME/.config/yapp/klipy.key" ]] && klipy=(--klipy-key-file "$HOME/.config/yapp/klipy.key")
@@ -154,16 +197,17 @@ sign_in() {
 open_app() {
   local user="$1"
   sign_in "$user"
-  stop "$dir/app-$user.pid" yapp-gpui
+  stop "$dir/app-$user.pid"
   YAPP_TOKEN_STORE=file YAPP_DATA_DIR="$dir/$user" YAPP_SERVER="$server" RUST_LOG=yapp_gpui=info \
     start "app-$user" "$(app_binary)"
   for _ in $(seq 40); do
     grep -q "YAPP_MARK interactive" "$dir/app-$user.log" && break
     sleep 0.5
   done
-  [[ -n "$(running_pid "$dir/app-$user.pid" yapp-gpui)" ]] ||
+  local pid
+  pid="$(running_pid "$dir/app-$user.pid")" ||
     fail "the app didn't stay open (log $dir/app-$user.log)"
-  echo "$name: app open as $user (pid $(cat "$dir/app-$user.pid"), log $dir/app-$user.log)"
+  echo "$name: app open as $user (pid $pid, log $dir/app-$user.log)"
 }
 
 # Do the steps in file $1 as $3 in the app without a window, with its pictures in folder $2
@@ -178,7 +222,7 @@ look() {
 stop_apps() {
   local f
   for f in "$dir"/app-*.pid; do
-    if [[ -f "$f" ]]; then stop "$f" yapp-gpui; fi
+    if [[ -f "$f" ]]; then stop "$f"; fi
   done
 }
 

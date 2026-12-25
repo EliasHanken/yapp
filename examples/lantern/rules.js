@@ -5,6 +5,8 @@
 const LENGTH = 5;
 const TRIES = 6;
 
+const isWord = (letters) => new RegExp(`^[a-z]{${LENGTH}}$`).test(letters);
+
 /** How a letter turned out. */
 const LIT = "lit"; // in the word, in this place
 const NEAR = "near"; // in the word, in another place
@@ -36,6 +38,12 @@ function judge(guess, word) {
  *  has that date, whatever their time zone. */
 function dayOf(date) {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+}
+
+/** That day as people write it, "25 December". */
+function dateOf(day) {
+  const date = new Date(day * 86_400_000);
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
 }
 
 /** The word of a day. The list is in alphabetical order, so take long steps through it: every
@@ -87,16 +95,17 @@ class Round {
     return this.found || this.guesses.length >= TRIES;
   }
 
-  /** Take a guess; false if it isn't five letters or the round is over. */
+  /** Take a guess; false if it isn't a word's length or the round is over. */
   guess(letters) {
-    if (this.over || !/^[a-z]{5}$/.test(letters)) return false;
+    if (this.over || !isWord(letters)) return false;
     this.guesses.push(letters);
     return true;
   }
 }
 
 /** Where rounds are kept: the window gives a page `localStorage`, and it stays until the game
- *  is taken off the server. Without it a round is only forgotten. */
+ *  is taken off the server. Without it a round is only forgotten. `storage` answers it: where
+ *  a page may keep nothing, asking for it already fails. */
 class Memory {
   constructor(storage) {
     this.storage = storage;
@@ -105,7 +114,7 @@ class Memory {
   save(round) {
     const kept = JSON.stringify({ word: round.word, day: round.day, guesses: round.guesses });
     try {
-      this.storage.setItem(round.day === null ? "practice" : "daily", kept);
+      this.storage().setItem(round.day === null ? "practice" : "daily", kept);
     } catch {
       // Full, or not there.
     }
@@ -127,8 +136,8 @@ class Memory {
 
   read(key) {
     try {
-      const { word, day, guesses } = JSON.parse(this.storage.getItem(key));
-      const fine = [word, ...guesses].every((w) => /^[a-z]{5}$/.test(w));
+      const { word, day, guesses } = JSON.parse(this.storage().getItem(key));
+      const fine = [word, ...guesses].every(isWord);
       return fine && guesses.length <= TRIES ? new Round(word, day, guesses) : null;
     } catch {
       return null;

@@ -6,9 +6,11 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../examples/lantern/${name}`, import.meta.url), "utf8");
-const names = "{ WORDS, TRIES, judge, dayOf, wordOf, result, known, Round, Memory }";
-const { WORDS, TRIES, judge, dayOf, wordOf, result, known, Round, Memory } = vm.runInThisContext(
-  `(() => {${read("words.js")}\n${read("rules.js")}\nreturn ${names};})()`,
+const names = "{ WORDS, TRIES, judge, dayOf, dateOf, wordOf, result, known, Round, Memory }";
+const load = (rules) =>
+  vm.runInThisContext(`(() => {${read("words.js")}\n${rules}\nreturn ${names};})()`);
+const { WORDS, TRIES, judge, dayOf, dateOf, wordOf, result, known, Round, Memory } = load(
+  read("rules.js"),
 );
 
 const marks = (guess, word) => judge(guess, word).map((mark) => mark[0]).join("");
@@ -34,6 +36,8 @@ const morning = dayOf(new Date(2027, 0, 9, 0, 1));
 assert.equal(morning, dayOf(new Date(2027, 0, 9, 23, 59)));
 assert.equal(morning + 1, dayOf(new Date(2027, 0, 10, 12, 0)));
 assert.equal(wordOf(20_000, ["a", "b", "c", "d", "e"]), wordOf(20_005, ["a", "b", "c", "d", "e"]));
+// The page says which day's word it is, also after midnight.
+assert.equal(dateOf(morning), "9 January");
 const once = new Set(WORDS.map((_, i) => wordOf(morning + i, WORDS)));
 assert.equal(once.size, WORDS.length);
 // lantern.rs runs this in several zones, where it must be the same.
@@ -45,6 +49,11 @@ assert.equal(round.guess("cran"), false);
 for (let i = 0; i < TRIES; i += 1) assert.equal(round.guess("stone"), true);
 assert.deepEqual([round.over, round.found, round.guess("crane")], [true, false, false]);
 
+// Longer words are one number away, as README.md says.
+const longer = load(read("rules.js").replace("const LENGTH = 5", "const LENGTH = 6"));
+const six = new longer.Round("lantern".slice(0, 6), morning);
+assert.deepEqual([six.guess("crane"), six.guess("candle")], [false, true]);
+
 assert.equal(result(round), "Lantern 16 X/6");
 const quick = new Round("crane", morning, ["stone", "crane"]);
 assert.equal(result(quick), "Lantern 16 2/6");
@@ -52,7 +61,7 @@ assert.equal(result(quick), "Lantern 16 2/6");
 // What's kept comes back, the day's beside the practice one.
 const kept = new Map();
 const storage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, v) => kept.set(key, v) };
-const memory = new Memory(storage);
+const memory = new Memory(() => storage);
 const today = memory.daily(morning, WORDS);
 today.guess("stone");
 memory.save(today);
@@ -69,6 +78,8 @@ assert.equal(memory.practice(), null);
 // Nothing kept, nonsense kept, or nowhere to keep: a new round.
 kept.set("daily", '{"word":"crane","guesses":["<b>"]}');
 assert.deepEqual(memory.daily(morning, WORDS).guesses, []);
-const nowhere = new Memory(undefined);
+const nowhere = new Memory(() => {
+  throw new Error("this page may keep nothing");
+});
 nowhere.save(today);
 assert.deepEqual(nowhere.daily(morning, WORDS).guesses, []);

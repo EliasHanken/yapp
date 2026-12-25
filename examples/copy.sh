@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Make one of these examples yours: a copy in a folder of its own, anywhere, with its own name
+# and id, that builds without this repository around it.
+#
+#   examples/copy.sh front-desk ~/bots/plants ada
+#
+# "ada" is your username on the server: ids are taken once on each, and yours start with it.
+set -euo pipefail
+
+usage() { sed -n '2,/^[^#]/p' "$0" | sed -n 's/^# \{0,1\}//p' >&2; exit 1; }
+fail() { echo "copy: $*" >&2; exit 1; }
+[[ $# == 3 ]] || usage
+
+examples="$(cd "$(dirname "$0")" && pwd -P)"
+repository="$(dirname "$examples")"
+example="$1" to="$2" you="$3"
+from="$examples/$example"
+name="$(basename "$to")"
+[[ "$example" != */* && -d "$from" ]] || fail "there's no example called $example"
+[[ "$name" =~ ^[a-z][a-z0-9-]*$ ]] || fail "a folder's name is small letters, digits and -, like plants"
+[[ "$you" =~ ^[A-Za-z0-9._-]+$ ]] || fail "\"$you\" isn't a username"
+[[ ! -e "$to" ]] || fail "$to is there already"
+
+mkdir -p "$to"
+to="$(cd "$to" && pwd -P)"
+# Without its tests against the real server, which is only here.
+(cd "$from" && find . -type f ! -path './tests/*' ! -path './.yapp/*' ! -path './target/*' -print0 |
+  tar -cf - --null -T -) | tar -xf - -C "$to"
+
+# Change the files named on the way in, with sed's script $1.
+change() {
+  local file
+  while IFS= read -r file; do
+    sed -e "$1" "$file" >"$file.new" && mv "$file.new" "$file"
+  done
+}
+# As its id and its program's name, the example's own name.
+change "s/yapp-$example/$name/g; s/yapp_${example//-/_}/${name//-/_}/g
+  s|(\.\./\.\./|(https://github.com/EliasHanken/yapp/blob/main/|g
+  s|(\.\./|(https://github.com/EliasHanken/yapp/blob/main/examples/|g
+  s|^cd examples/$example\$|cd $to|" < <(find "$to" -type f)
+if [[ -f "$to/yapp-app.toml" ]]; then
+  # The first id is the bot's; those after it are its panels'.
+  id="$(printf '%s.%s' "$you" "$name" | tr '[:upper:]' '[:lower:]')"
+  awk -v id="$id" '!done && /^id = / { print "id = \"" id "\""; done = 1; next } { print }' \
+    "$from/yapp-app.toml" >"$to/yapp-app.toml"
+  # The bot's token is written to .yapp: it's never to be shared.
+  printf '/target/\n/.yapp/\n' >"$to/.gitignore"
+fi
+if [[ -f "$from/Cargo.toml" ]]; then
+  of_all() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$repository/Cargo.toml" | head -n 1; }
+  dev='/^\[no such section\]$/d'
+  # Those are for the tests that stayed behind.
+  [[ ! -d "$from/tests" ]] || dev='/^\[dev-dependencies\]$/,/^$/d'
+  change "s/^edition.workspace = true\$/edition = \"$(of_all edition)\"/
+    s/^rust-version.workspace = true\$/rust-version = \"$(of_all rust-version)\"/
+    s/^publish.workspace = true\$/publish = false/
+    /^repository.workspace = true\$/d
+    /^\[lints\]\$/,\$d
+    $dev
+    s|^yapp-bot = .*|# On another computer: yapp-bot = { git = \"https://github.com/EliasHanken/yapp\" }\\
+yapp-bot = { path = \"$repository/crates/yapp-bot\" }|" <<<"$to/Cargo.toml"
+  printf '# Its own workspace, wherever it lives.\n[workspace]\n' >>"$to/Cargo.toml"
+  # The versions it's tried with.
+  cp "$repository/Cargo.lock" "$to/"
+fi
+echo "copy: $to is yours. Its README.md says how to run it and what to tell your AI."
+if [[ -f "$to/yapp-app.toml" ]]; then
+  echo "copy: its id is $id. What people read is \"name\" in yapp-app.toml."
+fi

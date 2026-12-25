@@ -6,8 +6,9 @@ use yapp_bot::{PanelPage, Row};
 
 use crate::desk::{Desk, Request};
 
-/// What the button is called ([`yapp_bot::Bot::button`]).
-pub const PRESS: &str = "press";
+/// What the buttons are called ([`yapp_bot::Bot::button`]).
+pub const TAKE: &str = "take";
+pub const DONE: &str = "done";
 
 /// Longer than this is too long, and much longer is bad.
 const LONG: Duration = Duration::hours(1);
@@ -17,17 +18,16 @@ pub fn page(desk: &Desk, now: OffsetDateTime) -> PanelPage {
     let page = PanelPage::new().rows(sums(desk, now));
     let page = match desk.waiting().next() {
         None => page.text("Nobody needs anything. Write /request when you do."),
-        Some(_) => page.heading("Waiting for somebody").rows(
-            desk.waiting()
-                .map(|r| row(r).primary(PRESS, "I'll take it")),
-        ),
+        Some(_) => page
+            .heading("Waiting for somebody")
+            .rows(desk.waiting().map(|r| row(r).primary(TAKE, "I'll take it"))),
     };
     if desk.taken().next().is_none() {
         return page;
     }
     let taken = desk.taken().map(|(request, who)| {
         let row = row(request).person(who).tone(RowTone::Busy);
-        row.button(PRESS, "Done")
+        row.button(DONE, "Done")
     });
     page.heading("Somebody's on it").rows(taken)
 }
@@ -78,7 +78,7 @@ mod tests {
         {}
         assert_eq!(page(&desk, noon).problems(), []);
         for number in 1..=20 {
-            desk.press(&number.to_string(), UserId::new());
+            desk.take(&number.to_string(), UserId::new());
         }
         assert_eq!(page(&desk, noon).problems(), []);
     }

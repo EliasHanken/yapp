@@ -1,7 +1,7 @@
 # Examples to copy
 
-Small bots, and a game, each in a folder of its own. Copy the one that's closest to what you
-want, and tell your AI what to change. They use only what everyone has: the bot SDK
+Small bots, and a game, each in a folder of its own. Make a copy of the one that's closest to what
+you want, and tell your AI what to change. They use only what everyone has: the bot SDK
 ([`crates/yapp-bot`](../crates/yapp-bot)) and plain web pages.
 
 | Folder | What it does | Copy it for |
@@ -21,6 +21,18 @@ See them all at work, with people in them:
 scripts/showcase.sh
 ```
 
-What to tell your AI: *"Read examples/README.md and copy examples/front-desk into a folder of my
-own. I want a list of who waters which plant."* It finds the rest: each folder has a README that
-says which file is for what, and how to run it.
+## Make one yours
+
+```sh
+examples/copy.sh front-desk ~/bots/plants ada
+```
+
+The copy is called `plants`, builds without this repository around it, and has the id
+`ada.plants`. "ada" is your username on the server: an id is taken only once there, and unless you
+run the server yours has to start with your name. The bot's own README says how to run it.
+
+Then tell your AI, in that folder: *"Read README.md. I want a list of who waters which plant."*
+
+One rule for your buttons: **a button says how things should be, not that they should change.**
+People press twice, and two people press at once. "Turn on" and "Turn off" are two buttons with two
+ids, and "Turn on" pressed twice leaves it on. One button that flips would turn it off again.

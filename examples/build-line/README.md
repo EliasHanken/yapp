@@ -24,5 +24,5 @@ Then, in a channel: Details, Panels, Add a panel, **Build line**.
 
 ## Make it yours
 
-Copy the folder and tell your AI what to change: "show our real builds from this address", "ask
-me twice before it ships", "tell whoever broke it".
+[Copy it](../README.md#make-one-yours) and tell your AI what to change: "show our real builds from
+this address", "ask me twice before it ships", "tell whoever broke it".

@@ -23,5 +23,6 @@ Then, in a channel: Details, Panels, Add a panel, **Workshop**.
 
 ## Make it yours
 
-Copy the folder and tell your AI what to change: "make these the lamps in my flat, they're Hue
-lamps", "add the coffee machine", "only people with the Workshop role may open the door".
+[Copy it](../README.md#make-one-yours) and tell your AI what to change: "make these the lamps in my
+flat, they're on my home network", "add the coffee machine", "only people with the Workshop role may
+open the door".

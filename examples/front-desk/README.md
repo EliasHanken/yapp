@@ -23,5 +23,5 @@ Then, in a channel: Details, Panels, Add a panel, **Requests**.
 
 ## Make it yours
 
-Copy the folder and tell your AI what to change: "make it a shopping list for our flat", "tell
-whoever asked when it's done", "two lists: broken and missing".
+[Copy it](../README.md#make-one-yours) and tell your AI what to change: "make it a shopping list for
+our flat", "tell whoever asked when it's done", "two lists: broken and missing".

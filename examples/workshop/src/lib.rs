@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 use yapp_bot::types::ChannelId;
 use yapp_bot::{Bot, Client, Interaction, Panel, Result};
 
-use shop::{Printing, Shop};
+use shop::Shop;
 
 /// As the manifest calls it.
 const PANEL: &str = "workshop";
@@ -33,7 +33,7 @@ pub async fn bot(client: Client) -> Result<Bot> {
         Ok(page::page(&shop, OffsetDateTime::now_utc()))
     })
     .every(EVERY);
-    // What was being printed when the bot stopped is still to be announced.
+    // What was being printed when the bot stopped is still to be announced, or done by now.
     for place in client.panels().await? {
         tokio::spawn(announce(client.clone(), place.channel_id));
     }
@@ -44,18 +44,25 @@ pub async fn bot(client: Client) -> Result<Bot> {
     Ok(Bot::new(client)
         .panel(&panel)
         .button(page::PRINT, does(|shop, _, now| shop.printer.start(now)))
-        .button(page::SWITCH, does(switch))
+        .button(page::ON, does(|shop, row, _| switch(shop, row, true)))
+        .button(page::OFF, does(|shop, row, _| switch(shop, row, false)))
+        .button(page::OPEN, does(|shop, _, now| door(shop, true, now)))
+        .button(page::CLOSE, does(|shop, _, now| door(shop, false, now)))
         .button(page::WARMER, does(|shop, _, now| warm(shop, 10, now)))
         .button(page::COOLER, does(|shop, _, now| warm(shop, -10, now))))
 }
 
-fn switch(shop: &mut Shop, row: &str, now: OffsetDateTime) -> bool {
+fn switch(shop: &mut Shop, row: &str, on: bool) -> bool {
     match row {
-        page::LAMPS => shop.lamps_on = !shop.lamps_on,
-        page::WORK_LIGHT => shop.work_light_on = !shop.work_light_on,
-        page::DOOR => shop.door.press(now),
+        page::LAMPS => shop.lamps_on = on,
+        page::WORK_LIGHT => shop.work_light_on = on,
         _ => return false,
     }
+    true
+}
+
+fn door(shop: &mut Shop, open: bool, now: OffsetDateTime) -> bool {
+    shop.door.set(open, now);
     true
 }
 
@@ -80,7 +87,7 @@ async fn press(pressed: Interaction, panel: Panel, act: Act) -> Result<()> {
     }
     match did {
         true => pressed.ack().await,
-        false => pressed.reply_private("Somebody was quicker.").await,
+        false => pressed.reply_private("It's printing already.").await,
     }
 }
 
@@ -94,11 +101,11 @@ async fn announce(client: Client, channel: ChannelId) {
 async fn when_done(client: &Client, channel: ChannelId) -> Result<()> {
     let shop: Shop = client.stored(&key(channel)).await?.unwrap_or_default();
     let now = OffsetDateTime::now_utc();
-    let Some(done) = shop.printer.done_at(now) else {
-        return Ok(());
-    };
-    tokio::time::sleep((done - now).unsigned_abs()).await;
-    if let Printing::Done { what } = shop.printer.now(done) {
+    if let Some(done) = shop.printer.done_at(now) {
+        tokio::time::sleep((done - now).unsigned_abs()).await;
+    }
+    let tell = |shop: &mut Shop| shop.printer.tell(OffsetDateTime::now_utc());
+    if let Some(what) = client.update(&key(channel), tell).await? {
         let news = format!("**{what}** is done and still warm. The bed is free.");
         client.post(channel, news).await?;
     }

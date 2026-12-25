@@ -127,16 +127,17 @@ impl Line {
         self.begins = Some(at + NEXT);
     }
 
-    /// Test the next commit now; false if one is on its way already.
+    /// Test the next commit now, if none is being tested; false if one is red.
     pub fn push(&mut self, now: OffsetDateTime) -> bool {
-        let waits = self.go_on(now) == Now::Waiting;
-        if waits {
-            self.begins = Some(now);
+        match self.go_on(now) {
+            Now::Waiting => self.begins = Some(now),
+            Now::Testing { .. } => {}
+            Now::Red { .. } => return false,
         }
-        waits
+        true
     }
 
-    /// `who` fixes the red one; false if somebody does already, or nothing is red.
+    /// `who` fixes the red one; false if somebody else does, or nothing is red.
     pub fn take(&mut self, who: UserId, now: OffsetDateTime) -> bool {
         self.go_on(now);
         match &mut self.red {
@@ -144,6 +145,7 @@ impl Line {
                 (red.who, red.since) = (Some(who), Some(now));
                 true
             }
+            Some(red) => red.who == Some(who),
             _ => false,
         }
     }
@@ -191,7 +193,7 @@ mod tests {
     fn it_goes_on_by_itself_until_one_is_red() {
         let mut line = Line::default();
         assert_eq!(line.go_on(NOON), Now::Waiting);
-        assert!(line.push(NOON) && !line.push(after(1)));
+        assert!(line.push(NOON) && line.push(after(1)));
         let testing = Now::Testing {
             commit: 0,
             passed: 40,
@@ -207,6 +209,8 @@ mod tests {
         assert!(!line.may_ship() && line.ship(ada, after(36_000)).is_none());
         assert!(line.take(ada, after(36_000)));
         assert!(!line.take(UserId::new(), after(36_001)));
+        // Pressed twice, it takes no longer.
+        assert!(line.take(ada, after(36_002)) && !line.push(after(36_002)));
         assert_eq!(line.go_on(after(36_039)), red(Some(ada)));
         assert_eq!(line.go_on(after(36_040)), Now::Waiting);
         assert_eq!(line.ready, [0, 1, 2, 3]);

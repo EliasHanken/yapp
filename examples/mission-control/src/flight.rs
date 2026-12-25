@@ -150,25 +150,24 @@ impl Flight {
         self.gos() == STATIONS.len()
     }
 
-    /// `who` pressed at `station`: Go the first time, then the other thing each time.
-    /// Answers what the station says now.
-    pub fn say(&mut self, station: &str, who: UserId) -> Result<bool, No> {
+    /// `who` says Go or No-go for `station`, and has it from then on.
+    pub fn say(&mut self, station: &str, who: UserId, go: bool) -> Result<(), No> {
         let place = STATIONS.iter().position(|(id, ..)| *id == station);
         let place = place.ok_or(No::NotNow)?;
         if self.phase != Phase::Asking {
             return Err(No::NotNow);
         }
-        let go = match self.stations[place] {
-            Some(taken) if taken.who != who => return Err(No::Taken(taken.who)),
-            Some(mine) => !mine.go,
-            None => true,
-        };
+        if let Some(taken) = self.stations[place].filter(|taken| taken.who != who) {
+            return Err(No::Taken(taken.who));
+        }
         self.stations[place] = Some(Station { who, go });
-        Ok(go)
+        Ok(())
     }
 
+    /// Start the count. Like all of these it's fine if it is so already: people press twice.
     pub fn start(&mut self, now: Instant) -> Result<(), No> {
         match self.phase {
+            Phase::Counting { .. } => Ok(()),
             Phase::Asking if self.all_go() => {
                 self.phase = Phase::Counting { since: now };
                 Ok(())
@@ -188,12 +187,14 @@ impl Flight {
                 }
                 Ok(())
             }
+            Phase::Asking => Ok(()),
             _ => Err(No::NotNow),
         }
     }
 
     pub fn throttle_down(&mut self, now: Instant) -> Result<(), No> {
         match (self.reading(now), &mut self.phase) {
+            (_, Phase::Flying { cooled: true, .. }) => Ok(()),
             (Some(reading), Phase::Flying { cooled, .. }) if reading.hot => {
                 *cooled = true;
                 Ok(())
@@ -202,13 +203,25 @@ impl Flight {
         }
     }
 
-    /// Everybody off their station, unless it's under way.
+    /// Everybody off their station, before it's under way.
     pub fn clear(&mut self) -> Result<(), No> {
         match self.phase {
-            Phase::Asking | Phase::Landed(_) => {
+            Phase::Asking => {
                 *self = Flight::default();
                 Ok(())
             }
+            _ => Err(No::NotNow),
+        }
+    }
+
+    /// After a landing, the next one. Whoever took a station for it since keeps that.
+    pub fn next_flight(&mut self) -> Result<(), No> {
+        match self.phase {
+            Phase::Landed(_) => {
+                *self = Flight::default();
+                Ok(())
+            }
+            Phase::Asking => Ok(()),
             _ => Err(No::NotNow),
         }
     }
@@ -327,7 +340,7 @@ mod tests {
         let mut flight = Flight::default();
         let who = UserId::new();
         for (station, ..) in STATIONS {
-            assert_eq!(flight.say(station, who), Ok(true));
+            assert_eq!(flight.say(station, who, true), Ok(()));
         }
         assert_eq!(flight.start(start), Ok(()));
         flight
@@ -337,10 +350,13 @@ mod tests {
     fn only_whoever_has_a_station_speaks_for_it() {
         let (ada, ben) = (UserId::new(), UserId::new());
         let mut flight = Flight::default();
-        assert_eq!(flight.say("engines", ada), Ok(true));
-        assert_eq!(flight.say("engines", ben), Err(No::Taken(ada)));
-        assert_eq!(flight.say("engines", ada), Ok(false));
-        assert_eq!(flight.say("kitchen", ada), Err(No::NotNow));
+        assert_eq!(flight.say("engines", ada, true), Ok(()));
+        assert_eq!(flight.say("engines", ben, false), Err(No::Taken(ada)));
+        // Pressed twice it's still Go.
+        assert_eq!(flight.say("engines", ada, true), Ok(()));
+        assert_eq!(flight.gos(), 1);
+        assert_eq!(flight.say("engines", ada, false), Ok(()));
+        assert_eq!(flight.say("kitchen", ada, true), Err(No::NotNow));
         assert_eq!(flight.gos(), 0);
     }
 
@@ -350,10 +366,10 @@ mod tests {
         let mut flight = Flight::default();
         for (station, ..) in STATIONS {
             assert_eq!(flight.start(now), Err(No::NotAllGo));
-            flight.say(station, UserId::new()).unwrap();
+            flight.say(station, UserId::new(), true).unwrap();
         }
         assert_eq!(flight.start(now), Ok(()));
-        assert_eq!(flight.start(now), Err(No::NotNow));
+        assert_eq!(flight.start(after(now, 1)), Ok(()));
         assert_eq!(flight.count(after(now, 2)), Some(6));
         // Whoever holds the count wants to hear everyone again.
         assert_eq!(flight.hold(), Ok(()));
@@ -369,6 +385,7 @@ mod tests {
         assert_eq!(flight.throttle_down(after(up, 3)), Err(No::NotNow));
         assert!(flight.reading(after(up, 10)).unwrap().hot);
         assert_eq!(flight.throttle_down(after(up, 10)), Ok(()));
+        assert_eq!(flight.throttle_down(after(up, 11)), Ok(()));
         let reading = flight.reading(after(up, 13)).unwrap();
         assert_eq!((reading.hot, reading.first_stage), (false, None));
         assert!(reading.second_stage < 100 && !reading.falling);
@@ -382,8 +399,12 @@ mod tests {
             cut_short: false,
         };
         assert_eq!(flight.phase(), Phase::Landed(landing));
-        assert_eq!(flight.clear(), Ok(()));
+        assert_eq!(flight.next_flight(), Ok(()));
         assert_eq!(flight, Flight::default());
+        // Pressed twice, it doesn't take the station from whoever was quick.
+        flight.say("engines", UserId::new(), true).unwrap();
+        assert_eq!((flight.next_flight(), flight.gos()), (Ok(()), 1));
+        assert_eq!((flight.clear(), flight.gos()), (Ok(()), 0));
     }
 
     #[test]

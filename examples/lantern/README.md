@@ -21,5 +21,5 @@ Open `index.html` in a browser to try it. Whoever runs a server adds it with
 
 ## Make it yours
 
-Copy the folder and tell your AI what to change: "use bird names", "six letters instead of five",
-"make it look like our club".
+[Copy it](../README.md#make-one-yours) and tell your AI what to change: "use bird names", "six
+letters instead of five", "make it look like our club".

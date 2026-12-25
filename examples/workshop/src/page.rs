@@ -8,7 +8,10 @@ use crate::shop::{PRINTING, Printing, Shop};
 
 /// What the buttons are called ([`yapp_bot::Bot::button`]).
 pub const PRINT: &str = "print";
-pub const SWITCH: &str = "switch";
+pub const ON: &str = "on";
+pub const OFF: &str = "off";
+pub const OPEN: &str = "open";
+pub const CLOSE: &str = "close";
 pub const WARMER: &str = "warmer";
 pub const COOLER: &str = "cooler";
 
@@ -74,16 +77,16 @@ fn signal(printing: Printing) -> Row {
 fn switch(id: &str, title: &str, on: bool) -> Row {
     let row = Row::new(id).title(title);
     match on {
-        true => (row.value("On").tone(RowTone::Good)).button(SWITCH, "Turn off"),
-        false => (row.value("Off").tone(RowTone::Off)).button(SWITCH, "Turn on"),
+        true => (row.value("On").tone(RowTone::Good)).button(OFF, "Turn off"),
+        false => (row.value("Off").tone(RowTone::Off)).button(ON, "Turn on"),
     }
 }
 
 fn door(shop: &Shop) -> Row {
     let row = Row::new(DOOR).title("Door").icon(RowIcon::Home);
     let row = match shop.door.open {
-        true => (row.value("Open").tone(RowTone::Warning)).button(SWITCH, "Close"),
-        false => (row.value("Closed").tone(RowTone::Good)).button(SWITCH, "Open"),
+        true => (row.value("Open").tone(RowTone::Warning)).button(CLOSE, "Close"),
+        false => (row.value("Closed").tone(RowTone::Good)).button(OPEN, "Open"),
     };
     match shop.door.since {
         Some(since) => row.value_note("since").at(since),
@@ -124,7 +127,7 @@ mod tests {
         let mut shop = Shop::default();
         assert_eq!(page(&shop, noon).problems(), []);
         shop.printer.start(noon);
-        shop.door.press(noon);
+        shop.door.set(true, noon);
         shop.heater.want(30, noon);
         for seconds in 0..200 {
             let page = page(&shop, noon + Duration::seconds(seconds));

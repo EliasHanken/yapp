@@ -49,11 +49,12 @@ source scripts/lib/community.sh
 # ---- all of it --------------------------------------------------------------------------
 
 down() {
+  only_ours
   stop_apps
   # Before the machine, or it would say that it lost it.
-  stop "$dir/server-watch.pid" yapp-server-watch
-  stop "$dir/bots.pid" yapp-server
-  stop "$dir/server.pid" yapp-server
+  stop "$dir/server-watch.pid"
+  stop "$dir/bots.pid"
+  stop "$dir/server.pid"
   stop_machine
 }
 
@@ -64,7 +65,9 @@ reset() {
 }
 
 up() {
+  one_at_a_time
   start_postgres
+  only_ours
   build yapp-server yapp-cli yapp-lab yapp-server-watch
   # Seeded by halves is worse than not at all: start over.
   if [[ ! -f "$dir/seeded" ]]; then
@@ -93,14 +96,15 @@ up() {
 
 status() {
   say_server
-  say_running bots yapp-server
-  say_running server-watch yapp-server-watch "in #control-room, "
+  say_running bots
+  say_running server-watch "in #control-room, "
   say_machine
 }
 
 case "${1:-}" in
   up | down | status) "$1" ;;
   reset)
+    one_at_a_time
     reset
     echo "lab: database $db and $dir deleted"
     ;;

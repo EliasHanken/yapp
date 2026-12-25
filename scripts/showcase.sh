@@ -95,7 +95,7 @@ start_examples() {
 stop_examples() {
   local bot
   while read -r -u 3 bot _; do
-    [[ -z "$bot" ]] || stop "$dir/$bot.pid" "yapp-$bot"
+    [[ -z "$bot" ]] || stop "$dir/$bot.pid"
   done 3<<<"$bots"
 }
 
@@ -179,7 +179,7 @@ build_games() {
 
 start_people() {
   [[ ! -f "$dir/people-off" ]] || return 0
-  stop "$dir/people.pid" yapp-lab
+  stop "$dir/people.pid"
   local always=()
   [[ "${YAPP_SHOWCASE_PEOPLE:-}" != always ]] || always=(--always)
   start people target/debug/yapp-lab --server "$server" people ${always[@]+"${always[@]}"} "$dir"
@@ -193,7 +193,7 @@ people() {
       ;;
     off)
       touch "$dir/people-off"
-      stop "$dir/people.pid" yapp-lab
+      stop "$dir/people.pid"
       ;;
     *) fail "people on, or people off" ;;
   esac
@@ -202,13 +202,14 @@ people() {
 # ---- all of it --------------------------------------------------------------------------
 
 down() {
+  only_ours
   stop_apps
-  stop "$dir/people.pid" yapp-lab
+  stop "$dir/people.pid"
   stop_examples
   # Before the machine, or it would say that it lost it.
-  stop "$dir/server-watch.pid" yapp-server-watch
-  stop "$dir/bots.pid" yapp-server
-  stop "$dir/server.pid" yapp-server
+  stop "$dir/server-watch.pid"
+  stop "$dir/bots.pid"
+  stop "$dir/server.pid"
   stop_machine
   stop_media
 }
@@ -235,7 +236,9 @@ build_all() {
 }
 
 up() {
+  one_at_a_time
   start_postgres
+  only_ours
   build_servers
   # Seeded by halves, or without its database, is worse than not at all: start over.
   if [[ ! -f "$dir/seeded" ]] || ! has_database; then
@@ -297,13 +300,13 @@ status() {
   else
     say calls "not running"
   fi
-  say_running bots yapp-server
-  say_running server-watch yapp-server-watch "in #control-room, "
+  say_running bots
+  say_running server-watch "in #control-room, "
   local bot channel
   while read -r -u 3 bot _ channel; do
-    [[ -z "$bot" ]] || say_running "$bot" "yapp-$bot" "in #$channel, "
+    [[ -z "$bot" ]] || say_running "$bot" "in #$channel, "
   done 3<<<"$bots"
-  say_running people yapp-lab "while an app is open, "
+  say_running people "while an app is open, "
   say_machine
 }
 
@@ -315,6 +318,7 @@ case "${1:-}" in
   up | down | status) "$1" ;;
   build) build_all ;;
   reset)
+    one_at_a_time
     reset
     echo "showcase: database $db and $dir deleted"
     ;;

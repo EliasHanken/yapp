@@ -5,7 +5,7 @@ const SAID = { [LIT]: "right place", [NEAR]: "another place", [DARK]: "not in it
 const LETTERS = [..."abcdefghijklmnopqrstuvwxyz"];
 
 const at = (id) => document.getElementById(id);
-const memory = new Memory(window.localStorage);
+const memory = new Memory(() => window.localStorage);
 
 let round = memory.daily(dayOf(new Date()), WORDS);
 let typed = "";
@@ -25,8 +25,7 @@ function inWords(guess) {
 
 function draw() {
   const daily = round.day !== null;
-  const date = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long" });
-  at("which").textContent = daily ? `The word of ${date}` : "A word for practice";
+  at("which").textContent = daily ? `The word of ${dateOf(round.day)}` : "A word for practice";
   at("now").replaceChildren(
     ...Array.from({ length: LENGTH }, (_, i) =>
       round.over ? lamp("li", round.word[i], LIT) : lamp("li", typed[i] ?? ""),

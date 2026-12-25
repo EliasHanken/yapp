@@ -33,6 +33,9 @@ pub struct Shop {
 pub struct Printer {
     /// How many were started.
     pub started: usize,
+    /// How many of them people were told are done.
+    #[serde(default)]
+    told: usize,
     #[serde(with = "time::serde::timestamp::option")]
     pub began: Option<OffsetDateTime>,
 }
@@ -115,6 +118,17 @@ impl Printer {
         true
     }
 
+    /// What's done and nobody was told of; now they are.
+    pub fn tell(&mut self, now: OffsetDateTime) -> Option<&'static str> {
+        match self.now(now) {
+            Printing::Done { what } if self.told < self.started => {
+                self.told = self.started;
+                Some(what)
+            }
+            _ => None,
+        }
+    }
+
     /// When what it's printing is done, if it still is.
     pub fn done_at(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
         match self.now(now) {
@@ -129,9 +143,13 @@ fn print(number: usize) -> &'static str {
 }
 
 impl Door {
-    pub fn press(&mut self, now: OffsetDateTime) {
-        self.open = !self.open;
-        self.since = Some(now);
+    pub fn set(&mut self, open: bool, now: OffsetDateTime) {
+        if self.open != open {
+            *self = Door {
+                open,
+                since: Some(now),
+            };
+        }
     }
 }
 
@@ -178,6 +196,25 @@ mod tests {
             assert!(printer.start(done));
         }
         assert_eq!(printer.next(), "Fin, left");
+    }
+
+    #[test]
+    fn a_print_is_told_once_however_late() {
+        let mut printer = Printer::default();
+        assert_eq!(printer.tell(NOON), None);
+        printer.start(NOON);
+        assert_eq!(printer.tell(NOON + Duration::seconds(89)), None);
+        let morning = NOON + Duration::hours(20);
+        assert_eq!(printer.tell(morning), Some("Nose cone"));
+        assert_eq!(printer.tell(morning), None);
+    }
+
+    #[test]
+    fn a_door_opened_twice_is_open() {
+        let mut door = Shop::default().door;
+        door.set(true, NOON);
+        door.set(true, NOON + Duration::seconds(1));
+        assert_eq!((door.open, door.since), (true, Some(NOON)));
     }
 
     #[test]

@@ -25,5 +25,5 @@ Then, in a channel: Details, Panels, Add a panel, **Start here**. `TOUR_FILE` na
 
 ## Make it yours
 
-Copy the folder and tell your AI what to change: "make it our packing list, with who brings what",
-"clear it every Monday", "say in the chat when everything is done".
+[Copy it](../README.md#make-one-yours) and tell your AI what to change: "make it our packing list,
+with who brings what", "clear it every Monday", "say in the chat when everything is done".

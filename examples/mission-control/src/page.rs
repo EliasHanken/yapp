@@ -9,11 +9,13 @@ use crate::Log;
 use crate::flight::{Flight, Landing, Phase, Reading, STATIONS, TOP};
 
 /// What the buttons are called ([`yapp_bot::Bot::button`]).
-pub const SAY: &str = "say";
+pub const GO: &str = "go";
+pub const NO_GO: &str = "no-go";
 pub const START: &str = "start";
 pub const HOLD: &str = "hold";
 pub const THROTTLE: &str = "throttle";
 pub const CLEAR: &str = "clear";
+pub const NEXT: &str = "next";
 
 /// Faster than it ever goes, so the bar is never quite full.
 const FAST: u64 = 1_200;
@@ -64,8 +66,8 @@ fn crew(flight: &Flight, asking: bool) -> impl Iterator<Item = Row> + '_ {
         };
         match (asking, label) {
             (false, _) => row,
-            (true, "Go") => row.primary(SAY, label),
-            (true, _) => row.button(SAY, label),
+            (true, "Go") => row.primary(GO, label),
+            (true, _) => row.button(NO_GO, label),
         }
     })
 }
@@ -140,7 +142,7 @@ fn fuel_left(row: Row, fuel: u64) -> Row {
 }
 
 fn landed(page: PanelPage, landing: Landing) -> PanelPage {
-    page.text(outcome(landing)).primary(CLEAR, "Next flight")
+    page.text(outcome(landing)).primary(NEXT, "Next flight")
 }
 
 /// How it went, in a sentence.
@@ -198,7 +200,7 @@ mod tests {
         let mut flight = Flight::default();
         is_fine(&page(&flight, &log, now));
         for (station, ..) in STATIONS {
-            flight.say(station, UserId::new()).unwrap();
+            flight.say(station, UserId::new(), true).unwrap();
             is_fine(&page(&flight, &log, now));
         }
         flight.start(now).unwrap();
@@ -223,7 +225,7 @@ mod tests {
         let start = Instant::now();
         let mut flight = Flight::default();
         for (station, ..) in STATIONS {
-            flight.say(station, UserId::new()).unwrap();
+            flight.say(station, UserId::new(), true).unwrap();
         }
         flight.start(start).unwrap();
         let liftoff = start + crate::flight::COUNT;

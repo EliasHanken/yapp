@@ -30,7 +30,7 @@ seed() {
 }
 
 start_bots() {
-  stop "$dir/bots.pid" yapp-server
+  stop "$dir/bots.pid"
   start bots target/debug/yapp-server bots --bots-key-file "$dir/bots.key"
 }
 
@@ -46,7 +46,7 @@ install_bot() {
 
 # Start program $2 as $1, with the token of the bot in folder $3.
 start_bot() {
-  stop "$dir/$1.pid" "$2"
+  stop "$dir/$1.pid"
   YAPP_SERVER="$server" YAPP_BOT_TOKEN_FILE="$3/.yapp/bot-token" start "$1" "target/debug/$2"
 }
 
@@ -128,17 +128,17 @@ put_up() {
 say() { printf '%-15s %s\n' "$1" "$2"; }
 
 say_server() {
-  if [[ -n "$(running_pid "$dir/server.pid" yapp-server)" ]]; then
+  if [[ -n "$(running_pid "$dir/server.pid")" ]]; then
     say server "$server, database $db (log $dir/server.log)"
   else
     say server "not running"
   fi
 }
 
-# Whether program $2, started as $1, runs; $3 is said about it if it does.
+# Whether what was started as $1 runs; $2 is said about it if it does.
 say_running() {
-  if [[ -n "$(running_pid "$dir/$1.pid" "$2")" ]]; then
-    say "$1" "running, ${3:-}log $dir/$1.log"
+  if [[ -n "$(running_pid "$dir/$1.pid")" ]]; then
+    say "$1" "running, ${2:-}log $dir/$1.log"
   else
     say "$1" "not running"
   fi

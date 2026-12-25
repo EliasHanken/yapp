@@ -249,7 +249,7 @@ fn buttons(message: &MessageDto) -> impl Iterator<Item = &str> {
 }
 
 /// `who` uses a command of an app in a channel.
-async fn command(
+pub async fn command(
     who: &Session,
     app: &InstallationDto,
     channel: &str,
@@ -312,11 +312,7 @@ pub(crate) async fn at_home(server: &str, story: &Story) -> Result<(Session, Str
     Ok((owner, community.id.to_string()))
 }
 
-pub(crate) async fn installation(
-    owner: &Session,
-    community: &str,
-    app: &str,
-) -> Result<InstallationDto> {
+pub async fn installation(owner: &Session, community: &str, app: &str) -> Result<InstallationDto> {
     let path = ["v1", "workspaces", community, "apps"];
     let installed: ListInstallationsResponse = owner.get(&path).await?;
     let mut installed = installed.installations.into_iter();

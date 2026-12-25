@@ -92,13 +92,8 @@ pub fn bot(client: Client) -> Bot {
     };
     Bot::new(client)
         .panel(&panel)
-        .button(
-            page::SAY,
-            does(|flight, pressed, _| {
-                let station = pressed.row().unwrap_or_default();
-                flight.say(station, pressed.user().id).map(drop)
-            }),
-        )
+        .button(page::GO, does(|flight, i, _| say(flight, i, true)))
+        .button(page::NO_GO, does(|flight, i, _| say(flight, i, false)))
         .button(page::START, does(|flight, _, now| flight.start(now)))
         .button(page::HOLD, does(|flight, _, _| flight.hold()))
         .button(
@@ -106,6 +101,11 @@ pub fn bot(client: Client) -> Bot {
             does(|flight, _, now| flight.throttle_down(now)),
         )
         .button(page::CLEAR, does(|flight, _, _| flight.clear()))
+        .button(page::NEXT, does(|flight, _, _| flight.next_flight()))
+}
+
+fn say(flight: &mut Flight, pressed: &Interaction, go: bool) -> std::result::Result<(), No> {
+    flight.say(pressed.row().unwrap_or_default(), pressed.user().id, go)
 }
 
 impl Control {
