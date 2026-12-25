@@ -20,15 +20,21 @@ mod key;
 mod tests;
 pub(crate) mod words;
 
-use gpui::{Context, Subscription, Window};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
+};
 use yapp_client_core::call::AsideError;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::MAX_ASIDE;
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::blocking::shown_name;
+use crate::icons::{Icon, icon};
 use crate::shell::Shell;
+use crate::theme::Theme;
 use crate::ui::menu::ContextMenu;
+use crate::ui::tooltip::Tooltip;
 
 /// What a person's menu offers about talking aside to them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +224,25 @@ impl Shell {
             return None;
         }
         words::mark(state.aside.as_ref()?, me, |user| self.aside_name(user))
+    }
+
+    /// The same on their tile: whom to, in short, and all of it under the pointer.
+    pub(crate) fn render_aside_mark(&self, state: &VoiceStateDto) -> Option<AnyElement> {
+        let t = self.theme;
+        let all = self.aside_mark(state)?;
+        let me = self.client.user_id();
+        let whom = words::whom_to(state.aside.as_ref()?, me, |user| self.aside_name(user))?;
+        let mark = div()
+            .id(SharedString::from(format!("aside-mark-{}", state.user_id)))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(1))
+            .text_color(t.colors.accent_text)
+            .child(icon(Icon::Listening, 12.0, t.colors.accent_text))
+            .child(div().min_w_0().truncate().child(SharedString::from(whom)))
+            .tooltip(Tooltip::builder(all, t));
+        Some(mark.into_any_element())
     }
 
     /// Whether you should hear `user` in your call and can't.

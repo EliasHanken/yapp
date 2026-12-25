@@ -55,6 +55,25 @@ pub(crate) fn mark(
     })
 }
 
+/// The same where there's room for a name and no more, beside the mark of talking aside.
+pub(crate) fn whom_to(
+    aside: &AsideDto,
+    me: UserId,
+    name_of: impl Fn(UserId) -> String,
+) -> Option<String> {
+    if !aside.talking {
+        return None;
+    }
+    let first = match aside.to.has(me) {
+        true => "you".to_owned(),
+        false => name_of(aside.to.people().next()?),
+    };
+    Some(match aside.to.people().count() {
+        1 => first,
+        n => format!("{first} +{}", n - 1),
+    })
+}
+
 /// The same as a sentence about them, for the line in your bar.
 pub(crate) fn talks_to_you(name: &str, others: &[String]) -> String {
     match others.is_empty() {
@@ -192,6 +211,12 @@ mod tests {
             None,
             "only chosen: the room hears them"
         );
+        // On a tile, where a sentence would be cut off before it says whom.
+        let short = |to: &[UserId], talking| whom_to(&seat(to, talking), me, name_of);
+        assert_eq!(short(&[me], true).as_deref(), Some("you"));
+        assert_eq!(short(&[bo], true).as_deref(), Some("Bo"));
+        assert_eq!(short(&[me, bo, eve], true).as_deref(), Some("you +2"));
+        assert_eq!(short(&[bo, eve], false), None);
     }
 
     #[test]

@@ -117,6 +117,8 @@ struct Tile {
     /// How loud they are while speaking.
     level: Option<f32>,
     caption: Option<SharedString>,
+    /// Whom they talk aside to, in the caption's place.
+    aside: Option<AnyElement>,
     /// What a screen reader says for it.
     label: String,
     /// Not in the call: faded.
@@ -490,8 +492,7 @@ impl Shell {
             let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
             // Who talks aside, and to whom, says more than that they speak.
-            let caption = (self.aside_mark(state).map(SharedString::from))
-                .or_else(|| tile_caption(state, level.is_some()).map(SharedString::from));
+            let caption = tile_caption(state, level.is_some()).map(SharedString::from);
             let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
             let delay = figures.as_ref().and_then(|f| f.of(state.user_id));
             if let Some(delay) = delay {
@@ -505,6 +506,7 @@ impl Shell {
                 person,
                 level,
                 caption,
+                aside: self.render_aside_mark(state),
                 label,
                 ghost: false,
                 // Only yours: a big call would be full of red.
@@ -527,6 +529,7 @@ impl Shell {
                 person,
                 level: None,
                 caption: Some(ghost.line().into()),
+                aside: None,
                 label,
                 ghost: true,
                 cut_off: None,
@@ -656,12 +659,14 @@ impl Shell {
                     })
                     .children(tile.cut_off.map(|mark| icon(mark, 12.0, c.danger)))
                     // What they just played stands in for the caption, for a moment.
-                    .map(|d| match self.played_sign("tile", who) {
-                        Some(played) => d.child(played),
-                        None => d.children(
-                            (tile.caption).map(|says| div().min_w_0().truncate().child(says)),
-                        ),
-                    }),
+                    .map(
+                        |d| match tile.aside.or_else(|| self.played_sign("tile", who)) {
+                            Some(played) => d.child(played),
+                            None => d.children(
+                                (tile.caption).map(|says| div().min_w_0().truncate().child(says)),
+                            ),
+                        },
+                    ),
             )
             .children(delay_line);
         self.face_with_menu(element, &tile_person, cx)
