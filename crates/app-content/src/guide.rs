@@ -12,6 +12,7 @@ use yapp_protocol::lines::{Ink, LINE_CHARS, LINES, SHEETS};
 use yapp_protocol::panels::PageProblem;
 
 use crate::blocks::{BLOCKS, Block, Field, Holds};
+use crate::chart;
 use crate::page::{self, PAGE_BYTES};
 use crate::program::{EVERY, PRESS, TIME};
 use crate::text::{CUSTOM_ID_CHARS, TEXT_CHARS, TEXT_LINES};
@@ -85,6 +86,14 @@ fn rules(kind: &str) -> Option<String> {
              the part that matters. A sheet opens at its top, or at the first line marked `here`. \
              Not inside a `list`. Send no secrets in it, and none of a terminal's colour codes."
         ),
+        "chart" => format!(
+            "At most {} on a page, each with at most {} series of {} to {} numbers. Not inside a \
+             `list`. For a longer time take longer steps, each with its highest number.",
+            chart::CHARTS,
+            chart::SERIES.1,
+            chart::POINTS.0,
+            chart::POINTS.1,
+        ),
         "list" => format!("Lists nest at most {} deep.", MAX_DEPTH - 1),
         "people" => format!("1 to {PEOPLE} of them: with nobody to show, leave the block out."),
         "button" => "Each needs a `custom_id` of its own. If it belongs to a thing on the page, \
@@ -137,6 +146,8 @@ fn holds(holds: &Holds) -> String {
             )
         }
         Holds::YesOrNo => "`true` or `false`".to_owned(),
+        Holds::Amount => "a number".to_owned(),
+        Holds::Amounts => "a list of numbers".to_owned(),
         Holds::Time => "a moment with its zone, like `2026-12-24T18:00:00+01:00`".to_owned(),
         Holds::Person => "a person's id".to_owned(),
         Holds::People => "a list of people's ids, each once".to_owned(),
