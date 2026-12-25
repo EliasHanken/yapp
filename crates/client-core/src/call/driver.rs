@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::{MediaSource, StartShareRequest};
 
+mod aside;
 mod camera;
 mod direct;
 
@@ -186,6 +187,7 @@ pub(crate) async fn run(
         camera_announcing: None,
         recent: RecentSpeakers::default(),
         direct,
+        aside: aside::GoingAside::new(),
     };
     loop {
         if driver.follow_seat().await == Next::Stop {
@@ -223,6 +225,8 @@ struct Driver {
     recent: RecentSpeakers,
     /// The connection straight to the other person's device.
     direct: direct::GoingDirect,
+    /// Those you talk aside to, and those who do to you.
+    aside: aside::GoingAside,
 }
 
 #[derive(PartialEq, Eq)]
@@ -245,6 +249,7 @@ impl Driver {
             self.follow_camera_preview();
             self.announce_camera();
             self.follow_direct();
+            self.follow_aside();
             crate::soundboard::follow(&self.sh, self.wanted);
         }
         next
@@ -266,6 +271,7 @@ impl Driver {
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
                 self.direct.call_over();
                 hang_up(sh, self.live.take(), ShareStop::Left).await;
+                self.aside.call_over(sh);
                 self.retry.reset();
             }
             match (self.live.as_mut(), want) {
@@ -405,6 +411,10 @@ impl Driver {
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return Next::Stop,
                 },
+                answer = self.aside.next() => {
+                    self.aside_answered(answer);
+                    return Next::Continue;
+                },
                 turn = self.direct.next() => {
                     self.direct_turn(turn);
                     return Next::Continue;
@@ -538,6 +548,12 @@ impl Driver {
                             tracing::info!(?end, "the camera ended by itself");
                             self.stop_camera(end.into());
                         }
+                        Some(CallEvent::Aside(way)) => self.aside_way(way),
+                        Some(CallEvent::Unheard(who)) => {
+                            aside::unheard(&self.sh, &who);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::Direct(of, news)) => self.direct_news(of, news),
                         Some(CallEvent::Ended(why)) => {
                             tracing::info!(?why, "the call ended; connecting again if still seated");
@@ -567,6 +583,7 @@ impl Driver {
         camera::end(&self.sh, self.live.as_mut(), CameraStop::CallLost);
         self.direct.call_over();
         hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
+        self.aside.call_over(&self.sh);
         set_state(&self.sh, CallState::Reconnecting);
         self.retry.back_off();
     }
@@ -587,6 +604,7 @@ impl Driver {
                 }
             }
             CallCommand::Direct(word) => self.direct_word(word),
+            CallCommand::Aside(word) => self.aside_word(word),
             CallCommand::PlaySound(sound, latest) => self.play_sound(sound, latest),
             CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
@@ -1243,10 +1261,11 @@ fn muted(sh: &Shared, user: UserId) -> bool {
         .is_some_and(|state| state.self_mute || state.self_deaf)
 }
 
-/// Whether nothing of `user` is to be heard: muted by themselves, or silent for you. A
-/// ring says there's something to hear.
+/// Whether nothing of `user` is to be heard: muted by themselves, silent for you, or talking
+/// aside to others. A ring says there's something to hear.
 fn quiet(sh: &Shared, user: UserId) -> bool {
-    muted(sh, user) || person_volume::heard_at(sh, user).is_silent()
+    let to_you = aside::to_you(sh, user);
+    !to_you.unwrap_or(!muted(sh, user)) || person_volume::heard_at(sh, user).is_silent()
 }
 
 /// Tells `live` how loud you want people, where that changed.

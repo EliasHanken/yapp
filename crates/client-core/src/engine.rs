@@ -21,7 +21,7 @@ use yapp_protocol::version::{
     FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
     OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
     ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -762,6 +762,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
             crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
+            crate::call::aside::known(sh, ready.features.iter().any(|f| f == VOICE_ASIDE));
             // And passkeys: one added meanwhile is told.
             crate::passkeys::connected(sh, ready.features.iter().any(|f| f == PASSKEYS));
             let hosting = ready.features.iter().any(|f| f == VOICE_HOST);

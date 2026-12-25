@@ -1,0 +1,681 @@
+//! Talking aside, between the server, which says to whom you may, and the engine, which
+//! sends it to them alone ([`crate::call::aside`]).
+//!
+//! The server is asked one thing at a time, and nothing is sent to anyone before it agreed.
+//! From then on its word on your seat says who is left. When it has forgotten, as after a
+//! restart, a lost connection or a rejoin, it's asked again; meanwhile nobody hears you. If
+//! it refuses then, it's over.
+//!
+//! That you began to talk is told as it begins, and it stops if that's refused. That you
+//! stopped is always told. For whether you talk, this goes by the key and by what it told
+//! last, never by what the server shows of it, which is late.
+
+use std::collections::{BTreeSet, HashSet};
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::http::ErrorCode;
+use yapp_protocol::version::VOICE_ASIDE;
+
+use super::Driver;
+use crate::api::ApiError;
+use crate::call::aside::{self, Aside, AsideError, AsideWay, AsideWord, TalkingAside};
+use crate::call::{BoxFuture, announce::ECHO_WAIT};
+use crate::engine::Shared;
+
+/// After a restart of the server everyone's app comes back in its own time. Those you chose
+/// are waited for so long before you go on without them.
+const COMING_BACK: Duration = Duration::from_secs(10);
+
+/// The first wait after the server couldn't be asked, doubling up to the last.
+const RETRY_FIRST: Duration = Duration::from_millis(500);
+const RETRY_CAP: Duration = Duration::from_secs(8);
+
+/// Someone who asked for it, waiting to hear how it went.
+type Reply = oneshot::Sender<Result<(), AsideError>>;
+
+pub(super) struct GoingAside {
+    chosen: Option<Chosen>,
+    /// Whom you'd rather talk to, and who waits for the answer. Not asked yet.
+    rather: Option<(BTreeSet<UserId>, Reply)>,
+    /// The server may still think you talk aside, and you don't.
+    to_end: bool,
+    /// The key is down since you had chosen someone.
+    held: bool,
+    /// Why nobody hears you while you hold it.
+    refused: Option<String>,
+    /// Whether the server thinks you talk; `None` when that isn't sure.
+    told: Option<bool>,
+    asking: Option<(Ask, BoxFuture<'static, Result<(), ApiError>>)>,
+    /// Whom your seat said you talk aside to, last time.
+    seat: Option<BTreeSet<UserId>>,
+    /// It said something new since the last choice was sent.
+    is_news: bool,
+    failures: u32,
+    not_before: Option<Instant>,
+    /// What the call there is was last told.
+    applied: Aside,
+    hears: HashSet<UserId>,
+}
+
+/// Whom you talk aside to.
+struct Chosen {
+    place: Place,
+    to: BTreeSet<UserId>,
+    server: Server,
+}
+
+/// Where you sit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    room: ChannelId,
+    /// The run of the server that has it so.
+    run: Option<String>,
+}
+
+/// What the server makes of those you chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Server {
+    /// It agreed then, and its word on your seat is on its way.
+    Agreed(Instant),
+    /// Your seat shows it.
+    Shows,
+    /// It has forgotten, as was last seen then.
+    Forgot(Instant),
+    /// And is to be asked again, now that it's known who is there.
+    AskAgain,
+}
+
+/// What the server is asked.
+enum Ask {
+    /// Whoever wants to know, if it isn't once more for those you had chosen.
+    Choose(BTreeSet<UserId>, Option<Reply>),
+    Talk(bool),
+    End,
+}
+
+impl GoingAside {
+    pub(super) fn new() -> GoingAside {
+        GoingAside {
+            chosen: None,
+            rather: None,
+            to_end: false,
+            held: false,
+            refused: None,
+            told: Some(false),
+            asking: None,
+            seat: None,
+            is_news: false,
+            failures: 0,
+            not_before: None,
+            applied: Aside::default(),
+            hears: HashSet::new(),
+        }
+    }
+
+    /// The answer to what's asked, or `None` when it's time to ask again. Cancel-safe.
+    pub(super) async fn next(&mut self) -> Option<Result<(), ApiError>> {
+        match &mut self.asking {
+            Some((_, answer)) => Some(answer.await),
+            None => {
+                super::sleep_until(self.wakes_at()).await;
+                None
+            }
+        }
+    }
+
+    /// When there's something to do though nothing happens.
+    fn wakes_at(&self) -> Option<Instant> {
+        let due = self.chosen.as_ref().and_then(|chosen| match chosen.server {
+            Server::Agreed(at) => Some(at + ECHO_WAIT),
+            Server::Forgot(at) => Some(at + COMING_BACK),
+            Server::Shows | Server::AskAgain => None,
+        });
+        self.not_before.into_iter().chain(due).min()
+    }
+
+    /// The call is over: the next one was told nothing yet.
+    pub(super) fn call_over(&mut self, sh: &Shared) {
+        self.applied = Aside::default();
+        self.hears = HashSet::new();
+        sh.calls.aside().way = AsideWay::Off;
+        unheard(sh, &[]);
+    }
+
+    fn over(&mut self) {
+        self.chosen = None;
+        self.told = Some(false);
+    }
+
+    /// It has forgotten all of it, and hardly thinks that you talk; it's told, to be sure.
+    fn forgot(&mut self) {
+        if let Some(chosen) = &mut self.chosen {
+            chosen.server = Server::Forgot(Instant::now());
+            self.told = self.told.filter(|talks| !talks);
+        }
+    }
+
+    /// Your seat, which the server gives this device, says that you talk aside to `shown`.
+    fn seat_says(&mut self, shown: Option<BTreeSet<UserId>>) {
+        self.is_news |= shown != self.seat;
+        self.seat.clone_from(&shown);
+        let Some(chosen) = &mut self.chosen else {
+            return;
+        };
+        let left = shown.filter(|left| !left.is_empty() && left.is_subset(&chosen.to));
+        match (chosen.server, left) {
+            (Server::Forgot(_) | Server::AskAgain, _) => {}
+            // What it said before you chose anew may still be what it says.
+            (Server::Agreed(_), Some(left)) if left != chosen.to && !self.is_news => {}
+            (_, Some(left)) => {
+                chosen.to = left;
+                chosen.server = Server::Shows;
+            }
+            (Server::Shows, None) => self.forgot(),
+            (Server::Agreed(_), None) => {}
+        }
+        if let Some(Server::Agreed(at)) = self.chosen.as_ref().map(|chosen| chosen.server)
+            && at.elapsed() >= ECHO_WAIT
+        {
+            self.forgot();
+        }
+    }
+
+    /// The server has you at `place`, and `there` with you. If it has forgotten whom you
+    /// chose, that's whom to ask it for again.
+    fn sits_with(&mut self, place: &Place, there: &BTreeSet<UserId>) {
+        let Some(chosen) = &mut self.chosen else {
+            return;
+        };
+        let Server::Forgot(since) = chosen.server else {
+            return;
+        };
+        let may_still_come = chosen.place.run != place.run && since.elapsed() < COMING_BACK;
+        if may_still_come && !chosen.to.is_subset(there) {
+            return;
+        }
+        chosen.to.retain(|who| there.contains(who));
+        chosen.server = Server::AskAgain;
+        if chosen.to.is_empty() {
+            self.over();
+            self.to_end = true;
+            if self.held {
+                self.refused = Some("Nobody you chose is in the call any more.".into());
+            }
+        }
+    }
+
+    /// Those you chose may hear you now, if you hold the key.
+    fn may_talk(&self) -> bool {
+        let agreed = |chosen: &Chosen| matches!(chosen.server, Server::Agreed(_) | Server::Shows);
+        self.chosen.as_ref().is_some_and(agreed) && self.refused.is_none()
+    }
+
+    /// What to ask next, with your seat as the server has it.
+    fn ask(&mut self) -> Option<Ask> {
+        let talks = self.held && self.may_talk();
+        // First: that you still talk would be untrue.
+        if !talks && self.told != Some(false) {
+            return Some(Ask::Talk(false));
+        }
+        if self.to_end {
+            return Some(Ask::End);
+        }
+        if let Some((to, reply)) = self.rather.take() {
+            return Some(Ask::Choose(to, Some(reply)));
+        }
+        match &self.chosen {
+            Some(chosen) if chosen.server == Server::AskAgain => {
+                Some(Ask::Choose(chosen.to.clone(), None))
+            }
+            _ if talks && self.told != Some(true) => Some(Ask::Talk(true)),
+            _ => None,
+        }
+    }
+
+    fn answered(&mut self, ask: Ask, answer: Result<(), ApiError>, place: Option<Place>) {
+        let refused = answer.as_ref().is_err_and(ApiError::is_refusal);
+        // What you do yourself isn't tried again by itself, so nothing waits for it.
+        let yours = matches!(ask, Ask::Choose(_, Some(_)) | Ask::Talk(true));
+        let later = match &answer {
+            Err(ApiError::Status {
+                code: ErrorCode::RateLimited,
+                retry_after_s,
+                ..
+            }) if !yours => Some(Duration::from_secs(retry_after_s.unwrap_or(1).max(1))),
+            Err(_) if !refused => {
+                let doubled = RETRY_FIRST * 2u32.saturating_pow(self.failures.min(8));
+                Some(doubled.min(RETRY_CAP))
+            }
+            _ => None,
+        };
+        self.failures = match later {
+            Some(_) => self.failures + 1,
+            None => 0,
+        };
+        self.not_before = later.map(|wait| Instant::now() + wait);
+        match (ask, answer) {
+            (Ask::Choose(to, reply), Ok(())) => {
+                // To others it's said anew.
+                self.told = self.told.filter(|talks| !talks);
+                self.chosen = place.map(|place| Chosen {
+                    place,
+                    to,
+                    server: Server::Agreed(Instant::now()),
+                });
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+            (Ask::Choose(_, Some(reply)), Err(e)) => {
+                if !refused {
+                    // It may have come through, so what stood before may not stand.
+                    self.to_end = self.chosen.is_none();
+                    self.forgot();
+                }
+                let _ = reply.send(Err(AsideError::of(e)));
+            }
+            (Ask::Choose(to, None), Err(e)) => self.not_again(to, e, later.is_some()),
+            // Never refused but for a reason to do without.
+            (Ask::Talk(false), answer) => {
+                let sure = answer.is_ok() || refused && later.is_none();
+                self.told = sure.then_some(false);
+            }
+            (Ask::Talk(true), Ok(())) => self.told = Some(true),
+            // Unmarked nobody is talked to: that it's off is told all the same.
+            (Ask::Talk(true), Err(e)) => {
+                self.told = None;
+                let nobody_chosen = ErrorCode::NotFound;
+                if matches!(&e, ApiError::Status { code, .. } if *code == nobody_chosen) {
+                    self.forgot();
+                } else {
+                    self.refused = Some(aside::refusal(e));
+                }
+            }
+            (Ask::End, answer) => {
+                self.to_end = answer.is_err() && !refused;
+                if !self.to_end {
+                    self.told = Some(false);
+                }
+            }
+        }
+    }
+
+    /// Asked once more for `to`, it said no: on without whom it names, and with nobody left
+    /// it's over.
+    fn not_again(&mut self, to: BTreeSet<UserId>, e: ApiError, later: bool) {
+        let Some(chosen) = &mut self.chosen else {
+            return;
+        };
+        if later || chosen.to != to {
+            return;
+        }
+        let named = match &e {
+            ApiError::Status {
+                code: ErrorCode::AsideUnreachable,
+                user_id,
+                ..
+            } => *user_id,
+            _ => None,
+        };
+        let was_there = named.is_some_and(|who| chosen.to.remove(&who));
+        if !was_there || chosen.to.is_empty() {
+            tracing::info!(error = %e, "nobody is talked aside to any more");
+            if self.held {
+                self.refused = Some(aside::refusal(e));
+            }
+            self.over();
+        }
+    }
+}
+
+impl Driver {
+    pub(super) fn aside_word(&mut self, word: AsideWord) {
+        let sh = &self.sh;
+        let aside = &mut self.aside;
+        match word {
+            AsideWord::Choose(to, reply) => {
+                if self.live.is_none() || !sh.api.speaks(VOICE_ASIDE) {
+                    let _ = reply.send(Err(AsideError::NotInCall));
+                    return;
+                }
+                if let Some((_, before)) = aside.rather.replace((to, reply)) {
+                    let _ = before.send(Err(AsideError::Replaced));
+                }
+                aside.not_before = None;
+            }
+            AsideWord::End => {
+                if let Some((_, before)) = aside.rather.take() {
+                    let _ = before.send(Err(AsideError::Replaced));
+                }
+                let choosing = matches!(aside.asking, Some((Ask::Choose(..), _)));
+                aside.to_end |= aside.chosen.is_some() || choosing;
+                aside.over();
+            }
+            AsideWord::Hold(held) => {
+                aside.held = held && (aside.held || aside.chosen.is_some());
+                aside.refused = None;
+                // That you stopped above all.
+                aside.not_before = None;
+            }
+        }
+    }
+
+    pub(super) fn aside_answered(&mut self, answer: Option<Result<(), ApiError>>) {
+        let Some(answer) = answer else {
+            let now = Instant::now();
+            self.aside.not_before = self.aside.not_before.filter(|at| *at > now);
+            return;
+        };
+        let Some((ask, _)) = self.aside.asking.take() else {
+            return;
+        };
+        match ask {
+            // You were done with it before it was answered, which is still to be said.
+            Ask::Choose(_, reply) if self.aside.to_end => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(AsideError::Replaced));
+                }
+            }
+            ask => self.aside.answered(ask, answer, place(&self.sh)),
+        }
+    }
+
+    /// The call, your seat, the key or whom you chose may have changed.
+    pub(super) fn follow_aside(&mut self) {
+        if !self.sh.api.speaks(VOICE_ASIDE) {
+            return;
+        }
+        self.follow_who_is_left();
+        if self.aside.asking.is_none()
+            && self.aside.not_before.is_none()
+            && self.live.is_some()
+            && own_seat(&self.sh).is_some()
+            && let Some(ask) = self.aside.ask()
+        {
+            let sh = self.sh.clone();
+            let answer: BoxFuture<'static, _> = match &ask {
+                Ask::Choose(to, _) => {
+                    self.aside.is_news = false;
+                    let to = to.iter().copied().collect();
+                    Box::pin(async move { sh.api.choose_aside(to).await })
+                }
+                Ask::Talk(on) => {
+                    let on = *on;
+                    Box::pin(async move { sh.api.talk_aside(on).await })
+                }
+                Ask::End => Box::pin(async move { sh.api.end_aside().await }),
+            };
+            self.aside.asking = Some((ask, answer));
+        }
+        self.tell_the_call();
+        self.follow_who_talks_to_you();
+        self.show_aside();
+    }
+
+    fn follow_who_is_left(&mut self) {
+        let sh = &self.sh;
+        let aside = &mut self.aside;
+        let here = sh.voice.here();
+        if here.is_none() {
+            // Nobody hears you, and nothing is left to tell of it.
+            if let Some((_, reply)) = aside.rather.take() {
+                let _ = reply.send(Err(AsideError::NotInCall));
+            }
+            aside.held = false;
+            aside.refused = None;
+            aside.to_end = false;
+        }
+        let place = place(sh);
+        let elsewhere = |chosen: &Chosen| here != Some(chosen.place.room);
+        if aside.chosen.as_ref().is_some_and(elsewhere) {
+            aside.over();
+        }
+        let (Some(place), Some(seat)) = (place, own_seat(sh)) else {
+            aside.forgot();
+            return;
+        };
+        aside.seat_says(seat.aside.map(|aside| aside.to.people().collect()));
+        let people = sh.voice.in_channel(place.room);
+        aside.sits_with(&place, &people.iter().map(|seat| seat.user_id).collect());
+    }
+
+    fn tell_the_call(&mut self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let aside = &mut self.aside;
+        let to = aside.chosen.iter().flat_map(|chosen| &chosen.to);
+        let people = self.sh.voice.in_channel(live.room);
+        let everyone = people.iter().map(|seat| seat.user_id);
+        let now = Aside {
+            to: to.map(UserId::to_string).collect(),
+            everyone: match self.sh.voice.seats_known() {
+                true => everyone
+                    .filter(|u| *u != self.sh.user.id)
+                    .map(|u| u.to_string())
+                    .collect(),
+                // As it was: offline it isn't known who is in it.
+                false => aside.applied.everyone.clone(),
+            },
+            held: aside.held,
+            may_talk: aside.may_talk(),
+        };
+        // Before the first there's nothing to tell of.
+        let is_none = now.to.is_empty() && !now.held;
+        if now != aside.applied && !(is_none && aside.applied == Aside::default()) {
+            live.call.talk_aside(now.clone());
+            aside.applied = now;
+        }
+    }
+
+    /// Hears those who talk aside to you, and no others. Offline, those from before: whoever
+    /// talks to you sees that you're there.
+    fn follow_who_talks_to_you(&mut self) {
+        let Some(live) = self.live.as_ref().filter(|_| self.sh.voice.seats_known()) else {
+            return;
+        };
+        let me = self.sh.user.id;
+        let people = self.sh.voice.in_channel(live.room);
+        let to_me = people
+            .iter()
+            .filter(|seat| seat.aside.is_some_and(|aside| aside.to.has(me)));
+        let hears: HashSet<UserId> = to_me.map(|seat| seat.user_id).collect();
+        if hears != self.aside.hears {
+            live.call
+                .hear_asides(hears.iter().map(UserId::to_string).collect());
+            self.aside.hears = hears;
+        }
+    }
+
+    fn show_aside(&self) {
+        let aside = &self.aside;
+        let to = aside
+            .chosen
+            .as_ref()
+            .map(|chosen| chosen.to.iter().copied().collect());
+        let is_there = to.is_some() || aside.held;
+        let may_talk = aside.may_talk();
+        aside::show(&self.sh, |shown| {
+            let yours = is_there.then(|| TalkingAside {
+                to: to.unwrap_or_default(),
+                held: aside.held,
+                way: match shown.way {
+                    _ if aside.chosen.is_none() => AsideWay::Off,
+                    AsideWay::Failed => AsideWay::Failed,
+                    way if may_talk || aside.refused.is_some() => way,
+                    _ => AsideWay::GettingReady,
+                },
+                refused: aside.refused.clone(),
+            });
+            std::mem::replace(&mut shown.yours, yours.clone()) != yours
+        });
+    }
+
+    pub(super) fn aside_way(&self, way: AsideWay) {
+        self.sh.calls.aside().way = way;
+    }
+}
+
+/// Whom you can't hear in the call.
+pub(super) fn unheard(sh: &Shared, who: &[String]) {
+    let who: Vec<UserId> = who.iter().filter_map(|who| who.parse().ok()).collect();
+    aside::show(sh, |shown| {
+        std::mem::replace(&mut shown.unheard, who.clone()) != who
+    });
+}
+
+fn place(sh: &Shared) -> Option<Place> {
+    let run = sh.voice.run();
+    sh.voice.here().map(|room| Place { room, run })
+}
+
+/// Your seat as the server has it now, if it's the one this device holds.
+fn own_seat(sh: &Shared) -> Option<yapp_protocol::http::VoiceStateDto> {
+    let here = sh.voice.here()?;
+    let known = sh.voice.seats_known();
+    let seat = sh.voice.of(sh.user.id).filter(|_| known)?;
+    (seat.channel_id == here).then_some(seat)
+}
+
+/// While `user` talks aside, whether that's to you; `None` while they don't. A muted one is
+/// heard by those they talk to.
+pub(super) fn to_you(sh: &Shared, user: UserId) -> Option<bool> {
+    let aside = sh.voice.of(user)?.aside.filter(|aside| aside.talking)?;
+    Some(aside.to.has(sh.user.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn people(ids: &[UserId]) -> BTreeSet<UserId> {
+        ids.iter().copied().collect()
+    }
+
+    fn no(status: u16, code: ErrorCode, user_id: Option<UserId>) -> ApiError {
+        ApiError::Status {
+            status,
+            code,
+            message: "no".into(),
+            retry_after_s: Some(30),
+            limit: None,
+            user_id,
+        }
+    }
+
+    fn place(run: &str) -> Place {
+        let room = ChannelId::from_uuid(uuid::Uuid::nil());
+        let run = Some(run.to_owned());
+        Place { room, run }
+    }
+
+    /// The server agreed on `to`.
+    fn chosen(aside: &mut GoingAside, to: &[UserId]) {
+        aside.is_news = false;
+        let ask = Ask::Choose(people(to), None);
+        aside.answered(ask, Ok(()), Some(place("first")));
+    }
+
+    fn to(aside: &GoingAside) -> BTreeSet<UserId> {
+        let chosen = aside.chosen.as_ref();
+        chosen.map(|chosen| chosen.to.clone()).unwrap_or_default()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_seat_said_before_doesnt_take_off_whoever_you_added() {
+        let (bo, eve) = (UserId::new(), UserId::new());
+        let mut aside = GoingAside::new();
+        chosen(&mut aside, &[bo]);
+        aside.seat_says(Some(people(&[bo])));
+        chosen(&mut aside, &[bo, eve]);
+        aside.seat_says(Some(people(&[bo])));
+        assert_eq!(to(&aside), people(&[bo, eve]), "that was before");
+        aside.seat_says(Some(people(&[bo, eve])));
+        aside.seat_says(Some(people(&[bo])));
+        assert_eq!(to(&aside), people(&[bo]), "and that's news");
+        assert!(aside.may_talk());
+        // An answer its word never followed isn't gone by for long.
+        chosen(&mut aside, &[bo, eve]);
+        aside.seat_says(Some(people(&[bo])));
+        let due = aside.wakes_at().expect("looks again");
+        tokio::time::sleep_until(due).await;
+        aside.seat_says(Some(people(&[bo])));
+        assert!(!aside.may_talk());
+        aside.sits_with(&place("first"), &people(&[bo, eve]));
+        assert!(matches!(aside.ask(), Some(Ask::Choose(to, None)) if to == people(&[bo, eve])));
+    }
+
+    /// Whatever became of "on", "off" is said, and nothing holds it up.
+    #[tokio::test(start_paused = true)]
+    async fn unmarked_nobody_hears_you_and_that_you_stopped_is_always_told() {
+        let bo = UserId::new();
+        for refusal in [
+            no(409, ErrorCode::Conflict, None),
+            no(429, ErrorCode::RateLimited, None),
+            no(500, ErrorCode::Internal, None),
+        ] {
+            let mut aside = GoingAside::new();
+            chosen(&mut aside, &[bo]);
+            aside.held = true;
+            assert!(matches!(aside.ask(), Some(Ask::Talk(true))));
+            let was_refused = refusal.is_refusal();
+            aside.answered(Ask::Talk(true), Err(refusal), None);
+            assert!(!aside.may_talk());
+            assert!(aside.refused.is_some());
+            assert!(matches!(aside.ask(), Some(Ask::Talk(false))));
+            assert!(!was_refused || aside.not_before.is_none(), "at once");
+            aside.answered(Ask::Talk(false), Ok(()), None);
+            assert!(aside.ask().is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asked_again_who_is_named_goes_and_with_nobody_left_its_over() {
+        let (bo, eve) = (UserId::new(), UserId::new());
+        let gone = |who| Err(no(409, ErrorCode::AsideUnreachable, who));
+        let mut aside = GoingAside::new();
+        chosen(&mut aside, &[bo, eve]);
+        aside.held = true;
+        aside.forgot();
+        assert!(!aside.may_talk());
+        aside.sits_with(&place("first"), &people(&[bo, eve]));
+        let again = |aside: &mut GoingAside| match aside.ask() {
+            Some(Ask::Choose(to, None)) => Ask::Choose(to, None),
+            _ => panic!("asks for them again"),
+        };
+        let ask = again(&mut aside);
+        aside.answered(ask, gone(Some(bo)), None);
+        assert_eq!(to(&aside), people(&[eve]));
+        let ask = again(&mut aside);
+        aside.answered(ask, gone(None), None);
+        assert!(aside.chosen.is_none());
+        assert!(aside.refused.is_some(), "and you see why");
+        assert!(aside.held, "the room still hears nothing");
+    }
+
+    /// Everyone comes back after a restart, one after the other.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_restart_those_who_arent_back_yet_are_waited_for_a_while() {
+        let (bo, eve) = (UserId::new(), UserId::new());
+        let mut aside = GoingAside::new();
+        chosen(&mut aside, &[bo, eve]);
+        aside.forgot();
+        aside.sits_with(&place("second"), &people(&[bo]));
+        assert!(aside.ask().is_none(), "eve isn't back");
+        tokio::time::sleep_until(aside.wakes_at().expect("looks again")).await;
+        aside.sits_with(&place("second"), &people(&[bo]));
+        assert!(matches!(aside.ask(), Some(Ask::Choose(to, None)) if to == people(&[bo])));
+        // It's the same server: whoever isn't there has left.
+        chosen(&mut aside, &[bo, eve]);
+        aside.forgot();
+        aside.sits_with(&place("first"), &people(&[eve]));
+        assert!(matches!(aside.ask(), Some(Ask::Choose(to, None)) if to == people(&[eve])));
+        aside.forgot();
+        aside.sits_with(&place("first"), &people(&[]));
+        assert!(aside.chosen.is_none());
+        assert!(matches!(aside.ask(), Some(Ask::End)));
+    }
+}

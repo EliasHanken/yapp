@@ -15,6 +15,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod alone;
+mod aside;
 mod direct;
 mod expecting;
 mod fresh_start;
@@ -26,6 +27,7 @@ mod sounds;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,7 +38,7 @@ use support::{BACK_ONLINE, Env, PW, eventually};
 use tokio::sync::Notify;
 use url::Url;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
+    Aside, AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
     HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
@@ -147,6 +149,10 @@ struct Placed {
     volumes: Vec<(String, PersonVolume)>,
     /// What it was asked of direct connections, in order.
     direct: Vec<direct::Asked>,
+    /// Whom it was told you talk aside to, and each change.
+    asides: Vec<Aside>,
+    /// Whose talking aside it was told to play, and each change.
+    hears_aside: Vec<HashSet<String>>,
     events: CallEvents,
 }
 
@@ -291,6 +297,8 @@ impl CallEngine for FakeEngine {
                 volumes: people.clone(),
                 people,
                 direct: Vec::new(),
+                asides: Vec::new(),
+                hears_aside: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -395,6 +403,14 @@ impl Call for FakeCall {
             }
             Ok(route)
         })
+    }
+
+    fn talk_aside(&self, aside: Aside) {
+        self.calls.lock().unwrap()[self.index].asides.push(aside);
+    }
+
+    fn hear_asides(&self, of: HashSet<String>) {
+        self.calls.lock().unwrap()[self.index].hears_aside.push(of);
     }
 
     fn bring_microphone_back(&self) {

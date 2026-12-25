@@ -338,6 +338,9 @@ pub enum ClientEvent {
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
+    /// Whom you talk aside to changed, or how that stands ([`ClientHandle::talking_aside`]),
+    /// or whom you can't hear ([`ClientHandle::unheard`]).
+    AsideChanged,
     /// Sharing your terminal got further, or who watches it changed
     /// ([`ClientHandle::your_terminal`]).
     TerminalChanged,

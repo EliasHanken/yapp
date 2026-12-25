@@ -25,6 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+pub(crate) mod aside;
 mod backgrounds;
 mod camera;
 mod camera_ask;
@@ -56,7 +57,7 @@ pub(crate) mod terminals;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use time::OffsetDateTime;
@@ -66,6 +67,7 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
+pub use aside::{Aside, AsideError, AsideWay, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
@@ -302,6 +304,19 @@ pub trait Call: Send {
         let _ = on;
     }
 
+    /// Whom you talk aside to, who else is in the call, and whether you hold the key. While
+    /// you do nobody but those chosen gets a word of you, by any way: rather nobody at all.
+    /// The engine says how it stands with [`CallEvent::Aside`].
+    fn talk_aside(&self, aside: Aside) {
+        let _ = aside;
+    }
+
+    /// Those who talk aside to you now, by the media server's names for them: hear what they
+    /// say aside, and of nobody else. Nobody, until it's said.
+    fn hear_asides(&self, of: HashSet<String>) {
+        let _ = of;
+    }
+
     /// Whether our server says you may not speak in the call. The microphone is off then
     /// anyway ([`CallControls::send`]); this keeps the sound of your shares out of the call
     /// too, whatever the media server would let you send, and until it's said otherwise.
@@ -491,6 +506,11 @@ pub enum CallEvent {
     CameraEffect(Option<CameraEffectFallback>),
     /// What became of the direct connection of that try ([`Call::direct`]).
     Direct(DirectTry, DirectNews),
+    /// How it stands with talking aside ([`Call::talk_aside`]), as that changes.
+    Aside(AsideWay),
+    /// Whose voices you should hear and don't get, as that changes, by the media server's
+    /// name for them. Why isn't known: they keep it from you, or the connection is bad.
+    Unheard(Vec<String>),
     /// A packet of a terminal that `from` shares, by the media server's own word for who
     /// sent it ([`PacketLine`]).
     Packet {
@@ -621,6 +641,10 @@ pub(crate) struct Calls {
     direct_offers: AtomicU64,
     /// Where the next call will likely be.
     last_server: ready::LastServer,
+    /// What the app is shown of talking aside.
+    aside: Mutex<aside::AsideShown>,
+    /// The server knows talking aside, as of the last connection.
+    server_asides: AtomicBool,
 }
 
 /// What the app asks of the driver.
@@ -636,6 +660,7 @@ pub(crate) enum CallCommand {
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
     Direct(DirectWord),
+    Aside(aside::AsideWord),
     /// Play it, if that's no later than this.
     PlaySound(SoundToPlay, tokio::time::Instant),
 }
@@ -994,6 +1019,10 @@ impl Calls {
 
     pub(crate) async fn retry_wanted(&self) {
         self.retry.notified().await;
+    }
+
+    pub(crate) fn aside(&self) -> std::sync::MutexGuard<'_, aside::AsideShown> {
+        self.aside.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CallsInner> {

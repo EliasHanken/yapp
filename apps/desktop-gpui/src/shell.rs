@@ -1241,6 +1241,8 @@ impl Shell {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
             }
+            // Nothing shows it yet (side talk slice 3).
+            Some(ClientEvent::AsideChanged) => return,
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
