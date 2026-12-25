@@ -13,8 +13,9 @@
 //!    breaks the server's rules is drawn when it's due, but not sent twice. If the panel is
 //!    gone, the keeper looks anew where they are.
 //! 4. **When the server fails at a page, everyone waits 15 seconds.** But it may be that page's
-//!    fault. So it's drawn again when nothing else is due or being drawn; and if any other got
-//!    through since it failed, it comes in its turn, and failing again is its own affair.
+//!    fault. So it's drawn alone, when nothing else is due or being drawn; or after a minute,
+//!    when nothing new is begun until it had its turn. If any other got through since it
+//!    failed, it's drawn like the others, and failing again is its own affair.
 //! 5. **Once the bot is connected again,** nobody waits for what went wrong before, and the
 //!    keeper looks anew where the panels are.
 //!
@@ -59,6 +60,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(8 * 60);
 /// For everyone when the server fails. Not longer: it's back any moment, and then everything
 /// is due.
 const AWAY: Duration = Duration::from_secs(15);
+/// How long a page the server failed at lets the others go first.
+const ASIDE: Duration = MINUTE;
 /// A panel that's gone may be back: somebody took it away and added it again, say.
 const LOOK_SOON: Duration = Duration::from_secs(60);
 /// How often to ask where the panels are, in case an event was lost.
@@ -154,6 +157,16 @@ struct Draw {
     as_new: bool,
 }
 
+/// When a page is drawn that's due. One the server failed at is drawn alone.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// It was set aside, and has waited long enough.
+    Before,
+    Among,
+    /// It's set aside.
+    After,
+}
+
 /// A place a panel is in.
 struct Place {
     /// The page's `rev`, as the server said last.
@@ -167,7 +180,8 @@ struct Place {
     waits: Option<Instant>,
     /// How often in a row its page came to nothing.
     failed: u32,
-    /// The server failed at it, when so many pages had got through.
+    /// The server failed at it, when so many pages had got through. While none has since,
+    /// it's set aside.
     server_failed: Option<u64>,
     /// What's on it, if that was sent here; `None` inside for nothing.
     shows: Option<Option<PanelPage>>,
@@ -201,6 +215,17 @@ impl Place {
         let due = self.due.filter(|_| self.drawing.is_none())?;
         let rests = [self.apart, self.waits].into_iter().flatten();
         Some(rests.fold(due, Instant::max))
+    }
+
+    /// Whether it goes before the others, among them or after them at `now`, with `through`
+    /// pages got through; and since when it waits.
+    fn turn(&self, through: u64, now: Instant) -> (Rank, Option<Instant>) {
+        let rank = match self.due {
+            _ if self.server_failed != Some(through) => Rank::Among,
+            Some(due) if due + ASIDE <= now => Rank::Before,
+            _ => Rank::After,
+        };
+        (rank, self.due)
     }
 
     /// What it shows is about to be too old.
@@ -397,6 +422,9 @@ impl<'a, S: Server> Keeper<'a, S> {
     fn start_drawing(&mut self) -> Option<Instant> {
         while self.drawing.len() < AT_ONCE {
             let now = Instant::now();
+            if self.draws_alone() {
+                return None;
+            }
             // What's being drawn may all have to be sent.
             let busy = self.drawing.len();
             let sent = free_at(&mut self.sent, SENT - busy, now).max(self.not_before(now));
@@ -406,18 +434,24 @@ impl<'a, S: Server> Keeper<'a, S> {
                 // The same page once more isn't a new one.
                 let renews = place.must_renew(now) && !place.turned_new;
                 let room = if renews { sent } else { new };
-                // The server failed at it, and has taken no page since.
-                let last = place.server_failed == Some(self.through);
-                Some((place.next()?.max(room), (last, place.due), *key))
+                Some((place.next()?.max(room), place.turn(self.through, now), *key))
             });
             let (may, later): (Vec<_>, Vec<_>) = next.partition(|(at, ..)| *at <= now);
             let first = may.into_iter().min_by_key(|(_, turn, _)| *turn);
             match first {
-                Some((_, (last, _), key)) if !last || busy == 0 => self.draw(key, new <= now),
+                Some((_, (rank, _), key)) if rank == Rank::Among || busy == 0 => {
+                    self.draw(key, new <= now);
+                }
                 _ => return later.into_iter().map(|(at, ..)| at).min(),
             }
         }
         None
+    }
+
+    /// A page is being drawn that the server failed at.
+    fn draws_alone(&self) -> bool {
+        let mut drawing = self.places.values().filter(|p| p.drawing.is_some());
+        drawing.any(|place| place.server_failed == Some(self.through))
     }
 
     /// How many pages being drawn may be sent as new ones.
