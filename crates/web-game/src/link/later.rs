@@ -15,6 +15,9 @@ impl Later {
         match &ask {
             Ask::Show | Ask::Leave => return,
             Ask::Page(ToPage::Key(_) | ToPage::Mouse(_) | ToPage::Scroll(_)) => return,
+            // Not of its place: what a page hears never waits here, where only the latest
+            // counts. It has a road of its own.
+            Ask::Hear(_) => return,
             // Out and in again, it starts anew: shown, and without the keys.
             Ask::In(_) if self.0.contains(&Ask::Out) => self.0.clear(),
             _ => {}
@@ -80,7 +83,8 @@ mod tests {
             Ask::Page(ToPage::Mouse(Mouse { act, at, held }))
         };
         let down = pressed(Act::Down(Button::Left, 1));
-        let said = [Ask::Show, pressed(Act::Move), down, HIDDEN, Ask::Out];
+        let heard = Ask::Hear(crate::link::talk::Heard::Missed);
+        let said = [Ask::Show, pressed(Act::Move), down, HIDDEN, heard, Ask::Out];
         assert_eq!(left_of(&said), [HIDDEN, Ask::Out]);
     }
 

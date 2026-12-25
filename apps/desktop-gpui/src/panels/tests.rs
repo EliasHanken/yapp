@@ -3,6 +3,7 @@
 //! are made up here; nothing connects.
 
 mod adding;
+mod chart;
 mod lines;
 mod looks;
 mod moving;

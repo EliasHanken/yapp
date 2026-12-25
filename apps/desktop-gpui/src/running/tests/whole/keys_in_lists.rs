@@ -1,0 +1,189 @@
+//! The keys in the lists of people, reports, held messages, bans and the log: they stay in
+//! sight as the page scrolls along, and what's done with one entry isn't done with the next.
+
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, HeldMessageId, WordFilterEntryId};
+use yapp_protocol::http::{AuditAction, AuditEntryDto};
+use yapp_protocol::peace::{
+    FilterAction, HeldForReviewDto, TimeoutDto, WordFilterEntryDto, WordFilterResponse,
+};
+
+use super::*;
+use crate::ui::in_view::place_of_focused;
+
+/// More of each than a low window shows.
+const MANY: usize = 12;
+
+fn people(count: usize) -> Vec<MemberDto> {
+    (0..count).map(|_| member(Role::Member)).collect()
+}
+
+/// Every list with [`MANY`] in it, in #staff.
+fn fill(run: &mut RunPanel, cx: &mut Context<RunPanel>) {
+    let at = OffsetDateTime::UNIX_EPOCH;
+    // What was asked for as it opened is answered by this.
+    run._tasks.clear();
+    let everyone = people(MANY * 2);
+    let users = || everyone.iter().take(MANY).map(|m| m.user.clone());
+    run.target.private_channel = Some((ChannelId::new(), "staff".into()));
+    run.channel_members = Some(Remote::Loaded(users().collect()));
+    let timeouts = users().map(|user| TimeoutDto {
+        user,
+        until: at,
+        reason: String::new(),
+    });
+    run.peace.timeouts = Some(Remote::Loaded(timeouts.collect()));
+    let held = users().map(|author| {
+        let held = HeldForReviewDto {
+            id: HeldMessageId::new(),
+            channel_id: ChannelId::new(),
+            author,
+            body: "oh heck".into(),
+            thread_root: None,
+            matched: "heck".into(),
+            held_at: at,
+        };
+        (held, "#general".to_owned())
+    });
+    run.peace.held = Some(Remote::Loaded(held.collect()));
+    let words = (0..MANY).map(|i| WordFilterEntryDto {
+        id: WordFilterEntryId::new(),
+        pattern: format!("heck{i}"),
+        action: FilterAction::Hold,
+        created_at: at,
+    });
+    run.peace.filter = Some(Remote::Loaded(WordFilterResponse {
+        entries: words.collect(),
+        note: String::new(),
+    }));
+    let bans = users().map(|user| BanDto {
+        user,
+        banned_by: None,
+        reason: String::new(),
+        at,
+    });
+    run.bans = Some(Remote::Loaded(bans.collect()));
+    let log = (0..MANY).map(|i| AuditEntryDto {
+        id: i as i64,
+        action: AuditAction::LockdownStarted,
+        actor: None,
+        target: None,
+        detail: String::new(),
+        at,
+    });
+    run.log = Some(Remote::Loaded(AuditLogResponse {
+        entries: log.collect(),
+        has_more: true,
+    }));
+    let reports = (0..MANY).map(|_| reports::tests::message_group(false));
+    run.reports = Some(Remote::Loaded(reports.collect()));
+    run.pretend_members(everyone, cx);
+}
+
+const LISTS: [RunPage; 5] = [
+    RunPage::People,
+    RunPage::Reports,
+    RunPage::Held,
+    RunPage::Bans,
+    RunPage::Log,
+];
+
+#[gpui::test]
+fn the_page_scrolls_along_with_the_keys(cx: &mut TestAppContext) {
+    let mut p = page(cx, Standing::built_in(Role::Owner), RunPage::People);
+    p.cx.simulate_resize(size(px(crate::NARROWEST_WINDOW), px(400.0)));
+    p.view.update(p.cx, fill);
+    let mut wrong = Vec::new();
+    for tab in LISTS {
+        p.view.update(p.cx, |p, cx| p.select_tab(tab, cx));
+        let view = p.view.clone();
+        p.cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+        let scroll = p.view.read_with(p.cx, |p, _| p.frame.scroll.clone());
+        let mut on_page = 0;
+        // Round it once: from Close, past what's on it, to the field over the list.
+        for _ in 0..200 {
+            p.cx.simulate_keystrokes("tab");
+            p.cx.run_until_parked();
+            let on = p.focused().expect("something has the keys");
+            match on.label.as_deref() {
+                Some("Close (Esc)") => continue,
+                Some("Find a page") => break,
+                _ => on_page += 1,
+            }
+            let area = scroll.bounds();
+            let at = p.cx.update(|window, cx| place_of_focused(window, cx));
+            if !at.is_some_and(|at| at.top() >= area.top() && at.bottom() <= area.bottom()) {
+                wrong.push(format!("{tab:?}: {:?} at {at:?}", on.label));
+            }
+        }
+        assert!(on_page > 0, "{tab:?} has something to press");
+    }
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The first of a list is gone, as after it was dealt with.
+fn drop_first<T>(list: &mut Option<Remote<Vec<T>>>) {
+    let Some(Remote::Loaded(list)) = list else {
+        panic!("filled in");
+    };
+    list.remove(0);
+}
+
+/// A second Enter would do the same to someone else, and most of these don't ask.
+#[gpui::test]
+fn the_next_in_a_list_doesnt_get_the_keys_of_the_one_that_went(cx: &mut TestAppContext) {
+    type Goes = fn(&mut RunPanel);
+    let ways: [(RunPage, &str, Goes); 8] = [
+        (RunPage::Reports, "Dismiss", |p| drop_first(&mut p.reports)),
+        (RunPage::Held, "Release", |p| drop_first(&mut p.peace.held)),
+        (RunPage::Held, "Delete", |p| drop_first(&mut p.peace.held)),
+        (RunPage::Held, "Remove", |p| {
+            let Some(Remote::Loaded(filter)) = &mut p.peace.filter else {
+                panic!("filled in");
+            };
+            filter.entries.remove(0);
+        }),
+        (RunPage::Bans, "Unban", |p| drop_first(&mut p.bans)),
+        (RunPage::People, "Lift", |p| {
+            drop_first(&mut p.peace.timeouts)
+        }),
+        (RunPage::People, "Remove from the channel", |p| {
+            drop_first(&mut p.channel_members)
+        }),
+        // The first who isn't in the channel joins it.
+        (RunPage::People, "Add", |p| {
+            let Remote::Loaded(all) = &p.members else {
+                panic!("filled in");
+            };
+            let joins = all[MANY].user.clone();
+            let Some(Remote::Loaded(inside)) = &mut p.channel_members else {
+                panic!("filled in");
+            };
+            inside.push(joins);
+        }),
+    ];
+    let mut o = shell(cx, Role::Owner);
+    let run = o.shell(|s, window, cx| s.open_run(0, RunPage::People, window, cx));
+    let run = run.expect("yours");
+    for (tab, label, goes) in ways {
+        run.update(o.cx, |p, cx| {
+            fill(p, cx);
+            p.select_tab(tab, cx);
+        });
+        o.cx.update(|window, cx| window.focus(&run.focus_handle(cx), cx));
+        o.tab_to(label);
+        run.update(o.cx, |p, cx| {
+            goes(p);
+            cx.notify();
+        });
+        o.cx.run_until_parked();
+        let page = run.read_with(o.cx, |p, _| p.frame.page.clone());
+        let kept = o.cx.update(|window, cx| page.contains_focused(window, cx));
+        assert!(kept, "{label}: Tab goes on from the page");
+        let tree = a11y_tree::tree(o.cx);
+        let on = (tree.nodes.iter()).find(|n| Some(&n.key) == tree.focus.as_ref());
+        let on = on.and_then(|n| n.label.as_deref());
+        assert_ne!(on, Some(label), "the next one's");
+    }
+}

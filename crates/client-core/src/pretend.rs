@@ -28,5 +28,6 @@ impl ClientHandle {
         self.pretend_hosting(workspace, me, false);
         self.pretend_tone(workspace, Tone::Mixed);
         self.pretend_events(Some(Vec::new()), &[workspace]);
+        self.pretend_game_seats(Vec::new());
     }
 }

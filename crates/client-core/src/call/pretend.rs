@@ -1,7 +1,7 @@
 //! For tests of an app's views: a call going on without a server or an engine.
 
 use yapp_domain::{ChannelId, UserId};
-use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::http::{UserDto, VoiceStateDto};
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
-    ChosenCamera, MicrophoneState, PreviewOf, ScreenShare, ShareError, ShareFrame, ShareStarted,
-    ShareStop, ShareTarget, YourCamera, microphone,
+    ChosenCamera, MicrophoneState, PreviewOf, PreviewSize, ScreenShare, ShareError, ShareFrame,
+    ShareStarted, ShareStop, ShareTarget, YourCamera, microphone,
 };
 use crate::client::{ClientEvent, ClientHandle};
 
@@ -27,7 +27,22 @@ impl ClientHandle {
             client: self.clone(),
             commands,
             camera: None,
+            shares_started: 0,
         }
+    }
+
+    /// The size your own share is drawn at for you, as the app last said it
+    /// ([`Self::show_your_share`]); none while it isn't shown.
+    pub fn your_share_preview(&self) -> Option<PreviewSize> {
+        self.shared.calls.preview()
+    }
+
+    /// This device knows `people` by name, as if the server had told of them.
+    pub async fn pretend_people(&self, people: Vec<UserDto>) -> crate::error::Result<()> {
+        for person in people {
+            self.shared.cache.store_user(person).await?;
+        }
+        Ok(())
     }
 
     /// You are in `channel`'s call on this device with those in `seats` (yours among
@@ -50,6 +65,19 @@ impl ClientHandle {
         calls.set_state(CallState::Connected);
         calls.set_received_cameras(cameras);
         calls.set_camera(camera);
+    }
+
+    /// The cameras of `users` are the ones received now, as [`Self::pretend_in_call`] has
+    /// them at first. For where a driver runs beside the made-up call (the picture tool),
+    /// which takes them for unwanted with no call of its own.
+    pub fn pretend_cameras_received(&self, users: impl IntoIterator<Item = UserId>) {
+        let users = users.into_iter().collect();
+        self.shared.calls.set_received_cameras(users);
+    }
+
+    /// `user` declined the call you're in in `channel`.
+    pub fn pretend_declined(&self, channel: ChannelId, user: UserId) {
+        crate::declines::declined(&self.shared, channel, user);
     }
 
     /// The connection of the call you're in is `state` now.
@@ -113,12 +141,20 @@ pub struct PretendCall {
     commands: mpsc::UnboundedReceiver<CallCommand>,
     /// What the camera is on for, if it is.
     camera: Option<CameraAsk>,
+    /// How many shares it was asked to start.
+    shares_started: usize,
 }
 
 impl PretendCall {
     /// What your camera is on as, if it is.
     pub fn camera(&self) -> Option<&CameraSetup> {
         self.camera.as_ref().map(|ask| &ask.setup)
+    }
+
+    /// How many times it was asked to start a share, and so to capture, until the last
+    /// [`Self::catch_up`].
+    pub fn shares_started(&self) -> usize {
+        self.shares_started
     }
 
     /// Do what was asked until now. Returns whether your camera is on then.
@@ -142,6 +178,7 @@ impl PretendCall {
                     let _ = reply.send(());
                 }
                 CallCommand::Start(ask, reply) if sh.calls.wants_share(&ask) => {
+                    self.shares_started += 1;
                     let started = ShareStarted::default();
                     self.client.pretend_sharing(ask.target, started);
                     let _ = reply.send(Ok(()));

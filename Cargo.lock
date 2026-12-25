@@ -13103,6 +13103,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "keyring-core",
+ "proptest",
  "rcgen",
  "reqwest 0.13.5",
  "ring",

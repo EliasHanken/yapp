@@ -1,7 +1,7 @@
 use gpui::{Keystroke, point, px, size};
 use yapp_client_core::Appearance;
 
-use super::steps::{At, Press, Step, read};
+use super::steps::{At, MadeUpCall, Playing, Press, Step, Table, read};
 
 fn one(line: &str) -> Result<Step, String> {
     let mut steps = read(line)?;
@@ -44,6 +44,26 @@ fn the_mouse_goes_to_a_point_or_to_what_the_code_named() {
 }
 
 #[test]
+fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
+    let call = |people, cameras, share, weak| {
+        Ok(Step::Call(MadeUpCall {
+            people,
+            cameras,
+            share,
+            weak,
+        }))
+    };
+    assert_eq!(one("call 9"), call(9, false, false, false));
+    assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
+    assert_eq!(one("call 25 cameras"), call(25, true, false, false));
+    assert_eq!(one("call 6 weak"), call(6, false, false, true));
+    for wrong in ["call", "call 0", "call 100", "call nine", "call 4 loudly"] {
+        let said = one(wrong).expect_err(wrong);
+        assert!(said.contains("call is `call 9`"), "{wrong}: {said}");
+    }
+}
+
+#[test]
 fn a_key_has_as_many_modifiers_as_it_needs() {
     let Ok(Step::Keys(keys)) = one("key ctrl-shift-pagedown escape") else {
         panic!("keys")
@@ -51,6 +71,22 @@ fn a_key_has_as_many_modifiers_as_it_needs() {
     let Keystroke { modifiers, key, .. } = &keys[0];
     assert!(modifiers.control && modifiers.shift && !modifiers.alt);
     assert_eq!((key.as_str(), keys[1].key.as_str()), ("pagedown", "escape"));
+}
+
+#[test]
+fn who_plays_is_told_by_game() {
+    let table = |game: &str, people: &[&str]| Table {
+        game: game.into(),
+        people: people.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let both = vec![table("Lantern", &["bob", "carol"]), table("2048", &["you"])];
+    assert_eq!(
+        one("playing Lantern: bob carol; 2048: you"),
+        Ok(Step::Playing(both))
+    );
+    assert_eq!(one("playing"), Ok(Step::Playing(vec![])), "nobody any more");
+    let yours = Step::Yours("Moon Lander".into(), Playing::Stopped);
+    assert_eq!(one("yours Moon Lander stopped"), Ok(yours));
 }
 
 #[test]
@@ -85,6 +121,11 @@ fn what_cant_be_read_says_which_line() {
         "picture ../a.png",
         "picture /tmp/a.png",
         "picture a.jpg",
+        "playing Lantern",
+        "playing Lantern:",
+        "yours Lantern",
+        "yours Lantern soon",
+        "no-games please",
         "frames glide",
         "frames glide 8",
         "frames glide 0 key down",

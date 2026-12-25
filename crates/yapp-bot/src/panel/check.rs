@@ -11,10 +11,12 @@ use std::collections::HashSet;
 
 use time::{OffsetDateTime, UtcOffset};
 use yapp_domain::{has_hidden_characters, without_hidden_characters};
+use yapp_protocol::chart::Chart;
 use yapp_protocol::lines::LINES as LINES_ON_SHEETS;
 use yapp_protocol::panels::{PageProblem, PanelRow};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use super::chart;
 use super::page::PanelPage;
 use super::runs::wrong_length;
 
@@ -27,6 +29,7 @@ const CHARS: usize = 12_000;
 const LINES: usize = NODES * TEXT_LINES;
 const PEOPLE: usize = 200;
 const BUTTONS: usize = 15;
+const CHARTS: usize = 8;
 const PEOPLE_IN_BLOCK: usize = 50;
 const TEXT_CHARS: usize = 1_000;
 const TEXT_LINES: usize = 10;
@@ -67,6 +70,7 @@ enum Total {
     People,
     Buttons,
     InSheets,
+    Charts,
 }
 
 #[derive(Default)]
@@ -76,6 +80,7 @@ struct Check<'a> {
     chars: usize,
     lines: usize,
     people: usize,
+    charts: usize,
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
@@ -124,6 +129,10 @@ impl<'a> Check<'a> {
             Total::InSheets => (
                 format!("a page has at most {LINES_ON_SHEETS} lines on its sheets"),
                 "Show the last ones, or the part that matters.",
+            ),
+            Total::Charts => (
+                format!("a page has at most {CHARTS} charts"),
+                "Show fewer, or put several series in one chart.",
             ),
         };
         self.wrong(at, format!("From here on it's too much: {rule}."), fix);
@@ -271,6 +280,7 @@ impl<'a> Check<'a> {
                 }
             }
             WidgetNode::Lines { sheets } => self.sheets(sheets, at),
+            WidgetNode::Chart(chart) => self.chart(chart, at),
             // An id or nothing, and what the builder can't make.
             WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
@@ -279,6 +289,27 @@ impl<'a> Check<'a> {
     fn some_text(&mut self, text: Option<&String>, at: &str) {
         if let Some(text) = text {
             self.text(text, at);
+        }
+    }
+
+    fn chart(&mut self, chart: &Chart, at: &str) {
+        if let Some((field, what, fix)) = chart::wrong_step(chart) {
+            return self.wrong(format!("{at}.{field}"), what, fix);
+        }
+        self.charts += 1;
+        if self.charts > CHARTS {
+            self.total(Total::Charts, at);
+        }
+        self.text(&chart.label, at);
+        self.some_text(chart.unit.as_ref(), at);
+        self.year(chart.from, format!("{at}.from"));
+        self.year(chart::last(chart), format!("{at}.every_seconds"));
+        self.some_text(chart.limit.as_ref().map(|limit| &limit.label), at);
+        for series in &chart.series {
+            self.text(&series.name, at);
+        }
+        for (field, what, fix) in chart::problems(chart) {
+            self.wrong(format!("{at}.{field}"), what, fix);
         }
     }
 
@@ -354,6 +385,7 @@ fn mend(block: &mut WidgetNode) {
         WidgetNode::Button { label, .. } => *label = line(label, LABEL_CHARS),
         WidgetNode::Rows { rows } => rows.iter_mut().for_each(mend_row),
         WidgetNode::Lines { sheets } => lines::mend(sheets),
+        WidgetNode::Chart(chart) => mend_chart(chart),
         WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
     }
 }
@@ -374,6 +406,16 @@ fn mend_row(row: &mut PanelRow) {
     }
     if let Some(button) = &mut row.button {
         button.label = line(&button.label, LABEL_CHARS);
+    }
+}
+
+fn mend_chart(chart: &mut Chart) {
+    chart.label = or_dash(line(&chart.label, SHORT_CHARS));
+    mend_some(&mut chart.unit, 8);
+    let limit = chart.limit.iter_mut().map(|limit| &mut limit.label);
+    let names = chart.series.iter_mut().map(|series| &mut series.name);
+    for name in limit.chain(names) {
+        *name = or_dash(line(name, LABEL_CHARS));
     }
 }
 

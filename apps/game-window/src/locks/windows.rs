@@ -16,7 +16,8 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
@@ -39,7 +40,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 use yapp_web_game::link::inside::{PictureId, Place};
 use yapp_web_game::link::{End, StoreId};
 
-use super::{CLOSING, TellWindow, patiently, settings};
+use super::{CLOSING, Posts, TellWindow, patiently, settings};
 use crate::hands::Give;
 use crate::kept::Folder;
 use crate::window::{Event, Limits};
@@ -59,6 +60,15 @@ pub fn fits_here() -> Result<(), (End, String)> {
 }
 
 pub fn prepare(_limits: Limits) {}
+
+/// How much memory this computer has.
+pub fn memory_here() -> Option<u64> {
+    let mut all = PERFORMANCE_INFORMATION::default();
+    let length = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // Safety: the structure's true length is passed.
+    unsafe { GetPerformanceInfo(&raw mut all, length) }.ok()?;
+    Some(all.PhysicalTotal as u64 * all.PageSize as u64)
+}
 
 pub fn event_loop(_limits: Limits, _inside: bool) -> EventLoop<Event> {
     EventLoop::with_user_event().build().expect("an event loop")
@@ -185,7 +195,13 @@ pub struct Locks {
 
 impl Locks {
     /// Puts the locks on, then says [`Event::Locked`]. Nothing may be loaded before that.
-    pub fn new(view: &Rc<WebView>, _limits: Limits, tell: TellWindow) -> Result<Self, String> {
+    /// No page talks here yet: it has no `yapp`, and web messages stay off.
+    pub fn new(
+        view: &Rc<WebView>,
+        _limits: Limits,
+        tell: TellWindow,
+        _posted: Posts,
+    ) -> Result<Self, String> {
         let this = Self { view: view.clone() };
         this.lock(&tell).map_err(|e| e.to_string())?;
         tell(Event::Locked);
@@ -271,6 +287,14 @@ impl Locks {
     }
 
     pub fn forget_the_screen(&self) {}
+
+    /// The question about a page that doesn't answer isn't asked in this window yet: the app
+    /// hears of it, and the keys that close a window work as always.
+    pub fn ask_busy(&self, _asks: bool) {}
+
+    pub fn keys_to_the_question(&self) -> bool {
+        false
+    }
 
     /// The window is there as it opened: none was ever out of sight, inside the app.
     pub fn show_unasked(&self) {}

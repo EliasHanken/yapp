@@ -141,7 +141,7 @@ default = ["runtime-shaders"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 # The app without a window: what a frame costs (src/drawing_bench.rs), and how it looks
 # (src/look.rs). Never in what we ship: with this it has no microphone and no speakers.
-drawing-bench = ["gpui/test-support", "gpui_platform/test-support"]
+drawing-bench = ["gpui/test-support", "gpui_platform/test-support", "yapp-client-core/testing"]
 
 [lints]
 workspace = true

@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Window,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use yapp_client_core::cache::Timeline;
 use yapp_client_core::{ConnectionState, SendOptions};
@@ -16,7 +16,7 @@ use crate::settings::SettingsTab;
 use crate::settings::find::Found;
 use crate::shell::Shell;
 use crate::ui::button::secondary_button;
-use crate::ui::empty_state::{empty_state, moves_row};
+use crate::ui::empty_state::{empty_state, low_empty_state, moves_row};
 use crate::voice;
 use crate::workspace_icon::picture_of;
 
@@ -127,9 +127,25 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.make_move(m, window, cx)))
         });
         let buttons = moves_row(buttons);
-        empty_state(glyph, title.clone(), Some(hint.clone().into()), &theme)
-            .children(buttons)
+        let words = match self.call_stage_in_view() {
+            false => empty_state(glyph, title.clone(), Some(hint.clone().into()), &theme),
+            true => low_empty_state(title.clone(), Some(hint.clone().into()), &theme),
+        };
+        // What there's no room for is scrolled to: the composer under it keeps its place.
+        div()
             .id("no-messages")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(
+                words
+                    .flex_basis(gpui::auto())
+                    .flex_shrink_0()
+                    .children(buttons),
+            )
+            .debug_selector(|| "no-messages".into())
             .role(Role::Status)
             .aria_label(title)
             .aria_description(hint)

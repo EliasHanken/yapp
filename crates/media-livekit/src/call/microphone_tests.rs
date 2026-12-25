@@ -3,7 +3,9 @@
 //! skipped unless one is running (tests/calls.rs's header says how).
 
 use std::collections::HashSet;
+use std::future::poll_fn;
 use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use livekit::SimulateScenario;
@@ -366,8 +368,8 @@ async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
 /// the SDK puts the microphone back after the first.
 ///
 /// While publishing, the SDK holds reconnects off until the server answered, and lets them
-/// go first then. So a reconnect asked for meanwhile always comes in between. From when that
-/// begins, the publishing waits for `first`.
+/// go first then. So a reconnect asked for meanwhile always comes in between. Once it's over,
+/// the publishing waits for `first`.
 async fn publish_across_a_reconnect(
     you: &Placed,
     first: impl Future<Output = ()>,
@@ -386,11 +388,19 @@ async fn publish_across_a_reconnect(
     let session = me.sid();
     you.reconnect_in_full().await;
     a_reconnect_is_in_line(&me).await;
-    tokio::select! {
-        biased;
-        () = you.wait(|_| me.sid() != session) => {}
-        _ = &mut publishing => panic!("published before the reconnect"),
-    }
+    let reconnected = poll_fn(|cx| {
+        // Looked at anew each time the publishing is woken, and before it goes on. Side by
+        // side, a busy machine can put a whole reconnect between a look and the publishing.
+        if me.sid() != session {
+            return Poll::Ready(());
+        }
+        match publishing.as_mut().poll(cx) {
+            Poll::Ready(done) => panic!("published before the reconnect: {done:?}"),
+            Poll::Pending => Poll::Pending,
+        }
+    });
+    let reconnected = tokio::time::timeout(T, reconnected).await;
+    reconnected.expect("the reconnect lets the publishing go on");
     first.await;
     let publication = publishing.await.unwrap();
     assert_ne!(me.sid(), session, "a new session");
@@ -570,14 +580,17 @@ async fn stays_closed_while_put_right(deafened: bool, during: bool) {
     let put_right = async {
         until(&mut said, MicrophoneState::InTheCall).await;
         tokio::time::sleep(A_WHILE).await;
+        // A slow server may need another try, which takes the last one out first.
+        while heard.carried().await != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     };
     tokio::select! {
         () = never_open => panic!("open, though closed by you"),
-        () = put_right => {}
+        put_right = tokio::time::timeout(2 * T, put_right) => put_right.expect("carried once"),
     }
     let last = *heard.last.lock().unwrap();
     assert!(last.is_none_or(|at| at < closed), "heard");
-    assert_eq!(heard.carried().await, 1);
 
     heard.send(true);
     assert!(heard.comes_through().await, "heard once open again");

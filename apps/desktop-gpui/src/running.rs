@@ -44,6 +44,7 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::{IconButton, danger_icon_button};
+use crate::ui::in_view::in_view;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::section_label::section_label;
 use crate::workspace_apps::WorkspaceApps;
@@ -56,6 +57,7 @@ pub(crate) mod apps;
 mod channels;
 mod emoji;
 mod event_settings;
+mod game_settings;
 mod github;
 mod invite_form;
 pub(crate) mod look;
@@ -194,6 +196,7 @@ pub struct RunPanel {
     /// Who may make temporary voice rooms, for owners and admins.
     room_settings: Option<gpui::Entity<room_settings::RoomSettings>>,
     event_settings: Option<gpui::Entity<event_settings::EventSettings>>,
+    game_settings: Option<gpui::Entity<game_settings::GameSettings>>,
     /// The pages that are views of their own.
     setup: setup::Setup,
     tz: TimeZone,
@@ -307,6 +310,7 @@ impl RunPanel {
             welcome_editor: None,
             room_settings: None,
             event_settings: None,
+            game_settings: None,
             setup: setup::Setup::default(),
             tz: TimeZone::system(),
             target,
@@ -351,6 +355,9 @@ impl RunPanel {
         }
         if let Some(events) = &self.event_settings {
             events.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
+        if let Some(games) = &self.game_settings {
+            games.update(cx, |g, cx| g.set_theme(theme, cx));
         }
         if let Some(roles) = &self.roles_of {
             roles.update(cx, |r, cx| r.set_theme(theme, cx));
@@ -916,7 +923,7 @@ impl RunPanel {
                     .flex()
                     .flex_col()
                     .gap(Theme::space(2))
-                    .children(bar)
+                    .children(bar.map(|bar| in_view("people-finding", bar)))
                     .children(rows)
                     .when(none, |d| {
                         d.child(div().text_color(c.muted).child("Nobody like that here."))
@@ -927,10 +934,9 @@ impl RunPanel {
             .children(self.render_time_out(None, cx))
             .child(body)
             .when(self.target.standing.level() != Level::Owner, |d| {
-                d.child(
-                    form::link("leave-workspace", "Leave workspace", c.danger, &t)
-                        .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx))),
-                )
+                let leave = form::link("leave-workspace", "Leave workspace", c.danger, &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.leave_workspace(cx)));
+                d.child(in_view("leave-part", leave))
             })
     }
 
@@ -1000,7 +1006,7 @@ impl RunPanel {
             .flex()
             .flex_col()
             .gap(Theme::space(2))
-            .child(row)
+            .child(in_view(entry_id("member-part", id), row))
             .children(self.render_time_out(Some(id), cx))
             .children(self.render_roles_of(id, cx))
             .into_any_element()
@@ -1021,33 +1027,39 @@ impl RunPanel {
             Remote::Loaded(list) => {
                 let rows: Vec<_> = list
                     .iter()
-                    .enumerate()
-                    .map(|(i, u)| {
-                        let me = u.id == self.me;
+                    .map(|u| {
+                        let (id, me) = (u.id, u.id == self.me);
                         let (glyph, label) = if me {
                             (Icon::SignOut, "Leave the channel")
                         } else {
                             (Icon::RemovePerson, "Remove from the channel")
                         };
                         let (user, name) = (u.clone(), name.clone());
-                        person_row(
+                        let row = person_row(
                             u,
                             avatar::chosen_colour(&self.client, u.id),
                             None,
-                            Some(self.client.status_of(u.id)),
+                            Some(self.client.status_of(id)),
                             &self.images,
                             false,
                             &t,
                         )
                         .when(me || manages, |d| {
                             d.child(
-                                danger_icon_button(("channel-remove", i), glyph, label, &t)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                danger_icon_button(
+                                    entry_id("channel-remove", id),
+                                    glyph,
+                                    label,
+                                    &t,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         this.remove_from_channel((channel, &name), &user, cx)
-                                    })),
+                                    },
+                                )),
                             )
-                        })
-                        .into_any_element()
+                        });
+                        in_view(entry_id("channel-part", id), row).into_any_element()
                     })
                     .collect();
                 div().flex().flex_col().gap(Theme::space(2)).children(rows)
@@ -1064,24 +1076,23 @@ impl RunPanel {
         };
         let add_rows: Vec<_> = addable
             .iter()
-            .enumerate()
-            .map(|(i, u)| {
+            .map(|u| {
                 let id = u.id;
-                person_row(
+                let row = person_row(
                     u,
                     None,
                     None,
-                    Some(self.client.status_of(u.id)),
+                    Some(self.client.status_of(id)),
                     &self.images,
                     false,
                     &t,
                 )
                 .child(
-                    form::link(("channel-add", i), "Add", c.accent_text, &t).on_click(
+                    form::link(entry_id("channel-add", id), "Add", c.accent_text, &t).on_click(
                         cx.listener(move |this, _, _, cx| this.add_to_channel(channel, id, cx)),
                     ),
-                )
-                .into_any_element()
+                );
+                in_view(entry_id("channel-add-part", id), row).into_any_element()
             })
             .collect();
         Some(section(format!("People in #{name}"), &t).child(body).when(
@@ -1177,6 +1188,12 @@ type Placed<'a> = Vec<(usize, &'a MemberDto)>;
 /// `list` as people, then apps' bots.
 pub fn people_and_apps(list: &[MemberDto]) -> (Placed<'_>, Placed<'_>) {
     list.iter().enumerate().partition(|(_, m)| !m.user.bot)
+}
+
+/// The id of `what` for the entry `id` of a list. Not by its place there: as one goes, the
+/// next would take over its keys, and a second Enter would do the same to that one.
+fn entry_id(what: &str, id: impl std::fmt::Display) -> gpui::ElementId {
+    gpui::ElementId::Name(format!("{what}-{id}").into())
 }
 
 /// A titled card on a page, which typing `title` finds.
@@ -1331,6 +1348,7 @@ impl RunPanel {
                 self.render_voice(cx),
                 (self.room_settings.clone()).map(IntoElement::into_any_element),
                 (self.event_settings.clone()).map(IntoElement::into_any_element),
+                (self.game_settings.clone()).map(IntoElement::into_any_element),
             ],
             RunPage::Invites => vec![self.render_invites(cx).map(IntoElement::into_any_element)],
             RunPage::Welcome => vec![self.render_welcome(cx), self.render_tone(cx)],

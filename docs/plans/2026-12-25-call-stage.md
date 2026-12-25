@@ -125,6 +125,8 @@ seconds of good (guesses, to be tried).
   is not at hand, the sign says delay only. Not found in the code; check before promising it.
 - **Coming in:** for people being called the state exists (`stage/ringing.rs`). For someone whose sound has not arrived
   yet none was found.
+- **Declined and no answer** are signs too where the words don't fit: a phone that's put down, and a clock. They stay as
+  long as coming in.
 - **A setting for numbers always: no.** Call details has them for everyone at once. Add it only if someone misses it.
 - **Narrow:** 200 and up all signs, 130 to 200 two, below that one. What stays longest: coming in, muted, bad connection,
   aside, middling connection, sharing.
@@ -265,8 +267,20 @@ saver: never large, as today.
 Worked out, not measured. On screens with 1 pixel a point (many Windows computers) only the small layer arrives today, so
 filling the stage raises traffic there from about 0.5 to 1.4 with four people.
 
-**Processor: not known.** Slice 2 measures before it ships: 4 and 9 cameras, laptop and big screen, on the Mac and one
-Windows computer, against today. If nine middle pictures cost too much, the middle layer's limit goes to six.
+**Processor: measured on a Mac (Apple M5 Pro, 2026-12-25)** with made-up cameras through a media server on the same machine
+(`crates/media-livekit/tests/tile_cost.rs`), receiving and decoding only, an unoptimised build, 2 pixels a point:
+
+| Others' cameras | Stage | Came | Arrived, kbit/s | Processor, % of one core |
+|---|---|---|---|---|
+| 4 | before (256 x 144 tiles) | 4 middle | 1131, 1217 | 6.6, 6.4 |
+| 4 | 1200 x 760 window | 4 middle | 1122, 1179 | 6.2, 5.8 |
+| 4 | 2560 x 1440 window | 1 middle, 3 large | 3897, 4201 | 7.2, 7.4 |
+| 9 | before | 9 middle | 2121, 2649 | 11.4, 10.2 |
+| 9 | 1200 x 760 window | 9 middle | 2162, 2646 | 11.0, 11.0 |
+| 9 | 2560 x 1440 window | 6 middle, 3 large | 5361, 5598 | 11.6, 11.0 |
+
+Two runs, five seconds each. Nine middle pictures cost no more than before, so the middle layer's limit stays at nine. Not
+measured: a Windows computer, and what drawing larger pictures costs the app's window.
 
 | The window | Pictures |
 |---|---|

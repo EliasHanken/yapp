@@ -14,6 +14,10 @@ pub(super) enum Step {
     Appearance(Appearance),
     /// `open #general`.
     Open(String),
+    /// `call 9`, `call 4 cameras share weak`: a made-up call in the open voice room or
+    /// conversation, of that many people with you; with every other camera on, with a
+    /// share of your own, and with some whose connection isn't good.
+    Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
     /// `move x y`: the pointer rests there.
@@ -27,6 +31,13 @@ pub(super) enum Step {
     /// `press Save`: Tab to the control a screen reader calls that (and the arrows, when
     /// it's on a row of a list), then Enter.
     Press(String),
+    /// `playing Lantern: bob carol; 2048: you`: who sits at which game in the open channel,
+    /// and nobody else.
+    Playing(Vec<Table>),
+    /// `yours Lantern open`: how it goes with your own there.
+    Yours(String, Playing),
+    /// `no-games`: as on a system that can't play them.
+    NoGames,
     /// `wait 500`, in milliseconds.
     Wait(Duration),
     /// `until some words`: until a screen reader would find them.
@@ -39,11 +50,39 @@ pub(super) enum Step {
     Frames(String, usize, Box<Step>),
 }
 
+/// A call that nobody is in: for looking at its stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MadeUpCall {
+    /// Everyone in it, you too.
+    pub people: usize,
+    pub cameras: bool,
+    pub share: bool,
+    pub weak: bool,
+}
+
+/// More than a call holds.
+const MOST_PEOPLE: usize = 99;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Press {
     Left,
     Double,
     Right,
+}
+
+/// A game, and the usernames of those who play it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Table {
+    pub game: String,
+    pub people: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Playing {
+    Getting,
+    Open,
+    Stopped,
+    Closed,
 }
 
 /// A place in the window.
@@ -83,6 +122,7 @@ fn step(line: &str) -> Result<Step, String> {
             Some(channel) if !channel.is_empty() => Step::Open(channel.to_owned()),
             _ => return Err("open which #channel?".into()),
         },
+        "call" => Step::Call(call(rest)?),
         "click" => Step::Click(Press::Left, place(rest)?),
         "double-click" => Step::Click(Press::Double, place(rest)?),
         "right-click" => Step::Click(Press::Right, place(rest)?),
@@ -94,6 +134,10 @@ fn step(line: &str) -> Result<Step, String> {
         "key" => Step::Keys(keys(&words()?)?),
         "type" => Step::Type(words()?),
         "press" => Step::Press(words()?),
+        "playing" => Step::Playing(tables(rest)?),
+        "yours" => yours(rest)?,
+        "no-games" if rest.is_empty() => Step::NoGames,
+        "no-games" => return Err("no-games takes nothing".into()),
         "wait" => match rest.parse() {
             Ok(ms) => Step::Wait(Duration::from_millis(ms)),
             Err(_) => return Err("wait how many milliseconds?".into()),
@@ -105,6 +149,28 @@ fn step(line: &str) -> Result<Step, String> {
         "frames" => frames(rest)?,
         _ => return Err(format!("there's no step {what:?}")),
     })
+}
+
+fn call(text: &str) -> Result<MadeUpCall, String> {
+    let how = || format!("call is `call 9`, and `cameras`, `share` or `weak`: 1 to {MOST_PEOPLE}");
+    let mut words = text.split_whitespace();
+    let people = words.next().and_then(|n| n.parse().ok());
+    let people = people.filter(|n| (1..=MOST_PEOPLE).contains(n));
+    let mut call = MadeUpCall {
+        people: people.ok_or_else(how)?,
+        cameras: false,
+        share: false,
+        weak: false,
+    };
+    for word in words {
+        match word {
+            "cameras" => call.cameras = true,
+            "share" => call.share = true,
+            "weak" => call.weak = true,
+            _ => return Err(how()),
+        }
+    }
+    Ok(call)
 }
 
 /// More than a movement takes.
@@ -129,6 +195,33 @@ fn frames(text: &str) -> Result<Step, String> {
             Box::new(step),
         )),
     }
+}
+
+/// Nothing at all: nobody plays.
+fn tables(text: &str) -> Result<Vec<Table>, String> {
+    let tables = text.split(';').map(str::trim).filter(|t| !t.is_empty());
+    let table = |text: &str| {
+        let (game, people) = text.split_once(':')?;
+        let people: Vec<_> = people.split_whitespace().map(str::to_owned).collect();
+        let game = game.trim().to_owned();
+        (!game.is_empty() && !people.is_empty()).then_some(Table { game, people })
+    };
+    let tables: Option<_> = tables.map(table).collect();
+    tables.ok_or_else(|| "playing is `playing Lantern: bob carol; 2048: you`".into())
+}
+
+fn yours(text: &str) -> Result<Step, String> {
+    let how = |word| match word {
+        "getting" => Some(Playing::Getting),
+        "open" => Some(Playing::Open),
+        "stopped" => Some(Playing::Stopped),
+        "closed" => Some(Playing::Closed),
+        _ => None,
+    };
+    let read = text.rsplit_once(char::is_whitespace);
+    let read = read.and_then(|(game, word)| Some((game.trim().to_owned(), how(word)?)));
+    let (game, how) = read.ok_or("yours is `yours Lantern open`, or getting, stopped, closed")?;
+    Ok(Step::Yours(game, how))
 }
 
 fn window_size(text: &str) -> Result<Size<Pixels>, String> {

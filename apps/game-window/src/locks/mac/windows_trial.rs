@@ -2,6 +2,7 @@
 
 #![allow(unsafe_code)] // Calls into macOS; each block says why it is sound.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::Duration;
@@ -76,11 +77,38 @@ pub fn on_screen() -> String {
     list(&now())
 }
 
+thread_local! {
+    /// The display the trial's windows stay on, by the system's number for it.
+    static HOME: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// From here on the trial's windows stay on this display: somebody may work on another.
+pub fn stay_on(display: u32) {
+    HOME.set(Some(display));
+}
+
+/// The room for windows on the display the trial stays on, if it was given one.
+pub fn home(mtm: MainThreadMarker) -> Option<NSRect> {
+    let home = HOME.get()?;
+    let number = |screen: &NSScreen| {
+        // Safety: a plain getter; the dictionary has texts for its keys.
+        let about: Retained<Info> = unsafe { msg_send![screen, deviceDescription] };
+        let number = about.objectForKey(&NSString::from_str("NSScreenNumber"))?;
+        Some(number.downcast_ref::<NSNumber>()?.as_u32())
+    };
+    let screens = NSScreen::screens(mtm);
+    let found = screens.iter().find(|screen| number(screen) == Some(home));
+    found.map(|screen| screen.visibleFrame())
+}
+
 /// How tall a window can be where new ones open, in points: the display without the menu bar
 /// and the Dock. macOS cuts a taller one short. 0 if nobody can tell.
 pub fn room() -> f64 {
-    let screen = MainThreadMarker::new().and_then(NSScreen::mainScreen);
-    screen.map_or(0.0, |screen| screen.visibleFrame().size.height)
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 0.0;
+    };
+    let main = || Some(NSScreen::mainScreen(mtm)?.visibleFrame());
+    home(mtm).or_else(main).map_or(0.0, |room| room.size.height)
 }
 
 /// From here on no other one may show, not for a moment. One that does is said, and ends the

@@ -43,6 +43,14 @@ Collective". More in [running.md](../running.md).
 `yapp-cli` talks to `http://127.0.0.1:7171` unless you set `YAPP_SERVER` (or pass
 `--server`).
 
+**On Windows**, use Git Bash: the commands below are the same there. In
+PowerShell, `yapp-cli` works as it is, but variables are set another way:
+
+```powershell
+$env:DATABASE_URL = "postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp"   # step 1
+$env:YAPP_PASSWORD = "password-alice-dev"; yapp-cli login alice            # step 2
+```
+
 ## 2. Log in
 
 ```sh
@@ -278,7 +286,9 @@ workspace. Real events are never recorded to replay later.
   shown, or the panel's name isn't the manifest's, the log says what's wrong and what to do,
   and `page.problems()` says the same in a test. For something with a known end, a print or a
   countdown, `Row::new("print").title("The wing").runs(from, until)` is one page for all of it:
-  the bar moves and the time left counts down in everyone's app. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
+  the bar moves and the time left counts down in everyone's app. For numbers over time there's
+  `page.chart(Chart::line("Memory", from, every).unit("MB").series("Server", values))`, with
+  `None` where there was no number. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
   words: names change, and everyone has their own zone. The
   [module's own words](../../crates/yapp-bot/src/panel/mod.rs) have this list whole, with
   who brings what on the page. `client.update(key, …)` changes what you keep so that of two
@@ -315,6 +325,9 @@ cd hello-ts
 node --test verify.test.ts                          # Python: python3 -m unittest
 yapp-cli app install "Dev Collective"
 ```
+
+On Windows, Python from python.org is `python`, not `python3`: run `python -m unittest`.
+If either only says that Python was not found, or opens the Microsoft Store, install it first.
 
 You get the manifest, a README, a `.gitignore` for `.yapp/`, and:
 

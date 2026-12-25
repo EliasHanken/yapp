@@ -3,8 +3,8 @@
 //!
 //! [`Hands`] stands in for the system, and nothing is started here that would reach past the
 //! window: no icon by the clock, no shortcuts that work in other apps, no updates, no
-//! capture of the screen, no games or terminals, which are programs of their own. Calls have
-//! no devices ([`crate::HAS_DEVICES`]).
+//! capture of the screen, no games or terminals, which are programs of their own (who plays
+//! what can be pretended, and `YAPP_LOOK_GAMES` names a program to stand in for the window). Calls have no devices ([`crate::HAS_DEVICES`]).
 
 use std::cell::Cell;
 use std::path::Path;
@@ -16,9 +16,12 @@ use yapp_client_core::TokenStore;
 
 use crate::bridge::Source;
 use crate::root::Root;
+use crate::shell::Shell;
 use hands::{FRAME, Hands};
 use steps::{At, Step};
 
+mod call;
+mod games;
 mod hands;
 mod steps;
 #[cfg(test)]
@@ -59,6 +62,9 @@ pub fn run(steps: &Path, out: &Path) -> Result<(), String> {
     let hands = Hands::on(text, size(px(1200.0), px(800.0)), |window, cx| {
         if let Source::Live { servers } = &source {
             crate::panel_helper::install(servers.data_dir().to_owned(), cx);
+            if let Some(program) = std::env::var_os("YAPP_LOOK_GAMES") {
+                crate::games::stand_in(program.into(), servers.data_dir().to_owned(), cx);
+            }
         }
         cx.new(|cx| Root::new(jobs, source, None, links, window, cx).without_codes())
     })?;
@@ -131,6 +137,7 @@ impl Looking<'_> {
                 hands.update(|_, _, cx| crate::appearance::choose(*choice, cx))?
             }
             Step::Open(channel) => self.open(channel)?,
+            Step::Call(call) => call::make_up(hands, *call)?,
             Step::Click(press, at) => {
                 let at = self.place(at)?;
                 self.hands.click(*press, at);
@@ -150,6 +157,14 @@ impl Looking<'_> {
                 let there = hands.wait_for(|hands| hands.says(words).then_some(()));
                 there.ok_or_else(|| format!("{words:?} never came"))?;
             }
+            Step::Playing(tables) => self.in_chat(|shell, cx| games::seat(shell, tables, cx))?,
+            Step::Yours(game, how) => {
+                self.in_chat(|shell, cx| games::yours(shell, game, *how, cx))?
+            }
+            Step::NoGames => self.in_chat(|_, cx| {
+                crate::games::pretend_none(cx);
+                Ok(())
+            })?,
             Step::Wait(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
                 unreachable!("nothing done to the app")
             }
@@ -187,6 +202,21 @@ impl Looking<'_> {
             hands.update(open).ok().flatten()
         });
         opened.ok_or_else(|| format!("there's no #{name}"))
+    }
+
+    /// Do `f` in the open chat.
+    fn in_chat(
+        &mut self,
+        f: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.hands.update(|root, _, cx| {
+            let shell = root.chat().ok_or("the chat isn't open yet")?.clone();
+            shell.update(cx, |shell, cx| {
+                f(shell, cx)?;
+                cx.notify();
+                Ok(())
+            })
+        })?
     }
 
     fn place(&mut self, at: &At) -> Result<Point<Pixels>, String> {

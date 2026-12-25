@@ -27,7 +27,9 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
   `panels-with-lines` has a change with its files and what broke, and a log.
-  In `panels-that-move` something goes on by itself, from one page: Printers counts down.
+  In `panels-that-move` something goes on: Printers counts down by itself from one page, and
+  Greenhouse has charts (a line near its limit, a climb into it, a gap, bars, three at once,
+  long numbers).
   `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
   channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
@@ -38,6 +40,33 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
   from 1). GIF search works when your own Klipy key is in `~/.config/yapp/klipy.key`.
 - On macOS the app runs from `target/debug/YAPP Dev.app` (`scripts/dev-app.sh`), so it's a
   real app to macOS: Claude's tools can find it, and you can grant it permissions.
+
+### On Windows, without building
+
+GitHub can build a branch for you, so the PC only downloads and runs it. Starting a build
+takes write access to the repository.
+
+1. On GitHub: **Actions → windows-test-build → Run workflow**, and pick the branch. It has
+   to have `.github/workflows/windows-test-build.yml`; if it's older, merge `main` into it
+   first.
+2. When the run is done, download `yapp-windows-<commit>` from the bottom of its page, and
+   unzip it into `target/debug` in your clone, over what's there. Or, once the old ones are
+   deleted, with [gh](https://cli.github.com):
+   `gh run download <run id> -n yapp-windows-<commit> -D target/debug`.
+3. Check out the same branch, start the database as in [development.md](development.md), and
+   in Git Bash:
+
+```sh
+export YAPP_BUILT=1              # run what's in target/debug as it is
+scripts/sandbox.sh up
+```
+
+It has the app, the server and the CLI. What needs another program, such as sharing a
+terminal, a web game or `sandbox.sh panels`, still takes a build.
+
+The programs run with your rights and aren't signed, so read the change first, as you would
+before building it yourself. GitHub deletes the download after three days; run it again if
+you need it later. **Settings → About** says which commit you're looking at.
 
 ## The test lab
 
@@ -162,8 +191,10 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
   a football team, a band. mira owns all four.
 - **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
-  before it, and so with new rooms in Northside. What's there keeps its messages, pages, names
-  and what's unread. A room of your own that has the name of a new one stays yours.
+  before it, and so with new rooms in Northside, and with a new panel for a room that's there.
+  What's there keeps its messages, pages, names and what's unread. A room of your own that has
+  the name of a new one stays yours; a new panel for a room of that name goes on a tab there.
+  A panel that couldn't be added is tried again by the next `up`.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   first little machine in Docker; the others pretend, and say so in their descriptions or on their panels.
 - **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
@@ -235,6 +266,7 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own, and `call 4 weak` gives some a connection that isn't good; the words work together. The cameras' pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |
@@ -242,6 +274,9 @@ key escape
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
 | `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
+| `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
+| `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
+| `no-games` | As on a system that can't play games |
 | `wait 500` | That many milliseconds |
 | `until some words` | Until a screen reader would find them, 20 seconds at most |
 | `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
@@ -266,7 +301,9 @@ microphone, speakers, camera or screen capture, no keychain, and the clipboard,
 notifications and file dialogs are GPUI's pretend ones. So copying and pasting works within
 one look, and a link that's opened goes nowhere. `YAPP_TEST_PICK` answers a file dialog here
 too. Updates, the icon by the clock, quick capture, web games, Play and sharing a terminal
-aren't started, so what offers them is missing or says so.
+aren't started, so what offers them is missing or says so. With `YAPP_LOOK_GAMES=/path/to/program`
+games can be played: the program stands in for their window (what the two say to each other is in
+`apps/game-window`).
 
 It **adds** to a walk and doesn't replace the last look on a real screen. It can't show:
 

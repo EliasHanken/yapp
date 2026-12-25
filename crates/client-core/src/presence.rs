@@ -44,6 +44,8 @@ impl ClientHandle {
     /// here and told to the server now if connected, and again after each reconnect.
     pub async fn set_idle(&self, idle: bool) -> Result<(), ClientError> {
         if self.shared.presence.set_idle(idle) {
+            // Whoever is away isn't seen playing.
+            self.shared.game_seats.look_again();
             let _ = self.shared.events.send(ClientEvent::PresenceChanged);
         }
         if self.connection() != ConnectionState::Online {

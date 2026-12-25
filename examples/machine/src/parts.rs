@@ -1,9 +1,10 @@
 //! Parts of a page that more than one bot has.
 
-use yapp_bot::types::{RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row};
+use yapp_bot::types::{Ink, RowIcon, RowTone, UserId};
+use yapp_bot::{Line, PanelPage, Row};
 
 use crate::keeper::View;
+use crate::log;
 use crate::state::{Condition, Doing, Program, What};
 use crate::watch::{Happened, Trouble};
 
@@ -46,6 +47,52 @@ fn being_done(doing: &Doing) -> &'static str {
         What::Deploy => "Deploying",
         What::Back => "Going back",
         What::Unknown => "Being worked on",
+    }
+}
+
+/// The longest a log's line gets on a page before it's cut: a page holds 12,000 characters.
+pub const LOG_LINE: usize = 96;
+
+/// How a log's line begins on a page: when it was written, by the machine's own clock, in the
+/// pale ink. Nothing where the machine doesn't say when.
+pub fn clock(line: &log::Line) -> Line {
+    match line.at {
+        Some(at) => {
+            let (hour, minute, second) = at.to_hms();
+            Line::default().ink(format!("{hour:02}:{minute:02}:{second:02} "), Ink::Soft)
+        }
+        None => Line::default(),
+    }
+}
+
+/// `line` and then `words`, each word in the colour `ink` has for it. The spaces between them
+/// stay, so columns still line up.
+pub fn inked(line: Line, words: &str, ink: impl Fn(&str) -> Option<Ink>) -> Line {
+    let plain = |line: Line, text: &mut String| match text.is_empty() {
+        true => line,
+        false => line.text(std::mem::take(text)),
+    };
+    let (mut line, mut text) = (line, String::new());
+    for piece in words.split_inclusive(' ') {
+        let word = piece.trim_end_matches(' ');
+        match ink(word) {
+            Some(ink) => {
+                line = plain(line, &mut text).ink(word, ink);
+                text.push_str(&piece[word.len()..]);
+            }
+            None => text.push_str(piece),
+        }
+    }
+    plain(line, &mut text)
+}
+
+/// The colour of a word that says how bad a line is, as most programs write it.
+pub fn level(word: &str) -> Option<Ink> {
+    match word {
+        "INFO" => Some(Ink::Green),
+        "WARN" | "WARNING" => Some(Ink::Yellow),
+        "ERROR" | "FATAL" => Some(Ink::Red),
+        _ => None,
     }
 }
 
@@ -98,6 +145,24 @@ fn did(what: What, to: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_logs_line_keeps_its_columns_and_gets_its_colours() {
+        let written = |at| log::Line {
+            at,
+            raw: String::new(),
+        };
+        let at = written(Some(time::macros::datetime!(2026-12-25 21:04:08 UTC)));
+        let time = Line::default().ink("21:04:08 ", Ink::Soft);
+        assert_eq!(clock(&at), time);
+        assert_eq!(clock(&written(None)), Line::default());
+
+        let line = inked(time.clone(), "WARN  letter 4071  took 9 s", level);
+        let drawn = time.clone().ink("WARN", Ink::Yellow);
+        assert_eq!(line, drawn.text("  letter 4071  took 9 s"));
+        let line = inked(time.clone(), "all is  well, no ERRORS", level);
+        assert_eq!(line, time.text("all is  well, no ERRORS"));
+    }
 
     #[test]
     fn sizes_read_as_people_say_them() {
