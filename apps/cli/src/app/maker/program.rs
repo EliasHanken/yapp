@@ -149,7 +149,7 @@ impl Program {
             .env("PYTHONUTF8", "1");
         // Ours may hold a token or a password.
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().to_uppercase().starts_with("YAPP_") {
+            if is_ours(&name.to_string_lossy()) {
                 command.env_remove(name);
             }
         }
@@ -168,6 +168,11 @@ impl Program {
 
 const NO_PYTHON: &str = "it needs Python 3, and there's none on this computer. Install it from \
      https://www.python.org/downloads (on Windows, tick \"Add python.exe to PATH\"), then try again.";
+
+/// Whether an environment variable is for YAPP itself. Windows doesn't mind small letters.
+fn is_ours(name: &str) -> bool {
+    name.to_uppercase().starts_with("YAPP_")
+}
 
 fn is_python(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -239,7 +244,8 @@ impl End {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::time::Instant;
 
@@ -344,6 +350,14 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         assert!(!mark.exists());
+    }
+
+    #[test]
+    fn what_yapp_keeps_in_the_environment_isnt_passed_on() {
+        for name in ["YAPP_BOT_TOKEN", "YAPP_PASSWORD", "yapp_bot_token"] {
+            assert!(is_ours(name), "{name}");
+        }
+        assert!(!is_ours("PATH") && !is_ours("MY_YAPP_THING"));
     }
 
     #[test]

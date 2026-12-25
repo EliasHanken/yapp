@@ -617,6 +617,11 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         app::AppCmd::Check { folder, json } => {
             return Ok(app::maker::check::run(folder, *json).await);
         }
+        app::AppCmd::Run { folder, at, link } => {
+            let server = at.as_ref().unwrap_or(&cli.server);
+            let link = link.as_deref().map(|code| (server, code));
+            return app::maker::run::run(folder, link).await;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

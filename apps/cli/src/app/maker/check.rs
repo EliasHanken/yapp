@@ -47,13 +47,13 @@ pub async fn run(folder: &Path, json: bool) -> ExitCode {
     };
     match json {
         true => println!("{}", serde_json::json!(report)),
-        false => print!("{}", terminal_safe(&report.words())),
+        false => {
+            for line in report.words().lines() {
+                println!("{}", terminal_safe(line));
+            }
+        }
     }
-    match (report.ok, report.no_answer) {
-        (true, _) => ExitCode::SUCCESS,
-        (false, false) => ExitCode::from(1),
-        (false, true) => ExitCode::from(2),
-    }
+    report.exit_code()
 }
 
 /// Run the program of `panel` once, as a trial. The program too, if there is one.
@@ -99,7 +99,30 @@ fn is_other(meant: &str, line: &str) -> bool {
     !line.ends_with(meant.trim_start_matches("./"))
 }
 
+/// Each problem with where it is and what to do.
+pub fn list(problems: &[PageProblem]) -> String {
+    let told = problems
+        .iter()
+        .map(|PageProblem { at, what, fix }| format!("  {at}\n    {what} {fix}\n"));
+    told.collect()
+}
+
+/// What a program wrote as errors.
+pub fn as_errors(errors: &str) -> String {
+    let lines: String = errors.lines().map(|line| format!("  {line}\n")).collect();
+    format!("The program wrote this as errors:\n{lines}")
+}
+
 impl Report {
+    /// 0 if the page is good, 1 if it isn't, 2 if there's none to judge.
+    pub fn exit_code(&self) -> ExitCode {
+        match (self.ok, self.no_answer) {
+            (true, _) => ExitCode::SUCCESS,
+            (false, false) => ExitCode::from(1),
+            (false, true) => ExitCode::from(2),
+        }
+    }
+
     fn of(wrote: &[u8]) -> Report {
         let answer = match contract::read(wrote) {
             Ok(answer) => answer,
@@ -149,11 +172,6 @@ impl Report {
     /// For someone who reads it.
     pub fn words(&self) -> String {
         let mut said = String::new();
-        let list = |said: &mut String, all: &[PageProblem]| {
-            for PageProblem { at, what, fix } in all {
-                let _ = writeln!(said, "  {at}\n    {what} {fix}");
-            }
-        };
         if self.ok {
             said.push_str("Good. This page can be shown.\n");
         } else if self.no_answer {
@@ -162,26 +180,24 @@ impl Report {
             }
         } else {
             said.push_str("This page can't be shown yet (content[0] is its first block):\n");
-            list(&mut said, &self.problems);
+            said.push_str(&list(&self.problems));
         }
         if !self.changed.is_empty() {
             said.push_str("YAPP changes these words:\n");
-            list(&mut said, &self.changed);
+            said.push_str(&list(&self.changed));
         }
         for note in &self.notes {
             let _ = writeln!(said, "{note}");
         }
         if !self.errors.is_empty() {
-            let _ = writeln!(said, "The program wrote this as errors:");
-            for line in self.errors.lines() {
-                let _ = writeln!(said, "  {line}");
-            }
+            said.push_str(&as_errors(&self.errors));
         }
         said
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

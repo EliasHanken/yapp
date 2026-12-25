@@ -37,6 +37,8 @@ toml = "1"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 url = "2"
+# This computer's name, for `app run --link`. In the tree already, through yapp-crash.
+whoami = "2"
 # `app dev`'s pass-through for the bot API (Connect slice 5). All already in the tree
 # through reqwest, axum and yapp-bot, with the features yapp-bot uses: no new crate.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

@@ -8,4 +8,11 @@
 pub mod check;
 pub mod contract;
 pub mod folder;
+pub mod link;
 pub mod program;
+pub mod run;
+mod turns;
+
+#[cfg(test)]
+#[cfg(unix)]
+mod e2e;

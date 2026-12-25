@@ -9,7 +9,8 @@
 //! - `app check` and `app run` are for a panel that someone made with their own AI
 //!   ([`maker`]).
 //!
-//! No command takes a token or secret as an argument, and none prints one.
+//! No command takes a token or secret as an argument, and none prints one. The code for `app
+//! run --link` works once.
 
 pub mod dev;
 pub mod install;
@@ -21,6 +22,8 @@ pub mod secrets;
 use std::path::PathBuf;
 
 use clap::{Subcommand, ValueEnum};
+use url::Url;
+use yapp_client_core::server_address::read_with_path;
 
 /// The language of a new bot project (`app new --template`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -78,5 +81,19 @@ pub enum AppCmd {
         /// The same as JSON, for an AI that runs commands.
         #[arg(long)]
         json: bool,
+    },
+    /// Keep the panel in this folder going, for as long as this runs. The first time with
+    /// the line from YAPP, which has the server and a code.
+    Run {
+        /// The folder with panel.toml (default: this one).
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// The server's address, the first time: the folder remembers it.
+        #[arg(long = "server", requires = "link", value_parser = read_with_path)]
+        at: Option<Url>,
+        /// The code from YAPP that links this folder to your panel. It works once, for ten
+        /// minutes.
+        #[arg(long, value_name = "CODE")]
+        link: Option<String>,
     },
 }
