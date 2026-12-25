@@ -567,6 +567,38 @@ fn another_speed_doesnt_play() {
     }
 }
 
+/// Phones' clocks are uneven: what they call 60 a second is a hair more or less.
+#[test]
+fn a_little_over_60_a_second_plays() {
+    let plays = |gaps, delays| {
+        let recipe = Recipe {
+            sounds: 0,
+            trim: Some(Trim {
+                gaps,
+                delays,
+                plays: &[[36_000, 0]],
+                starts: 60,
+            }),
+            ..Recipe::MP4
+        };
+        let video = Video::read(&mut Cursor::new(recipe.video()));
+        let about = video.expect("a video").about();
+        assert_eq!(
+            (about.length, about.left_over),
+            (Duration::from_secs(60), 0)
+        );
+        about.plays()
+    };
+    assert!(
+        plays(&[[3_492, 10], [120, 9]], &[[3_612, 0]]),
+        "60.2 a second"
+    );
+    assert!(
+        !plays(&[[360, 10], [3_600, 9]], &[[3_960, 0]]),
+        "66 a second"
+    );
+}
+
 /// Cut without being encoded again, as phones do it: all of the pictures are still in there.
 /// Those that don't show have had their own time.
 #[test]
@@ -657,8 +689,8 @@ fn a_trimmed_video_plays() {
         ..TENTH
     };
     let over_ten_minutes = Trim {
-        gaps: &[[36_300, 10]],
-        delays: &[[36_300, 20]],
+        gaps: &[[37_803, 10]],
+        delays: &[[37_803, 20]],
         ..TENTH
     };
     let nothing = Trim {

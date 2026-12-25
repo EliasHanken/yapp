@@ -78,13 +78,16 @@ pub const LONGEST: Duration = Duration::from_secs(10 * 60);
 /// In pixels, whichever way up: 4K as cameras and films have it.
 pub const LONG_SIDE: u32 = 4096;
 pub const SHORT_SIDE: u32 = 2304;
-/// Pictures a second, all in all.
+/// Pictures a second, all in all, as a camera calls it.
 pub const MOST_A_SECOND: u32 = 60;
+/// What that can be by the times it writes: 5 % more. Phones' clocks are uneven, and one that
+/// films 60 a second often has a hair more.
+const MOST_WRITTEN: u32 = MOST_A_SECOND * 21 / 20;
 
 /// The most pictures in as long as this.
 pub(crate) fn most_in(length: Duration) -> u64 {
     // Two more, since a second is seldom cut exactly.
-    (length.as_secs_f64() * f64::from(MOST_A_SECOND)).ceil() as u64 + 2
+    (length.as_secs_f64() * f64::from(MOST_WRITTEN)).ceil() as u64 + 2
 }
 
 impl About {
@@ -167,8 +170,8 @@ mod tests {
                 ..cut
             },
             About {
-                pictures: 36_003,
-                left_over: 36_000,
+                pictures: 37_803,
+                left_over: 37_800,
                 ..good
             },
             About {

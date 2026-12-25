@@ -2,10 +2,11 @@
 //!
 //! A video is uploaded as any file is. The server reads what it is from its bytes, without
 //! decoding it, and says so in [`AttachmentDto::video`](crate::http::AttachmentDto::video):
-//! an MP4 or MOV of at most ten minutes, 4096 by 2304 pixels and 60 pictures a second. What
-//! was cut off and is still in the file doesn't count to the ten minutes, nor to the pictures
-//! if it had time of its own. It stays a file in all else, served to be saved and never shown
-//! in a browser. Whoever plays it takes nobody's word for it, the server's included.
+//! an MP4 or MOV of at most ten minutes, 4096 by 2304 pixels and 60 pictures a second (63 by
+//! its own times: phones' clocks are uneven). What was cut off and is still in the file doesn't
+//! count to the ten minutes, nor to the pictures if it had time of its own. It stays a file in
+//! all else, served to be saved and never shown in a browser. Whoever plays it takes nobody's
+//! word for it, the server's included.
 //!
 //! A server without the feature says nothing, so its videos are files; an app without it
 //! ignores the field and shows a file.
