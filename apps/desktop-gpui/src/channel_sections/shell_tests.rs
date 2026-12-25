@@ -635,10 +635,16 @@ fn starting_a_room_isnt_part_of_the_last_section(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_buttons_beside_the_headings_are_24_wide_and_the_headings_stay_put(cx: &mut TestAppContext) {
     let home = home(Role::Owner);
-    let o = home.open(cx);
+    let mut o = home.open(cx);
+    o.shell(|s, _, cx| {
+        s.friends_shown = true;
+        cx.notify();
+    });
+    o.cx.run_until_parked();
     for (heading, button) in [
         ("heading-Channels", "new-channel"),
         ("heading-Direct messages", "new-direct"),
+        ("heading-Friends", "add-friend"),
     ] {
         let heading = o.cx.debug_bounds(heading).expect("drawn");
         let bounds = o.cx.debug_bounds(button).expect("offered");
