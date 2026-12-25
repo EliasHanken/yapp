@@ -352,12 +352,7 @@ impl ClientHandle {
         self.open_game(game, window, Some(place))
     }
 
-    fn open_game(
-        &self,
-        game: GameId,
-        window: GameWindow,
-        inside: Option<Place>,
-    ) -> Result<()> {
+    fn open_game(&self, game: GameId, window: GameWindow, inside: Option<Place>) -> Result<()> {
         let sh = self.shared.clone();
         let mut held = self.shared.games.lock();
         if held.plays.get(&game).is_some_and(|p| p.now.is_on()) {

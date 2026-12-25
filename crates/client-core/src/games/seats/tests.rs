@@ -557,9 +557,11 @@ impl Here {
 
     /// How it goes with `game` now, without a window.
     fn game_is(&self, game: GameId, now: GameNow) {
-        let (asks, _) = tokio::sync::mpsc::unbounded_channel();
+        let (asks, _) = crate::games::window::asks();
         let playing = crate::games::Playing {
             now,
+            wanted_inside: false,
+            picture: None,
             asks,
             task: None,
         };
