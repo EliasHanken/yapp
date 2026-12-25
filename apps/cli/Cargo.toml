@@ -16,6 +16,7 @@ path = "src/main.rs"
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-domain = { path = "../../crates/domain" }
 yapp-fixtures = { path = "../../crates/fixtures" }
+yapp-app-content = { path = "../../crates/app-content" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-bot = { path = "../../crates/yapp-bot" }
 yapp-protocol = { path = "../../crates/protocol" }
@@ -31,9 +32,15 @@ rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", features = ["formatting"] }
+# `panel.toml`. In the tree already, through yapp-app-manifest.
+toml = "1"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
-url = "2"
+url = { version = "2", features = ["serde"] }
+# The number the helper gives this computer. In the tree already, with these features.
+uuid = { version = "1", features = ["serde", "v4"] }
+# This computer's name, for `app run --link`. In the tree already, through yapp-crash.
+whoami = "2"
 # `app dev`'s pass-through for the bot API (Connect slice 5). All already in the tree
 # through reqwest, axum and yapp-bot, with the features yapp-bot uses: no new crate.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -47,7 +54,8 @@ ring = "0.17"
 [target.'cfg(unix)'.dependencies]
 # `app dev` stops the bot's whole process group (`cargo run` and the bot it runs). In
 # the tree already (through os_info); a safe wrapper, so the CLI needs no `unsafe`.
-nix = { version = "0.31", default-features = false, features = ["signal"] }
+# `term` is for throwing away what was typed before a question.
+nix = { version = "0.31", default-features = false, features = ["signal", "term"] }
 
 [dev-dependencies]
 # AGPL server used only to run end-to-end tests (`app dev`, `yapp-cli mcp`), as

@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crate::Error;
-use crate::about::{About, Sound};
+use crate::about::{About, Sound, Turn};
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::Places;
 use crate::track::{Role, Seen, Track};
@@ -33,12 +33,29 @@ impl Video {
     /// Looks through `file`, whose pictures and sound stay where they are. It stays the same
     /// until [`Self::write`] is done.
     pub fn read(file: &mut (impl Read + Seek)) -> Result<Video, Error> {
+        Video::read_as(file, |_| ())
+    }
+
+    /// As [`Self::read`], but the new file has its pictures as they're encoded, and doesn't
+    /// say how they're to be turned: that's handed back. Some players turn them and others
+    /// don't.
+    pub fn read_unturned(file: &mut (impl Read + Seek)) -> Result<(Video, Turn), Error> {
+        let mut turn = Turn::default();
+        let video = Video::read_as(file, |movie| turn = movie.unturn())?;
+        Ok((video, turn))
+    }
+
+    fn read_as(
+        file: &mut (impl Read + Seek),
+        change: impl FnOnce(&mut Movie),
+    ) -> Result<Video, Error> {
         let end = file.seek(SeekFrom::End(0))?;
         let outside = Outside::read(file, end)?;
-        let movie = Movie::read(&outside.index).map_err(|e| match e {
+        let mut movie = Movie::read(&outside.index).map_err(|e| match e {
             Error::NotAVideo if outside.notes => Error::OtherKind,
             e => e,
         })?;
+        change(&mut movie);
         movie.arrange(&outside.data, outside.mov)
     }
 
@@ -161,7 +178,7 @@ fn part_at(file: &mut (impl Read + Seek), at: u64, end: u64) -> Result<(Name, Ra
 }
 
 /// The matrix that leaves everything as it is.
-const UPRIGHT: [u8; 36] =
+pub(crate) const UPRIGHT: [u8; 36] =
     *b"\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x40\0\0\0";
 
 /// What's kept of the index.
@@ -234,6 +251,14 @@ impl<'a> Movie<'a> {
             matrix,
             tracks: [Some(picture), sound].into_iter().flatten().collect(),
         })
+    }
+
+    fn unturn(&mut self) -> Turn {
+        // The picture is first.
+        self.tracks
+            .first_mut()
+            .map(Track::unturn)
+            .unwrap_or_default()
     }
 
     /// The new file, from an old one whose pictures and sound are in `data`.

@@ -45,6 +45,11 @@ impl PanelPage {
         PanelPage::default()
     }
 
+    /// A page of blocks made elsewhere, true for `fresh_for` seconds if that's given.
+    pub fn of(content: Vec<WidgetNode>, fresh_for: Option<u32>) -> PanelPage {
+        PanelPage { content, fresh_for }
+    }
+
     /// A short title for what follows.
     pub fn heading(self, text: impl Into<String>) -> PanelPage {
         self.block(WidgetNode::Heading { text: text.into() })

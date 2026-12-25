@@ -17,28 +17,30 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread as _, Message as _};
 use objc2_av_foundation::{
     AVAssetReader, AVAssetReaderOutput, AVAssetReaderStatus, AVAssetReaderTrackOutput,
-    AVAssetReaderVideoCompositionOutput, AVAssetReferenceRestrictions, AVAssetTrack,
-    AVMediaCharacteristicContainsHDRVideo, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
+    AVAssetReferenceRestrictions, AVAssetTrack, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
     AVURLAssetReferenceRestrictionsKey, AVVideoColorPrimaries_ITU_R_709_2,
-    AVVideoColorPrimariesKey, AVVideoColorPropertiesKey, AVVideoComposition,
-    AVVideoTransferFunction_ITU_R_709_2, AVVideoTransferFunctionKey,
-    AVVideoYCbCrMatrix_ITU_R_601_4, AVVideoYCbCrMatrixKey,
+    AVVideoColorPrimariesKey, AVVideoColorPropertiesKey, AVVideoTransferFunction_ITU_R_709_2,
+    AVVideoTransferFunctionKey, AVVideoYCbCrMatrix_ITU_R_601_4, AVVideoYCbCrMatrixKey,
 };
 use objc2_avf_audio::{
     AVFormatIDKey, AVLinearPCMBitDepthKey, AVLinearPCMIsBigEndianKey, AVLinearPCMIsFloatKey,
     AVLinearPCMIsNonInterleaved, AVNumberOfChannelsKey, AVSampleRateKey,
 };
-use objc2_core_foundation::CFString;
-use objc2_core_media::{CMTime, CMTimeFlags, CMTimeRange, kCMTimePositiveInfinity};
+use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
+use objc2_core_media::{CMTime, CMTimeRange, kCMTimePositiveInfinity};
 use objc2_core_video::{
-    CVPixelBufferGetHeight, CVPixelBufferGetWidth, kCVPixelBufferHeightKey,
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
+    CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+    CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType,
+    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool,
+    CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use yapp_client_core::call::{Picture, ShareFrame};
-use yapp_video_file::{LONG_SIDE, SHORT_SIDE};
+use yapp_video_file::Turn;
 
+use super::turned::{Rows, turned};
 use super::{Decoder, Frame, Refused, Sound, Wanted};
 use crate::share::PixelBuffer;
 
@@ -56,12 +58,16 @@ pub(super) struct Reader {
     reader: Retained<AVAssetReader>,
     pictures: Retained<AVAssetReaderOutput>,
     sound: Option<Retained<AVAssetReaderOutput>>,
-    size: (u32, u32),
+    wanted: Wanted,
+    /// The size of its pictures before they're turned.
+    encoded: (u32, u32),
+    turning: Option<Turning>,
 }
 
 impl Reader {
-    pub(super) fn open(file: &Path, wanted: Wanted) -> Result<Reader, Refused> {
-        autoreleasepool(|_| open(file, wanted))
+    /// `turn` is what's left to do with the pictures once they're decoded.
+    pub(super) fn open(file: &Path, wanted: Wanted, turn: Turn) -> Result<Reader, Refused> {
+        autoreleasepool(|_| open(file, wanted, turn))
     }
 
     /// Why there's nothing more: an error, or `Ok` at the end.
@@ -87,10 +93,15 @@ impl Reader {
                 CVPixelBufferGetWidth(&image),
                 CVPixelBufferGetHeight(&image),
             );
-            let (width, height) = self.size;
+            let (width, height) = self.encoded;
             if size != (width as usize, height as usize) {
                 return Err(Refused::Damaged("a picture of another size".into()));
             }
+            let image = match &self.turning {
+                Some(turning) => turning.turned(&image)?,
+                None => image,
+            };
+            let Wanted { width, height, .. } = self.wanted;
             return Ok(Some(Frame {
                 at: seconds(at),
                 picture: ShareFrame {
@@ -159,7 +170,7 @@ fn key(name: Option<&'static NSString>) -> Result<&'static NSString, Refused> {
     name.ok_or_else(|| Refused::Here("this macOS is too old".into()))
 }
 
-fn open(file: &Path, wanted: Wanted) -> Result<Reader, Refused> {
+fn open(file: &Path, wanted: Wanted, turn: Turn) -> Result<Reader, Refused> {
     let here = |why: &str| Refused::Here(why.to_owned());
     let path = file
         .to_str()
@@ -186,7 +197,8 @@ fn open(file: &Path, wanted: Wanted) -> Result<Reader, Refused> {
     let reader = unsafe { AVAssetReader::initWithAsset_error(AVAssetReader::alloc(), &asset) }
         .map_err(|e| Refused::Damaged(e.localizedDescription().to_string()))?;
 
-    let pictures = pictures(&asset, &track, wanted)?;
+    let encoded = wanted.encoded(turn);
+    let pictures = pictures(&track, encoded)?;
     add(&reader, &pictures)?;
     let sound = match wanted.rate {
         Some(rate) => {
@@ -214,7 +226,11 @@ fn open(file: &Path, wanted: Wanted) -> Result<Reader, Refused> {
         reader,
         pictures,
         sound,
-        size: (wanted.width, wanted.height),
+        wanted,
+        encoded,
+        turning: (turn != Turn::default())
+            .then(|| Turning::new(turn, wanted))
+            .transpose()?,
     })
 }
 
@@ -231,11 +247,11 @@ fn add(reader: &AVAssetReader, output: &AVAssetReaderOutput) -> Result<(), Refus
 }
 
 /// The pictures as GPUI's `surface` draws them: 8 bits, full range, and in the colours of
-/// BT.601, which its shader reads whatever a buffer says.
+/// BT.601, which its shader reads whatever a buffer says. Asked for BT.709's light, the system
+/// brings HDR down to it on the way.
 fn pictures(
-    asset: &AVURLAsset,
     track: &AVAssetTrack,
-    wanted: Wanted,
+    size: (u32, u32),
 ) -> Result<Retained<AVAssetReaderOutput>, Refused> {
     // SAFETY: constants of the frameworks.
     let (primaries, transfer, matrix, colours) = unsafe {
@@ -253,84 +269,146 @@ fn pictures(
     for (name, value) in [primaries, transfer, matrix] {
         bt601.push((key(name)?, object(key(value)?.retain())));
     }
+    let asked = drawable(size, &[(key(colours)?, object(settings(&bt601)))]);
+    // SAFETY: the settings are the kinds of values their keys ask for, and the track is a live
+    // one.
+    Ok(unsafe {
+        Retained::into_super(
+            AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                track,
+                Some(&asked),
+            ),
+        )
+    })
+}
+
+/// What a buffer GPUI's `surface` draws is to be: this large, where the graphics card gets at
+/// it too, and `more`.
+fn drawable(
+    (width, height): (u32, u32),
+    more: &[(&NSString, Retained<AnyObject>)],
+) -> Retained<Settings> {
     // SAFETY: constants of the framework.
-    let (format, surface, width, height) = unsafe {
-        (
+    let names = unsafe {
+        [
             kCVPixelBufferPixelFormatTypeKey,
             kCVPixelBufferIOSurfacePropertiesKey,
             kCVPixelBufferWidthKey,
             kCVPixelBufferHeightKey,
-        )
+        ]
     };
-    let names = [format, surface, width, height].map(string);
-    let asked = settings(&[
-        (
-            &names[0],
-            number(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
-        ),
-        (&names[1], object(settings(&[]))),
-        (&names[2], number(wanted.width)),
-        (&names[3], number(wanted.height)),
-        (key(colours)?, object(settings(&bt601))),
-    ]);
-    // SAFETY: the settings are the kinds of values their keys ask for, and the track is one
-    // of the asset's.
-    unsafe {
-        if is_plain(track) {
-            return Ok(Retained::into_super(
-                AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
-                    track,
-                    Some(&asked),
-                ),
-            ));
+    let names = names.map(string);
+    let values = [
+        number(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        object(settings(&[])),
+        number(width),
+        number(height),
+    ];
+    let own = names.iter().map(|name| &**name).zip(values);
+    let all: Vec<_> = own.chain(more.iter().cloned()).collect();
+    settings(&all)
+}
+
+/// Turns pictures the way they're shown. AVFoundation could as well, with a composition: with
+/// more of its memory, and not from every place in every file.
+struct Turning {
+    turn: Turn,
+    /// Buffers are used again once nobody shows them any more.
+    buffers: CFRetained<CVPixelBufferPool>,
+}
+
+impl Turning {
+    /// To pictures of the size `wanted`.
+    fn new(turn: Turn, wanted: Wanted) -> Result<Turning, Refused> {
+        let each = drawable((wanted.width, wanted.height), &[]);
+        // SAFETY: to the system both kinds of dictionary are the same.
+        let each = unsafe { &*Retained::as_ptr(&each).cast::<CFDictionary>() };
+        let mut made = std::ptr::null_mut();
+        // SAFETY: settings of the kinds their keys ask for, and a place for the pool, which
+        // is ours to let go of.
+        let buffers = unsafe {
+            CVPixelBufferPool::create(None, None, Some(each), NonNull::from(&mut made));
+            NonNull::new(made).map(|made| CFRetained::from_raw(made))
+        };
+        let buffers = buffers.ok_or_else(|| Refused::Here("no place for pictures".into()))?;
+        Ok(Turning { turn, buffers })
+    }
+
+    fn turned(&self, from: &CVPixelBuffer) -> Result<CFRetained<CVPixelBuffer>, Refused> {
+        let mut made = std::ptr::null_mut();
+        // SAFETY: a live pool, and a place for its buffer, which is ours to let go of.
+        let to = unsafe {
+            CVPixelBufferPool::create_pixel_buffer(None, &self.buffers, NonNull::from(&mut made));
+            NonNull::new(made).map(|made| CFRetained::from_raw(made))
+        };
+        let to = to.ok_or_else(|| Refused::Here("no place for a picture".into()))?;
+        self.write(from, &to)
+            .ok_or_else(|| Refused::Damaged("a picture that can't be turned".into()))?;
+        Ok(to)
+    }
+
+    fn write(&self, from: &CVPixelBuffer, to: &CVPixelBuffer) -> Option<()> {
+        let known = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+        if [from, to].map(|b| CVPixelBufferGetPixelFormatType(b)) != [known; 2] {
+            return None;
         }
-        // Turned the right way up, and HDR brought down to what a window shows. It takes a
-        // few times the work, so only where it's needed.
-        let output = AVAssetReaderVideoCompositionOutput::assetReaderVideoCompositionOutputWithVideoTracks_videoSettings(
-            &NSArray::from_slice(&[track]),
-            Some(&asked),
-        );
-        let composition = AVVideoComposition::videoCompositionWithPropertiesOfAsset(asset);
-        // What it draws before it's made as small as asked for.
-        let size = composition.renderSize();
-        if !can_be_drawn(size.width, size.height) || !goes_on(composition.frameDuration()) {
-            return Err(Refused::Damaged(
-                "its pictures can't be drawn as it says".into(),
-            ));
-        }
-        output.setVideoComposition(Some(&composition));
-        Ok(Retained::into_super(output))
+        let (width, height) = (CVPixelBufferGetWidth(to), CVPixelBufferGetHeight(to));
+        let from = Locked::new(from, CVPixelBufferLockFlags::ReadOnly)?;
+        let mut to = Locked::new(to, CVPixelBufferLockFlags(0))?;
+        // Light for each pixel, then colours for two by two.
+        turned::<1>(
+            &from.rows(0)?,
+            &mut to.rows_mut(0)?,
+            (width, height),
+            self.turn,
+        )?;
+        let half = (width / 2, height / 2);
+        turned::<2>(&from.rows(1)?, &mut to.rows_mut(1)?, half, self.turn)
     }
 }
 
-/// Whether a composition may be this large. AVFoundation raises an exception for one of
-/// nothing, and nobody would catch it.
-pub(super) fn can_be_drawn(width: f64, height: f64) -> bool {
-    let (short, long) = (width.min(height), width.max(height));
-    // Neither of these holds for what isn't a number.
-    width >= 1.0 && height >= 1.0 && short <= SHORT_SIDE.into() && long <= LONG_SIDE.into()
+/// A buffer whose bytes are at hand.
+struct Locked<'a> {
+    buffer: &'a CVPixelBuffer,
+    flags: CVPixelBufferLockFlags,
 }
 
-/// Whether time goes on by `step`, from one of a composition's pictures to the next.
-/// AVFoundation raises an exception for one that doesn't, too.
-pub(super) fn goes_on(step: CMTime) -> bool {
-    // Neither endless nor undecided.
-    let a_number = step.flags.contains(CMTimeFlags::Valid)
-        && !step.flags.intersects(CMTimeFlags::ImpliedValueFlagsMask);
-    a_number && step.value > 0 && step.timescale > 0
+impl<'a> Locked<'a> {
+    fn new(buffer: &'a CVPixelBuffer, flags: CVPixelBufferLockFlags) -> Option<Self> {
+        // SAFETY: a live buffer, unlocked when this is dropped.
+        let locked = unsafe { CVPixelBufferLockBaseAddress(buffer, flags) } == 0;
+        locked.then_some(Locked { buffer, flags })
+    }
+
+    /// Where a plane begins, how many bytes it has, and how many each of its rows.
+    fn plane(&self, plane: usize) -> Option<(NonNull<u8>, usize, usize)> {
+        let begin = CVPixelBufferGetBaseAddressOfPlane(self.buffer, plane);
+        let row = CVPixelBufferGetBytesPerRowOfPlane(self.buffer, plane);
+        let length = CVPixelBufferGetHeightOfPlane(self.buffer, plane).checked_mul(row)?;
+        Some((NonNull::new(begin.cast())?, length, row))
+    }
+
+    fn rows(&self, plane: usize) -> Option<Rows<&[u8]>> {
+        let (begin, length, row) = self.plane(plane)?;
+        // SAFETY: that many bytes are there while it's locked, and nobody writes to a decoded
+        // picture.
+        let bytes = unsafe { std::slice::from_raw_parts(begin.as_ptr(), length) };
+        Some(Rows { bytes, row })
+    }
+
+    fn rows_mut(&mut self, plane: usize) -> Option<Rows<&mut [u8]>> {
+        let (begin, length, row) = self.plane(plane)?;
+        // SAFETY: as above. This one is locked for writing, and nobody else has it yet.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(begin.as_ptr(), length) };
+        Some(Rows { bytes, row })
+    }
 }
 
-/// Whether a track's pictures can be shown as they're decoded: upright, and not HDR.
-fn is_plain(track: &AVAssetTrack) -> bool {
-    // SAFETY: asks about a live track, with a constant of the framework.
-    let (turn, hdr) = unsafe {
-        (
-            track.preferredTransform(),
-            AVMediaCharacteristicContainsHDRVideo
-                .is_some_and(|hdr| track.hasMediaCharacteristic(hdr)),
-        )
-    };
-    !hdr && (turn.a, turn.b, turn.c, turn.d) == (1.0, 0.0, 0.0, 1.0)
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        // SAFETY: locked by `new`, with the same flags.
+        unsafe { CVPixelBufferUnlockBaseAddress(self.buffer, self.flags) };
+    }
 }
 
 /// The sound as left and right in turn, 32-bit floats, at the speakers' own rate.

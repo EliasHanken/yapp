@@ -1,0 +1,899 @@
+//! `yapp-cli app run`: keeps the panel in this folder going. It starts the maker's program
+//! when a page is due and when someone presses, one at a time, sends its pages, and says in
+//! this window what went wrong.
+//!
+//! Never printed or kept: the token, the code, who pressed, the page, and what the program
+//! says to people. Only what the program itself writes as errors, or instead of an answer,
+//! is shown.
+
+use std::path::Path;
+use std::pin::pin;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Result, anyhow, bail};
+use time::OffsetDateTime;
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::time::{Instant, sleep, sleep_until, timeout_at};
+use url::Url;
+use yapp_bot::bot::UNHANDLED;
+use yapp_bot::{Bot, Client, Error, Interaction, PanelPage, WENT_WRONG};
+use yapp_domain::{ChannelId, ClientMessageId};
+use yapp_protocol::events::Event;
+use yapp_protocol::http::ErrorCode;
+use yapp_protocol::interactions::InteractionAction;
+
+use super::check::{self, FOR_A_PAGE};
+use super::computer::Computer;
+use super::contract::{self, Answer, Asked, By, Press, Why};
+use super::folder::Panel;
+use super::link::{
+    Folder, Link, is_refused, is_switched_off, is_unknown, no_longer_linked, not_linked,
+};
+use super::program::{Failure, Program, Stop};
+use super::turns::{Awake, Places, Turn};
+use crate::app::dev::Output;
+use crate::app::process::Interrupts;
+use crate::{shown, terminal_safe};
+
+/// How long a press may wait for its turn. The server takes an answer for two minutes.
+const FOR_A_TURN: Duration = Duration::from_secs(90);
+/// How long after a press the program may still be at work on it, so that there's time left
+/// to send what it gave.
+const FOR_A_PRESS: Duration = Duration::from_secs(105);
+/// Presses that wait at once. More than that wouldn't get their turn.
+const PRESSES: usize = 200;
+/// How often to ask where the panel is, in case an event was lost.
+const LOOK: Duration = Duration::from_secs(10 * 60);
+/// How often to look at the clock on the wall, whatever else is due.
+const NAP: Duration = Duration::from_secs(10);
+/// How often to ask whether an app that was switched off is on again.
+const SWITCHED_ON: Duration = Duration::from_secs(60);
+/// When the server can't be reached.
+const TRY_AGAIN: Duration = Duration::from_secs(15);
+/// What a paste put in the window comes within this.
+const TYPED_BEFORE: Duration = Duration::from_millis(300);
+/// How long a page without `fresh_for` is true: so many times `every`, and at least this.
+const TIMES_EVERY: u32 = 3;
+const FRESH_FOR: Duration = Duration::from_secs(180);
+
+/// How often a message is tried, and the longest to wait before the next time: everyone else
+/// waits meanwhile.
+const POST_TRIES: u32 = 3;
+const FOR_A_POST: Duration = Duration::from_secs(5);
+
+const NO_POST: &str = "The program wants to post in the chat, but this panel may not. In YAPP, \
+     on the app's page, tick \"Write messages in the chat\".";
+
+/// `app run`: link the folder first if there's a `link` (a server and a code).
+pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> {
+    let out: Output = Arc::new(|text| {
+        for line in text.lines() {
+            println!("{}", terminal_safe(line));
+        }
+    });
+    let panel = Panel::in_folder(folder)?;
+    let held = Folder::hold(folder, Computer::this())?;
+    // Asked before Ctrl-C is ours: nobody would hear it while this waits for an answer.
+    let may = match link {
+        Some(_) => may_link_anew(&held).await?,
+        None => may_go_on(&held)?,
+    };
+    if !may {
+        out("Nothing was changed.".to_owned());
+        return Ok(ExitCode::FAILURE);
+    }
+    let mut interrupts = Interrupts::new()?;
+    let stop = Stop::default();
+    let going = keep_going(folder, &panel, &held, link, out, &stop);
+    let done = stop.or(going, async || interrupts.next().await).await;
+    done.unwrap_or(Ok(ExitCode::SUCCESS))
+}
+
+/// A folder that keeps another panel going is only linked anew if somebody says so. A link
+/// that doesn't work any more is no loss.
+async fn may_link_anew(held: &Folder) -> Result<bool> {
+    let Some(link) = held.link().unwrap_or_default() else {
+        return Ok(true);
+    };
+    if !held.may_still_work(&link).await {
+        return Ok(true);
+    }
+    let (name, server) = (&link.name, shown(&link.server));
+    let already = format!("This folder is linked to {name} on {server} already.");
+    is_yes(&already, "Link it anew?", "Start it without --link.")
+}
+
+/// A folder that came from another computer may be somebody else's: their panel would run
+/// here, as them.
+fn may_go_on(held: &Folder) -> Result<bool> {
+    let link = held.link()?.ok_or_else(not_linked)?;
+    if held.is_from_here(&link) {
+        return Ok(true);
+    }
+    let (name, server) = (&link.name, shown(&link.server));
+    let elsewhere = format!(
+        "This folder was linked to {name} on {server} by a computer called {}, and this one \
+         doesn't look like the same.",
+        link.computer
+    );
+    let yes = is_yes(
+        &elsewhere,
+        "Keep it going from this one?",
+        "Start it in a terminal to say that it's yours, or get a new code in YAPP.",
+    )?;
+    if yes {
+        held.bring_here(link)?;
+    }
+    Ok(yes)
+}
+
+/// Ask `question` about what `is`. Where nobody can answer, `otherwise` says what to do. What
+/// was typed or pasted before the question is no answer to it.
+fn is_yes(is: &str, question: &str, otherwise: &str) -> Result<bool> {
+    use std::io::{IsTerminal as _, Write as _, stdin};
+
+    if !stdin().is_terminal() {
+        bail!("{is} {otherwise}");
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdin().lines() {
+            if tell.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    std::thread::sleep(TYPED_BEFORE);
+    // Half a line too, where the system can.
+    #[cfg(unix)]
+    let _ = nix::sys::termios::tcflush(stdin(), nix::sys::termios::FlushArg::TCIFLUSH);
+    while told.try_recv().is_ok() {}
+    print!("{} {question} [y/N] ", terminal_safe(is));
+    std::io::stdout().flush()?;
+    let said = told.recv().unwrap_or_else(|_| Ok(String::new()))?;
+    Ok(matches!(said.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+async fn keep_going(
+    folder: &Path,
+    panel: &Panel,
+    held: &Folder,
+    link: Option<(&Url, &str)>,
+    out: Output,
+    stop: &Stop,
+) -> Result<ExitCode> {
+    let (program, link) = match link {
+        Some((server, code)) => {
+            let (program, report) = check::try_out(panel, folder, None, stop).await;
+            let Some(program) = program.filter(|_| report.ok) else {
+                out(report.words());
+                out("Nothing was linked, so your code is still good.".to_owned());
+                return Ok(report.exit_code());
+            };
+            let link = held.link_to(server, code).await?;
+            out(format!("Linked to {}.", link.name));
+            if held.looks_shared() {
+                out(
+                    "This folder looks synced or shared. Whoever gets its .yapp folder can speak \
+                     as your panel, so better move it to one only you have."
+                        .to_owned(),
+                );
+            }
+            (program, link)
+        }
+        None => {
+            let link = held.link()?.ok_or_else(not_linked)?;
+            let program = Program::find(panel.run.clone(), folder).await;
+            let program = program.map_err(|e| anyhow!("{e}"))?;
+            (program.stopped_by(stop), link)
+        }
+    };
+    let client = held.client(&link)?;
+    let done = serve(
+        client,
+        program,
+        panel.every,
+        &link,
+        Arc::clone(&out),
+        SWITCHED_ON,
+    );
+    let ended = done.await;
+    out(match ended {
+        e if is_refused(&e) => no_longer_linked(&link.name),
+        Error::Replaced => format!(
+            "{} runs in another place now, with the same link. Only one can.",
+            link.name
+        ),
+        e => e.to_string(),
+    });
+    Ok(ExitCode::FAILURE)
+}
+
+/// Until it can't go on, and why. An app that's switched off may be switched on again: that's
+/// looked for every so often (`look`).
+pub async fn serve(
+    client: Client,
+    program: Program,
+    every: Option<Duration>,
+    link: &Link,
+    out: Output,
+    look: Duration,
+) -> Error {
+    loop {
+        let (client, program) = (client.clone(), program.clone());
+        let me = client.clone();
+        let ended = connected(client, program, every, link, Arc::clone(&out)).await;
+        if !is_refused(&ended) || !comes_back(&me, &link.name, &out, look).await {
+            return ended;
+        }
+    }
+}
+
+/// The token was refused. Whether it's taken again, however long that takes; not if the server
+/// doesn't know it any more.
+async fn comes_back(client: &Client, name: &str, out: &Output, look: Duration) -> bool {
+    let (mut off, mut away) = (false, false);
+    loop {
+        match client.me().await {
+            Err(e) if is_unknown(&e) => return false,
+            Err(e) if is_switched_off(&e) => {
+                if !std::mem::replace(&mut off, true) {
+                    out(said_at(&format!(
+                        "{name} is switched off in YAPP. This goes on once it's switched on again."
+                    )));
+                }
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut away, true) {
+                    out(no_answer(&e));
+                }
+            }
+            Ok(_) if off => {
+                out(said_at(&format!("{name} is switched on again.")));
+                return true;
+            }
+            // It was off for a moment only.
+            Ok(_) => {
+                sleep(look).await;
+                return true;
+            }
+        }
+        sleep(look).await;
+    }
+}
+
+async fn connected(
+    client: Client,
+    program: Program,
+    every: Option<Duration>,
+    link: &Link,
+    out: Output,
+) -> Error {
+    let (pressed, presses) = mpsc::channel(PRESSES);
+    let moved = Arc::new(Notify::new());
+    let over = Arc::new(watch::Sender::new(false));
+    let runner = Runner {
+        client: client.clone(),
+        program,
+        every,
+        link: link.clone(),
+        out: Arc::clone(&out),
+        presses,
+        moved: Arc::clone(&moved),
+        over: Arc::clone(&over),
+        places: Places::new(every),
+        look: Instant::now(),
+        awake: Awake::new(Instant::now(), SystemTime::now()),
+        away: false,
+        said_where: false,
+    };
+    let name = link.name.clone();
+    let bot = Bot::new(client)
+        .other_buttons(move |i| press(i, pressed.clone(), name.clone(), Arc::clone(&out)))
+        .on_event(move |_, event| {
+            if matches!(event.event, Event::PanelAdded(_) | Event::PanelRemoved(_)) {
+                moved.notify_one();
+            }
+            async { Ok(()) }
+        });
+    let mut runs = pin!(runner.run());
+    let ended = tokio::select! {
+        ended = bot.run() => ended,
+        e = &mut runs => return e,
+    };
+    // The program may be in the middle of its notes.
+    over.send_replace(true);
+    let _ = runs.await;
+    ended.err().unwrap_or_else(connection_ended)
+}
+
+async fn is_over(over: &watch::Sender<bool>) {
+    // It can't fail while there's a sender, which is here.
+    let _ = over.subscribe().wait_for(|over| *over).await;
+}
+
+fn connection_ended() -> Error {
+    Error::Network("the connection ended".to_owned())
+}
+
+/// Someone who pressed and waits.
+struct Waiting {
+    channel: ChannelId,
+    press: Press,
+    /// Nothing may be posted for them.
+    private_only: bool,
+    /// The program has to be done by then.
+    until: Instant,
+    /// It's their turn. If this can't be sent, they were told already that it's too late.
+    turn: oneshot::Sender<()>,
+    answer: oneshot::Sender<Reply>,
+}
+
+/// What a press is answered with.
+#[derive(Debug, PartialEq, Eq)]
+enum Reply {
+    /// Only to them.
+    Say(String),
+    /// In the chat.
+    Post(String),
+    Nothing,
+    WentWrong,
+}
+
+/// Answer one press, once the program had its turn with it. It never fails: the server would
+/// send the press again, and the program did what it does.
+async fn press(
+    i: Interaction,
+    presses: mpsc::Sender<Waiting>,
+    name: String,
+    out: Output,
+) -> yapp_bot::Result<()> {
+    let now = Instant::now();
+    let InteractionAction::WidgetButton { custom_id, row, .. } = &i.data().action else {
+        return i.reply_private(UNHANDLED).await;
+    };
+    let (turn, my_turn) = oneshot::channel();
+    let (answer, answered) = oneshot::channel();
+    let waiting = Waiting {
+        channel: i.channel_id(),
+        press: Press {
+            button: custom_id.clone(),
+            row: row.clone(),
+            by: By {
+                id: i.user().id,
+                name: i.user().display_name.clone(),
+            },
+            pressed_at: OffsetDateTime::now_utc(),
+        },
+        private_only: i.private_only(),
+        until: now + FOR_A_PRESS,
+        turn,
+        answer,
+    };
+    let button = custom_id.clone();
+    let gets_a_turn =
+        presses.try_send(waiting).is_ok() && gets_its_turn(my_turn, now + FOR_A_TURN).await;
+    let reply = match gets_a_turn {
+        true => answered.await.unwrap_or(Reply::WentWrong),
+        false => {
+            out(said_at(&format!(
+                "press \"{button}\": it waited too long, so it wasn't run"
+            )));
+            Reply::Say(format!(
+                "{name} has too much to do right now, so nothing happened. Try again in a while."
+            ))
+        }
+    };
+    let sent = match reply {
+        Reply::Say(words) => i.reply_private(words).await,
+        Reply::Post(words) => i.reply(words).await.map(drop),
+        Reply::Nothing => i.ack().await,
+        Reply::WentWrong => i.reply_private(WENT_WRONG).await,
+    };
+    if let Err(e) = sent
+        && !matches!(e, Error::OnlyTried | Error::PrivateOnly)
+    {
+        out(said_at(&format!(
+            "press \"{button}\": the answer didn't arrive: {e}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether the panel may write in the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chat {
+    Open,
+    /// Only its maker sees the panel.
+    Tried,
+    /// The box for it isn't ticked.
+    NoBox,
+    Closed,
+}
+
+/// Whether its turn comes `until` then. If not, it never will: `turn` can't be sent any more.
+async fn gets_its_turn(mut turn: oneshot::Receiver<()>, until: Instant) -> bool {
+    match timeout_at(until, &mut turn).await {
+        Ok(came) => came.is_ok(),
+        Err(_) => {
+            turn.close();
+            turn.try_recv().is_ok()
+        }
+    }
+}
+
+/// Runs the program, one thing at a time.
+struct Runner {
+    client: Client,
+    program: Program,
+    every: Option<Duration>,
+    link: Link,
+    out: Output,
+    presses: mpsc::Receiver<Waiting>,
+    /// The panel was added somewhere, or taken away.
+    moved: Arc<Notify>,
+    /// The connection ended for good: what's under way is the last.
+    over: Arc<watch::Sender<bool>>,
+    places: Places,
+    /// When to ask where the panel is.
+    look: Instant,
+    awake: Awake,
+    /// The server couldn't be reached the last time, and that was said.
+    away: bool,
+    said_where: bool,
+}
+
+impl Runner {
+    /// Until the server doesn't know this computer any more, or it's all over.
+    async fn run(mut self) -> Error {
+        loop {
+            if *self.over.borrow() {
+                return connection_ended();
+            }
+            if let Err(e) = self.step().await {
+                return e;
+            }
+        }
+    }
+
+    /// One thing. An error ends it all.
+    async fn step(&mut self) -> yapp_bot::Result<()> {
+        let now = Instant::now();
+        if self.awake.slept(now, SystemTime::now()) {
+            self.places.slept(now);
+            self.look = now;
+        }
+        if self.look <= Instant::now() {
+            return self.look_where().await;
+        }
+        if let Ok(waiting) = self.presses.try_recv() {
+            return self.pressed(waiting).await;
+        }
+        match self.places.next(Instant::now()) {
+            Turn::Send(channel) => self.send(channel).await,
+            Turn::Run(channel, why) => self.due(channel, why).await,
+            Turn::Wait(until) => {
+                let until = until.map_or(self.look, |at| at.min(self.look));
+                let until = until.min(now + NAP);
+                tokio::select! {
+                    Some(waiting) = self.presses.recv() => self.pressed(waiting).await,
+                    () = self.moved.notified() => {
+                        self.look = Instant::now();
+                        Ok(())
+                    }
+                    () = is_over(&self.over) => Ok(()),
+                    () = sleep_until(until) => Ok(()),
+                }
+            }
+        }
+    }
+
+    async fn look_where(&mut self) -> yapp_bot::Result<()> {
+        let list = self.client.panels().await;
+        let now = Instant::now();
+        self.look = now + LOOK;
+        match list {
+            Ok(list) => {
+                self.back();
+                self.places.found(list, now);
+                if !std::mem::replace(&mut self.said_where, true) {
+                    let (name, server) = (&self.link.name, shown(&self.link.server));
+                    let place = match self.places.len() {
+                        0 => "Nobody added it to a channel yet".to_owned(),
+                        1 => "It's in 1 channel".to_owned(),
+                        n => format!("It's in {n} channels"),
+                    };
+                    (self.out)(format!(
+                        "{name} on {server} is running. {place}. Keep this window open; Ctrl-C stops it."
+                    ));
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.look = now + self.trouble(e)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// A page is due in `channel`.
+    async fn due(&mut self, channel: ChannelId, why: Why) -> yapp_bot::Result<()> {
+        let asked = Asked {
+            why,
+            channel,
+            maker: self.link.maker,
+            press: None,
+            check: false,
+        };
+        let answer = self.ask("page", &asked, FOR_A_PAGE).await;
+        let now = Instant::now();
+        self.places.ran(channel, answer.is_none(), now);
+        let Some(answer) = answer else {
+            return Ok(());
+        };
+        self.show(channel, answer.page).await?;
+        if let Some(post) = answer.post {
+            match self.chat(channel).await? {
+                Chat::Open => self.post(channel, post).await?,
+                Chat::Tried => (self.out)(said_at(
+                    "a message for the chat wasn't posted: only you see this panel yet",
+                )),
+                Chat::NoBox | Chat::Closed => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Somebody's turn. The page goes before the answer, so the chat never says more than the
+    /// panel.
+    async fn pressed(&mut self, waiting: Waiting) -> yapp_bot::Result<()> {
+        let Waiting {
+            channel,
+            press,
+            private_only,
+            until,
+            turn,
+            answer,
+        } = waiting;
+        if turn.send(()).is_err() {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let what = format!("press \"{}\"", press.button);
+        let by_maker = press.by.id == self.link.maker;
+        let asked = Asked {
+            why: Why::Press,
+            channel,
+            maker: self.link.maker,
+            press: Some(press),
+            check: false,
+        };
+        let gave = self.ask(&what, &asked, until - started).await;
+        let Some(gave) = gave else {
+            let _ = answer.send(Reply::WentWrong);
+            return Ok(());
+        };
+        let took = started.elapsed().as_secs_f32();
+        (self.out)(said_at(&format!("{what}: answered in {took:.1} s")));
+        self.show(channel, gave.page).await?;
+
+        let (reply, post) = match (gave.say, gave.post) {
+            (None, None) => (Reply::Nothing, None),
+            (Some(say), None) => (Reply::Say(say), None),
+            // They'd be told that they can't, though there's an answer for them.
+            (Some(say), Some(_)) if private_only => (Reply::Say(say), None),
+            (say, Some(post)) => match (say, self.chat(channel).await?) {
+                (Some(say), Chat::Open) => (Reply::Say(say), Some(post)),
+                (None, Chat::Open) => (Reply::Post(post), None),
+                (say, Chat::Tried) => (Reply::Say(only_tried(say, &post)), None),
+                // The one who can do something about it, and may not look at this window.
+                (say, Chat::NoBox) if by_maker => {
+                    let said: Vec<String> = say.into_iter().chain([NO_POST.to_owned()]).collect();
+                    (Reply::Say(said.join("\n\n")), None)
+                }
+                (Some(say), _) => (Reply::Say(say), None),
+                (None, _) => (Reply::Nothing, None),
+            },
+        };
+        let _ = answer.send(reply);
+        match post {
+            Some(post) => self.post(channel, post).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Run the program. If there's no answer to use, this window says why.
+    async fn ask(&self, what: &str, asked: &Asked, limit: Duration) -> Option<Answer> {
+        let (gave, errors) = match self.program.once(asked, limit).await {
+            Ok(ran) => (contract::read(&ran.wrote), ran.errors),
+            Err(why) => {
+                let last = "The last good page stays.";
+                (self.out)(said_at(&format!("{what}: {why} {last}")));
+                if let Failure::Ended { errors, .. } = &why {
+                    self.errors(errors);
+                }
+                return None;
+            }
+        };
+        self.errors(&errors);
+        match gave {
+            Ok(answer) => Some(answer),
+            Err(problems) => {
+                let name = &self.link.name;
+                (self.out)(said_at(&format!(
+                    "{what}: {name} can't show this. The last good page stays.\n{}",
+                    check::list(&problems)
+                )));
+                None
+            }
+        }
+    }
+
+    fn errors(&self, errors: &str) {
+        if !errors.is_empty() {
+            (self.out)(check::as_errors(errors));
+        }
+    }
+
+    /// A page the program gave, if it did: sent now, unless that's too soon.
+    async fn show(
+        &mut self,
+        channel: ChannelId,
+        page: Option<yapp_app_content::page::Page>,
+    ) -> yapp_bot::Result<()> {
+        let Some(page) = page else {
+            return Ok(());
+        };
+        let fresh_for = page.fresh_for.or_else(|| {
+            let holds = (self.every?.saturating_mul(TIMES_EVERY)).max(FRESH_FOR);
+            u32::try_from(holds.as_secs()).ok()
+        });
+        let page = PanelPage::of(page.content, fresh_for);
+        self.places.gave(channel, page, fresh_for, Instant::now());
+        // The answer to a press waits for it: that's two seconds at most, unless the server
+        // said to wait.
+        match self.places.waiting(channel) {
+            Some((at, _)) if at <= Instant::now() + FOR_A_MOMENT => {
+                sleep_until(at).await;
+                self.send(channel).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn send(&mut self, channel: ChannelId) -> yapp_bot::Result<()> {
+        let Some((_, page)) = self.places.waiting(channel) else {
+            return Ok(());
+        };
+        let Some(panel) = self.places.get(channel).map(|place| place.panel.clone()) else {
+            return Ok(());
+        };
+        let sent = self.client.set_panel(channel, &panel, page.clone()).await;
+        let now = Instant::now();
+        match sent {
+            Ok(answer) => {
+                self.back();
+                self.places.sent(channel, page, answer.rev, now);
+            }
+            Err(Error::Page(problems)) => {
+                self.places.wont_go(channel);
+                let name = &self.link.name;
+                (self.out)(said_at(&format!(
+                    "page: {name} can't show this. The last good page stays.\n{}",
+                    check::list(&problems)
+                )));
+            }
+            Err(e) if is_refused(&e) => return Err(e),
+            Err(Error::Api {
+                status: 403 | 404, ..
+            }) => {
+                // Somebody took the panel away, or added it again.
+                self.places.gone(channel);
+                self.look = self.look.min(now + TRY_AGAIN);
+            }
+            Err(e) => {
+                let wait = self.trouble(e)?;
+                self.places.send_at(channel, now + wait);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether only its maker sees the panel in `channel`. Asked anew while it was so: nobody
+    /// says when it's shown to everyone.
+    async fn is_tried(&mut self, channel: ChannelId) -> yapp_bot::Result<bool> {
+        let tried = |places: &Places| places.get(channel).is_some_and(|place| place.trying);
+        if tried(&self.places) {
+            self.look_where().await?;
+        }
+        Ok(tried(&self.places))
+    }
+
+    /// Whether something may be posted in the chat of `channel`: not while the panel is only
+    /// tried, and not without the right to write there. Asked each time, since that box can be
+    /// ticked meanwhile.
+    async fn chat(&mut self, channel: ChannelId) -> yapp_bot::Result<Chat> {
+        if self.is_tried(channel).await? {
+            return Ok(Chat::Tried);
+        }
+        if self.places.get(channel).is_none() {
+            return Ok(Chat::Closed);
+        }
+        match self.client.me().await {
+            Ok(me) if me.scopes.iter().any(|s| s == "messages:write") => Ok(Chat::Open),
+            Ok(_) => {
+                (self.out)(said_at(NO_POST));
+                Ok(Chat::NoBox)
+            }
+            Err(e) => {
+                self.trouble(e)?;
+                Ok(Chat::Closed)
+            }
+        }
+    }
+
+    /// Post in the chat. The server takes one message a second there: a second one waits.
+    async fn post(&mut self, channel: ChannelId, post: String) -> yapp_bot::Result<()> {
+        // The same id each time, so it's never there twice.
+        let id = ClientMessageId::new();
+        let mut tries = 1;
+        loop {
+            let e = match self.client.post_once(channel, id, post.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(e) => e,
+            };
+            let wait = match &e {
+                Error::Api { retry_after, .. } => *retry_after,
+                Error::Network(_) => Some(Duration::from_secs(1)),
+                _ => None,
+            };
+            if let Some(wait) = wait.filter(|wait| *wait <= FOR_A_POST && tries < POST_TRIES) {
+                tries += 1;
+                sleep(wait).await;
+                continue;
+            }
+            if is_refused(&e) {
+                return Err(e);
+            }
+            if e.is(ErrorCode::MissingScope) {
+                (self.out)(said_at(NO_POST));
+            } else {
+                let why = format!("a message for the chat wasn't posted: {e}");
+                (self.out)(said_at(&why));
+            }
+            return Ok(());
+        }
+    }
+
+    /// The server didn't do it: how long to wait. An error if it never will.
+    fn trouble(&mut self, e: Error) -> yapp_bot::Result<Duration> {
+        if is_refused(&e) {
+            return Err(e);
+        }
+        if let Error::Api {
+            retry_after: Some(wait),
+            ..
+        } = &e
+        {
+            return Ok((*wait).max(Duration::from_secs(1)));
+        }
+        if !std::mem::replace(&mut self.away, true) {
+            (self.out)(no_answer(&e));
+        }
+        Ok(TRY_AGAIN)
+    }
+
+    fn back(&mut self) {
+        if std::mem::take(&mut self.away) {
+            (self.out)(said_at("the server is back"));
+        }
+    }
+}
+
+fn no_answer(e: &Error) -> String {
+    said_at(&format!("the server doesn't answer, trying again: {e}"))
+}
+
+/// How long an answer waits so that its page can go first.
+const FOR_A_MOMENT: Duration = Duration::from_millis(2_500);
+
+/// What the maker reads who tries the panel: nothing is posted yet.
+fn only_tried(say: Option<String>, post: &str) -> String {
+    let post = format!("Everyone will read this in the chat, once you show the panel:\n{post}");
+    match say {
+        Some(say) => format!("{say}\n\n{post}"),
+        None => post,
+    }
+}
+
+/// `what`, with this computer's time before it.
+fn said_at(what: &str) -> String {
+    use yapp_client_core::profile_extras::{device_utc_offset, local_time_for};
+
+    let now = local_time_for(device_utc_offset().minutes(), OffsetDateTime::now_utc());
+    format!("{:02}:{:02} {what}", now.hour(), now.minute())
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use yapp_bot::BotToken;
+    use yapp_domain::{InstallationId, UserId};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_turn_that_comes_too_late_never_comes() {
+        let soon = || Instant::now() + Duration::from_millis(20);
+        let (turn, mine) = oneshot::channel();
+        turn.send(()).unwrap();
+        assert!(gets_its_turn(mine, soon()).await);
+        let (turn, mine) = oneshot::channel::<()>();
+        assert!(!gets_its_turn(mine, soon()).await);
+        assert!(turn.send(()).is_err());
+        let (turn, mine) = oneshot::channel::<()>();
+        drop(turn);
+        assert!(!gets_its_turn(mine, soon()).await);
+    }
+
+    /// Who was told that it's too late isn't surprised by it after all.
+    #[tokio::test]
+    async fn a_press_that_waited_too_long_isnt_run() {
+        let folder = tempfile::tempdir().unwrap();
+        let line = ["sh", "-c", "echo ran >> ran; echo '{}'"].map(str::to_owned);
+        let program = Program::find(line.to_vec(), folder.path()).await.unwrap();
+        let token = BotToken::new("yapp_b_test-token").unwrap();
+        let (presses, waiting) = mpsc::channel(2);
+        let mut runner = Runner {
+            client: Client::new("http://127.0.0.1:9", token).unwrap(),
+            program,
+            every: None,
+            link: Link {
+                server: Url::parse("http://127.0.0.1:9").unwrap(),
+                installation_id: InstallationId::new(),
+                name: "Thursday".into(),
+                maker: UserId::new(),
+                computer: String::new(),
+                computer_id: None,
+            },
+            out: Arc::new(|_| {}),
+            presses: waiting,
+            moved: Arc::default(),
+            over: Arc::new(watch::Sender::new(false)),
+            places: Places::new(None),
+            look: Instant::now() + LOOK,
+            awake: Awake::new(Instant::now(), SystemTime::now()),
+            away: false,
+            said_where: false,
+        };
+        for waits in [false, true] {
+            let (turn, my_turn) = oneshot::channel();
+            let (answer, answered) = oneshot::channel();
+            let press = Waiting {
+                channel: ChannelId::new(),
+                press: Press {
+                    button: "in".into(),
+                    row: None,
+                    by: By {
+                        id: UserId::new(),
+                        name: "Mira".into(),
+                    },
+                    pressed_at: OffsetDateTime::now_utc(),
+                },
+                private_only: false,
+                until: Instant::now() + FOR_A_PRESS,
+                turn,
+                answer,
+            };
+            presses.try_send(press).ok().unwrap();
+            let my_turn = waits.then_some(my_turn);
+            runner.step().await.unwrap();
+            drop(my_turn);
+            assert_eq!(answered.await.ok(), waits.then_some(Reply::Nothing));
+        }
+        let ran = std::fs::read_to_string(folder.path().join("ran")).unwrap();
+        assert_eq!(ran, "ran\n");
+    }
+}
