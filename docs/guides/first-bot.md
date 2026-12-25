@@ -243,6 +243,43 @@ workspace. Real events are never recorded to replay later.
   buttons. Its buttons come back as interactions, like
   a message's. The demo bot's `/standup` does exactly this:
   [examples/demo-bot](../../examples/demo-bot) (`/roll`, `/remind` and `/standup`).
+- **A panel.** A whole page beside a channel's chat, on a tab: who's ahead, who brings what,
+  how your servers are. It needs the `widgets` scope and this in the manifest:
+
+  ```toml
+  [[widgets]]
+  id = "list"
+  slot = "channel.panel"
+  title = "What we need"
+  ```
+
+  Say how the page is drawn, and the bot does the rest:
+
+  ```rust
+  let list = Panel::new("list", |_client, _channel| async {
+      Ok(PanelPage::new()
+          .heading("What we need")
+          .row(Row::new("snacks").title("Snacks").primary("bring", "I'll bring it"))
+          .row(Row::new("music").title("Music").value("Got it")))
+  });
+  Bot::new(client)
+      .panel(&list)
+      .button("bring", |i| async move {
+          let (thing, who) = (i.row().unwrap_or("it").to_owned(), i.user().id);
+          let by = i.client().update(&thing, |by: &mut Option<UserId>| *by.get_or_insert(who));
+          let first = by.await? == who;
+          i.reply_private(if first { "Thanks!" } else { "Somebody was quicker." }).await
+      });
+  ```
+
+  It's drawn wherever people add the panel (Details, Panels, Add a panel), and again when
+  you say `list.changed(channel)`, but sent only when it's another page. If a page can't be
+  shown, or the panel's name isn't the manifest's, the log says what's wrong and what to do, and `page.problems()` says the
+  same in a test. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
+  words: names change, and everyone has their own zone. The
+  [module's own words](../../crates/yapp-bot/src/panel/mod.rs) have this list whole, with
+  who brings what on the page. `client.update(key, …)` changes what you keep so that of two
+  who press at once neither is lost, as long as the bot runs only once.
 - **A message that stays true.** Post once, keep its id with `client.store`, and `edit` it
   from then on: [examples/server-watch](../../examples/server-watch) shows how a server is
   this way, through restarts of the bot and of YAPP.

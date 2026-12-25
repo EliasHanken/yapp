@@ -34,6 +34,8 @@ pub(super) enum Step {
     Names,
     /// `picture settings.png`.
     Picture(String),
+    /// `frames glide 8 click @tab`: the step, and a picture of each of the frames after it.
+    Frames(String, usize, Box<Step>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,8 +101,33 @@ fn step(line: &str) -> Result<Step, String> {
         "names" if rest.is_empty() => Step::Names,
         "names" => return Err("names takes nothing".into()),
         "picture" => Step::Picture(picture(rest)?),
+        "frames" => frames(rest)?,
         _ => return Err(format!("there's no step {what:?}")),
     })
+}
+
+/// More than a movement takes.
+const MOST_FRAMES: usize = 120;
+
+fn frames(text: &str) -> Result<Step, String> {
+    let how = || format!("frames is `frames name 8 click @tab`, {MOST_FRAMES} at most");
+    let mut words = text.splitn(3, char::is_whitespace);
+    let (Some(name), Some(count), Some(then)) = (words.next(), words.next(), words.next()) else {
+        return Err(how());
+    };
+    let count = count.parse().ok();
+    let count = count.filter(|n| (1..=MOST_FRAMES).contains(n));
+    picture(&format!("{name}.png"))?;
+    match step(then.trim())? {
+        Step::Wait(_) | Step::Until(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
+            Err("frames wants a step that does something to the app".into())
+        }
+        step => Ok(Step::Frames(
+            name.to_owned(),
+            count.ok_or_else(how)?,
+            Box::new(step),
+        )),
+    }
 }
 
 fn window_size(text: &str) -> Result<Size<Pixels>, String> {

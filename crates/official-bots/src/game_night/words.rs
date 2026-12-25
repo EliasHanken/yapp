@@ -15,6 +15,11 @@ pub const ANSWER: &str = "answer";
 pub const AGAIN: &str = "again";
 pub const ROUTES: [&str; 6] = [JOIN, START, CANCEL, DROP, ANSWER, AGAIN];
 
+/// The buttons of the panel. What follows [`PLAY`] is the game.
+pub const PLAY: &str = "play";
+pub const RULES: &str = "rules";
+
+pub const THE_RULES: &str = "A duel won is 3 points, a draw 1. In a quiz the first three get 3, 2 and 1, if at least two play. Each channel has its own scores, and every month starts at nothing. Daily puzzles count by themselves: /daily shows who's ahead.";
 pub const OVER: &str = "This one is over. Start another with /duel or /quiz.";
 pub const YOUR_OWN_DUEL: &str = "This one is yours: someone else has to take it.";
 pub const TAKEN: &str = "Someone was quicker. Start your own with /duel.";

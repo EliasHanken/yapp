@@ -24,8 +24,10 @@
 //! short notice, so the person isn't left waiting for nothing.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -34,9 +36,11 @@ use yapp_protocol::interactions::InteractionAction;
 
 use crate::api::Client;
 use crate::dedup::Seen;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::interaction::Interaction;
 use crate::message::split_custom_id;
+use crate::panel::keeper::{Keeper, NOT_KEPT};
+use crate::panel::{Bell, Panel};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
 type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -53,6 +57,10 @@ pub struct Bot {
     buttons: HashMap<String, InteractionHandler>,
     selects: HashMap<String, InteractionHandler>,
     events: Option<EventHandler>,
+    panels: Vec<Panel>,
+    bell: Arc<Bell>,
+    /// Something keeps the panels, or the log said that nothing does.
+    kept: AtomicBool,
     seen: Mutex<Seen>,
 }
 
@@ -76,6 +84,9 @@ impl Bot {
             buttons: HashMap::new(),
             selects: HashMap::new(),
             events: None,
+            panels: Vec::new(),
+            bell: Arc::default(),
+            kept: AtomicBool::new(false),
             seen: Mutex::new(Seen::default()),
         }
     }
@@ -90,8 +101,8 @@ impl Bot {
         self
     }
 
-    /// Handle buttons whose `custom_id` is `route` or `route:data`, on the bot's messages
-    /// and in its widgets alike.
+    /// Handle buttons whose `custom_id` is `route` or `route:data`, on the bot's messages,
+    /// panels and widgets alike.
     pub fn button<F, Fut>(mut self, route: &str, handler: F) -> Bot
     where
         F: Fn(Interaction) -> Fut + Send + Sync + 'static,
@@ -111,6 +122,14 @@ impl Bot {
         self
     }
 
+    /// Keep `panel` wherever people add it ([`crate::panel`]). The bot keeps it by itself
+    /// while it [runs](Self::run); behind webhooks, see [`Self::keep_panels`].
+    pub fn panel(mut self, panel: &Panel) -> Bot {
+        panel.belongs_to(&self.bell);
+        self.panels.push(panel.clone());
+        self
+    }
+
     /// Handle every other event: messages, reactions, members joining, the app being
     /// installed, and interactions no route above takes (answer those through
     /// [`Client::answer`]).
@@ -121,6 +140,19 @@ impl Bot {
     {
         self.events = Some(Arc::new(move |c, e| Box::pin(handler(c, e))));
         self
+    }
+
+    /// Keep the bot's panels up to date, for as long as this runs. [`Self::run`] does it
+    /// already: a bot that gets its events as webhooks spawns it beside its HTTP server, or
+    /// its panels stay empty.
+    pub async fn keep_panels(&self) -> Infallible {
+        self.kept.store(true, Ordering::Relaxed);
+        if self.panels.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        Keeper::new(&self.panels, &self.bell, &self.client, &self.client)
+            .run()
+            .await
     }
 
     pub fn client(&self) -> &Client {
@@ -139,7 +171,11 @@ impl Bot {
         if !self.seen().first_time(id, Instant::now()) {
             return Ok(Dispatched::Duplicate);
         }
-        let result = self.route(event).await;
+        let result = match self.route(event).await {
+            // They saw the answer: running it again would only repeat it.
+            Err(Error::OnlyTried | Error::PrivateOnly) => Ok(Dispatched::Handled),
+            result => result,
+        };
         if result.is_err() {
             self.seen().forget(id);
         }
@@ -161,6 +197,9 @@ impl Bot {
                 return e.status();
             }
         };
+        if !self.panels.is_empty() && !self.kept.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{NOT_KEPT}");
+        }
         let (id, kind) = (event.delivery_id, event.event.type_name());
         match self.dispatch(event).await {
             Ok(_) => 200,
@@ -172,8 +211,13 @@ impl Bot {
     }
 
     async fn route(&self, event: EventEnvelope) -> Result<Dispatched> {
-        let Event::Interaction(data) = &event.event else {
-            return self.fallback(event).await;
+        let data = match &event.event {
+            Event::Interaction(data) => data,
+            Event::PanelAdded(_) | Event::PanelRemoved(_) if !self.panels.is_empty() => {
+                self.bell.moved();
+                return self.fallback(event).await.map(|_| Dispatched::Handled);
+            }
+            _ => return self.fallback(event).await,
         };
         let handler = match &data.action {
             InteractionAction::Command { name, .. } => self.commands.get(name),
@@ -230,6 +274,7 @@ impl std::fmt::Debug for Bot {
             .field("commands", &self.commands.keys().collect::<Vec<_>>())
             .field("buttons", &self.buttons.keys().collect::<Vec<_>>())
             .field("selects", &self.selects.keys().collect::<Vec<_>>())
+            .field("panels", &self.panels)
             .finish_non_exhaustive()
     }
 }
