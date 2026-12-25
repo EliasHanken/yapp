@@ -30,8 +30,9 @@ use gpui::{
 use yapp_protocol::lines::{Line, LineMark, Sheet};
 use yapp_protocol::widgets::WidgetNode;
 
-use self::live::{Follow, LiveFacts, LiveIn};
-use self::looks::{Cut, Looks, Widest};
+use self::live::Follow;
+pub(crate) use self::live::{LiveFacts, LiveIn};
+use self::looks::{Cut, Looks, Measured};
 use super::drawing::{foot, soft_ends};
 use crate::icons::Icon;
 use crate::shell::Shell;
@@ -110,7 +111,7 @@ struct Open {
     title: SharedString,
     live: bool,
     lines: Rc<[Line]>,
-    widest: Widest,
+    measured: Measured,
     /// The line you're on, and the one where marking began.
     at: usize,
     from: Option<usize>,
@@ -132,7 +133,7 @@ impl Open {
             title: sheet.title.clone().into(),
             live: sheet.live,
             lines: sheet.lines.as_slice().into(),
-            widest: Widest::default().now(&sheet.lines),
+            measured: Measured::default().now(&sheet.lines),
             at: here.unwrap_or(0),
             from: None,
             scroll,
@@ -161,9 +162,9 @@ impl Open {
                 true => sheet.lines.as_slice().into(),
                 false => self.lines,
             },
-            widest: match grew {
-                true => self.widest.now(&sheet.lines),
-                false => self.widest,
+            measured: match grew {
+                true => self.measured.now(&sheet.lines),
+                false => self.measured,
             },
             at: self.at.min(last),
             // Other lines are where the marked ones were.
@@ -430,7 +431,7 @@ impl LinesBox {
     ) -> AnyElement {
         let c = t.colors;
         let count = sheet.lines.len();
-        let looks = Looks::of(&sheet.lines, &sheet.widest, t, window);
+        let looks = Looks::of(&sheet.measured, t, window);
         let looks = Rc::new(match sheet.follow {
             Some(_) => looks.that_grow(),
             None => looks,
