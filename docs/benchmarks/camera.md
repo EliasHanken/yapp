@@ -111,3 +111,62 @@ raises both.
 YAPP_MEASURE_CAMERAS=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
   cargo test --release -p yapp-gpui nine_cameras_is -- --nocapture
 ```
+
+# A popped-out tile (call stage, "a friend over your game")
+
+What a new picture of a camera costs the app's UI thread when its tile is popped out into
+a window of its own (`apps/desktop-gpui/src/pop_out`), beside the same picture drawn on the
+stage. Popped out, the picture draws its own small window and nothing of the main one.
+
+## Conditions
+
+| | |
+|---|---|
+| Machine | `mac-m5pro`: Apple M5 Pro, 24 GB, macOS 27.0.1, rustc 1.100.0 |
+| Scene | The whole shell in a 1440×900 window: a voice channel with 20 messages, you and one other person in the call, their camera on. The tile is 320×180 points |
+| Pictures | Generated, 640×360 BGRA, no camera and no call |
+| Measured | From handing a picture over to the windows that need it drawn again, one picture a draw: 1000 pictures after 20 to warm up |
+| Build | `dev` |
+| When | 2026-12-25, one run |
+| Machine load | Other builds on the same Mac, not recorded: read small differences as noise |
+
+## Numbers
+
+| Where the picture is drawn | Main window | median | p95 | p99 | max |
+|---|---|---|---|---|---|
+| on the stage | in front | 0.403 ms | 0.562 | 0.830 | 1.091 |
+| in the popped-out tile | in front | **0.019 ms** | 0.022 | 0.066 | 0.212 |
+| in the popped-out tile | hidden | **0.019 ms** | 0.020 | 0.026 | 0.112 |
+
+The tile was drawn once for every picture in both of its rows (counted), the main window
+not at all (`pictures_go_to_the_tile_also_while_the_main_window_is_hidden` holds that).
+
+## What is received
+
+Not measured, but held by tests of what the call is asked for
+(`a_popped_out_camera_is_asked_for_once_at_its_windows_size`, and `to_receive`'s in
+`crates/client-core/src/call/camera.rs`): a popped-out camera is asked for once, at the
+pixels its window covers. At the default 320×180 points that is the 320×180 layer on a
+display of one pixel a point and the 640×360 layer on a Retina display; the 1280×720 layer
+only for a tile at its widest on a Retina display. With the main window hidden it is the
+only camera received; with the tile's own window out of sight, none is. A new size is
+asked for 300 ms after the tile's corner comes to rest.
+
+## What these numbers can't tell
+
+- **The real app on screen.** GPUI's test platform has no GPU, so nothing here says what
+  the second window costs the graphics card, or the game under it.
+- **macOS' own pictures.** Those are drawn by GPUI's `surface`; the pictures here are BGRA.
+- **Decoding and the network.** No call ran: what a smaller layer saves there follows from
+  the layer's size (docs/benchmarks/camera.md above), and wasn't measured for the tile.
+- **A release build.** Only `dev` was run; the nine-camera numbers above suggest about a
+  fifth of these.
+- **How often it draws.** A window that isn't the one with the keyboard is drawn at most
+  about 30 times a second (GPUI's own limit for windows that aren't active), which a tile
+  over a game always is. Not seen on a screen.
+
+## How to run it
+
+```sh
+YAPP_MEASURE_POP_OUT=1 cargo test -p yapp-gpui --lib popped_out_camera_is_measured -- --nocapture
+```

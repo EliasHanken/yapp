@@ -23,6 +23,7 @@ use super::rules::Target;
 use crate::avatar::{ProfileImages, avatar_in, chosen_colour};
 use crate::icons::{Icon, icon};
 use crate::job::Jobs;
+use crate::keys;
 use crate::share_video::Video;
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
@@ -101,6 +102,9 @@ pub(crate) struct Tile {
     drag: Option<Task<()>>,
     /// What its window is called, for the system's list of windows and a screen reader.
     titled: String,
+    /// How often it was drawn, for tests of what a new picture costs.
+    #[cfg(test)]
+    pub(super) drawn: usize,
     _watching: [Subscription; 4],
 }
 
@@ -153,6 +157,8 @@ impl Tile {
             scale: window.scale_factor(),
             drag: None,
             titled: String::new(),
+            #[cfg(test)]
+            drawn: 0,
             client,
             rt,
             ports,
@@ -246,9 +252,9 @@ impl Tile {
 
     fn key(&mut self, press: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match press.keystroke.key.as_str() {
-            "escape" => cx.emit(TileEvent::PutBack),
-            "+" | "=" => self.size_by(STEP, cx),
-            "-" => self.size_by(-STEP, cx),
+            key if keys::TILE_BACK.is(key) => cx.emit(TileEvent::PutBack),
+            key if keys::TILE_LARGER.is(key) => self.size_by(STEP, cx),
+            key if keys::TILE_SMALLER.is(key) => self.size_by(-STEP, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -349,7 +355,7 @@ impl Tile {
         let menu = Menu::new("pop-out-menu", self.person.display_name.clone()).item(
             MenuItem::new(Row::PutBack, "Put back")
                 .icon(Icon::PutBack)
-                .shortcut("escape"),
+                .shortcut(keys::TILE_BACK.shown()),
         );
         match self.target {
             Target::Person(_) => menu,
@@ -407,7 +413,7 @@ impl Tile {
         let t = self.theme;
         let put_back = IconButton::new("pop-out-put-back", Icon::PutBack, "Put back")
             .words("Put back")
-            .shortcut("escape")
+            .shortcut(keys::TILE_BACK.shown())
             .build(&t)
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.stop_propagation();
@@ -531,6 +537,10 @@ fn stand_in(client: &ClientHandle, target: Target) -> UserDto {
 impl Render for Tile {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.menu.settle(window, cx);
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
         // Dragged to a display with other pixels: what is received follows.
         let scale = window.scale_factor();
         if scale != self.scale {
@@ -586,7 +596,7 @@ impl Render for Tile {
         )
         .absolute()
         .size_0();
-        crate::keys::tells(div())
+        keys::tells(div())
             .id("pop-out")
             .debug_selector(|| "pop-out".into())
             .track_focus(&self.focus)

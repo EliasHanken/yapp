@@ -516,8 +516,21 @@ fn pictures_go_to_the_tile_also_while_the_main_window_is_hidden(cx: &mut TestApp
     assert!(call.cx.update(|_, cx| tile.read(cx).has_video()));
     let drawn = |call: &mut Call<'_>, user| call.shell(|s, cx| s.camera_videos.size(user, cx));
     assert_eq!(drawn(&mut call, a), Some((320, 180)));
+    // A new picture draws the tile again, and nothing of the main window.
+    let draws = |call: &mut Call<'_>| {
+        let shell = call.shell.clone();
+        call.cx.update(|_, cx| {
+            let sections = &shell.read(cx).sections;
+            let main = [&sections.rail, &sections.sidebar, &sections.messages];
+            (tile.read(cx).drawn, main.map(|s| s.read(cx).drawn))
+        })
+    };
+    let before = draws(&mut call);
     picture(&mut call, a, (640, 360));
     assert_eq!(drawn(&mut call, a), Some((640, 360)), "the newest one");
+    let after = draws(&mut call);
+    assert_eq!(after.0, before.0 + 1, "the tile, once");
+    assert_eq!(after.1, before.1, "not the main window");
 
     // Someone whose tile is not out: theirs goes the way it always did.
     picture(&mut call, b, (320, 180));
@@ -698,6 +711,13 @@ fn drawing_a_popped_out_camera_is_measured(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 1);
     let a = call.others[0];
     let measure = |call: &mut Call<'_>, what: &str| {
+        let draws = |call: &mut Call<'_>| {
+            let out = call.out();
+            let tile = out.first().map(|target| call.tile(*target));
+            call.cx
+                .update(|_, cx| tile.map_or(0, |tile| tile.read(cx).drawn))
+        };
+        let drawn_before = draws(call);
         let mut spent = Vec::new();
         // The first rounds warm up: text laid out, the first picture in.
         for round in 0..1020 {
@@ -712,8 +732,9 @@ fn drawing_a_popped_out_camera_is_measured(cx: &mut TestAppContext) {
             }
         }
         let s = crate::bench::summarize(&spent).expect("samples");
+        let tile_draws = draws(call) - drawn_before;
         println!(
-            "{what}: n {} median {:.3} ms p95 {:.3} p99 {:.3} max {:.3}",
+            "{what}: n {} median {:.3} ms p95 {:.3} p99 {:.3} max {:.3}; the tile was drawn {tile_draws} times",
             s.n, s.p50, s.p95, s.p99, s.max
         );
     };
