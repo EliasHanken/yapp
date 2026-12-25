@@ -311,6 +311,7 @@ mod tests {
             last_delivery: None,
             needs_newer_server: false,
             official: false,
+            made_by: None,
         }
     }
 

@@ -1,0 +1,70 @@
+//! Making your own panel ([`APPS_MAKE`](yapp_protocol::version::APPS_MAKE)): the server makes the
+//! app, and a code links the computer that runs it.
+
+use std::sync::atomic::Ordering;
+
+use reqwest::Method;
+use yapp_domain::{ChannelId, InstallationId};
+use yapp_protocol::apps::InstallationDto;
+use yapp_protocol::making::{AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest};
+
+use crate::apps::decode;
+use crate::client::ClientHandle;
+use crate::error::Result;
+
+impl ClientHandle {
+    /// Whether the server said it makes apps, on the last connection.
+    pub fn server_makes_apps(&self) -> bool {
+        self.shared.server_makes_apps.load(Ordering::Relaxed)
+    }
+
+    /// Pretend the last connection said whether it does, for an app's tests with an offline
+    /// client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_server_makes_apps(&self, makes: bool) {
+        (self.shared.server_makes_apps).store(makes, Ordering::Relaxed);
+    }
+
+    /// The server's address for a computer that isn't this one: as people outside reach it, if
+    /// the server says how.
+    pub fn address_for_others(&self) -> String {
+        self.link_origin()
+    }
+
+    /// Have the server make an app with one panel by this name, which you try in `channel`.
+    pub async fn make_panel(
+        &self,
+        channel: ChannelId,
+        req: &MakePanelRequest,
+    ) -> Result<MadePanelResponse> {
+        let path = format!("/v1/channels/{channel}/panels/make");
+        decode(self.shared.api.send_json(Method::POST, &path, req).await?).await
+    }
+
+    /// How linking a computer to the app you made is going.
+    pub async fn app_link(&self, installation: InstallationId) -> Result<AppLinkDto> {
+        let path = format!("/v1/installations/{installation}/link");
+        Ok(self.shared.api.get_json(&path).await?)
+    }
+
+    /// A new code for the app you made; the one before ends.
+    pub async fn new_link_code(&self, installation: InstallationId) -> Result<LinkCodeDto> {
+        self.of_made(installation, "link").await
+    }
+
+    /// Let the bot of an app the server made write messages in the chat.
+    pub async fn let_app_write(&self, installation: InstallationId) -> Result<InstallationDto> {
+        self.of_made(installation, "writes").await
+    }
+
+    async fn of_made<T: serde::de::DeserializeOwned>(
+        &self,
+        installation: InstallationId,
+        what: &str,
+    ) -> Result<T> {
+        let path = format!("/v1/installations/{installation}/{what}");
+        let nothing = serde_json::json!({});
+        let asked = self.shared.api.send_json(Method::POST, &path, &nothing);
+        decode(asked.await?).await
+    }
+}

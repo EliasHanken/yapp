@@ -59,16 +59,28 @@ pub async fn add(
     target: UserId,
 ) -> Result<UserId, AppError> {
     let mut tx = pool.begin().await?;
-    let workspace = private_channel(&mut tx, actor, channel).await?;
+    add_in(&mut tx, actor, channel, target).await?;
+    tx.commit().await?;
+    Ok(target)
+}
+
+/// [`add`], with what else goes together with it.
+pub(crate) async fn add_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    target: UserId,
+) -> Result<(), AppError> {
+    let workspace = private_channel(tx, actor, channel).await?;
     // Being in the channel is enough, but not while timed out.
-    let standing = Standing::of(&mut tx, actor, workspace).await?;
+    let standing = Standing::of(tx, actor, workspace).await?;
     standing.may_act()?;
     if target == actor && !standing.who().may(Power::ManageChannels) {
         return Err(AppError::Conflict(
             "you're in this channel already: someone else has to add you by name",
         ));
     }
-    rooms::ensure_may_add(&mut tx, actor, channel, target).await?;
+    rooms::ensure_may_add(tx, actor, channel, target).await?;
     // Share-lock the target's workspace membership until commit, so a concurrent removal
     // from the workspace either waits and then deletes this row too, or wins and makes
     // this find no membership. Otherwise a row could outlive the membership and come
@@ -83,7 +95,7 @@ pub async fn add(
     if member.is_none() {
         return Err(AppError::NotFound);
     }
-    if channel_bans::is_kept_out(&mut tx, target, channel).await? {
+    if channel_bans::is_kept_out(tx, target, channel).await? {
         return Err(AppError::Conflict(
             "a moderator is keeping them out of this channel",
         ));
@@ -95,8 +107,7 @@ pub async fn add(
     .bind(target.as_uuid())
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(target)
+    Ok(())
 }
 
 /// Remove `target` from the private `channel`, or leave it when `target` is `actor`. Someone

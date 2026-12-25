@@ -432,6 +432,39 @@ impl Shell {
         self.focus_panel(window, cx);
     }
 
+    /// Go to panel `key` of `channel`, once it's known which it has. What's open over it goes.
+    pub(crate) fn open_panel_in(
+        &mut self,
+        channel: ChannelId,
+        key: PanelKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        while self.has_modal() {
+            self.close_modal(window, cx);
+        }
+        if self.channel != Some(channel) {
+            self.select_channel(channel, cx);
+        }
+        if self.panel_here(&key).is_some() {
+            return self.go_to_panel(key, window, cx);
+        }
+        let client = self.client.clone();
+        let job = self.rt.spawn(async move { client.panels(channel).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(panels)) = job.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.channel == Some(channel) {
+                    this.panels_listed(channel, panels, cx);
+                    this.go_to_panel(key, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Give the open panel's page the keys. Says whether one is open.
     pub(crate) fn focus_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open = self.open_panel().is_some();

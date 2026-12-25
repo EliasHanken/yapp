@@ -314,6 +314,10 @@ pub const PANELS: &str = "panels.v1";
 /// still answer in time.
 pub const ANSWER_LATER: &str = "answer.later.v1";
 
+/// The server makes an app for someone who has no manifest, and a code links the computer that
+/// runs it ([`crate::making`]).
+pub const APPS_MAKE: &str = "apps.make.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -371,6 +375,7 @@ pub const FEATURES: &[&str] = &[
     GAMES,
     PANELS,
     ANSWER_LATER,
+    APPS_MAKE,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
