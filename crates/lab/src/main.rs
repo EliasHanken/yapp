@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use time::UtcOffset;
 use time::macros::format_description;
+use yapp_lab::panels;
 use yapp_lab::seed::{self, Outcome};
 use yapp_lab::story::{Now, Story};
 
@@ -34,6 +35,26 @@ enum Cmd {
     Place,
     /// Add YAPP's own bots.
     Bots,
+    /// Make two channels of made-up panels for the sandbox: good ones, and one in each state
+    /// without a page.
+    Panels {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[command(flatten)]
+        at: Place,
+    },
+    /// Answer presses on Game night's panels, until stopped.
+    PanelsBot {
+        #[command(flatten)]
+        at: Place,
+    },
+    /// Take one of the good ones out, to see it go in an open app.
+    RemovePanel {
+        /// Its name on the tab.
+        title: String,
+        #[command(flatten)]
+        at: Place,
+    },
     /// Let an installed app into a channel and use one of its commands there as the owner,
     /// until it says something new.
     Use {
@@ -45,6 +66,15 @@ enum Cmd {
         command: String,
         text: String,
     },
+}
+
+/// A workspace that's there already, and its owner.
+#[derive(clap::Args)]
+struct Place {
+    #[arg(long, default_value = "alice")]
+    owner: String,
+    #[arg(long, default_value = "Dev Collective")]
+    workspace: String,
 }
 
 fn offset(text: &str) -> Result<UtcOffset, String> {
@@ -85,6 +115,22 @@ async fn main() -> Result<()> {
             let said =
                 yapp_lab::bots::use_command(&cli.server, &story, &app, &channel, &command, &text);
             println!("#{channel}: {}", said.await?);
+        }
+        Cmd::Panels { database_url, at } => {
+            let db = sqlx::PgPool::connect(&database_url)
+                .await
+                .context("the sandbox's database")?;
+            let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
+            let how = if made { "" } else { " already" };
+            let (good, states, private) = (panels::GOOD, panels::STATES, panels::PRIVATE);
+            println!("panels: in #{good} and #{states}, and some to add in {private}{how}");
+        }
+        Cmd::PanelsBot { at } => {
+            panels::bot::run(&cli.server, &at.owner, &at.workspace).await?;
+        }
+        Cmd::RemovePanel { title, at } => {
+            panels::take_out(&cli.server, &at.owner, &at.workspace, &title).await?;
+            println!("panels: {title} is out of #{}", panels::GOOD);
         }
         Cmd::Bots => {
             let bots = yapp_lab::bots::add_official(&cli.server, &story).await?;

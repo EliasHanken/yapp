@@ -1116,6 +1116,69 @@ impl Api {
         Ok(body.widgets)
     }
 
+    pub(crate) async fn panels(
+        &self,
+        channel: ChannelId,
+    ) -> Result<Vec<yapp_protocol::panels::PanelDto>, ApiError> {
+        let body: yapp_protocol::panels::PanelsResponse = self
+            .get_json(&format!("/v1/channels/{channel}/panels"))
+            .await?;
+        Ok(body.panels)
+    }
+
+    pub(crate) async fn panel(
+        &self,
+        channel: ChannelId,
+        key: &crate::panels::PanelKey,
+        rev: Option<u64>,
+    ) -> Result<yapp_protocol::panels::PanelAnswer, ApiError> {
+        let (installation, panel) = (key.installation, &key.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}");
+        let rev: Vec<_> = rev
+            .map(|rev| ("rev", rev.to_string()))
+            .into_iter()
+            .collect();
+        self.get_json_query(&path, &rev).await
+    }
+
+    pub(crate) async fn available_panels(
+        &self,
+        channel: ChannelId,
+    ) -> Result<yapp_protocol::panels::AvailablePanelsResponse, ApiError> {
+        self.get_json(&format!("/v1/channels/{channel}/panels/available"))
+            .await
+    }
+
+    pub(crate) async fn add_panel(
+        &self,
+        channel: ChannelId,
+        req: &yapp_protocol::panels::AddPanelRequest,
+    ) -> Result<yapp_protocol::panels::PanelDto, ApiError> {
+        let path = format!("/v1/channels/{channel}/panels");
+        self.ask_json(Method::POST, &path, req).await
+    }
+
+    pub(crate) async fn change_panel(
+        &self,
+        channel: ChannelId,
+        key: &crate::panels::PanelKey,
+        req: &yapp_protocol::panels::ChangePanelRequest,
+    ) -> Result<yapp_protocol::panels::PanelDto, ApiError> {
+        let (installation, panel) = (key.installation, &key.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}");
+        self.ask_json(Method::PATCH, &path, req).await
+    }
+
+    pub(crate) async fn remove_panel(
+        &self,
+        channel: ChannelId,
+        key: &crate::panels::PanelKey,
+    ) -> Result<(), ApiError> {
+        let (installation, panel) = (key.installation, &key.panel);
+        let path = format!("/v1/channels/{channel}/panels/{installation}/{panel}");
+        self.send(Method::DELETE, &path).await
+    }
+
     pub(crate) async fn interact(
         &self,
         channel: ChannelId,

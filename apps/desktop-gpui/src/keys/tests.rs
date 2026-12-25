@@ -33,7 +33,7 @@ const TOGETHER: &[&[&str]] = &[
 
 /// What an element must be to have a context whose keys act on what's lit in it.
 const IS: &[(&str, &[&str])] = &[
-    (crate::ui::grid::KEY_CONTEXT, &["Grid"]),
+    (crate::ui::grid::KEY_CONTEXT, &["Grid", "List"]),
     (crate::ui::tabs::KEY_CONTEXT, &["RadioGroup", "TabList"]),
 ];
 
@@ -279,6 +279,9 @@ const NOT_IN_THE_SEARCH: &[&str] = &[
     "The right-click menu",
     "The next thing",
     "The thing before",
+    // It finds the panels by their names.
+    "The next tab, in a channel with panels",
+    "The tab before, in a channel with panels",
     "Close one thing",
 ];
 

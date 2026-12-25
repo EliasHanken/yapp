@@ -101,10 +101,9 @@ const PREFERRED_RATE: u32 = 48_000;
 
 /// The microphone named `name` (the default when it's `None` or not found).
 pub fn input(name: Option<&str>) -> Result<Picked, String> {
-    // A view test that opens Settings › Voice gets this far (the meter starts): tests
-    // never open a real microphone or speakers on the machine running them.
-    if cfg!(test) {
-        return Err("tests don't open audio devices".to_owned());
+    // A view test that opens Settings › Voice gets this far (the meter starts).
+    if !crate::HAS_DEVICES {
+        return Err("this build doesn't open audio devices".to_owned());
     }
     let host = cpal::default_host();
     let named = name.and_then(|name| {
@@ -126,10 +125,9 @@ pub fn input(name: Option<&str>) -> Result<Picked, String> {
 
 /// The speakers named `name` (the default when it's `None` or not found).
 pub fn output(name: Option<&str>) -> Result<Picked, String> {
-    // A view test that opens Settings › Voice gets this far (the meter starts): tests
-    // never open a real microphone or speakers on the machine running them.
-    if cfg!(test) {
-        return Err("tests don't open audio devices".to_owned());
+    // A view test that opens Settings › Voice gets this far (the meter starts).
+    if !crate::HAS_DEVICES {
+        return Err("this build doesn't open audio devices".to_owned());
     }
     let host = cpal::default_host();
     let named = name.and_then(|name| {

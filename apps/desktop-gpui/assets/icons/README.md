@@ -13,6 +13,9 @@ To add one: copy `icons/<name>.svg` from the `lucide-static` package here and li
 `video-solid.svg`, `screen-share-solid.svg` and `terminal-window-solid.svg` are ours, made from the
 icons without `-solid`: filled, for what you're sending now.
 
+`map-pin.svg`, `house.svg`, `car.svg`, `utensils.svg`, `gamepad.svg`, `trophy.svg`, `book-open.svg`, `banknote.svg` and
+`star.svg` are our own, on the same grid: what a bot may put on a panel's row.
+
 `git-pull-request.svg`, `circle-dot.svg`, `workflow.svg`, `corner-down-left.svg` and `music.svg` are drawn by hand after Lucide's
 icons of those names (no package at hand); replace them with the package's at the next
 update. `panel-top-close.svg` and `panel-top-open.svg` are Lucide's own, from the older 1.49.0:

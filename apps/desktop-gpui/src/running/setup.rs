@@ -78,6 +78,10 @@ impl RunPanel {
             .detach();
             page
         });
+        if let Some(page) = &self.setup.apps {
+            let manages = me.may(Power::ManageChannels);
+            page.update(cx, |page, _| page.set_manages_channels(manages));
+        }
         keep(
             &mut self.setup.webhooks,
             is_yours(RunPage::Webhooks),

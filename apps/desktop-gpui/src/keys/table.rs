@@ -10,7 +10,7 @@ use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
     composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
-    paged, quick_capture, search, settings, sign_in, soundboard, tabbing, terminal_screen,
+    paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing, terminal_screen,
     text_input, voice_message, watch_and_talk,
 };
 
@@ -146,6 +146,21 @@ const fn on_arranged(
     Key::new(keys, does, channel_sections::ARRANGED, action).goes_on()
 }
 
+pub const NEXT_TAB: Key = Key::new(
+    &["ctrl-pagedown"],
+    "The next tab, in a channel with panels",
+    SHELL,
+    || Box::new(panels::NextTab),
+)
+.goes_on();
+pub const PREVIOUS_TAB: Key = Key::new(
+    &["ctrl-pageup"],
+    "The tab before, in a channel with panels",
+    SHELL,
+    || Box::new(panels::PreviousTab),
+)
+.goes_on();
+
 pub const MOVE_UP: Key = on_arranged(&["mod-shift-up"], "Move the channel or section up", || {
     Box::new(channel_sections::MoveUp)
 });
@@ -182,6 +197,8 @@ const CHANNELS: &[Key] = &[
         || Box::new(shell::LastPlace),
     )
     .on_sheet(Sheet::Channels, 3),
+    NEXT_TAB,
+    PREVIOUS_TAB,
     MOVE_UP,
     MOVE_DOWN,
 ];
@@ -626,6 +643,14 @@ const fn in_grid(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, grid::KEY_CONTEXT, action)
 }
 
+const fn in_row_button(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, crate::panels::BUTTON_CONTEXT, action).goes_on()
+}
+
 const fn in_tabs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, tabs::KEY_CONTEXT, action).goes_on()
 }
@@ -712,6 +737,9 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_grid(&["end"], "The last", || Box::new(grid::Last)).goes_on(),
     in_grid(&["pageup"], "A page up", || Box::new(grid::PageUp)).goes_on(),
     in_grid(&["pagedown"], "A page down", || Box::new(grid::PageDown)).goes_on(),
+    in_row_button(&["left"], "Back to its row", || Box::new(grid::Left)),
+    in_row_button(&["up"], "The row above", || Box::new(grid::Up)),
+    in_row_button(&["down"], "The row below", || Box::new(grid::Down)),
     in_tabs(&["left"], "The one before", || Box::new(tabs::Before)),
     in_tabs(&["right"], "The next one", || Box::new(tabs::After)),
     in_tabs(&["home"], "The first", || Box::new(tabs::First)),
@@ -813,6 +841,10 @@ const USUAL_IN_LISTS: &[Key] = &[
         Box::new(scroll_keys::ScreenDown)
     })
     .goes_on(),
+    scrolled(&["home"], "To the top", || Box::new(scroll_keys::ToTop)),
+    scrolled(&["end"], "To the bottom", || {
+        Box::new(scroll_keys::ToBottom)
+    }),
     in_requests(&["up"], "Up", || Box::new(dm_requests::Previous)).goes_on(),
     in_requests(&["down"], "Down", || Box::new(dm_requests::Next)).goes_on(),
     in_requests(&["right"], "Open the request", || {

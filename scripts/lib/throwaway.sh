@@ -14,6 +14,7 @@
 
 pg="${YAPP_PG_CONTAINER:-yapp-dev-postgres-1}"
 server="http://127.0.0.1:$port"
+cli=target/debug/yapp-cli
 export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:${YAPP_PG_PORT:-55532}/$db"
 
 fail() { echo "$name: $*" >&2; exit 1; }
@@ -89,10 +90,15 @@ app_binary() {
   fi
 }
 
-# Sign $1 in with the CLI, unless they are: the app reads the same session file.
+# Sign $1 in with the CLI, unless they are: the app reads the same session file. $2 is the
+# folder, if it isn't the one their app has.
 sign_in() {
-  [[ -d "$dir/$1" ]] || YAPP_PASSWORD="password-$1-dev" target/debug/yapp-cli --server "$server" \
-    --data-dir "$dir/$1" login "$1" >/dev/null
+  local data="${2:-$dir/$1}"
+  [[ ! -d "$data" ]] || return 0
+  YAPP_PASSWORD="password-$1-dev" "$cli" --server "$server" --data-dir "$data" login "$1" >/dev/null
+  # As a first install notes it (install.sh), or the app takes the folder for an older
+  # version's and opens What's new over everything.
+  sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml >"$data/whats-new-seen"
 }
 
 # Open the desktop app, signed in as $1.
@@ -107,6 +113,15 @@ open_app() {
     sleep 0.5
   done
   echo "$name: app open as $user (pid $(cat "$dir/app-$user.pid"), log $dir/app-$user.log)"
+}
+
+# Do the steps in file $1 as $3 in the app without a window, with its pictures in folder $2
+# (docs/testing-on-screen.md). It's a device of its own, so their app may be open too.
+look() {
+  [[ -n "$1" && -n "$2" ]] || fail "look <steps file> <folder for the pictures> [who]"
+  cargo build -q -p yapp-gpui --features drawing-bench --bin yapp-look
+  sign_in "$3" "$dir/look-$3"
+  YAPP_DATA_DIR="$dir/look-$3" YAPP_SERVER="$server" target/debug/yapp-look "$1" "$2"
 }
 
 stop_apps() {

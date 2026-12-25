@@ -13,7 +13,7 @@ use yapp_protocol::apps::{AppDto, Approval, InstallationDto};
 use yapp_protocol::official::OfficialAppsResponse;
 
 use super::AppsPage;
-use super::review::Review;
+use super::review::{Review, where_panels_go};
 use super::view::card;
 use crate::app_scopes::{cannot, reads, scope_meaning};
 use crate::errors;
@@ -44,6 +44,8 @@ pub(super) struct Offer {
     pub(super) cannot: String,
     /// How to start using it: its first command.
     command: Option<String>,
+    /// Its panels, by name.
+    panels: Vec<String>,
     app: AppId,
     pub(super) approval: Approval,
 }
@@ -63,6 +65,7 @@ impl Offer {
             reads: sentence(&reads(&review.scopes)),
             cannot: sentence(&cannot(&review.scopes)),
             command: (manifest.ok()).and_then(|m| m.commands().first().map(|c| c.name.clone())),
+            panels: review.panels.clone(),
             app: app.id,
             approval: review.approval(),
             description: review.description.unwrap_or_default(),
@@ -70,16 +73,21 @@ impl Offer {
         })
     }
 
-    /// What to do next, once it's added.
-    pub(super) fn added(&self) -> String {
-        match &self.command {
+    /// What to do next, once it's added, for someone who manages channels or not.
+    pub(super) fn added(&self, manages_channels: bool) -> String {
+        let line = match &self.command {
             Some(command) => format!(
                 "{} is added. Type /{command} in a channel to use it. To use it in a private \
                  channel, add it there first.",
                 self.name
             ),
             None => format!("{} is added.", self.name),
-        }
+        };
+        [Some(line), where_panels_go(&self.panels, manages_channels)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -214,7 +222,7 @@ impl AppsPage {
     fn render_add(&self, ix: usize, offer: &Offer, cx: &mut Context<Self>) -> AnyElement {
         let label = if self.busy { "Adding…" } else { "Add" };
         let (app, approval) = (offer.app, offer.approval.clone());
-        let (name, added) = (offer.name.clone(), offer.added());
+        let (name, added) = (offer.name.clone(), offer.added(self.manages_channels));
         primary_button(("from-yapp-add", ix), label, !self.busy, &self.theme)
             .aria_label(SharedString::from(format!("{label} {name}")))
             .on_click(

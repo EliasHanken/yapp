@@ -133,6 +133,8 @@ pub(crate) enum ChannelAction {
     InvitePeople,
     CopyLink,
     Edit,
+    /// Choose a bot's panel to have beside its chat.
+    AddPanel,
     /// Who is kept out of it, for those who may let them back in.
     KeptOut,
     /// Leave a private channel (asks first).
@@ -186,6 +188,8 @@ pub(crate) struct ChannelFacts {
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
     pub room: Option<RoomPowers>,
+    /// You may add a bot's panel to it.
+    pub panels: bool,
     /// You may see who is kept out of it (`crate::keeping_out`).
     pub kept_out: bool,
     /// Where you may move it in the list, if you may.
@@ -229,6 +233,9 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
         .map_or(f.standing.may(Power::ManageChannels), |r| r.rename)
     {
         rows.push(Edit);
+    }
+    if f.panels {
+        rows.push(AddPanel);
     }
     if f.kept_out {
         rows.push(KeptOut);
@@ -303,7 +310,9 @@ fn group(action: ChannelAction) -> Group {
         MarkRead | JoinVoice | JoinMuted | LeaveVoice => Group::Open,
         Mute | MuteFor(_) | Unmute | NotifyAbout | Notify(_) | InvitePeople => Group::Everyday,
         RoomBell | MoveUp | MoveDown => Group::Everyday,
-        CopyLink | Edit | KeptOut | Move | MoveTo(_) | MoveToNew => Group::CopyAndSettings,
+        CopyLink | Edit | AddPanel | KeptOut | Move | MoveTo(_) | MoveToNew => {
+            Group::CopyAndSettings
+        }
         Leave | EndRoom => Group::Danger,
     }
 }
@@ -370,6 +379,7 @@ fn item(
         Edit if f.room.is_some() => (Icon::Edit, "Rename the room".into()),
         Edit if voice => (Icon::Edit, "Edit voice channel".into()),
         Edit => (Icon::Edit, "Edit channel".into()),
+        AddPanel => (Icon::Apps, "Add a panel…".into()),
         KeptOut => (Icon::Ban, "Who's kept out…".into()),
         Leave if f.room.is_some() => (Icon::SignOut, "Leave the room".into()),
         Leave => (Icon::SignOut, "Leave the channel".into()),
@@ -458,6 +468,7 @@ mod tests {
             bell: false,
             linkable: true,
             room: None,
+            panels: false,
             kept_out: false,
             arrange: None,
         }

@@ -114,6 +114,89 @@ pub fn delete_section(name: &str) -> Ask {
     }
 }
 
+/// A bot's panel on its way out of a channel.
+pub struct PanelGoes<'a> {
+    pub title: &'a str,
+    pub place: &'a str,
+    pub bot: &'a str,
+    pub seen_by: SeenBy,
+    /// The channel is private, and the bot is in it.
+    pub bot_inside: Option<BotInside>,
+}
+
+/// Who sees a panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SeenBy {
+    You,
+    WhoTriesIt,
+    Everyone,
+}
+
+/// A bot in a private channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BotInside {
+    /// You let it in to try the panel, so it can go with it.
+    LetInByYou,
+    Stays {
+        /// Whether it may read what's written there, if that's known.
+        reads: Option<bool>,
+        /// Whether you may take it out.
+        may_take_out: bool,
+    },
+}
+
+/// Taking a bot's panel out of a channel.
+pub fn remove_panel(panel: PanelGoes<'_>) -> Ask {
+    let PanelGoes {
+        title,
+        place,
+        bot,
+        seen_by,
+        bot_inside,
+    } = panel;
+    let goes = match seen_by {
+        SeenBy::You => "Only you see it, so nobody else misses it.",
+        SeenBy::WhoTriesIt => "It goes for whoever is trying it, too.",
+        SeenBy::Everyone => "Its tab goes for everyone who sees it, with the page on it.",
+    };
+    let stays = match bot_inside {
+        None => format!(
+            "{bot} stays, and so does the chat. You can add the panel again, and {bot} fills it \
+             anew."
+        ),
+        Some(BotInside::LetInByYou) => format!(
+            "You let {bot} into {place} to try it. Remove both, or only the panel: then {bot} \
+             stays in {place}."
+        ),
+        Some(BotInside::Stays {
+            reads,
+            may_take_out,
+        }) => {
+            let reads = match reads {
+                Some(true) => " and can read everything written there, also from before",
+                Some(false) => ", and still can't read what people write there",
+                None => "",
+            };
+            let out = match may_take_out {
+                true => {
+                    "To take it out, choose Invite people in the channel's menu: it lists who's \
+                     in."
+                }
+                false => "Someone who manages channels can take it out.",
+            };
+            format!("{bot} is still in {place}{reads}. {out}")
+        }
+    };
+    Ask {
+        title: format!("Remove {title} from {place}?"),
+        detail: format!("{goes} {stays}"),
+        action: match bot_inside {
+            Some(BotInside::LetInByYou) => "Remove both",
+            _ => "Remove",
+        },
+    }
+}
+
 /// Ending the temporary room `name`, with `others` in voice there besides you.
 pub fn end_room(name: &str, others: usize) -> Ask {
     Ask {
@@ -440,6 +523,35 @@ pub fn delete_held(name: &str) -> Ask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_goes_and_its_bot_may_stay() {
+        let ask = |seen_by, bot_inside| {
+            let (title, place, bot) = ("Plan", "plans", "Days");
+            let panel = PanelGoes {
+                title,
+                place,
+                bot,
+                seen_by,
+                bot_inside,
+            };
+            remove_panel(panel).detail
+        };
+        let stays = |reads, may_take_out| {
+            Some(BotInside::Stays {
+                reads,
+                may_take_out,
+            })
+        };
+        let all = ask(SeenBy::Everyone, None);
+        assert!(all.contains("everyone who sees it") && all.contains("Days stays"));
+        let all = ask(SeenBy::You, stays(Some(true), true));
+        assert!(!all.contains("everyone"), "{all}");
+        assert!(all.contains("can read everything written there, also from before"));
+        assert!(all.contains("Invite people"));
+        let all = ask(SeenBy::WhoTriesIt, stays(Some(false), false));
+        assert!(all.contains("still can't read") && !all.contains("Invite people"));
+    }
 
     #[test]
     fn every_question_names_who_or_what() {

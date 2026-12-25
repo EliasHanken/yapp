@@ -178,3 +178,154 @@ async fn seeding_again_changes_nothing(pool: PgPool) {
     assert_eq!(again, Outcome::AlreadyThere);
     assert_eq!(count().await, before);
 }
+
+/// `scripts/sandbox.sh panels`, on the workspace it's for.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
+    use yapp_lab::panels;
+    use yapp_protocol::panels::{PanelAnswer, PanelsResponse};
+
+    yapp_server::seed::seed_demo(&pool).await.unwrap();
+    let state = AppState::with_config(server_pool(&pool), Config::default());
+    let server = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let address = format!("http://{}", server.addr);
+    let seed = async || {
+        let made = panels::seed(&address, &pool, "alice", "Dev Collective");
+        made.await.unwrap()
+    };
+    assert!(seed().await);
+    assert!(!seed().await, "once");
+
+    let api = Api::new(&address).unwrap();
+    let alice = api.login("alice", &password("alice")).await.unwrap();
+    let all: yapp_protocol::http::ListWorkspacesResponse =
+        alice.get(&["v1", "workspaces"]).await.unwrap();
+    let place = all.workspaces.iter().find(|w| w.name == "Dev Collective");
+    let channel = |name: &str| {
+        let mut channels = place.unwrap().channels.iter();
+        channels.find(|c| c.name == name).unwrap().id.to_string()
+    };
+    let shown = async |channel: &str| {
+        let path = ["v1", "channels", channel, "panels"];
+        let list: PanelsResponse = alice.get(&path).await.unwrap();
+        let mut shown = Vec::new();
+        for panel in list.panels {
+            let app = panel.installation_id.to_string();
+            let path = ["v1", "channels", channel, "panels", &app, &panel.panel_id];
+            let what = match alice.get::<PanelAnswer>(&path).await {
+                Ok(PanelAnswer::Page { content, .. }) => content.len().to_string(),
+                Ok(PanelAnswer::Nothing { .. }) => "nothing".to_owned(),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) if e.to_string().contains(": 500") => "broken".to_owned(),
+                Err(e) if e.to_string().contains(": 404") => "gone".to_owned(),
+                Err(e) => panic!("{e}"),
+            };
+            shown.push((panel.title, what));
+        }
+        shown
+    };
+    let is = |all: Vec<(String, String)>, want: &[(&str, &str)]| {
+        let all: Vec<_> = all.iter().map(|(a, b)| (&**a, &**b)).collect();
+        assert_eq!(all, want);
+    };
+    let good = channel(panels::GOOD);
+    is(
+        shown(&good).await,
+        &[
+            ("Scores", "5"),
+            ("Thursday", "5"),
+            ("Machines", "5"),
+            ("Ladder", "4"),
+        ],
+    );
+    is(
+        shown(&channel(panels::STATES)).await,
+        &[
+            ("Nothing sent", "nothing"),
+            ("Empty", "0"),
+            ("From a newer YAPP", "4"),
+            ("Can't load", "broken"),
+            ("Stopped", "gone"),
+        ],
+    );
+    // Its bot connects, and what's pressed changes the page.
+    let bot = {
+        let address = address.clone();
+        tokio::spawn(async move { panels::bot::run(&address, "alice", "Dev Collective").await })
+    };
+    let path = ["v1", "channels", good.as_str(), "panels"];
+    let list: PanelsResponse = alice.get(&path).await.unwrap();
+    let thursday = list.panels.iter().find(|p| p.title == "Thursday").unwrap();
+    let app = thursday.installation_id.to_string();
+    let path = [
+        "v1",
+        "channels",
+        good.as_str(),
+        "panels",
+        &app,
+        &thursday.panel_id,
+    ];
+    let press = yapp_protocol::interactions::InteractRequest::WidgetButton {
+        installation_id: thursday.installation_id,
+        widget_id: thursday.panel_id.clone(),
+        custom_id: "in".into(),
+        row: Some("coming".into()),
+    };
+    let everyone = async || {
+        let page = alice.get::<PanelAnswer>(&path).await.unwrap();
+        let PanelAnswer::Page { content, .. } = page else {
+            panic!("{page:?}")
+        };
+        content.iter().find_map(|node| match node {
+            yapp_protocol::widgets::WidgetNode::People { ids, .. } => {
+                Some(ids.contains(&alice.user))
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(everyone().await, Some(true));
+    // One that's added while it runs is filled, once its bot was let in.
+    let quiet = channel(panels::PRIVATE);
+    let add = yapp_protocol::panels::AddPanelRequest {
+        installation_id: thursday.installation_id,
+        panel_id: thursday.panel_id.clone(),
+        state: yapp_protocol::panels::PanelState::Trying,
+    };
+    let path = ["v1", "channels", quiet.as_str(), "panels"];
+    let refused = alice.post::<yapp_protocol::panels::PanelDto>(&path, &add);
+    assert!(refused.await.is_err(), "it can't see the channel");
+    let member = thursday.bot.id.to_string();
+    let members = ["v1", "channels", quiet.as_str(), "members", &member];
+    alice.set(&members).await.unwrap();
+    let _: yapp_protocol::panels::PanelDto = alice.post(&path, &add).await.unwrap();
+    let mut there = Vec::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        there = shown(&quiet).await;
+        if there[0].1 != "nothing" {
+            break;
+        }
+    }
+    is(there, &[("Thursday", "5")]);
+    let press_path = ["v1", "channels", good.as_str(), "interactions"];
+    let mut left = false;
+    for _ in 0..10 {
+        // Pressed before the bot is there, nobody hears it.
+        let sent = alice.send(reqwest::Method::POST, &press_path, Some(&press));
+        sent.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        left = everyone().await == Some(false);
+        if left {
+            break;
+        }
+    }
+    assert!(left, "the bot did nothing");
+    bot.abort();
+
+    let gone = panels::take_out(&address, "alice", "Dev Collective", "Thursday");
+    gone.await.unwrap();
+    is(
+        shown(&good).await,
+        &[("Scores", "5"), ("Machines", "5"), ("Ladder", "4")],
+    );
+}

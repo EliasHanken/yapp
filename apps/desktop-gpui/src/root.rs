@@ -145,6 +145,22 @@ impl Root {
         }
     }
 
+    /// As if "Later" was said to the recovery codes, before there's a chat they'd cover.
+    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    pub(crate) fn without_codes(mut self) -> Self {
+        self.codes_put_off = true;
+        self
+    }
+
+    /// The chat, while that's the screen.
+    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    pub(crate) fn chat(&self) -> Option<&Entity<Shell>> {
+        match &self.screen {
+            Screen::Chat { view, .. } => Some(view),
+            _ => None,
+        }
+    }
+
     fn opened(
         &mut self,
         result: Result<Opened, String>,
@@ -161,7 +177,7 @@ impl Root {
                 self.screen = Screen::Failed(e);
                 cx.notify();
             }
-            Ok(Opened::Ready(client)) => self.signed_in(client, false, window, cx),
+            Ok(Opened::Ready(client)) => self.signed_in(client, self.codes_put_off, window, cx),
             Ok(Opened::SignedOut) => self.show_sign_in(None, None, window, cx),
         }
     }

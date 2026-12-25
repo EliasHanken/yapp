@@ -15,10 +15,19 @@ Set up as [development.md](development.md) says, with the database running. Then
 scripts/sandbox.sh up            # build, start a server on :7292, seed, open the app as alice
 scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob or carol)
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
+scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
+scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
+scripts/sandbox.sh panels        # made-up panels and their bot, in three channels of their own
+scripts/sandbox.sh panel-goes    # take one out while the app shows it
+scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
 scripts/sandbox.sh reset         # stop, and delete its database and data
 ```
 
+- `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
+  long names that change places (Mix them, Up one, and Play for a minute by itself).
+  `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
+  channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
   a file instead of the keychain. Your server on 7171 and your own account aren't touched.
 - The demo accounts are alice (instance admin), bob and carol, in the Dev Collective
@@ -37,6 +46,7 @@ it for what only shows with many people and much history, and for bots.
 ```sh
 scripts/lab.sh up                # build and start all of it; the first time, seed
 scripts/lab.sh app               # open the app as mira, the owner (or: app tamsin)
+scripts/lab.sh look a.txt b      # as the sandbox's: "Without a window", below
 scripts/lab.sh status            # what's running, and how the machine is
 scripts/lab.sh break crash       # the game server dies (or: hang, disk)
 scripts/lab.sh mend              # and is well again
@@ -125,6 +135,77 @@ anyone writing UI:
 - **Two sandbox windows share the app's identity**, so tools may find only one. Test one
   account at a time, or capture a window by its process id (the pid files in
   `target/sandbox/`).
+
+## Without a window
+
+`look` runs the real app against the sandbox's server, with no window and nothing on
+screen: it does what a file of steps says and leaves pictures. It works while the screen is
+locked or someone is using the computer, and it can do what the tools can't from the
+background: hover, right-click, type, and press keys with any modifiers.
+
+```sh
+scripts/sandbox.sh serve                                  # or up, or scripts/lab.sh up
+scripts/sandbox.sh look /tmp/menu.txt /tmp/menu bob       # alice, unless you say who
+```
+
+```
+# The menu of a message, in the smallest window.
+size 560x400
+dark
+open #general
+right-click 420 200
+picture menu.png
+key escape
+```
+
+| Step | What it does |
+|---|---|
+| `size 1200x800` | The inside of the window: without the system's title bar |
+| `light`, `dark` | The app's appearance, for this look alone |
+| `open #general` | Opens the channel, once the chat is there |
+| `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
+| `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
+| `move x y` | The pointer goes there and stays (or `move @selector`) |
+| `scroll x y 300` | The wheel over that point, down; up for `-300` |
+| `key cmd-k` | Keys as GPUI writes them, several with spaces between |
+| `type some words` | Into what has the keys |
+| `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter |
+| `wait 500` | That many milliseconds |
+| `until some words` | Until a screen reader would find them, 20 seconds at most |
+| `names` | Prints what a screen reader finds now, and which of it has the keys: what `press` and `until` go by |
+| `picture menu.png` | A picture at twice the size, as on a Mac's own screen |
+
+A point is counted from the top left and is half of what it is in the picture. A selector is
+what the code calls something for its tests (`debug_selector`). After each step the app has
+0.4 seconds; use `until` or `wait` for what takes longer, and `frames` for what's over by
+then, as most movements are. A step that fails ends it with the line's number, and
+`stopped.png` shows how it was then.
+
+A place outside the window fails, and so does an `@selector` the mouse doesn't get to:
+something lies over it, or it's scrolled out of its row. It says where in the code what's in
+front is drawn. At `x y` you get what's there, as with a mouse.
+
+The first look of an account is a first install, so What's new doesn't open. It's in
+Settings › About, or opens by itself as after an update once `whats-new-seen` is gone from
+the account's folder (`target/sandbox/look-alice`).
+
+Time, the network and animations are real. The rest of the computer isn't there: no
+microphone, speakers, camera or screen capture, no keychain, and the clipboard,
+notifications and file dialogs are GPUI's pretend ones. So copying and pasting works within
+one look, and a link that's opened goes nowhere. `YAPP_TEST_PICK` answers a file dialog here
+too. Updates, the icon by the clock, quick capture, web games, Play and sharing a terminal
+aren't started, so what offers them is missing or says so.
+
+It **adds** to a walk and doesn't replace the last look on a real screen. It can't show:
+
+- the system's title bar and its buttons, the menu bar, the Dock and the icon by the clock;
+- writing with an input method, and what VoiceOver really says;
+- how fast it feels: the times aren't those of a screen;
+- how the window behaves as one: covered, hidden, moved to another display, full screen;
+- Windows: only a Mac and a Linux machine with a graphics card can draw this way.
+
+It's a program of its own (`yapp-look`, `apps/desktop-gpui/src/look.rs`), in debug builds
+alone and never in a release.
 
 ## What it's for
 

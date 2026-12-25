@@ -13,6 +13,7 @@ use gpui::{
 };
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget};
+use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::interactions::{ButtonDto, ButtonStyle, ComponentDto, SelectDto};
 use yapp_protocol::widgets::WidgetNode;
@@ -358,10 +359,21 @@ impl Shell {
     }
 
     /// Bots' answers only you see in the open channel to what wasn't a message's button
-    /// (a command), above the composer: the newest few, each saying what you did that it
-    /// answers. They go by themselves after a while, not while the pointer is on them.
+    /// (a command, or one on a panel you left), above the composer: the newest few, each
+    /// saying what you did that it answers. They go by themselves after a while, not while
+    /// the pointer is on them.
     pub(crate) fn render_answer_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_answers(None, cx)
+        self.render_answers(AnswersAt::Composer, cx)
+    }
+
+    /// The newest answer only you see to the buttons of the open `panel`, on it, or to
+    /// what else would show above the message box, which is under it.
+    pub(crate) fn render_answers_on(
+        &self,
+        panel: &PanelKey,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.render_answers(AnswersAt::Panel(panel), cx)
     }
 
     /// The answers only you see to `message`'s buttons and select, in the timeline under
@@ -371,27 +383,42 @@ impl Shell {
         message: MessageId,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.render_answers(Some(message), cx)
+        self.render_answers(AnswersAt::Message(message), cx)
     }
 
-    /// The answer cards that sit `under` a message (or, `None`, above the composer).
-    fn render_answers(
-        &self,
-        under: Option<MessageId>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let cards: Vec<_> = self
+    /// The answer cards that belong `at` a place.
+    fn render_answers(&self, at: AnswersAt<'_>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut cards: Vec<_> = self
             .client
             .answer_cards(self.channel?, self.answer_cards_held)
             .into_iter()
-            .filter(|card| card.under == under)
+            .filter(|card| match at {
+                AnswersAt::Message(message) => card.under == Some(message),
+                AnswersAt::Composer => card.under.is_none(),
+                AnswersAt::Panel(panel) => {
+                    let on_another =
+                        |place: &PanelKey| place != panel && self.panel_here(place).is_some();
+                    card.under.is_none() && !card.place.as_ref().is_some_and(on_another)
+                }
+            })
             .collect();
+        if let AnswersAt::Panel(_) = at {
+            // More would leave the page no room in a low window. The one before shows once
+            // this one goes.
+            cards.drain(..cards.len().saturating_sub(1));
+        }
         if cards.is_empty() {
             return None;
         }
-        let id = match under {
-            Some(message) => SharedString::from(format!("answer-cards-{message}")),
-            None => SharedString::from("answer-cards"),
+        let id = match at {
+            AnswersAt::Message(message) => SharedString::from(format!("answer-cards-{message}")),
+            AnswersAt::Composer | AnswersAt::Panel(_) => SharedString::from("answer-cards"),
+        };
+        let quiet = matches!(at, AnswersAt::Message(_));
+        // On a panel nothing else says that it came.
+        let role = match at {
+            AnswersAt::Panel(_) => Role::Status,
+            AnswersAt::Composer | AnswersAt::Message(_) => Role::Note,
         };
         Some(
             div()
@@ -399,7 +426,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(Theme::space(1))
-                .mt(px(if under.is_some() { 4.0 } else { 0.0 }))
+                .mt(px(if quiet { 4.0 } else { 0.0 }))
                 .mb(Theme::space(1))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     this.answer_cards_held = *hovered;
@@ -410,9 +437,9 @@ impl Shell {
                 }))
                 // Under a message's buttons, an answer is a quiet line; above the
                 // composer, a card saying which command it answers.
-                .children(cards.into_iter().map(|card| match under {
-                    Some(_) => self.render_quiet_answer(card, cx).into_any_element(),
-                    None => self.render_answer_card(card, cx).into_any_element(),
+                .children(cards.into_iter().map(|card| match quiet {
+                    true => self.render_quiet_answer(card, cx).into_any_element(),
+                    false => self.render_answer_card(card, role, cx).into_any_element(),
                 }))
                 .into_any_element(),
         )
@@ -422,6 +449,7 @@ impl Shell {
     fn render_answer_card(
         &self,
         card: yapp_client_core::interactions::EphemeralView,
+        role: Role,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -436,7 +464,7 @@ impl Shell {
         let line = card_line(card.cause.as_deref(), &bot);
         div()
             .id(SharedString::from(format!("ephemeral-{id}")))
-            .role(Role::Note)
+            .role(role)
             .aria_label(SharedString::from(format!("{line}: {}", m.body)))
             .relative()
             .flex()
@@ -588,6 +616,17 @@ impl Shell {
                 .is_empty()
         })
     }
+}
+
+/// Where answers only you see are shown.
+#[derive(Clone, Copy)]
+enum AnswersAt<'a> {
+    /// Under the message whose button or select was used.
+    Message(MessageId),
+    /// Above the composer: to a command, or to a button that isn't there with it.
+    Composer,
+    /// On the panel whose button was pressed.
+    Panel(&'a PanelKey),
 }
 
 /// What marks an answer as yours alone.
