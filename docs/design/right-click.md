@@ -157,12 +157,12 @@ What you can change about a sent message: its text (✅ edit), its pin (✅) and
 
 ## Direct message or group conversation
 
-Today a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has none: these are the conversation's own rows.
+In the sidebar, a 1-to-1 has the menu of the person in it ✅ (Person, above), and a group has one of its own ✅. A tick below is a row in the group's; a 1-to-1 has only Block, in the person's.
 
 | Group | Row | Who | Notes |
 |---|---|---|---|
-| Open | Mark as read | everyone | Opening it does |
-| Everyday | Mute · for 1 hour, 8 hours, a day, until I turn it back on | everyone | The bell in its header mutes and unmutes, without a time |
+| Open | Mark as read ✅ | everyone | Only when it has unread messages |
+| Everyday | Mute ✅ / Unmute ✅ · for 1 hour, 8 hours, a day, until I turn it back on ✅ | everyone | As for a channel. The bell in its header, which a 1-to-1 has too, mutes and unmutes without a time |
 | | Pin to top | everyone | |
 | | Add people (group only; a 1-to-1 becomes a new group) | members | |
 | Copy | Copy link | everyone | |
@@ -292,7 +292,7 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 
 1. ✅ Channel and voice channel menus (Mark as read, Mute with times, Invite, Copy link, Edit, Leave), on `ui::menu::ContextMenu`. Delete waits for the server; opening copied links comes next.
 2. ✅ Right-click on messages opens the existing More; Copy link to the message; Mark unread from here. More is a `ContextMenu` too, so it takes the keys and gives them back as the others do.
-3. ✅ The workspace menu. Conversations still have only the person's menu, and groups none.
+3. ✅ The workspace menu. ✅ A group's menu, with Mark as read and Mute. A 1-to-1 still has only the person's.
 4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md), ✅ move, mute for everyone and disconnect. Focus on their share is left.
 5. Voice channel details: people limit, audio quality. ✅ Who can join, speak, share and use a camera.
 6. ✅ Pictures, videos and files, in a message and opened. GIFs, links, code and voice messages are left.

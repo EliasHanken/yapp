@@ -3164,6 +3164,7 @@ impl Shell {
                     }))
                     .children(self.render_person_menu(MenuPlace::Conversation(channel), cx))
             })
+            .map(|row| self.with_group_menu(row, channel, cx))
     }
 
     /// The open channel's name, or a conversation's people. A channel's heading puts
