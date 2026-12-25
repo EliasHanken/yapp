@@ -243,7 +243,7 @@ Right-click anywhere in the viewer, or the Menu key or ⇧F10. The press that cl
 | Group | Row | Shows when |
 |---|---|---|
 | Look | Actual size (1) ✅ / Fit to window (0) ✅ | It's here, and there's something to switch to |
-| | Zoom in (+) · Zoom out (−) | To build, with the buttons for them |
+| | Zoom in (+) ✅ · Zoom out (−) ✅ | It's here and says its size. Dimmed at the largest and the smallest |
 | The file | Copy image (⌘C) ✅ · Save… ✅ · Show in folder ✅ · Open in default app ✅ | As in a message, Try again too |
 | Its message | Reply ✅ · Go to the message ✅ · Copy link to the message ✅ | It's in one, which is still there. Reply where you may, and it goes where the picture was seen: the channel, or the thread |
 | Close | Close (Esc) ✅ | Always |
