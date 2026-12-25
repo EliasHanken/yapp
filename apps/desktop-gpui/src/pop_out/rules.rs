@@ -175,7 +175,7 @@ mod tests {
             channel_id: room,
             self_mute: false,
             self_deaf: false,
-            sharing: sharing.then(|| ShareDto {
+            sharing: sharing.then_some(ShareDto {
                 kind: Some(ShareKind::Screen),
                 since: time::OffsetDateTime::UNIX_EPOCH,
             }),

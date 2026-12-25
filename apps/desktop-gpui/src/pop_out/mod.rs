@@ -25,7 +25,6 @@ pub(crate) mod rules;
 mod shell_tests;
 mod tile;
 
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -39,7 +38,7 @@ use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
 use yapp_domain::UserId;
 
 use self::placing::tile_size;
-use self::ports::{Display, Floating, Ports};
+use self::ports::{Display, Floating, Place, Ports};
 pub(crate) use self::rules::Target;
 use self::rules::{CallNow, Gone, Refused};
 use self::tile::{Tile, TileEvent};
@@ -607,7 +606,7 @@ impl Shell {
             return;
         };
         let displays = (ports.displays)();
-        let mut moves: Vec<(Rc<dyn Fn(Bounds<Pixels>)>, Bounds<Pixels>)> = Vec::new();
+        let mut moves: Vec<(Place, Bounds<Pixels>)> = Vec::new();
         let mut corners: Vec<(String, Corner)> = Vec::new();
         for out in &mut self.pop_outs.out {
             // A display that was unplugged: onto the main one.

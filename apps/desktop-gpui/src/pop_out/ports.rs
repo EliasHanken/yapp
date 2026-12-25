@@ -25,12 +25,15 @@ pub(crate) struct Display {
     pub room: Bounds<Pixels>,
 }
 
+/// Puts a tile's window somewhere on the desktop.
+pub(crate) type Place = Rc<dyn Fn(Bounds<Pixels>)>;
+
 /// A tile's window, floating.
 #[derive(Clone)]
 pub(crate) struct Floating {
     /// Put it here on the desktop, and show it if it isn't shown yet. Run it outside of
     /// any window's update: the system tells GPUI at once.
-    pub place: Rc<dyn Fn(Bounds<Pixels>)>,
+    pub place: Place,
     /// Where it is now.
     pub at: Rc<dyn Fn() -> Option<Bounds<Pixels>>>,
 }

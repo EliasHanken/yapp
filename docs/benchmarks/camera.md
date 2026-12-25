@@ -157,10 +157,9 @@ asked for 300 ms after the tile's corner comes to rest.
 - **The real app on screen.** GPUI's test platform has no GPU, so nothing here says what
   the second window costs the graphics card, or the game under it.
 - **macOS' own pictures.** Those are drawn by GPUI's `surface`; the pictures here are BGRA.
-- **Decoding and the network.** No call ran: what a smaller layer saves there follows from
-  the layer's size (docs/benchmarks/camera.md above), and wasn't measured for the tile.
-- **A release build.** Only `dev` was run; the nine-camera numbers above suggest about a
-  fifth of these.
+- **Decoding and the network.** No call ran: what a smaller layer saves there wasn't
+  measured for the tile.
+- **A release build.** Only `dev` was run.
 - **How often it draws.** A window that isn't the one with the keyboard is drawn at most
   about 30 times a second (GPUI's own limit for windows that aren't active), which a tile
   over a game always is. Not seen on a screen.
