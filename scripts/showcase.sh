@@ -123,15 +123,16 @@ stop_examples() {
 
 # ---- the small panels -------------------------------------------------------------------
 
-# Each on a line: its folder in examples/panels, whose place it's in, its channel, and its name
-# on the tab. They're made as people make their own, and yapp-panel runs them.
+# Each on a line: its folder in examples/panels, whose place it's in, its channel, its name on
+# the tab, which is one word, and its bot's. They're made as people make their own, and
+# yapp-panel runs them.
 panels="
-football northside football Saturday
-printers northside printers Printers
-code northside code Changes
-night-bus northside night-bus Songs
-greenhouse northside greenhouse Greenhouse
-roof northside roof Sky
+football northside football Saturday Team sheet
+printers northside printers Printers Print room
+code northside code Changes Reviewer
+night-bus northside night-bus Songs Night bus
+greenhouse northside greenhouse Greenhouse Plant sitter
+roof northside roof Sky Roof station
 "
 
 # Run the panel in folder $1, linked before, or with what follows.
@@ -154,10 +155,10 @@ start_panels() {
 
 # Make each whose channel is one of the rooms $2 of story $1, once.
 make_panels() {
-  local folder story channel title code
-  while read -r -u 3 folder story channel title; do
+  local folder story channel title bot code
+  while read -r -u 3 folder story channel title bot; do
     [[ -n "$folder" && "$story" == "$1" && " $2 " == *" $channel "* ]] || continue
-    code="$(lab --story "$story" make-panel --channel "$channel" "$title")"
+    code="$(lab --story "$story" make-panel --channel "$channel" --bot "$bot" "$title")"
     start_panel "$folder" --server "$server" --link "$code"
     lab --story "$story" show-panel --channel "$channel" "$title"
   done 3<<<"$panels"
@@ -329,16 +330,17 @@ late_panels() {
 # Give each of these rooms of Northside its panel. What a try before this one got done is
 # kept: a folder that's linked is only shown. Fails at the first that doesn't work.
 make_late_panels() {
-  local folder story channel title code
+  local folder story channel title bot code
   if ! command -v python3 >/dev/null; then
     echo "$name: they need python3, which isn't here" >&2
     return 1
   fi
-  while read -r -u 3 folder story channel title; do
+  while read -r -u 3 folder story channel title bot; do
     [[ -n "$folder" && "$story" == northside && " $* " == *" $channel "* ]] || continue
     : >"$dir/panel-$folder.late"
     if [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]]; then
-      code="$(lab --story northside make-panel --channel "$channel" "$title")" || return 1
+      code="$(lab --story northside make-panel --channel "$channel" --bot "$bot" "$title")" ||
+        return 1
       start_panel "$folder" --server "$server" --link "$code" || return 1
     fi
     lab --story northside show-panel --channel "$channel" "$title" || return 1

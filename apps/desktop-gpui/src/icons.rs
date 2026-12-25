@@ -79,6 +79,8 @@ icons! {
     Edit => "pencil",
     Failed => "circle-alert",
     Report => "circle-alert",
+    Unsure => "circle-help",
+    Tool => "wrench",
     File => "file",
     Invites => "ticket",
     Call => "phone",

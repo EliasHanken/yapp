@@ -169,7 +169,7 @@ def page(room, now):
     content = [
         {"type": "rows", "rows": [change_row(room, now), looks_row(room)]},
         {"type": "lines", "sheets": [SERVER, COMPOSE, broke]},
-        {"type": "text", "text": "Green lines are new, red lines go. This program chose the colours."},
+        {"type": "text", "text": "Green lines are new, red lines go. The bot chose the colours."},
     ]
     if not tests:
         content.append({"type": "button", "custom_id": "again", "label": "Run the tests again"})

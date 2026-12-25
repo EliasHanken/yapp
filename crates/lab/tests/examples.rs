@@ -834,6 +834,11 @@ fn the_soil_dried_for_a_day_since_tove_watered() {
         (Some(30.0), "Too dry below 30 %")
     );
     let rows = rows_of(&page);
+    let warmth = rows.iter().find(|row| row.id == "warmth").unwrap();
+    assert_eq!(
+        (warmth.value.as_deref(), warmth.tone),
+        (Some("21 °C"), Some(yapp_protocol::panels::RowTone::Good))
+    );
     let watered = rows.iter().find(|row| row.id == "watered").unwrap();
     assert_eq!(watered.note.as_deref(), Some("for 8 minutes, by Tove"));
     assert!(watered.at.is_some(), "and when, in each reader's own zone");
@@ -956,6 +961,18 @@ fn the_roof_tells_the_wind_the_next_pass_and_what_the_radio_hears() {
         .collect();
     assert_eq!(marked.len(), 1);
     assert!(marked[0].1.contains("balloon R21 heard"), "{}", marked[0].1);
+    // The wind stands out in each line, the warmth has its colour, and the balloon another.
+    let inks = |line: &yapp_protocol::lines::Line| -> Vec<_> {
+        line.text.iter().filter_map(|run| run.ink).collect()
+    };
+    use yapp_protocol::lines::Ink;
+    for line in &radio.lines {
+        let expected = match line.mark {
+            Some(_) => vec![Ink::Soft, Ink::Purple],
+            None => vec![Ink::Soft, Ink::Strong, Ink::Teal],
+        };
+        assert_eq!(inks(line), expected, "{}", written(line));
+    }
 }
 
 /// As in the drawing, Tove and Sam looked up: each who saw it is counted, and sees the button
@@ -982,7 +999,7 @@ async fn of_two_panels_with_a_name_the_one_that_runs_is_shown(pool: PgPool) {
     let mira = place.person("mira").await;
     let mut linked = Vec::new();
     for computer in ["gave up", "in the shed"] {
-        let code = make_panel(server, story, "football", "Saturday")
+        let code = make_panel(server, story, "football", "Saturday", None)
             .await
             .unwrap();
         let computer = computer.to_owned();
@@ -1023,9 +1040,15 @@ async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {
     };
     place.story.presses[0].who = vec![press("ada"), press("bo")];
     let (server, story) = (&place.address, &place.story);
-    let code = make_panel(server, story, "football", "Saturday")
-        .await
-        .unwrap();
+    let code = make_panel(
+        server,
+        story,
+        "football",
+        "Saturday",
+        Some("Team sheet".to_owned()),
+    )
+    .await
+    .unwrap();
     let mira = place.person("mira").await;
     let trade = TradeCodeRequest {
         code,
@@ -1055,6 +1078,7 @@ async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {
     assert_eq!(done.unwrap(), 2);
     let there: PanelsResponse = ada.get(&path).await.unwrap();
     assert_eq!(there.panels[0].title, "Saturday");
+    assert_eq!(there.panels[0].bot.display_name, "Team sheet");
     assert_eq!(there.panels[0].state, PanelState::Shown);
     let all = async {
         while pressed.lock().unwrap().len() < 2 {

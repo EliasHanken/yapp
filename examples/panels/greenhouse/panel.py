@@ -152,9 +152,10 @@ def page(room, now):
         # A real box would measure it. Here an open window lets three degrees out.
         {
             "id": "warmth",
-            "icon": "star",
+            "icon": "home",
             "title": "Warmth",
             "value": "18 °C" if open_ else "21 °C",
+            "tone": "good",
         },
         {
             "id": "window",

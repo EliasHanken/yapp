@@ -24,10 +24,11 @@ pub fn page(view: &View) -> PanelPage {
     let programs: Vec<&Program> = programs.filter_map(|id| state.program(id)).collect();
     let open = |program: &Program| open(view, program);
 
-    let mut page = PanelPage::new().heading("The machine");
-    page = match view.used(None).and_then(|used| last_day(used, state)) {
+    let page = PanelPage::new();
+    // The chart says itself what it's about.
+    let mut page = match view.used(None).and_then(|used| last_day(used, state)) {
         Some(chart) => page.chart(chart),
-        None => page.rows(numbers(state)),
+        None => page.heading("The machine").rows(numbers(state)),
     };
     page = page.heading("What runs on it");
     page = page.rows(programs.iter().map(|program| row(program, open(program))));
@@ -341,6 +342,8 @@ mod tests {
                 {"name": "Disk", "values": [70, null, 72, 74]}]});
         assert_eq!(chart(&page(&view)), Some(drawn));
         assert_eq!(rows(&page(&view)), [false; 3], "not twice");
+        let title = r#""text":"The machine""#;
+        assert!(!all(&page(&view)).contains(title), "the chart has its own");
     }
 
     #[test]

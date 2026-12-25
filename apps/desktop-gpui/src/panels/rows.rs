@@ -690,7 +690,7 @@ fn shape(tone: RowTone) -> Option<Icon> {
         RowTone::Warning => Icon::Report,
         RowTone::Bad => Icon::Close,
         RowTone::Off => Icon::Stop,
-        RowTone::Unsure => Icon::Pending,
+        RowTone::Unsure => Icon::Unsure,
         RowTone::Unknown => return None,
     })
 }
@@ -721,7 +721,7 @@ fn glyph(icon: RowIcon) -> Option<Icon> {
         RowIcon::Music => Icon::Sounds,
         RowIcon::Book => Icon::Book,
         RowIcon::Computer => Icon::Screen,
-        RowIcon::Tool => Icon::Settings,
+        RowIcon::Tool => Icon::Tool,
         RowIcon::Money => Icon::Money,
         RowIcon::Star => Icon::Star,
         RowIcon::Unknown => return None,

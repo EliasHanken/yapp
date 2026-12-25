@@ -492,7 +492,8 @@ can't edit or delete it. After a server start nobody counts as quiet until their
 when), `app_kept_presses`, `messages.notice`, and
 on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All go with the app.
 
-**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps), `GET` and `POST
+**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps; the bot is called as its tab
+is, unless `bot` says another name), `GET` and `POST
 /v1/installations/{id}/link` for the maker (how the linking goes, and a new code), `POST /v1/installations/{id}/writes` for
 whoever may approve apps, `POST /v1/app-links`, the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the
 helper.

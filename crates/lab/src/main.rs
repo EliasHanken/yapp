@@ -52,6 +52,9 @@ enum Cmd {
     MakePanel {
         #[arg(long)]
         channel: String,
+        /// The bot's name, if it isn't the panel's.
+        #[arg(long)]
+        bot: Option<String>,
         name: String,
     },
     /// Show a panel that was made to everyone, once its program runs, and use it as the story
@@ -174,10 +177,10 @@ async fn main() -> Result<()> {
             made.iter().for_each(|room| println!("{room}"));
         }
         Cmd::Rooms => story.channels.iter().for_each(|c| println!("{}", c.name)),
-        Cmd::MakePanel { channel, name } => {
+        Cmd::MakePanel { channel, bot, name } => {
             println!(
                 "{}",
-                making::make_panel(&cli.server, &story, &channel, &name).await?
+                making::make_panel(&cli.server, &story, &channel, &name, bot).await?
             );
         }
         Cmd::ShowPanel { channel, name } => {
