@@ -13,10 +13,10 @@ pub mod page;
 use anyhow::Context as _;
 use yapp_bot::{Bot, Client, LiveLines};
 use yapp_machine::keeper::{self, About};
-use yapp_machine::{Machine, live};
 use yapp_machine::settings::Settings;
 use yapp_machine::state::What;
 use yapp_machine::watch::Sign;
+use yapp_machine::{Machine, live};
 
 /// The panel's id in the manifest.
 const PANEL: &str = "server";

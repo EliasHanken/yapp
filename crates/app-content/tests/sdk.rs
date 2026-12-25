@@ -17,9 +17,7 @@ use yapp_bot::{Line, PanelPage, Row, Sheet};
 fn servers(page: &PanelPage) -> Vec<PageProblem> {
     let body = serde_json::to_value(page.clone().into_request()).unwrap();
     // As for a bot that stays connected: its lines may come live.
-    page::read_with(&body, Live::Can)
-        .err()
-        .unwrap_or_default()
+    page::read_with(&body, Live::Can).err().unwrap_or_default()
 }
 
 fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {

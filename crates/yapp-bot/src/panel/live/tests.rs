@@ -212,7 +212,10 @@ async fn a_flood_loses_its_oldest_lines_and_says_how_many() {
     let last = flood.lines.last().unwrap().words();
     assert_eq!(last, format!("{:0100}", 999));
     assert_eq!(fake.state().too_fast, 0, "never more than two a second");
-    assert_eq!(came.last().unwrap().1.lines.last().unwrap().words(), "more 599");
+    assert_eq!(
+        came.last().unwrap().1.lines.last().unwrap().words(),
+        "more 599"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -402,7 +405,11 @@ async fn what_is_followed_runs_only_while_somebody_looks() {
 
     lines.heard(channel, false);
     sleep(SECOND).await;
-    assert_eq!(followed.now(), (1, 0), "dropped with the last one who looked");
+    assert_eq!(
+        followed.now(),
+        (1, 0),
+        "dropped with the last one who looked"
+    );
     sleep(5 * SECOND).await;
     assert_eq!(fake.came().len(), 2);
 

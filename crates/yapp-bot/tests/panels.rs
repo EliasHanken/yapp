@@ -151,7 +151,10 @@ async fn a_server_from_before_live_lines_gets_the_page_without_those_sheets() {
         ("200 OK", me(json!(["panels.v1", "lines.v1"]))),
         ("200 OK", set.clone()),
         // Updated meanwhile.
-        ("200 OK", me(json!(["panels.v1", "lines.v1", "lines.live.v1"]))),
+        (
+            "200 OK",
+            me(json!(["panels.v1", "lines.v1", "lines.live.v1"])),
+        ),
         ("200 OK", set.clone()),
         ("200 OK", set),
     ])
@@ -178,7 +181,10 @@ fn a_live_sheet_has_no_lines_on_the_page() {
         panic!("{problems:?}")
     };
     assert_eq!(problem.at, "content[0].sheets[0].lines");
-    assert_eq!(problem.what, "Lines that come live don't stand on the page.");
+    assert_eq!(
+        problem.what,
+        "Lines that come live don't stand on the page."
+    );
 }
 
 #[tokio::test]

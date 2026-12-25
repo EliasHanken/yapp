@@ -196,9 +196,7 @@ impl<Who> Watch<Who> {
         let Some(began) = wrong else {
             return false;
         };
-        let sign = |text: &str| {
-            signs.iter().find(|sign| sign.is_in(text))
-        };
+        let sign = |text: &str| signs.iter().find(|sign| sign.is_in(text));
         let new = |line: &&Line| line.at.is_none_or(|at| began.at - at < TOGETHER);
         let mut lines = log.iter().rev().filter(new);
         let in_log =

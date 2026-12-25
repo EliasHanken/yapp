@@ -365,6 +365,7 @@ impl Shown<'_> {
     /// `me` turns to the live sheet `sheet`. The lab's own people don't follow live lines
     /// before the app does, so this one says by itself that it can.
     fn looks(&self, me: &Session, sheet: &str) -> Looking {
+        #[allow(deprecated)] // as the server's own TLS does
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (_, hello) = me.hello(&[]).unwrap();
         let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
@@ -373,7 +374,7 @@ impl Shown<'_> {
         Looking {
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             address: format!("{address}/v1/channels/{channel}/panels/{app}/{panel}/lines/{sheet}"),
-            token: hello["token"].as_str().unwrap().to_owned(),
+            token: hello["d"]["token"].as_str().unwrap().to_owned(),
             has: None,
             lines: Vec::new(),
         }
@@ -398,7 +399,10 @@ impl Looking {
             if self.has.is_some_and(|(has, _)| has != *run) {
                 self.lines.clear();
             }
-            let mut after = self.has.filter(|(has, _)| has == run).map_or(0, |has| has.1);
+            let mut after = self
+                .has
+                .filter(|(has, _)| has == run)
+                .map_or(0, |has| has.1);
             for part in parts {
                 self.lines.extend(part.lines.iter().cloned());
                 after = part.first + part.lines.len() as u64 - 1;
@@ -458,10 +462,17 @@ async fn the_games_log_comes_live_while_somebody_looks(pool: PgPool) {
     northside.does(&["break", "memory"]).await;
     let fell = log.reads("Out of memory").await;
     assert_eq!(fell.mark, Some(LineMark::Bad));
-    // Nothing of it is on the page, which is kept.
-    let page = ["v1", "channels", &game.channel, "panels", &id.to_string(), "server"];
+    // None of it is on the page, which is kept, but the line the bot quotes there: why it fell.
+    let page = [
+        "v1",
+        "channels",
+        &game.channel,
+        "panels",
+        &id.to_string(),
+        "server",
+    ];
     let page: serde_json::Value = mira.get(&page).await.unwrap();
-    assert!(!page.to_string().contains("[Server/"), "{page:#}");
+    assert!(!page.to_string().contains("[Server/INFO]"), "{page:#}");
 }
 
 #[cfg(unix)]
