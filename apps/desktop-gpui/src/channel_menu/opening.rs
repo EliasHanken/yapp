@@ -75,7 +75,7 @@ impl Shell {
     }
 
     /// What `channel`'s menu needs to know.
-    fn channel_facts(&self, ch: &ChannelSummary) -> Option<ChannelFacts> {
+    pub(crate) fn channel_facts(&self, ch: &ChannelSummary) -> Option<ChannelFacts> {
         let standing = self.standing_in_workspace_of(ch.id)?;
         let seat = match (self.client.voice_here(), self.client.my_voice_channel()) {
             (Some(here), _) if here == ch.id => Seat::Here,
@@ -101,6 +101,7 @@ impl Shell {
             bell: self.client.has_room_bell(ch.id),
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
+            panels: self.manages_panels(ch.id),
             kept_out: self.sees_kept_out(ch.id),
             arrange: self.arrange_facts(ch.id),
         })
@@ -145,6 +146,7 @@ impl Shell {
             ChannelAction::InvitePeople => self.open_members_for(channel, true, window, cx),
             ChannelAction::CopyLink => self.copy_channel_link(channel, &facts, cx),
             ChannelAction::Edit => self.open_channel_editor_for(channel, false, window, cx),
+            ChannelAction::AddPanel => self.add_panel_to(channel, window, cx),
             ChannelAction::KeptOut => self.open_kept_out(channel, window, cx),
             ChannelAction::Leave => self.ask_to_leave(channel, &facts, window, cx),
             ChannelAction::EndRoom => self.ask_to_end_room(channel, window, cx),
@@ -256,6 +258,7 @@ impl Shell {
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
         self.settle_panel_menu(window, cx);
+        self.settle_panel_sheet(window, cx);
         self.settle_list_keys(window, cx);
     }
 

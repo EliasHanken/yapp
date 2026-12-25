@@ -17,7 +17,7 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
-scripts/sandbox.sh panels        # made-up panels and their bot, in two channels of their own
+scripts/sandbox.sh panels        # made-up panels and their bot, in three channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
@@ -26,6 +26,8 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
+  `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
+  channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
   a file instead of the keychain. Your server on 7171 and your own account aren't touched.
 - The demo accounts are alice (instance admin), bob and carol, in the Dev Collective
@@ -162,6 +164,7 @@ key escape
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
+| `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |
 | `scroll x y 300` | The wheel over that point, down; up for `-300` |
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
@@ -174,8 +177,17 @@ key escape
 
 A point is counted from the top left and is half of what it is in the picture. A selector is
 what the code calls something for its tests (`debug_selector`). After each step the app has
-0.4 seconds; use `until` or `wait` for what takes longer. A step that fails ends it with the
-line's number, and `stopped.png` shows how it was then.
+0.4 seconds; use `until` or `wait` for what takes longer, and `frames` for what's over by
+then, as most movements are. A step that fails ends it with the line's number, and
+`stopped.png` shows how it was then.
+
+A place outside the window fails, and so does an `@selector` the mouse doesn't get to:
+something lies over it, or it's scrolled out of its row. It says where in the code what's in
+front is drawn. At `x y` you get what's there, as with a mouse.
+
+The first look of an account is a first install, so What's new doesn't open. It's in
+Settings › About, or opens by itself as after an update once `whats-new-seen` is gone from
+the account's folder (`target/sandbox/look-alice`).
 
 Time, the network and animations are real. The rest of the computer isn't there: no
 microphone, speakers, camera or screen capture, no keychain, and the clipboard,

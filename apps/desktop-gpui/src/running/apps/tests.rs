@@ -166,7 +166,8 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
         "What's typed into its commands, and who presses its buttons"
     );
     assert!(offer.cannot.starts_with("Read your messages; "));
-    assert!(offer.added().contains("/whosin"), "{}", offer.added());
+    let added = offer.added(true);
+    assert!(added.contains("/whosin"), "{added}");
 
     // Added: it says so, Remove is where Add was, and nobody is offered a token.
     view.update(cx, |p, cx| {

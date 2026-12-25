@@ -35,7 +35,7 @@ impl Render for AppsPage {
             .gap(Theme::space(5))
             .text_size(px(t.size.small))
             .child(div().text_color(c.muted).child(format!(
-                "Apps add commands, buttons and widgets to {}. Each runs as a bot that may \
+                "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
                  only do what you approve here.",
                 self.workspace_name
             )))

@@ -1,5 +1,6 @@
 //! Made-up panels for a throwaway server (`scripts/sandbox.sh panels`), to look at them in
-//! the app: a channel with good pages, and one with a panel in each state that has none.
+//! the app: a channel with good pages, one with a panel in each state that has none, and a
+//! private one to add some to, whose bots can't see it yet.
 //! [`bot`] answers the presses on Game night's; nothing runs behind the others.
 
 pub mod bot;
@@ -31,6 +32,8 @@ use crate::seed::password;
 pub const GOOD: &str = "panels";
 /// The channel whose panels have none.
 pub const STATES: &str = "panels-without-a-page";
+/// The private channel no bot is in.
+pub const PRIVATE: &str = "panels-to-add";
 
 /// A page's id in its app's manifest, and its name.
 type Panel = (&'static str, &'static str);
@@ -80,6 +83,7 @@ pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result
         return Ok(false);
     }
     let fill = Fill { api, owner, place };
+    fill.channel(PRIVATE, ChannelKind::Private).await?;
     fill.good_ones().await?;
     fill.those_without(db).await?;
     Ok(true)
@@ -117,7 +121,7 @@ impl Fill {
     async fn good_ones(&self) -> Result<()> {
         let now = OffsetDateTime::now_utc();
         let people = people(&self.owner, &self.place).await?;
-        let channel = self.channel(GOOD).await?;
+        let channel = self.channel(GOOD, ChannelKind::Public).await?;
         let game = self.app(GAME_ID, "Game night", &GAME).await?;
         let mill = self.app("old-mill", "Old mill", &MILL).await?;
         self.add(channel, &game, "scores", Some(scores(&people)))
@@ -136,7 +140,7 @@ impl Fill {
     }
 
     async fn those_without(&self, db: &PgPool) -> Result<()> {
-        let channel = self.channel(STATES).await?;
+        let channel = self.channel(STATES, ChannelKind::Public).await?;
         let app = self.app("team-sheet", "Team sheet", &EMPTY).await?;
         self.add(channel, &app, "nothing", None).await?;
         self.add(channel, &app, "empty", Some(vec![])).await?;
@@ -172,10 +176,10 @@ impl Fill {
             .map(drop)
     }
 
-    async fn channel(&self, name: &str) -> Result<ChannelId> {
+    async fn channel(&self, name: &str, kind: ChannelKind) -> Result<ChannelId> {
         let req = CreateChannelRequest {
             name: name.to_owned(),
-            kind: ChannelKind::Public,
+            kind,
             medium: ChannelMedium::Text,
         };
         let path = ["v1", "workspaces", &self.place.id.to_string(), "channels"];

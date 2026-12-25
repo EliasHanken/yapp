@@ -3,25 +3,28 @@
 //! you look at it. A channel opens on its chat, and nothing in the chat is read while a panel
 //! is over it. Pages are held only for the open channel, and only in memory.
 
+mod adding;
 mod buttons;
 mod drawing;
+mod managing;
 mod presses;
 mod rows;
 #[cfg(test)]
 mod tests;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
-use yapp_domain::{ChannelId, ChannelMedium, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::managing::Act;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
@@ -50,6 +53,14 @@ pub(crate) struct Panels {
     listed: HashMap<ChannelId, u64>,
     /// The open channel's list changed: it's asked for in a moment.
     list_told: Option<Task<()>>,
+    /// What you last did to a channel's panels.
+    act: Option<Act>,
+    /// The bots you let into a private channel, to try a panel there.
+    let_in: HashSet<(ChannelId, InstallationId)>,
+    /// The one you're showing to everyone, until the server has answered.
+    showing: Option<PanelKey>,
+    /// The button that does.
+    show: FocusHandle,
     /// What those looked at in the open channel showed last.
     held: HashMap<PanelKey, PanelShows>,
     /// The open channel's panel that's in its chat's place.
@@ -102,6 +113,10 @@ impl Panels {
             lists_asked: 0,
             listed: HashMap::new(),
             list_told: None,
+            act: None,
+            let_in: HashSet::new(),
+            showing: None,
+            show: cx.focus_handle(),
             held: HashMap::new(),
             open: None,
             asked: 0,
@@ -128,15 +143,9 @@ impl Panels {
     }
 }
 
-/// Why `panel` has no page for `me`, who sees its tab because they may take it out.
-fn closed(panel: &PanelDto, me: UserId) -> Option<String> {
-    match (panel.why, panel.state) {
-        (Some(why), _) => Some(went(panel, why)),
-        (None, PanelState::Trying) if panel.added_by != Some(me) => {
-            Some("Someone is trying this out. Only they see it.".to_owned())
-        }
-        _ => None,
-    }
+/// Whether `panel` has no page for `me`, who sees its tab because they may take it out.
+fn closed(panel: &PanelDto, me: UserId) -> bool {
+    panel.why.is_some() || (panel.state == PanelState::Trying && panel.added_by != Some(me))
 }
 
 /// What to say of a `panel` that isn't there any more.
@@ -159,7 +168,7 @@ impl Shell {
 
     /// The same, for the search.
     pub(crate) fn panel_entries(&self) -> Vec<PanelEntry> {
-        let place = self.current_channel().map(crate::voice::prose_name);
+        let place = self.channel.and_then(|here| self.panel_place(here));
         let place = place.unwrap_or_default();
         let entry = |panel: &PanelDto| PanelEntry {
             key: panel.into(),
@@ -268,7 +277,8 @@ impl Shell {
             })
         });
         let open = self.panels.open.as_ref();
-        let yours = (open.and_then(|open| open.pressed.as_ref())).is_some_and(Press::counts);
+        let yours = (open.and_then(|open| open.pressed.as_ref())).is_some_and(Press::counts)
+            || (self.panels.act.as_ref()).is_some_and(|act| act.counts(channel));
         if let Some(gone) = gone {
             self.panel_went(gone.why, cx);
         }
@@ -511,7 +521,7 @@ impl Shell {
     /// one held.
     fn ask_for_page(&mut self, whole: bool, cx: &mut Context<Self>) {
         let me = self.client.user_id();
-        let has_page = self.open_panel().is_some_and(|p| closed(p, me).is_none());
+        let has_page = self.open_panel().is_some_and(|p| !closed(p, me));
         let online = self.client.connection() == ConnectionState::Online;
         let (Some(channel), true, true) = (self.channel, has_page, online) else {
             return;
