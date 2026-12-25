@@ -7,8 +7,8 @@
 # Usage:
 #   scripts/showcase.sh                    up, then app
 #   scripts/showcase.sh up                 build and start all of it; the first time, seed.
-#                                          A place that's new since then is added, and those
-#                                          that are there stay as they are
+#                                          A place or a room that's new since then is added,
+#                                          and those that are there stay as they are
 #   scripts/showcase.sh build              only build all of it, the app too: with YAPP_BUILT=1
 #                                          the others then start without cargo
 #   scripts/showcase.sh app [person]       open the app as mira (who owns all four places) or
@@ -121,6 +121,51 @@ stop_examples() {
   done 3<<<"$bots"
 }
 
+# ---- the small panels -------------------------------------------------------------------
+
+# Each on a line: its folder in examples/panels, whose place it's in, its channel, and its name
+# on the tab. They're made as people make their own, and yapp-panel runs them.
+panels="
+football northside football Saturday
+printers northside printers Printers
+"
+
+# Run the panel in folder $1, linked before, or with what follows.
+start_panel() {
+  local folder="$1"
+  shift
+  stop "$dir/panel-$folder.pid"
+  mkdir -p "$dir/panels/$folder"
+  cp "examples/panels/$folder"/panel.* "$dir/panels/$folder/"
+  start "panel-$folder" target/debug/yapp-panel run "$dir/panels/$folder" "$@"
+}
+
+# Those that were made.
+start_panels() {
+  local folder
+  while read -r -u 3 folder _; do
+    [[ ! -f "$dir/panels/$folder/.yapp/bot-token" ]] || start_panel "$folder"
+  done 3<<<"$panels"
+}
+
+# Make each whose channel is one of the rooms $2 of story $1, once.
+make_panels() {
+  local folder story channel title code
+  while read -r -u 3 folder story channel title; do
+    [[ -n "$folder" && "$story" == "$1" && " $2 " == *" $channel "* ]] || continue
+    code="$(lab --story "$story" make-panel --channel "$channel" "$title")"
+    start_panel "$folder" --server "$server" --link "$code"
+    lab --story "$story" show-panel --channel "$channel" "$title"
+  done 3<<<"$panels"
+}
+
+stop_panels() {
+  local folder
+  while read -r -u 3 folder _; do
+    [[ -z "$folder" ]] || stop "$dir/panel-$folder.pid"
+  done 3<<<"$panels"
+}
+
 # ---- games ------------------------------------------------------------------------------
 
 add_game() {
@@ -218,11 +263,41 @@ make_places() {
   fi
   install_examples "$@"
   start_examples
+  if [[ " $* " == *" northside "* ]]; then
+    make_panels northside "$(all_rooms)"
+    all_rooms >"$dir/rooms"
+  fi
   if [[ " $* " == *" workplace "* ]]; then lab --story workplace requests; fi
   if [[ -n "$games" ]]; then wait "$games"; fi
   cat "$dir/making" >>"$dir/places"
   rm "$dir/making"
   touch "$dir/seeded"
+}
+
+# Northside's, on one line.
+all_rooms() { lab --story northside rooms | paste -sd ' ' -; }
+
+# $dir/rooms names the rooms of Northside that were made, whatever they're called now. Before
+# there were more, it had four.
+missing_rooms() {
+  local room there="general hangout server-room harbor"
+  [[ -f "$dir/places" ]] && grep -qx northside "$dir/places" || return 0
+  [[ ! -f "$dir/rooms" ]] || there="$(<"$dir/rooms")"
+  for room in $(all_rooms); do
+    [[ " $there " == *" $room "* ]] || echo "$room"
+  done
+}
+
+# Add these rooms to Northside, with their people and panels.
+make_rooms() {
+  local made
+  echo "Northside's new rooms" >"$dir/making"
+  # Not one whose name was taken: that's somebody's own.
+  made="$(lab --story northside add-rooms --utc-offset "$(date +%z)" "$@" | paste -sd ' ' -)"
+  echo "$name: new in Northside: ${made:-nothing}"
+  make_panels northside "$made"
+  all_rooms >"$dir/rooms"
+  rm "$dir/making"
 }
 
 # ---- all of it --------------------------------------------------------------------------
@@ -232,6 +307,7 @@ down() {
   stop_apps
   stop "$dir/people.pid"
   stop_examples
+  stop_panels
   # Before the machine, or it would say that it lost it.
   stop "$dir/server-watch.pid"
   stop "$dir/bots.pid"
@@ -250,7 +326,7 @@ reset() {
 build_servers() {
   build yapp-server yapp-cli yapp-lab yapp-server-watch \
     yapp-tour yapp-mission-control yapp-workshop yapp-build-line yapp-front-desk \
-    yapp-minecraft yapp-harbor
+    yapp-minecraft yapp-harbor yapp-panel
   build_games
 }
 
@@ -280,14 +356,15 @@ up() {
   doing "starting the bots and the game server they watch"
   start_bots
   start_machine
-  start_northside
+  start_new_northside
   add_games
-  local new
+  local new rooms
   new="$(missing_places)"
+  rooms="$(missing_rooms)"
   if [[ -f "$dir/making" ]]; then
     echo "$name: $(paste -sd ' ' "$dir/making"): only half made, so it's left as it is." \
       "The rest is fine. \"$command reset\" starts all of it over" >&2
-    new=""
+    new="" rooms=""
   fi
   if [[ -f "$dir/seeded" ]]; then start_watch; fi
   if [[ -n "$new" ]]; then
@@ -297,9 +374,26 @@ up() {
   else
     start_examples
   fi
+  start_panels
+  if [[ -n "$rooms" ]]; then
+    doing "adding new rooms to Northside, only this once"
+    # shellcheck disable=SC2086 # each a word of its own
+    make_rooms $rooms
+  fi
   start_people
   status
   echo "$name: open it with $command app"
+}
+
+# Northside's machine, anew if its program is another one than when it started. Its bots wait
+# meanwhile, or they'd say that it's gone.
+start_new_northside() {
+  if box_runs "$northside" && ! diff -rq scripts/showcase/machine "$dir/$northside" >/dev/null; then
+    stop "$dir/minecraft.pid"
+    stop "$dir/harbor.pid"
+    stop_box "$northside"
+  fi
+  start_northside
 }
 
 is_seeded() { [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: $command up"; }
@@ -326,6 +420,9 @@ status() {
   while read -r -u 3 bot _ channel; do
     [[ -z "$bot" ]] || say_running "$bot" "in #$channel, "
   done 3<<<"$bots"
+  while read -r -u 3 bot _ channel _; do
+    [[ -z "$bot" ]] || say_running "panel-$bot" "in #$channel, "
+  done 3<<<"$panels"
   say_running people "while an app is open, "
   say_machine
   if box_runs "$northside"; then

@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use reqwest::Method;
 use sqlx::PgPool;
 use time::macros::offset;
 use time::{Duration, OffsetDateTime};
 use tokio_tungstenite::tungstenite::Message;
 use yapp_domain::{ChannelMedium, LookPictureId, Role, Status};
 use yapp_lab::api::{Api, Session};
-use yapp_lab::seed::{Outcome, channel_named, community, password, seed, words};
+use yapp_lab::seed::{Outcome, add_rooms, channel_named, community, password, seed, words};
 use yapp_lab::story::{Banner, Now, STORIES, Sign, Story};
 use yapp_protocol::channel_events::EventsResponse;
 use yapp_protocol::forum::ForumPageResponse;
@@ -363,7 +364,7 @@ async fn online(address: &str) -> Vec<Status> {
         let (mut socket, _) = tokio_tungstenite::connect_async(gateway).await.unwrap();
         socket.send(Message::Text(hello.into())).await.unwrap();
         let mut shown = HashMap::new();
-        while shown.len() < 13 {
+        while shown.len() < 14 {
             let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
                 continue;
             };
@@ -429,10 +430,131 @@ async fn a_place_added_later_touches_nothing_that_is_there(pool: PgPool) {
         assert_eq!(now, before);
     }
     let added = community(&mira, &northside).await.unwrap().unwrap();
-    let hers = ["general", "hangout", "server-room", "harbor"];
+    // In the drawing's order.
+    let drawn = [
+        ["general", "hangout"].as_slice(),
+        &["server-room", "harbor", "code"],
+        &["printers", "night-bus", "shop"],
+        &["greenhouse", "football", "roof"],
+    ];
     let names: Vec<&str> = added.channels.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names.len(), hers.len());
-    assert!(hers.iter().all(|name| names.contains(name)), "{names:?}");
+    assert_eq!(names, drawn.concat());
+}
+
+/// Rooms that Northside got later come to one that somebody uses (`showcase.sh up` again).
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn rooms_added_later_touch_nothing_that_is_there(pool: PgPool) {
+    let whole = Story::called("northside").unwrap();
+    let first_rooms = ["general", "hangout", "server-room", "harbor"];
+    let first_people = ["mira", "ada", "bo", "robin", "tove", "sam", "kim"];
+    let story = whole.clone().only_in(&first_rooms, &first_people);
+    let (_server, address) = serve(&pool, &story).await;
+    let now = Now::at(offset!(+1));
+    seed(&address, &pool, &story, now).await.unwrap();
+    let mira = Api::new(&address).unwrap();
+    let mira = mira.login("mira", &password("mira")).await.unwrap();
+    let place = async || community(&mira, &whole).await.unwrap().unwrap();
+
+    // What she did in it: a room by another name, one of her own called like one of the
+    // new ones, something she said, and Kim is gone.
+    let there = place().await;
+    let id = there.id.to_string();
+    let of = async |name| channel_named(&mira, &whole, name).await.unwrap();
+    let (harbor, general) = (of("harbor").await, of("general").await);
+    let name = serde_json::json!({ "name": "the-box" });
+    let path = ["v1", "channels", &harbor.to_string(), "name"];
+    mira.put(&path, &name).await.unwrap();
+    let own = serde_json::json!({ "name": "roof", "kind": "public" });
+    let path = ["v1", "workspaces", &id, "channels"];
+    mira.send(Method::POST, &path, Some(&own)).await.unwrap();
+    let general = ["v1", "channels", &general.to_string(), "messages"];
+    let _: MessageDto = mira.post(&general, &words("Tea?")).await.unwrap();
+    let members = ["v1", "workspaces", &id, "members"];
+    let all: ListMembersResponse = mira.get(&members).await.unwrap();
+    let kim = all.members.iter().find(|m| m.user.username == "kim");
+    let kim = kim.unwrap().user.id.to_string();
+    let path = [&members[..], &[&kim]].concat();
+    let nothing = None::<&()>;
+    mira.send(Method::DELETE, &path, nothing).await.unwrap();
+
+    let rooms = ["code", "printers", "night-bus", "shop", "football", "roof"];
+    let made = ["code", "printers", "night-bus", "shop", "football"];
+    let seen = async || {
+        let mut seen = Vec::new();
+        for path in [
+            &general[..],
+            &["v1", "inbox"],
+            &["v1", "account", "threads"],
+            &["v1", "workspaces", &id, "welcome"],
+        ] {
+            seen.push(mira.get::<serde_json::Value>(path).await.unwrap());
+        }
+        let mut place = place().await;
+        place.channels.retain(|c| !made.contains(&c.name.as_str()));
+        let ids: Vec<_> = place.channels.iter().map(|c| c.id).collect();
+        for section in &mut place.sections {
+            section.channels.retain(|c| ids.contains(c));
+        }
+        place.sections.retain(|s| !s.channels.is_empty());
+        seen.push(serde_json::to_value(place).unwrap());
+        seen
+    };
+    let before = seen().await;
+    let rooms = rooms.map(str::to_owned);
+    let added = add_rooms(&address, &pool, &whole, now, &rooms).await;
+    assert_eq!(added.unwrap(), made);
+    for (now, before) in seen().await.iter().zip(&before) {
+        assert_eq!(now, before);
+    }
+
+    let there = place().await;
+    let named = |id| there.channels.iter().find(|c| c.id == id).unwrap();
+    let sections: Vec<(&str, Vec<&str>)> = (there.sections.iter())
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.channels.iter().map(|c| named(*c).name.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sections[1..],
+        [
+            ("Machines", vec!["server-room", "the-box", "code"]),
+            ("Making", vec!["printers", "night-bus", "shop"]),
+            ("Outside", vec!["football"]),
+        ]
+    );
+    assert_eq!(
+        there.channels.iter().filter(|c| c.name == "roof").count(),
+        1
+    );
+    let all: ListMembersResponse = mira.get(&members).await.unwrap();
+    let mut names: Vec<&str> = all
+        .members
+        .iter()
+        .map(|m| m.user.username.as_str())
+        .collect();
+    names.sort_unstable();
+    let now_there = [
+        "ada", "bo", "lena", "mira", "robin", "sam", "teodor", "tove",
+    ];
+    assert_eq!(names, now_there, "Kim isn't asked back");
+
+    let printers = channel_named(&mira, &whole, "printers").await.unwrap();
+    let path = ["v1", "channels", &printers.to_string(), "messages"];
+    let said: HistoryResponse = mira.get(&path).await.unwrap();
+    assert!(said.messages.len() >= 3);
+    assert!(
+        said.messages
+            .iter()
+            .all(|m| m.silent && m.author.username != "kim")
+    );
+    assert!(said.messages[0].created_at < now.0 - Duration::days(5));
+
+    // Again, and there's nothing to do.
+    let again = add_rooms(&address, &pool, &whole, now, &rooms).await;
+    assert_eq!(again.unwrap(), [""; 0]);
 }
 
 /// `mira` is shown this picture of a look.
@@ -486,7 +608,7 @@ async fn the_places_have_one_owner_and_each_its_look(pool: PgPool) {
     // One away and one busy in each, and with mira about half of all of them.
     assert_eq!(busy(Status::Idle), 4);
     assert_eq!(busy(Status::DoNotDisturb), 4);
-    assert_eq!(busy(Status::Online), 5);
+    assert_eq!(busy(Status::Online), 6);
     let all: ListWorkspacesResponse = {
         let api = Api::new(&address).unwrap();
         let mira = api.login("mira", &password("mira")).await.unwrap();

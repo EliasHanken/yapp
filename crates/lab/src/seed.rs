@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use reqwest::Method;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -21,7 +21,7 @@ use yapp_protocol::channel_events::{
 use yapp_protocol::forum::CreatePostRequest;
 use yapp_protocol::http::{
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, FollowedThreadsResponse,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, FollowedThreadsResponse, ListMembersResponse,
     ListWorkspacesResponse, MarkReadRequest, MessageDto, PostMessageRequest, RegisterRequest,
     SetPresenceRequest, SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
 };
@@ -72,8 +72,89 @@ pub async fn seed(server: &str, db: &PgPool, story: &Story, now: Now) -> Result<
     let mut town = Town::make(api, owner, places.is_empty(), story, now).await?;
     town.live().await?;
     town.catch_up().await?;
-    backdate::backdate(db, began, &town.said).await?;
+    backdate::place(db, began, &town.said).await?;
     Ok(Outcome::Seeded(town.said.len()))
+}
+
+/// Add `rooms`, channels that `story` got later, to its community on `server`: with their
+/// people, sections and messages, and without a sound. All that's there stays as it is. So a
+/// room is left out if there's a channel by its name, as is what somebody says who isn't in
+/// the place any more. Returns the rooms that were made.
+pub async fn add_rooms(
+    server: &str,
+    db: &PgPool,
+    story: &Story,
+    now: Now,
+    rooms: &[String],
+) -> Result<Vec<String>> {
+    let api = Api::new(server)?;
+    let owner = story.owner();
+    let owner = api.login(&owner.name, &password(&owner.name)).await?;
+    let place = community(&owner, story).await?;
+    let place = place.with_context(|| format!("{} isn't there", story.community.name))?;
+    for room in rooms {
+        ensure!(story.channel(room).is_some(), "the story has no #{room}");
+    }
+    let taken = |name: &str| place.channels.iter().any(|c| c.name == name);
+    let new: Vec<&str> = (rooms.iter().map(String::as_str))
+        .filter(|room| !taken(room))
+        .collect();
+    if new.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (mut people, newcomers) = who_is_there(&api, &owner, &place, story).await?;
+    let here = story.people.iter().map(|p| p.name.as_str());
+    let here: Vec<&str> = here
+        .filter(|name| people.contains_key(*name) || newcomers.contains(name))
+        .collect();
+    let part = story.clone().only_in(&new, &here);
+    let mut town = Town {
+        story: &part,
+        first: false,
+        silent: true,
+        now,
+        workspace: place.id.to_string(),
+        people: (part.people.iter())
+            .filter_map(|p| Some((p.name.as_str(), people.remove(p.name.as_str())?)))
+            .collect(),
+        channels: HashMap::new(),
+        named: HashMap::new(),
+        said: Vec::new(),
+        read: HashMap::new(),
+    };
+    let newcomers = part
+        .people
+        .iter()
+        .filter(|p| newcomers.contains(&p.name.as_str()));
+    town.sign_up(&api, place.id, newcomers).await?;
+    town.make_channels(&place).await?;
+    town.live().await?;
+    town.catch_up().await?;
+    backdate::messages(db, &town.said).await?;
+    Ok(new.into_iter().map(str::to_owned).collect())
+}
+
+/// Of the people of `story`: who is in `place`, signed in, and who has no account yet. Nobody
+/// asks somebody back who left, or guesses a password they changed.
+async fn who_is_there<'a>(
+    api: &Api,
+    owner: &Session,
+    place: &WorkspaceDto,
+    story: &'a Story,
+) -> Result<(HashMap<&'a str, Session>, Vec<&'a str>)> {
+    let path = ["v1", "workspaces", &place.id.to_string(), "members"];
+    let members: ListMembersResponse = owner.get(&path).await?;
+    let (mut there, mut newcomers) = (HashMap::new(), Vec::new());
+    for name in story.people.iter().map(|p| p.name.as_str()) {
+        let member = members.members.iter().any(|m| m.user.username == name);
+        match (member, api.login(name, &password(name)).await) {
+            (true, Ok(session)) => drop(there.insert(name, session)),
+            (false, Err(_)) => newcomers.push(name),
+            (true, Err(_)) | (false, Ok(_)) => {}
+        }
+    }
+    Ok((there, newcomers))
 }
 
 /// The story's community, if `session`'s person is in it.
@@ -93,6 +174,8 @@ struct Town<'a> {
     /// It's the owner's first place. In a later one they have a name already, maybe one they
     /// chose themselves.
     first: bool,
+    /// Somebody may have it open: nobody is told of what's said.
+    silent: bool,
     now: Now,
     workspace: String,
     people: HashMap<&'a str, Session>,
@@ -131,6 +214,7 @@ impl<'a> Town<'a> {
         let mut town = Town {
             story,
             first,
+            silent: false,
             now,
             workspace: workspace.id.to_string(),
             people: HashMap::from([(story.owner().name.as_str(), owner)]),
@@ -139,7 +223,9 @@ impl<'a> Town<'a> {
             said: Vec::new(),
             read: HashMap::new(),
         };
-        town.sign_everyone_up(&api, workspace.id).await?;
+        let others = story.people.iter().filter(|p| p.role != Role::Owner);
+        town.introduce(story.owner()).await?;
+        town.sign_up(&api, workspace.id, others).await?;
         town.give_roles().await?;
         town.make_channels(&workspace).await?;
         town.send_pictures().await?;
@@ -215,25 +301,32 @@ impl<'a> Town<'a> {
         &self.people[name]
     }
 
-    async fn sign_everyone_up(&mut self, api: &Api, workspace: WorkspaceId) -> Result<()> {
-        let others = u32::try_from(self.story.people.len() - 1)?;
+    /// `people` get an account, come in with an invite, and say who they are.
+    async fn sign_up(
+        &mut self,
+        api: &Api,
+        workspace: WorkspaceId,
+        people: impl Iterator<Item = &'a Person>,
+    ) -> Result<()> {
+        let people: Vec<&Person> = people.collect();
+        if people.is_empty() {
+            return Ok(());
+        }
         let req = CreateInviteRequest {
             workspace_id: Some(workspace),
-            max_uses: Some(others),
+            max_uses: Some(u32::try_from(people.len())?),
             expires_in_hours: Some(1),
         };
         let invite: CreateInviteResponse = self.owner().post(&["v1", "invites"], &req).await?;
-        for person in &self.story.people {
-            if person.role != Role::Owner {
-                let req = RegisterRequest {
-                    invite: invite.code.clone(),
-                    username: person.name.clone(),
-                    display_name: person.shown.clone(),
-                    password: password(&person.name),
-                };
-                let session = api.register(&req).await?;
-                self.people.insert(&person.name, session);
-            }
+        for person in people {
+            let req = RegisterRequest {
+                invite: invite.code.clone(),
+                username: person.name.clone(),
+                display_name: person.shown.clone(),
+                password: password(&person.name),
+            };
+            let session = api.register(&req).await?;
+            self.people.insert(&person.name, session);
             self.introduce(person).await?;
         }
         Ok(())
@@ -311,16 +404,25 @@ impl<'a> Town<'a> {
             self.channels.insert(&channel.name, id);
         }
         for section in &self.story.sections {
-            let req = SectionNameRequest {
-                name: section.name.clone(),
+            let mut there = workspace.sections.iter();
+            let id = match there.find(|s| s.name == section.name) {
+                Some(there) => there.id,
+                None => self.make_section(&section.name).await?,
             };
-            let path = ["v1", "workspaces", &self.workspace, "sections"];
-            let made: SectionDto = self.owner().post(&path, &req).await?;
             for name in &section.channels {
-                self.place(name, made.id).await?;
+                self.place(name, id).await?;
             }
         }
         Ok(())
+    }
+
+    async fn make_section(&self, name: &str) -> Result<SectionId> {
+        let req = SectionNameRequest {
+            name: name.to_owned(),
+        };
+        let path = ["v1", "workspaces", &self.workspace, "sections"];
+        let made: SectionDto = self.owner().post(&path, &req).await?;
+        Ok(made.id)
     }
 
     /// Who runs `channel`: the owner can't see into a private one they aren't in.
@@ -372,7 +474,9 @@ impl<'a> Town<'a> {
     async fn live(&mut self) -> Result<()> {
         let story = self.story;
         let mut lines: Vec<(OffsetDateTime, Line<'a>)> = Vec::new();
-        lines.push((self.now.moment(story.event.at), Line::Event(&story.event)));
+        if let Some(event) = &story.event {
+            lines.push((self.now.moment(event.at), Line::Event(event)));
+        }
         for (place, m) in story.messages.iter().enumerate() {
             lines.push((self.now.moment(m.at), Line::Message(m)));
             for reply in &m.thread {
@@ -439,6 +543,7 @@ impl<'a> Town<'a> {
                         choice: PollChoice::default(),
                         ends_in_secs: None,
                     }),
+                    silent: self.silent,
                     ..words(&m.text)
                 };
                 by.post(&["v1", "channels", &channel, "messages"], &req)
@@ -482,6 +587,7 @@ impl<'a> Town<'a> {
         let channel = self.channels[m.channel.as_str()].to_string();
         let req = PostMessageRequest {
             thread_root: Some(root),
+            silent: self.silent,
             ..words(&reply.text)
         };
         let path = ["v1", "channels", &channel, "messages"];
