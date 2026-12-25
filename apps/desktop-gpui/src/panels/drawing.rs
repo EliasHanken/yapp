@@ -718,7 +718,7 @@ impl Shell {
         let (mut lists, mut buttons) = (0usize, 0usize);
         for (i, run) in runs.enumerate() {
             let part = div().id(("panel-part", i));
-            if let [WidgetNode::Unknown(_), ..] = run {
+            if let [WidgetNode::Unknown(_) | WidgetNode::Lines { .. }, ..] = run {
                 let part = part.role(Role::Note).aria_label(NEEDS_NEWER);
                 let part = part.text_size(px(t.size.small));
                 let part = part.text_color(t.colors.muted).child(NEEDS_NEWER);

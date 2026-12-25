@@ -5,6 +5,8 @@
 //! Words are mended ([`Page::mended`]), so that one odd character in a player's name never
 //! turns off a page about the whole game. Names, kinds and numbers are refused.
 
+mod lines;
+
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -293,6 +295,8 @@ impl Front {
                 Some(one) => Read::Fine(Value::Object(one)),
                 None => Read::Wrong,
             },
+            Holds::Lines(fields) => self.lines(value, fields, at),
+            Holds::Runs => self.runs(value, at),
         }
     }
 
