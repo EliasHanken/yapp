@@ -4,12 +4,13 @@
 //! front of YAPP's own server too.
 //!
 //! [`tls`] stands at the far end of one, as the proxy in front of a real LiveKit does. What
-//! this leaves out: lost packets, and jitter.
+//! this leaves out: jitter, and lost packets but for [`Udp::lose`].
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
@@ -127,9 +128,31 @@ pub async fn tls(to: SocketAddr, authority: &Authority) -> SocketAddr {
 #[must_use = "it carries nothing more once this is dropped"]
 pub struct Udp {
     tasks: JoinSet<()>,
+    ways: Arc<Ways>,
+}
+
+/// What the ways through a [`Udp`] do to packets, and carried.
+#[derive(Default)]
+struct Ways {
+    /// In a thousand packets from the server, how many are lost for whoever comes now.
+    lost_of_1000: AtomicU32,
+    /// Bytes to the server from those who lose none.
+    from_the_sound: AtomicU64,
 }
 
 impl Udp {
+    /// From now on whoever comes loses this share of what the server sends them. Those here
+    /// already lose nothing, nor does anyone on the way to the server.
+    pub fn lose(&self, share: f64) {
+        let of_1000 = (share * 1_000.0).round() as u32;
+        self.ways.lost_of_1000.store(of_1000, Ordering::Relaxed);
+    }
+
+    /// Bytes carried to the server so far from those who lose nothing.
+    pub fn bytes_from_the_sound(&self) -> u64 {
+        self.ways.from_the_sound.load(Ordering::Relaxed)
+    }
+
     /// Stops carrying, and lets go of the address.
     pub async fn stop(mut self) {
         self.tasks.shutdown().await;
@@ -140,33 +163,51 @@ impl Udp {
 pub async fn udp(at: SocketAddr, to: SocketAddr, round_trip: Duration) -> Udp {
     let near = Arc::new(UdpSocket::bind(at).await.unwrap());
     let mut tasks = JoinSet::new();
-    tasks.spawn(carry_packets(near, to, round_trip / 2));
-    Udp { tasks }
+    let ways = Arc::new(Ways::default());
+    tasks.spawn(carry_packets(near, to, round_trip / 2, ways.clone()));
+    Udp { tasks, ways }
 }
 
-async fn carry_packets(near: Arc<UdpSocket>, to: SocketAddr, delay: Duration) {
+async fn carry_packets(near: Arc<UdpSocket>, to: SocketAddr, delay: Duration, ways: Arc<Ways>) {
     // Ends with this one.
     let mut each = JoinSet::new();
-    let mut people: HashMap<SocketAddr, mpsc::UnboundedSender<(Instant, Vec<u8>)>> = HashMap::new();
+    let mut people: HashMap<SocketAddr, Person> = HashMap::new();
     let mut buffer = vec![0; 2048];
     loop {
         // An error here is the answer to an earlier packet nobody wanted: carry on.
         let Ok((n, from)) = near.recv_from(&mut buffer).await else {
             continue;
         };
-        let held = match people.entry(from) {
+        let person = match people.entry(from) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => {
                 let far = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
                 far.connect(to).await.unwrap();
                 let (held, due) = mpsc::unbounded_channel();
+                let lost_of_1000 = ways.lost_of_1000.load(Ordering::Relaxed);
                 each.spawn(out(far.clone(), None, due));
-                each.spawn(back(far, near.clone(), from, delay));
-                new.insert(held)
+                each.spawn(back(far, near.clone(), from, delay, lost_of_1000));
+                new.insert(Person {
+                    held,
+                    sound: lost_of_1000 == 0,
+                })
             }
         };
-        let _ = held.send((Instant::now() + delay, buffer[..n].to_vec()));
+        if person.sound {
+            ways.from_the_sound.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        let _ = person
+            .held
+            .send((Instant::now() + delay, buffer[..n].to_vec()));
     }
+}
+
+/// Someone a [`Udp`] carries for.
+struct Person {
+    /// Their packets on the way to the server.
+    held: mpsc::UnboundedSender<(Instant, Vec<u8>)>,
+    /// They lose nothing.
+    sound: bool,
 }
 
 /// Sends each packet once it is due: to `to`, or to whom `socket` is connected.
@@ -184,14 +225,22 @@ async fn out(
     }
 }
 
-async fn back(far: Arc<UdpSocket>, near: Arc<UdpSocket>, to: SocketAddr, delay: Duration) {
+async fn back(
+    far: Arc<UdpSocket>,
+    near: Arc<UdpSocket>,
+    to: SocketAddr,
+    delay: Duration,
+    lost_of_1000: u32,
+) {
     let (held, due) = mpsc::unbounded_channel();
     // Ends with this one.
     let mut sending = JoinSet::new();
     sending.spawn(out(near, Some(to), due));
     let mut buffer = vec![0; 2048];
     loop {
-        if let Ok(n) = far.recv(&mut buffer).await {
+        if let Ok(n) = far.recv(&mut buffer).await
+            && fastrand::u32(0..1_000) >= lost_of_1000
+        {
             let _ = held.send((Instant::now() + delay, buffer[..n].to_vec()));
         }
     }
