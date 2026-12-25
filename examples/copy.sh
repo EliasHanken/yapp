@@ -17,28 +17,31 @@ example="$1" to="$2" you="$3"
 from="$examples/$example"
 name="$(basename "$to")"
 [[ "$example" != */* && -d "$from" ]] || fail "there's no example called $example"
-[[ "$name" =~ ^[a-z][a-z0-9-]*$ ]] || fail "a folder's name is small letters, digits and -, like plants"
-[[ "$you" =~ ^[A-Za-z0-9._-]+$ ]] || fail "\"$you\" isn't a username"
+[[ "$name" =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ ]] ||
+  fail "a folder's name is small letters, digits and -, like plants"
+[[ "$you" =~ ^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] ||
+  fail "an id can't start with \"$you\": only letters, digits and - fit"
 [[ ! -e "$to" ]] || fail "$to is there already"
 
 mkdir -p "$to"
 to="$(cd "$to" && pwd -P)"
 # Without its tests against the real server, which is only here.
-(cd "$from" && find . -type f ! -path './tests/*' ! -path './.yapp/*' ! -path './target/*' -print0 |
+(cd "$from" && find . -type f ! -path './tests/*' ! -path './.yapp/*' ! -path './target/*' \
+  ! -name .DS_Store -print0 |
   tar -cf - --null -T -) | tar -xf - -C "$to"
 
 # Change the files named on the way in, with sed's script $1.
 change() {
   local file
   while IFS= read -r file; do
-    sed -e "$1" "$file" >"$file.new" && mv "$file.new" "$file"
+    LC_ALL=C sed -e "$1" "$file" >"$file.new" && mv "$file.new" "$file"
   done
 }
 # As its id and its program's name, the example's own name.
 change "s/yapp-$example/$name/g; s/yapp_${example//-/_}/${name//-/_}/g
   s|(\.\./\.\./|(https://github.com/EliasHanken/yapp/blob/main/|g
   s|(\.\./|(https://github.com/EliasHanken/yapp/blob/main/examples/|g
-  s|^cd examples/$example\$|cd $to|" < <(find "$to" -type f)
+  s|^cd examples/$example\$|cd $name|" < <(find "$to" -type f)
 if [[ -f "$to/yapp-app.toml" ]]; then
   # The first id is the bot's; those after it are its panels'.
   id="$(printf '%s.%s' "$you" "$name" | tr '[:upper:]' '[:lower:]')"
@@ -49,6 +52,9 @@ if [[ -f "$to/yapp-app.toml" ]]; then
 fi
 if [[ -f "$from/Cargo.toml" ]]; then
   of_all() { sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$repository/Cargo.toml" | head -n 1; }
+  # What sed would take for something else.
+  # shellcheck disable=SC2001 # quoting in a replacement differs between versions of bash
+  sdk="$(sed 's/[&|\]/\\&/g' <<<"$repository/crates/yapp-bot")"
   dev='/^\[no such section\]$/d'
   # Those are for the tests that stayed behind.
   [[ ! -d "$from/tests" ]] || dev='/^\[dev-dependencies\]$/,/^$/d'
@@ -59,12 +65,15 @@ if [[ -f "$from/Cargo.toml" ]]; then
     /^\[lints\]\$/,\$d
     $dev
     s|^yapp-bot = .*|# On another computer: yapp-bot = { git = \"https://github.com/EliasHanken/yapp\" }\\
-yapp-bot = { path = \"$repository/crates/yapp-bot\" }|" <<<"$to/Cargo.toml"
+yapp-bot = { path = \"$sdk\" }|" <<<"$to/Cargo.toml"
   printf '# Its own workspace, wherever it lives.\n[workspace]\n' >>"$to/Cargo.toml"
   # The versions it's tried with.
   cp "$repository/Cargo.lock" "$to/"
 fi
-echo "copy: $to is yours. Its README.md says how to run it and what to tell your AI."
+echo "copy: $to is yours."
+[[ ! -f "$to/README.md" ]] || echo "copy: its README.md says how to run it and what to tell your AI."
+[[ ! -f "$to/Cargo.toml" ]] ||
+  echo "copy: to share it, use the other yapp-bot line in Cargo.toml: this one is a folder of yours."
 if [[ -f "$to/yapp-app.toml" ]]; then
   echo "copy: its id is $id. What people read is \"name\" in yapp-app.toml."
 fi

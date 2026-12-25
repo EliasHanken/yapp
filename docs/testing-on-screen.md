@@ -160,7 +160,7 @@ scripts/showcase.sh reset              # stop, and delete its database and files
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   little machine in Docker; the others pretend, and say so in their descriptions.
 - **The people** are there while an app is open, about half of each place. They talk now and
-  then, silently: every line once, so after some hours it's quiet. They use the panels too: the
+  then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the
   crew takes the other stations once you took one, and Hana prints something every 20 minutes.
   For pictures without a window: `YAPP_SHOWCASE_PEOPLE=always scripts/showcase.sh people on`.
 - **Calls** go over a LiveKit of its own on this machine, with new keys each time. Use

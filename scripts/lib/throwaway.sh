@@ -26,12 +26,16 @@ doing() { echo "$name: $*…"; }
 
 # What isn't a throwaway: the everyday server's port, and databases others use.
 [[ "$port" != 7171 ]] || fail "7171 is the everyday server's port"
-[[ "$db" =~ ^[a-z0-9_]+$ ]] || fail "a database's name is small letters, digits and _"
+[[ "$db" =~ ^[a-z_][a-z0-9_]*$ ]] || fail "a database's name is small letters, digits and _"
 case "$db" in yapp | yapp_shared | postgres | template*) fail "$db isn't a throwaway database" ;; esac
 mkdir -p "$dir"
 
-# What process $1 was started as.
-command_of() { ps -ww -o command= -p "$1" 2>/dev/null; }
+# What process $1 was started as, letters like ë included.
+command_of() {
+  local letters=C.UTF-8
+  [[ "$(uname)" != Darwin ]] || letters=en_US.UTF-8
+  LC_ALL="$letters" ps -ww -o command= -p "$1" 2>/dev/null
+}
 
 # The pid in file $1, if it's still what we started: the number may be another program's by
 # now, and that may be another YAPP. So the file's second line is the whole command.
@@ -51,6 +55,9 @@ stop() {
     for _ in $(seq 80); do running_pid "$1" >/dev/null || break; sleep 0.25; done
     ! running_pid "$1" >/dev/null || fail "$(basename "$1" .pid) ($pid) doesn't stop"
     echo "$name: stopped $(basename "$1" .pid) ($pid)"
+  elif [[ -f "$1" && "$(wc -l <"$1")" -lt 2 && "$(command_of "$(cat "$1")")" == target/debug/yapp-* ]]; then
+    # Before the second line there was only the number.
+    fail "process $(cat "$1") is still there from an older version of this script. Stop it with kill, then try again."
   fi
   rm -f "$1"
 }
@@ -72,11 +79,11 @@ only_ours() {
   local whose
   if curl -s -o /dev/null --max-time 2 "$server/healthz" &&
     ! running_pid "$dir/server.pid" >/dev/null; then
-    fail "port $port is taken by a server that wasn't started here. Stop it where it was, or take another port and database."
+    fail "port $port is taken by a server this folder doesn't know. Stop it where it was started, or take another port and database. lsof -nP -iTCP:$port -sTCP:LISTEN says which one it is."
   fi
   whose="$(sql_of_all "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '$db'" 2>/dev/null)" ||
     return 0 # no Postgres, so no database either
-  if [[ -n "$whose" && "$whose" != "$here" && -d "$whose" ]]; then
+  if [[ -n "$whose" && -d "$whose" && ! "$whose" -ef "$here" ]]; then
     fail "database $db belongs to $whose. Reset it there, or take another port and database."
   fi
 }
@@ -137,7 +144,7 @@ make_database() {
   only_ours
   has_database || docker exec "$pg" createdb -U yapp "$db"
   # Whose it is, for [only_ours].
-  sql_of_all "COMMENT ON DATABASE $db IS '${here//\'/\'\'}'" >/dev/null
+  sql_of_all "COMMENT ON DATABASE $db IS '$(sed "s/'/''/g" <<<"$here")'" >/dev/null
 }
 
 drop_database() {
