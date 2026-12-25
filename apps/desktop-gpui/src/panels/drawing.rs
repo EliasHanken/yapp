@@ -526,7 +526,10 @@ impl Shell {
             let (what, at) = page.age();
             match self.little_room(window) {
                 true => reader.ago_short(at),
-                false => format!("{what} {}", reader.ago(at)),
+                false => match (what, reader.ago(at)) {
+                    ("heard", ago) if ago.ends_with("ago") => format!("heard from {ago}"),
+                    (what, ago) => format!("{what} {ago}"),
+                },
             }
         });
         let bot = panel.bot.clone();

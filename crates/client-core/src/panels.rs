@@ -63,7 +63,7 @@ impl PanelPage {
     pub fn age(&self) -> (&'static str, OffsetDateTime) {
         let measured = |node: &WidgetNode| matches!(node, WidgetNode::Chart(_));
         match self.content.iter().any(measured) {
-            true => ("heard from", self.sent_at),
+            true => ("heard", self.sent_at),
             false => ("changed", self.changed_at),
         }
     }
@@ -240,7 +240,7 @@ mod tests {
         let chart = serde_json::json!({"type": "chart", "label": "Wind", "every_seconds": 60,
             "from": "2026-12-24T17:00:00Z", "series": [{"name": "Wind", "values": [1, 2]}]});
         page.content.push(serde_json::from_value(chart).unwrap());
-        assert_eq!(page.age(), ("heard from", page.sent_at));
+        assert_eq!(page.age(), ("heard", page.sent_at));
         // Heard again, with nothing new.
         let mut again = unchanged(7, None);
         if let PanelAnswer::Unchanged { sent_at, .. } = &mut again {
@@ -248,7 +248,7 @@ mod tests {
         }
         let page = after(again, Some(PanelShows::Page(page))).unwrap();
         let heard = THEN + time::Duration::minutes(9);
-        assert_eq!(page.page().unwrap().age(), ("heard from", heard));
+        assert_eq!(page.page().unwrap().age(), ("heard", heard));
     }
 
     /// The answer was to a page we no longer hold.
