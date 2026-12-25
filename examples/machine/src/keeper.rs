@@ -12,8 +12,9 @@ use yapp_bot::types::UserId;
 use yapp_bot::{Bot, Client, Interaction, Message, Panel, PanelPage};
 
 use crate::action::{Action, Answer, BUTTON};
+use crate::log::Log;
 use crate::settings::Settings;
-use crate::state::{Doing, Id, State, What};
+use crate::state::{Doing, Id, Numbers, State, What};
 use crate::watch::{News, Sign, Watch};
 use crate::{Machine, chat};
 
@@ -27,6 +28,32 @@ const FRESH: Duration = Duration::from_secs(5 * 60);
 const WHO: Duration = Duration::from_secs(10 * 60);
 /// How far back to read a log for why something went wrong.
 const LINES: u16 = 200;
+/// A log on the page is read again this often at most. The server takes 20 new pages a minute,
+/// and what somebody presses needs some of them.
+const FOLLOWS: Duration = Duration::from_secs(5);
+/// What was used over time is asked for again this often at most: a step of it is longer.
+const DRAWS: Duration = Duration::from_secs(60);
+/// As many numbers as a chart holds.
+const POINTS: u8 = 120;
+
+/// Whose numbers over time the page draws ([`View::used`]), and over how many minutes: 240 for
+/// an evening, 1440 for a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Past {
+    Nothing,
+    /// What each program the bot is about used.
+    Programs(u16),
+    /// What the whole machine used, its disk too.
+    Machine(u16),
+}
+
+/// What something used over time, as the machine said a moment ago.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Used {
+    /// The program, or `None` for the whole machine.
+    pub by: Option<Id>,
+    pub numbers: Numbers,
+}
 
 /// What's this bot's own.
 #[derive(Clone, Copy)]
@@ -35,6 +62,10 @@ pub struct About {
     pub panel: &'static str,
     /// What to look for in a log, the likeliest first.
     pub signs: &'static [Sign],
+    /// How many of the newest lines of each program's logs the page shows ([`View::logs`]):
+    /// 0 for a page without logs.
+    pub log_lines: u16,
+    pub past: Past,
     pub page: fn(&View) -> PanelPage,
 }
 
@@ -47,6 +78,10 @@ pub struct View {
     pub watch: Watch<UserId>,
     /// Those of [`Settings::admins`] who are here.
     pub admins: Vec<UserId>,
+    /// The end of each log the page shows ([`About::log_lines`]), as it was a moment ago.
+    pub logs: Vec<Log>,
+    /// What was used over time ([`About::past`]).
+    pub used: Vec<Used>,
 }
 
 struct Keeper {
@@ -54,11 +89,27 @@ struct Keeper {
     machine: Machine,
     about: About,
     now: Mutex<View>,
+    /// When the logs for the page were read last.
+    logs_read: Mutex<Option<Instant>>,
+    /// When the machine was last asked what was used over time.
+    used_asked: Mutex<Option<Instant>>,
     /// Something was begun: look again right away.
     begun: Notify,
 }
 
 impl View {
+    /// The end of the log `id`, if the page shows it and it could be read.
+    pub fn log(&self, id: &Id) -> Option<&Log> {
+        self.logs.iter().find(|log| log.id == *id)
+    }
+
+    /// What `program` used over time, or the whole machine for `None`, if the page draws it
+    /// and the machine could say.
+    pub fn used(&self, program: Option<&Id>) -> Option<&Numbers> {
+        let used = self.used.iter().find(|used| used.by.as_ref() == program);
+        used.map(|used| &used.numbers)
+    }
+
     /// Somebody had this begun.
     fn began(&mut self, program: &Id, who: UserId, doing: &Doing) {
         self.watch.did(program, who, doing);
@@ -82,7 +133,11 @@ pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot
             state: None,
             watch,
             admins: Vec::new(),
+            logs: Vec::new(),
+            used: Vec::new(),
         }),
+        logs_read: Mutex::new(None),
+        used_asked: Mutex::new(None),
         begun: Notify::new(),
     });
     keeper.find_admins().await?;
@@ -157,6 +212,20 @@ impl Keeper {
             explained |= self.explain(id).await;
         }
         changed |= explained;
+        // With what's new, so that the page that says it's down ends with why.
+        if self.about.log_lines > 0 && due(&self.logs_read, FOLLOWS, changed) {
+            let logs = self.logs().await;
+            let mut now = self.now();
+            changed |= now.logs != logs;
+            now.logs = logs;
+        }
+        // A chart that ends before something stopped would hide what it's there to show.
+        if self.about.past != Past::Nothing && due(&self.used_asked, DRAWS, changed) {
+            let used = self.used().await;
+            let mut now = self.now();
+            changed |= now.used != used;
+            now.used = used;
+        }
         if explained || !news.is_empty() {
             // First, so that after a restart it isn't news again.
             self.remember().await;
@@ -167,6 +236,59 @@ impl Keeper {
         for new in &news {
             self.say(new).await;
         }
+    }
+
+    /// The end of each log of the programs this is about, for the page. One that can't be read
+    /// now stays as it was.
+    ///
+    /// THE LIVE LINES GO HERE. Once YAPP can follow lines while somebody looks, the page's
+    /// sheets say that they're live, [`Machine::follow`] feeds them, and this goes.
+    async fn logs(&self) -> Vec<Log> {
+        let ids: Vec<Id> = {
+            let now = self.now();
+            let programs = now.settings.programs.iter();
+            let programs = programs.filter_map(|id| now.state.as_ref()?.program(id));
+            programs.flat_map(|program| program.logs.clone()).collect()
+        };
+        let mut logs = Vec::with_capacity(ids.len());
+        for id in ids {
+            match self.machine.log(&id, self.about.log_lines).await {
+                Ok(lines) => logs.push(Log { id, lines }),
+                Err(e) => {
+                    tracing::warn!(log = %id, "couldn't read it for the page: {e:#}");
+                    logs.extend(self.now().log(&id).cloned());
+                }
+            }
+        }
+        logs
+    }
+
+    /// What the page draws over time. What the machine can't say now stays as it was.
+    async fn used(&self) -> Vec<Used> {
+        let (programs, minutes) = match self.about.past {
+            Past::Nothing => return Vec::new(),
+            Past::Machine(minutes) => (vec![None], minutes),
+            Past::Programs(minutes) => {
+                let programs = self.now().settings.programs.clone();
+                (programs.into_iter().map(Some).collect(), minutes)
+            }
+        };
+        let mut all = Vec::with_capacity(programs.len());
+        for by in programs {
+            let numbers = match &by {
+                Some(program) => self.machine.numbers(program, minutes, POINTS).await,
+                None => self.machine.all_numbers(minutes, POINTS).await,
+            };
+            match numbers {
+                Ok(numbers) => all.push(Used { by, numbers }),
+                Err(e) => {
+                    tracing::warn!("couldn't ask what was used: {e:#}");
+                    let before = self.now().used.iter().find(|used| used.by == by).cloned();
+                    all.extend(before);
+                }
+            }
+        }
+        all
     }
 
     /// Whether its log says why it went wrong.
@@ -260,6 +382,17 @@ impl Keeper {
     }
 }
 
+/// Whether to do now what's done every `every` at most: there's something new to show with
+/// it, or it was done long enough ago.
+fn due(done: &Mutex<Option<Instant>>, every: Duration, news: bool) -> bool {
+    let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+    let due = news || done.is_none_or(|done| done.elapsed() >= every);
+    if due {
+        *done = Some(Instant::now());
+    }
+    due
+}
+
 /// Whether there's something to see besides numbers.
 fn differ(one: Option<&State>, other: Option<&State>) -> bool {
     type How<'a> = (crate::state::Condition, Option<&'a Doing>, Option<&'a str>);
@@ -309,6 +442,8 @@ mod tests {
             state: Some(serde_json::from_value(state).unwrap()),
             watch: Watch::default(),
             admins: Vec::new(),
+            logs: Vec::new(),
+            used: Vec::new(),
         };
         let game: Id = "game".parse().unwrap();
         let doing = json!({"what": "restart", "since": "2026-12-25T12:00:01Z"});

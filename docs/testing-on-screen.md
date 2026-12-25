@@ -191,8 +191,10 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
   a football team, a band. mira owns all four.
 - **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
-  before it, and so with new rooms in Northside. What's there keeps its messages, pages, names
-  and what's unread. A room of your own that has the name of a new one stays yours.
+  before it, and so with new rooms in Northside, and with a new panel for a room that's there.
+  What's there keeps its messages, pages, names and what's unread. A room of your own that has
+  the name of a new one stays yours; a new panel for a room of that name goes on a tab there.
+  A panel that couldn't be added is tried again by the next `up`.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   first little machine in Docker; the others pretend, and say so in their descriptions or on their panels.
 - **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
@@ -264,7 +266,7 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
-| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own; both words work together. The cameras' pictures go when the window's size changes: say `call` again after `size` |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own, and `call 4 weak` gives some a connection that isn't good; the words work together. The cameras' pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |

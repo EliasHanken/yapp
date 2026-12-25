@@ -1,7 +1,7 @@
 //! Your own share's tile in the shell once you've hidden it from yourself: it stays in its
 //! place, grey, and its two buttons work by keyboard and from a right-click.
 
-use gpui::{Modifiers, MouseButton, TestAppContext};
+use gpui::{Modifiers, MouseButton, TestAppContext, WindowVisibility};
 use yapp_client_core::call::{PretendCall, ScreenShare, ShareStop, ShareTarget, YourCamera};
 
 use crate::a11y_tree::tree;
@@ -141,4 +141,35 @@ fn a_tile_too_small_for_a_button_is_the_button(cx: &mut TestAppContext) {
     o.press("enter");
     o.cx.run_until_parked();
     assert!(!o.shell(|s, _, _| s.your_share_hidden));
+}
+
+/// Nobody sees it while the window is covered or hidden, so it isn't drawn: what goes out
+/// goes on.
+#[gpui::test]
+fn your_share_isnt_drawn_for_you_while_the_window_cant_be_seen(cx: &mut TestAppContext) {
+    let (mut o, mut call) = can_share(cx, YourCamera::Off);
+    share_is(&mut o, ScreenShare::On(SCREEN));
+    let preview = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.your_share_preview());
+    let on_its_tile = preview(&mut o);
+    assert!(on_its_tile.is_some());
+
+    o.cx.simulate_visibility_change(WindowVisibility::Hidden);
+    o.cx.run_until_parked();
+    assert_eq!(preview(&mut o), None, "on its tile");
+    assert_eq!(catch_up(&mut o, &mut call), ScreenShare::On(SCREEN));
+    o.cx.simulate_visibility_change(WindowVisibility::Visible);
+    o.cx.run_until_parked();
+    assert_eq!(preview(&mut o), on_its_tile, "as it was");
+
+    let me = o.shell(|s, _, _| s.client.user_id());
+    o.shell(|s, _, cx| s.enlarge_share(Some(me), cx));
+    o.cx.run_until_parked();
+    let enlarged = preview(&mut o);
+    assert!(enlarged.is_some() && enlarged != on_its_tile);
+    o.cx.simulate_visibility_change(WindowVisibility::Hidden);
+    o.cx.run_until_parked();
+    assert_eq!(preview(&mut o), None, "enlarged");
+    o.cx.simulate_visibility_change(WindowVisibility::Visible);
+    o.cx.run_until_parked();
+    assert_eq!(preview(&mut o), enlarged);
 }
