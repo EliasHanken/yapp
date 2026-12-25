@@ -259,7 +259,7 @@ impl Signalling {
         let ahead = to.map(|to| Ahead {
             to: to.clone(),
             since,
-            line: tokio::spawn(to.open(self.tls.clone())),
+            line: yapp_client_core::spawning::spawn(to.open(self.tls.clone())),
         });
         let none = ahead.is_none();
         *self.lock() = ahead;
@@ -267,7 +267,7 @@ impl Signalling {
             return;
         }
         let ours = self.clone();
-        tokio::spawn(async move {
+        yapp_client_core::spawning::spawn(async move {
             sleep(KEPT).await;
             let mut ahead = ours.lock();
             if ahead.as_ref().is_some_and(|a| a.since == since) {

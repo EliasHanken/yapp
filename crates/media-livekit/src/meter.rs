@@ -55,7 +55,7 @@ pub(crate) fn watch(
             track.get_stats().await.ok().and_then(|stats| level(&stats))
         }
     };
-    tokio::spawn(follow(read, events))
+    yapp_client_core::spawning::spawn(follow(read, events))
 }
 
 /// Reads the level with `read` every [`EVERY`], and says when whether you speak, or
@@ -193,7 +193,7 @@ mod tests {
                 }
             }
         };
-        let meter = tokio::spawn(follow(read, events));
+        let meter = yapp_client_core::spawning::spawn(follow(read, events));
         assert_eq!(said.recv().await, Some(CallEvent::YouSpeaking(Some(0.25))));
         let stalled = tokio::time::Instant::now();
         assert_eq!(said.recv().await, Some(CallEvent::YouSpeaking(None)));

@@ -37,7 +37,7 @@ fn most_open_choices(current: u32) -> Vec<u32> {
 
 pub(super) struct RoomSettings {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     workspace: WorkspaceId,
     settings: SavedOnPress<RoomSettingsDto>,
@@ -45,7 +45,7 @@ pub(super) struct RoomSettings {
 
 impl RoomSettings {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: WorkspaceId,

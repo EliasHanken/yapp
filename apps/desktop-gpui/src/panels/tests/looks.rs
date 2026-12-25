@@ -116,8 +116,8 @@ fn the_ways_to_look_are_in_the_menu_by_keyboard(cx: &mut TestAppContext) {
     let (mut o, _) = mill(cx, true);
     o.tab_to("More");
     o.press("enter");
-    // Past Show to everyone, and into it.
-    o.cx.simulate_keystrokes("down down right");
+    // The keys start on Show to everyone.
+    o.cx.simulate_keystrokes("down right");
     assert!(says(&mut o, "With long names"), "{:?}", said(&mut o));
     o.cx.simulate_keystrokes("down enter");
     assert!(says(&mut o, "This is how it looks when its program stops."));

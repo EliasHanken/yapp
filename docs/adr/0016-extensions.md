@@ -698,8 +698,9 @@ for what section 8 describes: a page on a tab of its own in a channel.
 
 - **A slot, not a new kind of thing.** `slot = "channel.panel"` in a `[[widgets]]` entry, under the `widgets` scope, whose
   buttons come back as `widget_button`. The host API goes from 1.0 to 1.1. An app that says `^1` runs on both; one that
-  says `^1.1` offers nothing after a rollback, so we keep telling people to write `^1`. An older server leaves the entry
-  out and keeps the rest of the app.
+  says `^1.1` offers nothing on an older server, so we keep telling people to write `^1`. An older server
+  doesn't run on this database at all, as 1b adds a migration: going back takes `rollback.sh --restore`, and what
+  happened since the deploy is lost.
 - **An id belongs to one slot.** Looking a widget up by its id alone would let a panel's page be set as a widget, so each
   lookup names the slot too.
 - **A person puts it there.** Unlike a widget in Details, which a bot sets wherever it may post, a panel is only where

@@ -359,8 +359,8 @@ pub async fn delivered(pool: &PgPool, event: &Queued, took: Duration) -> anyhow:
         .await?;
     if gone.rows_affected() > 0 {
         sqlx::query(
-            "UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL \
-             WHERE id = $1",
+            "UPDATE app_installations SET last_delivery_at = now(), last_delivery_error = NULL, \
+             heard_at = now() WHERE id = $1",
         )
         .bind(event.installation_id)
         .execute(pool)

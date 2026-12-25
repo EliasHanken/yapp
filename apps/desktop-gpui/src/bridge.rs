@@ -123,8 +123,8 @@ fn test_camera_engine(
 
 /// Calls that open no device at all: silence is said, nothing is played, and shares send a
 /// test pattern.
-#[cfg(debug_assertions)]
-fn silent_engine() -> LiveKitEngine {
+#[cfg(any(debug_assertions, feature = "drawing-bench"))]
+pub(crate) fn silent_engine() -> LiveKitEngine {
     LiveKitEngine::headless(yapp_media_livekit::Headless {
         say: Arc::new(|_, frame: &mut [i16]| frame.fill(0)),
         hear: None,

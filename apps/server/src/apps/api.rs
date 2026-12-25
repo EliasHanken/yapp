@@ -33,7 +33,6 @@ use crate::app::AppState;
 use crate::apps::bot::BotPrincipal;
 use crate::apps::components::{self, Components};
 use crate::apps::limits::Use;
-use crate::authz::readable_predicate;
 use crate::chat::{self, Sent};
 use crate::error::AppError;
 use crate::messaging::{self, Content, Page, Revision};
@@ -271,20 +270,8 @@ pub async fn readers(
     }
     let mut conn = state.pool.acquire().await?;
     may_read(&mut conn, bot, channel).await?;
-    let asked: Vec<Uuid> = people.iter().map(|id| id.as_uuid()).collect();
-    const SQL: &str = concat!(
-        "SELECT asked.id FROM unnest($2::uuid[]) WITH ORDINALITY AS asked(id, place) \
-         JOIN channels c ON c.id = $1 WHERE ",
-        readable_predicate!("asked.id"),
-        " ORDER BY asked.place"
-    );
-    let there: Vec<Uuid> = sqlx::query_scalar(SQL)
-        .bind(channel.as_uuid())
-        .bind(asked)
-        .fetch_all(&mut *conn)
-        .await?;
     Ok(BotReadersResponse {
-        ids: there.into_iter().map(UserId::from_uuid).collect(),
+        ids: authz::readers_among(&mut conn, channel, &people).await?,
     })
 }
 

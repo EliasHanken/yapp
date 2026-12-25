@@ -84,7 +84,7 @@ struct Mine<'a> {
 fn mine(cx: &mut TestAppContext) -> Mine<'_> {
     cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = offline_client();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (view, cx) = cx.add_window_view(move |_, cx| {
         let mut p = AiToolsPage::new(handle, client, Theme::load(false), cx);
         p.tz = TimeZone::UTC;
@@ -562,7 +562,7 @@ struct Admin<'a> {
 
 fn admin(cx: &mut TestAppContext) -> Admin<'_> {
     let (rt, client, dir) = offline_client();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (view, cx) = cx.add_window_view(move |_, _| {
         let mut p = WorkspaceAiToolsPage::new(
             handle,

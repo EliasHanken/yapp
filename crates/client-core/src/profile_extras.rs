@@ -253,7 +253,7 @@ pub(crate) fn connected(sh: &std::sync::Arc<Shared>, has_feature: bool) {
         return;
     }
     let sh = sh.clone();
-    tokio::spawn(async move {
+    crate::spawning::spawn(async move {
         let asked = Instant::now();
         match sh.api.profile(sh.user.id).await {
             Ok(profile) => {

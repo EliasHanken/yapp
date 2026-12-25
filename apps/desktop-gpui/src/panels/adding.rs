@@ -81,7 +81,7 @@ pub(super) struct Offered {
 
 pub(super) struct AddPanel {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     images: ProfileImages,
     place: Place,
@@ -104,7 +104,7 @@ impl EventEmitter<AddPanelEvent> for AddPanel {}
 
 impl AddPanel {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         place: Place,

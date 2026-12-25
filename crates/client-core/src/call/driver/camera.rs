@@ -390,7 +390,7 @@ fn close(sh: &Arc<Shared>, closed: BoxFuture<'static, ()>, why: CameraStop) {
     set(sh, YourCamera::Stopping);
     let sh = sh.clone();
     // Detached: it ends with the camera.
-    drop(tokio::spawn(async move {
+    drop(crate::spawning::spawn(async move {
         closed.await;
         set(&sh, YourCamera::Stopped(why));
     }));

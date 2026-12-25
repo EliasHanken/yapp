@@ -16,11 +16,12 @@ use support::Ctx;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use yapp_domain::{ChannelId, UserId, WorkspaceId};
+use yapp_domain::{ChannelId, SessionId, UserId, WorkspaceId};
 use yapp_protocol::gateway::{ClientFrame, Hello, ServerFrame};
 use yapp_protocol::http::{CreateChannelResponse, JoinVoiceResponse, VoiceStateDto};
 use yapp_protocol::share::ShareKind;
 use yapp_server::app::Config;
+use yapp_server::hub::{Arrival, JoinRefused};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -440,6 +441,72 @@ async fn signing_out_leaves_voice_without_waiting(pool: PgPool) {
         },
     )
     .await;
+}
+
+/// Her app gave up waiting, and she left: the join that comes through after that doesn't
+/// put her in the room.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_join_that_comes_through_after_you_left_gives_no_seat(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let lounge = c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await;
+    let (_ws, _) = connect(&c, &alice).await;
+    let mut held = c.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE channels IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let leaves = async {
+        c.someone_waits().await;
+        assert_eq!(c.leave_voice(&alice).await, StatusCode::NO_CONTENT);
+        held.commit().await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(c.join_voice(&alice, lounge), leaves);
+    assert_eq!(joined.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(c.srv.state().hub.voice_channel_of(c.s.alice), None);
+
+    assert_eq!(c.join_voice(&alice, lounge).await.status(), StatusCode::OK);
+}
+
+/// She asked twice, as when the first answer didn't come: whichever goes through first, the
+/// one asked for later counts, also if the first took her out of another room. Leaving in
+/// between is newer than what was asked for before it.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_two_joins_the_one_asked_for_later_counts(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let [den, lounge, studio] = [
+        c.voice_channel(&alice, c.s.ws_a, "den", "public").await,
+        c.voice_channel(&alice, c.s.ws_a, "lounge", "public").await,
+        c.voice_channel(&alice, c.s.ws_a, "studio", "public").await,
+    ];
+    let (_ws, _) = connect(&c, &alice).await;
+    let (hub, user) = (&c.srv.state().hub, c.s.alice);
+    let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+        .bind(user.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .map(SessionId::from_uuid)
+        .unwrap();
+    let asks = || Arrival::new(hub.seat_turn(), false, false);
+    let lands = |room, asked| hub.join_voice(user, session, room, asked).map(|_| ());
+
+    for in_order in [true, false] {
+        lands(den, asks()).unwrap();
+        let (older, newer) = (asks(), asks());
+        if in_order {
+            assert_eq!(lands(lounge, older), Ok(()));
+        }
+        assert_eq!(lands(studio, newer), Ok(()), "in order: {in_order}");
+        assert_eq!(lands(lounge, older), Err(JoinRefused::Overtaken));
+        assert_eq!(hub.voice_channel_of(user), Some(studio));
+    }
+
+    let (older, newer) = (asks(), asks());
+    lands(lounge, older).unwrap();
+    hub.leave_voice(user);
+    assert_eq!(lands(studio, newer), Err(JoinRefused::Overtaken));
+    assert_eq!(hub.voice_channel_of(user), None);
 }
 
 #[sqlx::test(migrations = "./migrations")]

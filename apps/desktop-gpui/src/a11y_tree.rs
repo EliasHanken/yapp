@@ -1,4 +1,4 @@
-//! Test support: the accessibility tree GPUI last built for a window, as assistive
+//! Support for tests and the app without a window (`look.rs`): the accessibility tree GPUI last built for a window, as assistive
 //! technology would get it (roles, labels, values, the actions each node accepts).
 //!
 //! GPUI builds the tree only while a screen reader is connected, so [`tree`] first
@@ -89,6 +89,11 @@ impl A11yTree {
 pub fn tree(cx: &mut VisualTestContext) -> A11yTree {
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
+    last(cx)
+}
+
+/// The tree of the frame drawn last, once a screen reader is connected.
+pub fn last(cx: &mut VisualTestContext) -> A11yTree {
     let json = cx
         .update(|window, _| window.debug_a11y_tree_json())
         .expect("GPUI built an accessibility tree");

@@ -31,7 +31,7 @@ pub(super) enum KeepOutEvent {
 
 pub(super) struct KeepOutDialog {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     whom: Whom,
     /// What keeps them out now, as far as their menu knew.
@@ -50,7 +50,7 @@ impl EventEmitter<KeepOutEvent> for KeepOutDialog {}
 
 impl KeepOutDialog {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         whom: Whom,

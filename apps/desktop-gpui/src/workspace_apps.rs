@@ -58,7 +58,7 @@ impl WorkspaceApps {
         &mut self,
         workspace: WorkspaceId,
         client: &ClientHandle,
-        rt: &tokio::runtime::Handle,
+        rt: &crate::job::Jobs,
         cx: &mut Context<V>,
         slot: fn(&mut V) -> &mut WorkspaceApps,
     ) -> &Remote<Vec<WorkspaceAppDto>> {

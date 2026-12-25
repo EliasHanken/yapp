@@ -47,7 +47,7 @@ impl EventEmitter<AppsEvent> for AppsPage {}
 
 pub struct AppsPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     workspace: WorkspaceId,
@@ -77,7 +77,7 @@ pub struct AppsPage {
 impl AppsPage {
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: (WorkspaceId, String),
@@ -475,7 +475,7 @@ impl AppsPage {
     /// and fetch the list again.
     fn after(
         &mut self,
-        job: tokio::task::JoinHandle<Result<InstallationDto, ClientError>>,
+        job: crate::job::Answer<Result<InstallationDto, ClientError>>,
         done: impl FnOnce(&InstallationDto) -> String + 'static,
         cx: &mut Context<Self>,
     ) {

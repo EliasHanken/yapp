@@ -73,7 +73,7 @@ pub(crate) fn note(listed: &Result<Vec<Camera>, String>, rows: &[Row]) -> Option
 
 pub(crate) struct CameraChoice {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     dropdown: Entity<Dropdown>,
     /// The cameras there were when last looked; `None` before that.
@@ -84,7 +84,7 @@ pub(crate) struct CameraChoice {
 impl CameraChoice {
     /// Knows of no cameras until told to [look](Self::look).
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,

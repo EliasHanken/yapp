@@ -4,10 +4,10 @@
 //! saved session is restored, or the sign-in screen shown. `--bench-scroll`,
 //! `--bench-switch` and `--bench-thread` run the benchmarks in docs/benchmarks/README.md
 //! and write `YAPP_BENCH_OUT`.
-// Same as yapp-tauri: no console window for Windows release builds (UX, launch parity).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(test)]
+#[cfg(any(test, feature = "drawing-bench"))]
+// Without a window only some of it is used.
+#[cfg_attr(not(test), allow(dead_code))]
 mod a11y_tree;
 mod activity;
 mod alone;
@@ -79,6 +79,8 @@ mod dm_requests;
 mod draft_gif;
 mod draft_pictures;
 mod drafts;
+#[cfg(feature = "drawing-bench")]
+pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
 mod editing;
@@ -121,6 +123,8 @@ mod list_scroll;
 mod lit_faces;
 mod live_call;
 mod local_time;
+#[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+pub mod look;
 mod member_roles;
 mod mention_pills;
 mod mentions;
@@ -255,19 +259,30 @@ use yapp_single_instance::Start;
 use crate::app_links::Arrival;
 use crate::root::Root;
 
-fn main() {
-    // Warnings and errors to stderr; `RUST_LOG=yapp_gpui=info` adds startup and window
-    // visibility changes. Nothing logged carries a token (`may_log`).
+/// Whether this build may use the microphone, the speakers and what else is the computer's
+/// own. Tests and the app without a window (`look.rs`, `drawing_bench.rs`) never do, on
+/// whosever machine they run.
+pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"));
+
+/// What `RUST_LOG` asks for to stderr, or else what `usually` does; `yapp_gpui=info` has
+/// startup and window visibility changes. Nothing logged carries a token (`may_log`).
+fn log_to_stderr(usually: &str) {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| usually.into()),
         )
         .finish()
         .with(tracing_subscriber::filter::filter_fn(
             yapp_client_core::may_log,
         ))
         .init();
+}
+
+/// The app, from its start to its end.
+pub fn run() {
+    log_to_stderr("warn");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
     yapp_marks::init();
@@ -297,7 +312,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let primary = single_instance(&rt, &source);
 
     // `yapp://` invites, from the command line now and from the system or a later start

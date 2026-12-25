@@ -101,7 +101,7 @@ pub(crate) type CustomChoice = (String, Option<PathBuf>);
 pub struct EmojiPicker {
     input: Entity<TextInput>,
     client: ClientHandle,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     theme: Theme,
     tone: SkinTone,
     recent: Vec<&'static Emoji>,
@@ -166,7 +166,7 @@ pub(crate) struct Offer {
 impl EmojiPicker {
     pub fn new(
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         theme: Theme,
         offer: Offer,
         window: &mut Window,

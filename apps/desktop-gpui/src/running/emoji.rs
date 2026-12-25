@@ -225,7 +225,7 @@ mod tests {
             landing: None,
             page: crate::running::RunPage::Emoji,
         };
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (view, cx) = cx.add_window_view(|window, cx| {
             RunPanel::new(handle, client, Theme::load(false), target, window, cx)
         });

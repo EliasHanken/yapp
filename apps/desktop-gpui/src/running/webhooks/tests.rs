@@ -65,7 +65,7 @@ fn page(
             UserId::new(),
         ))
         .unwrap();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (view, cx) = cx.add_window_view(move |_, cx| {
         let mut p = WebhooksPage::new(
             handle,

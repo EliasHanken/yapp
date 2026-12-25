@@ -2,20 +2,19 @@
 //! at, as a new small file. Whatever else was in the picked one (where and when it was
 //! taken, more frames, what's outside the middle) stays on this computer.
 
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, Frame, ImageError, ImageFormat, Rgba, RgbaImage};
+use image::{DynamicImage, Frame, ImageError, Rgba, RgbaImage};
 use yapp_domain::{
     BANNER_HEIGHT, BANNER_WIDTH, ICON_SIDE, MAX_BANNER_BYTES, MAX_ICON_BYTES, ProfileColour,
 };
+use yapp_rendition::RenditionError;
 
 use super::picked::in_words;
-use super::rendition::RenditionError;
-use super::{DECODES, Paint, render_image, rendition};
+use super::{DECODES, Paint, render_image};
 use crate::attachments::not_for_the_web;
 use crate::role_look::COLOURS;
 
@@ -65,15 +64,15 @@ pub struct Cut {
 pub async fn cut_file(path: PathBuf, what: CutFor) -> Result<Cut, String> {
     let read = tokio::task::spawn_blocking(move || picked(&path)).await;
     let bytes = read.unwrap_or_else(|e| Err(format!("That file can't be read: {e}")))?;
-    cut(move || rendition::upright(&bytes), what).await
+    cut(move || yapp_rendition::upright(&bytes), what).await
 }
 
 /// [`cut_file`], for a pasted picture. Some apps put only formats there that aren't taken as
 /// a file.
 pub async fn cut_pasted(image: gpui::Image, what: CutFor) -> Result<Cut, String> {
     let open = move || match not_for_the_web(image.format) {
-        Some(format) => rendition::upright_as(&image.bytes, format),
-        None => rendition::upright(&image.bytes),
+        Some(format) => yapp_rendition::upright_as(&image.bytes, format),
+        None => yapp_rendition::upright(&image.bytes),
     };
     cut(open, what).await
 }
@@ -119,7 +118,7 @@ fn made(picture: &RgbaImage, what: CutFor) -> Result<Cut, String> {
         return Err(in_words(&RenditionError::Empty));
     }
     let size = (what.width, what.height);
-    let picture = rendition::centre(picture, middle((width, height), size), size);
+    let picture = yapp_rendition::centre(picture, middle((width, height), size), size);
     let file = as_file(&picture).map_err(|e| format!("That picture can't be kept: {e}"))?;
     if file.len() as u64 > what.max_bytes {
         return Err("That picture has too much in it to be made small. Pick another.".to_owned());
@@ -147,18 +146,12 @@ pub(super) fn middle(whole: (u32, u32), size: (u32, u32)) -> (u32, u32) {
 /// `picture` as a PNG, or as a JPEG if that's smaller and nothing in it is see-through.
 fn as_file(picture: &RgbaImage) -> Result<Vec<u8>, ImageError> {
     let whole = DynamicImage::ImageRgba8(picture.clone());
-    let png = |picture: &DynamicImage| {
-        let mut file = Cursor::new(Vec::new());
-        picture.write_to(&mut file, ImageFormat::Png)?;
-        Ok(file.into_inner())
-    };
     if picture.pixels().any(|p| p.0[3] < u8::MAX) {
-        return png(&whole);
+        return yapp_rendition::png(&whole);
     }
     let solid = DynamicImage::ImageRgb8(whole.into_rgb8());
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY).encode_image(&solid)?;
-    let png = png(&solid)?;
+    let jpeg = yapp_rendition::jpeg(&solid, JPEG_QUALITY)?;
+    let png = yapp_rendition::png(&solid)?;
     Ok(if jpeg.len() < png.len() { jpeg } else { png })
 }
 
@@ -204,10 +197,13 @@ fn vote(pixel: &Rgba<u8>) -> (usize, f32) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::io::Cursor;
+
+    use image::ImageFormat;
     use yapp_picture_notes::samples::with_notes;
     use yapp_picture_notes::{Kind, without_notes};
+    use yapp_rendition::samples::{png, png_claiming};
 
-    use super::super::rendition::tests::{png, png_claiming};
     use super::*;
 
     fn block_on<T>(what: impl Future<Output = T>) -> T {
@@ -216,7 +212,7 @@ pub(crate) mod tests {
     }
 
     fn icon(bytes: Vec<u8>) -> Result<Cut, String> {
-        block_on(cut(move || rendition::upright(&bytes), CutFor::ICON))
+        block_on(cut(move || yapp_rendition::upright(&bytes), CutFor::ICON))
     }
 
     /// A picture `width` by `height`: one colour, with stripes of another at both ends.

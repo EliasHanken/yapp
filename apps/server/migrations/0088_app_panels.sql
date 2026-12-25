@@ -1,8 +1,6 @@
 -- App panels (`panels.v1`, docs/plans/2026-12-23-app-panels.md): a page a bot keeps in a
 -- channel, where a person put it.
 
--- One for all panels, so that no `rev` comes back when one is cleared or added again.
-CREATE SEQUENCE app_panel_revs;
 CREATE TABLE app_panels (
     installation_id uuid NOT NULL REFERENCES app_installations (id) ON DELETE CASCADE,
     -- The panel's id in the app's manifest.
@@ -17,7 +15,10 @@ CREATE TABLE app_panels (
     content         jsonb,
     -- SHA-256 of the content as it was sent, to know the same page again.
     content_hash    bytea,
-    rev             bigint NOT NULL DEFAULT nextval('app_panel_revs'),
+    -- The time in milliseconds, or one more than before: none comes back when the panel is
+    -- cleared or added again, and it says nothing of other panels.
+    rev             bigint NOT NULL
+        DEFAULT (extract(epoch FROM clock_timestamp()) * 1000)::bigint,
     -- For how many seconds the bot says its page holds.
     fresh_for_s     integer,
     changed_at      timestamptz,
@@ -34,6 +35,8 @@ ALTER TABLE app_installations ADD COLUMN heard_at timestamptz;
 
 -- The press was on a panel: its answer may take the person to a message.
 ALTER TABLE app_interactions ADD COLUMN from_panel boolean NOT NULL DEFAULT false;
+-- Someone was trying that panel: its answer is for them alone.
+ALTER TABLE app_interactions ADD COLUMN from_trial boolean NOT NULL DEFAULT false;
 
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;
 ALTER TABLE audit_log ADD CONSTRAINT audit_log_action_check CHECK (action IN (
