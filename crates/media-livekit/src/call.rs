@@ -41,7 +41,7 @@ use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
-use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, hear_everyone};
 use crate::share::{OwnSound, Sharer};
 use crate::signalling;
 use crate::soundboard::CallSounds;
@@ -915,7 +915,7 @@ async fn follow(
                 }
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
-                ask_again(&room);
+                watchers.ask_again(&room);
                 hearing.direct.reconnected(&present(&room));
                 events.send(CallEvent::Reconnected);
                 let lost: Vec<_> = sent.iter().filter(|sent| sent.is_lost(&room)).collect();
@@ -1098,6 +1098,8 @@ fn without(message: &str, secret: &str) -> String {
     message.replace(secret, "<redacted>")
 }
 
+#[cfg(test)]
+mod camera_layer_tests;
 #[cfg(test)]
 mod fresh_start_tests;
 #[cfg(test)]

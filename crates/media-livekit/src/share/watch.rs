@@ -37,8 +37,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use futures_util::StreamExt as _;
-use livekit::options::{FecProtection, FecProtectionLevel};
+use livekit::options::{FecProtection, FecProtectionLevel, VideoPreset};
 use livekit::prelude::*;
+use livekit::track::VideoQuality;
 use livekit::webrtc::prelude::{BoxVideoFrame, I420Buffer, VideoBuffer, VideoFormatType};
 use livekit::webrtc::stats::RtcStats;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
@@ -47,6 +48,7 @@ use yapp_client_core::call::{Picture, ShareFrame, ShareFrames};
 
 use super::repairs::Repairs;
 use super::stall::{self, Stall, Totals};
+use crate::camera::LAYERS;
 use crate::capture::preview::next_due;
 use crate::capture::{FrameSize, fit_within};
 use crate::even::is_voice;
@@ -103,6 +105,13 @@ struct Watch {
     reader: Option<Reader>,
 }
 
+impl Watch {
+    /// The size it's drawn at, for one sent in layers.
+    fn size(&self) -> Option<TrackDimension> {
+        self.drawn.as_ref().map(Drawn::size)
+    }
+}
+
 /// A watched share's reader ([`read`]), stopped when dropped.
 struct Reader {
     task: JoinHandle<()>,
@@ -140,7 +149,7 @@ impl Watchers {
                 Some(RemoteTrack::Video(video)) => {
                     watch.reader = Some(read(&video, &share, &watch));
                 }
-                _ => share.set_subscribed(true),
+                _ => ask(&share, size),
             }
         }
         if let Some(key) = key(identity, source) {
@@ -181,7 +190,11 @@ impl Watchers {
             drawn.resize(size);
         }
         for track in tracks_of(room, identity, source) {
-            track.update_video_dimensions(size);
+            if track.is_subscribed() {
+                track.update_video_dimensions(size);
+            } else {
+                say_layer(&track, size);
+            }
         }
     }
 
@@ -194,9 +207,33 @@ impl Watchers {
     /// watched.
     pub(crate) fn published(&self, publication: &RemoteTrackPublication, by: &RemoteParticipant) {
         let (kind, source) = (publication.kind(), publication.source());
-        let watched = || as_it_says(kind, source) && self.watches(by.identity().as_str(), source);
-        if always_heard(publication) || watched() {
-            publication.set_subscribed(true);
+        if always_heard(publication) {
+            return publication.set_subscribed(true);
+        }
+        let Some(key) = key(by.identity().as_str(), source) else {
+            return;
+        };
+        if let Some(watch) = self.lock().get(&key)
+            && as_it_says(kind, source)
+        {
+            ask(publication, watch.size());
+        }
+    }
+
+    /// Asks again for every track in `room` that was asked for and hasn't come.
+    ///
+    /// For after a reconnect: the SDK (0.13) tells of the tracks of a connection made anew
+    /// before it sends over it, so what's asked for as they're published goes to the old
+    /// one, and is lost.
+    pub(crate) fn ask_again(&self, room: &Room) {
+        for person in room.remote_participants().values() {
+            for publication in person.track_publications().values() {
+                if publication.is_desired() && !publication.is_subscribed() {
+                    let key = key(person.identity().as_str(), publication.source());
+                    let size = key.and_then(|key| self.lock().get(&key)?.size());
+                    ask(publication, size);
+                }
+            }
         }
     }
 
@@ -274,18 +311,31 @@ pub(crate) fn hear_everyone(room: &Room) {
     }
 }
 
-/// Asks again for every track in `room` that was asked for and hasn't come.
-///
-/// For after a reconnect: the SDK (0.13) tells of the tracks of a connection made anew
-/// before it sends over it, so what's asked for as they're published goes to the old one,
-/// and is lost.
-pub(crate) fn ask_again(room: &Room) {
-    for person in room.remote_participants().values() {
-        for publication in person.track_publications().values() {
-            if publication.is_desired() && !publication.is_subscribed() {
-                publication.set_subscribed(true);
-            }
-        }
+/// Subscribe to `publication`, to be drawn at `size`; `None`: as sent.
+pub(crate) fn ask(publication: &RemoteTrackPublication, size: Option<TrackDimension>) {
+    if let Some(size) = size {
+        say_layer(publication, size);
+    }
+    publication.set_subscribed(true);
+}
+
+/// Tell the media server which of `publication`'s layers fits `size`, before the track is
+/// here: the SDK (0.13) says a size only after that ([`receive`]). LiveKit keeps this for the
+/// subscription. It may still begin with a larger layer, if a key frame of that one comes
+/// first, and goes on to this one.
+fn say_layer(publication: &RemoteTrackPublication, size: TrackDimension) {
+    if publication.simulcasted() {
+        publication.set_video_quality(layer_for(size));
+    }
+}
+
+/// The smallest of a camera's layers that fills `size`.
+fn layer_for(TrackDimension(width, height): TrackDimension) -> VideoQuality {
+    let fills = |layer: &VideoPreset| layer.width.min(layer.height) >= width.min(height);
+    match LAYERS.iter().position(fills) {
+        Some(0) => VideoQuality::Low,
+        Some(1) => VideoQuality::Medium,
+        _ => VideoQuality::High,
     }
 }
 
@@ -606,6 +656,18 @@ mod tests {
     use livekit::webrtc::prelude::{VideoFrame, VideoRotation};
 
     use super::*;
+
+    #[test]
+    fn a_size_gets_the_smallest_layer_that_fills_it() {
+        let layer = |width, height| layer_for(TrackDimension(width, height));
+        assert_eq!(layer(56, 32), VideoQuality::Low);
+        assert_eq!(layer(320, 180), VideoQuality::Low);
+        assert_eq!(layer(321, 181), VideoQuality::Medium);
+        assert_eq!(layer(640, 360), VideoQuality::Medium);
+        assert_eq!(layer(1280, 720), VideoQuality::High);
+        assert_eq!(layer(2560, 1440), VideoQuality::High);
+        assert_eq!(layer(180, 320), VideoQuality::Low, "held upright");
+    }
 
     /// A 4x2 decoded frame, all one colour.
     fn decoded(y: u8, u: u8, v: u8) -> BoxVideoFrame {
