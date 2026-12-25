@@ -1008,8 +1008,7 @@ fn the_roof_tells_the_wind_the_next_pass_and_what_the_radio_hears() {
     }
 }
 
-/// As in the drawing, Tove and Sam looked up: each who saw it is counted, and sees the button
-/// pressed in.
+/// As in the drawing, Tove and Sam looked up, and the button is the last thing on the page.
 #[cfg(unix)]
 #[test]
 fn those_who_saw_the_station_are_counted() {
@@ -1018,8 +1017,14 @@ fn those_who_saw_the_station_are_counted() {
     let rows = rows_of(&page);
     let last = rows.iter().find(|row| row.id == "last").unwrap();
     assert_eq!(last.value.as_deref(), Some("2 saw it"));
-    let on = &last.button.as_ref().unwrap().on;
-    assert!(ids.values().all(|id| on.contains(id)), "{on:?}");
+    let buttons: Vec<_> = (page.iter())
+        .filter_map(|block| match block {
+            WidgetNode::Button { custom_id, .. } => Some(custom_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buttons, ["saw"]);
+    assert!(rows.iter().all(|row| row.button.is_none()));
 }
 
 /// As in the drawing: what's left of each thing, how it's doing, and what sold today.

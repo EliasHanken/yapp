@@ -570,6 +570,6 @@ who = [
 [[presses]]
 in = "roof"
 who = [
-  { by = "tove", button = "saw", row = "last" },
-  { by = "sam", button = "saw", row = "last" },
+  { by = "tove", button = "saw" },
+  { by = "sam", button = "saw" },
 ]

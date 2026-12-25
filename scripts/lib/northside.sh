@@ -11,7 +11,11 @@ on_northside() { docker exec "$northside" /opt/northside/northside "$@"; }
 # It has no network at all: whoever wants to know something asks it through Docker.
 start_northside() {
   ! box_runs "$northside" || return 0
-  run_box "$northside" northside scripts/showcase/machine northside --network none
+  # Its logs tell the time as the clock beside whoever reads them does.
+  local zone
+  zone="$(readlink /etc/localtime | sed -n 's|.*zoneinfo/||p')" || true
+  run_box "$northside" northside scripts/showcase/machine northside --network none \
+    --env "TZ=${zone:-UTC}"
   box_says "$northside" '"running"' /opt/northside/northside state
 }
 

@@ -61,7 +61,8 @@ def passes(now):
 
 
 def clock(seconds):
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%H:%M:%S")
+    # This computer's own, as a radio beside it would write it.
+    return datetime.fromtimestamp(seconds).strftime("%H:%M:%S")
 
 
 def heard(now):
@@ -137,8 +138,6 @@ def page(room, now):
     last, coming = passes(now)
     saw = room["saw"] if room.get("pass") == last else []
     seen = "Nobody saw it" if not saw else str(len(saw)) + " saw it"
-    # The people in `on` see the button pressed in.
-    button = {"custom_id": "saw", "label": "I saw it!", "style": "primary", "on": saw}
     rows = [
         {
             "id": "station",
@@ -155,7 +154,6 @@ def page(room, now):
             "title": "It last flew over",
             "at": moment(last),
             "value": seen,
-            "button": button,
         },
         {
             "id": "rain",
@@ -171,8 +169,10 @@ def page(room, now):
         {"type": "rows", "rows": rows},
         chart(now),
         {"type": "lines", "sheets": [radio]},
-        {"type": "text", "text": "The radio's clock is in UTC. The page is new every minute."},
-        {"type": "text", "text": PRETEND},
+        # Right after the lines, a small text is at the foot of their box.
+        {"type": "text", "text": "The newest lines, once a minute.", "small": True},
+        {"type": "button", "custom_id": "saw", "label": "I saw it!", "style": "primary"},
+        {"type": "text", "text": PRETEND, "small": True},
     ]
 
 

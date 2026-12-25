@@ -41,7 +41,7 @@ pub fn page(view: &View) -> PanelPage {
         page = parts::what_happened(page, trouble);
     }
     match state.pretend {
-        true => page.text("A pretend server. Nothing here is real, so press what you like."),
+        true => page.small("A pretend server. Nothing here is real, so press what you like."),
         false => page,
     }
 }

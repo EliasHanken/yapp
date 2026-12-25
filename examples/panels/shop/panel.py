@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 
 NOTES = "notes.json"
 DAY = 24 * 60 * 60
+PRETEND = "A pretend shop: this program makes up what sells."
 
 
 def read_notes():
@@ -101,7 +102,7 @@ def new_day(shop, today):
 def shelf_row(thing, left):
     name, full, _ = SHELF[thing]
     share = 100 * left // full
-    row = {"id": thing, "title": name, "bar": share}
+    row = {"id": thing, "icon": "box", "title": name, "bar": share}
     if left == 0:
         return dict(row, value="Sold out", note="The van brings more", tone="bad")
     row["value"] = str(left) + " left"
@@ -132,7 +133,10 @@ def sold_row(shop):
 
 def page(shop):
     rows = [shelf_row(thing, shop["left"][thing]) for thing in SHELF]
-    return [{"type": "rows", "rows": rows + [sold_row(shop)]}]
+    return [
+        {"type": "rows", "rows": rows + [sold_row(shop)]},
+        {"type": "text", "text": PRETEND, "small": True},
+    ]
 
 
 asked = json.loads(sys.stdin.readline())

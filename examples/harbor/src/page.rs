@@ -31,7 +31,7 @@ pub fn page(view: &View) -> PanelPage {
         None => page.heading("The machine").rows(numbers(state)),
     };
     page = page.heading("What runs on it");
-    page = page.rows(programs.iter().map(|program| row(program, open(program))));
+    page = page.rows((programs.iter()).map(|program| row(program, open(program), state)));
     for program in &programs {
         if let Some(trouble) = open(program) {
             page = whats_wrong(page, program, trouble);
@@ -46,7 +46,7 @@ pub fn page(view: &View) -> PanelPage {
         page = parts::what_happened(page, trouble);
     }
     match state.pretend {
-        true => page.text("A pretend machine. Nothing here is real, so press what you like."),
+        true => page.small("A pretend machine. Nothing here is real, so press what you like."),
         false => page,
     }
 }
@@ -94,9 +94,9 @@ fn numbers(state: &State) -> [Row; 3] {
     ]
 }
 
-fn row(program: &Program, trouble: Option<&Trouble<UserId>>) -> Row {
+fn row(program: &Program, trouble: Option<&Trouble<UserId>>, state: &State) -> Row {
     let row = Row::new(program.id.as_str()).title(&program.name);
-    let row = row.icon(RowIcon::Computer).note(about(program));
+    let row = row.icon(RowIcon::Box).note(about(program, state));
     // THE MOVING BAR GOES HERE: while something is being done with it (`program.doing`), from
     // when it began to when it's most likely done.
     let row = parts::condition(row, program);
@@ -107,10 +107,14 @@ fn row(program: &Program, trouble: Option<&Trouble<UserId>>) -> Row {
     button(row, program, trouble)
 }
 
-/// "version 1.8.1, 212 MB".
-fn about(program: &Program) -> String {
+/// "version 1.8.1, 212 MB", or "up 41 days, 388 MB" where nobody puts a new version from here.
+fn about(program: &Program, state: &State) -> String {
+    let runs = program.state == Condition::Running && !program.can.contains(&What::Deploy);
+    let days = (program.since.filter(|_| runs)).map(|since| (state.at - since).whole_days());
+    let up = days.filter(|days| *days > 1);
+    let up = up.map(|days| format!("up {days} days"));
     let version = program.version.as_ref();
-    let version = version.map(|version| format!("version {version}"));
+    let version = up.or(version.map(|version| format!("version {version}")));
     let memory = Some(program.memory_mb).filter(|mb| *mb > 0).map(size);
     let both: Vec<String> = version.into_iter().chain(memory).collect();
     both.join(", ")
@@ -368,6 +372,23 @@ mod tests {
         let numbers = serde_json::from_value(numbers).unwrap();
         view.used = vec![Used { by: None, numbers }];
         assert_eq!(chart(&page(&view)), None);
+    }
+
+    #[test]
+    fn what_gets_no_new_version_from_here_says_how_long_its_up() {
+        let mut view = view();
+        let runs = |since: &str| json!({"version": "18.1", "since": since});
+        sees(&mut view, "database", runs("2026-11-14T20:00:00Z"), "");
+        assert!(all(&page(&view)).contains("up 41 days, 212 MB"));
+        sees(&mut view, "database", runs("2026-12-25T20:00:00Z"), "");
+        assert!(all(&page(&view)).contains("version 18.1, 212 MB"));
+        sees(
+            &mut view,
+            "shop",
+            json!({"since": "2026-11-14T20:00:00Z"}),
+            "",
+        );
+        assert!(all(&page(&view)).contains("version 1.8.1, 212 MB"));
     }
 
     #[test]

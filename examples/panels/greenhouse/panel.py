@@ -184,8 +184,8 @@ def page(room, now):
             "custom_id": "window",
             "label": "Close the window" if open_ else "Open the window",
         },
-        {"type": "text", "text": often},
-        {"type": "text", "text": PRETEND},
+        {"type": "text", "text": often, "small": True},
+        {"type": "text", "text": PRETEND, "small": True},
     ]
 
 
