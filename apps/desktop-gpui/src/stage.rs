@@ -192,17 +192,26 @@ const LABEL_INSET: f32 = 6.0;
 /// The room a label takes at the bottom of a tile, which a face stands clear of.
 const LABEL_ROOM: f32 = 22.0;
 
-/// The one sign of a tile too small for a label, in its corner: small, so the face or the
-/// picture under it still shows.
-pub(crate) fn tile_sign(sign: crate::icons::Icon, ink: gpui::Hsla, t: &Theme) -> Div {
+/// The one sign of a tile too small for a label, in its corner: small, and smaller still on
+/// the smallest tiles, so the face or the picture under it still shows.
+pub(crate) fn tile_sign(
+    sign: crate::icons::Icon,
+    ink: gpui::Hsla,
+    size: TileSize,
+    t: &Theme,
+) -> Div {
+    let (glyph, around) = match size.height < 40.0 {
+        true => (8.0, 1.0),
+        false => (10.0, 2.0),
+    };
     div()
         .absolute()
-        .left(px(2.0))
-        .bottom(px(2.0))
-        .p(px(2.0))
+        .left(px(around))
+        .bottom(px(around))
+        .p(px(around))
         .rounded(px(t.radius.sm))
         .bg(t.colors.bg.opacity(0.9))
-        .child(icon(sign, 10.0, ink))
+        .child(icon(sign, glyph, ink))
 }
 
 /// The label at a tile's bottom left, the same on every kind of tile: on a backing of its
@@ -703,7 +712,7 @@ impl Shell {
         });
         let label = match detail {
             // Too small for a name: the one thing that matters most.
-            Detail::Sign => mark.map(|(mark, ink)| tile_sign(mark, ink, &t)),
+            Detail::Sign => mark.map(|(mark, ink)| tile_sign(mark, ink, size, &t)),
             Detail::Label | Detail::All => {
                 // Only while they're in the call: until then there's nothing to hear.
                 let volume = (tile.ghost.is_none())

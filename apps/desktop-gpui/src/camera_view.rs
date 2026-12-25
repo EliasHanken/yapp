@@ -419,7 +419,7 @@ impl Shell {
             .child(video)
             .children(match size.detail() {
                 // Too small for a name: the one thing that matters most.
-                Detail::Sign => mark.map(|m| tile_sign(m, mark_ink, &t)),
+                Detail::Sign => mark.map(|m| tile_sign(m, mark_ink, size, &t)),
                 Detail::Label | Detail::All => Some(
                     tile_label(size, &t)
                         .children(mark.map(|m| icon(m, 12.0, mark_ink)))
