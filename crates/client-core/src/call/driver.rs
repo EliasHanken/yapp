@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::share::{MediaSource, StartShareRequest};
 
+mod aside;
 mod camera;
 mod direct;
 
@@ -190,6 +191,7 @@ pub(crate) async fn run(
         camera_announcing: None,
         recent: RecentSpeakers::default(),
         direct,
+        aside: aside::GoingAside::new(),
     };
     loop {
         if driver.follow_seat().await == Next::Stop {
@@ -227,6 +229,8 @@ struct Driver {
     recent: RecentSpeakers,
     /// The connection straight to the other person's device.
     direct: direct::GoingDirect,
+    /// Those you talk aside to, and those who do to you.
+    aside: aside::GoingAside,
 }
 
 #[derive(PartialEq, Eq)]
@@ -255,8 +259,8 @@ impl Driver {
     }
 
     async fn follow_seat_call(&mut self) -> Next {
-        let sh = &self.sh;
         loop {
+            let sh = &self.sh;
             if sh.calls_end.is_cancelled() {
                 return Next::Stop;
             }
@@ -270,8 +274,11 @@ impl Driver {
             if self.live.as_ref().is_some_and(|l| Some(l.room) != want) {
                 self.direct.call_over();
                 hang_up(sh, self.live.take(), ShareStop::Left).await;
+                self.aside.call_over(sh);
                 self.retry.reset();
             }
+            self.follow_aside();
+            let sh = &self.sh;
             match (self.live.as_mut(), want) {
                 (Some(live), Some(_)) => {
                     let controls = controls(sh);
@@ -305,13 +312,14 @@ impl Driver {
                         CallState::Connecting
                     };
                     set_state(sh, state);
+                    let shut = self.aside.begins_shut(sh);
                     // Leaving or moving while connecting gives the connect up (dropping
                     // it closes what it opened); mute and the like are applied once it's
                     // up, below.
                     let attempt = tokio::select! {
                         _ = sh.calls_end.cancelled() => return Next::Stop,
                         () = seat_leaves(&mut self.wake, sh, room) => continue,
-                        attempt = connect(sh, self.engine.as_ref(), room) => attempt,
+                        attempt = connect(sh, self.engine.as_ref(), room, shut) => attempt,
                     };
                     match attempt {
                         Ok(live) => {
@@ -412,6 +420,10 @@ impl Driver {
                     // Messages and the like: nothing for the call.
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Closed) => return Next::Stop,
+                },
+                answer = self.aside.next() => {
+                    self.aside_answered(answer);
+                    return Next::Continue;
                 },
                 turn = self.direct.next() => {
                     self.direct_turn(turn);
@@ -552,6 +564,12 @@ impl Driver {
                             tracing::info!(?end, "the camera ended by itself");
                             self.stop_camera(end.into());
                         }
+                        Some(CallEvent::Aside(way)) => self.aside_way(way),
+                        Some(CallEvent::Unheard(who)) => {
+                            aside::unheard(&self.sh, &who);
+                            // Nothing in the call changed.
+                            continue;
+                        }
                         Some(CallEvent::Direct(of, news)) => self.direct_news(of, news),
                         Some(CallEvent::Ended(why)) => {
                             tracing::info!(?why, "the call ended; connecting again if still seated");
@@ -581,6 +599,7 @@ impl Driver {
         camera::end(&self.sh, self.live.as_mut(), CameraStop::CallLost);
         self.direct.call_over();
         hang_up(&self.sh, self.live.take(), ShareStop::CallLost).await;
+        self.aside.call_over(&self.sh);
         set_state(&self.sh, CallState::Reconnecting);
         self.retry.back_off();
     }
@@ -601,6 +620,7 @@ impl Driver {
                 }
             }
             CallCommand::Direct(word) => self.direct_word(word),
+            CallCommand::Aside(word) => self.aside_word(word),
             CallCommand::PlaySound(sound, latest) => self.play_sound(sound, latest),
             CallCommand::CameraOn(ask, reply) => self.start_camera(ask, reply),
             CallCommand::CameraOff(reply) => {
@@ -949,8 +969,14 @@ fn close_share(
     }));
 }
 
-/// Fetch a pass for `room` and connect with it.
-async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Result<Live, NoCall> {
+/// Fetch a pass for `room` and connect with it, the microphone `shut` until it's up or as
+/// you chose.
+async fn connect(
+    sh: &Shared,
+    engine: &dyn CallEngine,
+    room: ChannelId,
+    shut: bool,
+) -> Result<Live, NoCall> {
     if sh.voice.joining() == Some(room) {
         return Err(NoCall::Joining);
     }
@@ -979,7 +1005,8 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
     devices::refresh(sh, engine).await;
     let listed = started.elapsed();
     let devices = devices::selection(sh);
-    let (controls, volumes) = (controls(sh), person_volume::all(sh));
+    let (mut controls, volumes) = (controls(sh), person_volume::all(sh));
+    controls.send &= !shut;
     let (events, receiver) = CallEvents::channel();
     let pass = MediaPass {
         url: pass.url,
@@ -1283,10 +1310,11 @@ fn muted(sh: &Shared, user: UserId) -> bool {
         .is_some_and(|state| state.self_mute || state.self_deaf)
 }
 
-/// Whether nothing of `user` is to be heard: muted by themselves, or silent for you. A
-/// ring says there's something to hear.
+/// Whether nothing of `user` is to be heard: muted by themselves, silent for you, or talking
+/// aside to others. A ring says there's something to hear.
 fn quiet(sh: &Shared, user: UserId) -> bool {
-    muted(sh, user) || person_volume::heard_at(sh, user).is_silent()
+    let to_you = aside::to_you(sh, user);
+    !to_you.unwrap_or(!muted(sh, user)) || person_volume::heard_at(sh, user).is_silent()
 }
 
 /// Tells `live` how loud you want people, where that changed.
