@@ -260,6 +260,7 @@ impl Shell {
         self.settle_section_menu(window, cx);
         self.settle_panel_menu(window, cx);
         self.settle_panel_sheet(window, cx);
+        self.settle_game_row(window, cx);
         self.settle_list_keys(window, cx);
     }
 

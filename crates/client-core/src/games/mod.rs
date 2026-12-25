@@ -3,8 +3,9 @@
 //!
 //! A game's package is kept beside the cache under its digest, and checked before it's kept.
 //! What a game itself keeps is the window's to store; which stores there are, and forgetting
-//! them, is in [`stores`].
+//! them, is in [`stores`]. Playing where others see it is in [`seats`].
 
+pub(crate) mod seats;
 mod stores;
 mod window;
 
@@ -173,6 +174,8 @@ async fn fetch_list(sh: &Shared) -> Result<()> {
 
 /// Say how it goes with `game` from now on.
 fn now(sh: &Shared, game: GameId, now: GameNow) {
+    // Before the event that follows, so whoever hears it finds the seats as they are.
+    sh.game_seats.game_is(game, now);
     change(sh, game, |playing| {
         playing.now = now;
         if !now.is_on() {
@@ -183,11 +186,12 @@ fn now(sh: &Shared, game: GameId, now: GameNow) {
 
 /// How it goes with `game`, from its window.
 fn heard(sh: &Shared, game: GameId, news: News) {
-    change(sh, game, |playing| match news {
-        News::Opened => playing.now = GameNow::Open,
-        News::Inside(picture) => playing.picture = Some(picture),
-        News::Outside => playing.picture = None,
-    });
+    match news {
+        // Through `now`, so the seats hear that it opened.
+        News::Opened => now(sh, game, GameNow::Open),
+        News::Inside(picture) => change(sh, game, |playing| playing.picture = Some(picture)),
+        News::Outside => change(sh, game, |playing| playing.picture = None),
+    }
 }
 
 fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
@@ -329,19 +333,27 @@ impl ClientHandle {
     }
 
     /// Play `game` in a window of its own, or show it if it's open. One that is inside the app
-    /// stays there: [`Self::take_game_out`] gives it a window.
-    pub async fn play_game(&self, game: GameId, window: GameWindow) -> Result<()> {
-        self.play(game, window, None)
+    /// stays there: [`Self::take_game_out`] gives it a window. Nobody else sees that you do,
+    /// also if they did before ([`Self::play_game_in`]): from this call on, and not only once
+    /// it's awaited.
+    pub fn play_game(
+        &self,
+        game: GameId,
+        window: GameWindow,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        self.hide_game(game);
+        let client = self.clone();
+        async move { client.open_game(game, window, None) }
     }
 
     /// Play `game` in `place` inside the app, or move it there with its page as it is. Where
     /// that can't be, it has a window of its own: once it's open, [`Self::game_picture`] tells.
     /// That window doesn't come to the front by itself: [`Self::show_game`] brings it.
     pub fn play_game_inside(&self, game: GameId, window: GameWindow, place: Place) -> Result<()> {
-        self.play(game, window, Some(place))
+        self.open_game(game, window, Some(place))
     }
 
-    fn play(&self, game: GameId, window: GameWindow, inside: Option<Place>) -> Result<()> {
+    fn open_game(&self, game: GameId, window: GameWindow, inside: Option<Place>) -> Result<()> {
         let sh = self.shared.clone();
         let mut held = self.shared.games.lock();
         if held.plays.get(&game).is_some_and(|p| p.now.is_on()) {
@@ -460,6 +472,7 @@ impl ClientHandle {
             task: None,
         };
         self.shared.games.lock().plays.insert(game, playing);
+        self.shared.game_seats.game_is(game, now);
         let _ = (self.shared.events).send(ClientEvent::GameNowChanged { game });
     }
 }

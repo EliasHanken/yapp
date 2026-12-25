@@ -412,12 +412,9 @@ pub const FEATURES: &[&str] = &[
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
 ///
-/// `games.together.v1` leaves it when the app shows who plays in a channel (playing together,
-/// slice 1c).
-///
 /// `lines.live.v1` leaves it when the app can follow lines as they come; bots are told of it
 /// then, too.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, GAMES_TOGETHER, LINES_LIVE];
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE, LINES_LIVE];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
