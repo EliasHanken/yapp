@@ -30,7 +30,7 @@ pub(super) enum KeptOutEvent {
 
 pub(super) struct KeptOutList {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     images: ProfileImages,
     channel: ChannelId,
@@ -57,7 +57,7 @@ fn about(ban: &ChannelBanDto) -> String {
 
 impl KeptOutList {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         channel: ChannelId,

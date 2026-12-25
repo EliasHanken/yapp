@@ -29,7 +29,7 @@ use yapp_protocol::interactions::{
 };
 use yapp_protocol::panels::{
     AddPanelRequest, AvailablePanelsResponse, BotPanelsResponse, ChangePanelRequest,
-    ClearPanelResponse, PanelAnswer, PanelDto, PanelsResponse, SetPanelResponse,
+    ClearPanelResponse, PanelAnswer, PanelDto, PanelGone, PanelsResponse, SetPanelResponse,
 };
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetsResponse};
 
@@ -37,6 +37,7 @@ use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
 use crate::apps::bot::{self, BotPrincipal};
 use crate::apps::limits::Use;
+use crate::apps::panels::Whose;
 use crate::apps::{
     api, directory, installs, interactions, panels, registry, secrets, storage, widgets,
 };
@@ -170,10 +171,15 @@ pub async fn upload(
 ) -> Result<Json<AppDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
     let Json(req) = body.map_err(json_error)?;
-    let official = &state.config.official_bots;
-    registry::upload(&state.pool, session.user.id, app, official, &req.manifest)
-        .await
-        .map(Json)
+    to_the_end(async move {
+        let official = &state.config.official_bots;
+        let uploaded =
+            registry::upload(&state.pool, session.user.id, app, official, &req.manifest).await?;
+        // Where it's installed it may run on that version now, with other panels.
+        panels::tell_of(&state, Whose::App(app)).await;
+        Ok(Json(uploaded))
+    })
+    .await
 }
 
 /// `PATCH /v1/apps/{app}`: its developer pauses or resumes it, or shares it; `404` to
@@ -186,9 +192,15 @@ pub async fn update_app(
 ) -> Result<Json<AppDto>, AppError> {
     let app = parse_id::<AppId>(&app)?;
     let Json(change) = body.map_err(json_error)?;
-    Ok(Json(
-        registry::update(&state.pool, session.user.id, app, &change).await?,
-    ))
+    to_the_end(async move {
+        let (updated, stopped_or_started) =
+            registry::update(&state.pool, session.user.id, app, &change).await?;
+        if stopped_or_started {
+            panels::tell_of(&state, Whose::App(app)).await;
+        }
+        Ok(Json(updated))
+    })
+    .await
 }
 
 pub async fn delete_app(
@@ -210,8 +222,13 @@ pub async fn set_killed(
     let app = parse_id::<AppId>(&app)?;
     let Json(req) = body.map_err(json_error)?;
     require_instance_admin(&state, &session).await?;
-    registry::set_killed(&state.pool, session.user.id, app, req.killed).await?;
-    Ok(StatusCode::NO_CONTENT)
+    to_the_end(async move {
+        if registry::set_killed(&state.pool, session.user.id, app, req.killed).await? {
+            panels::tell_of(&state, Whose::App(app)).await;
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }
 
 pub async fn install(
@@ -264,9 +281,14 @@ pub async fn approve(
 ) -> Result<Json<InstallationDto>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     let Json(approval) = body.map_err(json_error)?;
-    Ok(Json(
-        installs::approve_upgrade(&state.pool, session.user.id, installation, &approval).await?,
-    ))
+    to_the_end(async move {
+        let actor = session.user.id;
+        let approved =
+            installs::approve_upgrade(&state.pool, actor, installation, &approval).await?;
+        panels::tell_of(&state, Whose::Installation(installation)).await;
+        Ok(Json(approved))
+    })
+    .await
 }
 
 pub async fn disable(
@@ -292,11 +314,14 @@ async fn set_enabled(
     enabled: bool,
 ) -> Result<Json<InstallationDto>, AppError> {
     let id = parse_id::<InstallationId>(installation)?;
+    // Each time has every app in its channels ask again.
+    state.limit_change(session.user.id)?;
     to_the_end(async move {
         let (installation, changed) =
             installs::set_enabled(&state.pool, session.user.id, id, enabled).await?;
         if changed {
             state.members_changed(installation.workspace_id);
+            panels::tell_of(&state, Whose::Installation(id)).await;
         }
         Ok(Json(installation))
     })
@@ -309,8 +334,17 @@ pub async fn rotate_token(
     Path(installation): Path<String>,
 ) -> Result<Json<BotTokenResponse>, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
-    let token = installs::rotate_token(&state.pool, session.user.id, installation).await?;
-    Ok(Json(BotTokenResponse { token }))
+    to_the_end(async move {
+        let (token, another_holder) =
+            installs::rotate_token(&state.pool, session.user.id, installation).await?;
+        // The bot is kept out with whoever holds its token: it may be in other channels now.
+        if let Some(workspace) = another_holder {
+            state.members_changed(workspace);
+            panels::tell_of(&state, Whose::Installation(installation)).await;
+        }
+        Ok(Json(BotTokenResponse { token }))
+    })
+    .await
 }
 
 pub async fn uninstall(
@@ -320,11 +354,12 @@ pub async fn uninstall(
 ) -> Result<StatusCode, AppError> {
     let installation = parse_id::<InstallationId>(&installation)?;
     to_the_end(async move {
-        let (workspace, bot) =
+        let (workspace, bot, panels) =
             installs::uninstall(&state.pool, session.user.id, installation).await?;
         // Like removing a member: anything the bot had open loses what it could read.
         state.access_changed(&[bot]).await;
         state.members_changed(workspace);
+        panels::tell_gone(&state, panels, PanelGone::Stopped);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -620,7 +655,7 @@ pub async fn bot_set_panel(
     api::count(&state, &bot, Use::Panel)?;
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(body) = Json::from_request(req, &state).await.map_err(json_error)?;
-    panels::set(&state, &bot, channel, &panel, &body)
+    to_the_end(async move { panels::set(&state, &bot, channel, &panel, &body).await })
         .await
         .map(Json)
 }
@@ -633,7 +668,9 @@ pub async fn bot_clear_panel(
 ) -> Result<Json<ClearPanelResponse>, AppError> {
     api::count(&state, &bot, Use::Panel)?;
     let channel = parse_id::<ChannelId>(&channel)?;
-    panels::clear(&state, &bot, channel, &panel).await.map(Json)
+    to_the_end(async move { panels::clear(&state, &bot, channel, &panel).await })
+        .await
+        .map(Json)
 }
 
 /// `GET /v1/bot/storage/{key}`: what the bot keeps there.
@@ -712,7 +749,9 @@ pub async fn add_panel(
 ) -> Result<(StatusCode, Json<PanelDto>), AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
     let Json(req) = body.map_err(json_error)?;
-    let added = panels::add(&state, session.user.id, channel, req).await?;
+    state.limit_change(session.user.id)?;
+    let actor = session.user.id;
+    let added = to_the_end(async move { panels::add(&state, actor, channel, req).await }).await?;
     Ok((StatusCode::CREATED, Json(added)))
 }
 
@@ -732,7 +771,8 @@ pub async fn panel_page(
     let channel = parse_id::<ChannelId>(&channel)?;
     let panel = (parse_id::<InstallationId>(&installation)?, panel.as_str());
     let Query(has) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
-    panels::page(&state, session.user.id, channel, panel, has.rev)
+    let reader = (session.user.id, session.session_id);
+    panels::page(&state, reader, channel, panel, has.rev)
         .await
         .map(Json)
 }
@@ -745,11 +785,15 @@ pub async fn change_panel(
     body: Result<Json<ChangePanelRequest>, JsonRejection>,
 ) -> Result<Json<PanelDto>, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
-    let panel = (parse_id::<InstallationId>(&installation)?, panel.as_str());
+    let installation = parse_id::<InstallationId>(&installation)?;
     let Json(req) = body.map_err(json_error)?;
-    panels::change(&state, session.user.id, channel, panel, req)
-        .await
-        .map(Json)
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(
+        async move { panels::change(&state, actor, channel, (installation, &panel), req).await },
+    )
+    .await
+    .map(Json)
 }
 
 /// `DELETE /v1/channels/{id}/panels/{installation}/{panel_id}`: take it out.
@@ -759,7 +803,12 @@ pub async fn remove_panel(
     Path((channel, installation, panel)): Path<(String, String, String)>,
 ) -> Result<StatusCode, AppError> {
     let channel = parse_id::<ChannelId>(&channel)?;
-    let panel = (parse_id::<InstallationId>(&installation)?, panel.as_str());
-    panels::remove(&state, session.user.id, channel, panel).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let installation = parse_id::<InstallationId>(&installation)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move {
+        panels::remove(&state, actor, channel, (installation, &panel)).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
 }

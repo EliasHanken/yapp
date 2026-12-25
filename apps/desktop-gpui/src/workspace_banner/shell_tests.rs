@@ -3,10 +3,10 @@
 use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, point, size};
 use yapp_client_core::LooksShown;
 use yapp_domain::Role;
+use yapp_rendition::samples::png;
 
 use super::*;
 use crate::avatar::look_banner::KEPT;
-use crate::avatar::rendition::tests::png;
 use crate::shell_fixture::{Opened, open, workspace};
 
 /// `many` workspaces with a channel each, whose banner is what `of` says.

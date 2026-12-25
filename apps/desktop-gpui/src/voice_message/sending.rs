@@ -161,7 +161,7 @@ impl Shell {
     fn upload_voice_message(
         &mut self,
         cx: &mut Context<Self>,
-    ) -> Option<tokio::task::JoinHandle<Result<(), ClientError>>> {
+    ) -> Option<crate::job::Answer<Result<(), ClientError>>> {
         if self.is_offline() {
             self.voice_message_back(cx, |this, at, _| this.show_problem_in(at, OFFLINE));
             return None;

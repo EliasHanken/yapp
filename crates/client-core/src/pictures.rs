@@ -262,7 +262,7 @@ mod tests {
         let hold = PictureHold::default();
         let other = hold.clone();
         let began = tokio::time::Instant::now();
-        let waiting = tokio::spawn(async move { other.wait(LONG).await });
+        let waiting = crate::spawning::spawn(async move { other.wait(LONG).await });
         tokio::task::yield_now().await;
         assert!(hold.take_back());
         assert!(!waiting.await.unwrap());

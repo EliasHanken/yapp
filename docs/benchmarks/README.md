@@ -157,4 +157,22 @@ cache side of each switch per channel without a window, where frames can't run
 (`notes/switch-general.md`). `--example thread_probe` does the same for opening a
 thread (fixture v2), and `-p yapp-fixtures --example search_probe` times local search.
 
+### Drawing without a window
+
+`--mode scroll` and `switch` need the front of an unlocked screen, and there a frame waits
+for the display: one that takes twice as long looks the same until it's late. To compare two
+builds, count what a frame costs the processor instead:
+
+```sh
+cargo build --profile dist -p yapp-desktop --example drawing --features drawing-bench
+/usr/bin/time -l target/dist/examples/drawing <fixture copy>   # -v on Linux
+```
+
+It lays out and paints the whole chat 1,200 times while scrolling, 1,200 times standing
+still and through 200 channel switches, then makes 50 profile pictures small, and prints the
+middle, 95th percentile and slowest of each. Nothing is shown, and what the graphics card
+does isn't in it (`apps/desktop-gpui/src/drawing_bench.rs`). On a Mac, `time -l` adds the
+instructions, which hardly move with what else the computer is doing; the times do, so run
+the builds in turns, each on a fresh copy of the fixture.
+
 The CPU unit was checked by hand: a busy loop reads about 100% of one core.

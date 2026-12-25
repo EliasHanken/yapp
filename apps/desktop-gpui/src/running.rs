@@ -140,7 +140,7 @@ pub struct RunPanel {
     /// The window: which page is shown, and the field that finds one.
     frame: Frame<RunPage>,
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     me: UserId,
     target: RunTarget,
@@ -249,7 +249,7 @@ impl RunPanel {
     }
 
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         target: RunTarget,

@@ -101,7 +101,7 @@ struct Inside {
 
 pub(crate) struct EventsPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     /// `None` until the list was read once.
@@ -137,7 +137,7 @@ impl Focusable for EventsPage {
 
 impl EventsPage {
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -910,7 +910,7 @@ mod tests {
     fn open(cx: &mut TestAppContext, all: Vec<Listed>) -> Fx<'_> {
         cx.update(crate::keys::bind_keys);
         let (rt, client, dir) = offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (page, cx) = cx.add_window_view(|window, cx| {
             let mut page = EventsPage::new(handle, client, Theme::load(true), cx);
             page.show(Some(all), HashSet::new(), true, cx);

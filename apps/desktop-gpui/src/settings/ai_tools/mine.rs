@@ -113,7 +113,7 @@ pub fn new_token(form: &TokenForm<'_>) -> Result<CreateAiTokenRequest, String> {
 
 pub struct AiToolsPage {
     pub(in crate::settings) theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     pub(in crate::settings) tz: TimeZone,
     /// Your tokens, and the workspaces where you may make one.
@@ -166,7 +166,7 @@ pub struct AiToolsPage {
 impl AiToolsPage {
     /// The page. Nothing is fetched until [`Self::reload`].
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,

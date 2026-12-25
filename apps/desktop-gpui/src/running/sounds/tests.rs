@@ -112,7 +112,7 @@ fn adds() -> Standing {
 fn page(cx: &mut TestAppContext, me: Standing) -> Page<'_> {
     cx.update(crate::keys::bind_keys);
     let (rt, client, dir) = crate::form::testing::offline_client();
-    let (handle, theirs) = (rt.handle().clone(), client.clone());
+    let (handle, theirs) = (crate::job::Jobs::on(rt.handle()), client.clone());
     let (around, cx) = cx.add_window_view(|_, cx| Around {
         page: cx.new(|cx| {
             let here = (WorkspaceId::new(), "Gamers".into());

@@ -20,7 +20,7 @@ mod read;
 mod scope;
 
 pub use error::{FieldError, ManifestErrors, Problem};
-pub use names::ManifestId;
+pub use names::{ManifestId, is_name};
 pub use scope::{EventType, Scope};
 
 /// The manifest format this crate reads (the `manifest` field).

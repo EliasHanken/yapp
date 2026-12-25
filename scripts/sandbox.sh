@@ -7,6 +7,10 @@
 #   scripts/sandbox.sh up [user]     build, start the server, seed, open the app as
 #                                    user (alice, bob or carol; default alice)
 #   scripts/sandbox.sh app [user]    rebuild the app and (re)open it as user
+#   scripts/sandbox.sh serve         all of `up` but the app: nothing opens on screen
+#   scripts/sandbox.sh look <steps> <folder> [user]
+#                                    do what a file of steps says in the app without a
+#                                    window, and leave its pictures in the folder
 #   scripts/sandbox.sh panels        add made-up panels to look at: #panels,
 #                                    #panels-without-a-page and the private
 #                                    #panels-to-add, and the bot that answers Game
@@ -35,8 +39,14 @@ dir="target/sandbox"
 # shellcheck source=scripts/lib/throwaway.sh
 source scripts/lib/throwaway.sh
 
-open_as() {
-  case "$1" in alice | bob | carol) open_app "$1" ;; *) fail "user is alice, bob or carol" ;; esac
+is_someone() { case "$1" in alice | bob | carol) ;; *) fail "user is alice, bob or carol" ;; esac; }
+
+serve() {
+  make_database
+  # shellcheck disable=SC2119 # nothing beside what every throwaway has
+  start_server
+  target/debug/yapp-server seed --profile demo >/dev/null
+  echo "sandbox: server on $server, database $db (log $dir/server.log)"
 }
 
 start_panels_bot() {
@@ -46,17 +56,23 @@ start_panels_bot() {
 
 case "${1:-}" in
   up)
+    is_someone "${2:-alice}"
     cargo build -q -p yapp-server -p yapp-cli -p yapp-gpui
-    make_database
-    # shellcheck disable=SC2119 # nothing beside what every throwaway has
-    start_server
-    target/debug/yapp-server seed --profile demo >/dev/null
-    echo "sandbox: server on $server, database $db (log $dir/server.log)"
-    open_as "${2:-alice}"
+    serve
+    open_app "${2:-alice}"
+    ;;
+  serve)
+    cargo build -q -p yapp-server -p yapp-cli
+    serve
     ;;
   app)
+    is_someone "${2:-alice}"
     cargo build -q -p yapp-gpui
-    open_as "${2:-alice}"
+    open_app "${2:-alice}"
+    ;;
+  look)
+    is_someone "${4:-alice}"
+    look "${2:-}" "${3:-}" "${4:-alice}"
     ;;
   panels)
     cargo build -q -p yapp-lab

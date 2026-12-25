@@ -19,7 +19,9 @@ mod blocks;
 mod calls;
 mod direct;
 mod friends;
+mod moves;
 mod rooms;
+mod some;
 mod sounds;
 mod terminals;
 mod turns;
@@ -48,6 +50,7 @@ pub type EncodedFrame = Utf8Bytes;
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
+pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
 pub use voice::{
@@ -142,6 +145,8 @@ struct Conn {
     passkeys: bool,
     /// Negotiated `events.v1`.
     events: bool,
+    /// Negotiated `panels.v1`.
+    panels: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
@@ -183,6 +188,8 @@ pub enum Audience {
     Passkeys,
     /// Only connections that negotiated `events.v1`: `event.changed` and `events.changed`.
     Events,
+    /// Only connections that negotiated `panels.v1`: `panels.changed` and `panel.changed`.
+    Panels,
 }
 
 impl Audience {
@@ -209,6 +216,7 @@ impl Audience {
             Audience::Soundboard => conn.soundboard,
             Audience::Passkeys => conn.passkeys,
             Audience::Events => conn.events,
+            Audience::Panels => conn.panels,
         }
     }
 }
@@ -256,6 +264,7 @@ pub struct Registration {
     pub wants_asides: bool,
     pub wants_passkeys: bool,
     pub wants_events: bool,
+    pub wants_panels: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -483,6 +492,8 @@ pub struct Hub {
     seat_changes: std::sync::Mutex<Option<SeatChanges>>,
     /// Told of every call in a conversation that ends, when someone listens.
     call_ends: std::sync::Mutex<Option<mpsc::UnboundedSender<CallEnded>>>,
+    /// Told of everyone whose channels may have changed, when someone listens.
+    access_moves: std::sync::Mutex<Option<mpsc::UnboundedSender<AccessMoved>>>,
 }
 
 impl Hub {
@@ -496,6 +507,7 @@ impl Hub {
             next_aside_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
+            access_moves: Default::default(),
         }
     }
 
@@ -544,6 +556,7 @@ impl Hub {
             wants_asides,
             wants_passkeys,
             wants_events,
+            wants_panels,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -571,6 +584,7 @@ impl Hub {
             asides: wants_asides,
             passkeys: wants_passkeys,
             events: wants_events,
+            panels: wants_panels,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();
@@ -897,6 +911,7 @@ impl Hub {
     /// The workspaces or channels `users` can see changed: their devices refetch them and
     /// reconnect, which also updates what they are subscribed to.
     pub fn access_changed(&self, users: &[UserId]) {
+        self.access_moved(users, None);
         let now = Instant::now();
         let mut inner = self.write();
         inner
@@ -928,6 +943,7 @@ impl Hub {
         let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
             return self.access_changed(users);
         };
+        self.access_moved(users, Some(gained));
         let mut inner = self.write();
         inner
             .access_changed

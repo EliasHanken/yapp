@@ -13,7 +13,7 @@ echo "==> libwebrtc"; scripts/libwebrtc.sh >/dev/null   # fetched once, SHA-256 
 echo "==> deployment"; deployment/hetzner/check.sh
 echo "==> packaging"; packaging/check.sh   # release files, offline (dry run on macOS)
 echo "==> fmt";    cargo fmt --all --check
-echo "==> clippy"; cargo clippy --workspace --all-targets -- -D warnings
+echo "==> clippy"; cargo clippy --workspace --all-targets --features yapp-desktop/drawing-bench -- -D warnings
 echo "==> deny";   cargo deny check
 echo "==> test";   cargo test --workspace
 echo "check.sh: all passed"

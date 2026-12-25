@@ -76,7 +76,7 @@ pub(super) struct VideoPage {
 
 impl VideoPage {
     pub(super) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         cx: &mut Context<Self>,
@@ -266,7 +266,7 @@ mod tests {
     #[gpui::test]
     fn without_a_camera_only_others_cameras_are_a_choice(cx: &mut TestAppContext) {
         let (rt, client, _dir) = offline_client();
-        let (handle, shown) = (rt.handle().clone(), client.clone());
+        let (handle, shown) = (crate::job::Jobs::on(rt.handle()), client.clone());
         let (page, cx) =
             cx.add_window_view(move |_, cx| VideoPage::new(handle, shown, Theme::load(true), cx));
         let tree = a11y_tree::tree(cx);

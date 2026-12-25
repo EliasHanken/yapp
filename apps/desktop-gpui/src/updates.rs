@@ -420,7 +420,7 @@ impl Updates {
 
 /// Start the updater for the whole app, on `rt`, keeping its files under `data_dir`.
 /// A build without an update source gets an `Updates` that says so.
-pub(crate) fn start(rt: &tokio::runtime::Handle, data_dir: &Path, cx: &mut App) {
+pub(crate) fn start(rt: &crate::job::Jobs, data_dir: &Path, cx: &mut App) {
     #[cfg(debug_assertions)]
     match crate::dev_update::status(std::env::var(crate::dev_update::VAR).ok().as_deref()) {
         Ok(None) => {}

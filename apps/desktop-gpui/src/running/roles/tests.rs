@@ -72,7 +72,7 @@ fn shown_at<'a>(cx: &'a mut TestAppContext, standing: Standing, origin: &str) ->
     let (cache, origin) = (dir.path().join("c.sqlite3"), origin.parse().unwrap());
     let client = ClientHandle::open_offline_at(&cache, UserId::new(), origin).unwrap();
     client.pretend_roles();
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let helper = a_role("Helper", &[Switch::TimeOut, Switch::HandleReports]);
     let id = helper.id;
     let mut roles = built_ins();

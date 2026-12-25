@@ -425,6 +425,24 @@ pub async fn panel(
     enqueue(conn, &to, Some(channel), None, &event).await
 }
 
+/// Hold the app of `installation` until the transaction ends, before storing something of the
+/// installation's and an event for it, which hold both. An upload takes the app first too,
+/// then where it's installed ([`super::installs::offer_version`]): the other way round, the
+/// two would wait for each other.
+pub async fn hold_app(
+    conn: &mut PgConnection,
+    installation: InstallationId,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "SELECT 1 FROM apps a JOIN app_installations i ON i.app_id = a.id WHERE i.id = $1 \
+         FOR KEY SHARE OF a",
+    )
+    .bind(installation.as_uuid())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// The installation an interaction goes to.
 #[derive(Debug, Clone, Copy)]
 pub struct Interacted {

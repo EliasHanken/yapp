@@ -114,7 +114,7 @@ struct Here {
 
 pub(crate) struct RolesPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     me: UserId,
     workspace: WorkspaceId,
@@ -158,7 +158,7 @@ pub(crate) struct RolesPage {
 impl RolesPage {
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub(crate) fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: WorkspaceId,

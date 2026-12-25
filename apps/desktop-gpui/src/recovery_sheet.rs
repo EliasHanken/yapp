@@ -79,7 +79,7 @@ impl HeldCodes {
 }
 
 pub struct RecoverySheet {
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     theme: Theme,
     codes: HeldCodes,
@@ -106,7 +106,7 @@ impl RecoverySheet {
     pub fn new(
         codes: RecoveryCodes,
         client: ClientHandle,
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> RecoverySheet {

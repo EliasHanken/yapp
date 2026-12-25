@@ -28,7 +28,7 @@ use crate::ui::problem::problem;
 pub struct CodesStepDone;
 
 pub struct CodesStep {
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     theme: Theme,
     password: Entity<TextInput>,
@@ -95,7 +95,7 @@ fn after_sheet(done: CodesDone) -> Option<String> {
 
 impl CodesStep {
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -239,7 +239,7 @@ mod tests {
     #[gpui::test]
     fn codes_that_ran_out_leave_you_in_the_password_box(cx: &mut gpui::TestAppContext) {
         let (rt, client, _dir) = form::testing::offline_client();
-        let handle = rt.handle().clone();
+        let handle = crate::job::Jobs::on(rt.handle());
         let (step, cx) =
             cx.add_window_view(|window, cx| CodesStep::new(handle, client, window, cx));
         cx.update(|window, cx| {

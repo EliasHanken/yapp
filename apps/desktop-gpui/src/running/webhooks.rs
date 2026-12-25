@@ -43,7 +43,7 @@ impl EventEmitter<WebhooksEvent> for WebhooksPage {}
 
 pub struct WebhooksPage {
     theme: Theme,
-    rt: tokio::runtime::Handle,
+    rt: crate::job::Jobs,
     client: ClientHandle,
     tz: TimeZone,
     workspace: WorkspaceId,
@@ -125,7 +125,7 @@ impl WebhooksPage {
 
     /// The page for `workspace`. Nothing is fetched until it's shown ([`Self::reload`]).
     pub fn new(
-        rt: tokio::runtime::Handle,
+        rt: crate::job::Jobs,
         client: ClientHandle,
         theme: Theme,
         workspace: (WorkspaceId, String),

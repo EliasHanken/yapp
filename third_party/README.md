@@ -80,7 +80,9 @@ webrtc-sys (C++ glue and its cxx bridges):
 - `peer_connection.{rs,cpp}`: `RtcConfiguration::audio_jitter_buffer_fast_accelerate`,
   passed to libwebrtc's RTCConfiguration field of that name (NetEq time-stretches
   harder when far over its target). Off unless set; our calls set it while the tuning
-  above is on.
+  above is on. And `RtcConfiguration::max_bundle` (`bundle_policy`, max-bundle): each
+  address is found and listed once, not once for each of a call's eight sections, of which
+  LiveKit (1.14) refuses an offer with too many. Off unless set; our calls set it.
 
 libwebrtc (safe Rust API):
 - `native::capture_processing`: `CaptureProcessor` (the trait) and
@@ -93,8 +95,8 @@ libwebrtc (safe Rust API):
 - `native::playout_source`: `PlayoutSource` (the trait), `PlayoutSourceSlot` (`set`,
   `clear`; from `PeerConnectionFactoryExt::playout_source()`) and `PlayoutMix`.
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
-- `RtcConfiguration::audio_jitter_buffer_fast_accelerate` (default false, as
-  upstream) and `PeerConnectionFactoryExt::field_trial(key)`.
+- `RtcConfiguration::audio_jitter_buffer_fast_accelerate` and `max_bundle` (default
+  false, as upstream), and `PeerConnectionFactoryExt::field_trial(key)`.
 
 Nothing changes for code that doesn't use these: an empty slot, or a track without a
 playout processor, leaves audio as it is unless `OnlyProcessed` is held.

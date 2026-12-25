@@ -38,7 +38,7 @@ fn open_kept(cx: &mut TestAppContext, kept: FriendsResponse) -> Opened<'_> {
     let (rt, client, dir) = offline_client_with(move |cache| async move {
         cache.store_friends(Some(&kept)).await.expect("kept");
     });
-    let handle = rt.handle().clone();
+    let handle = crate::job::Jobs::on(rt.handle());
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(handle, client, false, None, Rc::default(), window, cx)
     });
