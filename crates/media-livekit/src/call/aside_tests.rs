@@ -228,6 +228,10 @@ impl Listener {
             even_voices: false,
         });
     }
+
+    async fn hangs_up(self) {
+        Box::new(self.placed.call).hang_up().await;
+    }
 }
 
 fn second_tracks(you: &Placed) -> usize {
@@ -329,6 +333,21 @@ struct Scene {
     eve: Eve,
     /// What the call was told last.
     wish: Wish,
+    ended: Ended,
+}
+
+/// Whether everyone in a scene left the call. A call that's only dropped stays in its room,
+/// and all the tests share one process: its connection and what it plays would go on beside
+/// every test after it, on the few threads and the one mixer all calls have together.
+#[derive(Default)]
+struct Ended(bool);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        // A test that fails says why itself.
+        let failing = std::thread::panicking();
+        assert!(self.0 || failing, "a scene is over with `ends`");
+    }
 }
 
 impl Scene {
@@ -371,6 +390,7 @@ impl Scene {
             listeners,
             eve,
             wish: Wish::default(),
+            ended: Ended::default(),
         };
         let since = Instant::now();
         for (who, heard) in scene.all() {
@@ -510,6 +530,16 @@ impl Scene {
         });
     }
 
+    /// Everyone leaves the call, before the turn is another test's.
+    async fn ends(mut self) {
+        for one in self.listeners.drain(..) {
+            one.hangs_up().await;
+        }
+        self.eve.room.close().await.ok();
+        Box::new(self.you.call).hang_up().await;
+        self.ended.0 = true;
+    }
+
     /// Fails if anyone heard something that wasn't for them.
     fn no_leaks(&self) {
         for (who, name) in self.names() {
@@ -570,6 +600,7 @@ async fn those_you_chose_hear_you_and_nobody_else_does() {
     scene.no_leaks();
     let given = scene.eve.given.lock().unwrap().clone();
     assert!(given.is_empty(), "Eve got not even its silence: {given:?}");
+    scene.ends().await;
 }
 
 /// Someone who isn't there in time isn't answered by the room.
@@ -600,6 +631,7 @@ async fn with_nobody_to_hear_it_nobody_does() {
         );
     }
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// Whoever is taken off hears no more from then on, with any app and however late the media
@@ -636,6 +668,7 @@ async fn whoever_is_taken_off_hears_no_more_however_late_the_media_server_learns
     scene.let_go().await;
     tokio::time::sleep(ON_ITS_WAY).await;
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// Everything you send goes by the list: who comes later has your voice all the same, and
@@ -673,6 +706,7 @@ async fn whoever_comes_later_hears_you_too_and_gets_nothing_else() {
     assert!(fay.heard.comes(Instant::now(), false).await.is_some());
     scene.listeners.push(fay);
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// Someone who isn't told that it's for them doesn't hear it, whatever LiveKit would hand
@@ -709,6 +743,7 @@ async fn an_app_plays_it_only_while_its_said_to_be_for_you() {
     told(true);
     let from = Instant::now() + ON_ITS_WAY;
     assert!(scene.heard("Cem").comes(from, true).await.is_some());
+    scene.ends().await;
 }
 
 /// The list is made anew, the second track too after a full one, and you go on talking with
@@ -748,6 +783,7 @@ async fn after_a_reconnect_with_the_key_down_they_hear_you_again() {
         tokio::time::sleep(ON_ITS_WAY).await;
     }
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// Your own mute has nothing to do with it: they hear you, and the room doesn't after.
@@ -778,6 +814,7 @@ async fn muted_you_can_talk_aside_and_are_muted_after() {
     }
     eprintln!("he heard you after {late:?}");
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// The SDK says what it does with a track of yours by its source alone, which both have.
@@ -821,6 +858,7 @@ async fn bringing_the_microphone_back_leaves_the_second_track_alone_and_shut_off
     }
     assert_eq!(seconds(&scene), before);
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// The media server lets you speak no more: it takes both out, and so does the app.
@@ -849,6 +887,7 @@ async fn who_may_not_speak_any_more_doesnt_talk_aside_either() {
         "allowed again"
     );
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// Two reconnects so close together that the SDK sends your ordinary microphone over a
@@ -888,6 +927,7 @@ async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after(
         }
     }
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// The media server was never told of your microphone in this connection: it gives it the
@@ -930,6 +970,7 @@ async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses
             assert!(heard.comes(since, false).await.is_some(), "{who}");
         }
         keeper.abort();
+        scene.ends().await;
     }
 }
 
@@ -978,6 +1019,7 @@ async fn sounds_that_were_never_sent_leave_no_place_to_take() {
     }
     scene.no_leaks();
     assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
+    scene.ends().await;
 }
 
 /// What a share gives that's silent: not even silence.
@@ -1013,6 +1055,7 @@ async fn whoever_doesnt_take_it_isnt_waited_for_once_you_talk() {
     assert!(heard.is_some(), "whoever comes late gets the rest");
     scene.let_go().await;
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// The microphone has the place of what's for a few, and a share's sound comes before that's
@@ -1038,6 +1081,7 @@ async fn a_share_that_comes_during_the_trial_doesnt_cost_the_room_your_voice() {
     scene.let_go().await;
     scene.no_leaks();
     keeper.abort();
+    scene.ends().await;
 }
 
 /// The same, and the microphone goes just after it was given the place: then the place is
@@ -1077,6 +1121,7 @@ async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
     scene.no_leaks();
     assert!(heard.iter().all(Option::is_some), "Bo: {heard:?}");
     keeper.abort();
+    scene.ends().await;
 }
 
 /// Deafened while you talk to them, and no more once you choose them again.
@@ -1099,6 +1144,7 @@ async fn who_was_deafened_when_you_chose_someone_else_hears_you_the_next_time() 
     let hears = scene.heard("Cem").comes(from, true).await;
     assert!(hears.is_some(), "{:?}", scene.listeners[1].gets().await);
     scene.no_leaks();
+    scene.ends().await;
 }
 
 /// A changed app keeps its usual microphone from someone. Theirs can say that they don't
@@ -1139,4 +1185,5 @@ async fn who_is_kept_from_hearing_you_is_told_so() {
     assert!(matches!(voice(cem).await, unheard::Voice::Here(_)));
     cem.deafen(true);
     assert_eq!(voice(cem).await, unheard::Voice::Muted);
+    scene.ends().await;
 }

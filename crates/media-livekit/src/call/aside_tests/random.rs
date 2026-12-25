@@ -314,4 +314,9 @@ async fn whatever_happens_nobody_overhears_you() {
     let words = run.scene.said.words.lock().unwrap().len();
     let heard = run.scene.words_heard().len();
     eprintln!("{words} words were said to a few, who heard {heard}, and nobody else heard one");
+    // Those who left stayed in the room, to hear what wasn't for them.
+    for one in run.gone {
+        one.hangs_up().await;
+    }
+    run.scene.ends().await;
 }
