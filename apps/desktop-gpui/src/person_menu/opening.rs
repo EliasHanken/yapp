@@ -39,6 +39,8 @@ pub(crate) enum MenuPlace {
     ThreadAuthor,
     /// Their tile or face on a call's stage.
     Stage(UserId),
+    /// Their share, while you watch it: its tile on the stage, or its own button enlarged.
+    Share(UserId),
 }
 
 impl MenuPlace {
@@ -49,7 +51,7 @@ impl MenuPlace {
             MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
-            MenuPlace::Stage(_) => Some(Part::Shell),
+            MenuPlace::Stage(_) | MenuPlace::Share(_) => Some(Part::Shell),
         }
     }
 }
@@ -216,6 +218,12 @@ impl Shell {
             self.client.set_person_volume(target.user.id, volume);
             return;
         }
+        if let MenuEvent::Chose(PersonAction::ShareVolume(volume)) = event
+            && let Some(target) = self.person_menu.target()
+        {
+            self.client.set_share_volume(target.user.id, volume);
+            return;
+        }
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
@@ -266,7 +274,7 @@ impl Shell {
                 self.client.set_person_volume(user.id, volume);
             }
             // Handled above.
-            PersonAction::Volume(_) => {}
+            PersonAction::Volume(_) | PersonAction::ShareVolume(_) => {}
             PersonAction::SetRole(_)
             | PersonAction::TimeOut
             | PersonAction::Remove
@@ -356,6 +364,7 @@ impl Shell {
                 root.is_none_or(|root| root.deleted)
             }
             Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
+            Some(MenuPlace::Share(user)) => !self.client.watched_shares().contains(&user),
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -459,6 +468,10 @@ impl Shell {
             actions.push(volume);
             // Not beside Join: you don't hear them yet, and the slider goes to nothing.
             actions.extend(talk.join.is_none().then_some(mute));
+        }
+        if self.client.watched_shares().contains(&user.id) {
+            let volume = self.client.share_volume(user.id);
+            actions.push(PersonAction::ShareVolume(volume));
         }
         actions.extend(self.sounds_action(user.id));
         let guest = self.guest(user.id);

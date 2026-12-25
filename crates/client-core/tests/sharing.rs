@@ -555,10 +555,7 @@ async fn the_app_learns_what_this_device_can_share_from_its_engine(pool: PgPool)
     let engine = Arc::new(FakeEngine::default());
     let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
     assert_eq!(alice.share_support().picking, SharePicking::List);
-    assert!(
-        !alice.share_support().system_audio,
-        "not yet (M2b decision 4)"
-    );
+    assert!(!alice.share_support().system_audio, "as its engine says");
     assert_eq!(
         alice.share_sources().await,
         Ok(fake_sources()),

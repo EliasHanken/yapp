@@ -110,6 +110,7 @@ impl RunPanel {
             | PersonAction::Mention
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)
+            | PersonAction::ShareVolume(_)
             | PersonAction::MuteSounds
             | PersonAction::UnmuteSounds
             | PersonAction::Voice(_)

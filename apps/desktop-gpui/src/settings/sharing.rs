@@ -1,5 +1,5 @@
 //! Screen sharing on this device (M2b slice 3): what it can share, how you choose, and
-//! whether its sound can go along (not in a release yet, M2b decision 4). Nothing to
+//! whether its sound can go along. Nothing to
 //! set: it reports the platform's abilities as the call engine gives them.
 
 use gpui::{
@@ -10,6 +10,7 @@ use yapp_client_core::call::{SharePicking, ShareSupport};
 
 use super::{SettingsPanel, helper_text, section};
 use crate::form;
+use crate::share_sound::no_sound_here;
 
 /// The page's lines: a heading and what it says, for `support` on `os`
 /// (`std::env::consts::OS`).
@@ -29,13 +30,14 @@ pub(super) fn support_lines(support: &ShareSupport, os: &str) -> Vec<(&'static s
         (SharePicking::List, _) => "From YAPP's list of your screens and windows.".to_owned(),
     };
     let sound = match support.system_audio {
-        true => "Off with every share, until you turn it on in the bar at the top while you \
-            share. A window's is all its app plays; a whole screen's is all this computer plays, \
+        true => "Off with every share, until you turn it on: as you pick what to share where \
+            that's YAPP's own list, or in the bar at the top while you share. A window's is all its app plays; a whole screen's is all this computer plays, \
             except YAPP."
             .to_owned(),
-        false => "Not yet. The sound of what you share isn't sent; others hear your \
-            microphone as usual."
-            .to_owned(),
+        false => format!(
+            "{} Others hear your microphone as usual.",
+            no_sound_here(os)
+        ),
     };
     vec![
         (
@@ -134,9 +136,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sound_of_a_share_is_reported_as_not_there_yet_or_off_until_you_turn_it_on() {
-        let lines = support_lines(&support(SharePicking::List), "windows");
-        assert!(said(&lines, "Sound").starts_with("Not yet."), "{lines:?}");
+    fn the_sound_of_a_share_is_off_until_you_turn_it_on_or_says_why_it_cant_go_along() {
+        for (os, why) in [
+            ("linux", "on Linux yet"),
+            ("windows", "Windows 10 version 2004"),
+        ] {
+            let lines = support_lines(&support(SharePicking::List), os);
+            assert!(said(&lines, "Sound").contains(why), "{lines:?}");
+        }
         let later = ShareSupport {
             system_audio: true,
             ..support(SharePicking::List)
