@@ -53,6 +53,7 @@ This is what's on `main`. Some of it is newer than the latest download:
   Share a screen, a camera or a terminal.
   A share can have its sound.
   A call goes on while the server restarts.
+  On a Mac, a tile of it can float over your other apps.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
   you can watch as they're written. You can make your own with the AI you use, and run it from
   your computer.
@@ -75,6 +76,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | The sound of what you share | Built, not heard on a real Mac yet; a window's needs macOS 15.2 | Built, not heard on a real PC yet; needs Windows 10 version 2004 or later | Not yet |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
+| A tile of your call over other apps | Built, not tried over a real game yet | Not yet | Not yet |
 | Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Talking aside in a call | Built, not tried with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
 | Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
