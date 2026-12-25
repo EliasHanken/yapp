@@ -16,7 +16,7 @@ use yapp_media_livekit::videos::{Decoder, Frame, Player, Refused, Sound};
 
 use super::film::{Film, Source};
 use super::turns::Turns;
-use crate::voice_message::devices::{Devices, Open};
+use crate::voice_message::devices::{Devices, Open, WaitsFor};
 use crate::voice_message::patience::Patience;
 
 /// Nothing shown or heard for this long, getting it ready included, and it's given up.
@@ -143,6 +143,7 @@ pub(super) struct Playing {
     jumps: Sender<Duration>,
     muted: bool,
     waiting: Waiting,
+    devices: Devices,
     /// Runs out while nothing happens.
     patience: Patience,
     /// Where it began or last jumped to, and what runs out from then on.
@@ -175,7 +176,7 @@ impl Playing {
         let (jumps, asked) = mpsc::channel();
         let (show, pictures) = watch::channel(None);
         let thread = {
-            let shared = shared.clone();
+            let (devices, shared) = (devices.clone(), shared.clone());
             move || {
                 let _ends = EndsAnyhow(shared.clone());
                 let stage = Stage {
@@ -203,6 +204,7 @@ impl Playing {
                 thread: Some(Box::new(thread)),
                 jump: None,
             },
+            devices,
             patience: Patience::new(Instant::now()),
             from: start.from,
             in_all: Patience::new(Instant::now()),
@@ -231,10 +233,12 @@ impl Playing {
     /// far longer than the video.
     pub(super) fn mind(&mut self, now: Instant) {
         let moved = self.shared.moved.load(Ordering::Relaxed);
-        let hangs = self.patience.is_over(moved, STUCK_AFTER, now);
+        let stuck_after = self.devices.patience(WaitsFor::Speakers, STUCK_AFTER);
+        let hangs = self.patience.is_over(moved, stuck_after, now);
         let lags = self.shared.length.get().is_some_and(|length| {
             let left = length.saturating_sub(self.from);
-            self.in_all.is_over(0, left * 2 + LAGS, now)
+            let limit = self.devices.patience(WaitsFor::End, left * 2 + LAGS);
+            self.in_all.is_over(0, limit, now)
         });
         let why = match (hangs, lags) {
             (true, _) => "nothing of it came",

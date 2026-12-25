@@ -16,28 +16,25 @@ use std::time::{Duration, Instant};
 
 use yapp_media_livekit::clips::{Recorded, Recorder, recorder};
 
-use super::devices::{Devices, Open};
+use super::devices::{Devices, Open, WaitsFor};
 use super::patience::Patience;
 
 /// How often what was heard is encoded: far less than the second its queue holds.
 const TICK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 50 });
 /// A microphone that gives nothing for this long, not even silence, is stuck. Longer than
-/// a Bluetooth one takes to begin.
-#[cfg(not(test))]
-const STUCK_AFTER: Duration = Duration::from_secs(5);
+/// a Bluetooth one takes to begin. Tests needn't wait for that.
+const STUCK_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
 
 /// Given up if by then the thread hasn't done so itself: it hangs, most likely in opening
 /// the microphone. Counted anew once that has opened. Once something was recorded, it's
 /// only ended, and gets [`FINISHES_WITHIN`] to keep that.
-/// More in tests, where a slow machine may take its time to load the noise suppression.
-const HANGS_AFTER: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 6 });
+const HANGS_AFTER: Duration = Duration::from_secs(6);
 /// How long you wait after Stop when nothing was recorded yet.
 const STOPS_WITHIN: Duration = Duration::from_secs(1);
 /// And when something was, which would be lost: more than finishing it ever takes.
 const FINISHES_WITHIN: Duration = Duration::from_secs(10);
-/// A microphone that takes longer to close isn't waited for. More in tests, where a slow
-/// machine may be late to run the thread that closes it, but less than [`FINISHES_WITHIN`].
-const CLOSES_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 });
+/// A microphone that takes longer to close isn't waited for.
+const CLOSES_WITHIN: Duration = Duration::from_secs(2);
 
 /// What became of a recording.
 #[derive(Debug)]
@@ -83,6 +80,7 @@ pub(super) struct Recording {
     shared: Arc<Shared>,
     stop: Sender<()>,
     stopping: bool,
+    devices: Devices,
     patience: Patience,
     /// There until its microphone is closed, or didn't open.
     microphone: Weak<()>,
@@ -102,7 +100,7 @@ impl Recording {
         let in_use = Arc::new(());
         let microphone = Arc::downgrade(&in_use);
         let thread = {
-            let shared = shared.clone();
+            let (devices, shared) = (devices.clone(), shared.clone());
             std::thread::Builder::new()
                 .name("yapp-voice-message".into())
                 .spawn(move || {
@@ -119,6 +117,7 @@ impl Recording {
             shared,
             stop,
             stopping: false,
+            devices,
             patience: Patience::new(Instant::now()),
             microphone,
         }
@@ -148,6 +147,7 @@ impl Recording {
             1.. if finishing => FINISHES_WITHIN,
             _ => HANGS_AFTER,
         };
+        let limit = self.devices.patience(WaitsFor::Recording, limit);
         let opened = u64::from(self.shared.opened.load(Ordering::Relaxed));
         if self.patience.is_over(millis + opened, limit, now) {
             if millis > 0 && !finishing {
@@ -219,9 +219,9 @@ fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| WENT_WRONG.to_owned())
 }
 
-/// Close `microphone`, which is `in_use` until then; false if that takes too long.
-/// Elsewhere, as it may never be done.
-fn close(microphone: Open, in_use: Arc<()>) -> bool {
+/// Close `microphone`, which is `in_use` until then; false if that takes longer than
+/// `limit`. Elsewhere, as it may never be done.
+fn close(microphone: Open, in_use: Arc<()>, limit: Duration) -> bool {
     let (closed, is_closed) = mpsc::channel();
     // Without a thread for it, it's closed right here.
     let closing = std::thread::Builder::new()
@@ -231,23 +231,11 @@ fn close(microphone: Open, in_use: Arc<()>) -> bool {
             drop(in_use);
             let _ = closed.send(());
         });
-    let closed = closing.is_err() || is_closed.recv_timeout(CLOSES_WITHIN).is_ok();
+    let closed = closing.is_err() || is_closed.recv_timeout(limit).is_ok();
     if !closed {
         log::warn!("a voice message's microphone doesn't close: not waited for");
     }
     closed
-}
-
-/// How long the microphone of `devices` may give nothing. In tests, one that's stuck on
-/// purpose is given up soon, and any other never: a slow machine may stop for that long.
-fn stuck_after(#[cfg_attr(not(test), expect(unused))] devices: &Devices) -> Duration {
-    #[cfg(test)]
-    return match devices.pretend {
-        Some(super::pretend::Pretend::Stuck) => Duration::from_secs(2),
-        _ => Duration::MAX,
-    };
-    #[cfg(not(test))]
-    STUCK_AFTER
 }
 
 /// The thread: record until something ends it. `None` once nobody wants it any more.
@@ -304,12 +292,13 @@ fn run(
         (Ok(_), None) => return Some(failed("nothing listens to it".into())),
     };
     shared.opened.store(true, Ordering::Relaxed);
-    let stuck_after = stuck_after(devices);
+    let stuck_after = devices.patience(WaitsFor::FirstSound, STUCK_AFTER);
     let went_on = caught(|| go_on(&microphone, &mut recorder, stuck_after, shared, stopped));
     let end = went_on.unwrap_or_else(|why| Some(End::Failed(why)));
     // Closed before the recording is finished: nothing more is heard than was asked for.
     shared.over.store(true, Ordering::Relaxed);
-    let closed = close(microphone, in_use);
+    let closes_within = devices.patience(WaitsFor::Closing, CLOSES_WITHIN);
+    let closed = close(microphone, in_use, closes_within);
     let end = end?;
     Some(match caught(|| recorder.finish()).flatten() {
         Ok(recorded) => Outcome {
@@ -373,6 +362,10 @@ mod tests {
     use super::super::pretend::{MAY_OPEN, Pretend};
     use super::*;
 
+    /// What takes this long never ends. No test waits for it that passes, and a busy machine
+    /// may take far longer for any of this than an idle one.
+    const HANGS: Duration = Duration::from_secs(120);
+
     fn pretending(pretend: Pretend) -> Devices {
         Devices {
             input: None,
@@ -392,7 +385,7 @@ mod tests {
             if let Some(outcome) = recording.take_outcome() {
                 return outcome;
             }
-            assert!(start.elapsed() < Duration::from_secs(20), "it never ended");
+            assert!(start.elapsed() < HANGS, "it never ended");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -400,10 +393,7 @@ mod tests {
     fn wait_for(recording: &Recording, length: Duration) {
         let start = Instant::now();
         while recording.length() < length {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "it never got there"
-            );
+            assert!(start.elapsed() < HANGS, "it never got there");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -413,7 +403,7 @@ mod tests {
     fn wait_until_held_by(holders: usize, shared: &Arc<Shared>) {
         let start = Instant::now();
         while Arc::strong_count(shared) != holders {
-            assert!(start.elapsed() < Duration::from_secs(20), "{holders}");
+            assert!(start.elapsed() < HANGS, "{holders}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -476,7 +466,7 @@ mod tests {
         let running = opened.expect("a pretend microphone");
         let is_open = running.is_open();
         assert!(is_open());
-        assert!(close(Open::Pretend(running), Arc::default()));
+        assert!(close(Open::Pretend(running), Arc::default(), Duration::MAX));
         assert!(!is_open());
     }
 
@@ -557,12 +547,11 @@ mod tests {
         assert!(recorded.length >= Duration::from_millis(200));
     }
 
-    /// Its thread got no turn for that long: it ends, and what was said isn't thrown away.
+    /// It ends, and what was said isn't thrown away.
     #[test]
     fn one_that_stops_growing_ends_and_keeps_what_was_said() {
-        let mut recording = record(pretending(Pretend::Speech));
+        let mut recording = record(pretending(Pretend::Halting));
         wait_for(&recording, Duration::from_millis(300));
-        // All these looks come within the thread's next few turns.
         let start = Instant::now();
         let gave_up = (1..10_000).any(|at| {
             recording.look(start + Duration::from_millis(at * 100));
@@ -573,6 +562,28 @@ mod tests {
         assert_eq!(outcome.end, End::Failed(WENT_WRONG.into()));
         let recorded = outcome.recorded.expect("what was said");
         assert!(recorded.length >= Duration::from_millis(300));
+    }
+
+    /// However long the machine leaves its thread alone, a test's recording isn't given up:
+    /// before its first sound, while it goes on, and while it finishes.
+    #[test]
+    fn a_slow_machine_ends_no_recording_of_a_test() {
+        let mut recording = record(pretending(Pretend::Speech));
+        let start = Instant::now();
+        let mut looks = (0..).map(|at| start + Duration::from_millis(at * 100));
+        let mut a_minute = |recording: &mut Recording| {
+            for now in looks.by_ref().take(600) {
+                recording.look(now);
+            }
+        };
+        a_minute(&mut recording);
+        wait_for(&recording, Duration::from_millis(100));
+        a_minute(&mut recording);
+        recording.stop();
+        a_minute(&mut recording);
+        let outcome = outcome(&recording);
+        assert_eq!((&outcome.end, outcome.closed), (&End::Stopped, true));
+        assert!(outcome.recorded.is_some());
     }
 
     /// Also when its thread never comes back to finish it.
