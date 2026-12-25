@@ -50,7 +50,7 @@ serve() {
 }
 
 start_panels_bot() {
-  stop "$dir/panels-bot.pid" yapp-lab
+  stop "$dir/panels-bot.pid"
   start panels-bot target/debug/yapp-lab --server "$server" panels-bot
 }
 
@@ -82,7 +82,7 @@ case "${1:-}" in
   panel-goes)
     target/debug/yapp-lab --server "$server" remove-panel "${2:-Thursday}"
     ;;
-  offline) stop "$dir/server.pid" yapp-server ;;
+  offline) stop "$dir/server.pid" ;;
   online)
     # shellcheck disable=SC2119
     start_server
@@ -90,13 +90,13 @@ case "${1:-}" in
     ;;
   down)
     stop_apps
-    stop "$dir/panels-bot.pid" yapp-lab
-    stop "$dir/server.pid" yapp-server
+    stop "$dir/panels-bot.pid"
+    stop "$dir/server.pid"
     ;;
   reset)
     stop_apps
-    stop "$dir/panels-bot.pid" yapp-lab
-    stop "$dir/server.pid" yapp-server
+    stop "$dir/panels-bot.pid"
+    stop "$dir/server.pid"
     drop_database
     rm -rf "$dir"
     echo "sandbox: database $db and $dir deleted"

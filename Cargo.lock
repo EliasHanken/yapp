@@ -13042,6 +13042,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-build-line"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+]
+
+[[package]]
 name = "yapp-cli"
 version = "0.0.1"
 dependencies = [
@@ -13200,6 +13212,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-front-desk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+]
+
+[[package]]
 name = "yapp-game"
 version = "0.0.1"
 dependencies = [
@@ -13297,18 +13321,28 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "reqwest 0.13.5",
  "rustls",
  "serde",
+ "serde_json",
  "sqlx",
+ "tempfile",
  "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "toml 1.2.3+spec-1.1.0",
+ "tracing-subscriber",
  "url",
  "yapp-bot",
+ "yapp-build-line",
  "yapp-domain",
+ "yapp-front-desk",
+ "yapp-mission-control",
  "yapp-protocol",
  "yapp-server",
+ "yapp-tour",
+ "yapp-workshop",
 ]
 
 [[package]]
@@ -13395,6 +13429,17 @@ dependencies = [
  "yapp-server",
  "yapp-terminal",
  "yapp-video-file",
+]
+
+[[package]]
+name = "yapp-mission-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
 ]
 
 [[package]]
@@ -13620,6 +13665,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-tour"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+]
+
+[[package]]
 name = "yapp-update-tool"
 version = "0.0.1"
 dependencies = [
@@ -13662,6 +13720,18 @@ dependencies = [
  "serde",
  "serde_json",
  "yapp-game-package",
+]
+
+[[package]]
+name = "yapp-workshop"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
 ]
 
 [[package]]

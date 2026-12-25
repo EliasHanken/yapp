@@ -1,0 +1,128 @@
+# What people say in the showcase while somebody has it open (crates/lab/src/people.rs), a line
+# every half minute or so, each once. All made up. `cargo test -p yapp-lab` checks it.
+#
+# - `story` and `in` say where, `by` who; `answers` follow one after the other.
+# - `react` is who reacts to the first line, with what.
+# Never mira: that's whoever is looking.
+
+[[scenes]]
+story = "club"
+in = "general"
+by = "wren"
+text = "Kettle's on. Who's in?"
+answers = [{ by = "kofi", text = "Always." }, { by = "ines", text = "Two sugars, no questions." }]
+react = { bram = "🫖" }
+
+[[scenes]]
+story = "dev"
+in = "general"
+by = "hana"
+text = "There's glue on my keyboard. The letter K costs extra today."
+answers = [{ by = "teo", text = "O ay." }]
+react = { juno = "😂" }
+
+[[scenes]]
+story = "workplace"
+in = "general"
+by = "noor"
+text = "Somebody left one very nice glove at the door. Left hand, brown."
+answers = [{ by = "anselm", text = "Mine! I've been waving at people with the other one." }]
+
+[[scenes]]
+story = "club"
+in = "mossgate"
+by = "pavel"
+text = "I built a bridge to nowhere. It's nicer than most places."
+answers = [{ by = "rosa", text = "I walked it. Nowhere has a good view." }]
+react = { bram = "🌉", silas = "👀" }
+
+[[scenes]]
+story = "dev"
+in = "launch-pad"
+by = "saoirse"
+text = "Wind is down to 1 m/s. I have no more excuses."
+answers = [{ by = "emeka", text = "Then somebody take a station." }]
+react = { linnea = "🌤️" }
+
+[[scenes]]
+story = "workplace"
+in = "workshop"
+by = "caspian"
+text = "Third umbrella today. This one closes on the first try."
+answers = [{ by = "greta", text = "Now do it with one hand." }]
+react = { yusuf = "☂️" }
+
+[[scenes]]
+story = "club"
+in = "music"
+by = "silas"
+text = "Has anyone got something slow for a rainy evening?"
+answers = [
+  { by = "lumi", text = "Anything with a cello. Then turn the lights off." },
+  { by = "silas", text = "That worked frighteningly well." },
+]
+
+[[scenes]]
+story = "dev"
+in = "code"
+by = "juno"
+text = "Two hours of looking, and the fix was `<` instead of `<=`."
+answers = [{ by = "teo", text = "It always is. Have some soup." }]
+react = { linnea = "🫠", emeka = "🥣" }
+
+[[scenes]]
+story = "workplace"
+in = "design"
+by = "yusuf"
+text = "The yellow looks green next to the brick. Come and tell me I'm wrong."
+answers = [{ by = "odette", text = "You're wrong. It's glorious." }]
+
+[[scenes]]
+story = "club"
+in = "kitchen"
+by = "kofi"
+text = "Leek pie worked this time. The trick is to leave it alone."
+answers = [{ by = "tamsin", text = "Good advice for servers too." }]
+react = { wren = "🥧", ines = "😋" }
+
+[[scenes]]
+story = "dev"
+in = "workshop"
+by = "emeka"
+text = "The green lamp just saved me a walk. Best thing we built all week."
+answers = [{ by = "hana", text = "It took longer than the rocket." }]
+
+[[scenes]]
+story = "workplace"
+in = "orders"
+by = "anselm"
+text = "The harbour shop wants to know if the umbrellas float."
+answers = [
+  { by = "greta", text = "Upside down, for a while." },
+  { by = "wilma", text = "Please don't write that on the invoice." },
+]
+react = { caspian = "⛵" }
+
+[[scenes]]
+story = "club"
+in = "general"
+by = "bram"
+text = "Bridge night is filling up. Bring snacks, not just opinions."
+answers = [{ by = "pavel", text = "I can bring both." }]
+react = { lumi = "🙌" }
+
+[[scenes]]
+story = "dev"
+in = "general"
+by = "linnea"
+text = "Does anyone else hear the countdown in their sleep?"
+answers = [{ by = "saoirse", text = "Only the last three." }]
+react = { hana = "🚀" }
+
+[[scenes]]
+story = "workplace"
+in = "general"
+by = "odette"
+text = "The soup is lentil. There's more than we need, so bring a jar."
+answers = [{ by = "caspian", text = "Is a small bucket a jar?" }]
+react = { wilma = "🥣", noor = "🥣" }
