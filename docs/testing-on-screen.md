@@ -265,6 +265,7 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own; both words work together. The cameras' pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |

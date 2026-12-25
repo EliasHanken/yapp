@@ -577,15 +577,22 @@ async fn who_signs_out_or_whose_session_ends_looks_no_more(pool: PgPool) {
     assert!(r.status().is_success());
     g.hears_that_look(&mut alice, vec![ada]).await;
 
+    // He looks first: once its end is set, his session has only to connect in time.
     let again = g.c.login("bob").await;
-    sqlx::query("UPDATE sessions SET expires_at = now() + interval '2 seconds' WHERE user_id = $1")
-        .bind(bob.as_uuid())
-        .execute(&g.c.pool)
-        .await
-        .unwrap();
-    let _connected = g.follows(&again).await;
     g.sees(&again, "").await;
     g.hears_that_look(&mut alice, vec![ada, bob]).await;
+    let ends: time::OffsetDateTime = sqlx::query_scalar(
+        "UPDATE sessions SET expires_at = now() + interval '2 seconds' WHERE user_id = $1 \
+         RETURNING expires_at",
+    )
+    .bind(bob.as_uuid())
+    .fetch_one(&g.c.pool)
+    .await
+    .unwrap();
+    let _connected = g.follows(&again).await;
+    // The time to hear of it counts from the end, not from now.
+    let left = ends - time::OffsetDateTime::now_utc();
+    tokio::time::sleep(left.try_into().unwrap_or_default()).await;
     g.hears_that_look(&mut alice, vec![ada]).await;
 }
 

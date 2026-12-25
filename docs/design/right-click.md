@@ -100,6 +100,8 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
 | | Disconnect… ✅ | who may disconnect people | Asks |
 
+Your own share, while you've hidden it from yourself, stays on the stage as a grey tile. Right-click on it, or the Menu key: ✅ Show · ✅ Stop sharing, the same two as its buttons.
+
 ## Person (sidebar, member list, a message's name or avatar)
 
 Talking to them comes first, the same wherever the menu opens: Message, ✅ Call (anyone you could call from your messages with them: not yourself, an app, someone you blocked, or someone you're in a call with alone already) and ✅ Join or Switch to the voice room they're in. The People page leaves Join out, as it's not about voice. While Join shows, Mute for me waits until you hear them.

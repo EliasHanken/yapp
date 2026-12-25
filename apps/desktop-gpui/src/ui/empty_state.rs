@@ -13,7 +13,24 @@ pub fn empty_state(
     hint: Option<SharedString>,
     t: &Theme,
 ) -> Div {
-    let c = t.colors;
+    around_words()
+        .p(Theme::space(6))
+        .child(icon(glyph, 20.0, t.colors.muted))
+        .children(words(title, hint, t))
+}
+
+/// The same where there's little height, such as under a call's stage: the words alone.
+pub fn low_empty_state(
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    t: &Theme,
+) -> Div {
+    around_words()
+        .p(Theme::space(2))
+        .children(words(title, hint, t))
+}
+
+fn around_words() -> Div {
     div()
         .flex_1()
         .flex()
@@ -21,22 +38,27 @@ pub fn empty_state(
         .items_center()
         .justify_center()
         .gap(Theme::space(2))
-        .p(Theme::space(6))
-        .child(icon(glyph, 20.0, c.muted))
-        .child(
-            div()
-                .text_size(px(t.size.body))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c.soft)
-                .child(title.into()),
-        )
-        .children(hint.map(|hint| {
-            div()
-                .max_w(px(360.0))
-                .text_size(px(t.size.small))
-                .text_color(c.muted)
-                .child(hint)
-        }))
+}
+
+fn words(
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    t: &Theme,
+) -> impl Iterator<Item = Div> {
+    let c = t.colors;
+    let title = div()
+        .text_size(px(t.size.body))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c.soft)
+        .child(title.into());
+    let hint = hint.map(|hint| {
+        div()
+            .max_w(px(360.0))
+            .text_size(px(t.size.small))
+            .text_color(c.muted)
+            .child(hint)
+    });
+    std::iter::once(title).chain(hint)
 }
 
 /// Under an [`empty_state`]: what can be done about it, the main thing first. Nothing
