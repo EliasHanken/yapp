@@ -14,8 +14,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSButton, NSColor, NSEvent, NSMenu, NSResponder, NSTextField, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView, NSWindowOrderingMode,
+    NSAutoresizingMaskOptions, NSButton, NSColor, NSEvent, NSMenu, NSResponder, NSTextField,
+    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::{NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
 use objc2_web_kit::WKWebView;
@@ -245,12 +246,12 @@ impl Asking {
         let Some(window) = self.bar.window() else {
             return;
         };
-        let said: Retained<AnyObject> = Retained::into_super(Retained::into_super(
-            NSString::from_str(ANNOUNCED),
-        ));
+        let said: Retained<AnyObject> =
+            Retained::into_super(Retained::into_super(NSString::from_str(ANNOUNCED)));
         // Safety: constants and a function of AppKit's, with a window and a dictionary of text.
         unsafe {
-            let with = NSDictionary::from_retained_objects(&[NSAccessibilityAnnouncementKey], &[said]);
+            let with =
+                NSDictionary::from_retained_objects(&[NSAccessibilityAnnouncementKey], &[said]);
             NSAccessibilityPostNotificationWithUserInfo(
                 &window,
                 NSAccessibilityAnnouncementRequestedNotification,
@@ -262,7 +263,9 @@ impl Asking {
     /// Gives the bar the keys, if its window has them. Whether it has them now.
     pub fn take_keys(&self) -> bool {
         let window = self.bar.window();
-        window.is_some_and(|window| window.isKeyWindow() && window.makeFirstResponder(Some(&self.bar)))
+        window.is_some_and(|window| {
+            window.isKeyWindow() && window.makeFirstResponder(Some(&self.bar))
+        })
     }
 
     /// Presses that button, as a click does: the trial's.

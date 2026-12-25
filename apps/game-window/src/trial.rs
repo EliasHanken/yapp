@@ -83,7 +83,9 @@ fn chosen_display(named: Option<&str>) -> Result<Option<usize>, String> {
     };
     let number = named.trim().parse::<usize>().ok();
     let found = number.and_then(|number| number.checked_sub(1));
-    found.map(Some).ok_or_else(|| "TRIAL_DISPLAY isn't a display's number".into())
+    found
+        .map(Some)
+        .ok_or_else(|| "TRIAL_DISPLAY isn't a display's number".into())
 }
 
 /// `TRIAL_LOCKS_AFTER`: so many milliseconds pass before the page may load, as on a computer

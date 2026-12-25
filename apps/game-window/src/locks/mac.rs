@@ -318,9 +318,8 @@ impl Locks {
     pub fn fills_the_screen(&self) -> bool {
         // The window itself is asked too: it may fill the screen long after anybody waited
         // for it to come back.
-        let fills = |window: Retained<NSWindow>| {
-            window.styleMask().contains(NSWindowStyleMask::FullScreen)
-        };
+        let fills =
+            |window: Retained<NSWindow>| window.styleMask().contains(NSWindowStyleMask::FullScreen);
         self.fills_the_screen.get() || self.view.window().is_some_and(fills)
     }
 
@@ -339,7 +338,9 @@ impl Locks {
     pub fn keys_to_the_question(&self) -> bool {
         let asking = self.asking.borrow();
         // The trial's window never takes the keys.
-        asking.as_ref().is_some_and(|asking| self.quiet || asking.take_keys())
+        asking
+            .as_ref()
+            .is_some_and(|asking| self.quiet || asking.take_keys())
     }
 
     /// Whether the question is there, for the trial; and one of its buttons, pressed.

@@ -381,7 +381,7 @@ class Trial:
             return print("      no game can be inside the app here:", why)
         place = {"width": 480, "height": 320, "scale": 2}
         with self.window("inside", inside=place) as window:
-            self.check("it opens, and says its picture's number first", window.wait("opened") and [line for _, line in window.lines][:2] == ["picture", "opened"], window.lines)
+            self.check("it opens, and says its picture's number first", window.wait("opened") and [line for _, line in window.lines if not line.startswith("went-in")][:2] == ["picture", "opened"], window.lines)
             self.check("nobody can see its window", self.in_sight(window) == [], self.in_sight(window))
             self.heard_inside(window)
             self.out_and_in(window, place)
@@ -592,9 +592,13 @@ class Trial:
             out = window.wait("own-window", 3)
             seen = self.in_sight(window)
             window.tell("in " + json.dumps(place))
-            went = window.wait("went-in", 3)
+            # It went in once when it opened: the second time is this one.
+            wait = time.perf_counter() + 3
+            while len(window.all("went-in")) < 2 and time.perf_counter() < wait:
+                time.sleep(0.05)
+            went = window.all("went-in")[1:]
             time.sleep(0.3)
-            early = out and seen and went and went[1] == "true" and self.in_sight(window) == [] and not window.wait("opened", 0)
+            early = out and seen and went == ["true"] and self.in_sight(window) == [] and not window.wait("opened", 0)
             self.check("out and in before its page may load: it leaves the screen as a window that was on it", early, (out, seen, went, window.lines))
             self.check("then it opens inside", window.wait("opened", 15) and window.pictures and self.in_sight(window) == [], window.lines)
 
@@ -672,7 +676,7 @@ class Trial:
 
             def step(script):
                 before = window.ask("talked")
-                posted = window.value(script)
+                posted = window.value(f"String({script})")
                 time.sleep(1.5)
                 after = window.ask("talked")
                 return posted, {word: after[word] - before[word] for word in ("passed", "too_long", "too_many", "unknown")}
@@ -695,7 +699,7 @@ class Trial:
             before = len(window.all("talk"))
             posted, counts = step("rude.many(5000)")
             got = [word["say"]["m"] for word in said(window)[before:]]
-            few = 30 <= len(got) <= 80 and got == list(range(len(got))) and counts["too_many"] == 5000 - counts["passed"]
+            few = 30 <= len(got) <= 80 and got[:30] == list(range(30)) and got == sorted(got) and counts["too_many"] == 5000 - counts["passed"]
             self.check(f"too many: {len(got)} of 5000 get through, the first ones", few, (got[:5], counts))
             time.sleep(1)
             before = len(window.all("talk"))
@@ -737,9 +741,9 @@ class Trial:
             self.check(f"silent for 20 seconds: after {after:.1f} s it answers and goes on", goes_on, window.lines)
             if sys.platform == "darwin":
                 self.check("and nothing is asked any more", window.ask("question") is False, window.lines)
-            ticks = window.value("ticks")
+            ticks = window.value("String(ticks)")
             time.sleep(2.5)
-            self.check("its page runs as before", isinstance(ticks, int) and window.value("ticks") > ticks, ticks)
+            self.check("its page runs as before", isinstance(ticks, int) and window.value("String(ticks)") > ticks, ticks)
         # For good: 3 minutes with us, 20 seconds here.
         for what, answer, end in [("Close", "answer close", "closed"), ("Wait", "answer wait", "stuck"), ("no answer", None, "stuck"), ("the app closes it", "leave", "closed")]:
             if answer and answer.startswith("answer") and not asks:

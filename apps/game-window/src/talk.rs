@@ -12,7 +12,10 @@ use std::collections::VecDeque;
 use yapp_web_game::link::talk::{Heard, MAY_WAIT, Who};
 
 /// YAPP's part of the page.
-#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "no page talks there yet"))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "no page talks there yet")
+)]
 pub const SCRIPT: &str = include_str!("yapp.js");
 
 /// How much may be on its way to a page that hasn't taken it yet. More waits here, where it's
@@ -282,7 +285,11 @@ mod tests {
     fn a_line_is_handed_over_as_text_whatever_is_in_it() {
         let line = say(1, "'); alert(1); (' \u{2028} \\ </script>").to_line();
         let script = hand(&line);
-        let text = script.strip_prefix("__yapp(").unwrap().strip_suffix(')').unwrap();
+        let text = script
+            .strip_prefix("__yapp(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
         assert_eq!(serde_json::from_str::<String>(text).unwrap(), line);
         assert!(!script.contains('\n'));
     }

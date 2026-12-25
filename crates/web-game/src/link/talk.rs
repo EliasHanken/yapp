@@ -131,8 +131,14 @@ pub enum Posted {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Heard {
-    Say { from: Who, m: Message },
-    Now { from: Who, m: Message },
+    Say {
+        from: Who,
+        m: Message,
+    },
+    Now {
+        from: Who,
+        m: Message,
+    },
     /// More waited for the page than may wait: it was let go, all of it, and the page has to
     /// come in afresh.
     Missed,
@@ -246,7 +252,9 @@ fn read<'a, T: Deserialize<'a> + Serialize>(text: &'a str, longest: usize) -> Re
         return Err(Refused::Unknown);
     }
     let word: T = serde_json::from_str(text).map_err(|_| Refused::Unknown)?;
-    (line(&word) == text).then_some(word).ok_or(Refused::Unknown)
+    (line(&word) == text)
+        .then_some(word)
+        .ok_or(Refused::Unknown)
 }
 
 fn line(said: &impl Serialize) -> String {
@@ -291,7 +299,9 @@ impl Allowance {
 
     /// Whether one more of `bytes` may pass at `now`. One that may not takes nothing.
     pub fn take(&mut self, bytes: usize, now: Instant) -> bool {
-        let since = self.at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let since = self
+            .at
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         let (since, bytes) = (since.as_secs_f64(), bytes as f64);
         self.at = Some(now);
         let gathered = |had: f64, a_second: f64| (had + since * a_second).min(self.room * a_second);
@@ -571,7 +581,8 @@ mod tests {
     fn only_so_many_messages_a_second() {
         let start = Instant::now();
         let mut allowance = Allowance::new(Duration::from_secs(1));
-        let passed = |allowance: &mut Allowance, at| (0..100).filter(|_| allowance.take(10, at)).count();
+        let passed =
+            |allowance: &mut Allowance, at| (0..100).filter(|_| allowance.take(10, at)).count();
         assert_eq!(passed(&mut allowance, start), MESSAGES_A_SECOND as usize);
         // A tenth of a second later, a tenth of them again.
         let later = start + Duration::from_millis(100);
@@ -622,7 +633,10 @@ mod tests {
         // A game that says where it stands as often as it can, and then listens.
         let now = Instant::now();
         let mut door = Door::of_the_window();
-        let stands = Said::Now { m: message("[4,12,9]") }.to_line();
+        let stands = Said::Now {
+            m: message("[4,12,9]"),
+        }
+        .to_line();
         while door.said(&stands, now).is_some() {}
         assert_eq!(door.posted(r#""listens""#, now), Some(Posted::Listens));
         assert_eq!(door.posted(r#""begins""#, now), Some(Posted::Begins));

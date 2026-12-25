@@ -132,7 +132,10 @@ pub enum Event {
     /// page that doesn't answer.
     Leave,
     /// Wait, where somebody was asked about a page that doesn't answer.
-    #[cfg_attr(windows, expect(dead_code, reason = "nobody is asked in the window there yet"))]
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "nobody is asked in the window there yet")
+    )]
     Wait,
     /// The page said something through `yapp`, and it passed the door.
     Posted(Posted),

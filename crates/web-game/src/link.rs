@@ -427,7 +427,11 @@ mod tests {
         };
         let ask = Ask::Hear(heard);
         let line = ask.to_string();
-        assert!(!line.contains('\n') && line.len() < LONGEST_ASK, "{}", line.len());
+        assert!(
+            !line.contains('\n') && line.len() < LONGEST_ASK,
+            "{}",
+            line.len()
+        );
         assert_eq!(line.parse(), Ok(ask));
     }
 

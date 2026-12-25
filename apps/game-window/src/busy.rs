@@ -112,7 +112,10 @@ mod tests {
         assert_eq!(said, right);
         // A moment before that it's still there.
         let nearly = watched(180 * SECOND - LOOK, 1);
-        assert_eq!(nearly.last().map(|(_, verdict)| *verdict), Some(Verdict::Answers));
+        assert_eq!(
+            nearly.last().map(|(_, verdict)| *verdict),
+            Some(Verdict::Answers)
+        );
     }
 
     #[test]

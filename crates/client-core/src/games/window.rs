@@ -114,7 +114,9 @@ impl Waits {
 impl Drop for Waits {
     fn drop(&mut self) {
         self.waiting.asks.fetch_sub(1, Ordering::Relaxed);
-        self.waiting.to_hear.fetch_sub(self.to_hear, Ordering::Relaxed);
+        self.waiting
+            .to_hear
+            .fetch_sub(self.to_hear, Ordering::Relaxed);
     }
 }
 
@@ -465,7 +467,15 @@ mod tests {
         let package = File::open(package).await.unwrap();
         let (ask, asked) = asks();
         ask.send(Ask::Leave);
-        let end = run(&program, &start(), Some(package), asked, |_| (), &mut Nobody).await;
+        let end = run(
+            &program,
+            &start(),
+            Some(package),
+            asked,
+            |_| (),
+            &mut Nobody,
+        )
+        .await;
         assert_eq!(end.unwrap(), End::Stuck);
     }
 
@@ -476,7 +486,15 @@ mod tests {
         std::fs::write(&package, vec![0; 4 << 20]).unwrap();
         let package = File::open(package).await.unwrap();
         let (_ask, asked) = asks();
-        let end = run(&program, &start(), Some(package), asked, |_| (), &mut Nobody).await;
+        let end = run(
+            &program,
+            &start(),
+            Some(package),
+            asked,
+            |_| (),
+            &mut Nobody,
+        )
+        .await;
         assert_eq!(end.unwrap(), End::OldSystem);
     }
 
@@ -507,7 +525,14 @@ mod tests {
         let open = Cell::new(false);
         let start = start();
         let mut nobody = Nobody;
-        let running = run(&program, &start, None, asked, |_| open.set(true), &mut nobody);
+        let running = run(
+            &program,
+            &start,
+            None,
+            asked,
+            |_| open.set(true),
+            &mut nobody,
+        );
         // As when the app ends: nobody goes on with it from here.
         assert!(timeout(Duration::from_secs(2), running).await.is_err());
         assert!(open.get());
@@ -529,7 +554,10 @@ mod tests {
         // One that broke out ends neither by itself nor with its pipe.
         let begins = "trap '' PIPE; echo $$ >\"$0.id\"; read -r start";
         // More in a second than any window says, and a line longer than any word.
-        let long = format!("printf %0{}d 1; while :; do sleep 0.1; done", LONGEST_TELL + 100);
+        let long = format!(
+            "printf %0{}d 1; while :; do sleep 0.1; done",
+            LONGEST_TELL + 100
+        );
         for goes_on in ["while :; do echo opened; done", long.as_str()] {
             let (_dir, program) = program(&format!("{begins}; {goes_on}"));
             let (_ask, asked) = asks();
@@ -776,7 +804,10 @@ mod tests {
         // What a page may say in the two seconds the app's door has room for, and what
         // gathers while the script runs.
         let most = 3 * MESSAGES_A_SECOND as usize;
-        assert!((2 * MESSAGES_A_SECOND as usize..=most).contains(&told), "{told}");
+        assert!(
+            (2 * MESSAGES_A_SECOND as usize..=most).contains(&told),
+            "{told}"
+        );
     }
 
     #[tokio::test]
@@ -812,7 +843,11 @@ mod tests {
         while let Ok(waits) = asked.from.try_recv() {
             waiting.push(waits.ask.clone());
         }
-        assert_eq!(waiting.len(), fit + 1, "what fits, and that it should leave");
+        assert_eq!(
+            waiting.len(),
+            fit + 1,
+            "what fits, and that it should leave"
+        );
         assert_eq!(waiting.last(), Some(&Ask::Leave));
         // Once the window reads again, the page hears first that it missed something.
         ears.hear(large());
