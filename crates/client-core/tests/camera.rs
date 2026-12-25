@@ -29,7 +29,8 @@ use yapp_client_core::call::{
     CameraError, CameraHold, CameraLook, CameraPreview, CameraQuality, CameraSetup, CameraStop,
     CameraView, CaptureEnd, ChosenCamera, Connected, DeviceKind, DeviceSelection, MeasuredStats,
     MediaPass, OpenCamera, PersonVolumes, Picture, PreviewEnd, PreviewNews, PreviewOf,
-    PreviewRequest, PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, YourCamera,
+    PreviewRequest, PreviewSize, SelfView, ShareFrame, ShareFrames, TileSize, TileSizes,
+    YourCamera,
 };
 use yapp_client_core::{ClientConfig, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
@@ -694,8 +695,8 @@ async fn others_cameras_come_without_a_click_but_only_while_drawn(pool: PgPool) 
     let room = lounge(&env, &alice).await;
     join(&alice, room).await;
     join(&bob, room).await;
-    let tiles = CameraView::Tiles(TILE);
-    bob.show_cameras(tiles);
+    let tiles = CameraView::Tiles(TileSizes::all(TILE));
+    bob.show_cameras(tiles.clone());
     alice.start_camera().await.unwrap();
 
     let received = || async { on_bob.receives(0, env.s.alice) == Some(TILE) };
@@ -1012,7 +1013,7 @@ async fn no_camera_is_received_while_others_cameras_dont_show(pool: PgPool) {
     join(&bob, room).await;
     bob.start_camera().await.unwrap();
     assert!(shows_camera(&alice, room, env.s.bob, true).await);
-    alice.show_cameras(CameraView::Tiles(TILE));
+    alice.show_cameras(CameraView::Tiles(TileSizes::all(TILE)));
     let received = || async { on_alice.receives(0, env.s.bob).is_some() };
     assert!(eventually(T, received).await);
 
@@ -1086,7 +1087,7 @@ async fn someone_you_block_goes_from_the_screen_at_once(pool: PgPool) {
     join(&alice, room).await;
     join(&bob, room).await;
     bob.start_camera().await.unwrap();
-    alice.show_cameras(CameraView::Tiles(TILE));
+    alice.show_cameras(CameraView::Tiles(TileSizes::all(TILE)));
     let received = || async { on_alice.receives(0, env.s.bob).is_some() };
     assert!(eventually(T, received).await);
 
