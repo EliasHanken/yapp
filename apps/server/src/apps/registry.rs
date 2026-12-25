@@ -6,7 +6,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yapp_app_manifest::{Manifest, Version};
-use yapp_domain::{AppId, UserId};
+use yapp_domain::{AppId, InstallationId, UserId};
 use yapp_protocol::apps::{AppDto, UpdateAppRequest};
 use yapp_protocol::http::AuditAction;
 
@@ -599,23 +599,63 @@ pub async fn delete(pool: &PgPool, developer: UserId, app: AppId) -> Result<(), 
             .fetch_optional(&mut *tx)
             .await?;
     found.ok_or(AppError::NotFound)?;
-    let installed: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app_installations WHERE app_id = $1)")
-            .bind(app.as_uuid())
-            .fetch_one(&mut *tx)
-            .await?;
-    if installed {
+    if is_installed(&mut tx, app).await? {
         return Err(AppError::AppInstalled(
             "a workspace still has this app: it must be uninstalled everywhere first",
         ));
     }
+    remove(&mut tx, app).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether any workspace has `app`, which the caller locked: until then one may be getting it.
+pub(crate) async fn is_installed(db: &mut PgConnection, app: AppId) -> Result<bool, AppError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM app_installations WHERE app_id = $1)";
+    let installed = sqlx::query_scalar(sql).bind(app.as_uuid());
+    Ok(installed.fetch_one(db).await?)
+}
+
+/// Delete `app`, which no workspace has, and all its versions.
+pub(crate) async fn remove(db: &mut PgConnection, app: AppId) -> Result<(), AppError> {
     sqlx::query("DELETE FROM apps WHERE id = $1")
         .bind(app.as_uuid())
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    tx.commit().await?;
-    tracing::info!(app = %app, "app deleted");
+    tracing::info!(%app, "app deleted");
     Ok(())
+}
+
+/// An installation's app, locked.
+pub(crate) struct LockedApp {
+    pub id: AppId,
+    /// None for YAPP's own.
+    pub developer: Option<UserId>,
+    /// The server made it for them ([`super::making`]).
+    pub made: bool,
+    pub killed: bool,
+}
+
+/// Lock the app of `installation`. Take it before the installation, as where a version is
+/// uploaded.
+pub(crate) async fn lock_app_of(
+    db: &mut PgConnection,
+    installation: InstallationId,
+) -> Result<LockedApp, AppError> {
+    let app: Option<(Uuid, Option<Uuid>, bool, bool)> = sqlx::query_as(
+        "SELECT id, developer_id, made, killed_at IS NOT NULL FROM apps \
+         WHERE id = (SELECT app_id FROM app_installations WHERE id = $1) FOR UPDATE",
+    )
+    .bind(installation.as_uuid())
+    .fetch_optional(db)
+    .await?;
+    let (id, developer, made, killed) = app.ok_or(AppError::NotFound)?;
+    Ok(LockedApp {
+        id: AppId::from_uuid(id),
+        developer: developer.map(UserId::from_uuid),
+        made,
+        killed,
+    })
 }
 
 /// The kill switch: switch `app` off on every workspace, or back on, as instance admin

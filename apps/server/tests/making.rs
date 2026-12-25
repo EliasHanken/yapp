@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, error_code};
 use yapp_domain::{ChannelId, InstallationId, UserId};
-use yapp_protocol::apps::{InstallationDto, ListAppsResponse, WorkspaceAppsResponse};
+use yapp_protocol::apps::{
+    InstallAppResponse, InstallationDto, ListAppsResponse, ListInstallationsResponse,
+    WorkspaceAppsResponse,
+};
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::{AppLinkDto, LinkCodeDto, MadePanelResponse, TradeCodeResponse};
 use yapp_protocol::panels::{BotPanelsResponse, PanelState, PanelsResponse};
@@ -117,6 +120,26 @@ impl Making {
     async fn link(&self, token: &str, id: InstallationId) -> AppLinkDto {
         let path = format!("/v1/installations/{id}/link");
         self.c.get(token, &path).await.json().await.unwrap()
+    }
+
+    async fn uninstall(&self, token: &str, id: InstallationId) -> Response {
+        let url = self.c.url(&format!("/v1/installations/{id}"));
+        let ask = self.c.http.delete(url).bearer_auth(token);
+        ask.send().await.unwrap()
+    }
+
+    /// `maker` shares `app`, and carol installs it in her workspace: her token, and where.
+    async fn elsewhere(&self, maker: &str, app: &InstallationDto) -> (String, InstallationId) {
+        let shared = json!({ "shared": true });
+        let r = self.c.patch_app(maker, app.app_id, shared).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let carol = self.c.login("carol").await;
+        let r = (self.c)
+            .install(&carol, self.c.s.ws_b, app.app_id, "1.0.0", &["widgets"])
+            .await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
+        let there: InstallAppResponse = r.json().await.unwrap();
+        (carol, there.installation.id)
     }
 
     async fn let_write(&self, token: &str, id: InstallationId) -> Response {
@@ -285,6 +308,80 @@ async fn it_counts_as_one_of_their_apps(pool: PgPool) {
         .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert!(r.text().await.unwrap().contains("at most 5 apps"));
+}
+
+/// Nobody else has it any more, so it's gone, and there's room for another.
+#[sqlx::test(migrations = "./migrations")]
+async fn uninstalled_everywhere_its_gone_and_makes_room(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let made = m.thursday(&m.alice).await;
+    let app = m.c.installation(&m.alice, made.installation_id).await;
+    let carol = m.elsewhere(&m.alice, &app).await;
+    let left = async || {
+        let left = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM apps WHERE made");
+        left.fetch_one(&m.c.pool).await.unwrap()
+    };
+    let r = m.uninstall(&m.bob, made.installation_id).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(left().await, 1, "the other workspace has it");
+    let r = m.uninstall(&m.bob, carol.1).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(left().await, 1);
+    let r = m.uninstall(&carol.0, carol.1).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(left().await, 0);
+}
+
+/// An app someone wrote themselves stays theirs, installed or not.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_with_a_manifest_of_its_own_stays(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let app = m.c.registered(&m.alice).await.app.id;
+    let there =
+        m.c.installed(&m.alice, m.c.s.ws_a, app)
+            .await
+            .installation
+            .id;
+    let r = m.uninstall(&m.alice, there).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let mine: ListAppsResponse = m.c.get(&m.alice, "/v1/apps").await.json().await.unwrap();
+    assert!(mine.apps.iter().any(|a| a.id == app));
+}
+
+/// Every name in another alphabet is the same few letters in an id and a username.
+#[sqlx::test(migrations = "./migrations")]
+async fn when_the_numbered_names_are_taken_there_is_another(pool: PgPool) {
+    let m = Making::new(pool).await;
+    sqlx::query(
+        "INSERT INTO users (id, username, display_name, password_hash, kind) \
+         SELECT gen_random_uuid(), 'thursday-bot' || CASE n WHEN 1 THEN '' ELSE '-' || n END, \
+         'Thursday', '!', 'bot' FROM generate_series(1, 200) n",
+    )
+    .execute(&m.c.pool)
+    .await
+    .unwrap();
+    let made = m.thursday(&m.alice).await;
+    let app = m.c.installation(&m.alice, made.installation_id).await;
+    assert!(
+        app.bot.username.starts_with("thursday-bot-"),
+        "{}",
+        app.bot.username
+    );
+}
+
+/// One waits for the other, and neither for ever: a code is for the person and then the app,
+/// and what's done to an app is written down with who did it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_code_and_switching_it_off_at_once_both_happen(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let id = m.thursday(&m.alice).await.installation_id;
+    let sql = "SELECT 1 FROM app_installations WHERE id = ANY($1) FOR UPDATE";
+    let held = m.c.hold(sql, &[id.as_uuid()]).await;
+    let off = m.c.act(&m.alice, id, "disable");
+    let code = m.new_code(&m.alice, id);
+    let (off, code) = m.c.one_behind_the_other(held, off, code).await;
+    assert_eq!(off.status(), StatusCode::OK);
+    assert_eq!(code.status(), StatusCode::OK);
 }
 
 // ---- Linking a computer ----
@@ -558,4 +655,30 @@ async fn whoever_manages_apps_can_let_it_write_later(pool: PgPool) {
         )
     });
     assert_eq!(upgrades.count(), 1);
+}
+
+/// What it asks for is asked of everyone who has it, so that's for whoever made it.
+#[sqlx::test(migrations = "./migrations")]
+async fn elsewhere_nobody_changes_someone_elses_app(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let made = m.thursday(&m.alice).await;
+    let app = m.c.installation(&m.alice, made.installation_id).await;
+    let (carol, there) = m.elsewhere(&m.alice, &app).await;
+    for (who, id) in [(&carol, there), (&m.bob, made.installation_id)] {
+        let r = m.let_write(who, id).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert!(r.text().await.unwrap().contains("only whoever made it"));
+    }
+    let r = m.let_write(&m.alice, made.installation_id).await;
+    let app: InstallationDto = r.json().await.unwrap();
+    assert_eq!(app.version, "1.1.0");
+    let list: ListInstallationsResponse = (m.c)
+        .get(&carol, &format!("/v1/workspaces/{}/apps", m.c.s.ws_b))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let theirs = &list.installations[0];
+    assert_eq!(theirs.version, "1.0.0");
+    assert!(theirs.pending_upgrade.is_some(), "someone there decides");
 }

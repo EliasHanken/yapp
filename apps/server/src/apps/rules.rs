@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use uuid::Uuid;
 use yapp_app_manifest::Scope;
 use yapp_domain::Username;
 use yapp_protocol::apps::Approval;
@@ -9,15 +10,27 @@ use yapp_protocol::apps::Approval;
 /// Longest username (`yapp_domain::Username`).
 const USERNAME_CHARS: usize = 32;
 
-/// The username a bot gets on its `attempt`th try (from 1): the last segment of its
-/// app's manifest id with `-bot` (`poll-bot`), then `poll-bot-2`, `poll-bot-3`, … when
-/// that's taken. The segment is cut to fit. `segment` follows the manifest id rules
-/// (lowercase letters, digits and `-`, starting with a letter).
-pub fn bot_username(segment: &str, attempt: u32) -> Username {
-    let suffix = match attempt {
-        0 | 1 => "-bot".to_owned(),
-        n => format!("-bot-{n}"),
-    };
+/// How many of a kind get a number, itself included: `poll-bot` to `poll-bot-5`.
+pub const NUMBERED: usize = 5;
+
+/// What to put after a name that may be taken, best first: nothing, `-2`, `-3`, … and after
+/// [`NUMBERED`] of them, what nobody else is likely to have.
+pub fn endings() -> impl Iterator<Item = String> {
+    (1_usize..).map(|nth| match nth {
+        1 => String::new(),
+        ..=NUMBERED => format!("-{nth}"),
+        _ => format!("-{}", &Uuid::new_v4().simple().to_string()[..6]),
+    })
+}
+
+/// The usernames a bot may get, best first: the last segment of its app's manifest id with
+/// `-bot` (`poll-bot`) and one of the [`endings`]. The segment is cut to fit. `segment`
+/// follows the manifest id rules (lowercase letters, digits and `-`, starting with a letter).
+pub fn bot_usernames(segment: &str) -> impl Iterator<Item = Username> {
+    endings().map(move |ending| bot_username(segment, &format!("-bot{ending}")))
+}
+
+fn bot_username(segment: &str, suffix: &str) -> Username {
     let stem: String = segment
         .chars()
         .take(USERNAME_CHARS - suffix.len())
@@ -93,17 +106,20 @@ mod tests {
 
     #[test]
     fn a_bot_is_named_after_its_app_and_numbered_when_taken() {
-        assert_eq!(bot_username("poll", 1).as_str(), "poll-bot");
-        assert_eq!(bot_username("poll", 2).as_str(), "poll-bot-2");
-        let long = "a".repeat(62);
-        assert_eq!(bot_username(&long, 1).as_str().len(), 32);
-        assert_eq!(bot_username(&long, u32::MAX).as_str().len(), 32);
+        let named = |segment: &str| -> Vec<String> {
+            let names = bot_usernames(segment).take(NUMBERED + 2);
+            names.map(|name| name.as_str().to_owned()).collect()
+        };
+        let poll = named("poll");
+        assert_eq!(poll[..2], ["poll-bot", "poll-bot-2"]);
+        assert_eq!(poll[NUMBERED - 1], format!("poll-bot-{NUMBERED}"));
+        // Then one that's most likely free.
+        assert_eq!(poll[NUMBERED].len(), "poll-bot-".len() + 6);
+        assert_ne!(poll[NUMBERED], poll[NUMBERED + 1]);
+        assert!(named(&"a".repeat(62)).iter().all(|name| name.len() == 32));
         // Cut where a `-` would end the stem: no `--bot`.
         let cut_at_dash = format!("{}-xyz", "a".repeat(27));
-        assert_eq!(
-            bot_username(&cut_at_dash, 1).as_str(),
-            format!("{}-bot", "a".repeat(27))
-        );
+        assert_eq!(named(&cut_at_dash)[0], format!("{}-bot", "a".repeat(27)));
     }
 
     #[test]

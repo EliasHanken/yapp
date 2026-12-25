@@ -177,7 +177,7 @@ fn yapps_own_bot_says_what_it_may_do_beside_its_one_button(cx: &mut TestAppConte
     });
     let tree = a11y_tree::tree(cx);
     assert_eq!(tree.buttons_in(row), ["Remove Who's in?"]);
-    let there = "Who's in? (Official bot), version 1.0.0, Running";
+    let there = "Who's in? (Official bot), version 1.0.0, On";
     assert_eq!(tree.buttons_in(there), ["Disable", "Remove"]);
 }
 
@@ -289,7 +289,7 @@ fn an_installed_app_shows_its_state_and_actions_and_its_upgrade_review(cx: &mut 
     let (view, cx) = cx.add_window_view(page);
 
     let tree = a11y_tree::tree(cx);
-    tree.labelled("Poll (bot), version 1.0.0, Running");
+    tree.labelled("Poll (bot), version 1.0.0, On");
     for action in ["Disable", "New token", "Uninstall", "Review"] {
         assert_eq!(tree.labelled(action).role, "Button", "{action}");
     }
@@ -349,7 +349,7 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
         p.client.pretend_server_makes_apps(true);
         p.installations = Remote::Loaded(vec![poll()]);
     });
-    let card = "Poll (bot), version 1.0.0, Running";
+    let card = "Poll (bot), version 1.0.0, On";
     let made_by = |cx: &mut gpui::VisualTestContext, maker: Option<UserId>, scopes: &[&str]| {
         view.update(cx, |p, cx| {
             let made = InstallationDto {
@@ -375,6 +375,18 @@ fn an_app_made_here_is_started_by_its_maker_and_let_write_by_any_admin(cx: &mut 
     assert_eq!(made_by(cx, other, &["widgets"]), (theirs, ticked("False")));
     let both = ["messages:write", "widgets"];
     assert_eq!(made_by(cx, Some(me), &both), (yours, ticked("True")));
+
+    // Where the way to make one isn't shown, neither is the box.
+    view.update(cx, |p, _| p.client.pretend_server_makes_apps(false));
+    assert_eq!(made_by(cx, other, &["widgets"]).1, None);
+}
+
+#[test]
+fn uninstalling_one_made_here_says_it_may_be_gone_for_good() {
+    let made = crate::confirm::asks::uninstall_app("Thursday", "Friends", true);
+    assert!(made.detail.contains("gone for good"), "{}", made.detail);
+    let brought = crate::confirm::asks::uninstall_app("Poll", "Friends", false);
+    assert!(brought.detail.contains("Installing it again"));
 }
 
 #[gpui::test]
@@ -410,4 +422,24 @@ fn making_your_own_is_for_who_may_and_the_way_back_has_the_keys(cx: &mut TestApp
     a11y_tree::tree(cx);
     let back = cx.update(|window, cx| view.read(cx).make_button.is_focused(window));
     assert!(back);
+}
+
+/// The server may have made it all the same.
+#[gpui::test]
+fn going_back_while_its_being_made_looks_again(cx: &mut TestAppContext) {
+    let (view, cx, _held) = page(cx, |p| p.client.pretend_server_makes_apps(true));
+    let mut reloads_after = |asking: bool| {
+        view.update(cx, |p, cx| {
+            p.make(None, cx);
+            let (making, _) = p.making.as_ref().unwrap();
+            if asking {
+                making.update(cx, |making, cx| making.pretend_asking(cx));
+            }
+            let before = p.reloads;
+            p.go_back(cx);
+            p.reloads - before
+        })
+    };
+    assert_eq!(reloads_after(false), 0);
+    assert_eq!(reloads_after(true), 1);
 }

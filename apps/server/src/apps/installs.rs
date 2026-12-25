@@ -25,7 +25,7 @@ use yapp_protocol::http::AuditAction;
 use crate::apps::live::app_live;
 use crate::apps::outbox;
 use crate::apps::panels::{self, Placed};
-use crate::apps::registry::{manifest_value, may_see, needs_newer_server, shown, stored};
+use crate::apps::registry::{self, manifest_value, may_see, needs_newer_server, shown, stored};
 use crate::apps::rules::{self, Upgrade};
 use crate::auth::{random_token, token_hash};
 use crate::authz;
@@ -58,8 +58,8 @@ macro_rules! installations_where {
 
 /// Prefix of every bot token, so a leaked one is recognizable (sessions use `yapp_s_`).
 pub const BOT_TOKEN_PREFIX: &str = "yapp_b_";
-/// Tries at a free bot username (`poll-bot`, `poll-bot-2`, …) before giving up.
-const USERNAME_ATTEMPTS: u32 = 100;
+/// Tries at a free bot username ([`rules::bot_usernames`]) before giving up.
+const USERNAME_ATTEMPTS: usize = 20;
 
 /// Is `user` a bot?
 pub async fn is_bot(db: &mut PgConnection, user: UserId) -> Result<bool, AppError> {
@@ -209,8 +209,8 @@ pub(super) async fn place(
 /// A new bot user for `manifest`'s app: named after it, with no usable password.
 async fn create_bot(db: &mut PgConnection, manifest: &Manifest) -> Result<UserId, AppError> {
     let id = UserId::new();
-    for attempt in 1..=USERNAME_ATTEMPTS {
-        let username = rules::bot_username(manifest.id().last_segment(), attempt);
+    let usernames = rules::bot_usernames(manifest.id().last_segment());
+    for username in usernames.take(USERNAME_ATTEMPTS) {
         if crate::account::deletion::username_held(&mut *db, username.as_str()).await? {
             continue;
         }
@@ -584,14 +584,16 @@ async fn hold_token(
 }
 
 /// Uninstall: the installation and its token go, its bot leaves the workspace and its
-/// channels. The bot's user stays, so its messages keep an author. Returns the bot, and the
-/// panels it had.
+/// channels. The bot's user stays, so its messages keep an author. An app the server made goes
+/// with its last installation: nobody could install it anew, and it would count among its
+/// maker's for good. Returns the bot, and the panels it had.
 pub async fn uninstall(
     pool: &PgPool,
     actor: UserId,
     installation: InstallationId,
 ) -> Result<(WorkspaceId, UserId, Vec<Placed>), AppError> {
     let mut tx = pool.begin().await?;
+    let app = registry::lock_app_of(&mut tx, installation).await?;
     let row = managed(&mut tx, actor, installation).await?;
     let (workspace, bot) = (
         WorkspaceId::from_uuid(row.workspace_id),
@@ -614,6 +616,9 @@ pub async fn uninstall(
         &name,
     )
     .await?;
+    if app.made && !registry::is_installed(&mut tx, app.id).await? {
+        registry::remove(&mut tx, app.id).await?;
+    }
     tx.commit().await?;
     Ok((workspace, bot, panels))
 }

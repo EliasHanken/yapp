@@ -440,7 +440,10 @@ The contract between the server, the page and the helper (`yapp-cli app run`), a
 **Least rights.** The app starts with `widgets` alone: it can show panels, get presses and answer the one who pressed. One
 box adds `messages:write`, "**Write messages in the chat**", on the page or later on the app's page, for whoever may
 approve apps. A `say` needs no more than `widgets`; a `post` without the box is refused with `missing_scope`, and the
-helper says it in a sentence that names the box by those words.
+helper says it in a sentence that names the box by those words. If other workspaces have the app too, only its maker may
+tick the box, and each of them approves for itself.
+
+**Uninstalled.** An app made here goes with the last workspace that has it, so its maker has room for another.
 
 **The code.** 8 characters out of 30 that can't be mixed up (no I, L, O, U, 0 or 1), shown as `K7QM-4M2B`. It lives 10
 minutes and works once. One for each app: a new one ends the last. 30 made a day for each person; 10 tries in 10 minutes

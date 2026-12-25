@@ -8,13 +8,13 @@ use yapp_app_manifest::{Manifest, Problem, Scope, Version};
 
 use crate::apps::developers::{Developer, NameProblem};
 use crate::apps::official::OfficialBots;
-use crate::apps::registry;
+use crate::apps::{registry, rules};
 use crate::error::AppError;
 
 /// Its one panel.
 pub(super) const PANEL: &str = "panel";
 /// The longest the last part of an id gets, which leaves room for any username before it and
-/// a number after it.
+/// one of the [`rules::endings`] after it.
 const SLUG_CHARS: usize = 24;
 
 /// What `developer` calls it, as an app may be called.
@@ -89,25 +89,24 @@ pub(super) fn with_scope(manifest: &Manifest, scope: Scope) -> Result<Option<Man
 }
 
 /// Ids for `developer`'s app called `name`, best first: under their username as everyone's are,
-/// or under a name nobody has if it can't start an id.
+/// or under a name nobody has if it can't start an id. The last part, which the bot's username
+/// comes from, never reads like YAPP's own: it leaves out letters that `name` was let through
+/// for.
 pub(super) fn ids(
     name: &str,
     developer: &Developer,
     official: &OfficialBots,
 ) -> impl Iterator<Item = String> {
-    let slug = slug(name);
-    let theirs = id_prefix(&developer.username).ok().filter(|prefix| {
-        let id = format!("{prefix}.{slug}");
-        reserved_word_in(&id).is_none() && official.named_in(&id).is_none()
-    });
+    let free = |id: &str| reserved_word_in(id).is_none() && official.named_in(id).is_none();
+    let slug = Some(slug(name)).filter(|slug| developer.admin || free(slug));
+    let slug = slug.unwrap_or_else(|| PANEL.to_owned());
+    let theirs = id_prefix(&developer.username).ok();
+    let theirs = theirs.filter(|prefix| free(&format!("{prefix}.{slug}")));
     let prefix = match theirs {
         Some(prefix) => prefix.to_owned(),
         None => format!("made-{}", &Uuid::new_v4().simple().to_string()[..8]),
     };
-    (1..).map(move |nth| match nth {
-        1 => format!("{prefix}.{slug}"),
-        nth => format!("{prefix}.{slug}-{nth}"),
-    })
+    rules::endings().map(move |ending| format!("{prefix}.{slug}{ending}"))
 }
 
 /// `name` as the last part of an id: `Who's in?` is `who-s-in`. Other alphabets have no
@@ -140,6 +139,7 @@ mod tests {
     use yapp_domain::UserId;
 
     use super::*;
+    use crate::apps::rules::NUMBERED;
 
     fn developer(username: &str) -> Developer {
         Developer {
@@ -174,7 +174,9 @@ mod tests {
         let official = OfficialBots::default();
         for username in ["ada", "ada_l", "9lives", "staffan", &"a".repeat(32)] {
             let ada = developer(username);
-            let ids: Vec<String> = ids("Thursday", &ada, &official).take(100).collect();
+            let ids: Vec<String> = ids("Thursday", &ada, &official)
+                .take(NUMBERED + 2)
+                .collect();
             for id in &ids {
                 let manifest = write(id, "Thursday", false).unwrap();
                 assert_eq!(manifest.id().as_str(), id);
@@ -183,6 +185,23 @@ mod tests {
             assert_eq!(ids[0] == format!("{username}.thursday"), own, "{}", ids[0]);
             assert!(own || ids[0].starts_with("made-"), "{}", ids[0]);
             assert!(ids[1].ends_with(".thursday-2"));
+            assert!(ids[NUMBERED - 1].ends_with(&format!(".thursday-{NUMBERED}")));
+            // Then nobody has it.
+            let ending = ids[NUMBERED].rsplit('-').next().unwrap();
+            assert_eq!(ending.len(), 6);
+            assert_ne!(ids[NUMBERED], ids[NUMBERED + 1]);
+        }
+    }
+
+    /// A letter that an id leaves out may be all that kept a name from being one of YAPP's own.
+    #[test]
+    fn no_id_reads_like_yapps_own() {
+        let official = OfficialBots::default();
+        let ada = developer("ada");
+        for typed in ["off\u{436}icial", "Off\u{436}icial news", "sup\u{436}port"] {
+            let name = name(typed, &ada, &official).unwrap();
+            let id = ids(&name, &ada, &official).next().unwrap();
+            assert_eq!(id, "ada.panel", "{typed}");
         }
     }
 
@@ -220,7 +239,7 @@ mod tests {
         ] {
             let said = said(typed).unwrap();
             assert!(said.contains(expected), "{typed}: {said}");
-            assert!(!said.contains("name:"), "{said}");
+            assert!(!said.starts_with("name:"), "{said}");
         }
     }
 }

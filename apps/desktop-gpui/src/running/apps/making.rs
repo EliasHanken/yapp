@@ -260,7 +260,7 @@ impl Making {
 
     // ---- what you ask for ----------------------------------------------------------
 
-    fn is_asking(&self) -> bool {
+    pub(super) fn is_asking(&self) -> bool {
         self.asking.is_some()
     }
 

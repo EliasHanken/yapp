@@ -295,10 +295,15 @@ impl AppsPage {
         let Some((making, _)) = self.making.take() else {
             return;
         };
-        let to = match making.read(cx).installation() {
+        let making = making.read(cx);
+        let to = match making.installation() {
             Some(installation) => Place::Start(installation),
             None => Place::Make,
         };
+        if making.is_asking() {
+            // Nobody hears the answer now, and the server may have made one.
+            self.changed(cx);
+        }
         self.keys_to = Some(KeysTo::place(to));
         cx.notify();
     }
@@ -547,7 +552,9 @@ impl AppsPage {
                 let app = installation.manifest["id"].as_str().unwrap_or_default();
                 asks::remove_official_app(&name, app, &self.workspace_name)
             }
-            false => asks::uninstall_app(&name, &self.workspace_name),
+            false => {
+                asks::uninstall_app(&name, &self.workspace_name, installation.made_by.is_some())
+            }
         };
         let id = installation.id;
         let confirmation = Confirmation::new(ask, cx, move |this: &mut Self, _, cx| {

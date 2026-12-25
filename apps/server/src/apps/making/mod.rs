@@ -17,7 +17,7 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use yapp_app_manifest::Scope;
-use yapp_domain::{ChannelId, InstallationId, Power, UserId, has_hidden_characters};
+use yapp_domain::{AppId, ChannelId, InstallationId, Power, UserId, has_hidden_characters};
 use yapp_protocol::apps::InstallationDto;
 use yapp_protocol::http::AuditAction;
 use yapp_protocol::making::{
@@ -41,8 +41,8 @@ use crate::two_factor::Key;
 
 /// How long a code works.
 const GOOD_FOR: Duration = Duration::from_secs(10 * 60);
-/// Tries at a free manifest id (`ada.thursday`, `ada.thursday-2`, …) before giving up.
-const ID_ATTEMPTS: usize = 100;
+/// Tries at a free manifest id ([`manifest::ids`]) before giving up.
+const ID_ATTEMPTS: usize = 20;
 
 /// `POST /v1/channels/{id}/panels/make`: an app with one panel, which `actor` tries in
 /// `channel`, and a code that links a computer to it. All of it, or nothing.
@@ -306,33 +306,32 @@ async fn use_code(
 }
 
 /// `POST /v1/installations/{id}/writes`: a made app's bot may write messages in the chat from
-/// now on. `actor` manages the workspace's apps: it's for them to approve, not the maker alone.
+/// now on. `actor` manages the workspace's apps: it's for them to approve, not the maker alone,
+/// as long as no other workspace has the app.
 async fn let_write(
     state: &AppState,
     actor: UserId,
     installation: InstallationId,
 ) -> Result<InstallationDto, AppError> {
     let mut tx = state.pool.begin().await?;
-    // The app before the installation, as where a version is uploaded.
-    let app: Option<(Uuid, bool, bool)> = sqlx::query_as(
-        "SELECT id, made, killed_at IS NOT NULL FROM apps \
-         WHERE id = (SELECT app_id FROM app_installations WHERE id = $1) FOR UPDATE",
-    )
-    .bind(installation.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (app, made, killed) = app.ok_or(AppError::NotFound)?;
-    let app = yapp_domain::AppId::from_uuid(app);
+    let app = registry::lock_app_of(&mut tx, installation).await?;
     let row = installs::managed(&mut tx, actor, installation).await?;
-    if !made {
+    if !app.made {
         return Err(AppError::Conflict(
             "what this app may do is for its developer to ask for",
         ));
     }
-    if killed {
+    if app.killed {
         return Err(AppError::AppKilled);
     }
-    let latest = installs::latest_version(&mut tx, app).await?;
+    // It would ask the same of every workspace that has it.
+    if app.developer != Some(actor) && installed_elsewhere(&mut tx, app.id, installation).await? {
+        return Err(AppError::Conflict(
+            "other workspaces have this app too, so only whoever made it can have it ask to \
+             write messages",
+        ));
+    }
+    let latest = installs::latest_version(&mut tx, app.id).await?;
     if latest.id != row.version_id {
         return Err(AppError::Conflict(
             "a new version of this app is waiting: look at that first",
@@ -341,11 +340,25 @@ async fn let_write(
     let now = registry::stored(&row.manifest)?;
     if let Some(next) = manifest::with_scope(&now, Scope::MessagesWrite)? {
         let ordinal = latest.ordinal + 1;
-        let version = registry::insert_version(&mut tx, app, ordinal, &next).await?;
+        let version = registry::insert_version(&mut tx, app.id, ordinal, &next).await?;
         installs::move_approved(&mut tx, actor, installation, &row, version, &next).await?;
         // Wherever else it is, someone there decides.
-        installs::offer_version(&mut tx, app, version, &next).await?;
+        installs::offer_version(&mut tx, app.id, version, &next).await?;
     }
     tx.commit().await?;
     installs::installation_dto(&state.pool, installation).await
+}
+
+/// Whether a workspace has `app` besides the one `installation` is in.
+async fn installed_elsewhere(
+    db: &mut PgConnection,
+    app: AppId,
+    installation: InstallationId,
+) -> Result<bool, AppError> {
+    let elsewhere = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM app_installations WHERE app_id = $1 AND id <> $2)",
+    )
+    .bind(app.as_uuid())
+    .bind(installation.as_uuid());
+    Ok(elsewhere.fetch_one(db).await?)
 }

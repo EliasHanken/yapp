@@ -71,6 +71,13 @@ impl Server {
     }
 }
 
+impl Making {
+    /// The server takes its time over something.
+    pub(in crate::running::apps) fn pretend_asking(&mut self, cx: &mut Context<Self>) {
+        self.ask(std::future::pending(), |_, (), _| {}, cx);
+    }
+}
+
 struct Opened<'a> {
     rt: tokio::runtime::Runtime,
     cx: &'a mut VisualTestContext,

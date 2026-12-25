@@ -127,7 +127,9 @@ pub(crate) struct Developer {
 
 impl Developer {
     /// `id`, locked until the transaction ends: one change to a developer's apps at a
-    /// time, so the counts below hold. Take it before any of their apps' rows.
+    /// time, so the counts below hold. Take it before any of their apps' rows. Rows that
+    /// name them, like an audit entry's, don't wait for it: whoever writes one may hold
+    /// the app that this waits for.
     pub(crate) async fn lock(db: &mut PgConnection, id: UserId) -> Result<Self, AppError> {
         Self::read(db, id, true).await
     }
@@ -135,7 +137,7 @@ impl Developer {
     async fn read(db: &mut PgConnection, id: UserId, lock: bool) -> Result<Self, AppError> {
         let sql = if lock {
             "SELECT username, instance_admin, apps_barred_at IS NOT NULL FROM users \
-             WHERE id = $1 FOR UPDATE"
+             WHERE id = $1 FOR NO KEY UPDATE"
         } else {
             "SELECT username, instance_admin, apps_barred_at IS NOT NULL FROM users \
              WHERE id = $1"
