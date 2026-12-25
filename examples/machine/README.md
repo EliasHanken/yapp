@@ -27,7 +27,8 @@ match machine.act(&Action::Restart(shop)).await? {
 Most of a bot that keeps a machine on a panel is the same for every machine, so it's here
 ([`keeper.rs`](src/keeper.rs)): it looks every few seconds, reads the log when something goes wrong,
 says so in the chat once and once more when it's well again, remembers what happened, and has done
-what an admin presses. A bot adds its page and how to read its logs:
+what an admin presses. If the page shows logs, it reads the end of each every few seconds
+(`log_lines`, and `View::logs` for the page). A bot adds its page and how to read its logs:
 
 ```rust
 const SIGNS: &[Sign] = &[Sign {
@@ -35,7 +36,7 @@ const SIGNS: &[Sign] = &[Sign {
     means: Some("It used up its memory and stopped."),
     helps: Some(What::Memory),
 }];
-let about = About { panel: "server", signs: SIGNS, page };
+let about = About { panel: "server", signs: SIGNS, log_lines: 14, page };
 keeper::bot(client, Settings::read(path)?, about).await?.run().await
 ```
 
