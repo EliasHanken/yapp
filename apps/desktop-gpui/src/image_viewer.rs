@@ -2,9 +2,10 @@
 //! dark backdrop, fitted to the window. ← and → step through the images of the channel
 //! or thread it's in, Esc or a click on the backdrop closes (see `escape.rs`), and its
 //! toolbar saves, copies, shows the file in its folder or opens it in the system's
-//! viewer. The wheel, a pinch or + and − zoom in and out at the pointer, a drag pans, and a double-click,
-//! 1 and 0 switch between pixel for pixel and fitted. What it steps through is
-//! `gallery.rs`, with more found by `image_viewer/beyond.rs`; the zoom is `image_zoom.rs`.
+//! viewer. The wheel or a pinch zooms at the pointer, + and − and their buttons at the
+//! centre. A drag pans, and a double-click, 1 and 0 switch between pixel for pixel and
+//! fitted. What it steps through is `gallery.rs`, with more found by
+//! `image_viewer/beyond.rs`; the zoom is `image_zoom.rs`.
 
 mod beyond;
 #[cfg(test)]
@@ -83,6 +84,37 @@ fn zoom_switch(frame: Option<Frame>, zoom: Zoom) -> Option<(Icon, &'static str, 
         (Some(_), false) => Some((Icon::Shrink, "Fit to window", keys::PICTURE_FITTED.shown())),
         _ => None,
     }
+}
+
+/// The buttons to zoom out and in, for an image in `frame`. At an end one stays where it
+/// is, dimmed, so nothing slides under the next press.
+fn zoom_buttons(frame: Frame, zoom: Zoom) -> [(IconButton, f32); 2] {
+    let button = |id: &'static str, glyph, label: &'static str, keys, end: Option<&'static str>| {
+        let button = IconButton::new(id, glyph, label).shortcut(keys);
+        match end {
+            Some(why) => button.hint(why).not_yet(),
+            None => button,
+        }
+    };
+    let smallest = (!zoom.can_shrink()).then_some("It's at its smallest");
+    let largest = (!zoom.can_grow(&frame)).then_some("It's at its largest");
+    let (smaller, larger) = (keys::PICTURE_SMALLER.shown(), keys::PICTURE_LARGER.shown());
+    [
+        (
+            button(
+                "viewer-smaller",
+                Icon::ZoomOut,
+                "Zoom out",
+                smaller,
+                smallest,
+            ),
+            1.0 / KEY_STEP,
+        ),
+        (
+            button("viewer-larger", Icon::ZoomIn, "Zoom in", larger, largest),
+            KEY_STEP,
+        ),
+    ]
 }
 
 impl Shell {
@@ -436,6 +468,15 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| this.switch_zoom(window, cx))),
                 )
             })
+            .children((frame.into_iter()).flat_map(|f| zoom_buttons(f, zoom)).map(
+                |(button, by)| {
+                    button
+                        .build(&t)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.zoom_image(window, cx, |z, f| z.zoom_by(by, (0.0, 0.0), f))
+                        }))
+                },
+            ))
             .when_some(path.clone(), |d, path| {
                 let (copied, revealed, opened) = (file.clone(), path.clone(), path.clone());
                 d.child(

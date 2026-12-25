@@ -1,4 +1,5 @@
-//! Stepping past the rows on screen, and what the viewer says when something fails.
+//! Stepping past the rows on screen, what the viewer says when something fails, and its
+//! zoom buttons.
 
 use std::path::Path;
 
@@ -9,6 +10,7 @@ use yapp_protocol::http::{AttachmentDto, MessageDto, UserDto, WorkspaceDto};
 use crate::a11y_tree;
 use crate::attachments::LocalFile;
 use crate::gallery::testing::image;
+use crate::image_zoom::Zoom;
 use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
@@ -249,4 +251,78 @@ fn a_download_that_works_takes_the_failure_away(cx: &mut TestAppContext) {
     let saved = folder.path().join("1.png");
     assert!(o.until(|_| saved.exists()));
     assert!(note_is(&mut o, false), "it's saved now");
+}
+
+const NO_SMALLER: &str = "It's at its smallest";
+const NO_LARGER: &str = "It's at its largest";
+
+/// The viewer open on a small image by itself.
+fn view_one(cx: &mut TestAppContext) -> Opened<'_> {
+    let mira = person("Mira");
+    let (home, messages) = general(1..=1, &[1], |_| mira.clone());
+    let mut o = open(cx, vec![home], messages.clone());
+    view_newest(&mut o, &messages);
+    o
+}
+
+fn zoom(o: &mut Opened<'_>) -> Zoom {
+    o.shell(|s, _, _| s.image_viewer.as_ref().expect("it's open").zoom)
+}
+
+/// What a screen reader adds to the name of the button called `label`.
+fn says(o: &mut Opened<'_>, label: &str) -> Option<String> {
+    a11y_tree::tree(o.cx).labelled(label).description.clone()
+}
+
+#[gpui::test]
+fn the_zoom_buttons_do_what_their_keys_do(cx: &mut TestAppContext) {
+    let mut o = view_one(cx);
+    o.cx.simulate_keystrokes("+");
+    let once = zoom(&mut o);
+    o.cx.simulate_keystrokes("+");
+    let twice = zoom(&mut o);
+    o.cx.simulate_keystrokes("0");
+    assert!(zoom(&mut o).is_fitted());
+
+    o.tab_to("Zoom in");
+    o.press("enter");
+    assert_eq!(zoom(&mut o), once);
+    o.press("enter");
+    assert_eq!(zoom(&mut o), twice, "it still has the keys");
+    o.tab_to("Zoom out");
+    o.press("enter");
+    o.press("enter");
+    assert!(zoom(&mut o).is_fitted());
+}
+
+/// They stay where they are, so nothing slides under the next press.
+#[gpui::test]
+fn a_zoom_button_with_nowhere_to_go_says_so_and_does_nothing(cx: &mut TestAppContext) {
+    let mut o = view_one(cx);
+    assert_eq!(says(&mut o, "Zoom out").as_deref(), Some(NO_SMALLER));
+    assert_eq!(says(&mut o, "Zoom in"), None);
+    o.tab_to("Zoom out");
+    o.press("enter");
+    assert_eq!(zoom(&mut o), Zoom::FIT);
+
+    o.tab_to("Zoom in");
+    for _ in 0..20 {
+        o.press("enter");
+    }
+    let largest = zoom(&mut o);
+    assert_eq!(says(&mut o, "Zoom in").as_deref(), Some(NO_LARGER));
+    assert_eq!(says(&mut o, "Zoom out"), None);
+    o.press("enter");
+    assert_eq!(zoom(&mut o), largest);
+}
+
+#[gpui::test]
+fn an_image_that_doesnt_say_its_size_has_no_zoom_buttons(cx: &mut TestAppContext) {
+    let mut o = view_one(cx);
+    let mut unsized_image = image("unknown.png");
+    unsized_image.image = None;
+    o.shell(|s, window, cx| s.open_image_viewer(unsized_image, window, cx));
+    let tree = a11y_tree::tree(o.cx);
+    assert!(tree.has("Button", "Close"));
+    assert!(!tree.has("Button", "Zoom in") && !tree.has("Button", "Zoom out"));
 }
