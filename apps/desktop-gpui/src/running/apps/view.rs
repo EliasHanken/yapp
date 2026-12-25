@@ -13,7 +13,7 @@ use super::handover::Handover;
 use super::making::WRITES;
 use super::review::{Review, Target};
 use super::status::{State, delivery_line};
-use super::{AppsPage, offers_making, writes};
+use super::{AppsPage, writes};
 use crate::app_scopes::scope_meaning;
 use crate::icons::Icon;
 use crate::remote::Remote;
@@ -291,7 +291,7 @@ impl AppsPage {
                     )),
             )
             .children(
-                (i.made_by.is_some() && offers_making(&self.client)).then(|| {
+                (i.made_by.is_some() && self.client.server_makes_apps()).then(|| {
                     check_row(("apps-writes", ix), WRITES, writes(i), &t)
                         .on_click(cx.listener(move |this, _, _, cx| this.let_write(&written, cx)))
                 }),

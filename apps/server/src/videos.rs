@@ -82,6 +82,7 @@ mod tests {
                 coded: Some((16, 16)),
                 codec: Codec::H264,
                 pictures: 1,
+                left_over: 0,
                 sound: Sound::None,
                 own_speed: true,
             };

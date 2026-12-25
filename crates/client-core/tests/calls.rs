@@ -168,6 +168,8 @@ struct Placed {
 struct FakeEngine {
     calls: Arc<Mutex<Vec<Placed>>>,
     refuse: AtomicU32,
+    /// How many passes are turned down.
+    refuse_passes: AtomicU32,
     /// Connects started, including refused and abandoned ones.
     attempts: AtomicU32,
     /// While set, connects wait for [`FakeEngine::release`].
@@ -278,12 +280,15 @@ impl CallEngine for FakeEngine {
             if self.no_devices.load(Ordering::SeqCst) {
                 return Err(CallError::Devices("the fake has no microphone".into()));
             }
-            let refused = self
-                .refuse
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok();
-            if refused {
+            let one_of = |left: &AtomicU32| {
+                left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+            };
+            if one_of(&self.refuse) {
                 return Err(CallError::Connect("the fake refuses this one".into()));
+            }
+            if one_of(&self.refuse_passes) {
+                return Err(CallError::PassRefused("the fake wants another".into()));
             }
             let people = people
                 .into_iter()
@@ -918,6 +923,18 @@ async fn a_call_that_fails_to_connect_is_tried_again(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;
     let engine = Arc::new(FakeEngine::default());
     engine.refuse.store(2, Ordering::SeqCst);
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert_eq!(engine.call(0).unwrap().0, "pass-3", "a fresh pass each try");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_pass_that_is_refused_is_replaced(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    engine.refuse_passes.store(2, Ordering::SeqCst);
     let alice = device(&env, "alice", "alice", &engine).await;
     let lounge = voice_channel(&env, &alice).await;
     alice.join_voice(lounge).await.unwrap();

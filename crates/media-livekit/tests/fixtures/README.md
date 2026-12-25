@@ -21,5 +21,8 @@ moment on. `videos/turned.mov` is the same, said to be shown a quarter turned.
 2,112 samples that aren't to be heard.
 `videos/corners.mov`: half a second without sound, red, green, blue and white in its corners
 (from left to right, the topmost first) once it's turned as it says.
+`videos/trimmed.mp4`: 60 pictures a second without sound, 1.5 s red and then 1.5 s blue, of
+which the first 1.25 s were cut off without encoding it again (`-ss 1.25 -c copy`): they're in
+the file still.
 `videos/hdr.mov`: a few pictures in HDR (HEVC, HLG), grey on the left and red on the right. Nobody is in them and no
 camera was involved.

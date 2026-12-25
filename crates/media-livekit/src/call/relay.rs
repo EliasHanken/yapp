@@ -1,8 +1,9 @@
 //! What the tests put between a call and the media server's signalling, to lose or hold back
-//! what it answers, or have what the call says come late. Sound and video don't pass here.
+//! what it answers, have what the call says come late, or read which size of a picture it
+//! asks for. Sound and video don't pass here.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -20,6 +21,10 @@ const ANSWER: u8 = 0x12;
 /// And one that says that a track was announced: field 6.
 const ANNOUNCED: u8 = 0x32;
 
+/// How a message from the call begins that says how a track is wanted: field 7 of LiveKit's
+/// `SignalRequest`, an `UpdateTrackSettings`.
+const TRACK_SETTING: u8 = 0x3a;
+
 /// How late a message from the call is that comes late.
 const LATE: Duration = Duration::from_millis(300);
 
@@ -29,6 +34,8 @@ pub(super) struct Relay {
     answers: Arc<Answers>,
     /// One message in so many from the call is [`LATE`]; none if 0.
     late: Arc<AtomicU64>,
+    /// The width and height of every picture asked for, but for those asked to pause.
+    sizes: Arc<Mutex<Vec<(u32, u32)>>>,
     /// Counts the times all connections were cut.
     cuts: watch::Sender<u64>,
 }
@@ -65,12 +72,14 @@ impl Relay {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let answers = Arc::<Answers>::default();
         let late = Arc::<AtomicU64>::default();
+        let sizes = Arc::<Mutex<Vec<_>>>::default();
         let cuts = watch::Sender::new(0);
         let all = relay(
             listener,
             server,
             answers.clone(),
             late.clone(),
+            sizes.clone(),
             cuts.clone(),
         );
         yapp_client_core::spawning::spawn(all);
@@ -78,8 +87,15 @@ impl Relay {
             url,
             answers,
             late,
+            sizes,
             cuts,
         })
+    }
+
+    /// The width and height of every picture asked for so far, in the order the asks came.
+    /// One asked to pause isn't among them, nor one asked for by its layer.
+    pub(super) fn sizes(&self) -> Vec<(u32, u32)> {
+        self.sizes.lock().unwrap().clone()
     }
 
     /// End every connection there is now. New ones are let through.
@@ -122,6 +138,7 @@ async fn relay(
     server: String,
     answers: Arc<Answers>,
     late: Arc<AtomicU64>,
+    sizes: Arc<Mutex<Vec<(u32, u32)>>>,
     cuts: watch::Sender<u64>,
 ) {
     while let Ok((call, _)) = listener.accept().await {
@@ -129,11 +146,11 @@ async fn relay(
         let (from_call, to_call) = call.into_split();
         let (from_server, to_server) = server.into_split();
         let answers = answers.clone();
-        let late = late.clone();
+        let (late, sizes) = (late.clone(), sizes.clone());
         let (mut cut, mut cut_too) = (cuts.subscribe(), cuts.subscribe());
         yapp_client_core::spawning::spawn(async move {
             tokio::select! {
-                _ = say(from_call, to_server, &late) => {}
+                _ = say(from_call, to_server, &late, &sizes) => {}
                 _ = cut.changed() => {}
             }
         });
@@ -151,11 +168,13 @@ async fn say(
     mut from: OwnedReadHalf,
     mut to: OwnedWriteHalf,
     late: &AtomicU64,
+    sizes: &Mutex<Vec<(u32, u32)>>,
 ) -> std::io::Result<()> {
     // As much as one packet holds.
     let mut some = [0; 1_400];
     // A row of numbers with no pattern that matters here, the same every run.
     let mut seed = 23_u64;
+    let mut said = Said::default();
     loop {
         let n = from.read(&mut some).await?;
         if n == 0 {
@@ -168,8 +187,87 @@ async fn say(
         if one_in > 0 && (seed >> 33).is_multiple_of(one_in) {
             tokio::time::sleep(LATE).await;
         }
+        for message in said.messages(&some[..n]) {
+            if message.first() == Some(&TRACK_SETTING) {
+                sizes.lock().unwrap().extend(size_wanted(&message));
+            }
+        }
         to.write_all(&some[..n]).await?;
     }
+}
+
+/// What the call said that isn't a whole message yet.
+#[derive(Default)]
+struct Said {
+    rest: Vec<u8>,
+    /// The request that opens the WebSocket is behind us.
+    open: bool,
+}
+
+impl Said {
+    /// The messages that are whole with `more`. A client masks its own.
+    fn messages(&mut self, more: &[u8]) -> Vec<Vec<u8>> {
+        self.rest.extend(more);
+        if !self.open {
+            let Some(end) = self.rest.windows(4).position(|four| four == b"\r\n\r\n") else {
+                return Vec::new();
+            };
+            self.rest.drain(..end + 4);
+            self.open = true;
+        }
+        std::iter::from_fn(|| self.message()).collect()
+    }
+
+    fn message(&mut self) -> Option<Vec<u8>> {
+        let (long, short) = (self.rest.get(2..)?, self.rest[1] & 0x7f);
+        let (length, head) = match short {
+            126 => (u64::from(u16::from_be_bytes(*long.first_chunk()?)), 4),
+            127 => (u64::from_be_bytes(*long.first_chunk()?), 10),
+            _ => (u64::from(short), 2),
+        };
+        let end = head + 4 + usize::try_from(length).unwrap();
+        let mask: [u8; 4] = *self.rest.get(head..end)?.first_chunk()?;
+        let masked = self.rest.drain(..end).skip(head + 4);
+        Some(
+            masked
+                .zip(mask.iter().cycle())
+                .map(|(b, m)| b ^ m)
+                .collect(),
+        )
+    }
+}
+
+/// The size a [`TRACK_SETTING`] asks for, if it says one and doesn't ask to pause.
+fn size_wanted(message: &[u8]) -> Option<(u32, u32)> {
+    let mut rest = &message[1..];
+    number(&mut rest)?; // How long it is: to the end.
+    let (mut paused, mut width, mut height) = (false, 0, 0);
+    while !rest.is_empty() {
+        let (field, value) = match number(&mut rest)? {
+            key if key & 7 == 0 => (key >> 3, number(&mut rest)?),
+            _ => {
+                let length = usize::try_from(number(&mut rest)?).ok()?;
+                rest = rest.get(length..)?;
+                continue;
+            }
+        };
+        match field {
+            3 => paused = value != 0,
+            5 => width = u32::try_from(value).ok()?,
+            6 => height = u32::try_from(value).ok()?,
+            _ => {}
+        }
+    }
+    (!paused && width > 0).then_some((width, height))
+}
+
+/// The number `rest` begins with, as protobuf writes them, taken off it.
+fn number(rest: &mut &[u8]) -> Option<u64> {
+    let end = rest.iter().position(|byte| byte & 0x80 == 0)?;
+    let (number, after) = rest.split_at(end + 1);
+    *rest = after;
+    let sevens = number.iter().rev();
+    Some(sevens.fold(0, |all, byte| all << 7 | u64::from(byte & 0x7f)))
 }
 
 /// Frame by frame, after the handshake's reply; the server's aren't masked.

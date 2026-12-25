@@ -26,8 +26,13 @@
   whoever holds them (`RemoveParticipant` with `revokeTokenTs`, measured on 1.14: it works
   for someone who isn't in the room too, and covers the tokens LiveKit renewed). It counts
   in whole seconds and renews a token within moments of its holder connecting, so the
-  server names the next second: whoever is let back in the same one is refused until it
-  has passed, and the call gets in by itself on its next try. So whoever stays connected
+  server names the next second, and dates a pass it makes in what's left of this one from
+  then (LiveKit takes one dated a few seconds ahead). A removal can meet someone in the
+  moment they leave by themselves: LiveKit then finds nobody to tell, and tells whoever is
+  there under that name one to three seconds later, who may be the same person back
+  again. So the server hangs up after 300 ms, which stops that, and asks anew; a pass asked
+  for meanwhile waits for it. An app whose pass is refused all the same asks for another at
+  once, the first time. So whoever stays connected
   is left alone, and once they're gone or connect anew their older tokens are voided.
 - Data messages in a room are for shared terminals only (`terminal.v1`, T91). No token
   allows them. The app server lets one person send them while they share, by the same

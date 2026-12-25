@@ -10,12 +10,14 @@ use std::time::Instant;
 
 use livekit::options::AudioEncoding;
 use livekit::prelude::*;
+use livekit::rtc_engine::EngineError;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::native::capture_processing::CapturePostProcessor;
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use livekit::webrtc::stats::RtcStats;
+use livekit_signaling::SignalError;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{
@@ -252,7 +254,7 @@ impl LiveKitCall {
         let prepared = started.elapsed();
         let (room, room_events) = Room::connect(&pass.url, &pass.token, options)
             .await
-            .map_err(|e| CallError::Connect(without(&e.to_string(), &pass.token)))?;
+            .map_err(|e| no_room(&e, &pass.token))?;
         // Signalling, ICE and DTLS are all inside `Room::connect`; the SDK logs its own
         // part as "connection setup took".
         tracing::info!(
@@ -1154,6 +1156,21 @@ fn open_devices(selection: &DeviceSelection) -> Result<Opened, CallError> {
     })
 }
 
+/// Why there is no room, without the `pass` in it.
+fn no_room(e: &RoomError, pass: &str) -> CallError {
+    let why = without(&e.to_string(), pass);
+    match e {
+        // What LiveKit says when asked why (`/rtc/validate`). A refusal without that may be
+        // a server in trouble.
+        RoomError::Engine(EngineError::Signal(SignalError::Client(status, _)))
+            if matches!(status.as_u16(), 401 | 403) =>
+        {
+            CallError::PassRefused(why)
+        }
+        _ => CallError::Connect(why),
+    }
+}
+
 /// `message` without `secret`: the SDK's errors can quote the address it dialled, which
 /// carries the pass.
 fn without(message: &str, secret: &str) -> String {
@@ -1202,6 +1219,28 @@ mod tests {
         );
         assert!(!said.contains("secret"), "{said}");
         assert!(said.contains("<redacted>"));
+    }
+
+    #[test]
+    fn a_refused_pass_is_told_from_a_server_in_trouble() {
+        use tokio_tungstenite::tungstenite::http::StatusCode;
+        let why = |e: SignalError| no_room(&EngineError::from(e).into(), "eyJ.secret.sig");
+        let said = "invalid token: revoked, eyJ.secret.sig".to_owned();
+        let refused = why(SignalError::Client(StatusCode::UNAUTHORIZED, said.clone()));
+        let CallError::PassRefused(why_refused) = refused else {
+            panic!("{refused}");
+        };
+        assert!(why_refused.contains("revoked") && !why_refused.contains("secret"));
+        for trouble in [
+            SignalError::Client(StatusCode::TOO_MANY_REQUESTS, said.clone()),
+            SignalError::Server(StatusCode::SERVICE_UNAVAILABLE, said),
+            // Nobody said why: it may stand for a server in trouble.
+            SignalError::Handshake {
+                status: StatusCode::UNAUTHORIZED,
+            },
+        ] {
+            assert!(matches!(why(trouble), CallError::Connect(_)));
+        }
     }
 
     #[test]
