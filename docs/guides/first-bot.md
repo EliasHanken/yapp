@@ -276,7 +276,9 @@ workspace. Real events are never recorded to replay later.
   It's drawn wherever people add the panel (Details, Panels, Add a panel), and again when
   you say `list.changed(channel)`, but sent only when it's another page. If a page can't be
   shown, or the panel's name isn't the manifest's, the log says what's wrong and what to do,
-  and `page.problems()` says the same in a test. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
+  and `page.problems()` says the same in a test. For something with a known end, a print or a
+  countdown, `Row::new("print").title("The wing").runs(from, until)` is one page for all of it:
+  the bar moves and the time left counts down in everyone's app. Put people and times on it as such (`.person(id)`, `.at(when)`), never in
   words: names change, and everyone has their own zone. The
   [module's own words](../../crates/yapp-bot/src/panel/mod.rs) have this list whole, with
   who brings what on the page. `client.update(key, …)` changes what you keep so that of two
