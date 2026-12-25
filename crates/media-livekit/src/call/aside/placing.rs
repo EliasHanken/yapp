@@ -10,7 +10,8 @@
 //!
 //! If it isn't reported on, some track of this connection was never announced and has taken
 //! its place. Which one can't be told, so all your sounds are announced anew, once in a
-//! connection: that's a second in which nobody hears you.
+//! connection: that's a second in which nobody hears you. The same if another sound was
+//! announced meanwhile, as then it can't be told whose place is whose.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -34,7 +35,7 @@ pub(super) enum Placed {
     /// It's in the room, by this id, over that connection, and has its own place.
     In(String, ParticipantSid),
     NotIn,
-    /// The media server gets sounds, and not this one.
+    /// The media server gets sounds, and not this one, or it may have another's place.
     LeftOver(ParticipantSid),
     /// The other sounds come first.
     NotYet,
@@ -106,12 +107,15 @@ impl Sounds {
         let reception = self.reception(&others.session, &id).await;
         self.microphone.tried_aside();
         let sid = publication.sid();
-        let is_its_own = || self.others(Some(&sid)).is_some_and(|now| now == others);
+        let is_its_own = self.others(Some(&sid)).is_some_and(|now| now == others);
         match reception {
-            Reception::Received if is_its_own() => Placed::In(sid.to_string(), others.session),
-            // Another connection by now, or another sound: it's a stray.
-            Reception::NotReceived if is_its_own() => Placed::LeftOver(others.session),
-            _ => Placed::NotIn,
+            Reception::Received if is_its_own => Placed::In(sid.to_string(), others.session),
+            // It's a stray.
+            _ if me.sid() != others.session => Placed::NotIn,
+            // Also if another sound came meanwhile: one that has its place loses that as it
+            // goes, and nobody would hear it again.
+            Reception::Received | Reception::NotReceived => Placed::LeftOver(others.session),
+            Reception::Unknown | Reception::NotSent => Placed::NotIn,
         }
     }
 

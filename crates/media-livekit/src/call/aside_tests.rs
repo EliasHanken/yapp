@@ -1015,6 +1015,31 @@ async fn whoever_doesnt_take_it_isnt_waited_for_once_you_talk() {
     scene.no_leaks();
 }
 
+/// The microphone has the place of what's for a few, and a share's sound comes before that's
+/// found out. As the second track goes, so does its place: the room is to hear you still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_that_comes_during_the_trial_doesnt_cost_the_room_your_voice() {
+    let Some(mut scene) = Scene::begins(None).await else {
+        return;
+    };
+    send_it_unasked(&scene.you).await;
+    let (keeper, _said) = keep(&scene.you);
+    scene.choose(&["Bo"]).await;
+    scene.you.wait(|you| second_tracks(you) == 1).await;
+    scene.share().await;
+    scene.is(AsideWay::Ready).await;
+    tokio::time::sleep(ON_ITS_WAY).await;
+    let since = Instant::now();
+    for (who, heard) in scene.all() {
+        assert!(heard.comes(since, false).await.is_some(), "{who}");
+    }
+    let down = scene.hold().await;
+    assert!(scene.heard("Bo").comes(down, true).await.is_some());
+    scene.let_go().await;
+    scene.no_leaks();
+    keeper.abort();
+}
+
 /// The same, and the microphone goes just after it was given the place: then the place is
 /// gone too by when what's for a few arrives, which gets that of your share's sound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
