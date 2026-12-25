@@ -301,6 +301,29 @@ fn a_file_that_isnt_a_video_is_refused_before_the_system_sees_it() {
     assert!(matches!(gone, Refused::Here(_)), "{gone:?}");
 }
 
+/// Also one that was kept for something else, where there's no such limit.
+#[test]
+fn a_file_larger_than_one_that_plays_is_refused() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("video");
+    let mut video = yapp_video_file::samples::Recipe::PHONE.video();
+    // Nothing at its end that anyone reads.
+    let free = MAX_BYTES as usize - video.len();
+    video.extend((free as u32).to_be_bytes());
+    video.extend(b"free");
+    std::fs::write(&path, video).expect("written");
+    let file = std::fs::File::options().write(true).open(&path);
+    let file = file.expect("open");
+    file.set_len(MAX_BYTES).expect("made longer");
+    assert!(Prepared::new(&path).is_ok());
+    file.set_len(MAX_BYTES + 1).expect("made longer");
+    let refused = Prepared::new(&path).expect_err("refused");
+    assert_eq!(
+        refused,
+        Refused::Damaged("it's larger than one that plays".into())
+    );
+}
+
 #[test]
 fn what_was_prepared_is_deleted_again() {
     let dir = tempfile::tempdir().expect("a folder");

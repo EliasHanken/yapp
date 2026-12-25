@@ -47,6 +47,7 @@ nothing to count on: picture, length and Save….
 2. **Limits:** 25 MB, 10 minutes, 4096 by 2304 pixels, 60 frames a second, four frames waiting. None
    for 5 seconds ends it. Sound is AAC-LC or HE-AAC, 1 to 8 channels, 8 to 96 kHz. Files that leave their size to
    their pictures (`avc3`, `hev1`) stay files; in the others the system deals with a size that changes all the same.
+   Files with a stretch at another speed than it was recorded at stay files too.
 3. **A process of its own.** Apple's Video Toolbox [decodes in a sandboxed one][apple], and we saw it work. We
    know of no such promise on Windows, so there YAPP starts itself again as a decoder: no window, pipes, a cap on
    memory, gone when YAPP is. No size, no crate. Measured on macOS at 1080p30: at the chat's size **5.1 % of a

@@ -83,6 +83,7 @@ mod tests {
                 codec: Codec::H264,
                 pictures: 1,
                 sound: Sound::None,
+                own_speed: true,
             };
             assert_eq!(said(about).map(|v| v.duration_ms), Some(ms), "{length:?}");
         }

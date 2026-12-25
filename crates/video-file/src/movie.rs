@@ -224,6 +224,8 @@ impl<'a> Movie<'a> {
                 Some(sound) if sound.sounds_plain() => Sound::Plain,
                 Some(_) => Sound::Other,
             },
+            own_speed: picture.has_own_speed()
+                && sound.as_ref().is_none_or(|sound| sound.has_own_speed()),
         };
         Ok(Movie {
             about,

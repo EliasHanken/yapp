@@ -5,6 +5,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use objc2_core_media::{
+    CMTime, kCMTimeIndefinite, kCMTimeInvalid, kCMTimeNegativeInfinity, kCMTimePositiveInfinity,
+};
+
 use super::*;
 use crate::pixel_buffer;
 
@@ -150,6 +154,28 @@ fn a_size_that_isnt_said_is_no_reason_to_crash() {
         assert_eq!((video.about().width, video.about().height), (128, 192));
         let mut decoder = video.open(Duration::ZERO, None).expect("open");
         assert!(is_red(&decoder.frame().expect("a picture").expect("one")));
+    }
+}
+
+/// The other value AVFoundation would raise an exception for.
+#[test]
+fn only_time_that_goes_on_is_drawn() {
+    // SAFETY: makes plain values.
+    let step = |value, timescale| unsafe { CMTime::new(value, timescale) };
+    assert!(super::mac::goes_on(step(1, 30)));
+    assert!(super::mac::goes_on(step(46_080_000, 90_000)));
+    // SAFETY: constants of the framework.
+    let others = unsafe {
+        [
+            kCMTimeInvalid,
+            kCMTimeIndefinite,
+            kCMTimePositiveInfinity,
+            kCMTimeNegativeInfinity,
+        ]
+    };
+    let none = [step(0, 30), step(-1, 30), step(1, 0), step(1, -30)];
+    for step in none.into_iter().chain(others) {
+        assert!(!super::mac::goes_on(step), "{step:?}");
     }
 }
 

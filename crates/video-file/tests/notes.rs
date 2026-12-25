@@ -538,6 +538,35 @@ fn a_size_that_isnt_said_is_written_down() {
     }
 }
 
+/// Not every system's decoder copes with a stretch that's sped up, or that stands still.
+#[test]
+fn another_speed_doesnt_play() {
+    let plays = |bytes: &[u8]| {
+        let video = Video::read(&mut Cursor::new(bytes)).expect("a video");
+        assert_eq!(video.about().plays(), video.about().own_speed);
+        video.about().own_speed
+    };
+    for good in [Recipe::MP4.video(), Recipe::PHONE.video()] {
+        assert!(plays(&good));
+        // The end of each track's one edit. The third track is one nobody plays.
+        let starts = good.windows(4).enumerate().filter(|(_, w)| *w == b"elst");
+        let ends = starts.map(|(at, _)| {
+            let long = u32::from_be_bytes(*good[at - 4..].first_chunk().unwrap());
+            at - 4 + long as usize
+        });
+        let ends: Vec<usize> = ends.take(2).collect();
+        assert_eq!(ends.len(), 2);
+        for end in ends {
+            // Still, a little faster, half, double, and backwards.
+            for speed in [0, 0x1_0001, 0x8000, 0x2_0000, 0xFFFF_0000_u32] {
+                let mut video = good.clone();
+                video[end - 4..end].copy_from_slice(&speed.to_be_bytes());
+                assert!(!plays(&video), "{speed:#x} up to {end}");
+            }
+        }
+    }
+}
+
 /// What decodes it may do that in the app itself: only the usual reaches it.
 #[test]
 fn unusual_sound_doesnt_play() {
