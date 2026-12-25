@@ -235,7 +235,7 @@ fn a_long_line_goes_on_to_the_side_and_the_page_stays_as_wide(cx: &mut TestAppCo
 
 /// Which sides line `i` says it goes on to: left, right. The signs' ground hides what's under
 /// it.
-fn goes_on(o: &mut Opened<'_>, i: usize) -> [bool; 2] {
+pub(super) fn goes_on(o: &mut Opened<'_>, i: usize) -> [bool; 2] {
     let (row, view) = (at(o, &format!("line-{i}")), at(o, "lines-text"));
     let signs: Vec<_> = o.shell(|_, window, _| {
         let scale = window.scale_factor();

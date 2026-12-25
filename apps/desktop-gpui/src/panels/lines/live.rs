@@ -25,6 +25,7 @@ use yapp_protocol::lines::{Ink, Line, LineMark, Run};
 use super::super::closed;
 use super::super::drawing::NEEDS_NEWER;
 use super::super::managing::{Act, Came, came_of, why};
+use super::looks::Measured;
 use super::{LinesBox, LinesEvent, Open, PAD, ROW, ROWS};
 use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
@@ -53,6 +54,17 @@ pub(crate) struct LiveIn {
     rt: Jobs,
     channel: ChannelId,
     panel: PanelKey,
+}
+
+impl LiveIn {
+    pub(crate) fn new(client: ClientHandle, rt: Jobs, channel: ChannelId, panel: PanelKey) -> Self {
+        LiveIn {
+            client,
+            rt,
+            channel,
+            panel,
+        }
+    }
 }
 
 /// What's true of them now.
@@ -244,6 +256,10 @@ impl Open {
             LiveRow::Skipped(count) => gap(count),
         };
         self.lines = rows.into_iter().map(row).collect::<Rc<[Line]>>();
+        if anew {
+            self.measured = Measured::default();
+        }
+        self.measured = std::mem::take(&mut self.measured).now(&self.lines);
         follow.now = now;
         if follow.reading == Reading::End {
             self.at = self.lines.len().saturating_sub(1);
@@ -268,6 +284,7 @@ impl Open {
     fn let_go(&mut self) {
         self.follow = None;
         self.lines = Rc::default();
+        self.measured = Measured::default();
         (self.at, self.from) = (0, None);
     }
 
@@ -651,12 +668,8 @@ impl Shell {
             manages: self.manages_panels(channel),
             open: panel.map_or_else(Vec::new, |panel| panel.open_sheets.clone()),
         };
-        let whose = LiveIn {
-            client: self.client.clone(),
-            rt: self.rt.clone(),
-            channel,
-            panel: open.key.clone(),
-        };
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        let whose = LiveIn::new(client, rt, channel, open.key.clone());
         let views: Vec<_> = open.lines.iter().map(|on| on.view.clone()).collect();
         for view in views {
             view.update(cx, |view, cx| {
@@ -783,7 +796,7 @@ impl Shell {
 mod tests {
     use gpui::TestAppContext;
 
-    use super::super::looks::{Looks, Widest};
+    use super::super::looks::Looks;
     use super::*;
     use crate::theme::Theme;
 
@@ -798,8 +811,10 @@ mod tests {
             ..Line::plain("full")
         });
         cx.update(|window, _| {
-            let none = Widest::default();
-            let wide = |lines: &[Line]| Looks::of(lines, &none, &t, window).that_grow().width;
+            let wide = |lines: &[Line]| {
+                let lines = Measured::default().now(lines);
+                Looks::of(&lines, &t, window).that_grow().width
+            };
             assert_eq!(wide(&plain), wide(&marked));
         });
     }

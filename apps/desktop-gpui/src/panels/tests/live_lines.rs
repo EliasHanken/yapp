@@ -7,6 +7,7 @@ use yapp_client_core::live_lines::LinesPlace;
 use yapp_protocol::lines::{Line, LineMark, Sheet};
 use yapp_protocol::live_lines::{LinesAnswer, LinesPart};
 
+use super::lines::goes_on;
 use super::rows::{at, lit, shows};
 use super::*;
 
@@ -272,6 +273,35 @@ fn the_line_you_read_stays_though_older_ones_go(cx: &mut TestAppContext) {
     w.o.cx.simulate_keystrokes("cmd-c");
     let copied = w.o.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied, Some(on));
+}
+
+/// A long line can be read to its end, also one that isn't in view as it comes, and what comes
+/// after it moves nothing aside.
+#[gpui::test]
+fn a_long_line_in_a_live_log_says_where_it_goes_on(cx: &mut TestAppContext) {
+    let mut w = watching(cx, Role::Member);
+    w.starts();
+    let long = format!("row 1{}end", " ".repeat(200));
+    let rows = (2..=40).map(|n| Line::plain(format!("row {n}")));
+    let lines = std::iter::once(Line::plain(long.clone())).chain(rows);
+    w.writes(1, lines.collect());
+    assert_eq!(goes_on(&mut w.o, 39), [false, false]);
+    let wide = at(&mut w.o, "line-39").size.width;
+    assert!(wide > at(&mut w.o, "lines-text").size.width * 1.5, "{wide}");
+
+    w.o.cx.simulate_keystrokes("home");
+    assert_eq!(goes_on(&mut w.o, 0), [false, true]);
+    w.o.cx.simulate_keystrokes("right");
+    assert_eq!(goes_on(&mut w.o, 0), [true, true]);
+    assert_eq!(goes_on(&mut w.o, 1), [true, false]);
+    let before = at(&mut w.o, "line-0");
+    w.come(41, 50);
+    assert_eq!(at(&mut w.o, "line-0"), before);
+    w.o.cx.simulate_keystrokes(&["right"; 60].join(" "));
+    assert_eq!(goes_on(&mut w.o, 0), [true, false]);
+    w.o.cx.simulate_keystrokes("cmd-c");
+    let copied = w.o.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(long));
 }
 
 #[gpui::test]

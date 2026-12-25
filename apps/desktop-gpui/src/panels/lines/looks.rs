@@ -119,18 +119,23 @@ pub(super) struct Looks {
 /// Words of one colour, and whether they're bold.
 type Inked = (String, Hsla, bool);
 
-/// How wide a sheet's words are, as far as it's known. Letters of other fonts are measured as
-/// their lines are drawn and never all at once: a page can be full of ones that a font has to
-/// be looked for.
+/// What's measured of a sheet's lines: once as they come, and never with a draw, as a log that's
+/// followed may hold thousands. How wide the words are is only known in part. Letters of other
+/// fonts are measured as their lines are drawn and never all at once: a page can be full of ones
+/// that a font has to be looked for.
 #[derive(Clone, Default)]
-pub(super) struct Widest {
+pub(super) struct Measured {
+    /// In the highest number, or none.
+    digits: usize,
+    /// A line has one.
+    marks: bool,
     /// In the longest line that has only letters as wide as ours.
     letters: usize,
     /// The longest line that was drawn.
     drawn: Rc<Cell<Pixels>>,
 }
 
-impl Widest {
+impl Measured {
     /// It says `lines` now. What was drawn still counts, or who reads the end of a long line
     /// would jump back when a new page comes.
     pub(super) fn now(self, lines: &[Line]) -> Self {
@@ -140,8 +145,13 @@ impl Widest {
                 run.text.is_ascii().then_some(n + run.text.len())
             })
         };
-        let letters = lines.iter().filter_map(letters).max().unwrap_or(0);
-        Widest { letters, ..self }
+        let highest = lines.iter().filter_map(|line| line.n).max();
+        Measured {
+            digits: highest.map_or(0, |n| n.to_string().len()),
+            marks: lines.iter().any(|line| line.mark.is_some()),
+            letters: lines.iter().filter_map(letters).max().unwrap_or(0),
+            ..self
+        }
     }
 }
 
@@ -173,19 +183,17 @@ fn shaped(runs: impl IntoIterator<Item = Inked>, size: Pixels, window: &Window) 
 }
 
 impl Looks {
-    pub(super) fn of(lines: &[Line], widest: &Widest, t: &Theme, window: &Window) -> Self {
+    pub(super) fn of(lines: &Measured, t: &Theme, window: &Window) -> Self {
         let cells = Cells::of(TEXT, window);
-        let digits = lines.iter().filter_map(|line| line.n).max();
-        let digits = digits.map_or(0, |n| n.to_string().len());
-        let numbers = match digits {
+        let numbers = match lines.digits {
             0 => px(0.0),
             n => cells.width * n as f32 + px(AFTER_NUMBER),
         };
-        let signs = match lines.iter().any(|line| line.mark.is_some()) {
+        let signs = match lines.marks {
             true => px(SIGN),
             false => px(0.0),
         };
-        let longest = (widest.drawn.get()).max(cells.width * widest.letters as f32);
+        let longest = (lines.drawn.get()).max(cells.width * lines.letters as f32);
         Looks {
             theme: *t,
             inks: inks(t),
@@ -193,7 +201,7 @@ impl Looks {
             numbers,
             signs,
             width: px(EDGE * 2.0) + numbers + signs + longest,
-            drawn: widest.drawn.clone(),
+            drawn: lines.drawn.clone(),
         }
     }
 
