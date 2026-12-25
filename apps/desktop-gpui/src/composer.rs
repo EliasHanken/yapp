@@ -297,13 +297,17 @@ impl Shell {
         self.writing_in
     }
 
-    /// Put the caret in `target`'s composer.
+    /// Put the caret in `target`'s composer. A panel over the channel's takes the keys in its
+    /// place: nobody sees what's written under it.
     pub(crate) fn focus_composer_of(
         &self,
         target: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == ComposeTarget::Channel && self.focus_panel(window, cx) {
+            return;
+        }
         if let Some(composer) = self.composer(target) {
             window.focus(&composer.input.focus_handle(cx), cx);
         }

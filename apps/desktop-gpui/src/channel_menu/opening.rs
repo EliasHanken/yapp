@@ -67,7 +67,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn channel_summary(&self, channel: ChannelId) -> Option<&ChannelSummary> {
+    pub(crate) fn channel_summary(&self, channel: ChannelId) -> Option<&ChannelSummary> {
         self.workspaces
             .iter()
             .flat_map(|w| w.channels.iter())
@@ -255,6 +255,7 @@ impl Shell {
         self.settle_workspace_menu(window, cx);
         self.settle_composer_menus(window, cx);
         self.settle_section_menu(window, cx);
+        self.settle_panel_menu(window, cx);
         self.settle_list_keys(window, cx);
     }
 

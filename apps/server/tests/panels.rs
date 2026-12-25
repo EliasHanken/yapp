@@ -1135,12 +1135,14 @@ async fn a_queued_event_waits_for_no_bot_that_left(pool: PgPool) {
     g.keep_the_bot_out().await;
     let _bot = gateway(&g.c, &g.app.token).await;
     assert!(support::comes_true(async || queued().await == 0).await);
-    // The log hears of it after that.
+    // The log's line is written just after the event is gone.
     let dropped = async || {
-        let dropped =
-            "SELECT count(*) FROM app_log WHERE what = 'panel.added' AND outcome = 'dropped'";
-        let dropped = sqlx::query_scalar::<_, i64>(dropped);
-        dropped.fetch_one(&g.c.pool).await.unwrap()
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM app_log WHERE what = 'panel.added' AND outcome = 'dropped'",
+        )
+        .fetch_one(&g.c.pool)
+        .await
+        .unwrap()
     };
     assert!(support::comes_true(async || dropped().await == 1).await);
 }

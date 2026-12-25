@@ -382,8 +382,8 @@ impl Shell {
         Situation {
             me: self.client.user_id(),
             focused: self.window_active,
-            // Under the requests or Friends page, the channel isn't on screen.
-            open: self.channel.filter(|_| !self.page_open()),
+            // Under a page or a panel, the channel's messages aren't on screen.
+            open: self.channel.filter(|_| !self.chat_put_away()),
             dnd: self.client.my_status() == Status::DoNotDisturb,
             prefs: self.client.notification_prefs(),
         }
