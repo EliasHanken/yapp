@@ -22,10 +22,7 @@ pub fn page(view: &View) -> PanelPage {
     };
     let programs = view.settings.programs.iter();
     let programs: Vec<&Program> = programs.filter_map(|id| state.program(id)).collect();
-    let open = |program: &Program| {
-        let trouble = view.watch.trouble(&program.id);
-        trouble.filter(|trouble| !trouble.over)
-    };
+    let open = |program: &Program| open(view, program);
 
     let mut page = PanelPage::new().heading("The machine").rows(numbers(state));
     page = page.heading("What runs on it");
@@ -47,6 +44,12 @@ pub fn page(view: &View) -> PanelPage {
         true => page.text("A pretend machine. Nothing here is real, so press what you like."),
         false => page,
     }
+}
+
+/// What's wrong with `program` now, if something is.
+fn open<'a>(view: &'a View, program: &Program) -> Option<&'a Trouble<UserId>> {
+    let trouble = view.watch.trouble(&program.id);
+    trouble.filter(|trouble| !trouble.over)
 }
 
 /// THE CHART GOES HERE, instead of these rows: the last day of all three
@@ -139,13 +142,9 @@ fn whats_wrong(page: PanelPage, program: &Program, trouble: &Trouble<UserId>) ->
 /// THE LIVE LINES GO HERE: once YAPP follows lines while somebody looks, these are sheets
 /// that say so and hold none.
 fn logs(view: &View, programs: &[&Program]) -> Vec<Sheet> {
-    let trouble = |program: &Program| {
-        let trouble = view.watch.trouble(&program.id);
-        trouble.filter(|trouble| !trouble.over)
-    };
     let own = programs.iter().filter_map(|program| {
         let log = view.log(&program.id)?;
-        Some(sheet(log, &program.name, trouble(program)))
+        Some(sheet(log, &program.name, open(view, program)))
     });
     let own_log = |log: &&Log| programs.iter().any(|program| program.id == log.id);
     let rest = view.logs.iter().filter(|log| !own_log(log));
