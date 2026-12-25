@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Lantern</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Lantern</h1>
+      <p id="which"></p>
+    </header>
+    <main>
+      <section class="play" aria-label="Your guess">
+        <ol id="now" class="string" aria-hidden="true"></ol>
+        <p id="say" role="status"></p>
+        <p class="buttons">
+          <button id="try" class="main">Try it</button>
+          <button id="other"></button>
+        </p>
+        <ol id="alphabet" aria-label="Letters"></ol>
+      </section>
+      <section class="tried" aria-label="Guesses so far">
+        <p id="left"></p>
+        <ol id="guesses" reversed></ol>
+        <dl class="key">
+          <div><dt class="lamp lit">A</dt><dd>right place</dd></div>
+          <div><dt class="lamp near">A</dt><dd>another place</dd></div>
+          <div><dt class="lamp dark">A</dt><dd>not in it</dd></div>
+        </dl>
+      </section>
+    </main>
+    <script src="words.js"></script>
+    <script src="rules.js"></script>
+    <script src="game.js"></script>
+  </body>
+</html>

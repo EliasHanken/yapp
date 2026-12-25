@@ -11,6 +11,22 @@
 [community]
 name = "Tin Kettle Club"
 
+[community.look]
+colour = "teal"
+shape = "moon"
+emoji = "🫖"
+banner = true
+
+[community.welcome]
+description = """
+Ten friends, one kettle, and a game server that mostly works.
+Come in, take a cup, and tell us what you're playing."""
+suggested = [
+  { channel = "general", to_do = "Say hello and what you're drinking" },
+  { channel = "mossgate", to_do = "Ask what everyone is building" },
+  { channel = "music", to_do = "Share one song" },
+]
+
 [[people]]
 name = "mira"
 shown = "Mira"

@@ -1,4 +1,5 @@
-//! `story.toml`: who's there and what they said, checked before anything is seeded.
+//! A story: who's in a community and what they said, checked before anything is seeded. The
+//! lab's is `story.toml`; the showcase has `stories/` too.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -6,10 +7,18 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use time::macros::format_description;
 use time::{Date, Duration, OffsetDateTime, Time, UtcOffset};
-use yapp_domain::{ChannelMedium, ProfileColour, Role, RoleIcon, Switch, mentioned_names};
+use yapp_domain::{
+    ChannelMedium, IconShape, ProfileColour, Role, RoleIcon, Switch, mentioned_names,
+};
 
 /// The story as it's shipped.
 pub const STORY: &str = include_str!("../story.toml");
+/// All of them, by the name `yapp-lab --story` takes. One person owns every place.
+pub const STORIES: [(&str, &str); 3] = [
+    ("club", STORY),
+    ("workplace", include_str!("../stories/workplace.toml")),
+    ("dev", include_str!("../stories/dev.toml")),
+];
 
 /// The latest a message of a past day may be, so it's always before the ones "35 min ago",
 /// also just after midnight.
@@ -33,6 +42,35 @@ pub struct Story {
 #[serde(deny_unknown_fields)]
 pub struct Community {
     pub name: String,
+    pub look: Look,
+    pub welcome: Welcome,
+}
+
+/// Its icon and banner.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look {
+    pub colour: ProfileColour,
+    pub shape: IconShape,
+    pub emoji: String,
+    /// Whether it has the banner drawn from the colour and shape.
+    pub banner: bool,
+}
+
+/// Its welcome page.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Welcome {
+    pub description: String,
+    pub suggested: Vec<Suggested>,
+}
+
+/// A channel to start in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggested {
+    pub channel: String,
+    pub to_do: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,6 +228,13 @@ impl Story {
         Story::from_toml(STORY).context("story.toml")
     }
 
+    /// The one of [`STORIES`] with this name.
+    pub fn called(name: &str) -> Result<Story> {
+        let story = STORIES.iter().find(|(called, _)| *called == name);
+        let (_, text) = story.with_context(|| format!("no story is called {name:?}"))?;
+        Story::from_toml(text).with_context(|| format!("the story {name}"))
+    }
+
     /// Read and check a story.
     pub fn from_toml(text: &str) -> Result<Story> {
         let story: Story = toml::from_str(text)?;
@@ -238,6 +283,10 @@ impl Story {
             for name in channel.only.iter().flatten() {
                 ensure!(names.contains(name.as_str()), "nobody is called {name}");
             }
+        }
+        for suggested in &self.community.welcome.suggested {
+            let channel = self.known_channel(&suggested.channel)?;
+            ensure!(channel.only.is_none(), "a welcome suggests open channels");
         }
         self.check_event()?;
 
@@ -374,6 +423,20 @@ mod tests {
             let on_it = |m: &&Message| matches!(m.at, When::Day(d, _) if d == -day);
             assert!(story.messages.iter().any(|m| on_it(&m)), "day -{day}");
         }
+    }
+
+    #[test]
+    fn the_places_have_one_owner_and_nobody_else_in_common() {
+        let all = STORIES.map(|(name, _)| Story::called(name).unwrap());
+        assert!(all.iter().all(|s| s.owner().name == all[0].owner().name));
+        let mut names = HashSet::new();
+        let people = all.iter().flat_map(|s| &s.people);
+        for person in people.filter(|p| p.role != Role::Owner) {
+            assert!(names.insert(&person.name), "{} is in two", person.name);
+        }
+        let looks: HashSet<_> = all.iter().map(|s| &s.community.look.emoji).collect();
+        assert_eq!(looks.len(), all.len());
+        assert!(Story::called("moon").is_err());
     }
 
     #[test]

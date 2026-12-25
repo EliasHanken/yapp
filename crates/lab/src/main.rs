@@ -1,4 +1,5 @@
-//! `yapp-lab`: what scripts/lab.sh does through the API. See docs/testing-on-screen.md.
+//! `yapp-lab`: what scripts/lab.sh and scripts/showcase.sh do through the API. See
+//! docs/testing-on-screen.md.
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
@@ -14,6 +15,9 @@ struct Cli {
     /// The lab's server, on this machine.
     #[arg(long, env = "YAPP_SERVER")]
     server: String,
+    /// Whose place: club, workplace or dev.
+    #[arg(long, default_value = "club")]
+    story: String,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -55,6 +59,22 @@ enum Cmd {
         #[command(flatten)]
         at: Place,
     },
+    /// Put an installed app's panels in a channel.
+    AddPanels {
+        /// The app's id, as in its manifest.
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+    },
+    /// Let the made-up people go about their day while an app of the showcase is open, until
+    /// stopped.
+    People {
+        /// The showcase's folder, with the pid files of its apps.
+        dir: std::path::PathBuf,
+    },
+    /// Ask the front desk for a few things, as the people of the workplace.
+    Requests,
     /// Let an installed app into a channel and use one of its commands there as the owner,
     /// until it says something new.
     Use {
@@ -85,7 +105,7 @@ fn offset(text: &str) -> Result<UtcOffset, String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let story = Story::shipped()?;
+    let story = Story::called(&cli.story)?;
     match cli.cmd {
         Cmd::Seed {
             database_url,
@@ -115,6 +135,15 @@ async fn main() -> Result<()> {
             let said =
                 yapp_lab::bots::use_command(&cli.server, &story, &app, &channel, &command, &text);
             println!("#{channel}: {}", said.await?);
+        }
+        Cmd::AddPanels { app, channel } => {
+            let added = yapp_lab::bots::add_panels(&cli.server, &story, &app, &channel).await?;
+            println!("#{channel}: {} on a tab", added.join(", "));
+        }
+        Cmd::People { dir } => yapp_lab::people::live(&cli.server, &dir).await?,
+        Cmd::Requests => {
+            let asked = yapp_lab::bots::ask_the_front_desk(&cli.server, &story).await?;
+            println!("#front-desk: {asked} requests");
         }
         Cmd::Panels { database_url, at } => {
             let db = sqlx::PgPool::connect(&database_url)

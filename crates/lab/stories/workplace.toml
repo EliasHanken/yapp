@@ -1,0 +1,346 @@
+# A workplace for the showcase (scripts/showcase.sh): a small company that makes umbrellas.
+# All of it is made up. How this file works is said at the top of ../story.toml.
+
+[community]
+name = "Vane & Crane"
+
+[community.look]
+colour = "blue"
+shape = "arch"
+emoji = "☂️"
+banner = true
+
+[community.welcome]
+description = """
+We make umbrellas for windy towns, eight of us, in one old boathouse.
+New here? Say hello in #general, and look at the Requests tab in #front-desk: that's where anything you need goes."""
+suggested = [
+  { channel = "general", to_do = "Say who you are and what you do here" },
+  { channel = "front-desk", to_do = "Take a request, or ask for something" },
+  { channel = "decisions", to_do = "Read what we're deciding this week" },
+]
+
+[[people]]
+name = "mira"
+shown = "Mira"
+role = "owner"
+
+[[people]]
+name = "odette"
+shown = "Odette"
+role = "admin"
+roles = ["Front desk"]
+colour = "violet"
+bio = "Runs the office. If it has a key, I have the other one."
+
+[[people]]
+name = "yusuf"
+shown = "Yusuf"
+role = "member"
+colour = "teal"
+bio = "Draws umbrellas. Dreams of umbrellas."
+
+[[people]]
+name = "greta"
+shown = "Greta"
+role = "moderator"
+roles = ["Workshop"]
+colour = "amber"
+bio = "Workshop. Please don't move the small hammer."
+
+[[people]]
+name = "anselm"
+shown = "Anselm"
+role = "member"
+colour = "green"
+bio = "Orders and shops."
+status = "On the road until four"
+
+[[people]]
+name = "noor"
+shown = "Noor"
+role = "member"
+roles = ["Front desk"]
+colour = "coral"
+bio = "Answers the phone, the door and most questions."
+
+[[people]]
+name = "wilma"
+shown = "Wilma"
+role = "member"
+colour = "slate"
+bio = "The books balance or nobody goes home."
+
+[[people]]
+name = "caspian"
+shown = "Caspian"
+role = "member"
+roles = ["Workshop"]
+colour = "rose"
+status = "Third week here"
+
+[[roles]]
+name = "Front desk"
+icon = "bell"
+colour = "coral"
+switches = ["invite_people", "manage_events"]
+
+[[roles]]
+name = "Workshop"
+icon = "blocks"
+colour = "amber"
+switches = ["host_rooms"]
+
+[[sections]]
+name = "Everyone"
+channels = ["general", "front-desk", "decisions"]
+
+[[sections]]
+name = "The work"
+channels = ["workshop", "design", "orders"]
+
+[[sections]]
+name = "Rooms"
+channels = ["morning-round"]
+
+[[sections]]
+name = "Closed doors"
+channels = ["the-books"]
+
+[[channels]]
+name = "general"
+topic = "News for all of us. The small stuff goes elsewhere."
+
+[[channels]]
+name = "front-desk"
+topic = "Keys, parcels, broken things: the Requests tab has them all"
+
+[[channels]]
+name = "decisions"
+medium = "forum"
+topic = "One post for each thing we decide. Say what you think under it."
+
+[[channels]]
+name = "workshop"
+topic = "What's on the benches"
+
+[[channels]]
+name = "design"
+topic = "Sketches, handles, colours"
+
+[[channels]]
+name = "orders"
+topic = "Who wants how many, and by when"
+
+[[channels]]
+name = "morning-round"
+medium = "voice"
+
+[[channels]]
+name = "the-books"
+only = ["mira", "odette", "wilma"]
+topic = "Money talk"
+
+[event]
+at = "-3 09:30"
+in = "general"
+by = "odette"
+name = "Show and tell"
+text = "Bring one thing you made, broke or fixed this week. Ten minutes each, there will be soup."
+starts = "+2 15:00"
+minutes = 60
+room = "morning-round"
+going = ["odette", "greta", "caspian", "noor", "yusuf"]
+interested = ["wilma"]
+
+[[messages]]
+at = "-9 09:02"
+in = "general"
+by = "mira"
+text = "Good morning all. The storm took the sign off the boathouse again. We make umbrellas, we should have seen it coming."
+reactions = { "😂" = ["odette", "yusuf", "greta", "noor"], "☔" = ["anselm"] }
+
+[[messages]]
+at = "-9 09:10"
+in = "general"
+by = "greta"
+text = "I'll bolt it this time. No more wire."
+
+[[messages]]
+at = "-9 10:20"
+in = "workshop"
+by = "greta"
+text = "Bench plan for the week: **24 storm umbrellas**, 10 repairs, and Caspian learns the rib press."
+
+[[messages]]
+at = "-9 10:31"
+in = "workshop"
+by = "caspian"
+text = "The rib press and I have been introduced. It's winning."
+reactions = { "💪" = ["greta", "mira"] }
+
+[[messages]]
+at = "-8 11:05"
+in = "orders"
+by = "anselm"
+text = "The harbour shop takes 40 of the storm ones if we can deliver before the end of the month."
+id = "harbour"
+
+[[messages]]
+at = "-8 11:12"
+in = "orders"
+by = "wilma"
+text = "At the price we talked about? Then yes, please and thank you."
+re = "harbour"
+
+[[messages]]
+at = "-8 11:20"
+in = "orders"
+by = "greta"
+text = "40 fits if nothing breaks. So let's say 36."
+re = "harbour"
+reactions = { "👍" = ["anselm", "mira", "wilma"] }
+
+[[messages]]
+at = "-7 14:00"
+in = "design"
+by = "yusuf"
+text = "Three handles on the table for the small umbrella: the duck, the hook and the plain one."
+
+[[messages]]
+at = "-7 14:03"
+in = "design"
+by = "yusuf"
+text = ""
+poll = { question = "Which handle for the small umbrella?", options = ["The duck", "The hook", "The plain one"], votes = { mira = 0, odette = 1, greta = 2, noor = 0, caspian = 0, anselm = 1, yusuf = 0 } }
+
+[[messages]]
+at = "-7 14:30"
+in = "design"
+by = "greta"
+text = "The duck takes twice as long to carve. I voted with my hands."
+
+[[messages]]
+at = "-6 09:15"
+in = "the-books"
+by = "wilma"
+text = "Last month is closed: we're a little ahead. The new press is paid."
+reactions = { "🎉" = ["mira", "odette"] }
+
+[[messages]]
+at = "-6 09:40"
+in = "the-books"
+by = "mira"
+text = "Then the soup budget survives another year."
+
+[[messages]]
+at = "-5 10:00"
+in = "decisions"
+by = "mira"
+title = "Do we repair umbrellas we didn't make?"
+text = """
+People keep bringing us other makers' umbrellas. Today we say no at the door.
+
+**For:** it's kind, it's work in quiet weeks, and they remember us.
+**Against:** strange parts, and we answer for somebody else's ribs.
+
+Say what you think here. We decide after the show and tell."""
+
+[[messages.thread]]
+at = "-5 10:25"
+by = "noor"
+text = "I'm the one saying no at the door. I'd like to stop."
+
+[[messages.thread]]
+at = "-5 11:02"
+by = "greta"
+text = "Only if we may say what can't be saved. Some are held together by hope."
+
+[[messages.thread]]
+at = "-4 08:50"
+by = "wilma"
+text = "A fixed price, paid when they bring it. Otherwise we store forty umbrellas nobody comes back for."
+
+[[messages.thread]]
+at = "-4 09:14"
+by = "caspian"
+text = "I'd learn a lot from them. Also from the hopeless ones."
+
+[[messages.thread]]
+at = "-3 16:40"
+by = "odette"
+text = "So: yes, at a fixed price, on Fridays, and Greta may say no. Anyone against that?"
+
+[[messages]]
+at = "-4 13:00"
+in = "decisions"
+by = "yusuf"
+title = "Colours for spring"
+text = "Moss, brick and a yellow you can see from the ferry. I have cloth samples on my desk: come and hold them up to the window."
+
+[[messages.thread]]
+at = "-4 13:40"
+by = "anselm"
+text = "The shops will ask for black. They always ask for black."
+
+[[messages.thread]]
+at = "-4 13:44"
+by = "yusuf"
+text = "Then they may have black. And the yellow."
+
+[[messages]]
+at = "-3 08:55"
+in = "front-desk"
+by = "noor"
+text = "From today everything you need goes on the **Requests** tab up there. If you can help, press *I'll take it*. No more notes on my chair."
+reactions = { "🙌" = ["odette", "wilma", "greta"] }
+
+[[messages]]
+at = "-3 09:05"
+in = "front-desk"
+by = "greta"
+text = "But I liked the notes on your chair."
+
+[[messages]]
+at = "-2 15:20"
+in = "workshop"
+by = "caspian"
+text = "First umbrella that's all mine. It opens! It also closes, when it wants to."
+reactions = { "🎉" = ["greta", "mira", "noor", "yusuf", "odette"], "☂️" = ["anselm"] }
+
+[[messages]]
+at = "-2 15:26"
+in = "workshop"
+by = "greta"
+text = "A drop of oil on the runner. It's a good one, @caspian."
+
+[[messages]]
+at = "-1 11:30"
+in = "orders"
+by = "anselm"
+text = "The harbour shop said yes to 36. I'm driving there with six samples today."
+
+[[messages]]
+at = "-1 16:10"
+in = "general"
+by = "odette"
+text = "The heating man comes tomorrow between eight and *whenever he likes*. Bring a jumper."
+reactions = { "🧣" = ["wilma", "yusuf"] }
+
+[[messages]]
+at = "42 min ago"
+in = "general"
+by = "yusuf"
+text = "The yellow cloth is here and it's glorious."
+
+[[messages]]
+at = "33 min ago"
+in = "workshop"
+by = "greta"
+text = "Who has the small hammer? I'm asking nicely, once."
+
+[[messages]]
+at = "21 min ago"
+in = "general"
+by = "odette"
+text = "@mira do you have a minute later, about the repairs? I think we agree already."

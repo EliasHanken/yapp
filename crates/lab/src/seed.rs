@@ -26,13 +26,15 @@ use yapp_protocol::http::{
     SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
 };
 use yapp_protocol::inbox::{InboxResponse, SetInboxDoneRequest};
+use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 use yapp_protocol::polls::NewPoll;
 use yapp_protocol::roles::{CreateRoleRequest, RoleDto};
 use yapp_protocol::sections::{PlaceChannelRequest, SectionDto, SectionNameRequest};
+use yapp_protocol::welcome::SetWelcomeRequest;
 
 use crate::api::{Api, Session};
 use crate::backdate::{self, Said};
-use crate::story::{Channel, Event, Message, Now, Person, Reply, Story};
+use crate::story::{Channel, Event, Look, Message, Now, Person, Reply, Story};
 
 /// How far back everyone has read: what came after is new when the app opens.
 const UNREAD: Duration = Duration::HOUR;
@@ -52,7 +54,7 @@ pub enum Outcome {
 }
 
 /// Seed `story` on `server`, whose database is `db`. The owner's account must be there
-/// and an instance admin, and nobody else's.
+/// and an instance admin, and nobody else's of this story.
 pub async fn seed(server: &str, db: &PgPool, story: &Story, now: Now) -> Result<Outcome> {
     let api = Api::new(server)?;
     let owner = story.owner();
@@ -103,7 +105,7 @@ impl<'a> Town<'a> {
         let req = CreateWorkspaceRequest {
             name: story.community.name.clone(),
             template: None,
-            look: None,
+            look: Some(look(&story.community.look)),
         };
         let made: CreateWorkspaceResponse = owner.post(&["v1", "workspaces"], &req).await?;
         let workspace = made.workspace;
@@ -120,7 +122,22 @@ impl<'a> Town<'a> {
         town.sign_everyone_up(&api, workspace.id).await?;
         town.give_roles().await?;
         town.make_channels(&workspace).await?;
+        town.write_welcome().await?;
         Ok(town)
+    }
+
+    async fn write_welcome(&self) -> Result<()> {
+        let welcome = &self.story.community.welcome;
+        let to_do = welcome.suggested.iter();
+        let to_do = to_do.map(|s| (self.channels[s.channel.as_str()], s.to_do.clone()));
+        let req = SetWelcomeRequest {
+            description: welcome.description.clone(),
+            rules: String::new(),
+            suggested: to_do.clone().map(|(channel, _)| channel).collect(),
+            to_do: Some(to_do.collect()),
+        };
+        let path = ["v1", "workspaces", &self.workspace, "welcome"];
+        self.owner().put(&path, &req).await
     }
 
     fn owner(&self) -> &Session {
@@ -483,8 +500,22 @@ impl<'a> Town<'a> {
     }
 }
 
+fn look(look: &Look) -> LookDto {
+    LookDto {
+        colour: Some(look.colour),
+        shape: Some(look.shape),
+        icon: IconDto::Emoji {
+            emoji: look.emoji.clone(),
+        },
+        banner: match look.banner {
+            true => BannerDto::Drawn,
+            false => BannerDto::None,
+        },
+    }
+}
+
 /// `text` as a message of its own.
-fn words(text: &str) -> PostMessageRequest {
+pub fn words(text: &str) -> PostMessageRequest {
     PostMessageRequest {
         client_message_id: ClientMessageId::new(),
         body: text.to_owned(),

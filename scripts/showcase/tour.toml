@@ -1,0 +1,57 @@
+# What's on the showcase's Start here tab (scripts/showcase.sh, examples/tour). showcase.sh
+# adds the games it was given.
+
+title = "Welcome to the tour"
+text = "Three places, all of it made up. Try these in any order. The first two tick themselves."
+# The made-up people write too, and theirs don't count.
+by = ["mira"]
+
+[[things]]
+id = "hello"
+title = "Say hello in this channel"
+seen = "message"
+
+[[things]]
+id = "react"
+title = "React to somebody's message"
+note = "Point at it and pick a face"
+seen = "reaction"
+
+[[things]]
+id = "quiz"
+title = "Win a quiz"
+note = "Scores tab in #mossgate, Start a quiz"
+
+[[things]]
+id = "talk"
+title = "Join Campfire and say something"
+note = "scripts/showcase.sh app tamsin opens a second person"
+
+[[things]]
+id = "sound"
+title = "Play a sound in the call"
+
+[[things]]
+id = "break"
+title = "Break the game server, then save it"
+note = "scripts/showcase.sh break crash, watch #control-room, then mend"
+
+[[things]]
+id = "launch"
+title = "Launch a rocket"
+note = "Up We Go, #launch-pad, Mission control tab. Say Go, and the crew follows."
+
+[[things]]
+id = "print"
+title = "Print something and wait for the green lamp"
+note = "Up We Go, #workshop, Workshop tab"
+
+[[things]]
+id = "help"
+title = "Help somebody at the front desk"
+note = "Vane & Crane, #front-desk, Requests tab"
+
+[[things]]
+id = "word"
+title = "Find today's word in Lantern"
+note = "Command K, then Play a game. It works in a call too."

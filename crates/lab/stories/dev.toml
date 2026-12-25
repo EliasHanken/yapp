@@ -1,0 +1,320 @@
+# A place for people who make something together (scripts/showcase.sh): a paper rocket and the
+# software that flies it. All of it is made up. How this file works is said at the top of
+# ../story.toml.
+
+[community]
+name = "Up We Go"
+
+[community.look]
+colour = "coral"
+shape = "peaks"
+emoji = "🚀"
+banner = true
+
+[community.welcome]
+description = """
+We're building a rocket out of paper, glue and too much code. Some of us write, some of us print, everybody counts down.
+The rocket here is a pretend one, so press every button you see."""
+suggested = [
+  { channel = "launch-pad", to_do = "Take a station and launch" },
+  { channel = "workshop", to_do = "Start a print" },
+  { channel = "code", to_do = "Show what you're working on" },
+]
+
+[[people]]
+name = "mira"
+shown = "Mira"
+role = "owner"
+
+[[people]]
+name = "juno"
+shown = "Juno"
+role = "admin"
+roles = ["Flight crew"]
+colour = "coral"
+bio = "Flight software. `while true { launch(); }`"
+
+[[people]]
+name = "emeka"
+shown = "Emeka"
+role = "moderator"
+roles = ["Flight crew"]
+colour = "amber"
+bio = "Engines, or what we call engines."
+
+[[people]]
+name = "saoirse"
+shown = "Saoirse"
+role = "member"
+roles = ["Flight crew"]
+colour = "green"
+bio = "Weather. It's always the weather."
+status = "Looking at clouds"
+
+[[people]]
+name = "teo"
+shown = "Teo"
+role = "member"
+colour = "blue"
+bio = "I keep the build green. Mostly by asking nicely."
+
+[[people]]
+name = "hana"
+shown = "Hana"
+role = "member"
+colour = "violet"
+bio = "Prints things. Prints them again."
+status = "Waiting for a nose cone"
+
+[[people]]
+name = "linnea"
+shown = "Linnea"
+role = "member"
+roles = ["Flight crew"]
+colour = "teal"
+bio = "Guidance. Up is easy, straight is hard."
+
+[[roles]]
+name = "Flight crew"
+icon = "sparkles"
+colour = "coral"
+switches = ["host_rooms", "manage_events"]
+
+[[sections]]
+name = "Up We Go"
+channels = ["general", "launch-pad", "workshop"]
+
+[[sections]]
+name = "Code"
+channels = ["code", "builds", "questions"]
+
+[[sections]]
+name = "Rooms"
+channels = ["late-shift"]
+
+[[channels]]
+name = "general"
+topic = "Everything that isn't code or glue"
+
+[[channels]]
+name = "launch-pad"
+topic = "Mission control has a tab of its own. Take a station."
+
+[[channels]]
+name = "workshop"
+topic = "The printer, the lamps and the door"
+
+[[channels]]
+name = "code"
+topic = "Paste it, we'll read it"
+
+[[channels]]
+name = "builds"
+topic = "What's being tested and what's shipped"
+
+[[channels]]
+name = "questions"
+medium = "forum"
+topic = "No question is too small. Mark yours when it's answered."
+
+[[channels]]
+name = "late-shift"
+medium = "voice"
+
+[event]
+at = "-4 18:00"
+in = "general"
+by = "juno"
+name = "Night launch"
+text = "Everyone at a station, lights off, Mission control on the big screen. Bring something warm to drink."
+starts = "+1 21:00"
+minutes = 90
+room = "late-shift"
+going = ["juno", "emeka", "saoirse", "hana", "linnea"]
+interested = ["teo"]
+
+[[messages]]
+at = "-10 20:05"
+in = "general"
+by = "juno"
+text = "The place is open! Rocket talk in #launch-pad, code in #code, glue wherever you find it."
+reactions = { "🚀" = ["emeka", "hana", "teo", "linnea", "mira"] }
+
+[[messages]]
+at = "-10 20:14"
+in = "general"
+by = "hana"
+text = "Glue is on the ceiling. Don't ask."
+
+[[messages]]
+at = "-9 21:30"
+in = "code"
+by = "linnea"
+text = '''
+The guidance loop wobbled because I added the error twice. This is all it was:
+
+```rust
+fn steer(error: f32, before: f32) -> f32 {
+    let turn = 0.8 * error + 0.2 * (error - before);
+    turn.clamp(-5.0, 5.0)
+}
+```
+'''
+reactions = { "👀" = ["juno"], "🎯" = ["emeka", "teo"] }
+
+[[messages]]
+at = "-9 21:41"
+in = "code"
+by = "juno"
+text = "`clamp` is the unsung hero of this rocket."
+
+[[messages]]
+at = "-8 19:20"
+in = "launch-pad"
+by = "emeka"
+text = "The little one went up straight and came down sideways. We're calling it a landing."
+reactions = { "😂" = ["saoirse", "hana", "juno"] }
+
+[[messages]]
+at = "-8 19:33"
+in = "launch-pad"
+by = "saoirse"
+text = "The wind was 4 m/s from the west. I *did* say."
+
+[[messages]]
+at = "-7 22:10"
+in = "code"
+by = "teo"
+text = '''
+If your tests pass here and fail on the build line, it's the clock. Do this once and forget it:
+
+```sh
+export TZ=UTC
+cargo test -p guidance
+```
+'''
+
+[[messages]]
+at = "-7 22:16"
+in = "code"
+by = "linnea"
+text = "I lost an evening to that. Thank you."
+reactions = { "💙" = ["teo"] }
+
+[[messages]]
+at = "-6 18:45"
+in = "workshop"
+by = "hana"
+text = "Nose cone number five. Numbers one to four live in a box labelled *art*."
+reactions = { "🎨" = ["mira", "emeka", "saoirse"] }
+
+[[messages]]
+at = "-6 19:02"
+in = "workshop"
+by = "emeka"
+text = "Can the lamp over the printer go green when it's done? I keep walking over there."
+id = "lamp"
+
+[[messages]]
+at = "-6 19:10"
+in = "workshop"
+by = "hana"
+text = "It can now. It's on the Workshop tab, and the bot says it here too."
+re = "lamp"
+reactions = { "🟢" = ["emeka", "teo"] }
+
+[[messages]]
+at = "-5 20:00"
+in = "questions"
+by = "saoirse"
+title = "How do I read the height without stopping the loop?"
+text = '''
+I ask the sensor and everything else waits for it:
+
+```rust
+let height = sensor.read()?; // 40 ms, every time
+```
+
+Is there a way to have both?'''
+
+[[messages.thread]]
+at = "-5 20:12"
+by = "juno"
+text = "Read it in a task of its own and keep the last value. The loop takes whatever is there."
+
+[[messages.thread]]
+at = "-5 20:15"
+by = "juno"
+text = '''
+```rust
+let (tell, height) = watch::channel(0.0);
+tokio::spawn(async move {
+    while let Ok(now) = sensor.read().await {
+        let _ = tell.send(now);
+    }
+});
+```
+'''
+
+[[messages.thread]]
+at = "-5 20:40"
+by = "saoirse"
+text = "From 40 ms to nothing. You're a wizard."
+
+[[messages]]
+at = "-3 17:30"
+in = "questions"
+by = "hana"
+title = "Which paper survives rain?"
+text = "Baking paper is light but the glue lets go. Map paper holds but it's heavy. What did you use for the fins?"
+
+[[messages.thread]]
+at = "-3 18:05"
+by = "emeka"
+text = "Map paper for the fins, baking paper for the rest. And don't launch in the rain."
+
+[[messages]]
+at = "-3 21:15"
+in = "builds"
+by = "teo"
+text = "The build line has a tab now: what's being tested, what's red and who's fixing it. The *Ship* button ships. It asks nobody, so think first."
+reactions = { "👏" = ["juno", "linnea"] }
+
+[[messages]]
+at = "-2 20:20"
+in = "launch-pad"
+by = "juno"
+text = "Mission control is live. Take a station on the tab, say Go, and somebody start the count."
+reactions = { "🚀" = ["emeka", "saoirse", "linnea", "hana", "teo"] }
+
+[[messages]]
+at = "-2 20:31"
+in = "launch-pad"
+by = "linnea"
+text = "If the engine runs hot you have about ten seconds to throttle down. Ask me how I know."
+
+[[messages]]
+at = "-1 22:05"
+in = "general"
+by = "saoirse"
+text = "Tomorrow night: clear, cold, no wind. If we don't launch then, we never will."
+
+[[messages]]
+at = "38 min ago"
+in = "code"
+by = "juno"
+text = '''
+Tonight's bug, for your enjoyment:
+
+```diff
+- if height > 0 { deploy_parachute() }
++ if height < 300.0 && falling { deploy_parachute() }
+```
+'''
+reactions = { "🪂" = ["emeka", "hana", "teo"] }
+
+[[messages]]
+at = "24 min ago"
+in = "launch-pad"
+by = "emeka"
+text = "Engines are ready when you are, @mira."
