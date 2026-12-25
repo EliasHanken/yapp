@@ -1,0 +1,51 @@
+{
+  "content": [
+    {
+      "sheets": [
+        {
+          "id": "server",
+          "lines": [
+            {
+              "n": 40,
+              "text": [
+                [
+                  "pub fn",
+                  "purple"
+                ],
+                " ",
+                [
+                  "stop",
+                  "blue"
+                ],
+                "(&mut self) {"
+              ]
+            },
+            {
+              "mark": "added",
+              "n": 41,
+              "text": "    self.world.save()?;"
+            },
+            ""
+          ],
+          "title": "server.rs"
+        },
+        {
+          "id": "build",
+          "lines": [
+            "$ cargo test",
+            {
+              "mark": "bad",
+              "text": "a_full_disk_is_told ... FAILED"
+            }
+          ],
+          "title": "What broke"
+        },
+        {
+          "id": "log",
+          "title": "Game log"
+        }
+      ],
+      "type": "lines"
+    }
+  ]
+}

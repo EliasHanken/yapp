@@ -37,7 +37,7 @@ pub(super) enum AddPanelEvent {
     Dismiss,
     /// You asked the server for something: what it tells next is that.
     Adding,
-    Added(PanelDto),
+    Added(Box<PanelDto>),
     /// This app's bot was let into the channel.
     LetIn(InstallationId),
     /// See who is kept out of the channel.
@@ -217,7 +217,7 @@ impl AddPanel {
         self.ask(
             Doing::Trying(key),
             async move { client.try_panel(channel, &which).await },
-            |_, panel, cx| cx.emit(AddPanelEvent::Added(panel)),
+            |_, panel, cx| cx.emit(AddPanelEvent::Added(Box::new(panel))),
             cx,
         );
     }

@@ -154,6 +154,8 @@ struct Conn {
     later: bool,
     /// Negotiated `games.together.v1`.
     games_together: bool,
+    /// Negotiated `lines.live.v1`.
+    live_lines: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
@@ -199,6 +201,8 @@ pub enum Audience {
     Panels,
     /// Only connections that negotiated `answer.later.v1`: `interaction.waiting`.
     Later,
+    /// Only connections that negotiated `lines.live.v1`: `panel.lines` and `panel.watching`.
+    LiveLines,
 }
 
 impl Audience {
@@ -227,6 +231,7 @@ impl Audience {
             Audience::Events => conn.events,
             Audience::Panels => conn.panels,
             Audience::Later => conn.later,
+            Audience::LiveLines => conn.live_lines,
         }
     }
 }
@@ -277,6 +282,7 @@ pub struct Registration {
     pub wants_panels: bool,
     pub wants_later: bool,
     pub wants_games_together: bool,
+    pub wants_live_lines: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -576,6 +582,7 @@ impl Hub {
             wants_panels,
             wants_later,
             wants_games_together,
+            wants_live_lines,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -606,6 +613,7 @@ impl Hub {
             panels: wants_panels,
             later: wants_later,
             games_together: wants_games_together,
+            live_lines: wants_live_lines,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();

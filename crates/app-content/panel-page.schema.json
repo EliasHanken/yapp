@@ -12,6 +12,9 @@
           "$ref": "#/$defs/rows"
         },
         {
+          "$ref": "#/$defs/lines"
+        },
+        {
           "$ref": "#/$defs/list"
         },
         {
@@ -195,6 +198,128 @@
       "required": [
         "type",
         "rows"
+      ],
+      "type": "object"
+    },
+    "lines": {
+      "additionalProperties": false,
+      "description": "Text in letters of one width, line by line: code, a log, what a program printed.",
+      "properties": {
+        "sheets": {
+          "description": "One for each file or log. With two or more, each gets a tab.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Your own name for it, used once on the page. Keep it, and people stay on their tab.",
+                "pattern": "^[!-~]{1,100}$",
+                "type": "string"
+              },
+              "lines": {
+                "description": "From the top, the newest last in a log.",
+                "items": {
+                  "oneOf": [
+                    {
+                      "maxLength": 400,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "mark": {
+                          "description": "What matters about it: a sign before it, which is read aloud too.",
+                          "enum": [
+                            "here",
+                            "added",
+                            "removed",
+                            "bad",
+                            "fine"
+                          ]
+                        },
+                        "n": {
+                          "description": "Its number in the file.",
+                          "maximum": 9999999,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "description": "The words. Spaces before them stay.",
+                          "oneOf": [
+                            {
+                              "maxLength": 400,
+                              "type": "string"
+                            },
+                            {
+                              "items": {
+                                "oneOf": [
+                                  {
+                                    "maxLength": 400,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "maxItems": 2,
+                                    "minItems": 2,
+                                    "prefixItems": [
+                                      {
+                                        "maxLength": 400,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "soft",
+                                          "strong",
+                                          "red",
+                                          "green",
+                                          "yellow",
+                                          "blue",
+                                          "purple",
+                                          "teal"
+                                        ]
+                                      }
+                                    ],
+                                    "type": "array"
+                                  }
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              "title": {
+                "description": "What it is: server.rs, Game log.",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "lines"
+        }
+      },
+      "required": [
+        "type",
+        "sheets"
       ],
       "type": "object"
     },
