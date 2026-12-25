@@ -14,6 +14,10 @@ pub(super) enum Step {
     Appearance(Appearance),
     /// `open #general`.
     Open(String),
+    /// `call 9`, `call 4 cameras share`: a made-up call in the open voice room or
+    /// conversation, of that many people with you; with every other camera on, and with a
+    /// share of your own.
+    Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
     /// `move x y`: the pointer rests there.
@@ -38,6 +42,18 @@ pub(super) enum Step {
     /// `frames glide 8 click @tab`: the step, and a picture of each of the frames after it.
     Frames(String, usize, Box<Step>),
 }
+
+/// A call that nobody is in: for looking at its stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MadeUpCall {
+    /// Everyone in it, you too.
+    pub people: usize,
+    pub cameras: bool,
+    pub share: bool,
+}
+
+/// More than a call holds.
+const MOST_PEOPLE: usize = 99;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Press {
@@ -83,6 +99,7 @@ fn step(line: &str) -> Result<Step, String> {
             Some(channel) if !channel.is_empty() => Step::Open(channel.to_owned()),
             _ => return Err("open which #channel?".into()),
         },
+        "call" => Step::Call(call(rest)?),
         "click" => Step::Click(Press::Left, place(rest)?),
         "double-click" => Step::Click(Press::Double, place(rest)?),
         "right-click" => Step::Click(Press::Right, place(rest)?),
@@ -105,6 +122,26 @@ fn step(line: &str) -> Result<Step, String> {
         "frames" => frames(rest)?,
         _ => return Err(format!("there's no step {what:?}")),
     })
+}
+
+fn call(text: &str) -> Result<MadeUpCall, String> {
+    let how = || format!("call is `call 9`, with `cameras` or `share` after it: 1 to {MOST_PEOPLE}");
+    let mut words = text.split_whitespace();
+    let people = words.next().and_then(|n| n.parse().ok());
+    let people = people.filter(|n| (1..=MOST_PEOPLE).contains(n));
+    let mut call = MadeUpCall {
+        people: people.ok_or_else(how)?,
+        cameras: false,
+        share: false,
+    };
+    for word in words {
+        match word {
+            "cameras" => call.cameras = true,
+            "share" => call.share = true,
+            _ => return Err(how()),
+        }
+    }
+    Ok(call)
 }
 
 /// More than a movement takes.

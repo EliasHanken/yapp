@@ -1,0 +1,137 @@
+//! Your own share's tile in the shell once you've hidden it from yourself: it stays in its
+//! place, grey, and its two buttons work by keyboard and from a right-click.
+
+use gpui::{Modifiers, MouseButton, TestAppContext};
+use yapp_client_core::call::{PretendCall, ScreenShare, ShareStop, ShareTarget, YourCamera};
+
+use crate::a11y_tree::tree;
+use crate::share::shell_tests::{can_share, catch_up, share_is};
+use crate::shell_fixture::Opened;
+
+const SCREEN: ShareTarget = ShareTarget::Screen(1);
+
+/// You alone in a call, sharing your screen, which you've hidden from yourself.
+fn hidden(cx: &mut TestAppContext) -> (Opened<'_>, PretendCall) {
+    let (mut o, call) = can_share(cx, YourCamera::Off);
+    share_is(&mut o, ScreenShare::On(SCREEN));
+    let shown = o.cx.debug_bounds("share-tile").expect("your share's tile");
+    o.shell(|s, _, cx| s.hide_your_share(true, cx));
+    let grey = o.cx.debug_bounds("share-tile").expect("it stays");
+    assert_eq!(grey, shown, "in its place");
+    (o, call)
+}
+
+fn buttons(o: &mut Opened<'_>) -> Vec<String> {
+    tree(o.cx).buttons_in("Your screen. Hidden for you. Others still see it.")
+}
+
+fn menu_items(o: &mut Opened<'_>) -> Vec<String> {
+    let tree = tree(o.cx);
+    let items = tree.with_role("MenuItem").into_iter();
+    items.filter_map(|item| item.label.clone()).collect()
+}
+
+fn right_click_the_tile(o: &mut Opened<'_>) {
+    let at = o.cx.debug_bounds("share-tile").expect("drawn").center();
+    o.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    o.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn your_hidden_share_stays_as_a_grey_tile_with_show_and_stop_sharing(cx: &mut TestAppContext) {
+    let (mut o, mut call) = hidden(cx);
+    assert_eq!(buttons(&mut o), ["Show", "Stop sharing"]);
+    assert!(
+        !tree(o.cx).has("Button", "Show your share on the stage"),
+        "no icon in the bar to look for"
+    );
+    // It isn't drawn for you, and still goes out.
+    assert_eq!(o.shell(|s, _, _| s.client.your_share_preview()), None);
+    assert_eq!(catch_up(&mut o, &mut call), ScreenShare::On(SCREEN));
+}
+
+#[gpui::test]
+fn show_by_keyboard_draws_it_for_you_again_and_starts_nothing(cx: &mut TestAppContext) {
+    let (mut o, mut call) = hidden(cx);
+    o.tab_to("Show");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(!o.shell(|s, _, _| s.your_share_hidden));
+    assert!(tree(o.cx).has("Button", "Your screen, enlarge"));
+    assert!(o.shell(|s, _, _| s.client.your_share_preview()).is_some());
+    assert_eq!(catch_up(&mut o, &mut call), ScreenShare::On(SCREEN), "as it was");
+    assert_eq!(call.shares_started(), 0, "nothing was captured anew");
+}
+
+#[gpui::test]
+fn stop_sharing_by_keyboard_stops_it(cx: &mut TestAppContext) {
+    let (mut o, mut call) = hidden(cx);
+    // The tile's own, after its Show (the bar above has one too).
+    o.tab_to("Show");
+    o.cx.simulate_keystrokes("tab");
+    let tree = tree(o.cx);
+    let on = tree.nodes.iter().find(|n| Some(&n.key) == tree.focus.as_ref());
+    assert_eq!(
+        on.and_then(|n| n.label.as_deref()),
+        Some("Stop sharing"),
+        "the keys are on it, and it shows"
+    );
+    o.press("enter");
+    assert_eq!(
+        catch_up(&mut o, &mut call),
+        ScreenShare::Stopped(ShareStop::You)
+    );
+    assert!(o.cx.debug_bounds("share-tile").is_none(), "its tile goes");
+}
+
+#[gpui::test]
+fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
+    let (mut o, mut call) = hidden(cx);
+    right_click_the_tile(&mut o);
+    assert_eq!(menu_items(&mut o), ["Show", "Stop sharing"]);
+    o.cx.simulate_keystrokes("escape");
+    o.cx.run_until_parked();
+    assert!(menu_items(&mut o).is_empty());
+    assert!(o.shell(|s, _, _| s.your_share_hidden), "nothing chosen");
+
+    right_click_the_tile(&mut o);
+    o.cx.simulate_keystrokes("end enter");
+    o.cx.run_until_parked();
+    assert_eq!(
+        catch_up(&mut o, &mut call),
+        ScreenShare::Stopped(ShareStop::You)
+    );
+
+    // And Show, from the keys alone: the Menu key on its button.
+    share_is(&mut o, ScreenShare::On(SCREEN));
+    o.tab_to("Show");
+    o.cx.dispatch_action(crate::ui::menu::ShowMenu);
+    o.cx.run_until_parked();
+    assert_eq!(menu_items(&mut o), ["Show", "Stop sharing"]);
+    o.cx.simulate_keystrokes("home enter");
+    o.cx.run_until_parked();
+    assert!(!o.shell(|s, _, _| s.your_share_hidden));
+}
+
+#[gpui::test]
+fn a_tile_too_small_for_a_button_is_the_button(cx: &mut TestAppContext) {
+    let (mut o, _call) = hidden(cx);
+    // A crowd in the smallest window: no room on a tile for more than its sign.
+    o.shell(|s, _, cx| {
+        let lounge = s.channel.expect("the lounge");
+        let mut seats = s.client.voice_in(lounge);
+        let you = seats[0].clone();
+        seats.extend((0..40).map(|_| yapp_protocol::http::VoiceStateDto {
+            user_id: yapp_domain::UserId::new(),
+            ..you.clone()
+        }));
+        s.client.pretend_in_voice(lounge, seats);
+        cx.notify();
+    });
+    o.cx.simulate_resize(gpui::size(gpui::px(560.0), gpui::px(400.0)));
+    o.cx.run_until_parked();
+    o.tab_to("Your screen, hidden for you. Show");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert!(!o.shell(|s, _, _| s.your_share_hidden));
+}

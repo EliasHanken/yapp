@@ -26,7 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::TileSize;
+use crate::stage::{Detail, TileSize, tile_label};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -109,15 +109,18 @@ impl Shell {
         let area = (f32::from(size.width), f32::from(size.height));
         let me = self.client.user_id();
         let enlarged = self.enlarged_camera_here();
-        let stage = self.call_stage_in_view();
+        // The size its tiles said, once they've been drawn.
+        let tile = (self.stage_look.shown.told()).filter(|_| self.call_stage_in_view());
         let others = enlarged
             .filter(|user| *user != me)
             .map(|user| (user, area.0, area.1));
-        self.client.show_cameras(camera_view(stage, others, scale));
+        self.client.show_cameras(camera_view(tile, others, scale));
         let yours = match enlarged {
             Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
             Some(_) => None,
-            None => (stage && self.your_camera_on()).then_some(Drawn::Tile),
+            None => tile
+                .filter(|_| self.your_camera_on())
+                .map(|(width, height)| Drawn::Tile(width, height)),
         };
         self.client
             .show_your_camera(your_preview(yours, false, scale));
@@ -362,7 +365,7 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let (width, height) = size.picture();
+        let (width, height) = (size.width, size.height);
         let user = person.id;
         let ring = match level.is_some() {
             true => self.voice_ring(user),
@@ -406,7 +409,6 @@ impl Shell {
             .debug_selector(move || format!("tile-{user}"))
             .w(px(width))
             .h(px(height))
-            .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.rail)
@@ -415,31 +417,19 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
-            .child(
-                div()
-                    .absolute()
-                    .left(Theme::space(1))
-                    .bottom(Theme::space(1))
-                    .max_w(px(width - 8.0))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
-                    .px(Theme::space(2))
-                    .py(px(2.0))
-                    .rounded(px(t.radius.sm))
-                    .bg(c.bg.opacity(0.85))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .children(mark.map(|m| icon(m, 12.0, mark_ink)))
-                    .children(self.volume_sign("camera", user, 12.0))
-                    .child(name_and_delay(
-                        &person,
-                        delay.filter(|_| size.camera_says_delay()),
-                        &t,
-                    ))
-                    .children(self.played_sign("camera", user)),
-            );
+            .children(match size.detail() {
+                // Too small for a name: the one thing that matters most.
+                Detail::Sign => {
+                    mark.map(|m| tile_label(size, &t).px(px(3.0)).child(icon(m, 12.0, mark_ink)))
+                }
+                Detail::Label | Detail::All => Some(
+                    tile_label(size, &t)
+                        .children(mark.map(|m| icon(m, 12.0, mark_ink)))
+                        .children(self.volume_sign("camera", user, 12.0))
+                        .child(name_and_delay(&person, delay.filter(|_| size.roomy()), &t))
+                        .children(self.played_sign("camera", user)),
+                ),
+            });
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }
