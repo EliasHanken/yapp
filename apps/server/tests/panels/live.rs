@@ -655,6 +655,7 @@ async fn a_crowd_hears_in_turns() {
             wants_events: false,
             wants_panels,
             wants_later: false,
+            wants_games_together: false,
         });
         (user, rx)
     };

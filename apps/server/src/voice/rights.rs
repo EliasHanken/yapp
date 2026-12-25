@@ -14,7 +14,7 @@ use crate::app::AppState;
 use crate::authz::{self, MediaRights};
 use crate::error::AppError;
 
-/// How often what everyone in a call may do is read again, by default.
+/// How often what everyone in a call, or at a game, may do is read again, by default.
 pub const READ_AGAIN_EVERY: Duration = Duration::from_secs(15);
 /// How often seats are looked at for rights that were to change by themselves: a
 /// time-out or a mute that ended.
@@ -62,8 +62,8 @@ pub(crate) async fn why_silent(state: &AppState, user: UserId, channel: ChannelI
 }
 
 /// Give people back what a time-out or a mute took from them in a call when it ends on its
-/// own, and read what everyone in a call may do again now and then, so that a change
-/// nobody told us of doesn't stay apart from the calls for long.
+/// own, and read what everyone in a call or at a game may do again now and then, so that a
+/// change nobody told us of doesn't stay apart from them for long.
 pub fn spawn_clock(state: AppState) {
     tokio::spawn(async move {
         let mut look = tokio::time::interval(LOOK_EVERY);
@@ -77,6 +77,9 @@ pub fn spawn_clock(state: AppState) {
                 _ = read.tick() => {
                     if let Err(e) = read_all_again(&state).await {
                         tracing::warn!(error = %e, "reading what people in calls may do failed");
+                    }
+                    if let Err(e) = crate::games::seats::read_all_again(&state).await {
+                        tracing::warn!(error = %e, "reading what people at games may do failed");
                     }
                     continue;
                 }

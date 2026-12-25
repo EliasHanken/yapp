@@ -128,8 +128,8 @@ impl Moved {
     pub(super) async fn for_them(&self, state: &AppState, as_of: Instant) {
         for (users, channels) in &self.lost {
             state.hub.channels_lost(users, channels);
-            // For one who was joining its call meanwhile.
-            crate::voice::recheck(state, users).await;
+            // For one who was joining its call, or a game there, meanwhile.
+            state.recheck_seats(users).await;
         }
         for (users, channels) in &self.gained {
             state.access_grew(users, channels, as_of);

@@ -33,6 +33,9 @@ pub enum AppError {
     /// They see the channel, and this is only for some roles there (`channel.access.v1`).
     #[error("{}", .0.refusal())]
     LimitedHere(yapp_domain::ChannelUse),
+    /// The community turned playing together off (`games.together.v1`).
+    #[error("games are turned off in this community's channels")]
+    GamesOff,
     #[error("invite is invalid, used or expired")]
     InvalidInvite,
     /// One answer for an unknown user, a wrong code and a used one.
@@ -234,7 +237,9 @@ impl AppError {
             AppError::UnsupportedMediaType(_) => ErrorCode::InvalidRequest,
             AppError::RateLimited { .. } => ErrorCode::RateLimited,
             AppError::WrongPassword => ErrorCode::WrongPassword,
-            AppError::Forbidden | AppError::LimitedHere(_) => ErrorCode::Forbidden,
+            AppError::Forbidden | AppError::LimitedHere(_) | AppError::GamesOff => {
+                ErrorCode::Forbidden
+            }
             AppError::InvalidInvite => ErrorCode::InvalidInvite,
             AppError::InvalidRecovery => ErrorCode::InvalidRecovery,
             AppError::RecoveryCodesExpired => ErrorCode::RecoveryCodesExpired,
@@ -292,6 +297,7 @@ impl AppError {
             AppError::WrongPassword
             | AppError::Forbidden
             | AppError::LimitedHere(_)
+            | AppError::GamesOff
             | AppError::PrivateOnly
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)

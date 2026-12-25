@@ -51,7 +51,8 @@ impl Hub {
         empty
     }
 
-    /// `user` can't read `channel` any more, though it's still there: they leave its call,
+    /// `user` can't read `channel` any more, though it's still there: they leave its call
+    /// and a game there,
     /// and none of their connections is subscribed to it any more. Told as in
     /// [`Self::channel_gone`]; a grant from before this doesn't bring it back
     /// ([`Self::access_grew`]).
@@ -66,6 +67,7 @@ impl Hub {
                 self.leave_voice_in(*user, *channel);
             }
         }
+        self.leave_games_in(users, channels);
         let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
             return self.access_changed(users);
         };
@@ -92,7 +94,7 @@ impl Hub {
         self.forget(dead);
     }
 
-    /// `channel` was deleted, which `readers` could see: whoever is in voice in it leaves,
+    /// `channel` was deleted, which `readers` could see: whoever is in voice or at a game in it leaves,
     /// and no connection is subscribed to it any more. Those that negotiated
     /// `directory.v1` are told to refetch their channel list; others are closed to
     /// resync, as is one that read its list before this but registers after it.
@@ -101,6 +103,7 @@ impl Hub {
         for user in seated {
             self.leave_voice_in(user, channel);
         }
+        self.end_games_in(channel);
         let Some(frame) = encode(&ServerFrame::DirectoryChanged) else {
             return self.access_changed(readers);
         };

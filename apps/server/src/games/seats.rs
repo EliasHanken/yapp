@@ -1,0 +1,249 @@
+//! Sitting down at a game in a channel (`games.together.v1`,
+//! docs/plans/2026-12-25-play-together.md): who may, and keeping the hub's seats
+//! ([`crate::hub`]) in step with that. The answer to "may they?" is one function here, asked
+//! before someone sits, again once they do, whenever anything they may do has changed, and now and
+//! then for every seat.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use sqlx::PgConnection;
+use uuid::Uuid;
+use yapp_domain::{
+    ChannelId, ChannelMedium, ChannelUse, ChannelUses, GameId, GameLabel, SessionId, UserId,
+};
+use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto, TakeGameSeatRequest};
+use yapp_protocol::games::GameKind;
+use yapp_protocol::http::RateLimitKind;
+
+use crate::app::AppState;
+use crate::authz;
+use crate::blocks;
+use crate::error::AppError;
+use crate::hub::{GameSeatRefused, HeldGameSeat};
+use crate::peace::Gate;
+
+/// How long a seat is held after its device's last connection drops.
+pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
+
+/// `user` sits down from `session`, asked for in `turn`, leaving the seat they had. To be done
+/// to its end, whether or not they still wait for the answer: once they sit, it's looked at
+/// again.
+pub async fn sit(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    turn: u64,
+    req: TakeGameSeatRequest,
+) -> Result<GameSeatDto, AppError> {
+    state.limit(RateLimitKind::Games, user)?;
+    let channel = req.channel_id;
+    let mut conn = state.pool.acquire().await?;
+    ensure_may_sit(&mut conn, user, channel).await?;
+    let game = game(&mut conn, req.game_id).await?;
+    let seat = (state.hub.sit_at_game(user, session, channel, game, turn)).map_err(refused)?;
+    // What they may do can have changed since it was read, with the recheck that follows a
+    // change done before there was a seat to end.
+    if let Err(e) = ensure_may_sit(&mut conn, user, channel).await {
+        let taken = HeldGameSeat {
+            user,
+            channel,
+            game: seat.game.id,
+            turn,
+        };
+        state.hub.end_held_games(&[taken]);
+        return Err(e);
+    }
+    Ok(seat)
+}
+
+/// What `users` may do, or read, has changed: whoever may not sit where they do gets up now.
+/// `users` may be a whole workspace: nothing is read for those without a seat, and what's read
+/// for the others is read for all of them at once.
+pub async fn recheck(state: &AppState, users: &[UserId]) {
+    let seats = state.hub.at_games(users);
+    let over = who_may_not(state, &seats).await.unwrap_or_else(|e| {
+        // Failing closed: those we can't vouch for get up too. Not said who.
+        tracing::warn!(error = %e, "looking again at seats at games failed");
+        seats
+    });
+    state.hub.end_held_games(&over);
+}
+
+/// Hold every seat to what the database says now, for a change nobody told us of and a look
+/// that never came to its end. A failed read changes nothing: the next one is soon
+/// ([`crate::voice::rights::spawn_clock`]).
+pub async fn read_all_again(state: &AppState) -> Result<(), AppError> {
+    let seats = state.hub.all_at_games();
+    let mut over = who_may_not(state, &seats).await?;
+    over.extend(whose_game_is_gone(state, &seats).await?);
+    state.hub.end_held_games(&over);
+    Ok(())
+}
+
+/// Those of `seats` whose person may not sit there any more.
+async fn who_may_not(
+    state: &AppState,
+    seats: &[HeldGameSeat],
+) -> Result<Vec<HeldGameSeat>, AppError> {
+    if seats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let who: Vec<_> = seats.iter().map(|s| (s.user, s.channel)).collect();
+    let may = each_may_sit(&mut *state.pool.acquire().await?, &who).await?;
+    let answers = seats.iter().zip(may);
+    Ok(answers
+        .filter(|(_, may)| may.is_err())
+        .map(|(seat, _)| *seat)
+        .collect())
+}
+
+/// Those of `seats` at a game that isn't on the server's list any more.
+async fn whose_game_is_gone(
+    state: &AppState,
+    seats: &[HeldGameSeat],
+) -> Result<Vec<HeldGameSeat>, AppError> {
+    if seats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let games: HashSet<Uuid> = seats.iter().map(|s| s.game.as_uuid()).collect();
+    let there: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM games WHERE id = ANY($1)")
+        .bind(games.into_iter().collect::<Vec<_>>())
+        .fetch_all(&state.pool)
+        .await?;
+    let gone = seats.iter().filter(|s| !there.contains(&s.game.as_uuid()));
+    Ok(gone.copied().collect())
+}
+
+/// A connection of `session`, which is signed in until `ends_at`, ended: if its device held
+/// `user`'s seat and has no other connection, the seat ends after a moment unless it comes
+/// back, or as soon as it can't.
+pub fn device_gone(
+    state: &AppState,
+    user: UserId,
+    session: SessionId,
+    ends_at: time::OffsetDateTime,
+) {
+    let Some(drop_id) = state.hub.game_device_gone(user, session) else {
+        return;
+    };
+    let hub = state.hub.clone();
+    let left = Duration::try_from(ends_at - time::OffsetDateTime::now_utc()).unwrap_or_default();
+    let grace = state.config.game_seat_grace.min(left);
+    tokio::spawn(async move {
+        tokio::time::sleep(grace).await;
+        hub.expire_game_seat(drop_id);
+    });
+}
+
+/// `user` may sit at a game in `channel` now ([`each_may_sit`]).
+async fn ensure_may_sit(
+    conn: &mut PgConnection,
+    user: UserId,
+    channel: ChannelId,
+) -> Result<(), AppError> {
+    let answer = each_may_sit(conn, &[(user, channel)]).await?.pop();
+    match answer.unwrap_or(Err(AppError::NotFound)) {
+        Err(AppError::NotFound) => Err(authz::refusal(conn, user, channel).await),
+        answer => answer,
+    }
+}
+
+/// Whether each of `who` may sit at a game in that channel now, in their order: whoever may
+/// write there, unless its community turned games off. Everyone who reads the channel sees
+/// that they play, as with a message; it isn't one, so slow mode doesn't count. As many
+/// queries for a whole community as for one person.
+async fn each_may_sit(
+    conn: &mut PgConnection,
+    who: &[(UserId, ChannelId)],
+) -> Result<Vec<Result<(), AppError>>, AppError> {
+    let uses = authz::uses_of_each(conn, who).await?;
+    let places = Place::of_each(conn, who).await?;
+    let gates = Gate::of_each(conn, who).await?;
+    let answers = uses.into_iter().zip(places).zip(gates);
+    let answer = |((uses, place), gate): ((Option<ChannelUses>, Place), Gate)| {
+        let uses = uses.ok_or(AppError::NotFound)?;
+        if !uses.has(ChannelUse::Post) {
+            return Err(AppError::LimitedHere(ChannelUse::Post));
+        }
+        place.ensure_open()?;
+        gate.may_act()?;
+        match place.blocked {
+            true => Err(AppError::Forbidden),
+            false => Ok(()),
+        }
+    };
+    Ok(answers.map(answer).collect())
+}
+
+/// What a channel says about playing in it.
+#[derive(sqlx::FromRow)]
+struct Place {
+    medium: Option<String>,
+    /// The community's switch; a conversation has no community, and no switch.
+    games: Option<bool>,
+    /// It's a one-to-one conversation with a block in it.
+    blocked: bool,
+}
+
+impl Place {
+    /// The channel each of `who` is asked about, in their order.
+    async fn of_each(
+        conn: &mut PgConnection,
+        who: &[(UserId, ChannelId)],
+    ) -> Result<Vec<Place>, AppError> {
+        const SQL: &str = concat!(
+            "SELECT c.medium, w.games, coalesce(",
+            blocks::blocks_direct_predicate!("s.user_id"),
+            ", false) AS blocked \
+             FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS s(user_id, channel_id, n) \
+             LEFT JOIN channels c ON c.id = s.channel_id \
+             LEFT JOIN workspaces w ON w.id = c.workspace_id ORDER BY s.n"
+        );
+        let (users, channels): (Vec<_>, Vec<_>) =
+            (who.iter().map(|(u, c)| (u.as_uuid(), c.as_uuid()))).unzip();
+        let places = sqlx::query_as(SQL).bind(users).bind(channels);
+        Ok(places.fetch_all(conn).await?)
+    }
+
+    fn ensure_open(&self) -> Result<(), AppError> {
+        let medium = self.medium.as_deref().ok_or(AppError::NotFound)?;
+        if medium == ChannelMedium::Forum.as_str() {
+            return Err(AppError::InvalidRequest(
+                "a forum has no place to play in".into(),
+            ));
+        }
+        match self.games {
+            Some(false) => Err(AppError::GamesOff),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The game `id`, as the server's own list has it.
+async fn game(conn: &mut PgConnection, id: GameId) -> Result<SeatGameDto, AppError> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM games WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    let name = name.ok_or(AppError::NotFound)?;
+    let name = GameLabel::parse(&name)
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("stored game: {e}")))?;
+    Ok(SeatGameDto {
+        id,
+        name,
+        kind: GameKind::Web,
+    })
+}
+
+fn refused(why: GameSeatRefused) -> AppError {
+    match why {
+        GameSeatRefused::NotConnected => {
+            AppError::InvalidRequest("connect to the gateway before you play with others".into())
+        }
+        GameSeatRefused::Overtaken => {
+            AppError::InvalidRequest("you got up, or sat down again, since asking for this".into())
+        }
+        GameSeatRefused::Full => AppError::Conflict("as many play in this channel as can"),
+    }
+}
