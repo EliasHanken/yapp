@@ -868,6 +868,10 @@ pub struct AttachmentDto {
     /// which the server checked: played in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::voice_messages::VoiceDto>,
+    /// Present only on a video that plays in the message (`videos.v1`, [`crate::videos`]),
+    /// as the server read it from the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<crate::videos::VideoDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

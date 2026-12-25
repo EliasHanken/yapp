@@ -1,0 +1,15 @@
+# Mission control's manifest. Install it with `yapp-cli app install "<workspace>"` from this
+# folder; see README.md.
+manifest = 1
+id = "dev.yapp.mission-control"
+name = "Mission control"
+version = "0.1.0"
+description = "Launch a rocket together. The rocket is a pretend one."
+host_api = "^1"
+scopes = ["commands", "messages:write", "widgets"]
+events = []
+
+[[widgets]]
+id = "mission"
+slot = "channel.panel"
+title = "Mission control"

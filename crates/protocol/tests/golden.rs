@@ -535,6 +535,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::LINK_CARDS, "link_cards.v1");
     assert_eq!(yapp_protocol::version::OFFICIAL_APPS, "official_apps.v1");
     assert_eq!(yapp_protocol::version::VOICE_MESSAGES, "voice_messages.v1");
+    assert_eq!(yapp_protocol::version::VIDEOS, "videos.v1");
     assert_eq!(yapp_protocol::version::CHANNEL_BANS, "channel.bans.v1");
     assert_eq!(
         yapp_protocol::version::FILES_AND_LINKS,
@@ -1300,6 +1301,7 @@ fn attachment_types() {
         }),
         sticker: false,
         voice: None,
+        video: None,
     };
     let file = AttachmentDto {
         id: AttachmentId::from_uuid(uid(9)),
@@ -1309,6 +1311,7 @@ fn attachment_types() {
         image: None,
         sticker: false,
         voice: None,
+        video: None,
     };
     let mut with_files = message();
     with_files.attachments = vec![photo.clone(), file];
@@ -1346,10 +1349,46 @@ fn voice_message_types() {
             duration_ms: 23_480,
             waveform,
         }),
+        video: None,
     };
     let mut sent = message();
     sent.attachments = vec![voice];
     check("message_with_voice", &sent);
+}
+
+/// A video that plays in the message (`videos.v1`).
+#[test]
+fn video_types() {
+    use yapp_protocol::videos::{VideoCodec, VideoDto};
+    let video = VideoDto {
+        duration_ms: 24_133,
+        width: 1080,
+        height: 1920,
+        codec: VideoCodec::Hevc,
+    };
+    let file = AttachmentDto {
+        id: AttachmentId::from_uuid(uid(8)),
+        name: "beach.mov".into(),
+        size: 18_403_112,
+        content_type: "application/octet-stream".into(),
+        image: None,
+        sticker: false,
+        voice: None,
+        video: Some(video),
+    };
+    let mut sent = message();
+    sent.attachments = vec![file];
+    check("message_with_video", &sent);
+
+    for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+        assert_eq!(serde_json::to_value(codec).unwrap(), codec.as_str());
+    }
+    let newer: VideoCodec = serde_json::from_str("\"av9\"").unwrap();
+    assert_eq!(
+        newer,
+        VideoCodec::Unknown,
+        "still a video, if one we can't play"
+    );
 }
 
 /// What an app from before voice messages makes of one: a file to save, under a name
@@ -2153,6 +2192,7 @@ fn sticker_types() {
             image: Some(image),
             sticker: true,
             voice: None,
+            video: None,
         },
     );
 }

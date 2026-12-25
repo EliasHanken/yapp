@@ -3,9 +3,9 @@
 
 mod asking;
 mod by_itself;
-mod in_a_call;
+pub(crate) mod in_a_call;
 mod leaving;
-mod listening;
+pub(crate) mod listening;
 mod narrow;
 mod on_its_way;
 mod out_of_sight;
@@ -26,15 +26,15 @@ use crate::form::testing::offline_client_with;
 use crate::shell::Shell;
 use crate::shell_fixture::workspace;
 
-struct Opened<'a> {
-    shell: Entity<Shell>,
-    cx: &'a mut VisualTestContext,
-    client: ClientHandle,
-    rt: tokio::runtime::Runtime,
+pub(crate) struct Opened<'a> {
+    pub(crate) shell: Entity<Shell>,
+    pub(crate) cx: &'a mut VisualTestContext,
+    pub(crate) client: ClientHandle,
+    pub(crate) rt: tokio::runtime::Runtime,
     workspace: WorkspaceId,
-    channel: ChannelId,
+    pub(crate) channel: ChannelId,
     /// Another one there.
-    elsewhere: ChannelId,
+    pub(crate) elsewhere: ChannelId,
     _dir: tempfile::TempDir,
 }
 
@@ -44,7 +44,7 @@ fn open(cx: &mut TestAppContext, online: bool) -> Opened<'_> {
 }
 
 /// [`open`], with the messages `said` makes for its channel.
-fn open_with(
+pub(crate) fn open_with(
     cx: &mut TestAppContext,
     online: bool,
     said: impl FnOnce(ChannelId) -> Vec<MessageDto>,
@@ -98,7 +98,7 @@ enum Now {
 }
 
 impl Opened<'_> {
-    fn update<R>(
+    pub(crate) fn update<R>(
         &mut self,
         f: impl FnOnce(&mut Shell, &mut gpui::Window, &mut gpui::Context<Shell>) -> R,
     ) -> R {
@@ -123,7 +123,7 @@ impl Opened<'_> {
 
     /// Let time pass until `done`: the devices' and the server jobs' real time, and the
     /// app's own.
-    fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+    pub(crate) fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
             // Far longer than any of it takes, for a busy machine.
@@ -197,7 +197,7 @@ impl Opened<'_> {
         statuses.filter_map(|n| n.label.clone()).collect()
     }
 
-    fn says(&mut self, what: &str) -> bool {
+    pub(crate) fn says(&mut self, what: &str) -> bool {
         self.statuses().iter().any(|line| line.contains(what))
     }
 
@@ -212,7 +212,7 @@ impl Opened<'_> {
         self.update(|s, _, cx| s.composer.input.read(cx).text().to_owned())
     }
 
-    fn toast(&mut self) -> Option<String> {
+    pub(crate) fn toast(&mut self) -> Option<String> {
         self.update(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()))
     }
 

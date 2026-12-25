@@ -9,6 +9,8 @@
 //!   never runs it as a page.
 //! - A voice message is a file that passed a check of its own ([`crate::voice_messages`]);
 //!   it is served as any other.
+//! - A video that plays in a message ([`crate::videos`]) is only said to be one; it, too,
+//!   is served as any other file.
 //! - An unsent upload is visible only to its uploader, and is swept after a day.
 
 use std::path::{Path, PathBuf};
@@ -22,6 +24,7 @@ use uuid::Uuid;
 use yapp_domain::{AttachmentId, ChannelId, UserId, clean_file_name};
 use yapp_picture_size::{NotShown, Picture};
 use yapp_protocol::http::{AttachmentDto, ImageInfo};
+use yapp_protocol::videos::VideoDto;
 use yapp_protocol::voice_messages::{self, VoiceDto, Waveform};
 
 use crate::app::AppState;
@@ -31,6 +34,7 @@ use crate::error::AppError;
 use crate::picture_check::{at_the_file, picture_in, refusal};
 use crate::picture_notes;
 use crate::storage::PutLimits;
+use crate::videos;
 
 /// How long an upload may wait to be sent before it is swept.
 pub const UNSENT_TTL_HOURS: i32 = 24;
@@ -52,6 +56,7 @@ pub(crate) struct Screened {
     /// It's an image of one frame.
     pub still: bool,
     pub voice: Option<VoiceDto>,
+    pub video: Option<VideoDto>,
 }
 
 impl Screened {
@@ -66,14 +71,19 @@ impl Screened {
             }),
             still: picture.is_some_and(|p| p.frames == 1),
             voice: None,
+            video: None,
         }
     }
 }
 
-/// Look at the bytes of `user`'s upload: a previewable image, or a plain file.
+/// Look at the bytes of `user`'s upload: a previewable image, a video, or a plain file.
 pub(crate) async fn screen(path: &Path, size: u64, user: UserId) -> Result<Screened, AppError> {
     let picture = picture_in(path, size, user).await?;
-    Ok(Screened::file(size, picture.ok()))
+    let mut screened = Screened::file(size, picture.ok());
+    if screened.image.is_none() {
+        screened.video = videos::video_in(path, user).await?;
+    }
+    Ok(screened)
 }
 
 /// As [`screen`], for what must be an image: anything else is refused, saying `needed`. The
@@ -180,8 +190,8 @@ pub(crate) async fn record_upload(
 ) -> Result<AttachmentDto, AppError> {
     sqlx::query(
         "INSERT INTO attachments (id, channel_id, uploader_id, name, size, content_type, width, height, sticker, \
-         voice_ms, voice_waveform) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+         voice_ms, voice_waveform, video_ms, video_width, video_height, video_codec) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )
     .bind(id.as_uuid())
     .bind(channel.as_uuid())
@@ -194,6 +204,10 @@ pub(crate) async fn record_upload(
     .bind(sticker)
     .bind(screened.voice.map(|v| v.duration_ms as i32))
     .bind(screened.voice.map(|v| v.waveform.to_string()))
+    .bind(screened.video.map(|v| v.duration_ms as i32))
+    .bind(screened.video.map(|v| v.width as i32))
+    .bind(screened.video.map(|v| v.height as i32))
+    .bind(screened.video.map(|v| v.codec.as_str()))
     .execute(&state.pool)
     .await
     .map_err(db::not_found_if_gone)?;
@@ -205,6 +219,7 @@ pub(crate) async fn record_upload(
         image: screened.image,
         sticker,
         voice: screened.voice,
+        video: screened.video,
     })
 }
 

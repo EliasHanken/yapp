@@ -301,6 +301,7 @@ mod tests {
             image: None,
             sticker: false,
             voice: None,
+            video: None,
         };
         let to = MessageId::new();
         let options = SendOptions {

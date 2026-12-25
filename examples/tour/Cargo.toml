@@ -1,0 +1,26 @@
+[package]
+name = "yapp-tour"
+version = "0.1.0"
+description = "A bot with a list of things to do on a panel, ticked when somebody did them."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Example code people copy into their own bots: permissive, like the SDK (ADR-0001).
+license = "Apache-2.0 OR MIT"
+
+[[bin]]
+name = "yapp-tour"
+path = "src/main.rs"
+
+[dependencies]
+yapp-bot = { path = "../../crates/yapp-bot" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[lints]
+workspace = true
