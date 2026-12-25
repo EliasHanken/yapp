@@ -1,5 +1,5 @@
-//! A TCP proxy that can cut connections, refuse new ones, or silently drop the
-//! server→client direction (to lose responses after the server committed).
+//! A TCP proxy that can cut connections, refuse new ones, forget those there are, or silently
+//! drop the server→client direction (to lose responses after the server committed).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,6 +20,8 @@ struct State {
     /// While true, server→client bytes wait (nothing is lost): answers come late.
     holding_downstream: tokio::sync::watch::Sender<bool>,
     accepting: AtomicBool,
+    /// How often the connections there were have been forgotten.
+    forgotten: tokio::sync::watch::Sender<u64>,
     conns: Mutex<Vec<CancellationToken>>,
     /// All that clients sent.
     asked: std::sync::Mutex<Vec<u8>>,
@@ -33,6 +35,7 @@ impl FaultProxy {
             blackhole_downstream: AtomicBool::new(false),
             holding_downstream: tokio::sync::watch::Sender::new(false),
             accepting: AtomicBool::new(true),
+            forgotten: tokio::sync::watch::Sender::new(0),
             conns: Mutex::new(Vec::new()),
             asked: Default::default(),
         });
@@ -85,6 +88,12 @@ impl FaultProxy {
         }
     }
 
+    /// Nothing gets through any more on the connections there are, and neither end is told, as
+    /// when a device changes networks or its router starts anew. New ones work.
+    pub fn forget_all(&self) {
+        self.state.forgotten.send_modify(|times| *times += 1);
+    }
+
     /// Refuse (close immediately) new connections while false.
     pub fn set_accepting(&self, on: bool) {
         self.state.accepting.store(on, Ordering::SeqCst);
@@ -105,6 +114,7 @@ impl FaultProxy {
 async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st: Arc<State>) {
     let (mut cr, mut cw) = client.into_split();
     let (mut sr, mut sw) = server.into_split();
+    let mut forgotten = st.forgotten.subscribe();
     let up = async {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
@@ -141,5 +151,7 @@ async fn pipe(client: TcpStream, server: TcpStream, token: CancellationToken, st
         () = up => {}
         () = down => {}
         () = token.cancelled() => {}
+        // Both ends stay open: they're never told.
+        _ = forgotten.changed() => token.cancelled().await,
     }
 }
