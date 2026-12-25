@@ -1,6 +1,7 @@
-//! Four small movements that say what just changed (idea 18): a new message settles into
-//! its place, a reaction's number rolls to the next, someone joining a call steps in, and
-//! a panel at the side slides from its edge. One set of timings, all under a fifth of a
+//! Five small movements that say what just changed (idea 18): a new message settles into
+//! its place, a reaction's number rolls to the next, someone joining a call steps in,
+//! a panel at the side slides from its edge, and a row that changed places glides to its new
+//! one ([`glide`]). One set of timings, all under a fifth of a
 //! second, and none at all where the system asks for less motion (GPUI's animations then
 //! draw their end at once).
 //!
@@ -21,6 +22,7 @@ use yapp_domain::{ChannelId, ReactionEmoji, UserId};
 use crate::composer::ComposeTarget;
 use crate::shell::Shell;
 
+pub(crate) mod glide;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +41,15 @@ const SLIDE_FROM: Pixels = px(28.0);
 
 /// More new messages than this at once is catching up, not talking: they stand still.
 const MOST_SETTLING: usize = 3;
+
+/// What "just now" is told by: the time, which `look` holds still while it photographs a
+/// frame, as it does GPUI's.
+fn time() -> Instant {
+    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    return crate::look::time();
+    #[cfg(not(all(debug_assertions, any(test, feature = "drawing-bench"))))]
+    return Instant::now();
+}
 
 /// What happened within the last moment.
 #[derive(Debug)]
@@ -87,7 +98,7 @@ impl RowMoves {
         if !end_in_view || before == 0 || new == 0 || new > MOST_SETTLING {
             return;
         }
-        let now = Instant::now();
+        let now = time();
         for ix in first..after {
             if let Some(id) = id(ix) {
                 self.settling.note(id, now);
@@ -97,7 +108,7 @@ impl RowMoves {
 
     /// `rows` were read again: note the numbers that changed since they were last.
     pub(crate) fn read(&mut self, rows: &[MessageView]) {
-        let now = Instant::now();
+        let now = time();
         (self.rolling).retain(|_, (_, at)| now.saturating_duration_since(*at) < JUST_NOW);
         for row in rows {
             for reaction in &row.reactions {
@@ -116,13 +127,13 @@ impl RowMoves {
     }
 
     pub(crate) fn settles(&self, row: i64) -> bool {
-        self.settling.has(&row, Instant::now())
+        self.settling.has(&row, time())
     }
 
     /// What the number of `emoji` on `row` was until just now, if it changed.
     pub(crate) fn rolled_from(&self, row: i64, emoji: &ReactionEmoji) -> Option<u32> {
         let (was, at) = self.rolling.get(&(row, emoji.clone()))?;
-        (at.elapsed() < JUST_NOW).then_some(*was)
+        (time().saturating_duration_since(*at) < JUST_NOW).then_some(*was)
     }
 }
 
@@ -149,7 +160,7 @@ impl SteppedIn {
             return;
         }
         if self.call == call {
-            let now = Instant::now();
+            let now = time();
             for person in people.difference(&self.people) {
                 self.just.note(*person, now);
             }
@@ -159,7 +170,7 @@ impl SteppedIn {
     }
 
     pub(crate) fn has(&self, user: UserId) -> bool {
-        self.just.has(&user, Instant::now())
+        self.just.has(&user, time())
     }
 }
 
@@ -179,13 +190,14 @@ impl SidePanel {
         if let (Some((was_at, false)), Some((at, true))) = (self.last, now)
             && was_at == at
         {
-            self.opened = Some(Instant::now());
+            self.opened = Some(time());
         }
         self.last = now;
     }
 
     pub(crate) fn just_opened(&self) -> bool {
-        self.opened.is_some_and(|at| at.elapsed() < JUST_NOW)
+        self.opened
+            .is_some_and(|at| time().saturating_duration_since(at) < JUST_NOW)
     }
 }
 

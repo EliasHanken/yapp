@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InstallationId, Known as _};
-use yapp_protocol::panels::{PanelAnswer, PanelDto};
+use yapp_protocol::panels::{
+    AddPanelRequest, AvailablePanelsResponse, ChangePanelRequest, PanelAnswer, PanelDto, PanelState,
+};
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::client::ClientHandle;
@@ -123,6 +125,34 @@ impl ClientHandle {
         rev: Option<u64>,
     ) -> Result<PanelAnswer> {
         Ok(self.shared.api.panel(channel, panel, rev).await?)
+    }
+
+    /// What someone who manages channels could add to `channel`.
+    pub async fn available_panels(&self, channel: ChannelId) -> Result<AvailablePanelsResponse> {
+        Ok(self.shared.api.available_panels(channel).await?)
+    }
+
+    /// Put `panel` in `channel` to try it: only you see its page.
+    pub async fn try_panel(&self, channel: ChannelId, panel: &PanelKey) -> Result<PanelDto> {
+        let req = AddPanelRequest {
+            installation_id: panel.installation,
+            panel_id: panel.panel.clone(),
+            state: PanelState::Trying,
+        };
+        Ok(self.shared.api.add_panel(channel, &req).await?)
+    }
+
+    /// Show `panel`, which you're trying in `channel`, to everyone there.
+    pub async fn show_panel(&self, channel: ChannelId, panel: &PanelKey) -> Result<PanelDto> {
+        let req = ChangePanelRequest {
+            state: PanelState::Shown,
+        };
+        Ok(self.shared.api.change_panel(channel, panel, &req).await?)
+    }
+
+    /// Take `panel` out of `channel`, with its page.
+    pub async fn remove_panel(&self, channel: ChannelId, panel: &PanelKey) -> Result<()> {
+        Ok(self.shared.api.remove_panel(channel, panel).await?)
     }
 
     /// Pretend the server has panels, or not.

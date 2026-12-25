@@ -20,23 +20,25 @@ mod shelf;
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use time::Date;
+use time::{Date, OffsetDateTime};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use yapp_bot::types::{ChannelId, MessageId, UserId};
 use yapp_bot::{Card, Message};
 
-use super::desk::read;
+use super::desk::{read, readers};
+use super::panel::News;
 use super::scores::counted;
+use super::seed::value;
 use super::share::{List, Shares};
 use super::words;
 use crate::kit::server::{Server, Trouble};
 use book::{Book, Refused, Standing, won_last_week};
-use paste::{Found, Pasted, Unread};
+use paste::{Found, Pasted, Score, Unread};
 use shelf::{Entry, NoRoom, SHELF, Shelf};
 
 /// How long a change of the card may take before the person is answered without it: they
@@ -47,8 +49,8 @@ const TRY_AGAIN: Duration = Duration::from_secs(60);
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Between two games that are tidied up, so people who paste get their turn.
 const BETWEEN: Duration = Duration::from_secs(2);
-/// How many people one question about who can read a channel may name.
-const ASK: usize = 100;
+/// How often a card is looked at for the panel, in case it was deleted.
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Games `/daily` lists, those played last.
 const LISTED: usize = 3;
 /// Lines the list may have about people, and people on it: within what a card holds.
@@ -58,11 +60,34 @@ const PEOPLE: usize = 100;
 pub struct Daily<S> {
     server: S,
     shares: Arc<Shares>,
+    /// For the panel: other results show now.
+    news: News,
+    /// When the panel last had a card looked at.
+    looked: Mutex<HashMap<MessageId, Instant>>,
     /// Held while results change, and until a new card is in its place: of two results at
     /// once the second finds the first one's card.
     books: tokio::sync::Mutex<()>,
     due: Mutex<VecDeque<Due>>,
     added: Notify,
+}
+
+/// The games of a channel that were played last.
+struct Books {
+    /// Each with where it's kept.
+    last: Vec<(String, Book)>,
+    /// Those with results who can read the channel.
+    there: Vec<UserId>,
+    /// How many more games there are.
+    more: usize,
+}
+
+/// How the last puzzle of a game went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Latest {
+    /// The game, and the puzzle's number.
+    pub title: String,
+    /// Each score, the best first, and who had it.
+    pub results: Vec<(String, Vec<UserId>)>,
 }
 
 /// Something to do about a card, soon.
@@ -115,10 +140,12 @@ impl<S: Server> Post<'_, S> {
 }
 
 impl<S: Server> Daily<S> {
-    pub fn new(server: S, shares: Arc<Shares>) -> Daily<S> {
+    pub fn new(server: S, shares: Arc<Shares>, news: News) -> Daily<S> {
         Daily {
             server,
             shares,
+            news,
+            looked: Mutex::default(),
             books: tokio::sync::Mutex::new(()),
             due: Mutex::default(),
             added: Notify::new(),
@@ -184,7 +211,7 @@ impl<S: Server> Daily<S> {
             return Err(words::MANY_RESULTS.into());
         }
         // Asked first: once a result is kept, it's shown.
-        let there = self.readers(channel, book.people()).await;
+        let there = readers(&self.server, channel, &book.people()).await;
         let there = there.map_err(not_kept)?;
         if shelf != before {
             for old in shelf.left_since(&before) {
@@ -194,6 +221,7 @@ impl<S: Server> Daily<S> {
         }
         if kept.as_ref() != Some(&book) {
             self.server.store(&key, &book).await.map_err(not_kept)?;
+            self.news.of(channel);
         }
         if counts {
             self.shares.count_result();
@@ -288,24 +316,12 @@ impl<S: Server> Daily<S> {
         channel: ChannelId,
     ) -> Result<Message, &'static str> {
         let now = self.server.now();
-        let shelf: Option<Shelf> = read(&self.server, SHELF).await.map_err(not_read)?;
-        let shelf = shelf.unwrap_or_default();
-        let mut entries = shelf.here(channel);
-        entries.retain(|e| !e.is_hidden());
-        let mut books = Vec::new();
-        for entry in entries.iter().take(LISTED) {
-            let book: Option<Book> = read(&self.server, &entry.key()).await.map_err(not_read)?;
-            if let Some(mut book) = book.filter(|b| b.is_of(channel, &entry.name)) {
-                book.turn(now);
-                self.look_at_card(channel, &entry.key(), &book);
-                books.push(book);
-            }
+        let books = self.books_of(channel).await.map_err(not_read)?;
+        for (key, book) in &books.last {
+            self.look_at_card(channel, key, book);
         }
-        let mut people: Vec<UserId> = books.iter().flat_map(Book::people).collect();
-        people.sort_unstable();
-        people.dedup();
-        let there = self.readers(channel, people).await.map_err(not_read)?;
-        let games = books.iter().map(|b| Game::of(b, &there, now));
+        let games = books.last.iter();
+        let games = games.map(|(_, book)| Game::of(book, &books.there, now));
         let games: Vec<Game> = games.filter(|g| !g.is_empty()).collect();
         if games.is_empty() {
             return Err(words::NO_DAILY);
@@ -314,20 +330,59 @@ impl<S: Server> Daily<S> {
             return Err(words::SCORES_ABOVE);
         }
         self.shares.count_post();
-        Ok(list(&games, entries.len().saturating_sub(LISTED)))
+        Ok(list(&games, books.more))
     }
 
-    /// Which of `people` can still read `channel`, however many they are.
-    async fn readers(
-        &self,
-        channel: ChannelId,
-        people: Vec<UserId>,
-    ) -> Result<Vec<UserId>, Trouble> {
-        let mut there = Vec::new();
-        for some in people.chunks(ASK) {
-            there.extend(self.server.readers(channel, some).await?);
+    /// How the last puzzle of each game went in `channel`, for the panel.
+    pub async fn latest(&self, channel: ChannelId) -> Result<Vec<Latest>, Trouble> {
+        let Books { last, there, .. } = self.books_of(channel).await?;
+        for (key, book) in &last {
+            if book.last_card().is_some_and(|card| self.may_look(card)) {
+                self.look_at_card(channel, key, book);
+            }
         }
-        Ok(there)
+        let latest = last.iter().filter_map(|(_, book)| {
+            let number = book.latest(&there)?;
+            Some(Latest {
+                title: format!("{} {number}", book.name()),
+                results: book.results(number, &there),
+            })
+        });
+        Ok(latest.collect())
+    }
+
+    /// Whether the panel may have `card` looked at: that's a change of a message for the
+    /// server, and the page is drawn often.
+    fn may_look(&self, card: MessageId) -> bool {
+        let mut looked = (self.looked.lock()).unwrap_or_else(PoisonError::into_inner);
+        looked.retain(|_, at| at.elapsed() < LOOK_EVERY);
+        let may = !looked.contains_key(&card);
+        looked.entry(card).or_insert_with(Instant::now);
+        may
+    }
+
+    /// The games of `channel` that were played last.
+    async fn books_of(&self, channel: ChannelId) -> Result<Books, Trouble> {
+        let now = self.server.now();
+        let shelf: Shelf = read(&self.server, SHELF).await?.unwrap_or_default();
+        let mut entries = shelf.here(channel);
+        entries.retain(|e| !e.is_hidden());
+        let mut last = Vec::new();
+        for entry in entries.iter().take(LISTED) {
+            let book: Option<Book> = read(&self.server, &entry.key()).await?;
+            if let Some(mut book) = book.filter(|b| b.is_of(channel, &entry.name)) {
+                book.turn(now);
+                last.push((entry.key(), book));
+            }
+        }
+        let mut people: Vec<UserId> = last.iter().flat_map(|(_, b)| b.people()).collect();
+        people.sort_unstable();
+        people.dedup();
+        Ok(Books {
+            there: readers(&self.server, channel, &people).await?,
+            more: entries.len().saturating_sub(LISTED),
+            last,
+        })
     }
 
     /// Change a card, if there's room for it now, and say whether it's there. Games that are
@@ -424,7 +479,7 @@ impl<S: Server> Daily<S> {
                 let Some(card) = book.any_card(number) else {
                     return Ok(());
                 };
-                let there = self.readers(due.channel, book.people()).await?;
+                let there = readers(&self.server, due.channel, &book.people()).await?;
                 let new = book.message(number, &there);
                 self.change(due.channel, card, new).await?
             }
@@ -463,6 +518,7 @@ impl<S: Server> Daily<S> {
         if !game.is_hidden() {
             shelf.hide(&game, today);
             self.server.store(SHELF, &shelf).await?;
+            self.news.of(channel);
         }
         let book = match before {
             Some(book) => Some(book.clone()),
@@ -576,7 +632,7 @@ struct Game {
 }
 
 impl Game {
-    fn of(book: &Book, there: &[UserId], now: time::OffsetDateTime) -> Game {
+    fn of(book: &Book, there: &[UserId], now: OffsetDateTime) -> Game {
         let latest = book.latest(there);
         Game {
             title: match latest {
@@ -651,4 +707,39 @@ fn list(games: &[Game], more: usize) -> Message {
     ))
     .card(card)
     .note("As pasted. The fewer tries, the more points; a miss or a day off gives none.")
+}
+
+/// What's kept after `people` played one made-up game for the month up to `now`.
+pub fn a_month(
+    channel: ChannelId,
+    people: &[UserId],
+    now: OffsetDateTime,
+    dice: &mut fastrand::Rng,
+) -> Vec<(String, serde_json::Value)> {
+    let name = "Somegame";
+    let mut shelf = Shelf::default();
+    let mut book = Book::new(channel, name);
+    let mut key = None;
+    for (number, day) in (100_u32..).zip((0..30).rev()) {
+        let at = now - time::Duration::days(day);
+        for who in people {
+            if day > 0 && dice.u8(0..4) == 0 {
+                continue;
+            }
+            let score = Score {
+                tries: Some(dice.u8(2..=6)),
+                of: 6,
+            };
+            let pasted = Pasted {
+                name: name.to_owned(),
+                number,
+                score,
+            };
+            // Someone's first says which day it is, and doesn't always count.
+            let _ = book.paste(*who, &pasted, at);
+            key = (shelf.take(channel, name, *who, at.date()).ok()).map(|entry| entry.key());
+        }
+    }
+    let Some(key) = key else { return Vec::new() };
+    vec![(key, value(&book)), (SHELF.to_owned(), value(&shelf))]
 }

@@ -55,7 +55,9 @@ impl Shell {
             loop {
                 cx.background_executor().timer(CHECK_EVERY).await;
                 let alive = this.update(cx, |shell, _| {
-                    let Some(idle) = shell.idle.check(Instant::now(), system_idle()) else {
+                    // Without a window nobody at this computer is looking at the app.
+                    let anywhere = crate::HAS_DEVICES.then(system_idle).flatten();
+                    let Some(idle) = shell.idle.check(Instant::now(), anywhere) else {
                         return;
                     };
                     let client = shell.client.clone();

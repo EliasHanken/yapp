@@ -49,6 +49,12 @@ impl Used {
         room
     }
 
+    /// One that was taken wasn't used.
+    pub fn give_back(&mut self, rate: &Rate) {
+        self.much = (self.now(rate) - 1.0).max(0.0);
+        self.at = Some(Instant::now());
+    }
+
     /// How long until there's room.
     pub fn wait(&self, rate: &Rate) -> Duration {
         let over = self.now(rate) + 1.0 - rate.most;

@@ -4,9 +4,9 @@
 //! as on messages.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cards;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget, WidgetButton};
@@ -33,6 +33,23 @@ pub(crate) struct BotButton<'a> {
     pub on: bool,
     /// You're offline: it can't be pressed.
     pub off: bool,
+    pub reach: Reach,
+}
+
+/// A press on a bot's button.
+#[derive(Clone)]
+pub(crate) struct BotPress {
+    pub at: WidgetButton,
+    /// The bot's name, and what the button says.
+    pub bot: String,
+    pub said: String,
+}
+
+/// How the keys get to a button.
+pub(crate) enum Reach {
+    Tab,
+    /// From the row it's on, which is a stop itself; through this while they're on that row.
+    ByItsRow(Option<FocusHandle>),
 }
 
 impl Shell {
@@ -154,6 +171,7 @@ impl Shell {
             style,
             on,
             off,
+            reach,
         } = button;
         let bot = cards::name(bot).to_owned();
         let target = InteractionTarget::WidgetButton(at.clone());
@@ -161,9 +179,13 @@ impl Shell {
         let style = if on { ButtonStyle::Secondary } else { style };
         let said = label.to_owned();
         let works = !off && state != Some(InteractionState::Waiting);
+        let mark = self.mark_button(&at);
         let chip = chip(id, label, style, state, &bot, &t)
+            .when_some(mark, |d, mark| d.relative().child(mark))
             .when(on, |d| {
                 d.aria_toggled(true.into())
+                    // Its ground lets a shadow through.
+                    .shadow_none()
                     .bg(c.accent_pill)
                     .border_color(c.accent)
                     .child(icon(Icon::Check, 12.0, c.accent_text))
@@ -175,9 +197,25 @@ impl Shell {
                 .opacity(0.5)
                 .cursor_default()
             })
+            .map(|d| match reach {
+                Reach::Tab => d,
+                Reach::ByItsRow(keys) => match keys {
+                    Some(keys) => d.track_focus(&keys.tab_stop(false)),
+                    None => d.tab_stop(false),
+                },
+            })
             .when(works, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.press_bot_button(at.clone(), bot.clone(), said.clone(), cx);
+                let pressed = BotPress { at, bot, said };
+                let begins = pressed.clone();
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                        this.press_begins(&begins, down.position, cx);
+                    }),
+                )
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    let with_keys = matches!(click, ClickEvent::Keyboard(_));
+                    this.press_clicked(&pressed, with_keys, cx);
                 }))
             });
         div().flex().child(chip).into_any_element()

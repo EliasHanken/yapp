@@ -1,5 +1,6 @@
 //! Made-up panels for a throwaway server (`scripts/sandbox.sh panels`), to look at them in
-//! the app: a channel with good pages, and one with a panel in each state that has none.
+//! the app: a channel with good pages, one with a panel in each state that has none, and a
+//! private one to add some to, whose bots can't see it yet.
 //! [`bot`] answers the presses on Game night's; nothing runs behind the others.
 
 pub mod bot;
@@ -7,7 +8,7 @@ pub mod bot;
 use anyhow::{Context as _, Result, ensure};
 use reqwest::Method;
 use sqlx::PgPool;
-use time::{Duration, OffsetDateTime};
+use time::{Duration, OffsetDateTime, Weekday};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::apps::{
     InstallAppRequest, InstallAppResponse, ManifestUpload, RegisterAppResponse,
@@ -31,11 +32,17 @@ use crate::seed::password;
 pub const GOOD: &str = "panels";
 /// The channel whose panels have none.
 pub const STATES: &str = "panels-without-a-page";
+/// The private channel no bot is in.
+pub const PRIVATE: &str = "panels-to-add";
 
 /// A page's id in its app's manifest, and its name.
 type Panel = (&'static str, &'static str);
 
-const GAME: [Panel; 2] = [("scores", "Scores"), ("thursday", "Thursday")];
+const GAME: [Panel; 3] = [
+    ("scores", "Scores"),
+    ("thursday", "Thursday"),
+    ("ladder", "Ladder"),
+];
 const GAME_ID: &str = "game-night";
 const MILL: [Panel; 1] = [("machines", "Machines")];
 const EMPTY: [Panel; 4] = [
@@ -76,6 +83,7 @@ pub async fn seed(server: &str, db: &PgPool, owner: &str, place: &str) -> Result
         return Ok(false);
     }
     let fill = Fill { api, owner, place };
+    fill.channel(PRIVATE, ChannelKind::Private).await?;
     fill.good_ones().await?;
     fill.those_without(db).await?;
     Ok(true)
@@ -113,7 +121,7 @@ impl Fill {
     async fn good_ones(&self) -> Result<()> {
         let now = OffsetDateTime::now_utc();
         let people = people(&self.owner, &self.place).await?;
-        let channel = self.channel(GOOD).await?;
+        let channel = self.channel(GOOD, ChannelKind::Public).await?;
         let game = self.app(GAME_ID, "Game night", &GAME).await?;
         let mill = self.app("old-mill", "Old mill", &MILL).await?;
         self.add(channel, &game, "scores", Some(scores(&people)))
@@ -126,11 +134,13 @@ impl Fill {
         )
         .await?;
         self.add(channel, &mill, "machines", Some(machines(now)))
+            .await?;
+        self.add(channel, &game, "ladder", Some(Ladder::new(&people).page()))
             .await
     }
 
     async fn those_without(&self, db: &PgPool) -> Result<()> {
-        let channel = self.channel(STATES).await?;
+        let channel = self.channel(STATES, ChannelKind::Public).await?;
         let app = self.app("team-sheet", "Team sheet", &EMPTY).await?;
         self.add(channel, &app, "nothing", None).await?;
         self.add(channel, &app, "empty", Some(vec![])).await?;
@@ -166,10 +176,10 @@ impl Fill {
             .map(drop)
     }
 
-    async fn channel(&self, name: &str) -> Result<ChannelId> {
+    async fn channel(&self, name: &str, kind: ChannelKind) -> Result<ChannelId> {
         let req = CreateChannelRequest {
             name: name.to_owned(),
-            kind: ChannelKind::Public,
+            kind,
             medium: ChannelMedium::Text,
         };
         let path = ["v1", "workspaces", &self.place.id.to_string(), "channels"];
@@ -308,7 +318,7 @@ impl Thursday {
     fn new(people: &[UserId], now: OffsetDateTime) -> Self {
         let speaker = people.first().copied().into_iter().collect();
         Thursday {
-            start: now + Duration::days(2),
+            start: next_thursday(now),
             coming: people.to_vec(),
             bringing: [vec![], speaker],
         }
@@ -335,8 +345,18 @@ impl Thursday {
                 label: Some("Who's in".into()),
                 ids: self.coming.clone(),
             },
-            button("in", "I'm in", ButtonStyle::Primary),
-            button("out", "I can't", ButtonStyle::Secondary),
+            // On a row, so that whoever comes sees theirs checked.
+            WidgetNode::Rows {
+                rows: vec![PanelRow {
+                    icon: Some(RowIcon::Calendar),
+                    title: Some("Are you coming?".into()),
+                    button: Some(RowButton {
+                        on: self.coming.clone(),
+                        ..RowButton::new("in", "I'm in")
+                    }),
+                    ..PanelRow::new("coming")
+                }],
+            },
             heading("What we need"),
             WidgetNode::Rows {
                 rows: rows.collect(),
@@ -344,22 +364,109 @@ impl Thursday {
         ]
     }
 
-    fn comes(&mut self, who: UserId, comes: bool) {
-        self.coming.retain(|id| *id != who);
-        if comes {
-            self.coming.push(who);
-        }
+    /// `who` pressed "I'm in": they come, or not any more.
+    fn comes(&mut self, who: UserId) {
+        turn(&mut self.coming, who);
     }
 
     /// `who` pressed the button on `row`: it's theirs, or not any more.
     fn brings(&mut self, who: UserId, row: &str) {
-        let at = Self::NEEDS.iter().position(|(id, ..)| *id == row);
-        let Some(on) = at.map(|at| &mut self.bringing[at]) else {
-            return;
-        };
-        match on.iter().position(|id| *id == who) {
-            Some(at) => drop(on.remove(at)),
-            None => on.push(who),
+        if let Some(at) = Self::NEEDS.iter().position(|(id, ..)| *id == row) {
+            turn(&mut self.bringing[at], who);
+        }
+    }
+}
+
+/// `who` is among `them`, or not any more.
+fn turn(them: &mut Vec<UserId>, who: UserId) {
+    match them.iter().position(|id| *id == who) {
+        Some(at) => drop(them.remove(at)),
+        None => them.push(who),
+    }
+}
+
+/// At seven in the evening.
+fn next_thursday(now: OffsetDateTime) -> OffsetDateTime {
+    let at_seven = |day: OffsetDateTime| day.replace_time(time::macros::time!(19:00));
+    let days = (0..=7).map(|days| at_seven(now + Duration::days(days)));
+    let mut thursdays = days.filter(|day| day.weekday() == Weekday::Thursday && *day > now);
+    thursdays.next().expect("one within a week")
+}
+
+/// Fifty places that change, some of them with names as long as a row takes.
+struct Ladder {
+    /// First to last: a row's id, which stays its own, and who it's about, if it's a person.
+    places: Vec<(usize, Option<UserId>)>,
+    /// How often it was mixed.
+    mixed: usize,
+}
+
+impl Ladder {
+    const PLACES: usize = 50;
+    const NAMES: [&str; 5] = [
+        "The otters",
+        "Two left feet",
+        "Everyone who came by train and stayed for the whole evening, rain or not",
+        "North side",
+        "Bo's cousins",
+    ];
+
+    /// The `people` are spread over it.
+    fn new(people: &[UserId]) -> Self {
+        let person = |i: usize| (i % 7 == 2).then(|| people.get(i / 7).copied()).flatten();
+        Ladder {
+            places: (0..Self::PLACES).map(|i| (i, person(i))).collect(),
+            mixed: 0,
+        }
+    }
+
+    fn page(&self) -> Vec<WidgetNode> {
+        let rows = self.places.iter().enumerate().map(|(at, (id, person))| {
+            let name = Self::NAMES[id % Self::NAMES.len()];
+            let left = Self::PLACES - at;
+            PanelRow {
+                lead: Some((at + 1).to_string()),
+                person: *person,
+                icon: (id % 3 == 0).then_some(RowIcon::Trophy),
+                title: person.is_none().then(|| format!("{name} {id}")),
+                note: (id % 5 == 2).then(|| {
+                    "They won the last three in a row, and say it has nothing to do with the new shoes"
+                        .to_owned()
+                }),
+                value: Some((left * 137).to_string()),
+                bar: Some((left * 2) as u8),
+                button: Some(RowButton::new("up", "Up one")),
+                ..PanelRow::new(id.to_string())
+            }
+        });
+        vec![
+            text(
+                "Fifty places. They move when you mix them, and by themselves for a while after Play.",
+            ),
+            button("mix", "Mix them", ButtonStyle::Secondary),
+            button("play", "Play", ButtonStyle::Primary),
+            WidgetNode::Rows {
+                rows: rows.collect(),
+            },
+        ]
+    }
+
+    /// A handful change places, near and far.
+    fn mix(&mut self) {
+        self.mixed += 1;
+        for i in 0..5 {
+            let from = (self.mixed * 17 + i * 11) % Self::PLACES;
+            let to = (self.mixed * 5 + i * 3) % Self::PLACES;
+            let place = self.places.remove(from);
+            self.places.insert(to, place);
+        }
+    }
+
+    /// The one with this row goes past the one above it.
+    fn up(&mut self, row: &str) {
+        let at = self.places.iter().position(|(id, _)| id.to_string() == row);
+        if let Some(at) = at.filter(|at| *at > 0) {
+            self.places.swap(at, at - 1);
         }
     }
 }

@@ -1,0 +1,177 @@
+//! What a steps file asks for: one step a line, `#` for a remark.
+
+use std::time::Duration;
+
+use gpui::{Keystroke, OperatingSystem, Pixels, Point, Size, point, px, size};
+use yapp_client_core::Appearance;
+
+/// One line of the file.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Step {
+    /// `size 1200x800`: what's inside the window, so without the system's title bar.
+    Size(Size<Pixels>),
+    /// `light`, `dark`.
+    Appearance(Appearance),
+    /// `open #general`.
+    Open(String),
+    /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
+    Click(Press, At),
+    /// `move x y`: the pointer rests there.
+    Move(At),
+    /// `scroll x y by`: the wheel there, down for a positive `by`.
+    Scroll(Point<Pixels>, Pixels),
+    /// `key cmd-k`; several with spaces between.
+    Keys(Vec<Keystroke>),
+    /// `type some words`.
+    Type(String),
+    /// `press Save`: Tab to the control a screen reader calls that, then Enter.
+    Press(String),
+    /// `wait 500`, in milliseconds.
+    Wait(Duration),
+    /// `until some words`: until a screen reader would find them.
+    Until(String),
+    /// `names`: prints what a screen reader finds, to write `press` and `until` by.
+    Names,
+    /// `picture settings.png`.
+    Picture(String),
+    /// `frames glide 8 click @tab`: the step, and a picture of each of the frames after it.
+    Frames(String, usize, Box<Step>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Press {
+    Left,
+    Double,
+    Right,
+}
+
+/// A place in the window.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum At {
+    /// From the top left, in points: half of what it is in a picture.
+    Point(Point<Pixels>),
+    /// The middle of what the code gave this `debug_selector`.
+    Selector(String),
+}
+
+/// The steps in `text`, each with its line's number from 1.
+pub(super) fn read(text: &str) -> Result<Vec<(usize, Step)>, String> {
+    let lines = text.lines().enumerate().map(|(n, line)| (n + 1, line));
+    lines
+        .filter(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|(n, line)| match step(line.trim()) {
+            Ok(step) => Ok((n, step)),
+            Err(e) => Err(format!("line {n}: {e}")),
+        })
+        .collect()
+}
+
+fn step(line: &str) -> Result<Step, String> {
+    let (what, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let rest = rest.trim();
+    let words = || match rest {
+        "" => Err(format!("{what} what?")),
+        words => Ok(words.to_owned()),
+    };
+    Ok(match what {
+        "size" => Step::Size(window_size(rest)?),
+        "light" | "dark" if !rest.is_empty() => return Err(format!("{what} takes nothing")),
+        "light" => Step::Appearance(Appearance::Light),
+        "dark" => Step::Appearance(Appearance::Dark),
+        "open" => match rest.strip_prefix('#') {
+            Some(channel) if !channel.is_empty() => Step::Open(channel.to_owned()),
+            _ => return Err("open which #channel?".into()),
+        },
+        "click" => Step::Click(Press::Left, place(rest)?),
+        "double-click" => Step::Click(Press::Double, place(rest)?),
+        "right-click" => Step::Click(Press::Right, place(rest)?),
+        "move" => Step::Move(place(rest)?),
+        "scroll" => match numbers(rest).as_deref() {
+            Some(&[x, y, by]) => Step::Scroll(point(px(x), px(y)), px(by)),
+            _ => return Err("scroll is `scroll x y by`".into()),
+        },
+        "key" => Step::Keys(keys(&words()?)?),
+        "type" => Step::Type(words()?),
+        "press" => Step::Press(words()?),
+        "wait" => match rest.parse() {
+            Ok(ms) => Step::Wait(Duration::from_millis(ms)),
+            Err(_) => return Err("wait how many milliseconds?".into()),
+        },
+        "until" => Step::Until(words()?),
+        "names" if rest.is_empty() => Step::Names,
+        "names" => return Err("names takes nothing".into()),
+        "picture" => Step::Picture(picture(rest)?),
+        "frames" => frames(rest)?,
+        _ => return Err(format!("there's no step {what:?}")),
+    })
+}
+
+/// More than a movement takes.
+const MOST_FRAMES: usize = 120;
+
+fn frames(text: &str) -> Result<Step, String> {
+    let how = || format!("frames is `frames name 8 click @tab`, {MOST_FRAMES} at most");
+    let mut words = text.splitn(3, char::is_whitespace);
+    let (Some(name), Some(count), Some(then)) = (words.next(), words.next(), words.next()) else {
+        return Err(how());
+    };
+    let count = count.parse().ok();
+    let count = count.filter(|n| (1..=MOST_FRAMES).contains(n));
+    picture(&format!("{name}.png"))?;
+    match step(then.trim())? {
+        Step::Wait(_) | Step::Until(_) | Step::Names | Step::Picture(_) | Step::Frames(..) => {
+            Err("frames wants a step that does something to the app".into())
+        }
+        step => Ok(Step::Frames(
+            name.to_owned(),
+            count.ok_or_else(how)?,
+            Box::new(step),
+        )),
+    }
+}
+
+fn window_size(text: &str) -> Result<Size<Pixels>, String> {
+    // As many as a big screen has; a slip of the finger isn't tens of gigabytes.
+    let side = |s: &str| s.parse().ok().filter(|n| (100..=4000).contains(n));
+    let sides = text.split_once('x').map(|(w, h)| (side(w), side(h)));
+    match sides {
+        Some((Some(w), Some(h))) => Ok(size(px(w as f32), px(h as f32))),
+        _ => Err("size is `size 1200x800`, each from 100 to 4000".into()),
+    }
+}
+
+fn place(text: &str) -> Result<At, String> {
+    match (text.strip_prefix('@'), numbers(text).as_deref()) {
+        (Some(selector), _) if !selector.is_empty() => Ok(At::Selector(selector.to_owned())),
+        (None, Some(&[x, y])) => Ok(At::Point(point(px(x), px(y)))),
+        _ => Err("where? `x y`, or `@selector`".into()),
+    }
+}
+
+fn numbers(text: &str) -> Option<Vec<f32>> {
+    let number = |s: &str| s.parse().ok().filter(|n: &f32| n.is_finite());
+    text.split_whitespace().map(number).collect()
+}
+
+fn keys(text: &str) -> Result<Vec<Keystroke>, String> {
+    text.split_whitespace().map(key_named).collect()
+}
+
+/// The key as GPUI writes it (`ctrl-shift-a`), which this system has.
+pub(super) fn key_named(name: &str) -> Result<Keystroke, String> {
+    let os = match std::env::consts::OS {
+        "macos" => OperatingSystem::Mac,
+        "windows" => OperatingSystem::Windows,
+        _ => OperatingSystem::Linux,
+    };
+    Keystroke::parse_with_os(name, os).map_err(|e| format!("{name}: {e}"))
+}
+
+/// A picture's file, right in the folder for them.
+fn picture(name: &str) -> Result<String, String> {
+    let named = name.strip_suffix(".png").is_some_and(|n| !n.is_empty());
+    match named && !name.contains(['/', '\\', ':']) {
+        true => Ok(name.to_owned()),
+        false => Err("picture is `picture name.png`, right in the folder for them".into()),
+    }
+}

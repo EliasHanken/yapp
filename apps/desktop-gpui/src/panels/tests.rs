@@ -2,13 +2,16 @@
 //! what the server tells of, the keys, and what a screen reader hears. The pages and frames
 //! are made up here; nothing connects.
 
+mod adding;
+mod rows;
+
 use gpui::{Focusable as _, TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::ClientEvent;
 use yapp_client_core::interactions::WidgetButton;
 use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, InstallationId, Role, UserId};
-use yapp_protocol::http::UserDto;
+use yapp_protocol::http::{UserDto, WorkspaceDto};
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PanelAnswer, PanelDto, PanelGone, PanelRow, PanelState, PanelWent, RowButton, RowTone,
@@ -16,6 +19,7 @@ use yapp_protocol::panels::{
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::a11y_tree;
+use crate::app_widgets::BotPress;
 use crate::search::Target;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::theme::Theme;
@@ -42,7 +46,23 @@ fn panel(title: &str) -> PanelDto {
 
 /// A server's #games with panels called `titles`, connected as far as the window knows.
 fn games<'a>(cx: &'a mut TestAppContext, titles: &[&str]) -> (Opened<'a>, ChannelId) {
-    let home = workspace("Home", Role::Member, &["games", "plans"]);
+    games_as(cx, Role::Member, titles)
+}
+
+fn games_as<'a>(
+    cx: &'a mut TestAppContext,
+    role: Role,
+    titles: &[&str],
+) -> (Opened<'a>, ChannelId) {
+    games_in(cx, workspace("Home", role, &["games", "plans"]), titles)
+}
+
+/// The first channel of `home` with panels called `titles`.
+fn games_in<'a>(
+    cx: &'a mut TestAppContext,
+    home: WorkspaceDto,
+    titles: &[&str],
+) -> (Opened<'a>, ChannelId) {
     let channel = home.channels[0].id;
     let mut o = open(cx, vec![home], vec![]);
     let panels: Vec<PanelDto> = titles.iter().map(|title| panel(title)).collect();
@@ -223,7 +243,7 @@ fn a_stopped_panel_and_anothers_trial_say_why_there_is_no_page(cx: &mut TestAppC
             Some(PanelGone::BotLeft),
             "can't see this channel",
         ),
-        (PanelState::Trying, None, "Someone is trying this out"),
+        (PanelState::Trying, None, "Someone who left was trying it"),
     ] {
         o.shell(|s, _, cx| {
             let mut other = s.panels.lists[&channel][0].clone();
@@ -416,6 +436,50 @@ fn an_open_page_is_asked_for_every_minute(cx: &mut TestAppContext) {
     };
     assert_eq!(in_a_minute(true), 1);
     assert_eq!(in_a_minute(false), 0, "not in the background");
+}
+
+/// Only you, or the panel itself going, puts it away: not what comes late or again.
+#[gpui::test]
+fn nothing_that_arrives_late_closes_it(cx: &mut TestAppContext) {
+    use yapp_client_core::ConnectionState::{Connecting, Online};
+    let (mut o, channel_id) = games(cx, &["Scores"]);
+    let key = open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(7, vec![text("Ada leads")])));
+    let first = message(channel_id, 1, &person("Ann"), "Who's in?");
+    let kept = o.cache.apply_messages(vec![first]);
+    o.rt.block_on(kept).expect("kept");
+    let went = Vec::new();
+    let late = [
+        (
+            "messages",
+            Some(ClientEvent::MessagesChanged { channel_id }),
+        ),
+        ("the channels", Some(ClientEvent::ChannelsChanged)),
+        (
+            "a lost connection",
+            Some(ClientEvent::Connection(Connecting)),
+        ),
+        ("its return", Some(ClientEvent::Connection(Online))),
+        ("a new session", Some(ClientEvent::Renewed)),
+        (
+            "the list",
+            Some(ClientEvent::PanelsChanged { channel_id, went }),
+        ),
+        ("missed events", None),
+    ];
+    for (what, event) in late {
+        o.shell(|s, _, cx| s.on_event(event, cx));
+        o.run_jobs();
+        o.shell(|s, _, cx| s.panels_listed(channel_id, s.panels_here().to_vec(), cx));
+        assert_eq!(
+            o.shell(|s, _, _| s.open_panel().map(PanelKey::from))
+                .as_ref(),
+            Some(&key),
+            "{what}"
+        );
+        let on_page = o.shell(|s, window, _| s.panels.page.is_focused(window));
+        assert!(on_page, "{what} took the keys");
+    }
 }
 
 #[gpui::test]
@@ -635,6 +699,14 @@ fn a_rows_button_is_its_own_and_says_when_its_on_for_you(cx: &mut TestAppContext
     assert_eq!(mine, [Some("True"), None]);
 }
 
+fn press(at: WidgetButton) -> BotPress {
+    BotPress {
+        at,
+        bot: "Game night".into(),
+        said: "Press a".into(),
+    }
+}
+
 /// "Press a" on the open panel is pressed, and maybe answered with words only for you.
 fn pressed(o: &mut Opened<'_>, answer: Option<&str>) -> ChannelId {
     let answer = answer.map(str::to_owned);
@@ -721,7 +793,7 @@ fn the_page_follows_your_own_press_at_once(cx: &mut TestAppContext) {
             custom_id: "a".into(),
             row: None,
         };
-        s.press_bot_button(button, "Game night".into(), "Press a".into(), cx);
+        s.press_bot_button(press(button), cx);
         let before = s.panels.asked;
         let changed = ClientEvent::PanelChanged {
             channel_id,
@@ -906,7 +978,10 @@ fn a_trials_answer_for_everyone_stays_on_the_panel(cx: &mut TestAppContext) {
     answers(&mut o, Ok(page(2, vec![button("a")])));
     pressed(&mut o, Some("Ada won the evening!"));
     assert!(says(&mut o, "Ada won the evening!"));
-    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    assert_eq!(
+        tabs(&mut o)[1],
+        ("Scores. Only you see it".to_owned(), true)
+    );
 }
 
 /// What we say of a page is ours: it's over the page, not in it, where a bot could write the
@@ -983,7 +1058,7 @@ fn a_told_list_is_asked_for_after_a_moment_unless_you_did_it(cx: &mut TestAppCon
             custom_id: "a".into(),
             row: None,
         };
-        s.press_bot_button(button, "Game night".into(), "Press a".into(), cx);
+        s.press_bot_button(press(button), cx);
     });
     assert_eq!(told(&mut o), 1, "at once after your own press");
 }
@@ -997,15 +1072,19 @@ fn drawing_the_fullest_pages_is_measured(cx: &mut TestAppContext) {
     let (mut o, _) = games(cx, &["Scores"]);
     resize(&mut o, WIDE);
     let words = "Ada leads the evening by three. ";
-    // A page holds 24 KB in 150 blocks: words in each, or as many short rows as fit.
+    // A page holds 24 KB in 150 blocks, and a row counts as one.
     let blocks = (0..150).map(|n| match n % 10 {
         0 => button(&n.to_string()),
         _ => text(&words.repeat(5)),
     });
     let rows = |lists: usize| {
         let row = |n: usize| PanelRow {
+            lead: Some(n.to_string()),
             title: Some("Ada".into()),
+            note: Some("in three games".into()),
             value: Some("14".into()),
+            bar: Some(50),
+            button: Some(RowButton::new("cheer", "Cheer")),
             ..PanelRow::new(n.to_string())
         };
         let list = |list: usize| WidgetNode::Rows {
@@ -1017,14 +1096,32 @@ fn drawing_the_fullest_pages_is_measured(cx: &mut TestAppContext) {
         ("nothing", vec![text("Hello")]),
         ("150 blocks", blocks.collect()),
         ("50 rows", rows(1)),
-        ("450 rows", rows(9)),
+        ("150 rows", rows(3)),
+        ("150 rows changing places", rows(3)),
     ];
     open_nth(&mut o, 0);
     for (rev, (name, content)) in (2u64..).zip(pages) {
         let bytes = serde_json::to_vec(&content).expect("json").len();
         answers(&mut o, Ok(page(rev, content)));
         let mut spent = Vec::new();
+        let page = o.shell(|s, _, _| {
+            let open = s.panels.open.as_ref()?;
+            Some(s.panels.held.get(&open.key)?.page()?.clone())
+        });
         for n in 0..120 {
+            // A new order every tenth frame, which glides for the next nine.
+            if name.ends_with("places") && n % 10 == 0 {
+                let mut page = page.clone().expect("a page");
+                page.rev += 1 + n;
+                for node in &mut page.content {
+                    if let WidgetNode::Rows { rows } = node {
+                        rows.rotate_left(1 + n as usize % 7);
+                    }
+                }
+                answers(&mut o, Ok(super::tests::page(page.rev, page.content)));
+            }
+            o.cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
             let start = std::time::Instant::now();
             o.shell(|_, _, cx| cx.notify());
             // The first rounds warm up: text laid out.

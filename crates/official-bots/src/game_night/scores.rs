@@ -12,7 +12,7 @@ use yapp_bot::{Card, Message};
 use super::game::Outcome;
 
 /// How many people the list shows.
-const SHOWN: usize = 10;
+pub const SHOWN: usize = 10;
 /// How many are kept a channel: what fits one stored value.
 const MOST: usize = 200;
 /// The last games counted, so none counts twice after a restart: more than can be on
@@ -47,6 +47,15 @@ impl When {
 /// One person's points this month, and how many games they won.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Row(UserId, u32, u32);
+
+/// Where someone stands: as many points and wins, the same place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub place: usize,
+    pub who: UserId,
+    pub points: u32,
+    pub wins: u32,
+}
 
 /// One channel's scores.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,19 +125,38 @@ impl Scores {
         people
     }
 
+    /// The month these are of.
+    pub fn month(&self) -> When {
+        self.month
+    }
+
+    /// Everyone of `there` with points this month, the first first.
+    pub fn places(&self, there: &[UserId]) -> Vec<Place> {
+        let rows: Vec<&Row> = self.rows.iter().filter(|r| there.contains(&r.0)).collect();
+        let places = rows.iter().map(|row| Place {
+            place: 1 + rows.iter().filter(|r| (r.1, r.2) > (row.1, row.2)).count(),
+            who: row.0,
+            points: row.1,
+            wins: row.2,
+        });
+        places.collect()
+    }
+
+    /// Those of `there` who won last month.
+    pub fn champions(&self, there: &[UserId]) -> Vec<UserId> {
+        let champions = self.champions.iter().filter(|c| there.contains(c));
+        champions.copied().collect()
+    }
+
     /// The list as a message, naming only `there`; none if there's nobody on it.
     pub fn message(&self, there: &[UserId]) -> Option<Message> {
-        let rows: Vec<&Row> = self.rows.iter().filter(|r| there.contains(&r.0)).collect();
-        let champions = self.champions.iter().filter(|c| there.contains(c)).copied();
-        let champions: Vec<UserId> = champions.collect();
+        let (rows, champions) = (self.places(there), self.champions(there));
         if rows.is_empty() && champions.is_empty() {
             return None;
         }
-        let card = rows.iter().take(SHOWN).fold(Card::new(), |card, row| {
-            let place = 1 + rows.iter().filter(|r| (r.1, r.2) > (row.1, row.2)).count();
-            let points = counted(row.1, "point");
-            let wins = counted(row.2, "win");
-            card.people(format!("{place}. {points}, {wins}"), [row.0])
+        let card = rows.iter().take(SHOWN).fold(Card::new(), |card, of| {
+            let (points, wins) = (counted(of.points, "point"), counted(of.wins, "win"));
+            card.people(format!("{}. {points}, {wins}", of.place), [of.who])
         });
         let card = match champions.is_empty() {
             true => card,

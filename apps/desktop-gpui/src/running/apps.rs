@@ -57,6 +57,8 @@ pub struct AppsPage {
     installations: Remote<Vec<InstallationDto>>,
     /// YAPP's own bots; `None` when the server has none to offer.
     from_yapp: Option<Remote<OfficialAppsResponse>>,
+    /// Whether you may add panels yourself.
+    manages_channels: bool,
     /// The app waiting for the admin's yes.
     review: Option<Review>,
     /// Secrets just made, to copy.
@@ -89,6 +91,7 @@ impl AppsPage {
             workspace: workspace.0,
             workspace_name: workspace.1,
             instance_admin: false,
+            manages_channels: false,
             installations: Remote::Loading,
             from_yapp,
             review: None,
@@ -104,6 +107,10 @@ impl AppsPage {
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    pub fn set_manages_channels(&mut self, manages: bool) {
+        self.manages_channels = manages;
     }
 
     /// Show the app whose bot is `bot` as the one asked about.
@@ -249,6 +256,7 @@ impl AppsPage {
         };
         let (client, workspace) = (self.client.clone(), self.workspace);
         let approval = review.approval();
+        let panels = review::where_panels_go(&review.panels, self.manages_channels);
         let job = self.rt.spawn(async move {
             match review.target {
                 Target::Install(app) => {
@@ -286,10 +294,14 @@ impl AppsPage {
                 match done {
                     Ok(Ok(Approved::Installed(i, token, secret))) => {
                         this.review = None;
-                        this.notice = Some(Ok(format!(
+                        let token_line = format!(
                             "{} is installed. Copy its token below for whoever runs it.",
                             i.bot.display_name
-                        )));
+                        );
+                        this.notice = Some(Ok(match &panels {
+                            Some(panels) => format!("{token_line} {panels}"),
+                            None => token_line,
+                        }));
                         this.handover =
                             Some(Handover::new(i.bot.display_name, Some(token), secret));
                     }

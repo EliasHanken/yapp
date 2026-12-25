@@ -63,7 +63,11 @@ impl Sections {
                 |shell, window, cx| shell.render_sidebar(window, cx).into_any_element(),
                 cx,
             ),
-            messages: Section::new(Part::Messages, |shell, _, cx| shell.render_body(cx), cx),
+            messages: Section::new(
+                Part::Messages,
+                |shell, window, cx| shell.render_body(window, cx),
+                cx,
+            ),
             side: Section::new(
                 Part::Side,
                 |shell, window, cx| match shell.render_thread_panel(window, cx) {

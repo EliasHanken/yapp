@@ -2,9 +2,11 @@
 //! is, and how old), and the page, or why there's none.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Bounds, ClipboardItem, Context, Font, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Pixels, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    fill, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, relative,
+    size,
 };
 use yapp_client_core::ConnectionState;
 use yapp_client_core::cards;
@@ -14,11 +16,13 @@ use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
 use super::closed;
+use super::rows::ListOn;
 use crate::app_nodes::Place;
 use crate::icons::{Icon, icon};
 use crate::profile_card::Opener;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::ui::button::secondary_button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::focus::keeps_focus;
 use crate::ui::icon_button::icon_button;
@@ -27,6 +31,7 @@ use crate::ui::load_failed::{load_failed, retry_button};
 use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 use crate::ui::pill::{self, Count, bot_tag, spoken};
 use crate::ui::scroll_keys::{self, scrolls};
+use crate::ui_font::{ui_font, width_of};
 use crate::unread::{RowBadge, row_badge};
 
 /// The row of tabs, its line included.
@@ -35,14 +40,24 @@ const TABS_HEIGHT: f32 = 36.0;
 const TAB_NAME: f32 = 160.0;
 /// The widest a page gets.
 const PAGE_WIDTH: f32 = 720.0;
+/// A page narrower than this is a narrow one.
+const NARROW_PAGE: f32 = 480.0;
+/// How far a row of tabs fades where it goes on.
+const SOFT_END: f32 = 20.0;
+/// Our line's height, and what the bot keeps of it: its picture and tag, without its name.
+const LINE_HEIGHT: f32 = 24.0;
+const BOT_WIDTH: f32 = 66.0;
+const OFFICIAL_WIDTH: f32 = 100.0;
 /// The bot's picture in our line.
 const PICTURE: f32 = 18.0;
 
 /// What ⋯ on an open panel offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PanelAction {
+    ShowToEveryone,
     CopyText,
     About,
+    Remove,
 }
 
 /// What there is to draw under our line.
@@ -81,19 +96,34 @@ impl Shell {
             n if at > 0 && n > 0 => format!("Chat, {n} unread"),
             _ => "Chat".to_owned(),
         };
-        let names = std::iter::once(("Chat".to_owned(), chat)).chain(
-            panels
-                .iter()
-                .map(|panel| (panel.title.clone(), panel.title.clone())),
-        );
+        let names =
+            std::iter::once(("Chat".to_owned(), chat, false)).chain(panels.iter().map(|panel| {
+                let said = match self.seen_by(panel) {
+                    Some(who) => format!("{}. {who}", panel.title),
+                    None => panel.title.clone(),
+                };
+                (panel.title.clone(), said, panel.state == PanelState::Trying)
+            }));
+        // A new tab, or a window that got narrower: the open one is brought into sight.
+        let shown = Some((at, self.panels.room.get()));
+        if self.panels.tab_in_sight.replace(shown) != shown {
+            self.panels.tabs_scroll.scroll_to_item(at);
+        }
         let tabs: Vec<AnyElement> = names
             .enumerate()
-            .map(|(i, (name, said))| {
+            .map(|(i, (name, said, trying))| {
                 let chosen = i == at;
                 let badge = badge.as_ref().filter(|_| i == 0).map(|badge| match badge {
                     RowBadge::Mentions(n) => pill::count(n.clone(), Count::Mentions, &t),
                     RowBadge::Unread(n) => pill::count(n.clone(), Count::Unread, &t),
                 });
+                // As wide as when it's chosen, so the others stay where they are.
+                let bold = Font {
+                    weight: FontWeight::SEMIBOLD,
+                    ..ui_font()
+                };
+                let width = width_of(window.text_system(), &name, t.size.body, bold);
+                let width = width.min(px(TAB_NAME));
                 let tab = div()
                     .id(("panel-tab", i))
                     .debug_selector(move || format!("panel-tab-{i}"))
@@ -112,7 +142,9 @@ impl Shell {
                     .when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     .hover(|s| s.text_color(c.text))
-                    .child(div().max_w(px(TAB_NAME)).truncate().child(name))
+                    // Not everyone sees it.
+                    .when(trying, |d| d.child(icon(Icon::Hide, 14.0, c.muted)))
+                    .child(div().w(width).truncate().child(name))
                     .children(badge)
                     .when(chosen, |d| {
                         let under = div().absolute().bottom_0().left(px(9.0)).right(px(9.0));
@@ -125,30 +157,85 @@ impl Shell {
         let count = tabs.len();
         let shell = cx.entity().downgrade();
         let row = div().id("panel-tabs").role(Role::TabList);
+        let row = self
+            .panels
+            .tabs
+            .row(row, at, count, window, move |i, _, cx| {
+                let _ = shell.update(cx, |this, cx| this.turn_to_tab(i, cx));
+            })
+            .aria_label("Chat and panels")
+            .debug_selector(|| "panel-tabs".into())
+            .h_full()
+            .px(Theme::space(2))
+            .flex()
+            .gap(px(4.0))
+            .overflow_x_scroll()
+            .track_scroll(&self.panels.tabs_scroll)
+            .children(tabs);
+        let add = (self.channel.is_some_and(|here| self.manages_panels(here))).then(|| {
+            icon_button("panel-add", Icon::Add, "Add a panel", &t)
+                .debug_selector(|| "panel-add".into())
+                .mr(Theme::space(2))
+                .on_click(cx.listener(|this, _, window, cx| this.add_panel_here(window, cx)))
+        });
+        let around = div().relative().flex_none().h(px(TABS_HEIGHT));
         Some(
-            self.panels
-                .tabs
-                .row(row, at, count, window, move |i, _, cx| {
-                    let _ = shell.update(cx, |this, cx| this.turn_to_tab(i, cx));
-                })
-                .aria_label("Chat and panels")
-                .debug_selector(|| "panel-tabs".into())
-                .flex_none()
-                .h(px(TABS_HEIGHT))
-                .px(Theme::space(2))
+            around
                 .flex()
-                .gap(px(4.0))
-                .border_b_1()
-                .border_color(c.line)
-                .overflow_x_scroll()
-                .track_scroll(&self.panels.tabs_scroll)
-                .children(tabs)
+                .items_center()
+                .child(self.measure_room())
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(row)
+                        .child(soft_ends(&self.panels.tabs_scroll, &t)),
+                )
+                .children(add)
+                .child(div().absolute().bottom_0().w_full().h(px(1.0)).bg(c.line))
                 .into_any_element(),
         )
     }
 
+    /// Finds out how wide the channel is drawn, and draws again if that changed.
+    fn measure_room(&self) -> impl IntoElement + use<> {
+        let room = self.panels.room.clone();
+        let measure = move |at: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            if room.replace(at.size.width) != at.size.width {
+                let view = window.current_view();
+                cx.defer(move |cx| cx.notify(view));
+            }
+        };
+        canvas(
+            move |at, window, cx| measure(at, window, cx),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// How wide a page's column is, by what was drawn last.
+    pub(super) fn page_room(&self, window: &Window) -> f32 {
+        let room = match f32::from(self.panels.room.get()) {
+            0.0 => self.room_beside_the_sidebar(window),
+            room => room,
+        };
+        room.min(PAGE_WIDTH) - 2.0 * f32::from(Theme::space(4))
+    }
+
+    /// Whether a page's column is a narrow one, which gives a row's button its own line.
+    pub(super) fn little_room(&self, window: &Window) -> bool {
+        self.page_room(window) < NARROW_PAGE
+    }
+
     /// The open panel in the chat's place: our line, and its page or why there's none.
-    pub(crate) fn render_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let channel = self.channel?;
         let panel = self.open_panel()?.clone();
         let t = self.theme;
@@ -164,6 +251,10 @@ impl Shell {
             Shown::Page(page) => Some(page),
             _ => None,
         };
+        self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        if let Some(open) = &self.panels.open {
+            open.buttons.begin();
+        }
         let quiet = page.and_then(|page| page.quiet_since);
         let words = match (page, online, failed, quiet) {
             (None, ..) => None,
@@ -179,38 +270,24 @@ impl Shell {
             _ => None,
         };
         let over = words.map(|(glyph, line, retry)| {
-            div()
-                .flex_none()
-                .px(Theme::space(4))
-                .pt(Theme::space(2))
-                .id("panel-note")
-                .debug_selector(|| "panel-note".into())
-                .role(Role::Status)
-                .aria_label(line.clone())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(Theme::space(2))
-                .text_size(px(t.size.small))
-                .text_color(c.soft)
-                .child(icon(glyph, 14.0, c.muted))
-                .child(div().min_w_0().child(line))
-                .when(retry, |d| {
-                    d.child(
-                        retry_button("panel-retry", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.retry_page(cx))),
-                    )
-                })
+            let retry = retry.then(|| {
+                retry_button("panel-retry", &t)
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_page(cx)))
+            });
+            note("panel-note", glyph, line, retry, &t)
         });
+        let trial = self
+            .tries(&panel)
+            .then(|| self.render_trial(channel, &panel, cx));
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
-        let line = self.render_panel_line(channel, &panel, page, cx);
+        let line = self.render_panel_line(channel, &panel, page, window, cx);
         let answers = self.render_answers_on(&PanelKey::from(&panel), cx);
         let answers = answers.map(|cards| {
             let beside = div().flex_none().max_w(px(PAGE_WIDTH));
             beside.px(Theme::space(4)).pt(Theme::space(2)).child(cards)
         });
         let body = match shown {
-            Shown::Page(page) => self.render_page(channel, &panel, &page, !online, cx),
+            Shown::Page(page) => self.render_page(channel, &panel, &page, !online, window, cx),
             Shown::Words(glyph, line, hint) => {
                 empty_state(glyph, line, hint, &t).into_any_element()
             }
@@ -232,12 +309,32 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(line)
+                .children(trial)
                 .children(over)
                 // What's under this line is the bot's.
                 .child(div().flex_none().h(px(1.0)).mt(Theme::space(2)).bg(c.line))
                 .children(answers)
                 .child(
                     scrolls(keeps_focus(page_area.id("panel-page")), &scroll)
+                        .capture_any_mouse_down(cx.listener(|this, _, _, _| this.press_ends()))
+                        // A key held down is one press, on what it went down on.
+                        .capture_key_down(|key, window, _| {
+                            if key.is_held && matches!(&*key.keystroke.key, "enter" | "space") {
+                                window.prevent_default();
+                            }
+                        })
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, up: &MouseUpEvent, _, cx| {
+                                this.press_let_go(up.position, cx);
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, up: &MouseUpEvent, _, cx| {
+                                this.press_let_go(up.position, cx);
+                            }),
+                        )
                         .key_context(scroll_keys::KEY_CONTEXT)
                         .debug_selector(|| "panel-page".into())
                         .role(Role::Region)
@@ -275,8 +372,14 @@ impl Shell {
     fn shown(&self, panel: &PanelDto, online: bool) -> Option<Shown> {
         let open = self.panels.open.as_ref()?;
         let me = self.client.user_id();
-        if let Some(why) = closed(panel, me) {
-            return Some(Shown::Words(Icon::Hide, why, None));
+        if closed(panel, me) {
+            let hint = match panel.why {
+                Some(_) => "Others don't see this tab any more. You can remove it with ⋯.",
+                None => "You see the tab because you manage channels. You can remove it with ⋯.",
+            };
+            let why = self.seen_by(panel).unwrap_or_default();
+            let hint = self.may_remove_panel(panel).then(|| hint.into());
+            return Some(Shown::Words(Icon::Hide, why, hint));
         }
         let bot = cards::name(&panel.bot);
         Some(match self.panels.held.get(&open.key) {
@@ -304,6 +407,41 @@ impl Shell {
         })
     }
 
+    /// Over the page of a panel you're trying: that nobody else sees it, and the way to change
+    /// that.
+    fn render_trial(
+        &self,
+        channel: ChannelId,
+        panel: &PanelDto,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = self.theme;
+        let key = PanelKey::from(panel);
+        let showing = self.panels.showing.as_ref() == Some(&key);
+        let (line, show) = match self.manages_panels(channel) {
+            true => {
+                let label = if showing {
+                    "Showing…"
+                } else {
+                    "Show to everyone"
+                };
+                let show = secondary_button("panel-show", label, &t)
+                    .debug_selector(|| "panel-show".into())
+                    .track_focus(&self.panels.show.clone().tab_stop(true))
+                    .when(showing, |d| d.opacity(0.6).cursor_default())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_panel_to_everyone(key.clone(), window, cx)
+                    }));
+                ("Only you see this while you try it.", Some(show))
+            }
+            false => (
+                "Only you see this. To show it to everyone you have to manage channels.",
+                None,
+            ),
+        };
+        note("panel-trial", Icon::Hide, line.to_owned(), show, &t)
+    }
+
     /// The words in the open panel's place, when there's no page.
     #[cfg(test)]
     pub(super) fn panel_words(&self) -> Option<String> {
@@ -321,6 +459,7 @@ impl Shell {
         channel: ChannelId,
         panel: &PanelDto,
         page: Option<&PanelPage>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -330,13 +469,62 @@ impl Shell {
         let name = cards::name(&panel.bot).to_owned();
         let changed = page.map(|page| {
             self.keep_times_fresh(cx);
-            format!("changed {}", self.node_reader(channel).ago(page.changed_at))
+            let reader = self.node_reader(channel);
+            match self.little_room(window) {
+                true => reader.ago_short(page.changed_at),
+                false => format!("changed {}", reader.ago(page.changed_at)),
+            }
         });
-        let only_you =
-            panel.state == PanelState::Trying && panel.added_by == Some(self.client.user_id());
         let bot = panel.bot.clone();
         let key = PanelKey::from(panel);
         let menu = self.render_panel_menu(&key, cx);
+        let title = div()
+            .id("panel-title")
+            .debug_selector(|| "panel-title".into())
+            .role(Role::Heading)
+            .aria_label(SharedString::from(panel.title.clone()))
+            .min_w_0()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c.text)
+            .child(panel.title.clone());
+        let by = div()
+            .id("panel-bot")
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!(
+                "{name} {}, about this app",
+                spoken(official)
+            )))
+            .map(crate::ui::focus::reachable)
+            .min_w(px(if official { OFFICIAL_WIDTH } else { BOT_WIDTH }))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .rounded(px(t.radius.sm))
+            .cursor_pointer()
+            .hover(|s| s.text_color(c.text))
+            .focus_visible(|s| s.bg(c.hover).text_color(c.text))
+            .on_click(cx.listener(move |this, click, window, cx| {
+                let opener = Opener::Mention;
+                match this.workspace_apps.of_bot(bot.id).cloned() {
+                    Some(app) => this.toggle_app_card(app, opener, click, window, cx),
+                    None => this.toggle_profile_card(bot.clone(), opener, click, window, cx),
+                }
+            }))
+            .child(picture)
+            .child(div().min_w_0().truncate().child(name))
+            .child(bot_tag(official, &t));
+        let line = |d: gpui::Div| d.h(px(LINE_HEIGHT)).flex().items_center();
+        let names = line(div())
+            .max_w_full()
+            .min_w_0()
+            .gap(Theme::space(2))
+            .child(title)
+            .child(gives_way(by));
+        let changed = changed.map(|changed| {
+            let changed = line(div()).flex_none().child(changed);
+            changed.debug_selector(|| "panel-changed".into())
+        });
         div()
             .flex_none()
             .flex()
@@ -347,49 +535,18 @@ impl Shell {
             .text_size(px(t.size.small))
             .text_color(c.muted)
             .child(
+                // Without room for the time on this line, it's on the next, which isn't seen.
                 div()
-                    .id("panel-title")
-                    .role(Role::Heading)
-                    .aria_label(SharedString::from(panel.title.clone()))
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .child(panel.title.clone()),
-            )
-            .child(
-                div()
-                    .id("panel-bot")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!(
-                        "{name} {}, about this app",
-                        spoken(official)
-                    )))
-                    .map(crate::ui::focus::reachable)
-                    .min_w_0()
+                    .h(px(LINE_HEIGHT))
+                    .overflow_hidden()
                     .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .rounded(px(t.radius.sm))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(c.text))
-                    .focus_visible(|s| s.bg(c.hover).text_color(c.text))
-                    .on_click(cx.listener(move |this, click, window, cx| {
-                        let opener = Opener::Mention;
-                        match this.workspace_apps.of_bot(bot.id).cloned() {
-                            Some(app) => this.toggle_app_card(app, opener, click, window, cx),
-                            None => {
-                                this.toggle_profile_card(bot.clone(), opener, click, window, cx)
-                            }
-                        }
-                    }))
-                    .child(picture)
-                    .child(div().min_w_0().truncate().child(name))
-                    .child(bot_tag(official, &t)),
+                    .flex_wrap()
+                    .gap_x(Theme::space(2))
+                    .child(names)
+                    .children(changed),
             )
-            .when(only_you, |d| d.child(pill::tag("Only you see this", &t)))
-            .children(changed.map(|changed| div().min_w_0().truncate().child(changed)))
-            .child(div().flex_1())
             .child(
                 div()
                     .relative()
@@ -414,13 +571,30 @@ impl Shell {
         }
         let has_text = (self.panels.held.get(key).and_then(PanelShows::page))
             .is_some_and(|page| !page.content.is_empty());
-        let menu = Menu::new("panel-menu", "Panel")
+        let panel = self.panel_here(key)?;
+        let shows = self.tries(panel) && self.channel.is_some_and(|here| self.manages_panels(here));
+        let menu = Menu::new("panel-menu", "Panel");
+        let menu = match shows {
+            true => menu.item(
+                MenuItem::new(PanelAction::ShowToEveryone, "Show to everyone").icon(Icon::Show),
+            ),
+            false => menu,
+        };
+        let menu = menu
             .item(
                 MenuItem::new(PanelAction::CopyText, "Copy as text")
                     .icon(Icon::Copy)
                     .enabled(has_text),
             )
             .item(MenuItem::new(PanelAction::About, "About this app").icon(Icon::Info));
+        let menu = match self.may_remove_panel(panel) {
+            true => menu.separator().item(
+                MenuItem::new(PanelAction::Remove, "Remove from this channel…")
+                    .icon(Icon::Delete)
+                    .danger(),
+            ),
+            false => menu,
+        };
         self.panels.menu.render(
             menu,
             |this: &mut Self| &mut this.panels.menu,
@@ -440,6 +614,8 @@ impl Shell {
         let key = self.panels.menu.close(window, cx);
         if let (MenuEvent::Chose(action), Some(key)) = (event, key) {
             match action {
+                PanelAction::ShowToEveryone => self.show_panel_to_everyone(key, window, cx),
+                PanelAction::Remove => self.ask_to_remove_panel(key, window, cx),
                 PanelAction::CopyText => self.copy_panel(&key, cx),
                 PanelAction::About => {
                     let bot = self.panel_here(&key).map(|panel| panel.bot.id);
@@ -470,6 +646,7 @@ impl Shell {
         panel: &PanelDto,
         page: &PanelPage,
         off: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -495,6 +672,17 @@ impl Shell {
                 parts.push(part.into_any_element());
                 continue;
             }
+            if let [WidgetNode::Rows { rows }] = run {
+                let on = ListOn {
+                    channel,
+                    panel,
+                    off,
+                    n: lists,
+                };
+                parts.push(self.render_rows(on, rows, window, cx));
+                lists += 1;
+                continue;
+            }
             let said = self.node_reader(channel).spoken(run);
             let nodes = self.render_nodes(channel, place, &mut keys, run, cx);
             parts.push(match run {
@@ -507,12 +695,6 @@ impl Shell {
                     });
                     let line = div().flex().flex_wrap().gap(Theme::space(2));
                     line.children(nodes).into_any_element()
-                }
-                // Each row says itself.
-                [WidgetNode::Rows { .. }] => {
-                    lists += 1;
-                    let part = div().id(("panel-list", lists));
-                    part.children(nodes).into_any_element()
                 }
                 [WidgetNode::Heading { .. }] => {
                     let part = part.role(Role::Heading).aria_label(said);
@@ -538,6 +720,34 @@ impl Shell {
 
 const NEEDS_NEWER: &str = "This part needs a newer YAPP";
 
+/// A line of ours over a page, with a button if there's something to do.
+fn note(
+    id: &'static str,
+    glyph: Icon,
+    line: String,
+    button: Option<Stateful<gpui::Div>>,
+    t: &Theme,
+) -> Stateful<gpui::Div> {
+    let c = t.colors;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(Role::Status)
+        .aria_label(line.clone())
+        .flex_none()
+        .px(Theme::space(4))
+        .pt(Theme::space(2))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(Theme::space(2))
+        .text_size(px(t.size.small))
+        .text_color(c.soft)
+        .child(icon(glyph, 14.0, c.muted))
+        .child(div().min_w_0().child(line))
+        .children(button)
+}
+
 /// Where a page will be, once it's clear that it takes a while.
 fn grey_lines(slow: bool, t: &Theme) -> AnyElement {
     if !slow {
@@ -560,4 +770,34 @@ fn grey_lines(slow: bool, t: &Theme) -> AnyElement {
         .gap(Theme::space(3))
         .children([0.35, 0.8, 0.6, 0.7].map(line))
         .into_any_element()
+}
+
+/// `el` gets narrower long before what stands beside it does.
+fn gives_way(mut el: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
+    el.style().flex_shrink = Some(1000.0);
+    el
+}
+
+/// A soft edge at each end of what scrolls sideways, where it goes on.
+fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
+    let (scroll, ground) = (scroll.clone(), t.colors.bg);
+    let paint = move |at: Bounds<Pixels>, window: &mut Window| {
+        let gone = -scroll.offset().x;
+        let left = scroll.max_offset().x - gone;
+        let end = size(px(SOFT_END), at.size.height);
+        let soft = |angle| {
+            let clear = linear_color_stop(ground.opacity(0.0), 0.0);
+            linear_gradient(angle, clear, linear_color_stop(ground, 1.0))
+        };
+        if left > px(1.0) {
+            let from = point(at.right() - end.width, at.top());
+            window.paint_quad(fill(Bounds::new(from, end), soft(90.0)));
+        }
+        if gone > px(1.0) {
+            window.paint_quad(fill(Bounds::new(at.origin, end), soft(270.0)));
+        }
+    };
+    canvas(|_, _, _| {}, move |at, _, window, _| paint(at, window))
+        .absolute()
+        .inset_0()
 }

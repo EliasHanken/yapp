@@ -43,6 +43,7 @@ pub enum Command {
     Saved,
     Pins,
     EditChannel,
+    AddPanel,
     ToggleMuted,
     MarkWorkspaceRead,
     Details,
@@ -81,7 +82,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 53] = [
+    pub(crate) const ALL: [Command; 54] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -102,6 +103,7 @@ impl Command {
         Command::Saved,
         Command::Pins,
         Command::EditChannel,
+        Command::AddPanel,
         Command::ToggleMuted,
         Command::MarkWorkspaceRead,
         Command::Details,
@@ -160,6 +162,7 @@ impl Command {
             Command::Saved => "Show saved messages",
             Command::Pins => "Show pinned messages",
             Command::EditChannel => "Edit the channel: name, topic or slow mode",
+            Command::AddPanel => "Add a panel to this channel",
             Command::ToggleMuted => "Mute or unmute this channel or conversation",
             Command::MarkWorkspaceRead => "Mark this workspace as read",
             Command::Details => "Show or hide the details panel",
@@ -221,6 +224,7 @@ impl Command {
             Command::Saved => "bookmarks bookmarked later",
             Command::Pins => "important",
             Command::EditChannel => "rename description settings delete",
+            Command::AddPanel => "app bot page tab",
             Command::ToggleMuted => "quiet silence notifications unsubscribe",
             Command::MarkWorkspaceRead => "clear unread all seen",
             Command::Details => "sidebar right side about",
@@ -291,6 +295,7 @@ impl Command {
             | Command::Saved
             | Command::Pins
             | Command::EditChannel
+            | Command::AddPanel
             | Command::ToggleMuted
             | Command::MarkWorkspaceRead
             | Command::LeaveVoice
@@ -332,6 +337,7 @@ impl Command {
             Command::Saved => Icon::Saved,
             Command::Pins => Icon::Pin,
             Command::EditChannel => Icon::Edit,
+            Command::AddPanel => Icon::Apps,
             Command::ToggleMuted => Icon::BellOff,
             Command::MarkWorkspaceRead => Icon::Check,
             Command::Details => Icon::Details,
@@ -383,6 +389,7 @@ impl Command {
             Command::ShareScreen => here.may_share,
             Command::ShareTerminal => here.terminal,
             Command::Games => here.games,
+            Command::AddPanel => here.panels,
             Command::StopSharing => here.sharing,
             Command::OnlyPicture => here.watching,
             Command::StartRoom | Command::StartPrivateRoom => here.rooms,
