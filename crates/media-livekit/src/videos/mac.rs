@@ -29,7 +29,7 @@ use objc2_avf_audio::{
     AVLinearPCMIsNonInterleaved, AVNumberOfChannelsKey, AVSampleRateKey,
 };
 use objc2_core_foundation::CFString;
-use objc2_core_media::{CMTime, CMTimeRange, kCMTimePositiveInfinity};
+use objc2_core_media::{CMTime, CMTimeFlags, CMTimeRange, kCMTimePositiveInfinity};
 use objc2_core_video::{
     CVPixelBufferGetHeight, CVPixelBufferGetWidth, kCVPixelBufferHeightKey,
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
@@ -293,9 +293,9 @@ fn pictures(
         let composition = AVVideoComposition::videoCompositionWithPropertiesOfAsset(asset);
         // What it draws before it's made as small as asked for.
         let size = composition.renderSize();
-        if !can_be_drawn(size.width, size.height) {
+        if !can_be_drawn(size.width, size.height) || !goes_on(composition.frameDuration()) {
             return Err(Refused::Damaged(
-                "its pictures are drawn at no such size".into(),
+                "its pictures can't be drawn as it says".into(),
             ));
         }
         output.setVideoComposition(Some(&composition));
@@ -309,6 +309,15 @@ pub(super) fn can_be_drawn(width: f64, height: f64) -> bool {
     let (short, long) = (width.min(height), width.max(height));
     // Neither of these holds for what isn't a number.
     width >= 1.0 && height >= 1.0 && short <= SHORT_SIDE.into() && long <= LONG_SIDE.into()
+}
+
+/// Whether time goes on by `step`, from one of a composition's pictures to the next.
+/// AVFoundation raises an exception for one that doesn't, too.
+pub(super) fn goes_on(step: CMTime) -> bool {
+    // Neither endless nor undecided.
+    let a_number = step.flags.contains(CMTimeFlags::Valid)
+        && !step.flags.intersects(CMTimeFlags::ImpliedValueFlagsMask);
+    a_number && step.value > 0 && step.timescale > 0
 }
 
 /// Whether a track's pictures can be shown as they're decoded: upright, and not HDR.

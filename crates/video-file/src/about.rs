@@ -25,6 +25,9 @@ pub struct About {
     pub codec: Codec,
     pub pictures: u32,
     pub sound: Sound,
+    /// Whether it plays at the speed it was recorded at. Edits can say another, or that it
+    /// stands still.
+    pub own_speed: bool,
 }
 
 /// What's heard with a video.
@@ -60,6 +63,7 @@ impl About {
             && self.coded.is_some_and(fits)
             && u64::from(self.pictures) <= most
             && self.sound != Sound::Other
+            && self.own_speed
     }
 }
 
@@ -77,6 +81,7 @@ mod tests {
             codec: Codec::Hevc,
             pictures: 601,
             sound: Sound::Plain,
+            own_speed: true,
         };
         assert!(good.plays());
         for too_much in [
@@ -113,6 +118,10 @@ mod tests {
             },
             About {
                 sound: Sound::Other,
+                ..good
+            },
+            About {
+                own_speed: false,
                 ..good
             },
         ] {

@@ -138,12 +138,16 @@ fn fill_in_size(shape: &mut [u8; 44], size: (u16, u16)) {
     }
 }
 
-/// How long each of an edit list's stretches is.
-fn edit_lengths(elst: &[u8]) -> impl Iterator<Item = u64> + '_ {
+/// How long each of an edit list's stretches is, and its speed: 16 bits before the point
+/// and 16 after.
+fn stretches(elst: &[u8]) -> impl Iterator<Item = (u64, [u8; 4])> + '_ {
     let long = elst.first() == Some(&1);
     let rows = elst.get(8..).unwrap_or_default();
     rows.chunks_exact(if long { 20 } else { 12 })
-        .map(move |row| Fields::new(row).time(long).unwrap_or(0))
+        .map(move |row| {
+            let length = Fields::new(row).time(long).unwrap_or(0);
+            (length, row.last_chunk().copied().unwrap_or_default())
+        })
 }
 
 /// The edit list, up to the end of what it says it holds.
@@ -177,7 +181,7 @@ impl Track<'_> {
     /// all of its samples.
     pub(crate) fn plays_for(&self, movie: u32) -> Duration {
         let edited: u64 = match self.edits {
-            Some(elst) => edit_lengths(elst).fold(0, u64::saturating_add),
+            Some(elst) => stretches(elst).fold(0, |sum, (length, _)| sum.saturating_add(length)),
             None => 0,
         };
         let (count, scale) = match edited {
@@ -185,6 +189,12 @@ impl Track<'_> {
             some => (some, movie),
         };
         Duration::try_from_secs_f64(count as f64 / f64::from(scale.max(1))).unwrap_or(Duration::MAX)
+    }
+
+    /// Whether all of it plays at the speed it was recorded at.
+    pub(crate) fn has_own_speed(&self) -> bool {
+        let edits = self.edits.unwrap_or_default();
+        stretches(edits).all(|(_, speed)| speed == [0, 1, 0, 0])
     }
 
     pub(crate) fn samples(&self) -> u32 {

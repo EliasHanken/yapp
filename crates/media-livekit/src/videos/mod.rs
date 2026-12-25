@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use tempfile::{NamedTempFile, TempPath};
 use yapp_client_core::call::ShareFrame;
+use yapp_protocol::videos::MAX_BYTES;
 use yapp_video_file::{About, Error, Video};
 
 pub use player::{Open, Player, Speakers};
@@ -157,6 +158,10 @@ impl Prepared {
         // No disk to write to is this computer's trouble, not the file's.
         let here = |e: std::io::Error| Refused::Here(e.to_string());
         let mut file = File::open(file).map_err(here)?;
+        // One kept from an earlier "Save…" had no limit.
+        if file.metadata().map_err(here)?.len() > MAX_BYTES {
+            return Err(Refused::Damaged("it's larger than one that plays".into()));
+        }
         let refused = |e: Error| match e {
             Error::File(kind) => here(kind.into()),
             e => Refused::Damaged(e.to_string()),
