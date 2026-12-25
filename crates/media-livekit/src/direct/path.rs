@@ -36,6 +36,10 @@ use crate::headless::{self, Hear};
 /// for longer.
 const GATHERING: Duration = Duration::from_secs(2);
 
+/// How long it waits for its first address: without one there's nothing to send, and on a
+/// very busy computer even that takes a while.
+const FIRST_ADDRESS: Duration = Duration::from_secs(10);
+
 /// What the data channel carries: that this side is there, or that it's leaving. Nothing
 /// else is taken from it.
 const HERE: &[u8] = b"+";
@@ -223,15 +227,7 @@ impl Path {
         (self.peer.set_local_description(description).await)
             .map_err(|_| failed("it doesn't take its own description"))?;
         described();
-        let mut candidates = Vec::new();
-        let all = async {
-            while let Some(Some(candidate)) = found.recv().await {
-                candidates.push(candidate);
-            }
-        };
-        // What was found by then will do.
-        let _ = tokio::time::timeout(GATHERING, all).await;
-        sdp::to_send(&text, &candidates).map_err(unusable)
+        sdp::to_send(&text, &gathered(&mut found).await).map_err(unusable)
     }
 
     /// Opus's ceiling, as through the media server.
@@ -328,6 +324,23 @@ fn addresses_of(peer: &PeerConnection) -> mpsc::UnboundedReceiver<Option<String>
     found
 }
 
+/// Everything [`addresses_of`] brings, or what it brought by the time there's no more waiting.
+async fn gathered(found: &mut mpsc::UnboundedReceiver<Option<String>>) -> Vec<String> {
+    let begun = tokio::time::Instant::now();
+    let mut candidates = Vec::new();
+    loop {
+        let patience = match candidates.is_empty() {
+            true => FIRST_ADDRESS,
+            false => GATHERING,
+        };
+        match tokio::time::timeout_at(begun + patience, found.recv()).await {
+            Ok(Some(Some(candidate))) => candidates.push(candidate),
+            // That was all, or what was found by now will do.
+            Ok(Some(None) | None) | Err(_) => return candidates,
+        }
+    }
+}
+
 /// Whether `stats` show a source other than the one they `announced`, or can't say.
 fn has_strangers(stats: Result<Vec<RtcStats>, RtcError>, announced: Option<u32>) -> bool {
     let Ok(stats) = stats else {
@@ -373,6 +386,33 @@ mod tests {
             RtcStats::InboundRtp(stats)
         };
         Ok(sources.iter().map(inbound).collect())
+    }
+
+    /// What's gathered when addresses come after these many milliseconds, and how long it
+    /// took. It's never said that those were all, unless `complete` says when.
+    async fn gathers(after: &[u64], complete: Option<u64>) -> (usize, u64) {
+        let (tx, mut found) = mpsc::unbounded_channel();
+        let begun = tokio::time::Instant::now();
+        let some = |ms: &u64| (*ms, Some("an address".to_owned()));
+        for (ms, news) in after.iter().map(some).chain(complete.map(|ms| (ms, None))) {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let _ = tx.send(news);
+            });
+        }
+        let count = gathered(&mut found).await.len();
+        drop(tx);
+        (count, begun.elapsed().as_millis() as u64)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_network_that_doesnt_answer_isnt_waited_for_but_a_first_address_is() {
+        assert_eq!(gathers(&[5, 10], Some(20)).await, (2, 20), "all of them");
+        assert_eq!(gathers(&[5, 5_000], None).await, (1, 2_000));
+        assert_eq!(gathers(&[3_500, 9_000], None).await, (1, 3_500), "late");
+        assert_eq!(gathers(&[], Some(30)).await, (0, 30), "no network at all");
+        assert_eq!(gathers(&[], None).await, (0, 10_000));
     }
 
     #[test]
