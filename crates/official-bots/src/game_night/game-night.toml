@@ -3,10 +3,10 @@
 manifest = 1
 id = "yapp.game-night"
 name = "Game night"
-version = "1.1.0"
+version = "1.2.0"
 description = "Small games to play in a channel: a duel and a quiz. It also keeps score of daily puzzles you play elsewhere."
 host_api = "^1"
-scopes = ["commands", "messages:write"]
+scopes = ["commands", "messages:write", "widgets"]
 
 [[commands]]
 name = "duel"
@@ -24,3 +24,8 @@ description = "See who's ahead in this channel this month"
 name = "daily"
 description = "Paste today's result of a daily puzzle, or see who's ahead"
 usage = "[your result, as the game gives it]"
+
+[[widgets]]
+id = "scores"
+slot = "channel.panel"
+title = "Scores"

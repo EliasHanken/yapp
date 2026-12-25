@@ -81,6 +81,12 @@ pub enum AppError {
     /// A panel's page that can't be shown, and all that's wrong with it.
     #[error("{}", need_a_change(.0.len()))]
     InvalidPage(Vec<PageProblem>),
+    /// A bot's answer for the channel, to a press by someone who may only look there.
+    #[error(
+        "whoever pressed may look at this panel, but not use commands in the channel: answer \
+         them alone, with `ephemeral`"
+    )]
+    PrivateOnly,
     /// A bot went over one of its installation's limits.
     #[error("over this app's limit of {}", .0.limit)]
     BotLimited(crate::apps::limits::Refused),
@@ -247,6 +253,7 @@ impl AppError {
             AppError::MissingScope(_) => ErrorCode::MissingScope,
             AppError::BotLimited(_) => ErrorCode::RateLimited,
             AppError::InvalidPage(_) => ErrorCode::InvalidPage,
+            AppError::PrivateOnly => ErrorCode::PrivateOnly,
             AppError::InteractionExpired => ErrorCode::InteractionExpired,
             AppError::PollClosed => ErrorCode::PollClosed,
             AppError::PollLocked => ErrorCode::PollLocked,
@@ -284,6 +291,7 @@ impl AppError {
             AppError::WrongPassword
             | AppError::Forbidden
             | AppError::LimitedHere(_)
+            | AppError::PrivateOnly
             | AppError::YouBlockedThem
             | AppError::TimedOut(_)
             | AppError::VoiceMuted(_)

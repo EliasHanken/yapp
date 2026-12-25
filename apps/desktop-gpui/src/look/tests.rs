@@ -54,6 +54,16 @@ fn a_key_has_as_many_modifiers_as_it_needs() {
 }
 
 #[test]
+fn frames_are_of_a_step_that_does_something() {
+    let Ok(Step::Frames(name, 8, step)) = one("frames glide 8 click @tab") else {
+        panic!("frames")
+    };
+    assert_eq!(name, "glide");
+    let tab = At::Selector("tab".into());
+    assert_eq!(*step, Step::Click(Press::Left, tab));
+}
+
+#[test]
 fn what_cant_be_read_says_which_line() {
     let wrong = [
         "clikc 1 2",
@@ -75,11 +85,47 @@ fn what_cant_be_read_says_which_line() {
         "picture ../a.png",
         "picture /tmp/a.png",
         "picture a.jpg",
+        "frames glide",
+        "frames glide 8",
+        "frames glide 0 key down",
+        "frames glide 121 key down",
+        "frames ../glide 8 key down",
+        "frames glide 8 wait 5",
+        "frames glide 8 clikc 1 2",
     ];
     for line in wrong {
         let said = read(&format!("light\n{line}")).unwrap_err();
         assert!(said.starts_with("line 2: "), "{line}: {said}");
     }
+}
+
+/// A look's account is new to the app, so What's new doesn't lie over what's looked at; and
+/// one that was there before is left as it is.
+#[cfg(unix)]
+#[test]
+fn a_first_look_isnt_told_whats_new() {
+    use crate::whats_new::{Seen, THIS_VERSION};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let (new, used) = (dir.path().join("new"), dir.path().join("used"));
+    std::fs::create_dir(&used).unwrap();
+    // Signing in fills the folder, here without a server.
+    let script = r#"
+        set -euo pipefail
+        name=test port=1 db=yapp_test dir="$1"
+        source scripts/lib/throwaway.sh
+        signs_in() { mkdir "$dir/new"; echo session >"$dir/new/session"; }
+        cli=signs_in
+        sign_in alice "$dir/new"
+        sign_in alice "$dir/used"
+    "#;
+    let mut bash = std::process::Command::new("bash");
+    let bash = bash.args(["-c", script, "bash"]).arg(dir.path());
+    let done = bash.current_dir(root).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert!(new.join("session").exists());
+    assert!(!Seen::in_dir(&new).take_due(THIS_VERSION, true));
+    assert!(Seen::in_dir(&used).take_due(THIS_VERSION, true));
 }
 
 /// Drawn by the graphics card, which GitHub's machines that run our tests don't have.
@@ -138,6 +184,59 @@ mod drawn {
         }
     }
 
+    /// Three squares in a row that's cut off after the second, the first with a sheet over
+    /// it that has a button, and one below the window.
+    struct Covered;
+
+    impl Render for Covered {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let square = |name: &'static str| {
+                let square = div().debug_selector(move || name.into());
+                square
+                    .flex_none()
+                    .size(px(50.0))
+                    .child(div().size(px(20.0)))
+            };
+            let row = div().flex().w(px(100.0)).overflow_hidden();
+            let row = row.children(["behind", "free", "cut off"].map(square));
+            let sheet = div().absolute().top_0().left_0().size(px(45.0)).occlude();
+            div()
+                .size_full()
+                .child(row)
+                .child(div().h(px(80.0)))
+                .child(square("below"))
+                .child(sheet.child(square("on the sheet").size(px(30.0))))
+        }
+    }
+
+    #[test]
+    fn a_click_that_wouldnt_get_there_says_so() {
+        use gpui::AppContext as _;
+        let text = std::sync::Arc::new(gpui::NoopTextSystem);
+        let size = size(px(200.0), px(100.0));
+        let mut hands = Hands::on(text, size, |_, cx| cx.new(|_| Covered)).unwrap();
+        assert_eq!(hands.middle_of("free"), Ok(point(px(75.0), px(25.0))));
+        assert_eq!(
+            hands.middle_of("on the sheet"),
+            Ok(point(px(15.0), px(15.0)))
+        );
+        for name in ["behind", "cut off"] {
+            let said = hands.middle_of(name).unwrap_err();
+            assert!(said.contains("can't be reached"), "{said}");
+            assert!(said.contains("look/tests.rs:"), "{said}");
+        }
+        let said = hands.middle_of("below").unwrap_err();
+        assert_eq!(
+            said,
+            "@below: 25 155 is outside the window, which is 200x100"
+        );
+        assert!(hands.inside(point(px(199.0), px(99.0))).is_ok());
+        assert!(hands.inside(point(px(-1.0), px(5.0))).is_err());
+        // And the window is as it was.
+        let rem = hands.update(|_, window, _| window.rem_size()).unwrap();
+        assert_eq!(rem, px(16.0));
+    }
+
     fn square() -> Hands<Square> {
         use gpui::AppContext as _;
         let text = std::sync::Arc::new(gpui::NoopTextSystem);
@@ -182,19 +281,34 @@ mod drawn {
         assert_eq!(colour(&mut hands, 25, 25), GREEN);
     }
 
-    #[test]
-    fn time_passes_as_it_does_here() {
-        let mut hands = square();
+    /// It turns blue in `ms` milliseconds.
+    fn turns_blue_in(ms: u64, hands: &mut Hands<Square>) {
         let turns = |_: &mut Square, _: &mut Window, cx: &mut Context<Square>| {
-            cx.spawn(async |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(300))
-                    .await;
+            cx.spawn(async move |this, cx| {
+                let timer = cx.background_executor().timer(Duration::from_millis(ms));
+                timer.await;
                 let _ = this.update(cx, |this, cx| this.turn(BLUE, cx));
             })
             .detach();
         };
         hands.update(turns).unwrap();
+    }
+
+    #[test]
+    fn a_frame_is_as_long_however_long_its_picture_takes() {
+        let mut hands = square();
+        turns_blue_in(40, &mut hands);
+        for (n, wanted) in [RED, RED, RED, BLUE].into_iter().enumerate() {
+            assert_eq!(colour(&mut hands, 25, 25), wanted, "frame {n}");
+            std::thread::sleep(Duration::from_millis(30));
+            hands.frame();
+        }
+    }
+
+    #[test]
+    fn time_passes_as_it_does_here() {
+        let mut hands = square();
+        turns_blue_in(300, &mut hands);
         hands.live(Duration::from_millis(50));
         assert_eq!(colour(&mut hands, 25, 25), RED);
         hands.live(Duration::from_millis(400));

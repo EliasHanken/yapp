@@ -202,7 +202,7 @@ layers:
   the mending. Blocks that read well go on to the core.
 
 The crate is AGPL, so what's Apache or MIT can't use it: not `yapp-bot`, not our examples. Its own tests check the
-examples' pages.
+examples' pages, and that `yapp-bot` finds the same problems, in the same words, before a page is sent.
 
 One table holds each block, its fields, limits, one line on what it's for, and an example. The front, the JSON Schema and
 the page for AIs (section 7) come from it, and a test fails when a `WidgetNode` kind is missing.
@@ -263,7 +263,11 @@ showing and removing go in the audit log with `record_in_channel` and `name_in_l
 there. Pages don't.
 
 **A press** takes today's road, `InteractRequest::WidgetButton`: `pressable()` looks in `app_panels` too, by row and
-button. The right to press is the right to see, plus `peace::ensure_may_act`. **In steps 1 and 2 there are no roles on
+button. The right to press is the right to see, plus `peace::ensure_may_act`. **What a press has the bot say in the channel needs
+the right to use commands there** (`ChannelUse::Commands`), or a button would be the way around it. The event says
+`private_only: true` when the one who pressed lacks it, so a bot can know before it begins something, and the right is
+asked again when the answer comes: one for the channel is then refused (`403` `private_only`), one for them alone isn't.
+**In steps 1 and 2 there are no roles on
 buttons, and the guide says so: a plain button is for harmless things.** Step 3 brings roles. If the button is gone from
 the newest page, the app says "That just changed" and fetches.
 
@@ -616,8 +620,8 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **3f** | What happened, Stop everything, `ask` in the SDK and the contract | Step 3 is whole | M | Stop everything while asks are open |
 
 **1d:** the mark on the reader's own row is the app's own shape, not only a word (section 2). **1f:** `yapp-bot` and Game
-night can't use `crates/app-content` (section 3). `Panel` and `Row` only build JSON, what's wrong comes from the server's
-answer, and a test in `crates/app-content` checks the pages they make.
+night can't use `crates/app-content` (section 3). The SDK checks a page itself, with rules of its own, and a test in
+`crates/app-content` sends made-up pages through both: they must say the same.
 
 1c can start against the golden files once 1a is in, and runs against a server from 1b-1: without frames it asks every 60
 seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.

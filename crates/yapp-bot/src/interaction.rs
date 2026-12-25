@@ -7,6 +7,7 @@
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InteractionId, MessageId};
 use yapp_protocol::bot::{BotMemberDto, BotMessageDto};
+use yapp_protocol::http::ErrorCode;
 use yapp_protocol::interactions::{
     BotAnswerRequest, ChannelRefDto, InteractionAction, InteractionData, OptionValue,
     OptionValueDto,
@@ -15,6 +16,10 @@ use yapp_protocol::interactions::{
 use crate::api::Client;
 use crate::error::{Error, Result};
 use crate::message::{Message, split_custom_id};
+
+/// What someone is told whose press would post something they may not start.
+pub const PRIVATE_ONLY: &str =
+    "Only some roles may start things in this channel, so nothing was posted.";
 
 /// One use of the bot, waiting for its answer.
 #[derive(Debug)]
@@ -153,12 +158,34 @@ impl Interaction {
         }
     }
 
-    /// The widget whose button was pressed.
+    /// The widget or panel whose button was pressed.
     pub fn widget_id(&self) -> Option<&str> {
         match &self.data.action {
             InteractionAction::WidgetButton { widget_id, .. } => Some(widget_id),
             _ => None,
         }
+    }
+
+    /// The row whose button was pressed on a panel, by the id its [`crate::Row`] got.
+    pub fn row(&self) -> Option<&str> {
+        match &self.data.action {
+            InteractionAction::WidgetButton { row, .. } => row.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whoever pressed may look at this panel, but only some roles may start things in the
+    /// channel: what you'd post there with [`Self::reply`] or [`Self::reply_and_show`] is
+    /// refused, and they're told so privately. Ask before you begin something that needs a
+    /// message, a game say. [`Self::reply_private`] always works.
+    pub fn private_only(&self) -> bool {
+        matches!(
+            self.data.action,
+            InteractionAction::WidgetButton {
+                private_only: true,
+                ..
+            }
+        )
     }
 
     /// A client for anything else the bot does while answering (setting a widget,
@@ -168,18 +195,37 @@ impl Interaction {
     }
 
     /// Answer in the channel, as the bot, for everyone to see (`messages:write`; buttons
-    /// also need `commands`).
+    /// also need `commands`). While someone is only trying a panel, a press on it posts
+    /// nothing: that's [`Error::OnlyTried`].
     pub async fn reply(self, message: impl Into<Message>) -> Result<BotMessageDto> {
-        let message = self.client.fitted(message.into()).await;
+        self.post(message.into(), false).await
+    }
+
+    /// [`Self::reply`], and take whoever pressed to it: from a button on a panel to what it
+    /// began in the chat. Only a press on a panel can.
+    pub async fn reply_and_show(self, message: impl Into<Message>) -> Result<BotMessageDto> {
+        self.post(message.into(), true).await
+    }
+
+    async fn post(self, message: Message, take_there: bool) -> Result<BotMessageDto> {
+        let message = self.client.fitted(message).await;
         let answer = BotAnswerRequest {
             body: Some(message.body),
             components: message.components,
             ephemeral: false,
-            take_there: false,
+            take_there,
         };
-        self.send(&answer).await?.message.ok_or_else(|| {
-            Error::Decode("an answer in the channel came back without its message".into())
-        })
+        match self.send(&answer).await {
+            Ok(answered) => answered.message.ok_or(Error::OnlyTried),
+            Err(e) if e.is(ErrorCode::PrivateOnly) => {
+                // They may be gone from the channel altogether: then there's nobody to tell.
+                if let Err(e) = self.reply_private(PRIVATE_ONLY).await {
+                    tracing::debug!(error = %e, "can't tell who pressed that they may not");
+                }
+                Err(Error::PrivateOnly)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Answer only to the person ("only you can see this"): text, never stored.
