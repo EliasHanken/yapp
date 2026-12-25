@@ -11,7 +11,7 @@
 pub mod page;
 
 use yapp_bot::{Bot, Client};
-use yapp_machine::keeper::{self, About};
+use yapp_machine::keeper::{self, About, Past};
 use yapp_machine::settings::Settings;
 use yapp_machine::state::What;
 use yapp_machine::watch::Sign;
@@ -51,6 +51,7 @@ pub async fn bot(client: Client, settings: Settings) -> anyhow::Result<Bot> {
         panel: PANEL,
         signs: SIGNS,
         log_lines: page::LOG_LINES,
+        past: Past::Nothing,
         page: page::page,
     };
     keeper::bot(client, settings, about).await

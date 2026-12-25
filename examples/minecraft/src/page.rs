@@ -234,6 +234,7 @@ mod tests {
             watch: Watch::default(),
             admins: vec![UserId::new(), UserId::new()],
             logs: Vec::new(),
+            used: Vec::new(),
         }
     }
 
