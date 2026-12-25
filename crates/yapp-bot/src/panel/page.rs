@@ -9,7 +9,7 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
 };
-use yapp_protocol::version::LINES;
+use yapp_protocol::version::{LINES, LINES_LIVE};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 use super::runs::still_bar;
@@ -211,13 +211,20 @@ impl PanelPage {
 
     /// What the server has to be able to do for its blocks, beyond panels.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
-        self.content.iter().filter_map(needs)
+        self.content.iter().flat_map(needs)
     }
 
-    /// Without the blocks a server that can do no more than `features` would refuse.
+    /// Without what a server that can do no more than `features` would refuse the page for: a
+    /// block it doesn't know, or the sheets of one whose lines come live.
     pub(crate) fn for_a_server_with(mut self, features: &[String]) -> PanelPage {
         let can = |need: &str| features.iter().any(|f| f == need);
-        self.content.retain(|block| needs(block).is_none_or(can));
+        self.content.retain_mut(|block| match block {
+            WidgetNode::Lines { sheets } => {
+                sheets.retain(|sheet| !sheet.live || can(LINES_LIVE));
+                can(LINES) && !sheets.is_empty()
+            }
+            _ => true,
+        });
         self
     }
 
@@ -362,12 +369,14 @@ impl Row {
     }
 }
 
-/// The feature a server must have for this block, if it's newer than panels.
-fn needs(block: &WidgetNode) -> Option<&'static str> {
-    match block {
-        WidgetNode::Lines { .. } => Some(LINES),
-        _ => None,
-    }
+/// The features a server must have for this block, if it's newer than panels.
+fn needs(block: &WidgetNode) -> impl Iterator<Item = &'static str> {
+    let (lines, live) = match block {
+        WidgetNode::Lines { sheets } => (true, sheets.iter().any(|sheet| sheet.live)),
+        _ => (false, false),
+    };
+    let lines = lines.then_some(LINES);
+    lines.into_iter().chain(live.then_some(LINES_LIVE))
 }
 
 fn each_once(ids: impl IntoIterator<Item = UserId>) -> Vec<UserId> {

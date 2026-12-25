@@ -78,6 +78,7 @@
 mod check;
 pub(crate) mod keeper;
 mod lines;
+pub(crate) mod live;
 mod page;
 mod runs;
 #[cfg(test)]
@@ -94,6 +95,7 @@ use tokio::sync::Notify;
 use yapp_domain::ChannelId;
 
 pub use lines::{Line, Sheet};
+pub use live::{LinesWriter, LiveLines};
 pub use page::{PanelPage, Row};
 
 use crate::api::Client;

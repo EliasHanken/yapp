@@ -33,6 +33,18 @@ impl Sheet {
         })
     }
 
+    /// A sheet whose lines come live: none stand on the page, and nothing of them is kept.
+    /// People follow them as your bot writes them ([`crate::LiveLines`], with the same `id`),
+    /// while somebody looks. Don't give it lines here: the server refuses a page that has them.
+    ///
+    /// Only for a bot that [runs](crate::Bot::run) on the gateway: one behind webhooks can't
+    /// hear that somebody looks.
+    pub fn live(id: impl Into<String>, title: impl Into<String>) -> Sheet {
+        let mut sheet = Sheet::new(id, title);
+        sheet.0.live = true;
+        sheet
+    }
+
     /// One more line, under those it has: words, or a [`Line`].
     pub fn line(mut self, line: impl Into<Line>) -> Sheet {
         self.0.lines.push(line.into().0);
@@ -50,7 +62,7 @@ impl Sheet {
 /// Spaces before the words stay, and a tab becomes spaces. A line too long is cut, and what
 /// nobody could see in it is written out, like `‹U+202E›`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Line(lines::Line);
+pub struct Line(pub(super) lines::Line);
 
 impl Line {
     pub fn new(text: impl Into<String>) -> Line {

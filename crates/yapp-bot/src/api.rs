@@ -25,6 +25,7 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::live_lines::SendLinesRequest;
 use yapp_protocol::panels::{BotPanelDto, BotPanelsResponse, ClearPanelResponse, SetPanelResponse};
 use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
@@ -332,6 +333,20 @@ impl Client {
         let cleared = self.send(Method::DELETE, url, None::<&()>).await?;
         let cleared: ClearPanelResponse = decode(cleared).await?;
         Ok(cleared.rev)
+    }
+
+    /// Send lines to those who look at a live sheet, as [`crate::LiveLines`] does. `409` says
+    /// that nobody does.
+    pub(crate) async fn send_lines(
+        &self,
+        channel: ChannelId,
+        panel_id: &str,
+        sheet: &str,
+        lines: &SendLinesRequest,
+    ) -> Result<()> {
+        let channel = channel.to_string();
+        let url = self.url(&["channels", &channel, "panels", panel_id, "lines", sheet]);
+        self.send(Method::POST, url, Some(lines)).await.map(drop)
     }
 
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this

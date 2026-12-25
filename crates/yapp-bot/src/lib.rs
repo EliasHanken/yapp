@@ -12,7 +12,7 @@
 //! - [`Message`] and [`Card`]: what the bot says, with buttons, and a card that can show
 //!   a time, a progress bar or who's in.
 //! - [`Panel`], [`PanelPage`], [`Row`] and [`Sheet`]: a page the bot keeps on a tab beside a
-//!   channel's chat ([`panel`]).
+//!   channel's chat ([`panel`]). [`LiveLines`]: a log on it that people follow as it's written.
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
 //!   keep small values between runs).
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
@@ -51,7 +51,7 @@ pub use error::{Error, Result};
 pub use interaction::Interaction;
 pub use later::WENT_WRONG;
 pub use message::Message;
-pub use panel::{Line, Panel, PanelPage, Row, Sheet};
+pub use panel::{Line, LinesWriter, LiveLines, Panel, PanelPage, Row, Sheet};
 pub use secret::{BotToken, WebhookSecret};
 pub use webhook::{WebhookRequest, WebhookVerifier};
 
