@@ -6,7 +6,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-use super::line::{self, System};
+use super::line::{self, HELPER, System};
 use super::{Asked, Code, Making, Say, Start, Step};
 use crate::form;
 use crate::icons::{Icon, icon};
@@ -182,12 +182,13 @@ impl Making {
                 .text_color(t.colors.muted)
                 .into_any_element()
         });
-        let tell = div().child(
-            "Tell it what the panel should show, and how it finds that out. It makes a folder with \
-             two files in it.",
-        );
         let steps = [
-            (1, "Have your AI write it".to_owned(), linked, tell),
+            (
+                1,
+                "Have your AI write it".to_owned(),
+                linked,
+                self.render_brief(start, cx),
+            ),
             (2, "Start it".to_owned(), linked, self.render_line(code, cx)),
             (3, self.see_it(start), came, self.render_running(start, cx)),
         ];
@@ -201,6 +202,34 @@ impl Making {
                     .map(|why| in_view("making-problem", problem(why, &t)).into_any_element()),
             )
             .collect()
+    }
+
+    /// What to give the AI.
+    fn render_brief(&self, start: &Start, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let copy = match start.briefed == Some(self.system) {
+            true => "Copied",
+            false => "Copy for your AI",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(
+                "Paste this into an AI you already use, and tell it what the panel should show. \
+                 It makes a folder with two files in it.",
+            )
+            .child(
+                primary_button("making-brief", copy, !self.is_asking(), &t)
+                    .debug_selector(|| "making-brief".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.brief(cx))),
+            )
+            .child(helper_text(
+                "It says how panels work, what this one is called, where it goes and which kind of \
+                 computer runs it. Nothing else from here is in it.",
+                &t,
+            ))
     }
 
     /// The line that links a computer and starts the program there, and what became of its code.
@@ -217,9 +246,9 @@ impl Making {
                 let copy = if copied { "Copied" } else { "Copy the line" };
                 body.child(self.render_system(cx))
                     .child(format!(
-                        "Open {} in that folder and paste this line. Not sure how? Your AI can \
-                         tell you.",
-                        self.system.terminal()
+                        "{} Then paste this line. It needs YAPP's helper, {HELPER}, on that \
+                         computer.",
+                        self.system.terminal_in_folder()
                     ))
                     .child(line_box("making-line", line, &t))
                     .child(
@@ -283,8 +312,7 @@ impl Making {
 
     /// "See it in #volleyball", where that's known.
     fn see_it(&self, start: &Start) -> String {
-        let there = start.link.as_ref().and_then(|link| link.panel.as_ref());
-        match there.and_then(|there| self.name_of(there.channel_id)) {
+        match self.place_of(start) {
             Some(place) => format!("See it in {place}"),
             None => "See it".to_owned(),
         }

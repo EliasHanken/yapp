@@ -1099,6 +1099,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/writes", post(making::let_write))
         .route("/v1/channels/{id}/panels/make", post(making::make))
         .route("/v1/app-links", post(making::trade))
+        .route("/v1/apps/panel-guide", get(making::guide))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route(
             "/v1/channels/{id}/panels",

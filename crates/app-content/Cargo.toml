@@ -16,6 +16,7 @@ yapp-protocol = { path = "../protocol" }
 
 [dev-dependencies]
 proptest = "1"
+tempfile = "3"
 # To hold what bots build against what the server takes.
 yapp-bot = { path = "../yapp-bot" }
 

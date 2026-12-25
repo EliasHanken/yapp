@@ -359,9 +359,11 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
    (and `messages:write` if Ada ticks the box for it), the id `ada.thursday`, and Ada as its developer. So **the AI writes
    no manifest,** and Ada approves what's on that page. It counts as one of Ada's 5 apps (`developers.rs`). A username that
    can't start an id gives `made-7f3a9c1e.thursday`: only for apps the server makes, and never shown.
-2. **Copy for your AI.** One text, in English: the rules below, every block, the limits, two whole examples, and Ada's
-   system. It comes from the server (`GET /v1/apps/panel-guide?system=linux`), so it matches that server. No secrets, no
-   names. It ends: "Now ask what the panel should show."
+2. **Copy for your AI.** One text, in English: the rules below, every block, the limits, and one whole example, Thursday.
+   It comes from the server (`GET /v1/apps/panel-guide`), made from the table the check goes by, so it matches that
+   server. It's the same for everyone and has no secrets and no names. The app adds the panel's name, its channel, Ada's
+   system and the line that checks it, on Ada's computer: the server isn't told. It ends: "Now ask what the panel should
+   show, unless the person has said so already."
 3. **The AI makes a folder:** a program and a `panel.toml`.
 4. **One line to run it:** `yapp-cli app run --server https://… --link K7QM-4M2B`, copied from the page with the address
    in it. The code gives the helper this bot's token, once (*The link*, below). `--link` again on another computer moves
@@ -428,7 +430,8 @@ ask.
 - An older app says "didn't answer", though the press is saved.
 
 **Examples to copy**, in `examples/panels/`, each checked in CI by the same checker: **Thursday** (first: who's coming,
-free seats; no server needed) and **My server** (who plays, memory). Each in Python on its standard library.
+free seats; no server needed) and **My server** (who plays, memory). Each in Python on its standard library. The page's JSON Schema, from the same table, is
+`crates/app-content/panel-page.schema.json`.
 
 **When a panel goes quiet, YAPP can say so in the chat.** Off until whoever adds it picks a time, 5 minutes to a day. One
 message for each silence, changed in place when it's back: "Server watch was quiet from 20:41 to 22:10." It pings nobody.
