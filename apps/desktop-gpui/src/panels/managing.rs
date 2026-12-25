@@ -17,7 +17,6 @@ use crate::blocking::shown_name;
 use crate::confirm::Confirmation;
 use crate::confirm::asks::{self, BotInside, PanelGoes, SeenBy};
 use crate::errors;
-use crate::running::apps::offers_making;
 use crate::running::{RunPage, RunPanel};
 use crate::shell::{ModalKind, Shell};
 
@@ -203,7 +202,7 @@ impl Shell {
                 false => WayIn::Ask,
             },
             manages_apps: standing.may(Power::ManageApps),
-            makes_apps: standing.may(Power::ManageApps) && offers_making(&self.client),
+            makes_apps: standing.may(Power::ManageApps) && self.client.server_makes_apps(),
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let sheet = cx.new(|cx| AddPanel::new(rt, client, theme, place, window, cx));
@@ -255,7 +254,7 @@ impl Shell {
     ) -> bool {
         let standing = self.standing_in_workspace_of(channel);
         let Some(workspace) = self.workspace_of(channel).filter(|_| {
-            offers_making(&self.client) && standing.is_some_and(|s| s.may(Power::ManageApps))
+            self.client.server_makes_apps() && standing.is_some_and(|s| s.may(Power::ManageApps))
         }) else {
             return false;
         };

@@ -51,6 +51,7 @@ impl From<Refused> for CantShow {
         match refused {
             Refused::Damaged(_) => CantShow::Damaged,
             Refused::Here(_) => CantShow::NotHere,
+            Refused::Failed(why) => CantShow::Failed(why.into()),
         }
     }
 }
@@ -475,6 +476,10 @@ impl Decoder for WhileWatched {
 
     fn sound(&mut self) -> Result<Option<Sound>, Refused> {
         self.decoder().map_or(Ok(None), |decoder| decoder.sound())
+    }
+
+    fn goes_on(&self) -> bool {
+        self.decoder.as_ref().is_some_and(|d| d.goes_on())
     }
 }
 

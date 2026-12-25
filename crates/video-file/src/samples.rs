@@ -32,6 +32,20 @@ const CHUNKS: u32 = 3;
 const PICTURES: u32 = 4;
 const SOUNDS: u32 = 5;
 
+/// Pictures of which only some show: what's left of a video that was cut without encoding it
+/// again. It counts 600 to a second.
+#[derive(Debug, Clone, Copy)]
+pub struct Trim {
+    /// How many pictures in a row are so far apart. All of them make a multiple of 3.
+    pub gaps: &'static [[u32; 2]],
+    /// How many in a row show so much later than that.
+    pub delays: &'static [[u32; 2]],
+    /// The stretches that play: how long, and from where.
+    pub plays: &'static [[u32; 2]],
+    /// One in so many needs no other.
+    pub starts: usize,
+}
+
 /// What to make.
 #[derive(Debug, Clone, Copy)]
 pub struct Recipe {
@@ -49,6 +63,7 @@ pub struct Recipe {
     pub sounds: u32,
     /// Sound alone, with a title and a cover and nothing of where it was made.
     pub song: bool,
+    pub trim: Option<Trim>,
 }
 
 impl Recipe {
@@ -61,6 +76,7 @@ impl Recipe {
         coded: (1920, 1088),
         sounds: 2,
         song: false,
+        trim: None,
     };
     /// H.264 with one track of sound.
     pub const MP4: Recipe = Recipe {
@@ -71,6 +87,7 @@ impl Recipe {
         coded: (1920, 1088),
         sounds: 1,
         song: false,
+        trim: None,
     };
     pub const SONG: Recipe = Recipe {
         song: true,
@@ -113,7 +130,12 @@ impl Recipe {
     fn tracks(&self) -> Vec<Made> {
         let mut tracks = Vec::new();
         if !self.song {
-            tracks.push(Made::new(*b"vide", "picture", PICTURES));
+            let all = |trim: Trim| trim.gaps.iter().map(|[count, _]| count).sum::<u32>();
+            let in_each = self.trim.map_or(PICTURES, |trim| all(trim) / CHUNKS);
+            tracks.push(Made {
+                trim: self.trim,
+                ..Made::new(*b"vide", "picture", in_each)
+            });
         }
         for n in 0..self.sounds {
             let what = ["sound", "other sound"][n.min(1) as usize];
@@ -175,11 +197,18 @@ impl Recipe {
             part(out, b"edts", |out| {
                 part(out, b"elst", |out| {
                     // The sound begins a moment before the picture, and that's cut off.
+                    let plays = match (self.trim, picture) {
+                        (Some(trim), true) => trim.plays,
+                        (_, true) => &[[1200, 40]],
+                        (_, false) => &[[1200, 2112]],
+                    };
                     out.put_long(self.long, 0);
-                    out.put_u32(1);
-                    out.put_time(self.long, 1200);
-                    out.put_time(self.long, if picture { 40 } else { 2112 });
-                    out.put_u32(0x1_0000);
+                    out.put_u32(plays.len() as u32);
+                    for [length, begins] in plays {
+                        out.put_time(self.long, (*length).into());
+                        out.put_time(self.long, (*begins).into());
+                        out.put_u32(0x1_0000);
+                    }
                 });
             });
             part(out, b"tref", |out| part(out, b"cdsc", |out| out.put_u32(1)));
@@ -336,29 +365,46 @@ struct Made {
     on: bool,
     /// Its samples, by chunks.
     chunks: Vec<Vec<Vec<u8>>>,
+    trim: Option<Trim>,
 }
 
 impl Made {
     fn new(role: Name, what: &str, in_each: u32) -> Self {
-        // Each of another length, so a sample at the wrong place shows.
-        let sample = |n: u32| format!("[{what} {}]", "x".repeat(n as usize + 1)).into_bytes();
+        // Each of another length than those around it, so a sample at the wrong place shows.
+        let sample = |n: u32| format!("[{what} {}]", "x".repeat(n as usize % 50 + 1)).into_bytes();
         let chunk = |c: u32| (0..in_each).map(|n| sample(c * in_each + n)).collect();
         Made {
             role,
             on: true,
             chunks: (0..CHUNKS).map(chunk).collect(),
+            trim: None,
         }
     }
 
     fn tables(&self, out: &mut Vec<u8>, places: &[u64], long: bool) {
         let samples: Vec<&Vec<u8>> = self.chunks.iter().flatten().collect();
         let count = samples.len() as u32;
-        part(out, b"stts", |out| put_all(out, &[0, 1, count, 20]));
+        let rows = |out: &mut Vec<u8>, rows: &[[u32; 2]]| {
+            put_all(out, &[0, rows.len() as u32]);
+            put_all(out, rows.as_flattened());
+        };
+        let even = [[count, 20]];
+        let gaps = self.trim.map_or(&even[..], |trim| trim.gaps);
+        part(out, b"stts", |out| rows(out, gaps));
         if self.role == *b"vide" {
-            part(out, b"ctts", |out| {
-                put_all(out, &[0, 2, 1, 40, count - 1, 20]);
+            let usual = [[1, 40], [count - 1, 20]];
+            let delays = self.trim.map_or(&usual[..], |trim| trim.delays);
+            part(out, b"ctts", |out| rows(out, delays));
+            let starts = (1..=count).step_by(self.trim.map_or(4, |trim| trim.starts));
+            // Usually 1 and 5: 9 is one that nearly can.
+            let starts: Vec<u32> = match self.trim {
+                None => starts.take(2).collect(),
+                Some(_) => starts.collect(),
+            };
+            part(out, b"stss", |out| {
+                put_all(out, &[0, starts.len() as u32]);
+                put_all(out, &starts);
             });
-            part(out, b"stss", |out| put_all(out, &[0, 2, 1, 5]));
             part(out, b"stps", |out| put_all(out, &[0, 1, 9]));
             part(out, b"sdtp", |out| {
                 out.put(&[0; 4]);

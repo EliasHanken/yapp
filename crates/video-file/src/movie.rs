@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crate::Error;
-use crate::about::{About, Sound, Turn};
+use crate::about::{About, Cut, Cuts, Sound, Turn};
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::Places;
 use crate::track::{Role, Seen, Track};
@@ -43,6 +43,15 @@ impl Video {
         let mut turn = Turn::default();
         let video = Video::read_as(file, |movie| turn = movie.unturn())?;
         Ok((video, turn))
+    }
+
+    /// As [`Self::read_unturned`], and the new file plays all of its pictures and sound from
+    /// where they begin: what's to be left out is handed back too. Some players go by what a
+    /// file says of that and others don't. `None` if it's put together from several stretches.
+    pub fn read_plain(file: &mut (impl Read + Seek)) -> Result<(Video, Turn, Option<Cuts>), Error> {
+        let mut plain = (Turn::default(), None);
+        let video = Video::read_as(file, |movie| plain = (movie.unturn(), movie.uncut()))?;
+        Ok((video, plain.0, plain.1))
     }
 
     fn read_as(
@@ -236,6 +245,7 @@ impl<'a> Movie<'a> {
             coded: pictures.coded.filter(|_| upright),
             codec: pictures.codec,
             pictures: picture.samples(),
+            left_over: picture.left_over(timescale),
             sound: match &sound {
                 None => Sound::None,
                 Some(sound) if sound.sounds_plain() => Sound::Plain,
@@ -259,6 +269,18 @@ impl<'a> Movie<'a> {
             .first_mut()
             .map(Track::unturn)
             .unwrap_or_default()
+    }
+
+    fn uncut(&mut self) -> Option<Cuts> {
+        let mut cuts = (self.tracks.iter_mut())
+            .map(|track| track.uncut(self.timescale))
+            // Each track's list goes, whatever another's says.
+            .collect::<Vec<_>>()
+            .into_iter();
+        Some(Cuts {
+            pictures: cuts.next().flatten()?,
+            sound: cuts.next().unwrap_or(Some(Cut::default()))?,
+        })
     }
 
     /// The new file, from an old one whose pictures and sound are in `data`.

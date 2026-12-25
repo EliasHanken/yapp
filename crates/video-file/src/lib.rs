@@ -20,7 +20,9 @@ pub mod samples;
 mod tables;
 mod track;
 
-pub use about::{About, Codec, LONG_SIDE, LONGEST, MOST_A_SECOND, SHORT_SIDE, Sound, Turn};
+pub use about::{
+    About, Codec, Cut, Cuts, LONG_SIDE, LONGEST, MOST_A_SECOND, SHORT_SIDE, Sound, Turn,
+};
 pub use kind::{Kind, LOOK_AT};
 pub use movie::{MAX_INDEX, Video};
 

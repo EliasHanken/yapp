@@ -1,15 +1,22 @@
 //! Which of a camera's layers comes to you, when it's said before the track is here. Against
 //! a real LiveKit; skipped unless one is running (tests/calls.rs's header says how).
+//!
+//! What a test can go by is the size asked for, not how wide the pictures come: a busy
+//! sender makes every layer smaller, and LiveKit sends another layer while the one asked for
+//! has no packets.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
+use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
 
-use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, turn};
+use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, placed_through, turn};
+use super::relay::Relay;
 use super::*;
-use crate::share::watch::{ask, tracks_of};
+use crate::share::watch::{Drawn, ask, ask_keyframe, repair, tracks_of};
 use crate::{Headless, Pace};
 
 const TILE: TileSize = TileSize {
@@ -79,7 +86,7 @@ async fn livekit_keeps_the_layer_said_before_the_track_is_here() {
             if widths.last() != Some(&width) {
                 widths.push(width);
             }
-            if width == TILE.width {
+            if width <= TILE.width {
                 break;
             }
         }
@@ -96,7 +103,10 @@ async fn resized_while_its_on_its_way_a_camera_ends_at_the_new_size() {
     let Some((_turn, ada, who)) = on_camera(channel).await else {
         return;
     };
-    let you = placed_in(channel, silent()).await.unwrap();
+    let relay = Relay::start().await.unwrap();
+    let you = placed_through(Some(&relay.url), channel, silent())
+        .await
+        .unwrap();
     let camera = camera_in(&you.call.room, &who).await;
     let width = Arc::new(Mutex::new(0));
     let frames = ShareFrames::new({
@@ -106,10 +116,124 @@ async fn resized_while_its_on_its_way_a_camera_ends_at_the_new_size() {
     you.call.watch_camera(&who, TILE, frames);
     you.call.resize_camera(&who, BIG);
     assert!(!camera.is_subscribed(), "it was here before the resize");
-    you.wait(|_| *width.lock().unwrap() == BIG.width).await;
+    you.wait(|_| *width.lock().unwrap() > TILE.width).await;
     // Nothing said earlier takes it back.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(*width.lock().unwrap(), BIG.width);
+    assert_eq!(relay.sizes().last(), Some(&(BIG.width, BIG.height)));
     Box::new(you.call).hang_up().await;
     Box::new(ada.call).hang_up().await;
+}
+
+/// Two calls, `you` watching `ada`'s camera small, once `ada` has muted: the SDK then holds
+/// the size the camera is sent at, not the one asked for. What the app says of the camera by
+/// itself from here on mustn't ask for that one.
+struct Small {
+    _turn: Turn,
+    ada: Placed,
+    you: Placed,
+    /// What `you` say to LiveKit goes through here.
+    relay: Relay,
+    who: String,
+    camera: RemoteTrackPublication,
+    drawn: Drawn,
+}
+
+impl Small {
+    async fn once_muted() -> Option<Small> {
+        let channel = ChannelId::new();
+        let (_turn, ada, who) = on_camera(channel).await?;
+        let relay = Relay::start().await?;
+        let you = placed_through(Some(&relay.url), channel, silent()).await?;
+        let camera = camera_in(&you.call.room, &who).await;
+        let came = Arc::new(AtomicBool::new(false));
+        let frames = ShareFrames::new({
+            let came = came.clone();
+            move |_| came.store(true, Ordering::SeqCst)
+        });
+        you.call.watch_camera(&who, TILE, frames);
+        you.wait(|_| came.load(Ordering::SeqCst)).await;
+
+        ada.call.apply(CallControls {
+            send: false,
+            deafened: false,
+            noise_suppression: NoiseSuppression::Off,
+            even_voices: false,
+        });
+        let as_sent = TrackDimension(BIG.width, BIG.height);
+        you.wait(|_| camera.dimension() == as_sent).await;
+        Some(Small {
+            _turn,
+            ada,
+            you,
+            relay,
+            who,
+            camera,
+            drawn: Drawn::new(TrackDimension(TILE.width, TILE.height)),
+        })
+    }
+
+    /// The sizes LiveKit is asked for while the app `says` something, and just after.
+    async fn asked(&self, says: impl Future<Output = ()>) -> Vec<(u32, u32)> {
+        // What was said of the camera as it came is through by then.
+        tokio::time::sleep(SETTLED).await;
+        let before = self.relay.sizes().len();
+        says.await;
+        self.you.wait(|_| self.relay.sizes().len() > before).await;
+        // The SDK says each thing in a task of its own.
+        tokio::time::sleep(SETTLED).await;
+        self.relay.sizes().split_off(before)
+    }
+
+    async fn hang_up(self) {
+        Box::new(self.you.call).hang_up().await;
+        Box::new(self.ada.call).hang_up().await;
+    }
+}
+
+/// Longer than what is said takes to be sent, on a busy machine too.
+const SETTLED: Duration = Duration::from_secs(2);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_camera_stays_small_with_repairs() {
+    let Some(small) = Small::once_muted().await else {
+        return;
+    };
+    let says = async { repair(&small.camera, true, Some(&small.drawn)) };
+    let asked = small.asked(says).await;
+    let tile = |size: &(u32, u32)| *size == (TILE.width, TILE.height);
+    assert!(asked.iter().all(tile), "{asked:?}");
+    small.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_camera_ends_small_after_a_key_frame_is_asked_for() {
+    let Some(small) = Small::once_muted().await else {
+        return;
+    };
+    let watched = AtomicBool::new(true);
+    let says = ask_keyframe(&small.camera, &watched, Some(&small.drawn));
+    let asked = small.asked(says).await;
+    assert_eq!(asked.last(), Some(&(TILE.width, TILE.height)), "{asked:?}");
+    small.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_enlarged_as_its_repaired_comes_large() {
+    let Some(small) = Small::once_muted().await else {
+        return;
+    };
+    let watched = AtomicBool::new(true);
+    let enlarge = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        small.drawn.resize(TrackDimension(BIG.width, BIG.height));
+        small.you.call.resize_camera(&small.who, BIG);
+    };
+    let says = async {
+        let ask = ask_keyframe(&small.camera, &watched, Some(&small.drawn));
+        tokio::join!(ask, enlarge);
+        repair(&small.camera, true, Some(&small.drawn));
+    };
+    let asked = small.asked(says).await;
+    assert_eq!(asked.last(), Some(&(BIG.width, BIG.height)), "{asked:?}");
+    small.hang_up().await;
 }

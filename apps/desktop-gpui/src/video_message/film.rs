@@ -48,7 +48,11 @@ impl Source {
             assert!(self.file.exists(), "it's downloaded first");
             return pretend.prepared().map(Film::Pretend);
         }
-        Prepared::new(&self.file).map(Film::Real)
+        let prepared = match cfg!(target_os = "macos") {
+            true => Prepared::new(&self.file),
+            false => Prepared::apart(&self.file, super::decoder::program()),
+        };
+        prepared.map(Film::Real)
     }
 }
 

@@ -13,7 +13,7 @@ use support::Ctx;
 use yapp_domain::{ChannelId, ClientMessageId};
 use yapp_protocol::http::{AttachmentDto, HistoryResponse};
 use yapp_protocol::videos::{VideoCodec, VideoDto};
-use yapp_video_file::samples::Recipe;
+use yapp_video_file::samples::{Recipe, Trim};
 
 impl Ctx {
     async fn send_file(&self, token: &str, ch: ChannelId, bytes: Vec<u8>) -> Value {
@@ -69,6 +69,25 @@ async fn a_video_says_how_long_and_large_it_is_and_stays_a_file(pool: PgPool) {
     assert!(header("content-disposition").starts_with("attachment;"));
     assert_eq!(header("x-content-type-options"), "nosniff");
     assert_eq!(r.bytes().await.unwrap(), bytes, "as it came");
+}
+
+/// As a phone shortens one: a minute at 60 pictures a second is all still in there.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trimmed_video_says_how_long_the_rest_is(pool: PgPool) {
+    let c = Ctx::new(pool).await;
+    let alice = c.login("alice").await;
+    let video = Recipe {
+        sounds: 0,
+        trim: Some(Trim {
+            gaps: &[[3_600, 10]],
+            delays: &[[3_600, 20]],
+            plays: &[[3_600, 18_020]],
+            starts: 60,
+        }),
+        ..Recipe::MP4
+    };
+    let file = c.send_file(&alice, c.s.a_general, video.video()).await;
+    assert_eq!(file["video"]["duration_ms"], 6_000);
 }
 
 /// Not a reason to refuse it: it's sent and saved as any file.
