@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use reqwest::Method;
 use yapp_domain::{ChannelId, InstallationId};
 use yapp_protocol::apps::InstallationDto;
-use yapp_protocol::making::{AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest};
+use yapp_protocol::making::{
+    AppLinkDto, LinkCodeDto, MadePanelResponse, MakePanelRequest, PanelGuideResponse,
+};
 
 use crate::apps::decode;
 use crate::client::ClientHandle;
@@ -39,6 +41,11 @@ impl ClientHandle {
     ) -> Result<MadePanelResponse> {
         let path = format!("/v1/channels/{channel}/panels/make");
         decode(self.shared.api.send_json(Method::POST, &path, req).await?).await
+    }
+
+    /// What an AI needs to know to write the program behind a panel on this server.
+    pub async fn panel_guide(&self) -> Result<PanelGuideResponse> {
+        Ok(self.shared.api.get_json("/v1/apps/panel-guide").await?)
     }
 
     /// How linking a computer to the app you made is going.

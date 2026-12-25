@@ -299,7 +299,15 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(staged(dir.path()), 0);
+        // On a slow machine its file may still be being made, on a thread of its own: then
+        // that removes it.
+        let gone = async {
+            while staged(dir.path()) > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let gone = tokio::time::timeout(Duration::from_secs(20), gone).await;
+        assert!(gone.is_ok(), "its file stays");
     }
 
     /// Its file is made on a thread of its own, which can be after the upload was dropped.

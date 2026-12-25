@@ -20,7 +20,9 @@ use yapp_protocol::apps::{
     WorkspaceAppsResponse,
 };
 use yapp_protocol::http::AuditAction;
-use yapp_protocol::making::{AppLinkDto, LinkCodeDto, MadePanelResponse, TradeCodeResponse};
+use yapp_protocol::making::{
+    AppLinkDto, LinkCodeDto, MadePanelResponse, PanelGuideResponse, TradeCodeResponse,
+};
 use yapp_protocol::panels::{BotPanelsResponse, PanelState, PanelsResponse};
 use yapp_server::app::Config;
 use yapp_server::apps::developers;
@@ -382,6 +384,26 @@ async fn a_new_code_and_switching_it_off_at_once_both_happen(pool: PgPool) {
     let (off, code) = m.c.one_behind_the_other(held, off, code).await;
     assert_eq!(off.status(), StatusCode::OK);
     assert_eq!(code.status(), StatusCode::OK);
+}
+
+// ---- For the AI that writes it ----
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_guide_is_for_whoever_is_signed_in_and_names_nobody(pool: PgPool) {
+    let m = Making::new(pool).await;
+    let carol = m.c.login("carol").await;
+    let guide = async |token: &str| -> PanelGuideResponse {
+        let r = m.c.get(token, "/v1/apps/panel-guide").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        r.json().await.unwrap()
+    };
+    m.thursday(&m.alice).await;
+    let text = guide(&m.alice).await.text;
+    assert!(text.starts_with("# Make a panel for YAPP"));
+    assert_eq!(text, guide(&carol).await.text);
+    let url = m.c.url("/v1/apps/panel-guide");
+    let stranger = m.c.http.get(url).send().await.unwrap();
+    assert_eq!(stranger.status(), StatusCode::UNAUTHORIZED);
 }
 
 // ---- Linking a computer ----
