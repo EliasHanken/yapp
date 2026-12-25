@@ -15,7 +15,7 @@ use crate::lifecycle::PutAway;
 use crate::shell_fixture::{message, person};
 
 /// `seconds` of a tone, as a recording.
-pub(super) fn sound(seconds: f32) -> Recorded {
+pub(crate) fn sound(seconds: f32) -> Recorded {
     let (mut recorder, mut feed) = recorder(NoiseSuppression::Off, 48_000).expect("a recorder");
     for block in 0..(seconds * 100.0) as usize {
         let tone = (0..480).map(|i| ((block * 480 + i) as f32 * 0.03).sin() * 0.3);
@@ -25,7 +25,7 @@ pub(super) fn sound(seconds: f32) -> Recorded {
     recorder.finish().expect("encoded").expect("a recording")
 }
 
-fn said(channel: ChannelId, n: i64, who: &UserDto, sound: &Recorded) -> MessageDto {
+pub(crate) fn said(channel: ChannelId, n: i64, who: &UserDto, sound: &Recorded) -> MessageDto {
     let file = AttachmentDto {
         id: AttachmentId::new(),
         name: FILE_NAME.into(),
@@ -37,6 +37,7 @@ fn said(channel: ChannelId, n: i64, who: &UserDto, sound: &Recorded) -> MessageD
             duration_ms: sound.length.as_millis() as u32,
             waveform: sound.waveform,
         }),
+        video: None,
     };
     MessageDto {
         attachments: vec![file],
@@ -87,7 +88,7 @@ pub(super) fn open_short(cx: &mut TestAppContext) -> Opened<'_> {
     o
 }
 
-pub(super) fn is_playing(o: &mut Opened<'_>) -> bool {
+pub(crate) fn is_playing(o: &mut Opened<'_>) -> bool {
     o.update(|s, _, _| s.voice_messages.listener.is_playing())
 }
 

@@ -72,6 +72,38 @@ pub(crate) struct Video {
     fit: Fit,
 }
 
+impl Video {
+    /// A view showing `frame`, if it can be drawn.
+    pub(crate) fn showing(frame: ShareFrame, cx: &mut App) -> Option<Entity<Video>> {
+        let (shown, fit) = (drawable(frame)?, Fit::Whole);
+        Some(cx.new(|_| Video { shown, fit }))
+    }
+
+    /// `video` shows `frame` from now on; one that can't be drawn is passed over.
+    pub(crate) fn show(video: &Entity<Video>, frame: ShareFrame, cx: &mut App) {
+        let Some(shown) = drawable(frame) else {
+            return;
+        };
+        let replaced = video.update(cx, |video, cx| {
+            cx.notify();
+            std::mem::replace(&mut video.shown, shown)
+        });
+        drop_picture(&replaced, cx);
+    }
+
+    /// How large its picture is, in pixels.
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.shown.width, self.shown.height)
+    }
+
+    /// `video` isn't drawn any more.
+    pub(crate) fn end(video: &Entity<Video>, cx: &mut App) {
+        let shown = video.read(cx).shown.clone();
+        drop_picture(&shown, cx);
+    }
+}
+
 /// How a video fills the place it's drawn in, its shape kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fit {
@@ -113,20 +145,14 @@ impl Videos {
     /// whether it's their first: until then nothing is drawn that would show it, so
     /// whoever draws it must be told.
     pub(crate) fn put(&mut self, user: UserId, frame: ShareFrame, cx: &mut App) -> bool {
-        let Some(shown) = drawable(frame) else {
+        if let Some(video) = self.0.get(&user) {
+            Video::show(video, frame, cx);
             return false;
-        };
-        let Some(video) = self.0.get(&user) else {
-            let fit = Fit::Whole;
-            self.0.insert(user, cx.new(|_| Video { shown, fit }));
-            return true;
-        };
-        let replaced = video.update(cx, |video, cx| {
-            cx.notify();
-            std::mem::replace(&mut video.shown, shown)
-        });
-        drop_picture(&replaced, cx);
-        false
+        }
+        let video = Video::showing(frame, cx);
+        let is_first = video.is_some();
+        self.0.extend(video.map(|video| (user, video)));
+        is_first
     }
 
     /// `user`'s video, filling its place as `fit` says, if a picture came.
@@ -153,8 +179,7 @@ impl Videos {
     /// last one's picture.
     pub(crate) fn forget(&mut self, user: UserId, cx: &mut App) {
         if let Some(video) = self.0.remove(&user) {
-            let shown = video.read(cx).shown.clone();
-            drop_picture(&shown, cx);
+            Video::end(&video, cx);
         }
     }
 

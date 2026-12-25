@@ -58,6 +58,7 @@ pub mod strict;
 pub mod terminal;
 pub mod two_factor;
 pub mod version;
+pub mod videos;
 pub mod voice_host;
 pub mod voice_messages;
 pub mod webhooks;

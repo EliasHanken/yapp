@@ -47,7 +47,7 @@ pub(crate) use turn::{Cameras, Wanted};
 pub(crate) const FPS: u32 = 30;
 
 /// The layers a camera goes out in, smallest first.
-static LAYERS: [VideoPreset; 3] = [
+pub(crate) static LAYERS: [VideoPreset; 3] = [
     VideoPreset::new(320, 180, 160_000, 15.0),
     VideoPreset::new(640, 360, 450_000, 20.0),
     VideoPreset::new(1280, 720, 1_700_000, FPS as f64),

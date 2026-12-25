@@ -1,0 +1,20 @@
+# Front desk's manifest. Install it with `yapp-cli app install "<workspace>"` from this
+# folder; see README.md.
+manifest = 1
+id = "dev.yapp.front-desk"
+name = "Front desk"
+version = "0.1.0"
+description = "Write down what you need with /request, and see who's on it."
+host_api = "^1"
+scopes = ["commands", "messages:write", "widgets"]
+events = []
+
+[[widgets]]
+id = "requests"
+slot = "channel.panel"
+title = "Requests"
+
+[[commands]]
+name = "request"
+description = "Ask the front desk for something"
+options = [{ name = "what", kind = "text", required = true, hint = "such as: a key for the shed" }]

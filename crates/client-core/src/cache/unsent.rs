@@ -213,6 +213,7 @@ mod tests {
                 image: None,
                 sticker: false,
                 voice: None,
+                video: None,
             };
             let draft = Draft {
                 body: "look".into(),

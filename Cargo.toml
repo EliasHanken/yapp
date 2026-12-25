@@ -41,8 +41,13 @@ members = [
     "crates/video-file",
     "crates/web-game",
     "crates/yapp-bot",
+    "examples/build-line",
     "examples/demo-bot",
+    "examples/front-desk",
+    "examples/mission-control",
     "examples/server-watch",
+    "examples/tour",
+    "examples/workshop",
     "games/pong",
 ]
 # Others' crates we carry a copy of (each has a README saying why); not ours to lint.
