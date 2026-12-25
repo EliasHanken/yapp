@@ -15,7 +15,7 @@ use time::macros::offset;
 use yapp_bot::{Bot, BotToken, Client, Panel, PanelPage};
 use yapp_domain::InstallationId;
 use yapp_lab::api::{Api, Session};
-use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk, command, installation, open_logs};
+use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk, command, installation};
 use yapp_lab::making::{make_panel, show_panel};
 use yapp_lab::seed::{channel_named, community, password, seed, words};
 use yapp_lab::story::{Now, Story};
@@ -480,7 +480,8 @@ async fn the_games_log_comes_live_while_somebody_looks(pool: PgPool) {
     // As the showcase does once, for everyone who reads the room.
     let address = &game.place.address;
     for _ in 0..2 {
-        let opened = open_logs(address, &game.place.story, app, "server-room").await;
+        let opened =
+            yapp_lab::bots::open_logs(address, &game.place.story, app, "server-room").await;
         assert_eq!(opened.unwrap(), ["Game log"]);
     }
     let mut bos = game.looks(&bo, "minecraft");
@@ -578,7 +579,8 @@ async fn a_bad_version_goes_live_and_an_admin_goes_back(pool: PgPool) {
     let (ada, tove) = (place.person("ada").await, place.person("tove").await);
 
     harbor.says(&ada, "shop", "Running").await;
-    let opened = open_logs(&harbor.place.address, &harbor.place.story, app, "harbor").await;
+    let opened =
+        yapp_lab::bots::open_logs(&harbor.place.address, &harbor.place.story, app, "harbor").await;
     let logs = ["shop", "database", "letters", "nightly-backup", "Deploy"];
     assert_eq!(opened.unwrap(), logs);
     let mut deploys = harbor.looks(&tove, "deploy");
