@@ -40,8 +40,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let me = self.client.user();
-        let colour = self.client.my_colour();
-        let picture = self.render_avatar_in(&me, AVATAR.px(), colour, cx);
+        let picture = self.render_avatar(&me, AVATAR.px(), cx);
         let shown = if self.fixture {
             Status::Offline
         } else {
@@ -149,8 +148,7 @@ impl Shell {
     pub(crate) fn render_my_lit_face(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let me = self.client.user();
         let level = self.speaking_level(me.id, cx)?;
-        let colour = self.client.my_colour();
-        let picture = self.render_avatar_in(&me, AVATAR.px(), colour, cx);
+        let picture = self.render_avatar(&me, AVATAR.px(), cx);
         let lit = self.render_status_ring(picture, self.shown_status(), Some(level));
         Some(
             lit.debug_selector(|| "lit-yours".to_owned())
@@ -298,10 +296,11 @@ fn you(
 mod tests {
     use gpui::{Modifiers, TestAppContext};
     use yapp_client_core::call::YourCamera;
-    use yapp_domain::Role as WorkspaceRole;
+    use yapp_domain::{ProfileColour, Role as WorkspaceRole};
 
     use super::*;
     use crate::a11y_tree;
+    use crate::avatar::Paint;
     use crate::shell_fixture::{Opened, open, workspace};
 
     fn say(mine: Presence, shown: Status, sentence: Option<&str>) -> (Option<Status>, String) {
@@ -382,6 +381,30 @@ mod tests {
             cx.notify();
         });
         (o, lounge)
+    }
+
+    #[gpui::test]
+    fn your_face_has_your_colour_on_the_bar_and_in_the_list(cx: &mut TestAppContext) {
+        let (mut o, _) = home(cx);
+        let (client, channel) = o.shell(|s, _, _| (s.client.clone(), s.channel.expect("open")));
+        o.rt.block_on(client.send_message(channel, "hello"))
+            .expect("queued");
+        o.shell(|s, _, cx| {
+            s.client.pretend_colour(Some(ProfileColour::Rose));
+            s.refresh_list();
+            cx.notify();
+        });
+        assert!(o.until(|s| s.list.as_ref().is_some_and(|l| l.len() == 1)));
+        o.cx.run_until_parked();
+        let me = client.user_id();
+        let faces = |o: &mut Opened<'_>, colour| {
+            let fill = Paint::of(me, colour).fill();
+            let is = |quad: &&gpui::Quad| quad.background.as_solid() == Some(fill);
+            o.cx.update(|window, _| window.painted_quads().iter().filter(is).count())
+        };
+        assert_eq!(faces(&mut o, None), 0, "the one from your id");
+        let yours = faces(&mut o, Some(ProfileColour::Rose));
+        assert!(yours >= 2, "on the bar and beside the message: {yours}");
     }
 
     #[gpui::test]

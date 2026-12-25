@@ -235,7 +235,7 @@ key escape
 | `scroll x y 300` | The wheel over that point, down; up for `-300` |
 | `key cmd-k` | Keys as GPUI writes them, several with spaces between |
 | `type some words` | Into what has the keys |
-| `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter |
+| `press Save` | Goes with Tab to what a screen reader calls "Save", then Enter. On a row of a list, as in `press Restart, shop`, it takes the arrows there |
 | `playing Lantern: bob carol; 2048: you` | Pretends that these people play these games in the open channel, and nobody else; `playing` alone: nobody |
 | `yours Lantern open` | And how it goes with your own there: `getting`, `open`, `stopped` or `closed` |
 | `no-games` | As on a system that can't play games |

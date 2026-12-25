@@ -24,7 +24,8 @@ pub(super) enum Step {
     Keys(Vec<Keystroke>),
     /// `type some words`.
     Type(String),
-    /// `press Save`: Tab to the control a screen reader calls that, then Enter.
+    /// `press Save`: Tab to the control a screen reader calls that (and the arrows, when
+    /// it's on a row of a list), then Enter.
     Press(String),
     /// `playing Lantern: bob carol; 2048: you`: who sits at which game in the open channel,
     /// and nobody else.

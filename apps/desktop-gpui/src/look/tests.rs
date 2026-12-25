@@ -155,12 +155,14 @@ mod drawn {
     use std::time::Duration;
 
     use gpui::{
-        Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-        Role, StatefulInteractiveElement as _, Styled as _, Window, div, rgb,
+        Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+        ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Window,
+        div, rgb,
     };
 
     use super::super::hands::Hands;
     use super::*;
+    use crate::ui::grid::{Grid, GridKey, Step};
 
     /// A square that's red until what's done to it gives it another colour.
     struct Square(u32);
@@ -300,6 +302,87 @@ mod drawn {
         hands.update(|_, window, cx| window.focus_prev(cx)).unwrap();
         hands.press("Turn green").unwrap();
         assert_eq!(colour(&mut hands, 25, 25), GREEN);
+    }
+
+    /// A list as on a panel: one Tab stop, and each row has a button the arrows go to.
+    struct Shelf {
+        grid: Grid,
+        buttons: Vec<FocusHandle>,
+        pressed: Option<usize>,
+    }
+
+    const SHELF: [&str; 3] = ["shop", "database", "letters"];
+
+    impl Shelf {
+        fn new(cx: &mut Context<Self>) -> Self {
+            let mut grid = Grid::new(Default::default(), cx);
+            grid.holds(SHELF.len());
+            Shelf {
+                grid,
+                buttons: SHELF.iter().map(|_| cx.focus_handle()).collect(),
+                pressed: None,
+            }
+        }
+    }
+
+    impl Render for Shelf {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows: Vec<_> = (SHELF.iter().enumerate())
+                .map(|(i, name)| {
+                    let button = div()
+                        .id(("button", i))
+                        .role(Role::Button)
+                        .aria_label(format!("Restart, {name}"))
+                        .track_focus(&self.buttons[i].clone().tab_stop(false))
+                        .size(px(10.0))
+                        .on_click(cx.listener(move |this, _, _, _| this.pressed = Some(i)));
+                    let row = div().id(("row", i)).h(px(20.0));
+                    let row = self.grid.placed(i, row, window).role(Role::ListItem);
+                    row.aria_label(*name).child(div().child(button))
+                })
+                .collect();
+            let shelf = cx.entity().downgrade();
+            let list = self
+                .grid
+                .frame(div().id("shelf"), window, move |key, window, cx| {
+                    let _ = shelf.update(cx, |this, cx| {
+                        match (key, this.grid.lit()) {
+                            (GridKey::Go(Step::Right), Some(lit)) => {
+                                window.focus(&this.buttons[lit], cx);
+                            }
+                            (GridKey::Go(step), _) => drop(this.grid.step(*step)),
+                            _ => {}
+                        }
+                        cx.notify();
+                    });
+                });
+            div()
+                .size_full()
+                .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "tab" {
+                        window.focus_next(cx);
+                    }
+                })
+                .child(div().id("before").tab_index(0).size(px(10.0)))
+                .child(list.role(Role::List).children(rows))
+        }
+    }
+
+    #[test]
+    fn press_gets_to_the_button_of_a_row() {
+        use gpui::AppContext as _;
+        let text = std::sync::Arc::new(gpui::NoopTextSystem);
+        let size = size(px(200.0), px(100.0));
+        let mut hands = Hands::on(text, size, |_, cx| cx.new(Shelf::new)).unwrap();
+        // The app always has the keys somewhere.
+        hands.update(|_, window, cx| window.focus_next(cx)).unwrap();
+        // From above the list, further down it, and back up.
+        for (i, name) in [(1, "database"), (2, "letters"), (0, "shop")] {
+            hands.press(&format!("Restart, {name}")).unwrap();
+            let pressed = hands.update(|shelf, _, _| shelf.pressed.take()).unwrap();
+            assert_eq!(pressed, Some(i), "{name}");
+        }
+        assert!(hands.press("Restart, moon").is_err());
     }
 
     /// It turns blue in `ms` milliseconds.
