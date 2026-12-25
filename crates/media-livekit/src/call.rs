@@ -5,7 +5,7 @@
 //! `crate::share::watch`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use livekit::options::AudioEncoding;
@@ -26,7 +26,7 @@ use yapp_client_core::call::{
     SoundToPlay, TileSize,
 };
 
-use crate::arriving::{keep_claimed, silenced, silent_until_ours, wanted};
+use crate::arriving::{keep_claimed, silenced, silent_once_gone, silent_until_ours, wanted};
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::direct::{Beside, Direct, Patience, Present, SetTrackChain};
@@ -41,7 +41,7 @@ use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
-use crate::share::watch::{Watchers, always_heard, ask_again, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, hear_everyone};
 use crate::share::{OwnSound, Sharer};
 use crate::signalling;
 use crate::soundboard::CallSounds;
@@ -80,7 +80,7 @@ pub(crate) struct LiveKitCall {
     /// Headless only: sends what [`headless::Headless::say`] says, and hands what is
     /// heard to its `hear`.
     mouth: Option<JoinHandle<()>>,
-    ears: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    ears: Listening,
     /// Holds libwebrtc's device module open while the call lasts; dropping the last one
     /// releases the microphone and speakers.
     devices: Option<PlatformAudio>,
@@ -268,7 +268,7 @@ impl LiveKitCall {
         #[cfg(test)]
         let share_sounds = share_sounds.witnessed_by(share_witness);
         let share_sounds = Arc::new(share_sounds);
-        let ears = Arc::new(Mutex::new(Vec::new()));
+        let ears = Listening::default();
         let (mouth, hear) = match headless {
             Some((source, headless, processor)) => (
                 Some(headless::speak(
@@ -319,7 +319,7 @@ impl LiveKitCall {
         ];
         let follower = yapp_client_core::spawning::spawn(follow(
             room.clone(),
-            room_events,
+            silent_once_gone(room_events),
             events,
             Hearing {
                 ears: hear.map(|hear| Ears {
@@ -391,14 +391,7 @@ impl LiveKitCall {
         for task in [&self.watcher, &self.playout].into_iter().flatten() {
             task.abort();
         }
-        for ear in self
-            .ears
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain(..)
-        {
-            ear.abort();
-        }
+        self.ears.stop_all();
     }
 }
 
@@ -770,17 +763,35 @@ struct Sending {
 /// Headless only: hands what each person says to the call's `hear`.
 struct Ears {
     hear: Hear,
-    /// One for each track heard; the call stops them.
-    listening: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    listening: Listening,
 }
 
-impl Ears {
+/// One task for each track heard; the call stops them.
+#[derive(Clone, Default)]
+struct Listening(Arc<Mutex<HashMap<TrackSid, JoinHandle<()>>>>);
+
+impl Listening {
     fn listen(&self, track: &RemoteAudioTrack, identity: String, hear: Hear) {
         let ear = headless::listen(track.rtc_track(), identity, hear);
-        self.listening
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(ear);
+        if let Some(before) = self.lock().insert(track.sid(), ear) {
+            before.abort();
+        }
+    }
+
+    /// The track is gone. The next voice may get its place in the connection, and what's
+    /// still listening there would hear that one under the wrong name.
+    fn stop(&self, track: &TrackSid) {
+        if let Some(ear) = self.lock().remove(track) {
+            ear.abort();
+        }
+    }
+
+    fn stop_all(&self) {
+        self.lock().drain().for_each(|(_, ear)| ear.abort());
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<TrackSid, JoinHandle<()>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -822,7 +833,12 @@ async fn follow(
                 publication,
                 participant,
                 ..
-            } => watchers.unsubscribed(&publication, &participant),
+            } => {
+                watchers.unsubscribed(&publication, &participant);
+                if let Some(ears) = &hearing.ears {
+                    ears.listening.stop(&publication.sid());
+                }
+            }
             RoomEvent::TrackUnpublished {
                 publication,
                 participant,
@@ -860,7 +876,7 @@ async fn follow(
                         } else {
                             hear
                         };
-                        ears.listen(&track, identity, hear);
+                        ears.listening.listen(&track, identity, hear);
                     }
                 }
             }
@@ -915,7 +931,7 @@ async fn follow(
                 }
                 // First, so the call is never said to be back with you in it when you aren't.
                 microphone.reconnected(&room, &events);
-                ask_again(&room);
+                watchers.ask_again(&room);
                 hearing.direct.reconnected(&present(&room));
                 events.send(CallEvent::Reconnected);
                 let lost: Vec<_> = sent.iter().filter(|sent| sent.is_lost(&room)).collect();
@@ -1099,6 +1115,8 @@ fn without(message: &str, secret: &str) -> String {
 }
 
 #[cfg(test)]
+mod camera_layer_tests;
+#[cfg(test)]
 mod fresh_start_tests;
 #[cfg(test)]
 mod held_rights_tests;
@@ -1112,6 +1130,8 @@ mod receiving_tests;
 pub(crate) mod reconnect_tests;
 #[cfg(test)]
 mod relay;
+#[cfg(test)]
+mod reused_place_tests;
 #[cfg(test)]
 mod share_sound_tests;
 #[cfg(test)]

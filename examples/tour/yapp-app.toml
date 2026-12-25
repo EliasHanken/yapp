@@ -1,0 +1,15 @@
+# Tour's manifest. Install it with `yapp-cli app install "<workspace>"` from this folder; see
+# README.md.
+manifest = 1
+id = "dev.yapp.tour"
+name = "Tour"
+version = "0.1.0"
+description = "A list of things to try, ticked when somebody did them."
+host_api = "^1"
+scopes = ["commands", "members:read", "messages:read", "widgets"]
+events = ["message.created", "reaction.added"]
+
+[[widgets]]
+id = "start"
+slot = "channel.panel"
+title = "Start here"

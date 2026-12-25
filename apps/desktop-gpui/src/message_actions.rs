@@ -200,6 +200,7 @@ mod tests {
             image: None,
             sticker,
             voice: None,
+            video: None,
         };
         let sticker = MessageView {
             attachments: vec![file(true)],

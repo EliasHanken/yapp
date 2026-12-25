@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use reqwest::header::RETRY_AFTER;
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 use yapp_domain::UserId;
+use yapp_protocol::gateway::{ClientFrame, Hello};
 use yapp_protocol::http::{ErrorBody, LoginRequest, LoginResponse, RegisterRequest};
 use yapp_protocol::invite::is_loopback;
-use yapp_protocol::version::{FEATURES_HEADER, app_features};
+use yapp_protocol::version::{FEATURES_HEADER, PROTOCOL_VERSION, app_features};
 
 /// How often one request waits out a limit before giving up. People's limits are the
 /// ones everyone has: the lab doesn't lift them, it takes its time.
@@ -96,11 +97,30 @@ impl Api {
         path: &[&str],
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
+        let url = self.url(path)?;
+        let with_body = |req: RequestBuilder| match body {
+            Some(body) => req.json(body),
+            None => req,
+        };
+        self.send_with(token, method, url, with_body).await
+    }
+
+    fn url(&self, path: &[&str]) -> Result<Url> {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .map_err(|()| anyhow!("{} has no paths", self.base))?
             .pop_if_empty()
             .extend(path);
+        Ok(url)
+    }
+
+    async fn send_with(
+        &self,
+        token: Option<&str>,
+        method: Method,
+        url: Url,
+        with_body: impl Fn(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Response> {
         for _ in 0..TRIES {
             let mut req = self
                 .http
@@ -109,9 +129,7 @@ impl Api {
             if let Some(token) = token {
                 req = req.bearer_auth(token);
             }
-            if let Some(body) = body {
-                req = req.json(body);
-            }
+            req = with_body(req);
             let answer = req.send().await?;
             if answer.status() != StatusCode::TOO_MANY_REQUESTS {
                 return refused(answer, &method, &url).await;
@@ -162,6 +180,39 @@ impl Session {
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
         self.api.send(Some(&self.token), method, path, body).await
+    }
+}
+
+impl Session {
+    /// Send `file` as it is, with `query` in the address.
+    pub(crate) async fn upload(
+        &self,
+        path: &[&str],
+        query: &[(&str, &String)],
+        file: &'static [u8],
+    ) -> Result<()> {
+        let mut url = self.api.url(path)?;
+        url.query_pairs_mut().extend_pairs(query);
+        let token = Some(self.token.as_str());
+        let sent = self
+            .api
+            .send_with(token, Method::POST, url, |req| req.body(file));
+        sent.await.map(drop)
+    }
+
+    /// Where a gateway connection of this person goes, and what it says first: that it
+    /// understands `features`.
+    pub fn hello(&self, features: &[&str]) -> Result<(String, String)> {
+        let base = self.api.base.as_str().trim_end_matches('/');
+        let gateway = format!("{}/v1/gateway", base.replacen("http", "ws", 1));
+        let hello = ClientFrame::Hello(Hello {
+            protocol: PROTOCOL_VERSION,
+            token: self.token.clone(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            resume: Default::default(),
+            revisions: Default::default(),
+        });
+        Ok((gateway, serde_json::to_string(&hello)?))
     }
 }
 

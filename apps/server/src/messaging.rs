@@ -196,7 +196,10 @@ macro_rules! select_messages {
              'size', a.size, 'content_type', a.content_type, 'image', CASE WHEN a.width IS NULL \
              THEN NULL ELSE json_build_object('width', a.width, 'height', a.height) END, \
              'sticker', a.sticker, 'voice', CASE WHEN a.voice_ms IS NULL THEN NULL ELSE \
-             json_build_object('duration_ms', a.voice_ms, 'waveform', a.voice_waveform) END) \
+             json_build_object('duration_ms', a.voice_ms, 'waveform', a.voice_waveform) END, \
+             'video', CASE WHEN a.video_ms IS NULL THEN NULL ELSE \
+             json_build_object('duration_ms', a.video_ms, 'width', a.video_width, \
+             'height', a.video_height, 'codec', a.video_codec) END) \
              ORDER BY a.position) FROM attachments a WHERE a.message_id = m.id), '[]') AS attachments, \
          m.reply_to, r.seq AS reply_to_seq, m.gif, m.call, r.thread_seq AS reply_to_thread_seq, \
          m.thread_root, m.thread_seq, m.components, m.silent, \

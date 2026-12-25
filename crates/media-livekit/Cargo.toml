@@ -14,6 +14,9 @@ yapp-client-core = { path = "../client-core" }
 yapp-protocol = { path = "../protocol" }
 # Voice messages' files (src/clips/).
 yapp-ogg-opus = { path = "../ogg-opus" }
+# Videos are written again before the system reads them (src/videos/), to a file of its own.
+yapp-video-file = { path = "../video-file" }
+tempfile = "3"
 # Pinned exactly: the SDK is pre-1.0 and its API moves between minor versions
 # (docs/research/livekit-spike.md). It links LiveKit's prebuilt libwebrtc; see
 # scripts/libwebrtc.sh for how that is fetched and checked.
@@ -67,10 +70,14 @@ dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSProcessInfo", "NSObject", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGWindow", "CGDirectDisplay", "CGColorSpace"] }
-objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMBase", "CMFormatDescription", "objc2-core-audio-types", "objc2-core-video"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMTimeRange", "CMBase", "CMFormatDescription", "objc2-core-audio-types", "objc2-core-video"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
-# Camera capture on macOS (src/capture/mac_camera.rs), the same objc2 family.
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVError", "AVMediaFormat"] }
+# Camera capture (src/capture/mac_camera.rs) and playing videos (src/videos/mac.rs) on
+# macOS, the same objc2 family.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVError", "AVMediaFormat", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "AVVideoComposition", "AVVideoSettings", "objc2-core-foundation"] }
+# The names of a video's sound settings (src/videos/mac.rs); already in the app through the
+# line above.
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSettings"] }
 # The outputs' formats, read from CoreAudio (src/playout/mac.rs). Already in the app
 # through cpal, with these features: nothing new is built or linked.
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
@@ -95,6 +102,7 @@ testing = []
 yapp-server = { path = "../../apps/server", features = ["testing"] }
 yapp-domain = { path = "../domain" }
 yapp-terminal = { path = "../terminal" }
+yapp-video-file = { path = "../video-file", features = ["samples"] }
 anyhow = "1"
 # To read what a token of LiveKit's says, as the server does.
 base64 = "0.23"
@@ -108,7 +116,6 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
-tempfile = "3"
 time = "0.3"
 tokio = { version = "1", features = ["full", "test-util"] }
 
