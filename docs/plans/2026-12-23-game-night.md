@@ -93,7 +93,7 @@ keeps others from playing, or the scores tell what happens in a private channel.
 | A rematch needs both | Nobody is put in a game they didn't ask for | One press more |
 | Running out of time loses only once each made two moves | Nobody wins by asking someone who walked away | |
 | Time counts from when the message shows it, and starts over after a restart | Our slowness is never the player's | After a restart people have seen the question before |
-| 128 questions of our own | No other company's words, and only facts that are well known and stay true | Not looked up one by one: a wrong one is fixed when someone finds it. A group that plays 25 quizzes meets them again |
+| 148 questions of our own | No other company's words, and only facts that are well known and stay true | The first 128 were not looked up one by one: a wrong one is fixed when someone finds it. A group that plays 29 quizzes meets them again |
 
 ## How it works
 
