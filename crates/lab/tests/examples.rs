@@ -349,6 +349,121 @@ impl Shown<'_> {
     }
 }
 
+/// Somebody's app looking at a live sheet of a panel.
+#[cfg(unix)]
+struct Looking {
+    http: reqwest::Client,
+    address: String,
+    token: String,
+    /// The run and the number of the last line it has.
+    has: Option<(u64, u64)>,
+    lines: Vec<yapp_protocol::lines::Line>,
+}
+
+#[cfg(unix)]
+impl Shown<'_> {
+    /// `me` turns to the live sheet `sheet`. The lab's own people don't follow live lines
+    /// before the app does, so this one says by itself that it can.
+    fn looks(&self, me: &Session, sheet: &str) -> Looking {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (_, hello) = me.hello(&[]).unwrap();
+        let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
+        let (address, channel, app) = (&self.place.address, &self.channel, self.app);
+        let panel = self.panel;
+        Looking {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            address: format!("{address}/v1/channels/{channel}/panels/{app}/{panel}/lines/{sheet}"),
+            token: hello["token"].as_str().unwrap().to_owned(),
+            has: None,
+            lines: Vec::new(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Looking {
+    /// Ask for what's new, as an app does.
+    async fn asks(&mut self) -> yapp_protocol::live_lines::LinesAnswer {
+        use yapp_protocol::live_lines::LinesAnswer;
+        let mut ask = (self.http.get(&self.address))
+            .bearer_auth(&self.token)
+            .header(yapp_protocol::version::FEATURES_HEADER, "lines.live.v1");
+        if let Some((run, after)) = self.has {
+            ask = ask.query(&[("run", run), ("after", after)]);
+        }
+        let answer = ask.send().await.unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+        let answer: LinesAnswer = answer.json().await.unwrap();
+        if let LinesAnswer::Live { run, parts, .. } = &answer {
+            if self.has.is_some_and(|(has, _)| has != *run) {
+                self.lines.clear();
+            }
+            let mut after = self.has.filter(|(has, _)| has == run).map_or(0, |has| has.1);
+            for part in parts {
+                self.lines.extend(part.lines.iter().cloned());
+                after = part.first + part.lines.len() as u64 - 1;
+            }
+            self.has = Some((*run, after));
+        }
+        answer
+    }
+
+    /// Wait for a line with `words` in it.
+    async fn reads(&mut self, words: &str) -> yapp_protocol::lines::Line {
+        let wait = async {
+            loop {
+                self.asks().await;
+                let found = self.lines.iter().find(|line| line.words().contains(words));
+                if let Some(line) = found {
+                    return line.clone();
+                }
+                // Somebody may ask twice a second.
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+        };
+        let came = tokio::time::timeout(SOON, wait).await;
+        let read: Vec<String> = self.lines.iter().map(|line| line.words()).collect();
+        came.unwrap_or_else(|_| panic!("never {words:?}: {read:#?}"))
+    }
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_games_log_comes_live_while_somebody_looks(pool: PgPool) {
+    use yapp_protocol::lines::LineMark;
+    use yapp_protocol::live_lines::LinesAnswer;
+    let place = place(&pool, "northside").await;
+    let northside = Northside::start().await;
+    let manifest = include_str!("../../../examples/minecraft/yapp-app.toml");
+    let (id, client) = place.install(manifest).await;
+    let settings = northside.settings(include_str!("../../../examples/minecraft/minecraft.toml"));
+    let bot = yapp_minecraft::bot(client, settings).await.unwrap();
+    let app = "dev.yapp.minecraft";
+    let game = place.run(id, app, bot, "server-room", "server").await;
+    let (mira, bo) = (place.person("mira").await, place.person("bo").await);
+    game.has(&mira, r#""live":true"#).await;
+
+    // Mira manages channels: the log is hers to read, and the bot begins when she looks.
+    let mut log = game.looks(&mira, "log");
+    let first = log.asks().await;
+    let LinesAnswer::Live { watching, .. } = first else {
+        panic!("{first:?}")
+    };
+    assert_eq!(watching, [mira.user]);
+    log.reads("[Server/INFO]:").await;
+    // Nobody opened it to the channel: Bo reads the room, and not the log.
+    assert_eq!(game.looks(&bo, "log").asks().await, LinesAnswer::NotForYou);
+
+    // What's written from now on comes too, and what went wrong is marked.
+    northside.does(&["break", "memory"]).await;
+    let fell = log.reads("Out of memory").await;
+    assert_eq!(fell.mark, Some(LineMark::Bad));
+    // Nothing of it is on the page, which is kept.
+    let page = ["v1", "channels", &game.channel, "panels", &id.to_string(), "server"];
+    let page: serde_json::Value = mira.get(&page).await.unwrap();
+    assert!(!page.to_string().contains("[Server/"), "{page:#}");
+}
+
 #[cfg(unix)]
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPool) {

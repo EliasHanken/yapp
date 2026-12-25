@@ -128,6 +128,60 @@ async fn a_server_from_before_lines_gets_the_rest_of_the_page() {
 }
 
 #[tokio::test]
+async fn a_server_from_before_live_lines_gets_the_page_without_those_sheets() {
+    let set = json!({ "rev": 7, "changed": true });
+    let page = |sheets: &[Sheet]| PanelPage::new().heading("Server").lines(sheets.to_vec());
+    let (live, kept) = (
+        Sheet::live("log", "Game log"),
+        Sheet::new("config", "Config").lines(["seats = 8"]),
+    );
+    let sheets = |request: &str| -> Vec<Value> {
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        let blocks = body["content"].as_array().unwrap().iter();
+        let lines = blocks.filter(|b| b["type"] == "lines");
+        lines
+            .flat_map(|b| b["sheets"].as_array().unwrap().clone())
+            .map(|sheet| sheet["id"].clone())
+            .collect()
+    };
+    let (client, seen) = one_by_one(vec![
+        ("200 OK", me(json!(["panels.v1", "lines.v1"]))),
+        ("200 OK", set.clone()),
+        ("200 OK", me(json!(["panels.v1", "lines.v1"]))),
+        ("200 OK", set.clone()),
+        // Updated meanwhile.
+        ("200 OK", me(json!(["panels.v1", "lines.v1", "lines.live.v1"]))),
+        ("200 OK", set.clone()),
+        ("200 OK", set),
+    ])
+    .await;
+    let both = [live.clone(), kept];
+    for sheets in [&both[..], &[live], &both, &both] {
+        let set = client.set_panel(ChannelId::new(), "server", page(sheets));
+        set.await.unwrap();
+    }
+    let seen = seen.await.unwrap();
+    assert_eq!(sheets(&seen[1]), ["config"], "the sheet that's kept stays");
+    assert_eq!(sheets(&seen[3]), [] as [&str; 0], "no block without sheets");
+    assert_eq!(sheets(&seen[5]), ["log", "config"]);
+    assert_eq!(sheets(&seen[6]), ["log", "config"]);
+    assert!(seen[5].contains(r#"{"id":"log","title":"Game log","live":true}"#));
+}
+
+#[test]
+fn a_live_sheet_has_no_lines_on_the_page() {
+    let log = Sheet::live("log", "Game log");
+    assert_eq!(PanelPage::new().lines([log.clone()]).problems(), []);
+    let problems = PanelPage::new().lines([log.line("ready")]).problems();
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}")
+    };
+    assert_eq!(problem.at, "content[0].sheets[0].lines");
+    assert_eq!(problem.what, "Lines that come live don't stand on the page.");
+}
+
+#[tokio::test]
 async fn whats_wrong_with_a_page_reads_as_what_to_do() {
     // Found here: nothing listens there.
     let token = BotToken::new("yapp_b_panels-test").unwrap();

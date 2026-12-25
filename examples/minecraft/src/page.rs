@@ -2,13 +2,16 @@
 //! LINES GO HERE, THE CHART GOES HERE and THE MOVING BAR GOES HERE.
 
 use yapp_bot::types::{RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row};
+use yapp_bot::{PanelPage, Row, Sheet};
 use yapp_machine::Action;
 use yapp_machine::chat::listed;
 use yapp_machine::keeper::View;
 use yapp_machine::parts::{self, percent, size};
 use yapp_machine::state::{Program, State, What};
 use yapp_machine::watch::Trouble;
+
+/// The sheet with the game's log as it's written ([`crate::game_log`]).
+pub const LOG: &str = "log";
 
 /// From here on it's nearly full.
 const NEARLY_FULL: u64 = 90;
@@ -29,6 +32,8 @@ pub fn page(view: &View) -> PanelPage {
     }
     page = page.row(playing(game, open)).rows(backup(game));
     page = page.rows(memory(game)).row(disk(state));
+    // Only those who manage channels read it, until one of them opens it to the channel.
+    page = page.lines([Sheet::live(LOG, "Game log")]);
     if open.is_none() {
         page = buttons(page, game);
         page = parts::who_may_press(page, view);
@@ -252,7 +257,14 @@ mod tests {
         assert_eq!(buttons(&well)[0], restart);
         // What you press stands under everything it's about.
         let shown = all(&well);
-        let places = ["Playing now", "Last backup", "Memory", "Disk", "do:restart"];
+        let places = [
+            "Playing now",
+            "Last backup",
+            "Memory",
+            "Disk",
+            r#"{"id":"log","title":"Game log","live":true}"#,
+            "do:restart",
+        ];
         let places = places.map(|part| shown.find(part).unwrap());
         assert!(places.is_sorted(), "{shown}");
 
