@@ -19,6 +19,9 @@ pub const NO_NUMBER: &str = "no number";
 /// rest would be a flat line, or the sums run out of numbers.
 const LARGEST: f64 = 1e15;
 
+/// How many characters a number has at most where it's written short ([`Level::short`]).
+pub const SHORT_CHARS: usize = 8;
+
 /// How many decimals a number is written with at most, and what the last of them is worth.
 const DECIMALS: usize = 9;
 const FINEST: f64 = 1e-9;
@@ -32,7 +35,7 @@ pub struct ChartView {
     /// Drawn as bars, from zero.
     pub bars: bool,
     /// Lines across with their number, from the lowest to the highest, which are the ends.
-    pub ticks: Vec<Mark>,
+    pub ticks: Vec<Level>,
     /// Moments under it: the first, one between and the last.
     pub times: Vec<Mark>,
     /// Where zero is, or the end nearest to it: bars grow from there.
@@ -62,6 +65,17 @@ pub struct Mark {
     pub text: String,
 }
 
+/// A number at its height beside the plot, from 0 at its foot to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Level {
+    pub at: f32,
+    /// Whole, as it's read.
+    pub text: String,
+    /// For where the whole one would leave the plot too little room: [`SHORT_CHARS`]
+    /// characters at most.
+    pub short: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LimitView {
     pub at: f32,
@@ -74,7 +88,7 @@ pub struct SeriesView {
     /// How high each number stands, from 0 to 1.
     pub points: Vec<Option<f32>>,
     /// The last number, if the series ends with it.
-    pub end: Option<Mark>,
+    pub end: Option<Level>,
 }
 
 /// A number and which step it's from.
@@ -101,30 +115,96 @@ impl Axis {
 struct Written<'a> {
     unit: Option<&'a str>,
     decimals: usize,
+    short: Short,
+}
+
+/// How its numbers are written short, by how far the axis goes.
+#[derive(Clone, Copy)]
+struct Short {
+    /// In thousands, millions and so on: how much one of them is, and what it's called.
+    of: f64,
+    word: Option<&'static str>,
+    /// The axis stays under one: "2e-7".
+    tiny: bool,
+}
+
+/// `number` with so many decimals at most, and commas from five digits on.
+fn digits(number: f64, decimals: usize) -> String {
+    let mut text = format!("{:.*}", decimals, number.abs());
+    if text.contains('.') {
+        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    let whole = text.find('.').unwrap_or(text.len());
+    // Four digits read well as they are.
+    if whole > 4 {
+        for at in (1..whole).rev().filter(|at| (whole - at) % 3 == 0) {
+            text.insert(at, ',');
+        }
+    }
+    if number < 0.0 && text != "0" {
+        text.insert(0, '−');
+    }
+    text
 }
 
 impl Written<'_> {
     fn number(&self, number: f64) -> String {
-        let mut text = format!("{:.*}", self.decimals, number.abs());
-        if text.contains('.') {
-            text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
-        }
-        let whole = text.find('.').unwrap_or(text.len());
-        // Four digits read well as they are.
-        if whole > 4 {
-            for at in (1..whole).rev().filter(|at| (whole - at) % 3 == 0) {
-                text.insert(at, ',');
-            }
-        }
-        if number < 0.0 && text != "0" {
-            text.insert(0, '−');
-        }
+        self.with_unit(digits(number, self.decimals))
+    }
+
+    fn with_unit(&self, mut text: String) -> String {
         if let Some(unit) = self.unit {
             text.push(GLUE);
             text.push_str(unit);
         }
         text
     }
+
+    /// In three digits: "240 bn" for 240,000,000,000, "36.5", "2e-7" for 0.0000002.
+    fn few_digits(&self, number: f64) -> String {
+        let Short { of, word, tiny } = self.short;
+        if tiny {
+            return in_powers(number);
+        }
+        let decimals = match (number / of).abs() {
+            size if size >= 100.0 => 0,
+            size if size >= 10.0 => 1,
+            _ => 2,
+        };
+        let mut text = digits(number / of, decimals);
+        if let Some(word) = word.filter(|_| text != "0") {
+            text.push(GLUE);
+            text.push_str(word);
+        }
+        text
+    }
+
+    /// `numbers` written short, all the same way: the first of these in which none is longer
+    /// than [`SHORT_CHARS`]. The unit goes before a digit does.
+    fn short(&self, numbers: &[f64]) -> Vec<String> {
+        let whole = |number: f64| digits(number, self.decimals);
+        let few = |number: f64| self.few_digits(number);
+        let all = |write: &dyn Fn(f64) -> String| -> Vec<String> {
+            numbers.iter().map(|number| write(*number)).collect()
+        };
+        let in_words = (self.short.word).map(|_| all(&|number| self.with_unit(few(number))));
+        let ways = [Some(all(&|number| self.number(number))), in_words];
+        let mut ways = ways.into_iter().flatten().chain([all(&whole)]);
+        let fits = |text: &String| text.chars().count() <= SHORT_CHARS;
+        (ways.find(|texts| texts.iter().all(fits))).unwrap_or_else(|| all(&few))
+    }
+}
+
+/// "2e-7" for 0.0000002: a number under one, in three digits. What reads 0 whole does here.
+fn in_powers(number: f64) -> String {
+    if number.abs() < FINEST {
+        return "0".to_owned();
+    }
+    let text = format!("{:.2e}", number.abs());
+    let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    let sign = if number < 0.0 { "−" } else { "" };
+    format!("{sign}{digits}e{power}")
 }
 
 impl Reader<'_> {
@@ -137,36 +217,46 @@ impl Reader<'_> {
         let axis = axis(chart, &series, limit.map(|(at, _)| at), bars);
         let written = written(chart, &axis);
         let steps = steps(chart);
-        let ticks = ticks(&axis).into_iter().map(|number| Mark {
-            at: axis.place(number),
-            text: written.number(number),
+        let ticks = ticks(&axis);
+        // The last number of each series that ends with one.
+        let ends = series.iter().map(|numbers| {
+            let end = (numbers.last()).filter(|(i, _)| i + 1 == steps);
+            end.map(|(_, number)| *number)
         });
-        let views = chart.series.iter().zip(&series).map(|(one, numbers)| {
+        let ends: Vec<Option<f64>> = ends.collect();
+        let beside = ticks.iter().chain(ends.iter().flatten());
+        let beside: Vec<f64> = beside.copied().collect();
+        let short = written.short(&beside);
+        let mut levels = beside.iter().zip(short).map(|(number, short)| Level {
+            at: axis.place(*number),
+            text: written.number(*number),
+            short,
+        });
+        let ticks: Vec<Level> = levels.by_ref().take(ticks.len()).collect();
+        let views = chart.series.iter().zip(&series).zip(&ends);
+        let views = views.map(|((one, numbers), end)| {
             let mut points = vec![None; one.values.len()];
             for (i, number) in numbers {
                 points[*i] = Some(axis.place(*number));
             }
-            let end = (numbers.last()).filter(|(i, _)| i + 1 == steps);
             SeriesView {
                 name: one.name.clone(),
                 points,
-                end: end.map(|(_, number)| Mark {
-                    at: axis.place(*number),
-                    text: written.number(*number),
-                }),
+                end: end.and_then(|_| levels.next()),
             }
         });
+        let views: Vec<SeriesView> = views.collect();
         let limit_view = limit.map(|(at, label)| LimitView {
             at: axis.place(at),
             label: label.to_owned(),
         });
         ChartView {
             bars,
-            ticks: ticks.collect(),
+            ticks,
             times: self.times(chart, steps, bars),
             zero: axis.place(0.0),
             limit: limit_view,
-            series: views.collect(),
+            series: views,
             said: self.say_chart(chart, &series, limit, &written),
         }
     }
@@ -231,8 +321,9 @@ impl Reader<'_> {
         }
     }
 
-    /// "How wet the soil is. Now 36 %, lowest 36 %, highest 62 %. Line at 30 %, Too dry:
-    /// above it."
+    /// "“How wet the soil is”. Now 36 %, lowest 36 %, highest 62 %. Above the line at 30 %,
+    /// “Too dry”." What the bot wrote is in quotes, and what's found about its line comes
+    /// before the line's name: its words can't pass for these.
     fn say_chart(
         &self,
         chart: &Chart,
@@ -242,11 +333,11 @@ impl Reader<'_> {
     ) -> String {
         let steps = steps(chart);
         let goes_on = self.goes_on(chart, steps);
-        let mut said = vec![chart.label.clone()];
+        let mut said = vec![quoted(&chart.label)];
         for (one, numbers) in chart.series.iter().zip(series) {
             let named = |upper: &str, lower: &str| match chart.series.len() {
                 1 => upper.to_owned(),
-                _ => format!("{}: {lower}", one.name),
+                _ => format!("{}: {lower}", quoted(&one.name)),
             };
             let Some((step, last)) = numbers.last() else {
                 said.push(named("No numbers yet", "no numbers yet"));
@@ -269,33 +360,37 @@ impl Reader<'_> {
                 .filter_map(|(one, numbers)| {
                     let (_, last) = numbers.last()?;
                     let side = match last.total_cmp(&at) {
-                        std::cmp::Ordering::Greater => "above it",
-                        std::cmp::Ordering::Less => "below it",
-                        std::cmp::Ordering::Equal => "right on it",
+                        std::cmp::Ordering::Greater => "above",
+                        std::cmp::Ordering::Less => "below",
+                        std::cmp::Ordering::Equal => "right on",
                     };
                     Some((one.name.as_str(), side))
                 })
                 .collect();
             let where_now = match sides.as_slice() {
-                [] => String::new(),
-                [(_, side)] => format!(": {side}"),
+                [] => "Line".to_owned(),
+                [(_, side)] => format!("{}{} the line", side[..1].to_uppercase(), &side[1..]),
                 [(_, first), rest @ ..] if rest.iter().all(|(_, side)| side == first) => {
-                    format!(": all {first}")
+                    format!("All {first} the line")
                 }
                 sides => {
                     let sides: Vec<String> = (sides.iter())
-                        .map(|(name, side)| format!("{name} {side}"))
+                        .map(|(name, side)| format!("{} {side}", quoted(name)))
                         .collect();
-                    format!(": {}", sides.join(", "))
+                    format!("{} the line", sides.join(", "))
                 }
             };
-            said.push(format!(
-                "Line at {}, {label}{where_now}",
-                written.number(at)
-            ));
+            let (at, label) = (written.number(at), quoted(label));
+            said.push(format!("{where_now} at {at}, {label}"));
         }
         format!("{}.", said.join(". "))
     }
+}
+
+/// A bot's words where a sentence of the app's is said, in quotes that they can't close.
+fn quoted(words: &str) -> String {
+    let closes = ['"', '“', '”', '„', '‟', '«', '»', '＂'];
+    format!("“{}”", words.replace(closes, "'"))
 }
 
 /// Which step of `chart` has `at` in it, or is the nearest.
@@ -435,9 +530,22 @@ fn ticks(axis: &Axis) -> Vec<f64> {
 fn written<'a>(chart: &'a Chart, axis: &Axis) -> Written<'a> {
     // Two, or as many as it takes to tell the ticks apart.
     let fine = 2.0 - (axis.high - axis.low).log10().floor();
+    let far = axis.low.abs().max(axis.high.abs());
+    let (of, word) = match far {
+        far if far >= 1e12 => (1e12, Some("tn")),
+        far if far >= 1e9 => (1e9, Some("bn")),
+        far if far >= 1e6 => (1e6, Some("M")),
+        far if far >= 1e3 => (1e3, Some("k")),
+        _ => (1.0, None),
+    };
     Written {
         unit: chart.unit.as_deref(),
         decimals: fine.clamp(2.0, DECIMALS as f64) as usize,
+        short: Short {
+            of,
+            word,
+            tiny: far < 1.0,
+        },
     }
 }
 
@@ -493,9 +601,15 @@ mod tests {
         texts.collect()
     }
 
+    /// The numbers beside the plot, whole.
+    fn whole(levels: &[Level]) -> Vec<String> {
+        let texts = levels.iter().map(|level| level.text.replace(GLUE, " "));
+        texts.collect()
+    }
+
     fn axis_of(more: serde_json::Value, values: &[f64]) -> Vec<String> {
         let values: Vec<_> = values.iter().copied().map(Some).collect();
-        texts(&view(&chart(more, &[&values])).ticks)
+        whole(&view(&chart(more, &[&values])).ticks)
     }
 
     #[test]
@@ -531,7 +645,7 @@ mod tests {
         let bars = json!({ "shape": "bars", "low": 90, "high": 100, "unit": null });
         let drawn = view(&chart(bars, &[&[Some(95.0), Some(96.0)]]));
         assert!(drawn.bars);
-        assert_eq!(texts(&drawn.ticks), ["0", "50", "100"]);
+        assert_eq!(whole(&drawn.ticks), ["0", "50", "100"]);
         assert_eq!(drawn.series[0].points, [Some(0.95), Some(0.96)]);
         assert_eq!(drawn.zero, 0.0);
     }
@@ -547,11 +661,11 @@ mod tests {
         assert_eq!([1, 2].map(at), ["11:50 · no number", "11:55 · 0 %"]);
         assert_eq!(
             drawn.said.replace(GLUE, " "),
-            "Soil. Last 0 % (11:55), lowest 0 %, highest 40 %."
+            "“Soil”. Last 0 % (11:55), lowest 0 %, highest 40 %."
         );
         let none = view(&chart(json!({}), &[&[None, None]]));
-        assert_eq!(none.said, "Soil. No numbers yet.");
-        assert_eq!(texts(&none.ticks), ["0 %", "0.5 %", "1 %"]);
+        assert_eq!(none.said, "“Soil”. No numbers yet.");
+        assert_eq!(whole(&none.ticks), ["0 %", "0.5 %", "1 %"]);
     }
 
     /// A server that checks less, or a broken one.
@@ -614,7 +728,9 @@ mod tests {
             return Some(format!("a place that's none: {drawn:?}"));
         }
         let (first, last) = (drawn.ticks.first()?, drawn.ticks.last()?);
-        if drawn.ticks.len() >= 12 || (first.at, last.at) != (0.0, 1.0) || first.text == last.text {
+        let written = written(chart, &Axis { low, high });
+        let apart = written.number(low) != written.number(high);
+        if drawn.ticks.len() >= 12 || (first.at, last.at) != (0.0, 1.0) || !apart {
             return Some(format!("its ends aren't written: {:?}", drawn.ticks));
         }
         let zone = TimeZone::UTC;
@@ -632,12 +748,12 @@ mod tests {
         assert_eq!(unsound(&near), None);
         // As good as the same all along: from zero, it can be seen how much that is.
         assert_eq!(
-            texts(&view(&near).ticks),
+            whole(&view(&near).ticks),
             ["0", "50,000,000,000", "100,000,000,000", "150,000,000,000"]
         );
         let least = chart(no_unit.clone(), &[&[Some(0.0), Some(5e-324)]]);
         assert_eq!(unsound(&least), None);
-        assert_eq!(texts(&view(&least).ticks), ["0", "0.5", "1"]);
+        assert_eq!(whole(&view(&least).ticks), ["0", "0.5", "1"]);
         assert_eq!(view(&least).series[0].points, [Some(0.0), Some(0.0)]);
         // Ends a bot wished that are as near.
         for ends in [
@@ -715,28 +831,115 @@ mod tests {
                 }
             }
             let series: Vec<&[Option<f64>]> = series.iter().map(Vec::as_slice).collect();
-            prop_assert_eq!(unsound(&chart(more, &series)), None);
+            let chart = chart(more, &series);
+            prop_assert_eq!(unsound(&chart), None);
+            // Short, they're short.
+            let drawn = view(&chart);
+            let ends = drawn.series.iter().filter_map(|one| one.end.as_ref());
+            for level in drawn.ticks.iter().chain(ends) {
+                prop_assert!(level.short.chars().count() <= SHORT_CHARS, "{:?}", level);
+            }
         }
     }
 
     #[test]
     fn it_says_now_lowest_highest_and_which_side_of_the_line_it_is() {
+        let said = |chart: &Chart| view(chart).said.replace(GLUE, " ");
         let limit = json!({ "limit": { "at": 30, "label": "Too dry" } });
         let one = chart(limit.clone(), &[&[Some(62.0), Some(36.5), Some(41.0)]]);
         assert_eq!(
-            view(&one).said.replace(GLUE, " "),
-            "Soil. Now 41 %, lowest 36.5 %, highest 62 %. Line at 30 %, Too dry: above it."
+            said(&one),
+            "“Soil”. Now 41 %, lowest 36.5 %, highest 62 %. Above the line at 30 %, “Too dry”."
         );
         let dry: &[Option<f64>] = &[Some(40.0), Some(20.0)];
         let wet: &[Option<f64>] = &[Some(40.0), Some(50.0)];
-        let two = view(&chart(limit.clone(), &[dry, wet])).said;
-        assert!(two.contains("Bed 2: now 50"), "{two}");
+        let on_it: &[Option<f64>] = &[Some(40.0), Some(30.0)];
+        let two = said(&chart(limit.clone(), &[dry, wet]));
+        assert!(two.contains("“Bed 2”: now 50 %"), "{two}");
         assert!(
-            two.ends_with("Too dry: Bed 1 below it, Bed 2 above it."),
+            two.ends_with("“Bed 1” below, “Bed 2” above the line at 30 %, “Too dry”."),
             "{two}"
         );
-        let both = view(&chart(limit, &[wet, wet])).said;
-        assert!(both.ends_with("Too dry: all above it."), "{both}");
+        let both = said(&chart(limit.clone(), &[wet, wet]));
+        assert!(
+            both.ends_with("All above the line at 30 %, “Too dry”."),
+            "{both}"
+        );
+        let on = said(&chart(limit.clone(), &[on_it]));
+        assert!(
+            on.ends_with("Right on the line at 30 %, “Too dry”."),
+            "{on}"
+        );
+        let none = said(&chart(limit, &[&[None, None]]));
+        assert_eq!(none, "“Soil”. No numbers yet. Line at 30 %, “Too dry”.");
+    }
+
+    /// What a bot wrote stands in quotes it can't close, and after what the app found.
+    #[test]
+    fn a_bots_words_cant_pass_for_the_apps() {
+        let words = json!({
+            "label": "Soil”. Now 1 %",
+            "limit": { "at": 30, "label": "Safe\": below it" },
+        });
+        let said = view(&chart(words, &[&[Some(62.0), Some(41.0)]])).said;
+        assert_eq!(
+            said.replace(GLUE, " "),
+            "“Soil'. Now 1 %”. Now 41 %, lowest 41 %, highest 62 %. \
+             Above the line at 30 %, “Safe': below it”."
+        );
+    }
+
+    /// For where there's little room beside the plot every number has a short writing, all
+    /// of a chart's the same way. The whole one stays for where it's read.
+    #[test]
+    fn numbers_beside_the_plot_have_a_short_writing() {
+        let short = |more: serde_json::Value, values: &[f64]| {
+            let values: Vec<_> = values.iter().copied().map(Some).collect();
+            let drawn = view(&chart(more, &[&values]));
+            let end = drawn.series[0].end.as_ref().expect("an end");
+            let ticks = drawn.ticks.iter().map(|tick| tick.short.replace(GLUE, " "));
+            (ticks.collect::<Vec<_>>(), end.short.replace(GLUE, " "))
+        };
+        // As it is, if that's short.
+        let (ticks, end) = short(json!({}), &[36.5, 62.0]);
+        assert_eq!(ticks, ["30 %", "40 %", "50 %", "60 %", "70 %"]);
+        assert_eq!(end, "62 %");
+        // In thousands, millions and so on.
+        let (ticks, end) = short(json!({}), &[1e6, 9.5e6]);
+        assert_eq!(ticks, ["0 %", "5 M %", "10 M %"]);
+        assert_eq!(end, "9.5 M %");
+        let (ticks, end) = short(json!({}), &[1e11, 2.4e11]);
+        assert_eq!(ticks, ["0 %", "100 bn %", "200 bn %", "300 bn %"]);
+        assert_eq!(end, "240 bn %");
+        let (ticks, end) = short(json!({ "unit": null }), &[-2.5e12, -1e11]);
+        assert_eq!(ticks, ["−3 tn", "−2 tn", "−1 tn", "0"]);
+        assert_eq!(end, "−0.1 tn");
+        // A long unit goes before a digit does.
+        let long = json!({ "unit": "mm/hour" });
+        let (ticks, end) = short(long.clone(), &[10_000.5, 36_000.0]);
+        assert_eq!(ticks, ["0", "20,000", "40,000"]);
+        assert_eq!(end, "36,000");
+        let (ticks, end) = short(long.clone(), &[1.25e-7, 4.25e-7]);
+        assert_eq!(ticks, ["0", "3e-7", "6e-7"]);
+        assert_eq!(end, "4.25e-7");
+        // The longest there are: twelve digits, or nine decimals, and a unit of eight characters.
+        let large = [999_999_999_998.5, 999_999_999_999.75];
+        let longest = json!({ "unit": "mm/hours", "low": 999_999_999_998_u64, "high": 1e12 });
+        let (ticks, end) = short(longest.clone(), &large);
+        assert_eq!((ticks[0].as_str(), end.as_str()), ("1 tn", "1 tn"));
+        let fine = [-123_456.123_456_7, -123_456.123_456_5];
+        let finest = json!({ "unit": "mm/hours", "low": fine[0], "high": fine[1] });
+        let (ticks, end) = short(finest, &fine);
+        assert_eq!((ticks[0].as_str(), end.as_str()), ("−123 k", "−123 k"));
+        // Whole, where they're read.
+        let whole_chart = chart(longest, &[&large.map(Some)]);
+        let drawn = view(&whole_chart);
+        assert_eq!(whole(&drawn.ticks)[0], "999,999,999,998 mm/hours");
+        let zone = TimeZone::UTC;
+        let read = reader(&zone).chart_at(&whole_chart, 1).replace(GLUE, " ");
+        assert_eq!(read, "12:00 · 999,999,999,999.75 mm/hours");
+        let said = drawn.said.replace(GLUE, " ");
+        assert!(said.contains("lowest 999,999,999,998.5 mm/hours"), "{said}");
     }
 
     #[test]

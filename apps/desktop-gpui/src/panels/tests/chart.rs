@@ -3,7 +3,7 @@
 
 use gpui::{Modifiers, point};
 use time::Duration as Span;
-use yapp_client_core::chart::{ChartView, LimitView, Mark, SeriesView};
+use yapp_client_core::chart::{ChartView, Level, LimitView, Mark, SeriesView};
 use yapp_protocol::chart::{Chart, ChartLimit, ChartShape, Series};
 
 use super::super::chart::step_under;
@@ -68,8 +68,8 @@ fn reads(o: &mut Opened<'_>) -> bool {
 fn it_says_now_lowest_highest_and_where_the_limit_is(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![soil(&[("Bed 1", BED)])]);
     let said = said(&mut o).join("\n").replace('\u{a0}', " ");
-    let all = "How wet the soil is. Now 36 %, lowest 36 %, highest 62 %. \
-               Line at 30 %, Too dry below 30 %: above it.";
+    let all = "“How wet the soil is”. Now 36 %, lowest 36 %, highest 62 %. \
+               Above the line at 30 %, “Too dry below 30 %”.";
     assert!(said.contains(all), "{said}");
 }
 
@@ -212,6 +212,53 @@ fn the_longest_words_stay_inside_the_page(cx: &mut TestAppContext) {
     }
 }
 
+/// Numbers as long as there are, with the longest unit, in the smallest window: the plot keeps
+/// its room, and what stands beside it is all there. With room for them they're whole.
+#[gpui::test]
+fn long_numbers_leave_the_plot_its_room(cx: &mut TestAppContext) {
+    let long = |unit: &str, low: f64, high: f64| {
+        let number = |n: f64| serde_json::Number::from_f64(n);
+        let mut chart = soil(&[("Bed 1", &[])]);
+        chart.unit = Some(unit.into());
+        (chart.low, chart.high, chart.limit) = (number(low), number(high), None);
+        chart.series[0].values = vec![number(low), number(high)];
+        chart
+    };
+    let charts = vec![
+        long("mm/hours", 999_999_999_998.0, 1e12),
+        long("mm/hours", -123_456.123_456_7, -123_456.123_456_5),
+        long("mm/hours", -99_940_000_000.0, -99_900_000_000.0),
+        long("%", 0.0, 10_000_000.0),
+    ];
+    let o = on(cx, charts);
+    let parts = |cx: &mut gpui::VisualTestContext, n: usize| {
+        let all = cx.debug_bounds(format!("panel-chart-{n}").leak());
+        let plot = cx.debug_bounds(format!("panel-chart-{n}-plot").leak());
+        (all.expect("a chart"), plot.expect("a plot"))
+    };
+    let (wide, high) = NARROW;
+    o.cx.simulate_resize(size(px(wide), px(high)));
+    o.cx.run_until_parked();
+    for n in 0..4 {
+        let (all, plot) = parts(o.cx, n);
+        assert!(all.right() <= px(wide), "{n}: {all:?}");
+        assert!(
+            plot.size.width >= all.size.width * 0.4,
+            "{n}: {plot:?} in {all:?}"
+        );
+    }
+    let (_, short) = parts(o.cx, 3);
+    let (wide, high) = WIDE;
+    o.cx.simulate_resize(size(px(wide), px(high)));
+    o.cx.run_until_parked();
+    let (all, whole) = parts(o.cx, 3);
+    assert!(whole.size.width >= all.size.width * 0.5, "{whole:?}");
+    assert!(
+        whole.left() - all.left() > short.left() - all.left() + px(20.0),
+        "{whole:?}, and {short:?} in the smallest window"
+    );
+}
+
 #[test]
 fn a_step_is_found_under_the_pointer() {
     let line = |at| step_under(at, 5, false);
@@ -228,9 +275,10 @@ fn numbers_that_would_touch_arent_written() {
             .map(|at| SeriesView {
                 name: String::new(),
                 points: Vec::new(),
-                end: Some(Mark {
+                end: Some(Level {
                     at: *at,
                     text: at.to_string(),
+                    short: String::new(),
                 }),
             })
             .collect();
@@ -255,9 +303,10 @@ fn numbers_that_would_touch_arent_written() {
 
 /// A chart with these numbers, from 0 to 1, and its limit at `limit`.
 fn drawn(bars: bool, limit: f32, series: &[&[f32]]) -> ChartView {
-    let mark = |at: f32| Mark {
+    let mark = |at: f32| Level {
         at,
         text: String::new(),
+        short: String::new(),
     };
     ChartView {
         bars,

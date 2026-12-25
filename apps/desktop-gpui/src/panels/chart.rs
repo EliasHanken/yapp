@@ -19,7 +19,7 @@ use gpui::{
     fill, pattern_slash, point, prelude::FluentBuilder as _, px, relative, size,
 };
 use time::OffsetDateTime;
-use yapp_client_core::chart::{ChartView, LimitView, SeriesView, moment, step_of, steps};
+use yapp_client_core::chart::{ChartView, Level, LimitView, SeriesView, moment, step_of, steps};
 use yapp_domain::ChannelId;
 use yapp_protocol::chart::Chart;
 use yapp_protocol::widgets::WidgetNode;
@@ -105,6 +105,8 @@ enum Go {
 struct Frame {
     left: f32,
     right: f32,
+    /// The numbers beside it are written short: whole, the plot would have under half the room.
+    short: bool,
     /// From where each stands under it.
     times: Vec<(f32, String)>,
     /// Where the limit's words begin, if there's a place for them in the plot.
@@ -257,16 +259,24 @@ impl Shell {
             ..number_font()
         };
         let bold = |words: &str| f32::from(width_of(text, words, sizes.small, bold.clone()));
-        let left = (view.ticks.iter()).map(|tick| small(&tick.text) + TO_TICKS);
-        let left = left.fold(LEFT, f32::max);
-        let right =
-            (ends_apart(&view.series).into_iter()).map(|end| bold(&end.text) + TO_ENDS + 2.0);
-        let right = right.fold(RIGHT, f32::max);
-        let room = (self.page_room(window) - left - right).max(1.0);
+        let ends = ends_apart(&view.series);
+        let beside = |short: bool| {
+            let left = view.ticks.iter();
+            let left = left.map(|tick| small(written(tick, short)) + TO_TICKS);
+            let right = ends.iter();
+            let right = right.map(|end| bold(written(end, short)) + TO_ENDS + 2.0);
+            (left.fold(LEFT, f32::max), right.fold(RIGHT, f32::max))
+        };
+        let page = self.page_room(window);
+        let (left, right) = beside(false);
+        let short = left + right > page / 2.0;
+        let (left, right) = if short { beside(true) } else { (left, right) };
+        let room = (page - left - right).max(1.0);
         let limit = view.limit.as_ref();
         Frame {
             left,
             right,
+            short,
             times: fitting(&view.times, room, small),
             limit: limit.and_then(|limit| by_the_limit(view, room, small(&limit.label).ceil())),
         }
@@ -286,6 +296,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let ends = ends_apart(&view.series);
+        let short = frame.short;
 
         let small = |d: gpui::Div| d.text_size(px(t.size.caption)).whitespace_nowrap();
         let ticks = view.ticks.iter().map(|tick| {
@@ -297,7 +308,7 @@ impl Shell {
                 .mt(px(-WORDS / 2.0))
                 .h(px(WORDS))
                 .text_color(c.muted)
-                .child(tick.text.clone())
+                .child(written(tick, short).to_owned())
         });
         let times = frame.times.into_iter().map(|(from, words)| {
             small(div())
@@ -319,7 +330,7 @@ impl Shell {
                 .whitespace_nowrap()
                 .text_size(px(t.size.small))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(end.text)
+                .child(written(&end, short).to_owned())
         });
         let limit = view.limit.as_ref().zip(frame.limit).map(|(limit, at)| {
             small(div())
@@ -427,6 +438,14 @@ impl Shell {
         // The pointer may lie where it was.
         stop.pointed = None;
         cx.notify();
+    }
+}
+
+/// A number beside the plot, as there's room for it.
+fn written(level: &Level, short: bool) -> &str {
+    match short {
+        true => &level.short,
+        false => &level.text,
     }
 }
 

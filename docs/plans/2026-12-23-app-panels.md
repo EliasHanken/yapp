@@ -141,7 +141,11 @@ Chart { label, unit, shape,                  // line, bars
   they stand beside the title.
 - **One Tab stop.** ← and → read its steps, Home and End go to the ends, and the pointer reads what it's over. The keys stay on
   a moment when newer numbers come. A screen reader hears what it's about, the number now, the lowest, the highest, and which
-  side of the limit it's on. It can't know which side is the bad one: the label says that.
+  side of the limit it's on. It can't know which side is the bad one: the label says that. What the bot wrote is in quotes
+  there, and the side comes before the limit's name, so a bot's words can't pass for what the app found.
+- **Beside the plot numbers are whole while the plot keeps half the page's width.** Where it wouldn't, they're written short,
+  all the same way and 8 characters at most: the unit goes first, then it's three digits in thousands, millions and so on
+  ("240 bn"), or "2e-7" under one. Read with the pointer, the keys or a screen reader they stay whole.
 - **Only on panels,** like rows, and not in a list. `yapp_client_core::chart` works out places and words, so every app says
   the same.
 - **An older server** refuses a page with a block it doesn't know, so it says `chart.v1` in `BotSelfDto.features`. The SDK leaves

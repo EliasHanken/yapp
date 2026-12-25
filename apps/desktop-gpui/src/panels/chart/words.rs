@@ -2,7 +2,7 @@
 //! what's drawn.
 
 use gpui::{Bounds, Pixels, Point, point, px, size};
-use yapp_client_core::chart::{ChartView, Mark, SeriesView};
+use yapp_client_core::chart::{ChartView, Level, Mark, SeriesView};
 
 use super::{APART, DOT, HIGH, LINE, ROUND_DOT, WORDS, bars, line};
 use crate::theme::Theme;
@@ -37,7 +37,7 @@ pub(in crate::panels) fn by_the_limit(
     let free = |but_for_the_grid: bool| {
         let free = |(x, y): &(f32, f32)| {
             let words = Bounds::new(point(px(*x), px(*y)), size(px(wide), px(WORDS)));
-            let on_grid = |tick: &Mark| {
+            let on_grid = |tick: &Level| {
                 let y = px(HIGH * (1.0 - tick.at));
                 words.top() < y && y < words.bottom()
             };
@@ -86,8 +86,8 @@ fn crosses(a: Point<Pixels>, b: Point<Pixels>, place: Bounds<Pixels>) -> bool {
 
 /// The numbers at the lines' ends that don't touch one before them. The rest are read with the
 /// pointer or the keys.
-pub(in crate::panels) fn ends_apart(series: &[SeriesView]) -> Vec<Mark> {
-    let mut shown: Vec<Mark> = Vec::new();
+pub(in crate::panels) fn ends_apart(series: &[SeriesView]) -> Vec<Level> {
+    let mut shown: Vec<Level> = Vec::new();
     for end in series.iter().filter_map(|one| one.end.as_ref()) {
         if shown
             .iter()
