@@ -18,5 +18,6 @@ where the other has noise alone).
 and AAC. Red for half a second and then blue, silent and then a tone of 440 Hz from the same
 moment on. `videos/turned.mov` is the same, said to be shown a quarter turned.
 `videos/corners.mov`: half a second without sound, red, green, blue and white in its corners
-(from left to right, the topmost first) once it's turned as it says. Nobody is in them and no
+(from left to right, the topmost first) once it's turned as it says.
+`videos/hdr.mov`: a few pictures in HDR (HEVC, HLG), grey on the left and red on the right. Nobody is in them and no
 camera was involved.

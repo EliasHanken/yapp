@@ -18,7 +18,7 @@ video, which also takes the hidden notes out. Windows decodes in a second proces
 
 **New features, nothing new in `Cargo.lock`** (Zlib, Apache-2.0 or MIT, as now):
 - `objc2-av-foundation`: `AVAsset`, `AVAssetReader`, `AVAssetReaderOutput`, `AVAssetTrack`,
-  `AVVideoComposition`, `AVVideoSettings`, `objc2-core-foundation`. `objc2-core-media`: `CMTimeRange`.
+  `AVVideoSettings`, `objc2-core-foundation`. `objc2-core-media`: `CMTimeRange`.
   `objc2-avf-audio`, now named directly: `AVAudioSettings`. `objc2-core-video`: `CVPixelBufferPool`.
 - `windows` 0.62: `Win32_System_Com_StructuredStorage`, `Win32_System_Variant` (to jump),
   `Win32_System_JobObjects`, `Win32_Security` (the process). Looked up when needed, as for the camera, so
@@ -30,9 +30,12 @@ video, which also takes the hidden notes out. Windows decodes in a second proces
 | 4K30 HEVC handed over at 1080p, no sound | 2.2 % | 2 % |
 | 1080p30 HEVC in HDR, turned upright | 7.5 %, 146 MB | 2 % |
 
-Since then we turn pictures ourselves (`turned.rs`), for every system the same; only HDR's colours still go
-through a composition. Decoded as fast as it goes, a turned 1080p picture takes 2.0 ms and 34 MB (1.8 ms and
-145 MB before), of which 2.1 ms rather than 1.2 of our own processor time; a 4K one 2.1 ms rather than 5.2.
+Since then every video takes the plain way: we turn pictures ourselves (`turned.rs`), for every system the
+same, and the system brings HDR down to BT.709 because we ask for that. Both used to go through an
+`AVVideoComposition`; all pixels of 1,300 HDR pictures (HLG and PQ) came out the same without. Decoded as fast
+as it goes, a turned 1080p picture takes 2.0 ms and 34 MB (1.8 ms and 145 MB before), of which 2.1 ms rather
+than 1.2 of our own processor time; a 4K one 2.1 ms rather than 5.2. A jump to just before the next key picture,
+ten seconds after the last, takes 0.23 s at 1080p and 0.55 s in 4K.
 
 Every frame was the `420f` buffer GPUI's `surface` draws without a copy. The first came after 0.13 to 0.32 s
 (2.2 s the very first time); a jump took 40 to 50 ms, 190 at worst. **GPUI's shader reads BT.601, and HD video

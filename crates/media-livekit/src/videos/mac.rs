@@ -17,19 +17,17 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread as _, Message as _};
 use objc2_av_foundation::{
     AVAssetReader, AVAssetReaderOutput, AVAssetReaderStatus, AVAssetReaderTrackOutput,
-    AVAssetReaderVideoCompositionOutput, AVAssetReferenceRestrictions, AVAssetTrack,
-    AVMediaCharacteristicContainsHDRVideo, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
+    AVAssetReferenceRestrictions, AVAssetTrack, AVMediaTypeAudio, AVMediaTypeVideo, AVURLAsset,
     AVURLAssetReferenceRestrictionsKey, AVVideoColorPrimaries_ITU_R_709_2,
-    AVVideoColorPrimariesKey, AVVideoColorPropertiesKey, AVVideoComposition,
-    AVVideoTransferFunction_ITU_R_709_2, AVVideoTransferFunctionKey,
-    AVVideoYCbCrMatrix_ITU_R_601_4, AVVideoYCbCrMatrixKey,
+    AVVideoColorPrimariesKey, AVVideoColorPropertiesKey, AVVideoTransferFunction_ITU_R_709_2,
+    AVVideoTransferFunctionKey, AVVideoYCbCrMatrix_ITU_R_601_4, AVVideoYCbCrMatrixKey,
 };
 use objc2_avf_audio::{
     AVFormatIDKey, AVLinearPCMBitDepthKey, AVLinearPCMIsBigEndianKey, AVLinearPCMIsFloatKey,
     AVLinearPCMIsNonInterleaved, AVNumberOfChannelsKey, AVSampleRateKey,
 };
 use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
-use objc2_core_media::{CMTime, CMTimeFlags, CMTimeRange, kCMTimePositiveInfinity};
+use objc2_core_media::{CMTime, CMTimeRange, kCMTimePositiveInfinity};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
     CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType,
@@ -38,9 +36,9 @@ use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use yapp_client_core::call::{Picture, ShareFrame};
-use yapp_video_file::{LONG_SIDE, SHORT_SIDE, Turn};
+use yapp_video_file::Turn;
 
 use super::turned::{Rows, turned};
 use super::{Decoder, Frame, Refused, Sound, Wanted};
@@ -200,7 +198,7 @@ fn open(file: &Path, wanted: Wanted, turn: Turn) -> Result<Reader, Refused> {
         .map_err(|e| Refused::Damaged(e.localizedDescription().to_string()))?;
 
     let encoded = wanted.encoded(turn);
-    let pictures = pictures(&asset, &track, encoded)?;
+    let pictures = pictures(&track, encoded)?;
     add(&reader, &pictures)?;
     let sound = match wanted.rate {
         Some(rate) => {
@@ -249,9 +247,9 @@ fn add(reader: &AVAssetReader, output: &AVAssetReaderOutput) -> Result<(), Refus
 }
 
 /// The pictures as GPUI's `surface` draws them: 8 bits, full range, and in the colours of
-/// BT.601, which its shader reads whatever a buffer says.
+/// BT.601, which its shader reads whatever a buffer says. Asked for BT.709's light, the system
+/// brings HDR down to it on the way.
 fn pictures(
-    asset: &AVURLAsset,
     track: &AVAssetTrack,
     size: (u32, u32),
 ) -> Result<Retained<AVAssetReaderOutput>, Refused> {
@@ -272,57 +270,16 @@ fn pictures(
         bt601.push((key(name)?, object(key(value)?.retain())));
     }
     let asked = drawable(size, &[(key(colours)?, object(settings(&bt601)))]);
-    // SAFETY: the settings are the kinds of values their keys ask for, and the track is one
-    // of the asset's.
-    unsafe {
-        if !is_hdr(track) {
-            return Ok(Retained::into_super(
-                AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
-                    track,
-                    Some(&asked),
-                ),
-            ));
-        }
-        // Brought down to what a window shows. It takes a few times the work.
-        let output = AVAssetReaderVideoCompositionOutput::assetReaderVideoCompositionOutputWithVideoTracks_videoSettings(
-            &NSArray::from_slice(&[track]),
-            Some(&asked),
-        );
-        let composition = AVVideoComposition::videoCompositionWithPropertiesOfAsset(asset);
-        // What it draws before it's made as small as asked for.
-        let size = composition.renderSize();
-        if !can_be_drawn(size.width, size.height) || !goes_on(composition.frameDuration()) {
-            return Err(Refused::Damaged(
-                "its pictures can't be drawn as it says".into(),
-            ));
-        }
-        output.setVideoComposition(Some(&composition));
-        Ok(Retained::into_super(output))
-    }
-}
-
-/// Whether a composition may be this large. AVFoundation raises an exception for one of
-/// nothing, and nobody would catch it.
-pub(super) fn can_be_drawn(width: f64, height: f64) -> bool {
-    let (short, long) = (width.min(height), width.max(height));
-    // Neither of these holds for what isn't a number.
-    width >= 1.0 && height >= 1.0 && short <= SHORT_SIDE.into() && long <= LONG_SIDE.into()
-}
-
-/// Whether time goes on by `step`, from one of a composition's pictures to the next.
-/// AVFoundation raises an exception for one that doesn't, too.
-pub(super) fn goes_on(step: CMTime) -> bool {
-    // Neither endless nor undecided.
-    let a_number = step.flags.contains(CMTimeFlags::Valid)
-        && !step.flags.intersects(CMTimeFlags::ImpliedValueFlagsMask);
-    a_number && step.value > 0 && step.timescale > 0
-}
-
-fn is_hdr(track: &AVAssetTrack) -> bool {
-    // SAFETY: asks about a live track, with a constant of the framework.
-    unsafe {
-        AVMediaCharacteristicContainsHDRVideo.is_some_and(|hdr| track.hasMediaCharacteristic(hdr))
-    }
+    // SAFETY: the settings are the kinds of values their keys ask for, and the track is a live
+    // one.
+    Ok(unsafe {
+        Retained::into_super(
+            AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                track,
+                Some(&asked),
+            ),
+        )
+    })
 }
 
 /// What a buffer GPUI's `surface` draws is to be: this large, where the graphics card gets at
@@ -352,8 +309,8 @@ fn drawable(
     settings(&all)
 }
 
-/// Turns pictures the way they're shown. AVFoundation could as well, but with more of its
-/// memory and time, and not from every place in every file.
+/// Turns pictures the way they're shown. AVFoundation could as well, with a composition: with
+/// more of its memory, and not from every place in every file.
 struct Turning {
     turn: Turn,
     /// Buffers are used again once nobody shows them any more.
