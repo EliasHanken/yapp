@@ -18,8 +18,14 @@
 #                                          while the app is open (they do, without a sound)
 #   scripts/showcase.sh status             what's running, and how the machine is
 #   scripts/showcase.sh break crash|hang|disk
-#                                          the game server stops, hangs, or fills its disk
-#   scripts/showcase.sh mend               the machine is well again
+#                                          Mossgate, the club's game server, stops, hangs, or
+#                                          fills its disk
+#   scripts/showcase.sh mend               that machine is well again
+#   scripts/showcase.sh break northside memory|crash|hang|disk|deploy|letters
+#                                          Northside's game runs out of memory, stops or hangs,
+#                                          the disk fills up, the shop gets a bad version, or
+#                                          the program that sends its letters keeps restarting
+#   scripts/showcase.sh mend northside     that machine is well again
 #   scripts/showcase.sh down               stop all of it; the next up goes on from there
 #   scripts/showcase.sh reset              down, then delete its database and files
 #
@@ -50,6 +56,7 @@ db="${YAPP_SHOWCASE_DB:-yapp_showcase}"
 dir="target/$db"
 machine="yapp-showcase-machine-$port"
 machine_port=$((port + 1))
+northside="yapp-showcase-northside-$port"
 media="yapp-showcase-media-$port"
 media_port=$((port + 2))
 case "$port" in 7292 | 7295) echo "showcase: $port is the sandbox's or the lab's" >&2; exit 1 ;; esac
@@ -58,6 +65,8 @@ case "$db" in yapp_sandbox | yapp_lab) echo "showcase: $db isn't the showcase's"
 source scripts/lib/throwaway.sh
 # shellcheck source=scripts/lib/community.sh
 source scripts/lib/community.sh
+# shellcheck source=scripts/lib/northside.sh
+source scripts/lib/northside.sh
 # shellcheck source=scripts/lib/media.sh
 source scripts/lib/media.sh
 
@@ -174,6 +183,7 @@ down() {
   stop "$dir/bots.pid"
   stop "$dir/server.pid"
   stop_machine
+  stop_box "$northside"
   stop_media
 }
 
@@ -215,6 +225,7 @@ up() {
   doing "starting the bots and the game server they watch"
   start_bots
   start_machine
+  start_northside
   add_games
   if [[ -f "$dir/seeded" ]]; then
     start_watch
@@ -269,6 +280,11 @@ status() {
   done 3<<<"$bots"
   say_running people "while an app is open, "
   say_machine
+  if box_runs "$northside"; then
+    say northside "$northside, a pretend game server and mug shop"
+  else
+    say northside "not running"
+  fi
 }
 
 case "${1:-}" in
@@ -284,8 +300,13 @@ case "${1:-}" in
     echo "showcase: database $db and $dir deleted"
     ;;
   break | mend)
-    machine_runs || fail "the machine isn't running: $command up"
-    on_machine "$@"
+    if [[ "${2:-}" == northside ]]; then
+      box_runs "$northside" || fail "Northside's machine isn't running: $command up"
+      on_northside "$1" "${@:3}"
+    else
+      machine_runs || fail "the machine isn't running: $command up"
+      on_machine "$@"
+    fi
     ;;
   app) app "${2:-}" ;;
   people)

@@ -158,7 +158,14 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
   mission control, a workshop and a build line. mira owns all three.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
-  little machine in Docker; the others pretend, and say so in their descriptions.
+  first little machine in Docker; the others pretend, and say so in their descriptions.
+- **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
+  game server and the containers of a mug shop, for bots that do more than look
+  ([`examples/machine`](../examples/machine)). Its programs are real processes with real logs on a
+  real, small disk; its numbers, and the day behind it, are made up, and it says so. Break it with
+  `scripts/showcase.sh break northside memory` (or `crash`, `hang`, `disk`, `deploy`, `letters`), and
+  `mend northside`. No place shows it yet. `scripts/check-northside.sh` checks all of that in a
+  minute or two, in a machine of its own.
 - **The people** are there while an app is open, about half of each place. They talk now and
   then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the
   crew takes the other stations once you took one, and Hana prints something every 20 minutes.
