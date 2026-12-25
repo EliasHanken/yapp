@@ -159,9 +159,11 @@ scripts/showcase.sh reset              # stop, and delete its database and files
 - **The places.** The Tin Kettle Club is the lab's. Vane & Crane makes umbrellas: a private
   channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
   mission control, a workshop and a build line. Northside is friends who run machines: a game
-  server in #server-room and a rented box in #harbor, both private. mira owns all four.
+  server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
+  a football team, a band. mira owns all four.
 - **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
-  before it. The places that are there keep their messages, pages and what's unread.
+  before it, and so with new rooms in Northside. What's there keeps its messages, pages, names
+  and what's unread. A room of your own that has the name of a new one stays yours.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   first little machine in Docker; the others pretend, and say so in their descriptions or on their panels.
 - **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
@@ -172,6 +174,9 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   `scripts/showcase.sh break northside memory` (or `crash`, `hang`, `disk`, `deploy`, `letters`), and
   `mend northside`, or bring it back on the page. `scripts/check-northside.sh` checks all of that in a
   minute or two, in a machine of its own.
+- **Small panels** in Python: Saturday in #football and Printers in #printers, from
+  [`examples/panels`](../examples/panels). They were made as anyone makes one, so mira has them under
+  her own bots, and `yapp-panel` runs them.
 - **The people** are there while an app is open, about half of each place. They talk now and
   then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the
   crew takes the other stations once you took one, and Hana prints something every 20 minutes.

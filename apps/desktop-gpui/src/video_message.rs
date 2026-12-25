@@ -331,6 +331,20 @@ impl Shell {
         video.is_some()
     }
 
+    /// Play `file` in `row`, a video, or pause it, as its button does.
+    pub(crate) fn watch_or_pause(
+        &mut self,
+        row: &MessageView,
+        pane: ComposeTarget,
+        file: &AttachmentDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(seen) = self.video_in(row, pane, file) {
+            self.press_watch(&seen, window, cx);
+        }
+    }
+
     /// Play it from where you were, or pause it.
     fn press_watch(&mut self, seen: &Rc<Seen>, window: &mut Window, cx: &mut Context<Self>) {
         match self.video_player.standing(seen) {
@@ -511,7 +525,7 @@ impl Shell {
     }
 
     /// Sound off, or on again, for this video and those after it.
-    fn mute_videos(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mute_videos(&mut self, cx: &mut Context<Self>) {
         let player = &mut self.video_player;
         player.muted = !player.muted;
         if let Some(On {

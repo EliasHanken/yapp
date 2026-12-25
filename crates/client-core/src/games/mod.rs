@@ -13,12 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yapp_domain::{GameId, UserId};
 use yapp_protocol::games::{GameDto, GameKind};
-pub use yapp_web_game::link::OLDEST_MACOS;
+use yapp_web_game::link::inside::{PictureId, Place, ToPage};
 use yapp_web_game::link::{Ask, End, Play, Start};
+pub use yapp_web_game::link::{OLDEST_MACOS, inside};
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
@@ -27,6 +27,7 @@ use crate::engine::Shared;
 use crate::error::{ClientError, Result};
 
 pub use window::GameWindow;
+use window::{Asked, Asks, News};
 
 /// The server's games by name, those this app can play.
 pub type GameList = Arc<Vec<GameDto>>;
@@ -106,8 +107,18 @@ impl From<Vec<GameDto>> for Listed {
 
 struct Playing {
     now: GameNow,
-    asks: mpsc::UnboundedSender<Ask>,
+    /// Whether it was last asked to be inside the app, and its picture while it is.
+    wanted_inside: bool,
+    picture: Option<PictureId>,
+    asks: Asks,
     task: Option<JoinHandle<()>>,
+}
+
+impl Playing {
+    /// The picture to show. One that comes when nobody wants the game inside any more isn't.
+    fn shown(&self) -> Option<PictureId> {
+        self.picture.filter(|_| self.wanted_inside)
+    }
 }
 
 impl Games {
@@ -122,7 +133,7 @@ impl Games {
             let those = held.plays.iter_mut().filter(|(id, _)| which(id));
             those
                 .filter_map(|(_, playing)| {
-                    let _ = playing.asks.send(Ask::Leave);
+                    playing.asks.send(Ask::Leave);
                     playing.task.take()
                 })
                 .collect()
@@ -162,10 +173,36 @@ async fn fetch_list(sh: &Shared) -> Result<()> {
 
 /// Say how it goes with `game` from now on.
 fn now(sh: &Shared, game: GameId, now: GameNow) {
-    if let Some(playing) = sh.games.lock().plays.get_mut(&game) {
+    change(sh, game, |playing| {
         playing.now = now;
+        if !now.is_on() {
+            playing.picture = None;
+        }
+    });
+}
+
+/// How it goes with `game`, from its window.
+fn heard(sh: &Shared, game: GameId, news: News) {
+    change(sh, game, |playing| match news {
+        News::Opened => playing.now = GameNow::Open,
+        News::Inside(picture) => playing.picture = Some(picture),
+        News::Outside => playing.picture = None,
+    });
+}
+
+fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
+    let changed = {
+        let mut held = sh.games.lock();
+        let Some(playing) = held.plays.get_mut(&game) else {
+            return;
+        };
+        let before = (playing.now, playing.shown());
+        to(playing);
+        before != (playing.now, playing.shown())
+    };
+    if changed {
+        let _ = sh.events.send(ClientEvent::GameNowChanged { game });
     }
-    let _ = sh.events.send(ClientEvent::GameNowChanged { game });
 }
 
 /// The package of `game`, fetched if it isn't here yet.
@@ -187,17 +224,19 @@ async fn package_of(sh: &Shared, dir: &Path, game: &GameDto) -> Result<PathBuf> 
 
 const PACKAGES: &str = "packages";
 
-/// Fetch and play `game` until its window closes: how it ended.
+/// Fetch and play `game`, in `inside` of the app if there's one, until its window closes: how
+/// it ended.
 async fn play(
     sh: &Shared,
     window: &GameWindow,
     game: &GameDto,
-    mut asks: mpsc::UnboundedReceiver<Ask>,
+    inside: Option<Place>,
+    mut asks: Asked,
 ) -> GameNow {
     let dir = games_dir(&sh.cache_path, sh.user.id);
     let package = tokio::select! {
         package = package_of(sh, &dir, game) => package,
-        () = asked_to_leave(&mut asks) => return GameNow::Closed,
+        () = asks.leaves() => return GameNow::Closed,
     };
     let package = match package {
         Ok(package) => package,
@@ -215,7 +254,7 @@ async fn play(
             return GameNow::Stopped(GameStop::NotOpened);
         }
     };
-    let opened = || now(sh, game.id, GameNow::Open);
+    let news = |news| heard(sh, game.id, news);
     let running = async {
         let file = tokio::fs::File::open(&package).await?;
         let start = Start::Play(Play {
@@ -224,8 +263,9 @@ async fn play(
             name: game.name.to_string(),
             store,
             stores: window.stores(),
+            inside,
         });
-        window::run(&window.program, &start, Some(file), asks, opened).await
+        window::run(&window.program, &start, Some(file), asks, news).await
     };
     let end = match running.await {
         Ok(end) => end,
@@ -254,10 +294,6 @@ async fn play(
     GameNow::Stopped(stop)
 }
 
-async fn asked_to_leave(asks: &mut mpsc::UnboundedReceiver<Ask>) {
-    while !matches!(asks.recv().await, Some(Ask::Leave) | None) {}
-}
-
 impl ClientHandle {
     /// Whether the server has games: offer them only then, and with one on the list.
     pub fn server_has_games(&self) -> bool {
@@ -284,24 +320,47 @@ impl ClientHandle {
         held.plays.get(&game).map(|p| p.now).unwrap_or_default()
     }
 
-    /// Play `game` in a window of its own, or show it if it's open.
+    /// The picture of `game`, while it's inside the app: for the system to show, and to be
+    /// written down nowhere. `None` when the game has a window of its own, or isn't there.
+    /// [`ClientEvent::GameNowChanged`] says when that changes.
+    pub fn game_picture(&self, game: GameId) -> Option<PictureId> {
+        let held = self.shared.games.lock();
+        held.plays.get(&game).and_then(Playing::shown)
+    }
+
+    /// Play `game` in a window of its own, or show it if it's open. One that is inside the app
+    /// stays there: [`Self::take_game_out`] gives it a window.
     pub async fn play_game(&self, game: GameId, window: GameWindow) -> Result<()> {
+        self.play(game, window, None)
+    }
+
+    /// Play `game` in `place` inside the app, or move it there with its page as it is. Where
+    /// that can't be, it has a window of its own: once it's open, [`Self::game_picture`] tells.
+    /// That window doesn't come to the front by itself: [`Self::show_game`] brings it.
+    pub fn play_game_inside(&self, game: GameId, window: GameWindow, place: Place) -> Result<()> {
+        self.play(game, window, Some(place))
+    }
+
+    fn play(&self, game: GameId, window: GameWindow, inside: Option<Place>) -> Result<()> {
         let sh = self.shared.clone();
         let mut held = self.shared.games.lock();
         if held.plays.get(&game).is_some_and(|p| p.now.is_on()) {
             drop(held);
-            self.show_game(game);
+            if inside.is_some() {
+                change(&sh, game, |playing| playing.wanted_inside = true);
+            }
+            self.ask_game(game, inside.map_or(Ask::Show, Ask::In));
             return Ok(());
         }
         let list = held.list.as_ref().map(|list| list.playable.clone());
         let found = list.and_then(|list| list.iter().find(|g| g.id == game).cloned());
         let game = found.ok_or(ClientError::NotFound)?;
-        let (asks, asked) = mpsc::unbounded_channel();
+        let (asks, asked) = window::asks();
         let id = game.id;
         // The lock is held until the task is written down: it can't end before that.
         let task = crate::spawning::spawn(async move {
             let end = tokio::select! {
-                end = play(&sh, &window, &game, asked) => end,
+                end = play(&sh, &window, &game, inside, asked) => end,
                 // Dropped, the window's process is ended.
                 () = sh.cancel.cancelled() => GameNow::Closed,
             };
@@ -311,6 +370,8 @@ impl ClientHandle {
             id,
             Playing {
                 now: GameNow::Fetching,
+                wanted_inside: inside.is_some(),
+                picture: None,
                 asks,
                 task: Some(task),
             },
@@ -325,6 +386,20 @@ impl ClientHandle {
         self.ask_game(game, Ask::Show);
     }
 
+    /// Give `game` a window of its own, with its page as it is.
+    pub fn take_game_out(&self, game: GameId) {
+        change(&self.shared, game, |playing| {
+            playing.wanted_inside = false;
+            playing.picture = None;
+        });
+        self.ask_game(game, Ask::Out);
+    }
+
+    /// Tell the page of `game`, inside the app, what happens in its place.
+    pub fn tell_game(&self, game: GameId, said: ToPage) {
+        self.ask_game(game, Ask::Page(said));
+    }
+
     /// Close `game`'s window.
     pub fn stop_game(&self, game: GameId) {
         self.ask_game(game, Ask::Leave);
@@ -332,8 +407,7 @@ impl ClientHandle {
 
     fn ask_game(&self, game: GameId, ask: Ask) {
         if let Some(playing) = self.shared.games.lock().plays.get(&game) {
-            // Nobody hears it once the window is closed.
-            let _ = playing.asks.send(ask);
+            playing.asks.send(ask);
         }
     }
 
@@ -377,9 +451,11 @@ impl ClientHandle {
     /// Pretend it goes so with `game`, without a window.
     #[cfg(feature = "testing")]
     pub fn pretend_game_now(&self, game: GameId, now: GameNow) {
-        let (asks, _) = mpsc::unbounded_channel();
+        let (asks, _) = window::asks();
         let playing = Playing {
             now,
+            wanted_inside: false,
+            picture: None,
             asks,
             task: None,
         };

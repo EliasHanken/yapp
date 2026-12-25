@@ -10,9 +10,9 @@ use crate::ui::way_back::GoBack;
 use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
-    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
-    paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing, terminal_screen,
-    text_input, voice_message, watch_and_talk,
+    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, image_viewer,
+    message_row, paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing,
+    terminal_screen, text_input, voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -453,6 +453,12 @@ pub const PICTURE_LARGER: Key = Key::heard(&["+", "="], "A picture larger");
 pub const PICTURE_SMALLER: Key = Key::heard(&["-"], "A picture smaller");
 pub const PICTURE_ACTUAL: Key = Key::heard(&["1"], "A picture at its actual size");
 pub const PICTURE_FITTED: Key = Key::heard(&["0"], "A picture fitted to the window");
+pub const PICTURE_COPY: Key = Key::new(
+    &["mod-c"],
+    "Copy the picture you opened",
+    image_viewer::KEY_CONTEXT,
+    || Box::new(image_viewer::CopyImage),
+);
 
 const fn in_terminal(
     keys: &'static [&'static str],
@@ -524,6 +530,7 @@ const READING: &[Key] = &[
     PICTURE_SMALLER,
     PICTURE_ACTUAL,
     PICTURE_FITTED,
+    PICTURE_COPY,
     in_terminal(&["up"], "A line up, in a terminal", || {
         Box::new(terminal_screen::LineUp)
     })

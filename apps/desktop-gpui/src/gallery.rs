@@ -3,6 +3,8 @@
 //! near either end), and how big to draw one in the window. No drawing here, so it can be tested on its own.
 
 use yapp_client_core::Toward;
+use yapp_client_core::cache::MessageView;
+use yapp_domain::MessageId;
 use yapp_protocol::http::{AttachmentDto, ImageInfo};
 
 use crate::attachments::fit_within;
@@ -12,41 +14,62 @@ pub const SIDE_ROOM: f32 = 72.0;
 /// Room the viewer keeps above and below the image for its toolbar and caption, in px.
 pub const TOP_ROOM: f32 = 64.0;
 
+/// A file that was sent, and the message it's in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub file: AttachmentDto,
+    /// `None` while it's on its way.
+    pub message: Option<MessageId>,
+}
+
+impl Sent {
+    /// The files of `row`.
+    pub fn in_message(row: MessageView) -> impl Iterator<Item = Sent> {
+        let message = row.id;
+        (row.attachments.into_iter()).map(move |file| Sent { file, message })
+    }
+}
+
 /// The images an open viewer steps through, and which one it shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gallery {
-    images: Vec<AttachmentDto>,
+    images: Vec<Sent>,
     at: usize,
 }
 
 /// Those of `files` that are images to step to: no stickers.
-fn pictures(files: impl IntoIterator<Item = AttachmentDto>) -> impl Iterator<Item = AttachmentDto> {
-    (files.into_iter()).filter(|f| f.image.is_some() && !f.sticker)
+fn pictures(files: impl IntoIterator<Item = Sent>) -> impl Iterator<Item = Sent> {
+    (files.into_iter()).filter(|f| f.file.image.is_some() && !f.file.sticker)
 }
 
 impl Gallery {
     /// The images among `files` (stickers left out), opened at `opened`. `None` when
     /// `opened` isn't among them, as when it's in a list other than `files`'.
-    pub fn open(
-        files: impl IntoIterator<Item = AttachmentDto>,
-        opened: &AttachmentDto,
-    ) -> Option<Gallery> {
-        let images: Vec<AttachmentDto> = pictures(files).collect();
-        let at = images.iter().position(|f| f.id == opened.id)?;
+    pub fn open(files: impl IntoIterator<Item = Sent>, opened: &AttachmentDto) -> Option<Gallery> {
+        let images: Vec<Sent> = pictures(files).collect();
+        let at = images.iter().position(|f| f.file.id == opened.id)?;
         Some(Gallery { images, at })
     }
 
-    /// Only `opened`: nothing to step to.
+    /// Only `opened`: nothing to step to, and no message.
     pub fn single(opened: AttachmentDto) -> Gallery {
         Gallery {
-            images: vec![opened],
+            images: vec![Sent {
+                file: opened,
+                message: None,
+            }],
             at: 0,
         }
     }
 
     /// The image shown.
     pub fn current(&self) -> &AttachmentDto {
-        &self.images[self.at]
+        &self.images[self.at].file
+    }
+
+    /// The message the image shown is in, if it's seen among its channel's.
+    pub fn message(&self) -> Option<MessageId> {
+        self.images[self.at].message
     }
 
     /// Move `by` images (negative goes back), stopping at either end. Returns whether
@@ -68,7 +91,7 @@ impl Gallery {
     }
 
     /// Put the images among `files` at the end that is `toward`, in the list's order.
-    pub fn extend(&mut self, toward: Toward, files: impl IntoIterator<Item = AttachmentDto>) {
+    pub fn extend(&mut self, toward: Toward, files: impl IntoIterator<Item = Sent>) {
         match toward {
             Toward::Older => {
                 let before = self.images.len();
@@ -141,7 +164,13 @@ mod tests {
     }
 
     fn names(g: &Gallery) -> Vec<String> {
-        g.images.iter().map(|f| f.name.clone()).collect()
+        g.images.iter().map(|f| f.file.name.clone()).collect()
+    }
+
+    /// `files` in one message.
+    fn sent(files: Vec<AttachmentDto>) -> impl Iterator<Item = Sent> {
+        let message = Some(MessageId::new());
+        (files.into_iter()).map(move |file| Sent { file, message })
     }
 
     /// How many images there are before the shown one, and after it.
@@ -159,7 +188,7 @@ mod tests {
             b.clone(),
             c.clone(),
         ];
-        let g = Gallery::open(files, &b).expect("b is among the files");
+        let g = Gallery::open(sent(files), &b).expect("b is among the files");
         assert_eq!(names(&g), ["a.png", "b.png", "c.png"]);
         assert_eq!(g.current(), &b, "it opens at the image clicked");
         assert_eq!(g.position(false).as_deref(), Some("2 of 3"));
@@ -168,7 +197,7 @@ mod tests {
     #[test]
     fn an_image_from_another_list_does_not_open_a_gallery_there() {
         let elsewhere = image("thread.png");
-        assert_eq!(Gallery::open(vec![image("a.png")], &elsewhere), None);
+        assert_eq!(Gallery::open(sent(vec![image("a.png")]), &elsewhere), None);
         let alone = Gallery::single(elsewhere.clone());
         assert_eq!(alone.current(), &elsewhere);
         assert_eq!(alone.position(true), None, "one image needs no \"1 of 1\"");
@@ -184,13 +213,14 @@ mod tests {
             image("d.png"),
         );
         let mut g = Gallery::single(c.clone());
-        g.extend(Toward::Older, vec![a, file("notes.pdf"), b]);
+        g.extend(Toward::Older, sent(vec![a, file("notes.pdf"), b]));
+        assert_eq!(g.message(), None, "the shown one was seen by itself");
         assert_eq!(names(&g), ["a.png", "b.png", "c.png"]);
         assert_eq!(g.current(), &c);
         assert_eq!(ends(&g), (2, 0));
         assert_eq!(g.position(true).as_deref(), Some("3 of 3+"));
 
-        g.extend(Toward::Newer, vec![sticker("wave.png"), d]);
+        g.extend(Toward::Newer, sent(vec![sticker("wave.png"), d]));
         assert_eq!(names(&g), ["a.png", "b.png", "c.png", "d.png"]);
         assert_eq!(g.current(), &c);
         assert_eq!(ends(&g), (2, 1));
@@ -200,7 +230,7 @@ mod tests {
     #[test]
     fn stepping_stops_at_either_end_without_wrapping() {
         let (a, b, c) = (image("a.png"), image("b.png"), image("c.png"));
-        let mut g = Gallery::open(vec![a.clone(), b.clone(), c.clone()], &a).expect("opens");
+        let mut g = Gallery::open(sent(vec![a.clone(), b.clone(), c.clone()]), &a).expect("opens");
         assert!(ends(&g) == (0, 2));
         assert!(!g.step(-1), "nothing before the first");
         assert_eq!(g.current(), &a);

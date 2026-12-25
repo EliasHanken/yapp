@@ -60,7 +60,8 @@ sleep 30 | docker exec -i "$northside" /opt/northside/northside follow shop 5 >"
 sleep 4
 following() { docker exec "$northside" ps -eo args | grep -c '[n]orthside follow' || true; }
 [[ "$(following)" == 1 ]] || fail "nobody follows the log"
-[[ "$(wc -l <"$dir/followed")" -gt 5 ]] || fail "no new lines came"
+# An empty line, five old ones, and then the new.
+[[ "$(wc -l <"$dir/followed")" -gt 6 ]] || fail "no new lines came"
 pkill -f "docker exec -i $northside" || true
 for _ in $(seq 20); do [[ "$(following)" != 0 ]] || break; sleep 0.5; done
 [[ "$(following)" == 0 ]] || fail "somebody still follows the log"

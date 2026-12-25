@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use time::UtcOffset;
 use time::macros::format_description;
+use yapp_lab::making;
 use yapp_lab::panels;
 use yapp_lab::seed::{self, Outcome};
 use yapp_lab::story::{Now, Story};
@@ -32,6 +33,33 @@ enum Cmd {
         /// The clocks the story's times are on, as `date +%z` says them: `+0100`.
         #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
         utc_offset: UtcOffset,
+    },
+    /// Add channels to a community that's there already, with what was said in them, and print
+    /// which. What's there stays as it is.
+    AddRooms {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        /// As for `seed`.
+        #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
+        utc_offset: UtcOffset,
+        #[arg(required = true)]
+        rooms: Vec<String>,
+    },
+    /// Print the community's channels.
+    Rooms,
+    /// Make a panel as its owner, the way people make their own, and print the code that links
+    /// a folder to it.
+    MakePanel {
+        #[arg(long)]
+        channel: String,
+        name: String,
+    },
+    /// Show a panel that was made to everyone, once its program runs, and use it as the story
+    /// says.
+    ShowPanel {
+        #[arg(long)]
+        channel: String,
+        name: String,
     },
     /// Print the username of the community's owner.
     Owner,
@@ -132,6 +160,29 @@ async fn main() -> Result<()> {
                 ),
                 Outcome::AlreadyThere => println!("{name} is there already"),
             }
+        }
+        Cmd::AddRooms {
+            database_url,
+            utc_offset,
+            rooms,
+        } => {
+            let db = sqlx::PgPool::connect(&database_url)
+                .await
+                .context("the showcase's database")?;
+            let now = Now::at(utc_offset);
+            let made = seed::add_rooms(&cli.server, &db, &story, now, &rooms).await?;
+            made.iter().for_each(|room| println!("{room}"));
+        }
+        Cmd::Rooms => story.channels.iter().for_each(|c| println!("{}", c.name)),
+        Cmd::MakePanel { channel, name } => {
+            println!(
+                "{}",
+                making::make_panel(&cli.server, &story, &channel, &name).await?
+            );
+        }
+        Cmd::ShowPanel { channel, name } => {
+            let pressed = making::show_panel(&cli.server, &story, &channel, &name).await?;
+            println!("#{channel}: {name} on a tab, pressed {pressed} times");
         }
         Cmd::Owner => println!("{}", story.owner().name),
         Cmd::Place => println!("{}", story.community.name),

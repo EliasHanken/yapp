@@ -2,6 +2,7 @@
 //! bar and which wait under More (which a right-click opens too), their shortcuts, which row the keys act on, and where
 //! a hairline separates one group of messages from the next.
 
+use crate::file_menu::FileAction;
 use crate::icons::Icon;
 use crate::keys;
 use crate::reminders::menu::RemindAction;
@@ -147,7 +148,9 @@ pub fn tools(can: &RowActions, saved: bool, pinned: bool) -> Vec<Tool> {
 
 /// What waits under a row's More (⋯), which a right-click on the row opens too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MoreAction {
+pub(crate) enum MoreAction {
+    /// With the file in it that the menu was opened on.
+    File(FileAction),
     /// Mark unread from here.
     MarkUnread,
     CopyText,
@@ -168,6 +171,8 @@ pub enum MoreAction {
 /// The menu's groups (docs/design/right-click.md): a line goes between two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreGroup {
+    /// The file's own rows come first.
+    File,
     Everyday,
     Copy,
     Settings,
@@ -177,6 +182,7 @@ pub enum MoreGroup {
 impl MoreAction {
     pub fn group(self) -> MoreGroup {
         match self {
+            MoreAction::File(_) => MoreGroup::File,
             MoreAction::MarkUnread
             | MoreAction::Forward
             | MoreAction::RemindMe
@@ -190,7 +196,7 @@ impl MoreAction {
 
 /// More's items, in the design's order: everyday, copy, settings, then Report and
 /// Delete last.
-pub fn more(can: &RowActions) -> Vec<MoreAction> {
+pub(crate) fn more(can: &RowActions) -> Vec<MoreAction> {
     [
         (can.mark_unread, MoreAction::MarkUnread),
         (can.forward, MoreAction::Forward),
