@@ -13,8 +13,6 @@ name: windows-test-build
 
 on:
   workflow_dispatch:
-  push: # TEMPORARY
-    branches: [claude/project-thread-d622b5]
 
 permissions:
   contents: read
@@ -36,7 +34,6 @@ env:
 jobs:
   windows:
     name: Windows test build
-    if: github.event_name != 'push'
     runs-on: windows-2025
     timeout-minutes: 60 # only stops a hung job
     steps:
@@ -75,50 +72,3 @@ jobs:
             target/debug/yapp-cli.exe
           if-no-files-found: error
           retention-days: 3
-
-  try: # TEMPORARY: the sandbox on Windows with the download
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download, as a tester would
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 51770369147 -n yapp-windows-4e1a59cc3d9755b1fae53c7b390e47b7f0091009 -D target/debug && ls -l target/debug
-      - name: Postgres on the dev database's port
-        shell: pwsh
-        run: |
-          $data = Join-Path $env:RUNNER_TEMP "postgres"
-          & (Join-Path $env:PGBIN "initdb.exe") -D $data -U yapp -A trust -E UTF8 --locale=C --no-sync
-          $start = Start-Process -PassThru -WindowStyle Hidden (Join-Path $env:PGBIN "pg_ctl.exe") -ArgumentList "-D `"$data`" -o `"-p 55532`" -l `"$data\log.txt`" -w start"
-          $start.WaitForExit(60000) | Out-Null
-      - name: Sandbox
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          cat > "$RUNNER_TEMP/bin/docker" <<'X'
-          #!/usr/bin/env bash
-          # The runner has no Linux containers: Postgres on this machine instead.
-          case "$1" in
-            info) exit 0 ;;
-            container) echo true ;;
-            exec) shift; while [[ "$1" == --env ]]; do shift 2; done; [[ "$1" != --env=* ]] || shift
-              shift; tool="$1"; shift
-              PGHOST=127.0.0.1 PGPORT=55532 "$(cygpath "$PGBIN")/$tool" "$@" ;;
-          esac
-          X
-          printf '#!/usr/bin/env bash\necho "cargo was called: $*" >&2; exit 1\n' > "$RUNNER_TEMP/bin/cargo"
-          chmod +x "$RUNNER_TEMP/bin/"*
-          export PATH="$(cygpath "$RUNNER_TEMP")/bin:$PATH" YAPP_BUILT=1
-          sleep 30 & echo "ps:"; ps -ww -o command= -p $! || true; echo "cmdline:"; tr '\0' ' ' </proc/$!/cmdline; echo
-          set +e; for step in "up" "app bob" "up bob" "shot" "offline" "online" "down" "tasks" "reset"; do
-            if [ "$step" = tasks ]; then tasklist | grep -i yapp || echo none; continue; fi
-            if [ "$step" = shot ]; then for f in target/sandbox/*.pid; do cat $f; p=$(head -1 $f); echo "cmdline $p:"; od -c /proc/$p/cmdline | head -20; cat /proc/$p/exename; echo; ps -p $p; done; sleep 1; continue
-              powershell -NoProfile -Command 'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$env:RUNNER_TEMP\\s.png")'
-              echo SHOT-BEGIN; base64 -w 200 "$RUNNER_TEMP/s.png"; echo SHOT-END; continue; fi
-            echo "=== $step"; scripts/sandbox.sh $step; echo "exit $?"
-          done || true
-          tail -n 20 target/sandbox/*.log; cat target/sandbox/*.pid; tasklist | grep -i yapp || true
