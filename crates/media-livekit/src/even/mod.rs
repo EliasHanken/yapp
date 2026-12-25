@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use livekit::prelude::{RemoteAudioTrack, TrackSource};
+use livekit::prelude::TrackSource;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
 #[cfg(test)]
@@ -83,26 +83,25 @@ impl EvenVoices {
         }
     }
 
-    /// Evens out `track`, the voice of `identity`, from its next frame until it is
-    /// dropped, and then plays it at `own` percent, as that changes.
-    pub(crate) fn follow(&self, identity: &str, track: &RemoteAudioTrack, own: Arc<AtomicU8>) {
-        let voice: Box<dyn PlayoutProcessor> = Box::new(self.voice(identity, own));
-        #[cfg(test)]
-        let voice = match &*self.witness.lock().unwrap() {
-            Some(witness) => witness.over(voice),
-            None => voice,
-        };
-        track.rtc_track().set_playout_processor(voice);
-    }
-
     /// `witness` sees what's played of each voice that comes from now on.
     #[cfg(test)]
     pub(crate) fn witnessed_by(&self, witness: Witness) {
         *self.witness.lock().unwrap() = Some(witness);
     }
 
-    /// The voice of `identity`, going on from what was learned of it.
-    fn voice(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
+    /// `voice`, seen by the witness there is.
+    #[cfg(test)]
+    pub(crate) fn seen(&self, voice: Box<dyn PlayoutProcessor>) -> Box<dyn PlayoutProcessor> {
+        match &*self.witness.lock().unwrap() {
+            Some(witness) => witness.over(voice),
+            None => voice,
+        }
+    }
+
+    /// Evens out the voice of `identity`, going on from what was learned of it, and then
+    /// plays it at `own` percent, as that changes: for the track that carries it
+    /// ([`crate::direct::Direct`] puts it there).
+    pub(crate) fn voice(&self, identity: &str, own: Arc<AtomicU8>) -> Voice {
         let leveller = self
             .lock()
             .people
@@ -122,7 +121,7 @@ impl EvenVoices {
 }
 
 /// One track of someone's voice, on the playout thread.
-struct Voice {
+pub(crate) struct Voice {
     on: Arc<AtomicBool>,
     /// Shared with the same person's next track, not with another thread at work: only
     /// the playout thread ever locks it, so it never waits.

@@ -40,7 +40,7 @@ use yapp_protocol::share::StartShareRequest;
 use yapp_protocol::soundboard::{
     EditSoundRequest, PlaySoundRequest, SetSoundboardRequest, SoundDto, SoundListResponse,
 };
-use yapp_protocol::version::{FEATURES_HEADER, app_features};
+use yapp_protocol::version::FEATURES_HEADER;
 use yapp_protocol::voice_messages::{self, Waveform};
 
 /// What a message's file is uploaded as.
@@ -189,20 +189,23 @@ pub(crate) fn user_agent(client_name: &str) -> String {
 pub(crate) struct Http {
     pub(crate) client: reqwest::Client,
     pub(crate) tls: Arc<rustls::ClientConfig>,
+    /// What this app tells the server it speaks.
+    features: Arc<[&'static str]>,
 }
 
 pub(crate) fn http_client(
     timeout: Duration,
     user_agent: &str,
     extra_roots: &[Vec<u8>],
+    features: &[&'static str],
 ) -> Result<Http, ClientError> {
     let tls = crate::tls::client_config(extra_roots)?;
     // HTTP has no `hello`: every request says what this app speaks, so the server may
     // answer with what older apps can't read (replies only in a thread, ADR-0015).
     let mut headers = reqwest::header::HeaderMap::new();
     // Feature names are ASCII tokens, always a valid header value.
-    if let Ok(features) = reqwest::header::HeaderValue::from_str(&app_features().join(", ")) {
-        headers.insert(FEATURES_HEADER, features);
+    if let Ok(named) = reqwest::header::HeaderValue::from_str(&features.join(", ")) {
+        headers.insert(FEATURES_HEADER, named);
     }
     let client = reqwest::Client::builder()
         .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
@@ -217,7 +220,11 @@ pub(crate) fn http_client(
         // Never fall back to a default client: it would drop the TLS configuration and
         // the no-proxy and no-redirect guarantees above.
         .map_err(|e| ClientError::Tls(e.to_string()))?;
-    Ok(Http { client, tls })
+    Ok(Http {
+        client,
+        tls,
+        features: features.into(),
+    })
 }
 
 /// Uploads and downloads move up to the server's file limit, so they may take longer
@@ -423,6 +430,7 @@ impl Door {
 pub(crate) struct Api {
     http: Door,
     tls: Arc<rustls::ClientConfig>,
+    features: Arc<[&'static str]>,
     base: Url,
     token: Token,
 }
@@ -435,9 +443,19 @@ impl Api {
                 trying_out: Arc::default(),
             },
             tls: http.tls,
+            features: http.features,
             base,
             token,
         }
+    }
+
+    /// What this app speaks, as each request and the gateway's `hello` say.
+    pub(crate) fn features(&self) -> &[&'static str] {
+        &self.features
+    }
+
+    pub(crate) fn speaks(&self, feature: &str) -> bool {
+        self.features.contains(&feature)
     }
 
     /// The role you're trying out, if you are.
@@ -2033,7 +2051,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_connection_says_why() {
         // Nothing listens on port 1 of the loopback address.
-        let http = http_client(Duration::from_secs(5), "YAPP test", &[])
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[], &[])
             .unwrap()
             .client;
         let e = http.get("http://127.0.0.1:1/").send().await.unwrap_err();

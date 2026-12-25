@@ -264,6 +264,29 @@ quiet for about 17 ms. That's probably its jitter buffer filling, but it's a gue
 adds to the connect: the app's log lines above show it for real joins. The plan's tier-2
 pre-warming waits on those numbers from the shared server.
 
+### Direct, beside the server (slice 7a, loopback)
+
+2026-12-23, the reference Mac under other builds, debug profile. One call between two
+headless engines, noise suppression off, 20 words each way (`tests/direct.rs`
+`two_headless_calls_go_direct_on_loopback_and_back_to_the_relay`). Unlike the rig above,
+the listener is our own engine, too.
+
+| What is heard, in this order | Run 1: median (range) | Run 2: median (range) |
+|---|---|---|
+| Through the server | 53.3 ms (48.0–55.4) | 50.9 ms (50.3–52.5) |
+| Through the server, a direct connection beside it | 51.1 ms (48.5–53.1) | 49.1 ms (47.3–68.1) |
+| Direct | 52.0 ms (39.2–55.3) | 52.0 ms (51.6–53.7) |
+| Through the server again | 52.2 ms (50.1–55.2) | 48.8 ms (46.6–49.3) |
+
+**No difference on loopback**, as expected: the server is on the same computer, so there
+is no second leg to save. What a direct call saves is the way to the server and back, and
+that takes two computers and a real server to measure (owed). The medians differ by a few
+milliseconds either way, which is how far runs differ here anyway.
+
+A path cut without a warning was noticed after 62–79 ms (four readings). Cut in the middle
+of a word, that word and the four after it were each heard, none broken in two by a
+silence of 100 ms.
+
 ### Joining, from the click
 
 How long joining a voice room takes for the person who clicks, before and after Fast voice
@@ -504,5 +527,4 @@ network. Never quote one alone as "faster".
   - Strong can fall back to RNNoise when a debug build can't keep up. The rig then
     reports "Standard" in its `ran` column, rather than a Strong number that isn't.
   - DFN3 filled in 0–3 frames per run here.
-- **The direct path isn't measured.** It doesn't exist yet: slice 7 adds it to the same
-  rig.
+- **The direct path is measured on loopback only** (above), where it can't be faster.

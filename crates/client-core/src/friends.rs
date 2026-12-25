@@ -12,7 +12,7 @@
 //! seen, declined or held back, and a refused name gets one answer whatever the cause
 //! ([`REFUSED`]). The name you typed is yours: it's never logged.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use yapp_domain::{FriendRequestId, FriendRequestsFrom, Known, UserId};
@@ -56,6 +56,8 @@ pub enum FriendState {
 /// Your lists as last heard; empty until the server or the cache says.
 pub(crate) struct Friends {
     lists: Mutex<FriendsResponse>,
+    /// They were read since the server last connected: changes made while away are in them.
+    current: AtomicBool,
     /// One read of the lists at a time, so an older answer never replaces a newer one.
     reading: tokio::sync::Mutex<()>,
     /// The refetch `friends.changed` asks for: at most one running and one more after
@@ -92,6 +94,7 @@ impl Friends {
     fn holding(lists: FriendsResponse) -> Self {
         Friends {
             lists: Mutex::new(lists),
+            current: AtomicBool::new(false),
             reading: Default::default(),
             refetch: Default::default(),
             #[cfg(test)]
@@ -146,6 +149,7 @@ impl Shared {
         let shown = lists.clone().unwrap_or_else(empty);
         let changed = *self.friends.lock() != shown;
         if !changed && lists.is_some() {
+            self.friends.current.store(true, Ordering::Relaxed);
             return Ok(());
         }
         let stored = self.cache.store_friends(lists.as_ref()).await;
@@ -153,7 +157,23 @@ impl Shared {
             *self.friends.lock() = shown;
             let _ = self.events.send(ClientEvent::FriendsChanged);
         }
+        self.friends.current.store(true, Ordering::Relaxed);
         stored
+    }
+
+    /// Whether you're friends with `user`; `None` while the list isn't read from the server
+    /// since it connected, and the one kept from before doesn't have them.
+    pub(crate) fn knows_friend(&self, user: UserId) -> Option<bool> {
+        // Asked first: lists read in between are the newer ones.
+        let current = self.friends.current.load(Ordering::Relaxed);
+        let friend = self.is_friend(user);
+        (friend || current).then_some(friend)
+    }
+
+    /// Whether you're friends with `user`, from the list held.
+    pub(crate) fn is_friend(&self, user: UserId) -> bool {
+        let lists = self.friends.lock();
+        lists.friends.iter().any(|f| f.user.id == user)
     }
 
     /// After a change of yours succeeded, read the lists so they're current when it
@@ -170,6 +190,7 @@ impl Shared {
 /// the background (changes made while away weren't heard), or forget them.
 pub(crate) fn connected(sh: &Arc<Shared>, has: bool) {
     sh.server_friends.store(has, Ordering::Relaxed);
+    sh.friends.current.store(false, Ordering::Relaxed);
     fetch_until_held(sh, "friends", move |sh| async move {
         match has {
             true => sh.refresh_friends().await,
@@ -268,10 +289,11 @@ impl ClientHandle {
 
     /// Where you stand with `user`, from the lists held.
     pub fn friend_state(&self, user: UserId) -> FriendState {
+        if self.shared.is_friend(user) {
+            return FriendState::Friends;
+        }
         let lists = self.shared.friends.lock();
-        if lists.friends.iter().any(|f| f.user.id == user) {
-            FriendState::Friends
-        } else if lists.incoming.iter().any(|r| r.user.id == user) {
+        if lists.incoming.iter().any(|r| r.user.id == user) {
             FriendState::AsksYou
         } else if let Some(r) = lists.outgoing.iter().find(|r| r.user_id == Some(user)) {
             FriendState::Asked(r.id)
@@ -347,9 +369,12 @@ impl ClientHandle {
     }
 
     /// Stop being friends with `user`. You stop seeing each other's status unless you
-    /// share a workspace or a conversation.
+    /// share a workspace or a conversation. A direct connection with them ends at once,
+    /// before the server is told; if you two may still have one, it's made again soon.
     pub async fn remove_friend(&self, user: UserId) -> Result<()> {
         self.need_friends()?;
+        self.ensure_not_trying_out()?;
+        let _off = self.shared.call_off_direct(Some(user));
         let path = format!("/v1/friends/{user}");
         self.shared.api.send(reqwest::Method::DELETE, &path).await?;
         self.shared.friends_after_change().await;
@@ -458,6 +483,21 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn who_isnt_a_friend_is_only_known_once_the_list_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ClientHandle::open_offline(&dir.path().join("c.sqlite3"), UserId::new())
+            .await
+            .unwrap();
+        let someone = UserId::new();
+        assert_eq!(c.shared.knows_friend(someone), None);
+        c.shared.hold_friends(Some(empty())).await.unwrap();
+        assert_eq!(c.shared.knows_friend(someone), Some(false));
+        // A friend made while away isn't in it yet.
+        connected(&c.shared, true);
+        assert_eq!(c.shared.knows_friend(someone), None);
     }
 
     #[tokio::test]

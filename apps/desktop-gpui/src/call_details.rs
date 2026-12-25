@@ -1,7 +1,7 @@
 //! The call details panel over the voice bar's connection bars (#169): how the call is
-//! doing as key and value (quality, round trip, path, packet loss, jitter, codec, noise
-//! suppression, devices), each person's delay (`call_delay.rs`), and Copy report for
-//! the full report a bug needs.
+//! doing as key and value (quality, round trip, which way it goes, packet loss, jitter,
+//! codec, noise suppression, devices), each person's delay (`call_delay.rs`), and Copy
+//! report for the full report a bug needs.
 //!
 //! The rows are read from the call report (`ClientHandle::call_report`), so what the
 //! panel shows and what gets copied can't disagree; [`rows`] picks and words them. The
@@ -299,7 +299,7 @@ Media engine: LiveKit
 Call: Connected
 Quality: Good
 Round trip: 42 ms
-Path: relay
+Path: direct, on the same network
 Jitter: 3 ms
 Packet loss: 0.0%
 Sending: 32 kbps
@@ -332,7 +332,7 @@ Deafened: no
             ]
         );
         assert_eq!(rows[0].1, "Good");
-        assert_eq!(rows[2].1, "Relay");
+        assert_eq!(rows[2].1, "Direct, on the same network");
         assert_eq!(rows[5].1, "Opus");
         assert_eq!(rows[6].1, "Strong");
         assert_eq!(rows[7].1, "System default (MacBook Pro Microphone)");

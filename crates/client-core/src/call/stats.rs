@@ -121,9 +121,12 @@ pub struct ShareRecovery {
 /// never zero.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasuredStats {
-    /// To the media server and back; in a direct call, to the other person and back.
+    /// To the media server and back; while they're heard directly, to the other person
+    /// and back.
     pub round_trip: Option<Duration>,
-    /// Which way the audio goes, if the engine knows.
+    /// To the media server and back, whichever way is heard.
+    pub server_round_trip: Option<Duration>,
+    /// Which way what you hear comes, if the engine knows.
     pub path: Option<CallPath>,
     /// Audio sent, in bits per second, since the last sample.
     pub sent_bitrate: Option<u32>,
@@ -163,9 +166,13 @@ pub struct MeasuredPerson {
 /// are `None`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CallStats {
-    /// To the media server and back; in a direct call, to the other person and back.
+    /// To the media server and back; while they're heard directly, to the other person
+    /// and back.
     pub round_trip: Option<Duration>,
-    /// Which way the audio goes, if known.
+    /// To the media server and back, whichever way is heard: what others are told, since
+    /// each hears you their own way.
+    pub server_round_trip: Option<Duration>,
+    /// Which way what you hear comes, if known.
     pub path: Option<CallPath>,
     /// Audio sent, in bits per second.
     pub sent_bitrate: Option<u32>,
@@ -265,6 +272,7 @@ impl CallStats {
         let cameras = ours(measured.cameras);
         CallStats {
             round_trip: measured.round_trip,
+            server_round_trip: measured.server_round_trip,
             path: measured.path,
             sent_bitrate: measured.sent_bitrate,
             received: measured.received,

@@ -93,7 +93,7 @@ impl Shared {
     }
 
     /// You blocked `user` (`on`) or unblocked them.
-    fn set_blocked(&self, user: UserId, on: bool) {
+    pub(crate) fn set_blocked(&self, user: UserId, on: bool) {
         self.change_blocks(|held| {
             held.changes += 1;
             match on {
@@ -151,7 +151,11 @@ impl ClientHandle {
     /// way, and your app hides their messages elsewhere. In calls it mutes them for you
     /// ([`Self::person_volume`]) and shows neither their camera nor what they share. Only you
     /// know, and they still hear and see you.
+    ///
+    /// A direct connection with them ends at once, before the server is told.
     pub async fn block(&self, user: UserId) -> Result<(), ClientError> {
+        self.ensure_not_trying_out()?;
+        let _off = self.shared.call_off_direct(Some(user));
         self.shared.api.set_block(user, true).await?;
         self.shared.set_blocked(user, true);
         // A block ends a friendship and takes requests both ways off the lists: read

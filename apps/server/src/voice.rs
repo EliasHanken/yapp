@@ -53,6 +53,7 @@ pub async fn join(
     let arrival = Arrival::new(state.hub.seat_turn(), req.self_mute, req.self_deaf);
     let room = room_if_readable(state, user, channel).await?;
     let conversation = matches!(room, Some(Room::Conversation));
+    let _seat = conversation.then(|| direct_calls::NewSeat::taking(state, user, channel));
     match room {
         None => {
             let mut conn = state.pool.acquire().await?;

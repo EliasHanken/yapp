@@ -33,6 +33,7 @@ mod camera_preview;
 mod camera_settings;
 mod delay;
 mod devices;
+mod direct;
 mod driver;
 mod effects;
 mod even_voices;
@@ -55,11 +56,13 @@ pub(crate) mod terminals;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use time::OffsetDateTime;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
@@ -81,6 +84,8 @@ pub use devices::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, AudioDevices, ChosenDevice, DeviceChoice,
     DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
 };
+pub use direct::{DirectNews, DirectTry, DirectWay};
+pub(crate) use direct::{DirectWord, known as direct_calls_known, signal::Signal};
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
@@ -258,6 +263,11 @@ pub trait Call: Send {
     /// ([`CallEvent::Microphone`] says how that goes). Fine if it is.
     fn bring_microphone_back(&self) {}
 
+    /// Direct connections beside this call, if the engine makes them. None by default.
+    fn direct(&self) -> Option<Arc<dyn DirectWay>> {
+        None
+    }
+
     /// The way to send packets of a terminal ([`terminals`]) to people in the call. What
     /// others send comes as [`CallEvent::Packet`]. `None` where the engine can't (the
     /// default).
@@ -265,7 +275,8 @@ pub trait Call: Send {
         None
     }
 
-    /// Leave the room and release the microphone and speakers. Stops any share.
+    /// Leave the room and release the microphone and speakers. Stops any share, and ends
+    /// any direct connection.
     fn hang_up(self: Box<Self>) -> BoxFuture<'static, ()>;
 
     /// Capture `target` and send it into the call as a screen share, in place of
@@ -478,6 +489,8 @@ pub enum CallEvent {
     /// Why your camera's effect isn't running as chosen (`None`: it is again), as it
     /// changes. Your camera stays on.
     CameraEffect(Option<CameraEffectFallback>),
+    /// What became of the direct connection of that try ([`Call::direct`]).
+    Direct(DirectTry, DirectNews),
     /// A packet of a terminal that `from` shares, by the media server's own word for who
     /// sent it ([`PacketLine`]).
     Packet {
@@ -539,6 +552,9 @@ pub enum CallError {
     /// The camera couldn't be sent: opening or publishing failed, or the engine can't.
     #[error("{0}")]
     Camera(String),
+    /// No direct connection came of it; the call goes on without.
+    #[error("couldn't connect directly: {0}")]
+    Direct(String),
     /// A soundboard's sound couldn't be played.
     #[error("{0}")]
     Sound(String),
@@ -599,6 +615,10 @@ pub(crate) struct Calls {
     pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
     pub(crate) quiet: quiet::Quiet,
+    /// What direct connections wait for.
+    calling_off: direct::CallingOff,
+    /// How many offers of a direct connection came by the gateway.
+    direct_offers: AtomicU64,
     /// Where the next call will likely be.
     last_server: ready::LastServer,
 }
@@ -615,6 +635,7 @@ pub(crate) enum CallCommand {
     CameraOn(CameraAsk, oneshot::Sender<Result<(), CameraError>>),
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
+    Direct(DirectWord),
     /// Play it, if that's no later than this.
     PlaySound(SoundToPlay, tokio::time::Instant),
 }
@@ -846,6 +867,24 @@ impl Calls {
         self.commands
             .get()
             .is_some_and(|commands| commands.send(command).is_ok())
+    }
+
+    /// The server said this of `room`'s call by the gateway.
+    pub(crate) fn direct_said(&self, room: ChannelId, direct: DirectOffer) {
+        if direct == DirectOffer::Offered {
+            self.direct_offers.fetch_add(1, Ordering::Relaxed);
+        }
+        self.direct_word(DirectWord::Said(room, direct));
+    }
+
+    /// How many offers came by the gateway so far.
+    pub(crate) fn direct_offers(&self) -> u64 {
+        self.direct_offers.load(Ordering::Relaxed)
+    }
+
+    /// Tell the driver, if there is one.
+    pub(crate) fn direct_word(&self, word: DirectWord) {
+        self.command(CallCommand::Direct(word));
     }
 
     /// Returns whether it changed. `started` says what a share that is on captures.
