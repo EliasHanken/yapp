@@ -1,15 +1,17 @@
 //! Which of a camera's layers comes to you, when it's said before the track is here. Against
 //! a real LiveKit; skipped unless one is running (tests/calls.rs's header says how).
 
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
+use yapp_client_core::call::NoiseSuppression;
 use yapp_domain::ChannelId;
 
 use super::reconnect_tests::{Placed, T, Turn, pass, placed_in, turn};
 use super::*;
-use crate::share::watch::{ask, tracks_of};
+use crate::share::watch::{Drawn, ask, ask_keyframe, repair, tracks_of};
 use crate::{Headless, Pace};
 
 const TILE: TileSize = TileSize {
@@ -112,4 +114,116 @@ async fn resized_while_its_on_its_way_a_camera_ends_at_the_new_size() {
     assert_eq!(*width.lock().unwrap(), BIG.width);
     Box::new(you.call).hang_up().await;
     Box::new(ada.call).hang_up().await;
+}
+
+/// Two calls, `you` watching `ada`'s camera small, once `ada` has muted: the SDK then holds
+/// the size the camera is sent at, not the one asked for. What the app says of the camera by
+/// itself from here on mustn't change which picture comes.
+struct Small {
+    _turn: Turn,
+    ada: Placed,
+    you: Placed,
+    who: String,
+    camera: RemoteTrackPublication,
+    drawn: Drawn,
+}
+
+/// Longer than LiveKit takes to come to the layer asked for. After a pause it begins with
+/// whichever layer's key frame comes first, whatever was asked for.
+const COMES_ROUND: Duration = Duration::from_secs(4);
+const STAYS: Duration = Duration::from_secs(3);
+
+impl Small {
+    async fn once_muted() -> Option<Small> {
+        let channel = ChannelId::new();
+        let (_turn, ada, who) = on_camera(channel).await?;
+        let you = placed_in(channel, silent()).await?;
+        let camera = camera_in(&you.call.room, &who).await;
+        you.call.watch_camera(&who, TILE, ShareFrames::new(|_| {}));
+        let small = Small {
+            _turn,
+            ada,
+            you,
+            who,
+            camera,
+            drawn: Drawn::new(TrackDimension(TILE.width, TILE.height)),
+        };
+        let widths = small.widths(COMES_ROUND + STAYS).await;
+        assert_eq!(widths.last(), Some(&TILE.width), "{widths:?}");
+
+        small.ada.call.apply(CallControls {
+            send: false,
+            deafened: false,
+            noise_suppression: NoiseSuppression::Off,
+            even_voices: false,
+        });
+        let as_sent = TrackDimension(BIG.width, BIG.height);
+        let told = |_: &Placed| small.camera.dimension() == as_sent;
+        small.you.wait(told).await;
+        Some(small)
+    }
+
+    /// How wide the pictures are that come in the next `time`, each change once.
+    async fn widths(&self, time: Duration) -> Vec<u32> {
+        let (from, mut widths) = (Instant::now(), Vec::new());
+        while from.elapsed() < time {
+            let stats = self.you.call.stats().await.unwrap();
+            let camera = stats.cameras.iter().find(|c| c.identity == self.who);
+            if let Some((width, _)) = camera.and_then(|c| c.video.size)
+                && widths.last() != Some(&width)
+            {
+                widths.push(width);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        widths
+    }
+
+    async fn hang_up(self) {
+        Box::new(self.you.call).hang_up().await;
+        Box::new(self.ada.call).hang_up().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_camera_stays_small_with_repairs() {
+    let Some(small) = Small::once_muted().await else {
+        return;
+    };
+    repair(&small.camera, true, Some(&small.drawn));
+    let widths = small.widths(COMES_ROUND + STAYS).await;
+    assert_eq!(widths, [TILE.width], "never a larger one");
+    small.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_camera_ends_small_after_a_key_frame_is_asked_for() {
+    let Some(small) = Small::once_muted().await else {
+        return;
+    };
+    ask_keyframe(&small.camera, &AtomicBool::new(true), Some(&small.drawn)).await;
+    small.widths(COMES_ROUND).await;
+    let widths = small.widths(STAYS).await;
+    assert_eq!(widths, [TILE.width]);
+    small.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_enlarged_as_its_repaired_comes_large() {
+    let Some(small) = Small::once_muted().await else {
+        return;
+    };
+    let watched = AtomicBool::new(true);
+    let enlarge = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        small.drawn.resize(TrackDimension(BIG.width, BIG.height));
+        small.you.call.resize_camera(&small.who, BIG);
+    };
+    let ask = ask_keyframe(&small.camera, &watched, Some(&small.drawn));
+    tokio::join!(ask, enlarge);
+    repair(&small.camera, true, Some(&small.drawn));
+    small.widths(COMES_ROUND).await;
+    let widths = small.widths(STAYS).await;
+    assert_eq!(widths, [BIG.width]);
+    small.hang_up().await;
 }
