@@ -119,16 +119,18 @@ impl Side {
     }
 }
 
-/// alice talks; bob, carol and eve listen.
+/// alice talks; bob, cora and eve listen.
 struct Call {
     stack: Stack,
     alice: Side,
     bob: Side,
-    carol: Side,
+    cora: Side,
     eve: Side,
     room: ChannelId,
     says: Arc<AtomicUsize>,
     words: usize,
+    /// When the key last went down or came up.
+    turned: Instant,
 }
 
 impl Call {
@@ -147,24 +149,25 @@ impl Call {
         let nothing: Say = Arc::new(|_, frame| frame.fill(0));
         let alice = Side::of(&stack, "alice", voice).await;
         let bob = Side::of(&stack, "bob", nothing.clone()).await;
-        let carol = Side::of(&stack, "carol", nothing.clone()).await;
+        let cora = Side::of(&stack, "cora", nothing.clone()).await;
         let eve = Side::of(&stack, "eve", nothing).await;
         let mut call = Call {
             room: ChannelId::new(),
             stack,
             alice,
             bob,
-            carol,
+            cora,
             eve,
             says,
             words: 0,
+            turned: Instant::now(),
         };
         call.meets_in("lounge").await;
         call
     }
 
     fn all(&self) -> [&Side; 4] {
-        [&self.alice, &self.bob, &self.carol, &self.eve]
+        [&self.alice, &self.bob, &self.cora, &self.eve]
     }
 
     /// Everyone is in a new room called `name`, and hears alice there.
@@ -191,7 +194,7 @@ impl Call {
 
     async fn the_room_hears_alice(&self, when: &str) {
         let since = Instant::now();
-        for one in [&self.bob, &self.carol, &self.eve] {
+        for one in [&self.bob, &self.cora, &self.eve] {
             one.hears(TO_ALL, since, when).await;
         }
     }
@@ -214,13 +217,15 @@ impl Call {
     /// The key goes down, and what alice says from that moment on is another word.
     fn holds(&mut self) -> usize {
         self.words += 1;
+        self.turned = Instant::now();
         self.alice.app.hold_aside(true);
         self.says.store(self.words, Ordering::SeqCst);
         self.words
     }
 
     /// The key comes up as she ends; she talks to all again once the room may hear it.
-    async fn lets_go(&self) {
+    async fn lets_go(&mut self) {
+        self.turned = Instant::now();
         self.alice.app.hold_aside(false);
         tokio::time::sleep(AGAIN).await;
         self.says.store(TO_ALL, Ordering::SeqCst);
@@ -236,13 +241,16 @@ impl Call {
     }
 
     fn nobody_but(&self, whom: &[&Side], word: usize, when: &str) {
-        for one in [&self.bob, &self.carol, &self.eve] {
+        for one in [&self.bob, &self.cora, &self.eve] {
             let meant = whom.iter().any(|w| w.id == one.id);
             let heard = one.heard.lock().unwrap();
             let pieces = heard.iter().filter(|(_, w)| *w == word).count();
+            let first = heard.iter().find(|(_, w)| *w == word);
+            let first = first.map(|(at, _)| at.saturating_duration_since(self.turned));
             assert!(
                 meant || pieces == 0,
-                "{when}: {} heard {pieces} of {word}",
+                "{when}: {} heard {pieces} of {word}, the first {first:?} after the key last \
+                 went down or up",
                 one.name
             );
         }
@@ -266,7 +274,7 @@ macro_rules! aside {
         $call.only(&[$(&$call.$whom),*], word, since, when).await;
         $call.lets_go().await;
         $call.the_room_hears_alice(when).await;
-        $call.nobody_but(&[$(&$call.$whom),*], word, when);
+        $call.nobody_but(&[$(&$call.$whom),*], word, &format!("{when}, let go"));
     }};
 }
 
@@ -278,16 +286,16 @@ async fn those_you_chose_hear_you_and_nobody_else_does(pool: PgPool) {
     call.chooses(&[&call.bob]).await;
     aside!(call, [bob], "one");
     aside!(call, [bob], "again");
-    call.chooses(&[&call.bob, &call.carol]).await;
-    aside!(call, [bob, carol], "two");
+    call.chooses(&[&call.bob, &call.cora]).await;
+    aside!(call, [bob, cora], "two");
 
     // Bob is taken off as she goes on talking: from what she says next he gets nothing.
     let since = Instant::now();
     let first = call.holds();
-    call.only(&[&call.bob, &call.carol], first, since, "both")
+    call.only(&[&call.bob, &call.cora], first, since, "both")
         .await;
-    let (app, carol) = (call.alice.app.clone(), call.carol.id);
-    let asked = tokio::spawn(async move { app.talk_aside_to(&[carol]).await });
+    let (app, cora) = (call.alice.app.clone(), call.cora.id);
+    let asked = tokio::spawn(async move { app.talk_aside_to(&[cora]).await });
     let bob = call.bob.id;
     let off = || async {
         let yours = call.alice.app.talking_aside();
@@ -297,7 +305,7 @@ async fn those_you_chose_hear_you_and_nobody_else_does(pool: PgPool) {
     let since = Instant::now();
     let next = call.holds();
     asked.await.unwrap().unwrap();
-    call.only(&[&call.carol], next, since, "without bob").await;
+    call.only(&[&call.cora], next, since, "without bob").await;
     call.lets_go().await;
     call.the_room_hears_alice("after that").await;
 
@@ -306,21 +314,21 @@ async fn those_you_chose_hear_you_and_nobody_else_does(pool: PgPool) {
     tokio::time::sleep(ON_ITS_WAY).await;
     let since = Instant::now();
     let word = call.holds();
-    call.only(&[&call.carol], word, since, "muted").await;
+    call.only(&[&call.cora], word, since, "muted").await;
     call.lets_go().await;
     tokio::time::sleep(ON_ITS_WAY).await;
     let after = Instant::now();
     tokio::time::sleep(ON_ITS_WAY).await;
-    for one in [&call.bob, &call.carol, &call.eve] {
+    for one in [&call.bob, &call.cora, &call.eve] {
         assert_eq!(one.count(TO_ALL, after), 0, "{}: she's muted", one.name);
     }
     call.alice.app.set_self_mute(false).await.unwrap();
 
     // Whoever doesn't want it any more is out at once.
-    call.carol.app.set_reachable_aside(false).await.unwrap();
+    call.cora.app.set_reachable_aside(false).await.unwrap();
     let nobody = || async { call.alice.app.talking_aside().is_none() };
     assert!(eventually(nobody).await);
-    assert!(call.alice.app.talk_aside_to(&[carol]).await.is_err());
+    assert!(call.alice.app.talk_aside_to(&[cora]).await.is_err());
     call.the_room_hears_alice("done").await;
     call.ends().await;
 }
@@ -401,7 +409,7 @@ async fn in_the_next_call_you_choose_again_and_only_they_hear_you(pool: PgPool) 
         .create_channel(ws, "attic", kind, medium)
         .await;
     call.room = made.unwrap();
-    for one in [&call.bob, &call.carol, &call.eve, &call.alice] {
+    for one in [&call.bob, &call.cora, &call.eve, &call.alice] {
         let joins = || async { one.app.join_voice(call.room).await.is_ok() };
         assert!(eventually(joins).await);
     }
