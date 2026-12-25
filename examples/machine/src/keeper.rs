@@ -200,7 +200,10 @@ impl Keeper {
         if self.about.log_lines == 0 {
             return false;
         }
-        let mut read = self.logs_read.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut read = self
+            .logs_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let due = news || read.is_none_or(|read| read.elapsed() >= FOLLOWS);
         if due {
             *read = Some(Instant::now());

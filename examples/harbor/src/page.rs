@@ -186,7 +186,10 @@ fn ink_for(line: &str) -> impl Fn(&str) -> Option<Ink> {
         [b'5', _, _] => Some(Ink::Red),
         _ => None,
     };
-    let asked = line.split(' ').next().is_some_and(|word| method(word).is_some());
+    let asked = line
+        .split(' ')
+        .next()
+        .is_some_and(|word| method(word).is_some());
     move |word| match asked {
         true => method(word).or_else(|| status(word).filter(|_| word.parse::<u16>().is_ok())),
         false => parts::level(word),

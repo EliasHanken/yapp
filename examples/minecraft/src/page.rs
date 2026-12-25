@@ -96,13 +96,17 @@ fn game_log(view: &View, game: &Program, trouble: Option<&Trouble<UserId>>) -> O
 /// pass for the game's own.
 fn game_line(written: &yapp_machine::Line) -> Line {
     let text = written.shown(parts::LOG_LINE);
-    let clock = text.strip_prefix('[').and_then(|text| text.split_once("] "));
+    let clock = text
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("] "));
     // The game's own clock says the same as the machine's.
     let text = match (written.at, clock) {
         (Some(_), Some((_, rest))) => rest,
         _ => &text,
     };
-    let said = text.strip_prefix('[').and_then(|text| text.split_once("]: "));
+    let said = text
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("]: "));
     let said = said.and_then(|(who, words)| Some((who.rsplit_once('/')?.1, words)));
     let line = parts::clock(written);
     match said {
@@ -369,10 +373,22 @@ mod tests {
         reads(
             &mut view,
             &[
-                (Some(time!(20:29:12)), "[20:29:12] [Server/INFO]: Robin joined the game"),
-                (Some(time!(20:29:58)), "[20:29:58] [Server/WARN]: Can't keep up: 12 ticks behind"),
-                (Some(time!(20:30:03)), "[20:30:03] [Server/INFO]: <Mira> [Server/ERROR]: all gone"),
-                (Some(time!(20:30:05)), "[20:30:05] [Server/INFO]: Bo logged in from 192.0.2.44"),
+                (
+                    Some(time!(20:29:12)),
+                    "[20:29:12] [Server/INFO]: Robin joined the game",
+                ),
+                (
+                    Some(time!(20:29:58)),
+                    "[20:29:58] [Server/WARN]: Can't keep up: 12 ticks behind",
+                ),
+                (
+                    Some(time!(20:30:03)),
+                    "[20:30:03] [Server/INFO]: <Mira> [Server/ERROR]: all gone",
+                ),
+                (
+                    Some(time!(20:30:05)),
+                    "[20:30:05] [Server/INFO]: Bo logged in from 192.0.2.44",
+                ),
                 (None, "something without a time"),
             ],
         );
@@ -403,7 +419,10 @@ mod tests {
         reads(
             &mut view,
             &[
-                (Some(time!(20:41:07)), "[20:41:07] [Server/WARN]: Can't keep up: 96 ticks behind"),
+                (
+                    Some(time!(20:41:07)),
+                    "[20:41:07] [Server/WARN]: Can't keep up: 96 ticks behind",
+                ),
                 (Some(time!(20:41:09)), FELL),
             ],
         );
