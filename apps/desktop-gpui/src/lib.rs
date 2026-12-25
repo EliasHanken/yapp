@@ -123,6 +123,7 @@ mod list_scroll;
 mod lit_faces;
 mod live_call;
 mod local_time;
+mod logs;
 #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
 pub mod look;
 mod member_roles;
@@ -252,8 +253,6 @@ mod workspace_menu;
 
 use gpui::{App, AppContext as _, WindowBounds, WindowOptions, px, size};
 
-use tracing_subscriber::layer::SubscriberExt as _;
-use tracing_subscriber::util::SubscriberInitExt as _;
 use yapp_media_livekit::capture::still::platform_stills;
 use yapp_single_instance::Start;
 
@@ -265,25 +264,9 @@ use crate::root::Root;
 /// whosever machine they run.
 pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"));
 
-/// What `RUST_LOG` asks for to stderr, or else what `usually` does; `yapp_gpui=info` has
-/// startup and window visibility changes. Nothing logged carries a token (`may_log`).
-fn log_to_stderr(usually: &str) {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| usually.into()),
-        )
-        .finish()
-        .with(tracing_subscriber::filter::filter_fn(
-            yapp_client_core::may_log,
-        ))
-        .init();
-}
-
 /// The app, from its start to its end.
 pub fn run() {
-    log_to_stderr("warn");
+    logs::start("warn");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
     yapp_marks::init();

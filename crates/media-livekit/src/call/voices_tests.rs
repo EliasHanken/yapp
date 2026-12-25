@@ -240,7 +240,7 @@ async fn a_voice_is_silent_until_your_volume_is_on_it() {
                 *count.lock().unwrap() +=
                     u64::from(samples.iter().any(|s| s.unsigned_abs() > SILENT));
             };
-            let ear = headless::listen(&track, String::new(), Arc::new(hear));
+            let ear = headless::listen(track.rtc_track(), String::new(), Arc::new(hear));
             tokio::time::sleep(Duration::from_millis(300)).await;
             ear.abort();
             let came = *came.lock().unwrap();
@@ -291,6 +291,37 @@ async fn someone_muted_for_you_is_never_heard_nor_anyone_while_youre_deafened() 
         heard.is_heard().await;
         heard.ends().await;
     }
+}
+
+/// What is given back to be asked for anew is still theirs: they stay heard directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_given_back_for_a_moment_isnt_gone_but_one_taken_out_is() {
+    let Some(heard) = Heard::in_a_call(PersonVolume::default(), false, true).await else {
+        return;
+    };
+    heard.is_heard().await;
+    let me = heard.ada.local_participant();
+    let known = || heard.you.direct.knows_the_voice_of(me.identity().as_str());
+    assert!(known());
+    let voice = heard.voice().unwrap();
+    voice.set_subscribed(false);
+    let since = Instant::now();
+    while voice.track().is_some() {
+        assert!(since.elapsed() < T, "it was given back");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(known(), "it's in the room still");
+
+    for sid in me.track_publications().keys() {
+        me.unpublish_track(sid).await.unwrap();
+    }
+    let since = Instant::now();
+    while known() {
+        assert!(since.elapsed() < T, "it's out of the room");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    heard.ends().await;
 }
 
 /// The SDK says nothing of a track that takes the place of one just gone.

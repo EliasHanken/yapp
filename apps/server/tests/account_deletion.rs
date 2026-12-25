@@ -321,7 +321,7 @@ async fn after_deletion_messages_show_deleted_account(pool: sqlx::PgPool) {
         ),
         (
             "who their calls connect to directly",
-            "SELECT count(*) FROM users WHERE id = $1 AND direct_connections <> 'talk'",
+            "SELECT count(*) FROM users WHERE id = $1 AND direct_connections IS NOT NULL",
         ),
         (
             "whether others may talk to them aside",

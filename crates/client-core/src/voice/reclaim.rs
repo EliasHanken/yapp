@@ -16,8 +16,8 @@ use yapp_protocol::http::ReclaimVoiceRequest;
 use yapp_protocol::http::VoiceStateDto;
 
 use super::{
-    JoinTicket, Joining, Voices, expire_echoes_later, give_up_seat, learn_unknown, tell,
-    voice_changed,
+    JoinTicket, Joining, Voices, direct_with_seat, expire_echoes_later, give_up_seat,
+    learn_unknown, tell, voice_changed,
 };
 use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
@@ -227,6 +227,7 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
             self_deaf: ticket.telling.sent.self_deaf,
             sharing: sh.calls.share_going_on(),
         };
+        let offers = sh.calls.direct_offers();
         match sh.api.reclaim_voice(channel, &req).await {
             Ok(back) => {
                 learn_unknown(&sh, back.states.iter().map(|s| s.user_id));
@@ -235,6 +236,8 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
                 drop(joining);
                 expire_echoes_later(&sh);
                 voice_changed(&sh);
+                // What the server offered before it restarted is over.
+                direct_with_seat(&sh, channel, back.direct, offers);
                 // Left while asking, with the gateway's word on the seat here already.
                 give_up_seat(&sh);
                 // Changed while asking.

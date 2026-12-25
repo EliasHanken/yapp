@@ -208,6 +208,9 @@ Until now the new server knew of no seats and took everyone out at once.
   cleared: the rule for any lost connection (T91), which going on through a restart would
   have to break. The call goes on, the media server takes back the right to send, and
   sharing again is the person's to do.
+- **A direct connection** between two people (`calls.direct.v1`) goes on while the server is
+  away. It ends as either has their seat back, on the media server's copy, and is offered anew
+  once both have: only the server can say that it still may be.
 - **Side talk** ends (`voice.aside.v1`, T99): who may hear it was on the seat. The second
   microphone track may stay up through the moment, as an honest app had it when the server
   stopped. Once the app's part is built, no listener's app plays it until its speaker has

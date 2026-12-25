@@ -184,7 +184,7 @@ impl Shell {
         if self.events.open.is_none() {
             // Menus belong to what's being covered; the other pages give way.
             self.person_menu.dismiss();
-            self.row_menu = None;
+            self.row_menu.dismiss();
             self.events.menu = None;
             self.close_pages();
             let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);

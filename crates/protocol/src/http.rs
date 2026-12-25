@@ -1385,8 +1385,8 @@ pub enum ErrorCode {
     /// A bot's page for its panel can't be shown (`panels.v1`): `problems` says where, what
     /// and what to change. `400`.
     InvalidPage,
-    /// A bot's answer for the channel to a press on its panel, by someone who may look there
-    /// but not use commands (`panels.v1`). Answer them alone (`ephemeral`). `403`.
+    /// A bot's answer for the channel to a press on its widget or panel, by someone who may
+    /// look there but not use commands. Answer them alone (`ephemeral`). `403`.
     PrivateOnly,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]

@@ -421,7 +421,9 @@ and answers it once, within 3 seconds.
   `widgets` scope; the event's action is `kind` `widget_button` (`widget_id`,
   `custom_id`). The button must be in that widget's content as set in that channel. A
   widgets-only app answers only to the person or with a bare acknowledgement: an
-  answer in the channel needs `messages:write`, and its components `commands`.
+  answer in the channel needs `messages:write`, and its components `commands`. It also
+  needs that whoever pressed may use commands there (`private_only`, see the panels'
+  amendment below).
 
 ### 8. Widgets (M3 slice 6)
 
@@ -714,6 +716,7 @@ for what section 8 describes: a page on a tab of its own in a channel.
   before they're sent. They're a hint: `GET /v1/bot/panels` is the truth.
 - **`take_there`** in an answer takes the one who pressed to the message it posted. Only for a press on a panel, which has
   a place to go from.
-- **A press isn't a way around a channel's rights.** Pressing needs only that someone sees the page, but an answer for the
-  channel needs that the one who pressed may use commands there. `private_only` in the event says that they may not, and
+- **A press isn't a way around a channel's rights**, on a panel or on a widget in Details. Pressing needs only that someone
+  sees it, but an answer for the channel needs that the one who pressed may use commands there. A button on a message
+  stays as it was: reading is enough, since the message put it before everyone. `private_only` in the event says that they may not, and
   is the error an answer for the channel then gets.

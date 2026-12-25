@@ -116,7 +116,7 @@ async fn connection(bot: &Arc<Bot>, options: &Options) -> End {
         Err(e) => return retry(false, format!("can't connect: {e}")),
     };
     match tokio::time::timeout(options.ready_timeout, ready(&mut stream)).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => bot.connected(),
         Ok(Err(end)) => return end,
         Err(_) => return retry(false, "no ready in time".into()),
     }

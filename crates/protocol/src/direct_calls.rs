@@ -11,11 +11,20 @@
 //!   the answer to the second join says `direct: offered` ([`DirectOffer`]), and the
 //!   device holding the other seat is sent `call.direct`. Ringing someone says nothing.
 //!   Whoever has the lower user id makes the offer.
+//! - Once an offer stands, a change that ends the rule (someone's choice, a friendship
+//!   that ended) is told to both seats as `call.direct` with `withdrawn`: each app closes
+//!   its direct connection at once and the call goes on through the relay. It doesn't say
+//!   who changed what. Nothing is said where nothing was offered.
+//! - A new seat starts with no offer: a join's answer without `direct` means there is none
+//!   (any more), and the device holding the other seat is sent `withdrawn` if it had one.
+//! - A device that had an offer and connects to the gateway again is told how that stands,
+//!   after `voice.seat`: `still_offered`, or `withdrawn`.
 //! - `POST /v1/calls/{conversation}/signal` ([`CallSignalRequest`]) from the device
 //!   holding your seat: relayed as `call.signal` to the device holding the other seat,
 //!   and to nothing else. At most [`MAX_SIGNAL_BYTES`] each, and
 //!   [`SIGNALS_PER_MINUTE`] a minute. `404` whenever the call can't go direct right now,
-//!   with nothing said about why.
+//!   with nothing said about why: perhaps only because the other device is offline for a
+//!   moment, so an app may try again later. Only `withdrawn` says it's over.
 //! - A join that is offered counts as one signal of the joiner's: over the limit, a
 //!   join still works, on the relay, and nothing is offered to either side.
 //!
@@ -25,7 +34,7 @@
 //! or (unless one of you chose "friends only") each of you has written in it.
 //!
 //! A signal is opaque to the server. Apps treat one as untrusted input from the other
-//! person, check their own setting again before gathering addresses, and take at most
+//! person, check their own setting again before gathering addresses or taking the other side's, and take at most
 //! [`MAX_CANDIDATES`] addresses from the other side per call.
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +72,11 @@ pub struct UpdateDirectSettingsRequest {
 pub enum DirectOffer {
     /// It may: both of you are in the call and the rule holds.
     Offered,
+    /// It may not any more: close the direct connection, stay on the relay.
+    Withdrawn,
+    /// It still may, said when your device connects again: news only to an app that missed
+    /// it. A direct connection there is goes on.
+    StillOffered,
     /// Something a newer server says: stay on the relay.
     #[serde(other)]
     Unknown,
@@ -74,5 +88,29 @@ pub enum DirectOffer {
 #[serde(deny_unknown_fields)]
 pub struct CallSignalRequest {
     /// Opaque to the server; at most [`MAX_SIGNAL_BYTES`] bytes.
-    pub signal: String,
+    pub signal: SignalText,
+}
+
+/// What one app in a direct call tells the other, as it travels: a plain string. It carries
+/// network addresses, so it prints only how long it is.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SignalText(pub String);
+
+impl std::fmt::Debug for SignalText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+impl From<String> for SignalText {
+    fn from(text: String) -> SignalText {
+        SignalText(text)
+    }
+}
+
+impl From<&str> for SignalText {
+    fn from(text: &str) -> SignalText {
+        SignalText(text.to_owned())
+    }
 }

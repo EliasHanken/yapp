@@ -14,6 +14,7 @@ use yapp_client_core::cache::DeliveryState;
 
 use super::cursor::{self, Move, RowCursor};
 use super::model::Tool;
+use super::toolbar::RowMenu;
 use crate::composer::ComposeTarget;
 use crate::search::Reply;
 use crate::shell::Shell;
@@ -363,7 +364,9 @@ impl Shell {
         if super::model::more(&can).is_empty() {
             return;
         }
-        self.open_row_menu(row.local_id, pane, None, window, cx);
+        let local_id = row.local_id;
+        self.row_menu.keyed(RowMenu { local_id, pane }, window, cx);
+        cx.notify();
     }
 
     /// ⌘C with no text selected: the keyboard's row's words (not a folded one's).

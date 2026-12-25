@@ -1,6 +1,7 @@
 //! Privacy: who can message you (DM safety, for your account on every device; only on a
 //! server with message requests; with friends, a fourth choice, friends only) and who
-//! can send you friend requests (`friend_requests`), each with a live preview of what
+//! can send you friend requests (`friend_requests`) and, where calls can go direct, whom
+//! yours may connect to (`direct_calls`), each with a live preview of what
 //! happens to whom; and on this device (beta slice 8) whether crash reports are sent,
 //! the reports waiting and exactly what they hold, with Send and Delete. The switch is the same
 //! setting as the after-crash sheet's "Always send crash reports": on is "always", off
@@ -15,7 +16,7 @@ use gpui::{
 };
 use yapp_client_core::crash_reports::Delivery;
 use yapp_crash::store::{Consent, Pending, Store};
-use yapp_domain::{DmFrom, FriendRequestsFrom};
+use yapp_domain::{DirectConnections, DmFrom, FriendRequestsFrom};
 
 use super::check::Check;
 use super::find::available;
@@ -204,6 +205,12 @@ pub(super) struct PrivacyPage {
     pub(super) requests_from_error: Option<String>,
     /// [`Self::dm_from_saved`] for who can send you friend requests.
     pub(super) requests_from_saved: Option<FriendRequestsFrom>,
+    /// Who your calls may connect to directly; `None` where they can't.
+    pub(super) direct: Option<Remote<DirectConnections>>,
+    /// Why the last choice didn't save.
+    pub(super) direct_error: Option<String>,
+    /// [`Self::dm_from_saved`] for who your calls may connect to.
+    pub(super) direct_saved: Option<DirectConnections>,
 }
 
 impl PrivacyPage {
@@ -240,6 +247,9 @@ impl SettingsPanel {
         }
         if !settled(&self.privacy.requests_from) {
             self.load_requests_from(cx);
+        }
+        if !settled(&self.privacy.direct) {
+            self.load_direct_calls(cx);
         }
         cx.notify();
     }
@@ -521,6 +531,7 @@ impl SettingsPanel {
             .gap(Theme::space(4))
             .children(self.render_dm_from(cx))
             .children(self.render_requests_from(cx))
+            .children(self.render_direct_calls(cx))
             .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }

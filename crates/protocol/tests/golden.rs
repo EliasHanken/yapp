@@ -4004,7 +4004,39 @@ fn direct_call_types() {
             signal: "v=0".into(),
         },
     );
+    check(
+        "frame_call_direct_withdrawn",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::Withdrawn,
+        },
+    );
+    check(
+        "frame_call_direct_still_offered",
+        &ServerFrame::CallDirect {
+            channel_id: ChannelId::from_uuid(uid(3)),
+            direct: DirectOffer::StillOffered,
+        },
+    );
     check("rate_limit_call_signals", &RateLimitKind::CallSignals);
+}
+
+#[test]
+fn a_signal_is_never_printed() {
+    use yapp_protocol::direct_calls::CallSignalRequest;
+    let signal = "candidate 192.0.2.7";
+    let request = CallSignalRequest {
+        signal: signal.into(),
+    };
+    let frame = ServerFrame::CallSignal {
+        channel_id: ChannelId::from_uuid(uid(3)),
+        from: UserId::from_uuid(uid(6)),
+        signal: signal.into(),
+    };
+    for shown in [format!("{request:?}"), format!("{frame:#?}")] {
+        assert!(!shown.contains("192.0.2.7"), "{shown}");
+        assert!(shown.contains("<19 bytes>"), "{shown}");
+    }
 }
 
 #[test]
@@ -4014,6 +4046,7 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     };
     assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, VOICE_ASIDE]);
     let named = app_features();
+    assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));
     let rest: Vec<&str> = FEATURES
         .iter()
@@ -4177,7 +4210,7 @@ fn an_older_app_reads_a_direct_offer_as_a_plain_join_and_skips_its_frames() {
         ServerFrame::CallSignal {
             channel_id: ChannelId::from_uuid(uid(3)),
             from: UserId::from_uuid(uid(6)),
-            signal: String::new(),
+            signal: "".into(),
         },
     ] {
         let text = serde_json::to_string(&frame).unwrap();

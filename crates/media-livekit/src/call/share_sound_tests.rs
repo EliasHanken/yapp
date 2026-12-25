@@ -344,7 +344,7 @@ impl Heard {
                     _ => tokio::time::sleep(Duration::from_millis(1)).await,
                 }
             };
-            headless::listen(&track, ada, hear).await.ok();
+            headless::listen(track.rtc_track(), ada, hear).await.ok();
         });
         outside
     }

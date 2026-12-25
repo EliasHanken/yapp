@@ -46,7 +46,7 @@ pub enum Error {
     /// pressed alone, so there's no message. Return it from the handler: that's fine.
     #[error("this panel is being tried: only the person who pressed saw the answer")]
     OnlyTried,
-    /// Whoever pressed may look at the panel, but only some roles may start things in that
+    /// Whoever pressed may look at the widget or panel, but only some roles may start things in that
     /// channel. So nothing was posted, and they were told so privately. Return it from the
     /// handler: that's fine. [`crate::Interaction::private_only`] says it before.
     #[error("whoever pressed may not start things in this channel: only they were told")]
