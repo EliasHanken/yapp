@@ -3232,9 +3232,11 @@ impl Shell {
                     .child(back)
                     .child(way_back::inside(&t))
             }))
+            // The first to go in a small window, before the title and never a button.
             .children(place.map(|place| {
-                div()
-                    .flex_none()
+                crate::panels::gives_way(div())
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
@@ -3246,9 +3248,10 @@ impl Shell {
                 div()
                     .id("channel-title")
                     .role(Role::Heading)
+                    .debug_selector(|| "channel-title".into())
                     .aria_label(title.clone())
                     .relative()
-                    .flex_none()
+                    .min_w(px(0.0))
                     .max_w(px(240.0))
                     .flex()
                     .items_center()
@@ -3284,6 +3287,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
+                    .children(self.render_add_first_panel(cx))
                     .children(self.render_call_button(cx))
                     .children(self.render_block_toggle(cx))
                     .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
@@ -3343,6 +3347,7 @@ impl Shell {
                                 .shortcut(crate::keys::DETAILS.shown())
                                 .look(Look::open(self.left_at.details_open))
                                 .build(&t)
+                                .debug_selector(|| "toggle-details".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )
                     }),

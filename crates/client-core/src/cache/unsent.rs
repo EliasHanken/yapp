@@ -167,6 +167,7 @@ mod tests {
             everyone_makes_events: false,
             everyone_moves: false,
             link_cards_off: false,
+            games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             soundboard: false,

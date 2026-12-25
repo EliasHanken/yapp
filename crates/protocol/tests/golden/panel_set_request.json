@@ -40,6 +40,16 @@
           "id": "pitch",
           "title": "Pitch",
           "tone": "unsure"
+        },
+        {
+          "bar": 50,
+          "id": "print",
+          "runs": {
+            "from": "2026-12-24T18:00:00Z",
+            "until": "2026-12-24T22:30:00Z"
+          },
+          "title": "Dragon, left wing",
+          "tone": "busy"
         }
       ],
       "type": "rows"

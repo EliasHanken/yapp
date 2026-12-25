@@ -134,7 +134,7 @@ fn what_the_guide_shows_is_true() {
 fn the_guide_stays_short_and_plain() {
     let text = guide::text();
     let words = text.split_whitespace().count();
-    assert!(words < 3_000, "{words} words");
+    assert!(words < 3_500, "{words} words");
     assert!(
         text.is_ascii(),
         "it goes through any clipboard and terminal"

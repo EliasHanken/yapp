@@ -79,6 +79,7 @@ pub mod role_rules;
 mod roles;
 mod room_bells;
 mod rooms;
+pub mod running;
 pub mod scheduled;
 mod search;
 mod sections;
