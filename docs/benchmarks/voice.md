@@ -358,16 +358,49 @@ does none of it.
 
 **The camera's picture** comes about with the sound in some joins and 600 to 900 ms after it
 in others: at 40 ms in 17 of 48 joins before and 15 after, at 120 ms in 29 and 35. Nothing
-was changed about it. LiveKit's own log of five other joins over 120 ms shows part of why. The
-app tells the size it draws only once the track is there. LiveKit starts with the largest
-layer, applies the small one about 250 ms later, and then waits for a key frame of that
-layer, which came some 870 ms after the track was set up. In two of the five it had the size
-from the start, and a key frame of the small layer went out at once; the picture was timed in
-one of them, and came with the sound. Not known: why the largest layer's own key frame, sent 40 ms after the track was
-set up, isn't shown over a long way.
+was changed about it here; the next section is about that.
 
 **What this can't tell**: opening a real microphone, a real server, a network that loses
 packets, Windows and Linux.
+
+### The camera's first picture (2026-12-25)
+
+The same rig: how many of someone's pictures come more than 400 ms after their sound when you
+join. Before: the app tells the size it draws once the track is there. After: it also says which
+layer fits as it asks for the track.
+
+| Round trip | LiveKit | Late, before | Late, after | Median after the sound, before / after |
+|---|---|---|---|---|
+| 0 ms | as it comes | 0 of 48 | 0 of 48 | 13 / 12 ms |
+| 40 ms | as it comes | 7 of 48 | 7 of 48 | 15 / 25 ms |
+| 120 ms | as it comes | 34 of 48 | 23 of 48 | 778 / 124 ms |
+| 0 ms | small layer asked for sooner | 0 of 32 | 0 of 32 | 17 / 13 ms |
+| 40 ms | small layer asked for sooner | 3 of 32 | 2 of 32 | 24 / 31 ms |
+| 120 ms | small layer asked for sooner | 8 of 32 | 0 of 32 | 369 / 277 ms |
+
+Raw: [raw/mac-m5pro/2026-12-25-camera-first-picture.txt](raw/mac-m5pro/2026-12-25-camera-first-picture.txt).
+
+- **Over a long way the change helps, near by it changes nothing.** At 120 ms it held whichever
+  went first (17 and 12 of 24, 17 and 11 of 24), and the late ones came 569 ms after the sound
+  instead of 790 (medians).
+- **Why a picture is late** (what the joiner's side received, and LiveKit's log): LiveKit sends
+  from the moment it answers, and over a long way the first key frame can be here before that
+  answer is dealt with. It's lost whole: what's counted begins in the middle of the picture, and
+  nothing can be decoded. We ask for another within some 60 ms, but it took about 700 ms. LiveKit
+  passes on such asks only so often: once in 500 ms for the small layer and once a second for the
+  largest, unless `rtc.pli_throttle` says otherwise.
+- **"Small layer asked for sooner"** is that setting at 100 ms for the small layer alone
+  (`low_quality: 100ms`). Shares and large pictures keep LiveKit's own limits. The app's change is
+  what makes tiles ask for the small layer. Our servers don't have this setting. Its rows were
+  measured after the others, not in turn with them, and what it costs when a watcher loses
+  packets isn't measured.
+- **LiveKit may still begin with the largest layer**, if a key frame of it comes first, and
+  changes to the small one 0.6 to 1.3 s later.
+- **Conditions**: as above, but one build for both, with a switch in it. Load averages of 5 to 12,
+  and 23 at one point of the last pair.
+- In 4 of the 96 joins at 120 ms with LiveKit as it comes (three before, one after) the media
+  server refused the call's pass once, and the call came 3 to 17 s later. They count here by
+  their picture against their sound, as all do. That isn't about the camera.
 
 ### Muting and unmuting (loopback, 2026-12-23)
 
