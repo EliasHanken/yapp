@@ -2,11 +2,11 @@
 //! painted picture that moves and has grain (something for an encoder to do), a headless
 //! call that says nothing, the pass into a room, and a process's CPU time.
 
-use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use livekit::webrtc::video_frame::I420Buffer;
+use livekit::webrtc::video_frame::{I420Buffer, VideoBuffer as _};
 use time::OffsetDateTime;
 use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::{
@@ -51,17 +51,46 @@ impl CameraSource for Busy {
         std::thread::spawn(move || {
             let _hold = hold;
             let every = Duration::from_secs(1) / into.fps().max(1);
-            let mut random = fastrand::Rng::with_seed(7);
-            let grain: Vec<u8> = (0..1 << 20).map(|_| random.u8(0..40)).collect();
-            let spots: Vec<u8> = (0..64 * 64).map(|_| random.u8(40..200)).collect();
+            let pictures = painted(into.size());
             let mut n = 0;
             while stop.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
-                into.frame(busy_picture(into.size(), n, &spots, &grain));
+                into.frame(copied(&pictures[n % PAINTED]));
                 n += 1;
             }
         });
         Ok(Capture::new(running))
     }
+}
+
+/// How many pictures there are before they come again: the sway is back where it began.
+const PAINTED: usize = 75;
+
+/// The pictures at `size`, painted once for every camera of this process: painting them
+/// as they're sent would take an unoptimised test more time than encoding them.
+fn painted(size: FrameSize) -> Arc<Vec<I420Buffer>> {
+    static KEPT: Mutex<Vec<((u32, u32), Arc<Vec<I420Buffer>>)>> = Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap();
+    let key = (size.width, size.height);
+    if let Some((_, pictures)) = kept.iter().find(|(of, _)| *of == key) {
+        return pictures.clone();
+    }
+    let mut random = fastrand::Rng::with_seed(7);
+    let grain: Vec<u8> = (0..1 << 20).map(|_| random.u8(0..40)).collect();
+    let spots: Vec<u8> = (0..64 * 64).map(|_| random.u8(40..200)).collect();
+    let paint = |n| busy_picture(size, n, &spots, &grain);
+    let pictures = Arc::new((0..PAINTED).map(paint).collect());
+    kept.push((key, Arc::clone(&pictures)));
+    pictures
+}
+
+fn copied(picture: &I420Buffer) -> I420Buffer {
+    let mut copy = I420Buffer::new(picture.width(), picture.height());
+    let (y, u, v) = picture.data();
+    let (to_y, to_u, to_v) = copy.data_mut();
+    to_y.copy_from_slice(y);
+    to_u.copy_from_slice(u);
+    to_v.copy_from_slice(v);
+    copy
 }
 
 /// Picture `n`: 40-pixel spots that sway to and fro, under `grain` other than the last had,
