@@ -228,15 +228,25 @@ impl Making {
                  It makes a folder with two files in it.",
             )
             .child(
-                primary_button("making-brief", copy, !self.is_asking(), &t)
+                primary_button("making-brief", copy, !self.helper_is_coming(), &t)
                     .debug_selector(|| "making-brief".into())
                     .on_click(cx.listener(|this, _, _, cx| this.brief(cx))),
             )
-            .child(helper_text(
-                "It says how panels work, what this one is called, where it goes and which kind of \
-                 computer runs it. Nothing else from here is in it.",
-                &t,
-            ))
+            .child(helper_text(self.what_the_ai_gets(), &t))
+    }
+
+    /// What's in the text for the AI, all of it.
+    fn what_the_ai_gets(&self) -> String {
+        let folder = self.helper_here().and_then(|h| h.says_folder.as_ref());
+        let folder = folder.map(|folder| {
+            let folder = folder.display();
+            format!(" To check it, the folder of YAPP's helper is in it too: {folder}.")
+        });
+        format!(
+            "It says how panels work, what this one is called, where it goes, which kind of \
+             computer runs it and how to check it.{} Nothing else from here is in it.",
+            folder.unwrap_or_default()
+        )
     }
 
     /// The line that links a computer and starts the program there, and what became of its code.

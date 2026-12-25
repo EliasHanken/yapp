@@ -8,22 +8,34 @@ use std::time::{Duration, Instant};
 
 use yapp_helper_program::{copy, line};
 
-/// What `rest` says after the program at `copy`, in the shell people have.
-fn in_a_shell(copy: &Path, rest: &str, folder: &Path) -> Output {
+/// What `line` says in the shell people have, whose own folder is `home`.
+fn in_a_shell(line: &str, home: &Path, folder: &Path) -> Output {
     let mut shell = match cfg!(windows) {
         true => {
             let mut shell = Command::new("powershell");
-            let line = line::for_powershell(copy, None);
-            shell.args(["-NoProfile", "-Command", &format!("{line} {rest}")]);
+            shell.args(["-NoProfile", "-Command", line]);
             shell
         }
         false => {
             let mut shell = Command::new("/bin/sh");
-            shell.args(["-c", &format!("{} {rest}", line::for_sh(copy, None))]);
+            shell.args(["-c", line]);
             shell
         }
     };
+    let shell = shell.env("HOME", home).env("APPDATA", home);
     shell.current_dir(folder).output().expect("a shell")
+}
+
+/// `copy` as the line may name it: with all of its path, and from `home` where that can be.
+fn words(copy: &Path, home: &Path) -> Vec<String> {
+    let (whole, from_home) = match cfg!(windows) {
+        true => (
+            line::for_powershell(copy, None),
+            line::for_powershell_from_app_data(copy, home),
+        ),
+        false => (line::for_sh(copy, None), line::for_sh_from_home(copy, home)),
+    };
+    [Some(whole), from_home].into_iter().flatten().collect()
 }
 
 fn says(ran: &Output) -> String {
@@ -36,37 +48,27 @@ fn the_copy_starts_from_the_line() {
     let at = tempfile::tempdir().unwrap();
     // The app is where the real program is, so that's beside it.
     let app = Path::new(env!("CARGO_BIN_EXE_yapp-panel")).with_file_name("YAPP");
-    for data in ["plain", "Application Support", "Ola's $HOME é"] {
+    for (data, ways) in [
+        ("plain", 2),
+        ("Application Support", 2),
+        ("Ola's $HOME é", 1),
+    ] {
         let copy = copy::ready(&app, &at.path().join(data)).unwrap();
-        let ran = in_a_shell(&copy, "--version", at.path());
-        assert!(ran.status.success(), "{data}: {}", says(&ran));
-        assert!(says(&ran).starts_with("yapp-panel "), "{}", says(&ran));
+        let words = words(&copy, at.path());
+        assert_eq!(words.len(), ways, "{words:?}");
+        for word in words {
+            let ran = in_a_shell(&format!("{word} --version"), at.path(), at.path());
+            assert!(ran.status.success(), "{word}: {}", says(&ran));
+            assert!(says(&ran).starts_with("yapp-panel "), "{}", says(&ran));
 
-        // What it finds is about the folder it's started in, and it reaches the system.
-        let ran = in_a_shell(&copy, "check", at.path());
-        assert!(!ran.status.success());
-        assert!(says(&ran).contains("panel.toml"), "{data}: {}", says(&ran));
-        let name = at.path().file_name().unwrap().to_string_lossy();
-        assert!(says(&ran).contains(&*name), "which folder: {}", says(&ran));
+            // What it finds is about the folder it's started in, and it reaches the system.
+            let ran = in_a_shell(&format!("{word} check"), at.path(), at.path());
+            assert!(!ran.status.success());
+            assert!(says(&ran).contains("panel.toml"), "{word}: {}", says(&ran));
+            let name = at.path().file_name().unwrap().to_string_lossy();
+            assert!(says(&ran).contains(&*name), "which folder: {}", says(&ran));
+        }
     }
-}
-
-/// `cmd` takes the line too, where nothing in it needs quotes.
-#[cfg(windows)]
-#[test]
-fn a_plain_line_starts_it_in_cmd_as_well() {
-    let at = tempfile::tempdir().unwrap();
-    let app = Path::new(env!("CARGO_BIN_EXE_yapp-panel")).with_file_name("YAPP");
-    let copy = copy::ready(&app, at.path()).unwrap();
-    let line = line::for_powershell(&copy, None);
-    // Windows' own short name for a long folder has a ~ in it.
-    if line.starts_with('&') {
-        return;
-    }
-    let ran = Command::new("cmd")
-        .args(["/c", &line, "--version"])
-        .output();
-    assert!(ran.unwrap().status.success());
 }
 
 /// While one runs, another takes its place: Windows doesn't let go of a program that runs.

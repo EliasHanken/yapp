@@ -3,7 +3,6 @@
 //! computer keeps it going; then the page walks them through starting it, and ticks each step
 //! off by itself as it happens.
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
@@ -75,7 +74,7 @@ enum Helper {
     Coming {
         _task: Option<Task<()>>,
     },
-    There(PathBuf),
+    There(line::Helper),
     /// It didn't come with this app.
     Missing,
     Failed(String),
@@ -402,24 +401,20 @@ impl Making {
 
     /// Copy what your AI needs to write it.
     fn brief(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        self.ask(
-            async move { client.panel_guide().await },
-            |this, guide, cx| {
-                let Step::Start(start) = &this.step else {
-                    return;
-                };
-                let system = this.system;
-                let place = this.place_of(start);
-                let runs_on = (system, this.helper_here());
-                let text = brief::for_an_ai(&guide.text, &start.name, place.as_deref(), runs_on);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                if let Step::Start(start) = &mut this.step {
-                    start.briefed = Some(system);
-                }
-            },
-            cx,
-        );
+        let Step::Start(start) = &self.step else {
+            return;
+        };
+        if self.helper_is_coming() {
+            return;
+        }
+        let place = self.place_of(start);
+        let runs_on = (self.system, self.helper_here());
+        let text = brief::for_an_ai(&start.name, place.as_deref(), runs_on);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Step::Start(start) = &mut self.step {
+            start.briefed = Some(self.system);
+        }
+        cx.notify();
     }
 
     /// The channel its panel is in, as it's said.
@@ -456,11 +451,16 @@ impl Making {
     }
 
     /// The helper, if it's this kind of computer that is to run the program.
-    fn helper_here(&self) -> Option<&Path> {
+    fn helper_here(&self) -> Option<&line::Helper> {
         match &self.helper {
             Helper::There(helper) if self.system == System::this_one() => Some(helper),
             _ => None,
         }
+    }
+
+    /// It's known in a moment how this computer checks the program.
+    fn helper_is_coming(&self) -> bool {
+        self.system == System::this_one() && matches!(self.helper, Helper::Coming { .. })
     }
 
     /// Put the helper where the line says it is.
@@ -476,7 +476,7 @@ impl Making {
             let ready = ready.await;
             let _ = this.update(cx, |this, cx| {
                 this.helper = match ready {
-                    Ok(helper) => Helper::There(helper),
+                    Ok(helper) => Helper::There(line::Helper::at(&helper)),
                     Err(NoHelper::Missing) => Helper::Missing,
                     Err(e) => Helper::Failed(e.to_string()),
                 };

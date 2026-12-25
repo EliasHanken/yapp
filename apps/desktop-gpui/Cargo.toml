@@ -30,6 +30,8 @@ required-features = ["drawing-bench"]
 # docs/benchmarks/notes/gpui.md for the provenance check; gpui-pre was rejected).
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+# The guide that people give their own AI.
+yapp-app-content = { path = "../../crates/app-content" }
 # Reads a manifest an admin picks or pastes on the Apps settings page, to review it.
 yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-box-game = { path = "../../crates/box-game" }

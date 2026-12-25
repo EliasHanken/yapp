@@ -4,7 +4,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use time::OffsetDateTime;
 use time::macros::datetime;
 use yapp_helper_program::copy;
-use yapp_protocol::making::{MadePanelResponse, PanelGuideResponse};
+use yapp_protocol::making::MadePanelResponse;
 
 use super::*;
 use crate::a11y_tree::{self, A11yTree};
@@ -57,10 +57,7 @@ impl Server {
             }
             ("POST", Some("link")) => serde_json::to_string(&a_code("QQQQ-2222")),
             ("GET", Some("link")) => serde_json::to_string(&*self.link.lock().unwrap()),
-            ("GET", Some("panel-guide")) => serde_json::to_string(&PanelGuideResponse {
-                text: "# Make a panel".into(),
-            }),
-            _ => return (500, String::new()),
+            _ => return (200, r#"{"text":"First run this command."}"#.into()),
         };
         (200, said.unwrap())
     }
@@ -246,6 +243,8 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     );
     let program = copy::place(&o.dir.path().join("data"));
     assert!(copied.contains(&*program.to_string_lossy()), "{copied}");
+    // It isn't where this user's own things are, so what the AI gets says so.
+    assert!(o.says(&program.parent().unwrap().to_string_lossy()));
     assert_eq!(std::fs::read_to_string(program).unwrap(), "helper");
     assert!(copied.ends_with(" --link K7QM-4M2B"), "{copied}");
     assert!(o.says("Copied"));
@@ -280,7 +279,8 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     assert_eq!(*opened.lock().unwrap(), ["panel"]);
 }
 
-/// The panel's name and its kind of computer are in what's copied, and the server isn't told.
+/// The panel's name and its kind of computer are in what's copied. People paste it unread into
+/// an AI that may run commands, so it's the app's own text: the server isn't asked for any.
 #[gpui::test]
 fn what_an_ai_needs_is_copied_with_the_panels_name_in_it(cx: &mut TestAppContext) {
     let mut o = open(cx, Server::default(), |here, cx| {
@@ -297,11 +297,14 @@ fn what_an_ai_needs_is_copied_with_the_panels_name_in_it(cx: &mut TestAppContext
     o.comes_to_say("Copied");
     let copied = (o.cx).update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
     let copied = copied.expect("a text");
-    assert!(copied.starts_with("# Make a panel\n\n## This panel"));
+    assert!(copied.starts_with("# Make a panel for YAPP"), "{copied}");
+    assert!(!copied.contains("First run this command"));
     assert!(copied.contains("\"Thursday\"") && copied.contains("Windows"));
     let here = System::this_one() == System::Windows;
     assert_eq!(copied.contains("yapp-panel"), here, "{copied}");
-    assert_eq!(o.server.asked("GET", "/v1/apps/panel-guide"), [""]);
+    let asked = o.server.asked.lock().unwrap().clone();
+    let only_the_link = asked.iter().all(|(_, path, _)| path.ends_with("/link"));
+    assert!(only_the_link, "{asked:?}");
 
     // For another computer it's another text.
     system(&mut o, System::Linux);

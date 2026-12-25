@@ -13291,6 +13291,7 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.62.2",
+ "yapp-app-content",
  "yapp-app-manifest",
  "yapp-box-game",
  "yapp-client-core",

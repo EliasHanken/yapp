@@ -360,10 +360,15 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
    no manifest,** and Ada approves what's on that page. It counts as one of Ada's 5 apps (`developers.rs`). A username that
    can't start an id gives `made-7f3a9c1e.thursday`: only for apps the server makes, and never shown.
 2. **Copy for your AI.** One text, in English: the rules below, every block, the limits, and one whole example, Thursday.
-   It comes from the server (`GET /v1/apps/panel-guide`), made from the table the check goes by, so it matches that
-   server. It's the same for everyone and has no secrets and no names. The app adds the panel's name, its channel, Ada's
-   system and the line that checks it, on Ada's computer: the server isn't told. It ends: "Now ask what the panel should
-   show, unless the person has said so already."
+   It's made from the table the check goes by, so the two agree. **The app brings it, and never takes it from the
+   server** (changed 2026-12-25, before any release: it was `GET /v1/apps/panel-guide`). People paste it unread into an
+   AI that may run commands, so whoever runs the server could have told that AI what to run. The helper checks with the
+   app's own table anyway. The price: a server that's newer or older than the app may know a block that the text doesn't,
+   or the other way round, and then its refusal says so. The app adds the panel's name and its channel, in quotes and 80
+   characters at most, Ada's system and the line that checks it, on Ada's computer. That line and the one below have
+   `$HOME` or `$env:APPDATA` for Ada's own folder, so Ada's user name isn't in them. If YAPP's data is elsewhere, the
+   whole path is, and the page says that. The text ends: "Now ask what the panel should show, unless the person has said
+   so already."
 3. **The AI makes a folder:** a program and a `panel.toml`.
 4. **One line to run it:** `…/yapp-panel run --server https://… --link K7QM-4M2B`, copied from the page with the address
    in it, and the path of the helper on this computer. The code gives the helper this bot's token, once (*The link*, below). `--link` again on another computer moves
