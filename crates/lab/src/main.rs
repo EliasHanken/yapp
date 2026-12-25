@@ -15,7 +15,7 @@ struct Cli {
     /// The lab's server, on this machine.
     #[arg(long, env = "YAPP_SERVER")]
     server: String,
-    /// Whose place: club, workplace or dev.
+    /// Whose place: club, workplace, dev or northside.
     #[arg(long, default_value = "club")]
     story: String,
     #[command(subcommand)]

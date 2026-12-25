@@ -138,7 +138,7 @@ anyone writing UI:
 
 ## The showcase
 
-Three made-up places to walk through, with bots in them that really do something: to see what
+Four made-up places to walk through, with bots in them that really do something: to see what
 YAPP can do, and to show it to somebody.
 
 ```sh
@@ -156,15 +156,19 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   has a button.
 - **The places.** The Tin Kettle Club is the lab's. Vane & Crane makes umbrellas: a private
   channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
-  mission control, a workshop and a build line. mira owns all three.
+  mission control, a workshop and a build line. Northside is friends who run machines: a game
+  server in #server-room and a rented box in #harbor, both private. mira owns all four.
+- **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
+  before it. The places that are there keep their messages, pages and what's unread.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
-  first little machine in Docker; the others pretend, and say so in their descriptions.
+  first little machine in Docker; the others pretend, and say so in their descriptions or on their panels.
 - **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
-  game server and the containers of a mug shop, for bots that do more than look
-  ([`examples/machine`](../examples/machine)). Its programs are real processes with real logs on a
+  game server and the containers of a mug shop, for the two bots that do more than look
+  ([`minecraft`](../examples/minecraft) and [`harbor`](../examples/harbor)). ada and mira may press
+  their buttons, and bo, whose machine it is, may not. Its programs are real processes with real logs on a
   real, small disk; its numbers, and the day behind it, are made up, and it says so. Break it with
   `scripts/showcase.sh break northside memory` (or `crash`, `hang`, `disk`, `deploy`, `letters`), and
-  `mend northside`. No place shows it yet. `scripts/check-northside.sh` checks all of that in a
+  `mend northside`, or bring it back on the page. `scripts/check-northside.sh` checks all of that in a
   minute or two, in a machine of its own.
 - **The people** are there while an app is open, about half of each place. They talk now and
   then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the
