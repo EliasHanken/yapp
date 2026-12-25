@@ -39,10 +39,14 @@ pub(crate) fn add(
     } else {
         direct.stats.retain(|stats| voice(stats).is_none());
     }
-    // The way it goes was read above, and isn't the way to the server.
+    // The way it goes was read above, and isn't the way to the server. What came by it still
+    // counts while they're heard by it.
     direct.stats.retain(|stats| {
-        use RtcStats::{Codec, InboundRtp, OutboundRtp};
-        matches!(stats, InboundRtp(_) | OutboundRtp(_) | Codec(_))
+        use RtcStats::{CandidatePair, Codec, InboundRtp, OutboundRtp};
+        match stats {
+            CandidatePair(_) => direct.heard,
+            stats => matches!(stats, InboundRtp(_) | OutboundRtp(_) | Codec(_)),
+        }
     });
     owners.insert(direct.track, direct.identity);
     lists.push(direct.stats);
@@ -231,6 +235,13 @@ mod tests {
         for heard in [true, false] {
             assert_eq!(measured(heard, Vec::new()).server_round_trip, None);
         }
+    }
+
+    #[test]
+    fn what_comes_straight_from_them_shows_life_only_while_theyre_heard_by_it() {
+        assert_eq!(measured(true, server()).arrived, Some(2), "either way");
+        assert_eq!(measured(true, Vec::new()).arrived, Some(1), "no server");
+        assert_eq!(measured(false, server()).arrived, Some(1), "the server's");
     }
 
     #[test]
