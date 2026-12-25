@@ -4,7 +4,10 @@
 (() => {
   const door = window.webkit?.messageHandlers?.yapp;
   if (!door) return;
-  const post = (said) => door.postMessage(JSON.stringify(said));
+  // One line of text: the signs between U+007F and U+009F aren't text, and are written out as
+  // those below U+0020 already are.
+  const written = (sign) => "\\u" + sign.charCodeAt(0).toString(16).padStart(4, "0");
+  const post = (said) => door.postMessage(JSON.stringify(said).replace(/[\u007f-\u009f]/g, written));
   const ears = [];
   // What arrives before the page listens. The window holds nearly all of it back itself; this
   // is for what was already on its way. More than a megabyte is let go, and the page is told.

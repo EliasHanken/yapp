@@ -36,11 +36,18 @@ const rude = {
   },
   // What a line can't hold raw is said all the same, as one line.
   odd() {
-    yapp.say("a line\nended crashed\r\ntalk \u2028 \u0000 bl\u00e5b\u00e6r \ud83e\uded0 \\ \"");
+    yapp.say("a line\nended crashed\r\ntalk \u2028 \u0000 \u007f \u0085 bl\u00e5b\u00e6r \ud83e\uded0 \\ \"");
     return 1;
   },
   many(count) {
     for (let i = 0; i < count; i++) yapp.say(i);
+    return count;
+  },
+  // Says more than it may and listens in the same breath: it's heard all the same.
+  heard: [],
+  listen(count) {
+    this.many(count);
+    yapp.hear((m, from) => this.heard.push([m, from]));
     return count;
   },
   // Small enough each, too much together.

@@ -20,6 +20,8 @@ pub const LONGEST_HEARD: usize = 64 * 1024;
 /// What a page may say in a second, `say` and `now` together.
 pub const MESSAGES_A_SECOND: u32 = 30;
 pub const BYTES_A_SECOND: usize = 32 * 1024;
+/// How many of YAPP's own words (it begins, it listens, afresh) pass in a second.
+pub const OWN_WORDS_A_SECOND: u32 = 4;
 /// How much may wait for a page that doesn't listen yet, or doesn't keep up.
 pub const MAY_WAIT: usize = 1 << 20;
 
@@ -29,17 +31,17 @@ const ROUND_IT: usize = 64;
 pub const LONGEST_SAID: usize = LONGEST_SAY + ROUND_IT;
 pub const LONGEST_HEARD_LINE: usize = LONGEST_HEARD + ROUND_IT;
 
-/// What a game says: JSON, as the game wrote it, on one line.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(transparent)]
+/// What a game says: JSON, as the game wrote it, on one line. There is none that is more
+/// than one line, wherever it was read from.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "Box<RawValue>")]
 pub struct Message(Box<RawValue>);
 
 impl Message {
     /// `None` for what isn't JSON on one line.
     pub fn new(json: &str) -> Option<Message> {
-        let one_line = !json.chars().any(char::is_control);
-        let read = RawValue::from_string(json.to_owned()).ok();
-        read.filter(|_| one_line).map(Message)
+        let read = RawValue::from_string(json.to_owned()).ok()?;
+        Message::try_from(read).ok()
     }
 
     /// The message itself: for the pipe and for the page. Never for a log.
@@ -49,6 +51,23 @@ impl Message {
 
     fn fits(&self, longest: usize) -> bool {
         self.text().len() <= longest
+    }
+}
+
+impl TryFrom<Box<RawValue>> for Message {
+    type Error = &'static str;
+
+    fn try_from(json: Box<RawValue>) -> Result<Message, Self::Error> {
+        match json.get().chars().any(char::is_control) {
+            true => Err("a message is one line"),
+            false => Ok(Message(json)),
+        }
+    }
+}
+
+impl Serialize for Message {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(to)
     }
 }
 
@@ -169,12 +188,18 @@ impl Said {
     }
 }
 
+/// YAPP's own words as its part of the page writes them: it begins, it listens, and it
+/// comes in afresh.
+const BEGINS: &str = r#""begins""#;
+const LISTENS: &str = r#""listens""#;
+const AFRESH: &str = r#""afresh""#;
+
 impl Posted {
     /// What YAPP's part of the page posted, read strictly.
     pub fn read(text: &str) -> Result<Posted, Refused> {
         match text {
-            r#""begins""# => Ok(Posted::Begins),
-            r#""listens""# => Ok(Posted::Listens),
+            BEGINS => Ok(Posted::Begins),
+            LISTENS => Ok(Posted::Listens),
             _ => Said::read(text).map(Posted::Said),
         }
     }
@@ -235,16 +260,31 @@ pub struct Allowance {
     room: f64,
     messages: f64,
     bytes: f64,
+    /// How many of each gather in a second.
+    a_second: (f64, f64),
     at: Option<Instant>,
 }
 
 impl Allowance {
+    /// For what a page says.
     pub fn new(room: Duration) -> Allowance {
+        let a_second = (f64::from(MESSAGES_A_SECOND), BYTES_A_SECOND as f64);
+        Allowance::of(room, a_second)
+    }
+
+    /// For YAPP's own words: few, and short.
+    fn for_our_words(room: Duration) -> Allowance {
+        let words = f64::from(OWN_WORDS_A_SECOND);
+        Allowance::of(room, (words, words * ROUND_IT as f64))
+    }
+
+    fn of(room: Duration, a_second: (f64, f64)) -> Allowance {
         let room = room.as_secs_f64();
         Allowance {
             room,
-            messages: room * f64::from(MESSAGES_A_SECOND),
-            bytes: room * BYTES_A_SECOND as f64,
+            messages: room * a_second.0,
+            bytes: room * a_second.1,
+            a_second,
             at: None,
         }
     }
@@ -255,8 +295,8 @@ impl Allowance {
         let (since, bytes) = (since.as_secs_f64(), bytes as f64);
         self.at = Some(now);
         let gathered = |had: f64, a_second: f64| (had + since * a_second).min(self.room * a_second);
-        self.messages = gathered(self.messages, f64::from(MESSAGES_A_SECOND));
-        self.bytes = gathered(self.bytes, BYTES_A_SECOND as f64);
+        self.messages = gathered(self.messages, self.a_second.0);
+        self.bytes = gathered(self.bytes, self.a_second.1);
         let may = self.messages >= 1.0 && self.bytes >= bytes;
         if may {
             self.messages -= 1.0;
@@ -271,6 +311,9 @@ impl Allowance {
 #[derive(Debug)]
 pub struct Door {
     allowance: Allowance,
+    /// YAPP's own words have a few a second of their own: a game that says all it may must
+    /// still be heard when it begins to listen.
+    for_our_words: Allowance,
     counts: Counts,
 }
 
@@ -288,6 +331,7 @@ impl Door {
     fn with_room(room: Duration) -> Door {
         Door {
             allowance: Allowance::new(room),
+            for_our_words: Allowance::for_our_words(room),
             counts: Counts::default(),
         }
     }
@@ -319,9 +363,13 @@ impl Door {
         now: Instant,
         read: impl FnOnce(&str) -> Result<T, Refused>,
     ) -> Option<T> {
+        let allowance = match text {
+            BEGINS | LISTENS | AFRESH => &mut self.for_our_words,
+            _ => &mut self.allowance,
+        };
         let taken = if text.len() > LONGEST_SAID {
             Err(Refused::TooLong)
-        } else if !self.allowance.take(text.len(), now) {
+        } else if !allowance.take(text.len(), now) {
             Err(Refused::TooMany)
         } else {
             read(text)
@@ -556,17 +604,54 @@ mod tests {
         assert_eq!(door.said("ended closed", now), None);
         assert_eq!(door.said(&"x".repeat(LONGEST_SAID + 1), now), None);
         door.refuse(Refused::TooLong);
-        // What isn't a word still used up the page's turn: 27 are left of this second's 30.
+        // What isn't a word still used up the page's turn: 28 are left of this second's 30.
         let passed = (0..100).filter(|_| door.said(&line, now).is_some());
-        assert_eq!(passed.count(), 27);
+        assert_eq!(passed.count(), 28);
         let counts = Counts {
-            passed: 29,
+            passed: 30,
             too_long: 2,
-            too_many: 73,
+            too_many: 72,
             unknown: 1,
         };
         assert_eq!(door.counts(), counts);
-        assert_eq!(counts.refused(), 76);
+        assert_eq!(counts.refused(), 75);
+    }
+
+    #[test]
+    fn yapps_own_words_get_through_when_the_page_has_said_all_it_may() {
+        // A game that says where it stands as often as it can, and then listens.
+        let now = Instant::now();
+        let mut door = Door::of_the_window();
+        let stands = Said::Now { m: message("[4,12,9]") }.to_line();
+        while door.said(&stands, now).is_some() {}
+        assert_eq!(door.posted(r#""listens""#, now), Some(Posted::Listens));
+        assert_eq!(door.posted(r#""begins""#, now), Some(Posted::Begins));
+        assert_eq!(door.said(r#""afresh""#, now), Some(Said::Afresh));
+        // They have a few a second of their own, and no more: a page can post them too.
+        let more = (0..100).filter(|_| door.posted(r#""listens""#, now).is_some());
+        assert_eq!(more.count(), OWN_WORDS_A_SECOND as usize - 3);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(door.posted(r#""listens""#, later), Some(Posted::Listens));
+        // And they take nothing from what the page may say.
+        let mut door = Door::of_the_window();
+        let ours = (0..100).filter(|_| door.posted(r#""begins""#, now).is_some());
+        assert_eq!(ours.count(), OWN_WORDS_A_SECOND as usize);
+        let said = (0..100).filter(|_| door.said(&stands, now).is_some());
+        assert_eq!(said.count(), MESSAGES_A_SECOND as usize);
+    }
+
+    #[test]
+    fn no_message_is_ever_more_than_one_line() {
+        // Whoever reads one, from wherever: not only a page's line is looked at.
+        for odd in ["[1,\n2]", "\"a\u{85}b\"", "{\"a\":\t1}", "[1,\r2]"] {
+            assert!(Message::new(odd).is_none(), "{odd:?}");
+            assert!(serde_json::from_str::<Message>(odd).is_err(), "{odd:?}");
+            let heard = format!(r#"{{"say":{{"from":"program","m":{odd}}}}}"#);
+            assert!(serde_json::from_str::<Heard>(&heard).is_err(), "{odd:?}");
+        }
+        let whole: Message = serde_json::from_str(r#"{"a":[1,2]}"#).unwrap();
+        assert_eq!(whole.text(), r#"{"a":[1,2]}"#);
+        assert_eq!(serde_json::to_string(&whole).unwrap(), r#"{"a":[1,2]}"#);
     }
 
     #[test]

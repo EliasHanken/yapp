@@ -14,7 +14,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSButton, NSEvent, NSMenu, NSResponder, NSTextField, NSView,
+    NSAutoresizingMaskOptions, NSButton, NSColor, NSEvent, NSMenu, NSResponder, NSTextField, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
@@ -73,7 +73,7 @@ struct Ivars {
     tell: TellWindow,
     wait: OnceCell<Retained<NSButton>>,
     close: OnceCell<Retained<NSButton>>,
-    /// The one Return presses. It looks like the window's default button.
+    /// The one Return presses while the bar has the keys.
     chosen: Cell<Answer>,
 }
 
@@ -103,15 +103,6 @@ define_class!(
                 ESCAPE => self.answer(Answer::Wait),
                 _ => {}
             }
-        }
-
-        /// Return presses the chosen button without ever coming to `keyDown:`. Held since
-        /// before the question came, it presses nothing either.
-        #[unsafe(method(performKeyEquivalent:))]
-        fn key_equivalent(&self, event: &NSEvent) -> bool {
-            // Safety: the view's own method, with the event it was given.
-            let pressed = || -> bool { unsafe { msg_send![super(self), performKeyEquivalent: event] } };
-            event.isARepeat() || pressed()
         }
 
         #[unsafe(method(waitForGame:))]
@@ -198,12 +189,15 @@ impl Bar {
         kept.get().map(|button| &**button)
     }
 
+    /// The chosen one has the colour of the button Return presses. It has no key of its own
+    /// in the window: Return presses it only here, while the bar has the keys, and never
+    /// while somebody plays on in the page.
     fn choose(&self, chosen: Answer) {
         self.ivars().chosen.set(chosen);
+        let marked = NSColor::controlAccentColor();
         for answer in [Answer::Wait, Answer::Close] {
-            let key = if answer == chosen { "\r" } else { "" };
             if let Some(button) = self.button(answer) {
-                button.setKeyEquivalent(&NSString::from_str(key));
+                button.setBezelColor((answer == chosen).then_some(&*marked));
             }
         }
     }

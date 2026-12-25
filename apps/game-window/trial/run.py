@@ -689,7 +689,7 @@ class Trial:
             sizes = [len(json.dumps(word.get("say", word.get("now"))["m"])) for word in said(window)]
             self.check("as long as it may be: whole", counts["passed"] == 2 and sizes == [16 << 10, 1 << 10], (counts, sizes))
             posted, counts = step("rude.odd()")
-            right = "a line\nended crashed\r\ntalk \u2028 \u0000 bl\u00e5b\u00e6r \U0001fad0 \\ \""
+            right = "a line\nended crashed\r\ntalk \u2028 \u0000 \x7f \x85 bl\u00e5b\u00e6r \U0001fad0 \\ \""
             last = said(window)[-1] if window.all("talk") else None
             self.check("what a line can't hold is said all the same, as one line", last == {"say": {"to": "all", "m": right}} and not window.wait("ended", 0), (last, counts))
             before = len(window.all("talk"))
@@ -702,6 +702,12 @@ class Trial:
             posted, counts = step("rude.much(30)")
             got = len(window.all("talk")) - before
             self.check(f"too much: {got} of 30 large ones get through", 4 <= got <= 20 and counts["too_many"] == 30 - counts["passed"], counts)
+            time.sleep(1)
+            window.run("rude.listen(200)")
+            window.tell('hear {"say":{"from":"program","m":"still heard"}}')
+            time.sleep(0.5)
+            heard = window.value("JSON.stringify(rude.heard)")
+            self.check("saying more than it may, it's heard all the same when it listens", heard == [["still heard", "program"]], heard)
             window.run("rude.flood()")
             time.sleep(1)
             before, began = len(window.all("talk")), time.perf_counter()

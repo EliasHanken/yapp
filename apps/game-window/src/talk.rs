@@ -75,7 +75,7 @@ impl Road {
     /// nothing of what that one heard, so it comes in afresh.
     pub fn begins(&mut self) {
         self.listens = false;
-        self.on_the_way = 0;
+        // What was handed over and not taken is still on its way: only taking makes room.
         if std::mem::replace(&mut self.begun, true) {
             self.let_go(0);
         }
@@ -243,6 +243,26 @@ mod tests {
         assert_eq!(road.counts().0, 0);
         assert!(road.counts().2 > 0);
         assert_eq!(road.taken(usize::MAX), lines(&[Heard::Missed]));
+    }
+
+    #[test]
+    fn saying_that_it_begins_gives_a_page_no_more_at_once() {
+        let mut road = Road::default();
+        road.begins();
+        drop(road.listens());
+        let size = large(1).to_line().len();
+        let at_once = AT_ONCE.div_ceil(size);
+        let handed: usize = (0..at_once + 2).map(|_| road.hear(large(1)).len()).sum();
+        assert_eq!(handed, at_once);
+        // A page can say these as often as it likes: what it hasn't taken is still on its way.
+        for _ in 0..3 {
+            road.begins();
+            assert_eq!(road.listens(), [""; 0]);
+            assert_eq!(road.hear(large(1)), [""; 0]);
+            assert_eq!(road.counts().1, at_once * size);
+        }
+        // Only what it takes makes room, and then it hears that it missed something.
+        assert_eq!(road.taken(at_once * size), lines(&[Heard::Missed]));
     }
 
     #[test]
