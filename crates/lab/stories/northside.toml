@@ -8,10 +8,10 @@
 name = "Northside"
 
 [community.look]
-colour = "green"
+colour = "teal"
 shape = "peaks"
-emoji = "🌟"
-banner = true
+sign = "northside-sign.webp"
+banner = "northside-banner.webp"
 
 [community.welcome]
 description = """

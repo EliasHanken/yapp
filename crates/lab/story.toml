@@ -6,6 +6,8 @@
 # - Within a channel, messages go oldest first; so do the replies in a thread.
 # - `id` names a message so a later one can answer it with `re`.
 # - `text` may mention people by username. Reactions go by who gave them.
+# - A look's `sign` is an emoji, and its `banner` is "drawn" from the colour and shape; either
+#   may be a picture in stories/pictures/ instead.
 # - `presence` is what someone chose to show when they're connected (online if left out).
 # `cargo test -p yapp-lab` checks all of it.
 
@@ -15,8 +17,8 @@ name = "Tin Kettle Club"
 [community.look]
 colour = "teal"
 shape = "moon"
-emoji = "🫖"
-banner = true
+sign = "🫖"
+banner = "drawn"
 
 [community.welcome]
 description = """
