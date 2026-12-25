@@ -16,6 +16,7 @@ use yapp_protocol::panels::{PanelDto, PanelState};
 use yapp_protocol::widgets::WidgetNode;
 
 use super::closed;
+use super::looks::{Look, narrowest_page};
 use super::rows::ListOn;
 use crate::app_nodes::Place;
 use crate::icons::{Icon, icon};
@@ -55,6 +56,7 @@ const PICTURE: f32 = 18.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PanelAction {
     ShowToEveryone,
+    LookAtIt(Look),
     CopyText,
     About,
     Remove,
@@ -216,13 +218,21 @@ impl Shell {
         .inset_0()
     }
 
+    /// The widest the open panel's page gets.
+    fn page_width(&self) -> f32 {
+        match self.look() {
+            Look::Narrow => narrowest_page(&self.theme),
+            _ => PAGE_WIDTH,
+        }
+    }
+
     /// How wide a page's column is, by what was drawn last.
     pub(super) fn page_room(&self, window: &Window) -> f32 {
         let room = match f32::from(self.panels.room.get()) {
             0.0 => self.room_beside_the_sidebar(window),
             room => room,
         };
-        room.min(PAGE_WIDTH) - 2.0 * f32::from(Theme::space(4))
+        room.min(self.page_width()) - 2.0 * f32::from(Theme::space(4))
     }
 
     /// Whether a page's column is a narrow one, which gives a row's button its own line.
@@ -279,6 +289,7 @@ impl Shell {
         let trial = self
             .tries(&panel)
             .then(|| self.render_trial(channel, &panel, cx));
+        let width = self.page_width();
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
         let line = self.render_panel_line(channel, &panel, page, window, cx);
         let answers = self.render_answers_on(&PanelKey::from(&panel), cx);
@@ -354,7 +365,8 @@ impl Shell {
                                 .debug_selector(|| "panel-content".into())
                                 .flex_none()
                                 .w_full()
-                                .max_w(px(PAGE_WIDTH))
+                                .max_w(px(width))
+                                .when(width < PAGE_WIDTH, |d| d.border_r_1().border_color(c.line))
                                 .px(Theme::space(4))
                                 .pt(px(14.0))
                                 .pb(px(20.0))
@@ -383,10 +395,14 @@ impl Shell {
         }
         let bot = cards::name(&panel.bot);
         Some(match self.panels.held.get(&open.key) {
-            Some(PanelShows::Page(page)) if page.content.is_empty() => {
-                Shown::Words(Icon::Apps, "Nothing here right now.".to_owned(), None)
+            Some(PanelShows::Page(page)) => {
+                let reader = self.node_reader(self.channel?);
+                let page = self.look().of(page.clone(), &reader);
+                match page.content.is_empty() {
+                    true => Shown::Words(Icon::Apps, "Nothing here right now.".to_owned(), None),
+                    false => Shown::Page(page),
+                }
             }
-            Some(PanelShows::Page(page)) => Shown::Page(page.clone()),
             Some(PanelShows::Nothing) => Shown::Words(
                 Icon::Apps,
                 format!("{bot} hasn't put anything here yet."),
@@ -416,6 +432,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
+        if let Some(line) = self.look().line() {
+            let back = secondary_button("panel-look-back", "Back to how it is", &t)
+                .debug_selector(|| "panel-look-back".into())
+                .on_click(cx.listener(|this, _, window, cx| this.look_no_more(window, cx)));
+            return note("panel-look", Icon::Info, line.to_owned(), Some(back), &t);
+        }
         let key = PanelKey::from(panel);
         let showing = self.panels.showing.as_ref() == Some(&key);
         let (line, show) = match self.manages_panels(channel) {
@@ -580,6 +602,15 @@ impl Shell {
             ),
             false => menu,
         };
+        let menu = match self.tries(panel) {
+            true => menu.item(
+                MenuItem::new(PanelAction::LookAtIt(self.look()), "See how it looks")
+                    .icon(Icon::Appearance)
+                    .submenu(self.looks_menu(PanelAction::LookAtIt))
+                    .enabled(has_text),
+            ),
+            false => menu,
+        };
         let menu = menu
             .item(
                 MenuItem::new(PanelAction::CopyText, "Copy as text")
@@ -610,11 +641,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its submenu opened: it stays.
+        if matches!(event, MenuEvent::Opened(_)) {
+            return;
+        }
         let at = self.panels.menu.point();
         let key = self.panels.menu.close(window, cx);
         if let (MenuEvent::Chose(action), Some(key)) = (event, key) {
             match action {
                 PanelAction::ShowToEveryone => self.show_panel_to_everyone(key, window, cx),
+                PanelAction::LookAtIt(look) => self.look_at_it(look, cx),
                 PanelAction::Remove => self.ask_to_remove_panel(key, window, cx),
                 PanelAction::CopyText => self.copy_panel(&key, cx),
                 PanelAction::About => {
