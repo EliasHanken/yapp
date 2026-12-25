@@ -204,7 +204,7 @@ const NAMED: [u32; 16] = [
     0xf0667c, 0x5fc47c, 0xdcb24d, 0x7c98f5, 0xc586ec, 0x57c2c7, 0xf4f5f7,
 ];
 
-fn named(color: Color) -> Hsla {
+pub(crate) fn named(color: Color) -> Hsla {
     let hex = match color {
         Color::Rgb([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
         Color::Index(i) => match i {

@@ -67,8 +67,8 @@ enum Cmd {
     Place,
     /// Add YAPP's own bots.
     Bots,
-    /// Make two channels of made-up panels for the sandbox: good ones, and one in each state
-    /// without a page.
+    /// Make channels of made-up panels for the sandbox: good ones, some with lines, and
+    /// one in each state without a page.
     Panels {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
@@ -218,10 +218,10 @@ async fn main() -> Result<()> {
                 .context("the sandbox's database")?;
             let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
             let how = if made { "" } else { " already" };
-            let (good, states, private) = (panels::GOOD, panels::STATES, panels::PRIVATE);
-            let moving = panels::MOVING;
+            let (good, lines, moving) = (panels::GOOD, panels::LINES, panels::MOVING);
+            let (states, private) = (panels::STATES, panels::PRIVATE);
             println!(
-                "panels: in #{good}, #{moving} and #{states}, and some to add in {private}{how}"
+                "panels: in #{good}, #{lines}, #{moving} and #{states}, and some to add in {private}{how}"
             );
         }
         Cmd::PanelsBot { at } => {

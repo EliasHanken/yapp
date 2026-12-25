@@ -11,8 +11,8 @@
 //!   handler that takes longer than three seconds gets two minutes by itself.
 //! - [`Message`] and [`Card`]: what the bot says, with buttons, and a card that can show
 //!   a time, a progress bar or who's in.
-//! - [`Panel`], [`PanelPage`] and [`Row`]: a page the bot keeps on a tab beside a channel's
-//!   chat ([`panel`]).
+//! - [`Panel`], [`PanelPage`], [`Row`] and [`Sheet`]: a page the bot keeps on a tab beside a
+//!   channel's chat ([`panel`]).
 //! - [`Client`]: the bot API (post, edit, delete, react, list members, set a widget,
 //!   keep small values between runs).
 //! - [`webhook`]: verifying a webhook's signature (constant time, both secrets during a
@@ -51,7 +51,7 @@ pub use error::{Error, Result};
 pub use interaction::Interaction;
 pub use later::WENT_WRONG;
 pub use message::Message;
-pub use panel::{Panel, PanelPage, Row};
+pub use panel::{Line, Panel, PanelPage, Row, Sheet};
 pub use secret::{BotToken, WebhookSecret};
 pub use webhook::{WebhookRequest, WebhookVerifier};
 
@@ -72,6 +72,7 @@ pub mod types {
         ButtonStyle, CardDto, ChannelRefDto, ComponentDto, InteractionAction, InteractionData,
         NoteDto, OptionValue, OptionValueDto, SelectDto, SelectOptionDto,
     };
+    pub use yapp_protocol::lines::{Ink, LineMark};
     pub use yapp_protocol::panels::{
         BotPanelDto, PageProblem, PanelEventData, PanelState, RowIcon, RowTone, SetPanelResponse,
     };
