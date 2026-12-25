@@ -116,6 +116,7 @@ impl RunPanel {
             | PersonAction::Voice(_)
             | PersonAction::PopOut
             | PersonAction::PutBack
+            | PersonAction::GoToTile
             | PersonAction::KeepOut => {}
         }
     }

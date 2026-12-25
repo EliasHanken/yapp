@@ -3664,6 +3664,7 @@ impl Render for Shell {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
                 self.settle_hidden_share_menu(window, cx);
+                self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,

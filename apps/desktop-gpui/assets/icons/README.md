@@ -14,6 +14,9 @@ bars and a square.
 `video-solid.svg`, `screen-share-solid.svg` and `terminal-window-solid.svg` are ours, made from the
 icons without `-solid`: filled, for what you're sending now.
 
+`talk-aside.svg` is our own, on the same grid: a head in profile and one arc of sound, for talking
+aside to someone in a call. Headphones are for Deafen alone.
+
 `map-pin.svg`, `house.svg`, `car.svg`, `utensils.svg`, `gamepad.svg`, `trophy.svg`, `book-open.svg`, `banknote.svg` and
 `star.svg` are our own, on the same grid: what a bot may put on a panel's row.
 

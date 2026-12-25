@@ -85,6 +85,7 @@ icons! {
     LeaveVoice => "phone-off",
     Listening => "headphones",
     Members => "users",
+    TalkAside => "talk-aside",
     Details => "panel-right",
     Mic => "mic",
     Play => "play",

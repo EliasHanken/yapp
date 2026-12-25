@@ -7,8 +7,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Pixels, Point,
-    TestAppContext, VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
+    AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, Pixels, Point, TestAppContext, VisualTestContext, Window, WindowKind,
+    WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
@@ -451,7 +452,11 @@ fn no_tile_is_out_while_your_share_could_show_it(cx: &mut TestAppContext) {
     call.pop_out(Target::Person(b));
     assert!(call.out().is_empty());
     assert!(call.toast().contains("Not while you share your screen"));
-    assert_eq!(call.shell(|s, _| s.pop_out_action(b)), None, "not offered");
+    assert_eq!(
+        call.shell(|s, _| s.pop_out_actions(b).to_vec()),
+        [],
+        "not offered"
+    );
 }
 
 /// The cost: one camera, once, at the size of its small window, also while the main
@@ -701,10 +706,10 @@ fn it_is_offered_from_the_persons_menu_and_the_search(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 2);
     let (a, b) = (call.others[0], call.others[1]);
     let me = call.shell(|s, _| s.client.user_id());
-    assert_eq!(call.shell(|s, _| s.pop_out_action(me)), None);
+    assert_eq!(call.shell(|s, _| s.pop_out_actions(me).to_vec()), []);
     assert_eq!(
-        call.shell(|s, _| s.pop_out_action(a)),
-        Some(PersonAction::PopOut)
+        call.shell(|s, _| s.pop_out_actions(a).to_vec()),
+        [PersonAction::PopOut]
     );
     // What the search (⌘K) goes by.
     let offered = |call: &mut Call<'_>, command: Command| {
@@ -726,8 +731,8 @@ fn it_is_offered_from_the_persons_menu_and_the_search(cx: &mut TestAppContext) {
     both.sort_by_key(|target| target.user());
     assert_eq!(out, both);
     assert_eq!(
-        call.shell(|s, _| s.pop_out_action(a)),
-        Some(PersonAction::PutBack)
+        call.shell(|s, _| s.pop_out_actions(a).to_vec()),
+        [PersonAction::PutBack, PersonAction::GoToTile]
     );
     assert!(
         !offered(&mut call, Command::PopOut),
@@ -769,6 +774,7 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
         call.cx.run_until_parked();
         let menu = tree(call.cx);
         assert!(menu.has("MenuItem", "Put back in the call"), "{window:?}");
+        assert!(menu.has("MenuItem", "Go to its window"), "{window:?}");
         call.cx.simulate_keystrokes("escape");
         call.cx.run_until_parked();
 
@@ -782,11 +788,57 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
     }
 }
 
+/// Where a popped-out share was, a right-click and the Menu key say in words what can be
+/// done, as where a person was.
+#[gpui::test]
+fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 1);
+    let share = Target::Share(call.others[0]);
+    call.watch_share_of(share.user());
+    call.pop_out(share);
+    let window = call.tile_window(share);
+    let items = |call: &mut Call<'_>| -> Vec<String> {
+        call.cx.run_until_parked();
+        let tree = tree(call.cx);
+        let items = tree.with_role("MenuItem").into_iter();
+        items.filter_map(|item| item.label.clone()).collect()
+    };
+    let right_click = |call: &mut Call<'_>| {
+        let at = call.cx.debug_bounds("popped-out").expect("its place");
+        (call.cx).simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::none());
+    };
+    right_click(&mut call);
+    assert_eq!(
+        items(&mut call),
+        ["Put back in the call", "Go to its window"]
+    );
+    call.cx.simulate_keystrokes("end enter");
+    call.cx.run_until_parked();
+    let active = call.cx.update(|_, cx| cx.active_window());
+    assert_eq!(active, Some(window), "the keyboard is in its window");
+    assert_eq!(call.out(), [share], "and it stays out");
+
+    call.tab_to("Put back");
+    call.cx.dispatch_action(crate::ui::menu::ShowMenu);
+    assert_eq!(items(&mut call).len(), 2, "by the Menu key");
+    call.cx.simulate_keystrokes("home enter");
+    call.cx.run_until_parked();
+    assert!(call.out().is_empty(), "back in the call");
+
+    // One that goes takes its menu along.
+    call.pop_out(share);
+    right_click(&mut call);
+    assert_eq!(items(&mut call).len(), 2);
+    call.does(share, TileEvent::PutBack);
+    assert!(items(&mut call).is_empty());
+}
+
 #[gpui::test]
 fn where_a_window_cant_float_nothing_offers_it(cx: &mut TestAppContext) {
     let mut call = in_call_on(cx, 2, None);
     let a = call.others[0];
-    assert_eq!(call.shell(|s, _| s.pop_out_action(a)), None);
+    assert_eq!(call.shell(|s, _| s.pop_out_actions(a).to_vec()), []);
     assert!(!call.shell(|s, cx| s.here(&[], cx).can_pop_out));
     call.pop_out(Target::Person(a));
     assert!(call.out().is_empty());

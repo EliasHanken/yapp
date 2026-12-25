@@ -30,6 +30,7 @@ use crate::aside::AsideAction;
 use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::person_volume;
+use crate::pop_out::place_menu;
 use crate::running::actions_for;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
@@ -86,6 +87,7 @@ pub enum PersonAction {
     /// Their tile of your call into a small window over other apps, or back.
     PopOut,
     PutBack,
+    GoToTile,
 }
 
 /// How else than by writing you can talk to someone now.
@@ -320,7 +322,7 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::Join(_)
         | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
-        PersonAction::PopOut | PersonAction::PutBack => Group::Tile,
+        PersonAction::PopOut | PersonAction::PutBack | PersonAction::GoToTile => Group::Tile,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
@@ -339,13 +341,14 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
-        PersonAction::PutBack => (Icon::PutBack, "Put back in the call"),
+        PersonAction::PutBack => place_menu::PUT_BACK,
+        PersonAction::GoToTile => place_menu::GO_TO,
         PersonAction::Join(_) => {
             return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
         }
         PersonAction::Aside(aside) => {
             let label = crate::aside::words::action_label(aside, crate::blocking::shown_name(user));
-            let item = MenuItem::new(action, label).icon(Icon::Listening);
+            let item = MenuItem::new(action, label).icon(Icon::TalkAside);
             // As many as there can be are chosen already.
             return match aside {
                 AsideAction::Full => item.enabled(false).hint("Four at most"),

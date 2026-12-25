@@ -5,6 +5,7 @@
 //!   decisions.
 //! - `placing.rs`: where tiles stand on a display and how big they are, as plain sums.
 //! - `tile.rs`: what a tile's window draws, and what can be done to it.
+//! - `place_menu.rs`: the menu on the place where a share was.
 //! - `ports.rs`: what is needed from the system; `mac.rs` has the Mac's.
 //! - here: the tiles that are out, kept by the shell. It opens and closes their windows,
 //!   hands them the pictures your call already receives, and says what size each camera
@@ -18,6 +19,7 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
+pub(crate) mod place_menu;
 pub(crate) mod placing;
 pub(crate) mod ports;
 pub(crate) mod rules;
@@ -50,6 +52,7 @@ use crate::stage::{Detail, LABEL_ROOM, TileSize};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::focus::reachable;
+use crate::ui::menu::ContextMenu;
 
 /// How long a tile's size rests before its camera is asked for at that size: a corner
 /// being dragged doesn't ask the media server for another layer at every step.
@@ -90,6 +93,8 @@ pub(crate) struct PopOuts {
     prefs: Option<PopOutPrefs>,
     /// The last one given the keyboard from the search: the next time it's the one after.
     went_to: Option<Target>,
+    /// The menu of a popped-out share's place in the call view.
+    place_menu: ContextMenu<Target>,
     _released: Subscription,
     /// A display came, went or changed.
     _displays: Subscription,
@@ -114,6 +119,7 @@ impl PopOuts {
             resting: None,
             prefs: None,
             went_to: None,
+            place_menu: ContextMenu::new(cx),
             _released: released,
             _displays: displays,
         }
@@ -234,9 +240,14 @@ impl Shell {
         let after = (self.pop_outs.went_to)
             .and_then(|last| opened().position(|out| out.target == last))
             .map_or(0, |last| last + 1);
-        let next = opened().cycle().nth(after);
-        let Some((target, opened)) = next.and_then(|out| Some((out.target, out.opened.as_ref()?)))
-        else {
+        if let Some(target) = opened().cycle().nth(after).map(|out| out.target) {
+            self.go_to_tile(target, cx);
+        }
+    }
+
+    /// "Go to its window": the keyboard to `target`'s tile.
+    pub(crate) fn go_to_tile(&mut self, target: Target, cx: &mut Context<Self>) {
+        let Some(opened) = (self.pop_outs.find(target)).and_then(|out| out.opened.as_ref()) else {
             return;
         };
         let (window, tile) = (opened.window, opened.tile.clone());
@@ -247,12 +258,13 @@ impl Shell {
     }
 
     /// What a person's menu offers about their tile of your call: popping it out, or
-    /// putting it back.
-    pub(crate) fn pop_out_action(&self, user: UserId) -> Option<PersonAction> {
+    /// putting it back and going to it.
+    pub(crate) fn pop_out_actions(&self, user: UserId) -> &'static [PersonAction] {
         let target = Target::Person(user);
-        match self.popped_out(target) {
-            true => Some(PersonAction::PutBack),
-            false => self.can_pop_out(target).then_some(PersonAction::PopOut),
+        match (self.popped_out(target), self.can_pop_out(target)) {
+            (true, _) => &[PersonAction::PutBack, PersonAction::GoToTile],
+            (false, true) => &[PersonAction::PopOut],
+            (false, false) => &[],
         }
     }
 

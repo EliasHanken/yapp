@@ -83,7 +83,7 @@ impl Shell {
                     .child(
                         div()
                             .pt(px(1.0))
-                            .child(icon(Icon::Listening, 12.0, c.accent_text)),
+                            .child(icon(Icon::TalkAside, 12.0, c.accent_text)),
                     )
                     .child(status(id, says, c.accent_text, &t).flex_1().min_w_0())
                     .into_any_element(),
@@ -153,7 +153,7 @@ impl Shell {
                 false => d.hover(|s| s.bg(c.hover)),
             })
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .child(icon(Icon::Listening, 13.0, ink))
+            .child(icon(Icon::TalkAside, 13.0, ink))
             .child(
                 div()
                     .min_w_0()

@@ -300,7 +300,7 @@ impl Shell {
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id)
             .flex_none()
-            .child(icon(Icon::Listening, size, t.colors.accent_text))
+            .child(icon(Icon::TalkAside, size, t.colors.accent_text))
             .tooltip(Tooltip::builder(words, t));
         Some(sign.into_any_element())
     }
@@ -338,6 +338,6 @@ pub(crate) fn render_whom(whom: Option<String>, high: f32, wide: f32, t: &Theme)
         .items_center()
         .gap(Theme::space(1))
         .text_color(ink)
-        .child(icon(Icon::Listening, high, ink))
+        .child(icon(Icon::TalkAside, high, ink))
         .children(whom)
 }
