@@ -202,6 +202,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_games_on(None, channel, window, cx);
+    }
+
+    /// The same with `game` chosen.
+    fn open_games_on(
+        &mut self,
+        game: Option<GameId>,
+        channel: Option<ChannelId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !offered(&self.client, cx) {
             return;
         }
@@ -210,7 +221,8 @@ impl Shell {
         let Games(games) = cx.global::<Games>();
         let games = games.clone();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, (showing, shown), cx));
+        let places = (showing, shown);
+        let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, _: &Dismiss, window, cx| {
             this.close_modal(window, cx)
         });

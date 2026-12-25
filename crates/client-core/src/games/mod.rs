@@ -286,13 +286,17 @@ impl ClientHandle {
         held.plays.get(&game).map(|p| p.now).unwrap_or_default()
     }
 
-    /// Play `game` in a window of its own, or show it if it's open. Nobody else sees that you
-    /// do, unless it's open and shown already ([`Self::play_game_in`]).
-    pub async fn play_game(&self, game: GameId, window: GameWindow) -> Result<()> {
-        if !self.game_now(game).is_on() {
-            self.shared.game_seats.game_is(game, GameNow::Closed);
-        }
-        self.open_game(game, window)
+    /// Play `game` in a window of its own, or bring that to the front if it's open. Nobody else
+    /// sees that you do, also if they did before ([`Self::play_game_in`]): from this call on,
+    /// and not only once it's awaited.
+    pub fn play_game(
+        &self,
+        game: GameId,
+        window: GameWindow,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        self.hide_game(game);
+        let client = self.clone();
+        async move { client.open_game(game, window) }
     }
 
     fn open_game(&self, game: GameId, window: GameWindow) -> Result<()> {

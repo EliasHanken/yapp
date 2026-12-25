@@ -12,7 +12,7 @@ use gpui::{
     Window, div, px,
 };
 use yapp_client_core::{ClientError, ConnectionState, GameNow, GamePlace, NotShown};
-use yapp_domain::{ChannelId, ChannelUse, GameId, UserId};
+use yapp_domain::{ChannelId, ChannelUse, GameId, Presence, UserId};
 use yapp_protocol::games::GameKind;
 
 use super::showing::Showing;
@@ -28,8 +28,9 @@ use crate::watch_and_talk::Chat;
 
 /// Under this many points there's room for the words and one button.
 const NARROW: f32 = 400.0;
-/// How long it's said that nobody sees you play: long enough to read, and to try elsewhere.
-const NOT_SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(12);
+/// How long it's said who sees you play after all: long enough to read, and to act on it.
+const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(12);
+const GONE: &str = "This server doesn't have the game any more";
 /// Wide enough for a game's line in the list.
 const LIST_WIDTH: f32 = 260.0;
 
@@ -185,8 +186,19 @@ impl Shell {
             NotShown::Other(why) => why.clone(),
         };
         let said = errors::sentence(&format!("Nobody sees that you play: {why}"));
-        self.show_toast_for(said, None, Some(NOT_SHOWN_FOR), cx);
+        self.show_toast_for(said, None, Some(SAID_FOR), cx);
         self.redraw_modal(cx);
+    }
+
+    /// You chose to look offline: say so if a game shows you all the same.
+    pub(crate) fn say_if_seen_playing(&mut self, cx: &mut Context<Self>) {
+        let Some(seat) = self.client.game_of(self.client.user_id()) else {
+            return;
+        };
+        let spot = self.spot(seat.channel_id);
+        let place = spot.map_or_else(|| "somewhere".to_owned(), |spot| spot.place());
+        let said = format!("You're still seen playing {} {place}.", seat.game.name);
+        self.show_toast_for(said, None, Some(SAID_FOR), cx);
     }
 
     /// With each draw, before the row's.
@@ -241,7 +253,9 @@ impl Shell {
             None => words.clone().into(),
         };
         let buttons: Vec<AnyElement> = (buttons.into_iter().enumerate())
-            .map(|(i, (button, label))| self.render_game_button(i, button, label, &lines, cx))
+            .map(|(i, (button, label))| {
+                self.render_game_button(i, button, label, channel, &lines, cx)
+            })
             .collect();
         // Kept as it was said, so it isn't said again as others come and go.
         let said = self.game_row.heard.said.clone().map(|said| {
@@ -300,6 +314,7 @@ impl Shell {
         i: usize,
         button: Button,
         label: String,
+        channel: ChannelId,
         lines: &[Line],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -323,21 +338,20 @@ impl Shell {
                     Act::Leave | Act::Close => ghost_button(id, label.clone(), &t),
                     _ => secondary_button(id, label.clone(), &t),
                 };
+                // Another channel may be on screen by the time it's pressed.
+                let place = GamePlace { game, channel };
                 let press = cx
-                    .listener(move |this, _, window, cx| this.do_with_game(act, game, window, cx));
+                    .listener(move |this, _, window, cx| this.do_with_game(act, place, window, cx));
                 small(look)
                     .aria_label(spoken)
                     .on_click(press)
                     .into_any_element()
             }
             Button::List => {
-                let press = cx.listener(|this, click: &ClickEvent, window, cx| {
-                    if let Some(channel) = this.channel {
-                        this.game_row
-                            .list
-                            .button_clicked(channel, click, window, cx);
-                        cx.notify();
-                    }
+                let press = cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    let list = &mut this.game_row.list;
+                    list.button_clicked(channel, click, window, cx);
+                    cx.notify();
                 });
                 let spoken = match lines {
                     [one] => format!("What you can do with {}", one.name),
@@ -395,9 +409,9 @@ impl Shell {
                     MenuEvent::Chose(chosen) => Some(chosen),
                     MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => None,
                 };
-                this.game_row.list.close(window, cx);
-                if let Some((game, act)) = chosen {
-                    this.do_with_game(act, game, window, cx);
+                let channel = this.game_row.list.close(window, cx);
+                if let (Some((game, act)), Some(channel)) = (chosen, channel) {
+                    this.do_with_game(act, GamePlace { game, channel }, window, cx);
                 }
                 cx.notify();
             },
@@ -409,12 +423,18 @@ impl Shell {
     fn do_with_game(
         &mut self,
         act: Act,
-        game: GameId,
+        place: GamePlace,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let game = place.game;
         match act {
-            Act::PlayToo | Act::PlayHere | Act::PlayAgain => self.play_in_channel(game, cx),
+            Act::PlayToo | Act::PlayHere | Act::PlayAgain => {
+                if self.client.my_presence() == Presence::Invisible {
+                    return self.ask_before_showing(place, window, cx);
+                }
+                self.play_in_channel(place, cx);
+            }
             Act::Show => self.client.show_game(game),
             Act::Stop | Act::Leave => self.client.stop_game(game),
             Act::Close => self.client.keep_game_to_yourself(),
@@ -426,20 +446,30 @@ impl Shell {
         cx.notify();
     }
 
-    /// Play `game` where the open channel's readers see it.
-    fn play_in_channel(&mut self, game: GameId, cx: &mut Context<Self>) {
-        let (Some(channel), Some(Games(games))) = (self.channel, cx.try_global::<Games>()) else {
+    /// The list of games on `place`'s, to be played there or by yourself: it says who'll see
+    /// someone who thinks nobody does.
+    fn ask_before_showing(
+        &mut self,
+        place: GamePlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.game_name(place.game) {
+            Some(_) => self.open_games_on(Some(place.game), Some(place.channel), window, cx),
+            None => self.show_toast(errors::sentence(GONE), None, cx),
+        }
+    }
+
+    /// Play `place`'s game where the channel's readers see it.
+    fn play_in_channel(&mut self, place: GamePlace, cx: &mut Context<Self>) {
+        let Some(Games(games)) = cx.try_global::<Games>() else {
             return;
         };
-        let (client, games) = (self.client.clone(), games.clone());
-        let place = GamePlace { game, channel };
-        let job = (self.rt).spawn(async move { client.play_game_in(place, games).await });
+        let job = (self.rt).spawn(self.client.play_game_in(place, games.clone()));
         cx.spawn(async move |this, cx| {
             let failed = match job.await {
                 Ok(Ok(())) => return,
-                Ok(Err(ClientError::NotFound)) => {
-                    "This server doesn't have the game any more".to_owned()
-                }
+                Ok(Err(ClientError::NotFound)) => GONE.to_owned(),
                 Ok(Err(e)) => errors::user_message(&e, "the server"),
                 Err(e) => e.to_string(),
             };

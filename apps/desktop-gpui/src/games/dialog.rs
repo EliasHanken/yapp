@@ -92,6 +92,7 @@ impl GamesDialog {
         theme: Theme,
         window: GameWindow,
         (showing, shown): (Showing, Option<Spot>),
+        chosen: Option<GameId>,
         cx: &mut Context<Self>,
     ) -> Self {
         let asked = client.clone();
@@ -103,6 +104,10 @@ impl GamesDialog {
             }
         });
         let scroll = ScrollHandle::new();
+        let at = (client.games().iter()).position(|g| Some(g.id) == chosen);
+        if let Some(ix) = at {
+            scroll.scroll_to_item(ix);
+        }
         GamesDialog {
             theme,
             rt,
@@ -110,7 +115,7 @@ impl GamesDialog {
             window,
             showing,
             shown,
-            chosen: None,
+            chosen,
             pressed: None,
             error: None,
             focus: cx.focus_handle(),
@@ -134,7 +139,12 @@ impl GamesDialog {
         chosen.or(games.first()).cloned()
     }
 
-    /// Where `game` is seen, if it is.
+    /// Whether others see that you play `game`, or will once it's open.
+    fn is_shown(&self, game: GameId) -> bool {
+        self.client.shown_game().is_some_and(|p| p.game == game)
+    }
+
+    /// Where `game` is seen, if it is and that's known here.
     fn seen_at(&self, game: GameId) -> Option<&Spot> {
         let place = self.client.shown_game().filter(|p| p.game == game)?;
         let here = match &self.showing {
@@ -146,21 +156,25 @@ impl GamesDialog {
     }
 
     fn acts_for(&self, game: GameId) -> Vec<Act> {
-        let seen = self.seen_at(game).is_some();
-        acts(self.client.game_now(game), &self.showing, seen)
+        let now = self.client.game_now(game);
+        acts(now, &self.showing, self.is_shown(game))
     }
 
     fn act(&mut self, act: Act, game: GameId, window: &mut Window, cx: &mut Context<Self>) {
         let (client, games) = (self.client.clone(), self.window.clone());
         match act {
-            Act::JustMe | Act::Show => {
+            Act::JustMe => {
                 self.pressed = Some(game);
-                self.run(async move { client.play_game(game, games).await }, cx);
+                self.run(client.play_game(game, games), cx);
+            }
+            Act::Show => {
+                self.pressed = Some(game);
+                client.show_game(game);
             }
             Act::PlayIn(channel) => {
                 self.pressed = Some(game);
                 let place = GamePlace { game, channel };
-                self.run(async move { client.play_game_in(place, games).await }, cx);
+                self.run(client.play_game_in(place, games), cx);
             }
             Act::Stop => client.stop_game(game),
             Act::KeepToMyself => client.keep_game_to_yourself(),
@@ -285,16 +299,29 @@ impl GamesDialog {
         }
         let invisible = self.client.my_presence() == Presence::Invisible;
         if self.client.game_now(game).is_on() {
-            return Some(match self.seen_at(game) {
-                Some(spot) => spot.who_sees(invisible),
-                None => "Nobody else sees that you play.".to_owned(),
-            });
+            return self.who_sees_it_open(game, invisible);
         }
         match &self.showing {
             Showing::Unknown => None,
             Showing::In(spot) => Some(spot.who_sees(invisible)),
             Showing::Not(why) => Some(why.clone()),
         }
+    }
+
+    /// Who sees that you play `game`, which is open: that nobody does only if it's certain.
+    fn who_sees_it_open(&self, game: GameId, invisible: bool) -> Option<String> {
+        if self.is_shown(game) {
+            return Some(match self.seen_at(game) {
+                Some(spot) => spot.who_sees(invisible),
+                None => "You're seen playing it somewhere else.".to_owned(),
+            });
+        }
+        if self.client.plays_on_another_device() {
+            return Some("You're seen playing on another of your devices.".to_owned());
+        }
+        // A seat of yours at another game, or on its way out, is still seen.
+        let seen = self.client.game_of(self.client.user_id()).is_some();
+        (!seen).then(|| "Nobody else sees that you play.".to_owned())
     }
 
     fn label(&self, act: Act) -> String {

@@ -3,7 +3,8 @@
 
 use gpui::{TestAppContext, px, size};
 use yapp_client_core::GamePlace;
-use yapp_domain::{ChannelMedium, ChannelUse, GameDigest, GameLabel, Presence, Role};
+use yapp_domain::{ChannelId, ChannelMedium, ChannelUse, GameDigest, GameLabel, Presence, Role};
+use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::GameKind;
 
 use super::*;
@@ -146,6 +147,75 @@ fn the_arrows_choose_and_the_foot_acts_on_it(cx: &mut TestAppContext) {
     assert!(tree(app.cx).has("Status", "2048: Getting it…"));
     app.cx.simulate_keystrokes("escape");
     assert!(!tree(app.cx).has("Dialog", LABEL));
+}
+
+#[gpui::test]
+fn show_leaves_it_as_it_is(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let [first, _] = listed(&mut app);
+    let place = app.shell(move |s, _, _| {
+        let channel = s.channel.unwrap();
+        let place = GamePlace {
+            game: first,
+            channel,
+        };
+        s.client.pretend_game_now(first, GameNow::Open);
+        s.client.pretend_shown_game(Some(place));
+        place
+    });
+    app.tab_to("Show 2048");
+    app.press("enter");
+    app.run_jobs();
+    let shown = app.shell(|s, _, _| s.client.shown_game());
+    assert_eq!(shown, Some(place));
+}
+
+/// That nobody sees it is said only where that's known.
+#[gpui::test]
+fn who_sees_an_open_game_is_never_said_wrongly(cx: &mut TestAppContext) {
+    let mut app = opened(cx);
+    app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    let [first, lantern] = listed(&mut app);
+    app.shell(move |s, _, _| s.client.pretend_game_now(first, GameNow::Open));
+    let nobody = "Nobody else sees that you play.";
+    assert!(tree(app.cx).has("Status", nobody));
+
+    // Shown in a channel this dialog knows nothing of.
+    let place = GamePlace {
+        game: first,
+        channel: ChannelId::new(),
+    };
+    app.shell(move |s, _, _| s.client.pretend_shown_game(Some(place)));
+    assert!(!tree(app.cx).has("Status", nobody));
+    let elsewhere = "You're seen playing it somewhere else.";
+    assert!(tree(app.cx).has("Status", elsewhere));
+    let keep = "Keep 2048 to myself";
+    assert_eq!(foot(&mut app), [keep, "Stop 2048", "Show 2048"]);
+    app.shell(|s, _, _| s.client.pretend_shown_game(None));
+    assert!(tree(app.cx).has("Status", nobody));
+
+    // Your phone sits at a game.
+    app.shell(move |s, _, _| {
+        let seat = GameSeatDto {
+            user_id: s.client.user_id(),
+            channel_id: s.channel.unwrap(),
+            game: SeatGameDto {
+                id: lantern,
+                name: GameLabel::parse("Lantern").unwrap(),
+                kind: GameKind::Web,
+            },
+            since: time::OffsetDateTime::UNIX_EPOCH,
+        };
+        s.client.pretend_game_joined(seat);
+    });
+    assert!(!tree(app.cx).has("Status", nobody));
+    let phone = "You're seen playing on another of your devices.";
+    assert!(
+        tree(app.cx).has("Status", phone),
+        "{:#?}",
+        tree(app.cx).nodes
+    );
 }
 
 #[gpui::test]

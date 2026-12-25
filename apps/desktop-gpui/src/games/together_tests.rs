@@ -4,7 +4,7 @@
 use gpui::{TestAppContext, px, size};
 use time::OffsetDateTime;
 use yapp_client_core::{GamePlace, NotShown};
-use yapp_domain::{ChannelMedium, ChannelUse, Role};
+use yapp_domain::{ChannelMedium, ChannelUse, Presence, Role};
 use yapp_protocol::game_seats::{GameSeatDto, SeatGameDto};
 use yapp_protocol::games::GameKind;
 use yapp_protocol::http::UserDto;
@@ -222,8 +222,8 @@ fn in_a_small_window_the_words_give_way_and_the_button_stays(cx: &mut TestAppCon
     e.sits(e.seat(&e.ada, &e.lantern, 1));
     e.reads("Lantern: Ada", &["Play Lantern too"]);
     e.sits(e.seat(&long, &e.lantern, 2));
-    let words = format!("Lantern: Ada and {}", long.display_name);
-    e.reads(&words, &["Play Lantern too"]);
+    let words = "Lantern: Ada and Bartholomew Featherston…";
+    e.reads(words, &["Play Lantern too"]);
     let row = e.app.cx.debug_bounds("game-row").unwrap();
     let button = e.app.cx.debug_bounds("game-row-Play too").unwrap();
     assert!(button.right() <= row.right(), "{button:?} in {row:?}");
@@ -231,8 +231,8 @@ fn in_a_small_window_the_words_give_way_and_the_button_stays(cx: &mut TestAppCon
     let high = row.size.height;
 
     e.yours(GameNow::Open);
-    let words = format!("Lantern: You, Ada and {}", long.display_name);
-    e.reads(&words, &["What you can do with Lantern"]);
+    let words = "Lantern: You, Ada and Bartholomew Featherston…";
+    e.reads(words, &["What you can do with Lantern"]);
     let row = e.app.cx.debug_bounds("game-row").unwrap();
     assert_eq!(row.size.height, high, "one line");
     e.app.tab_to("What you can do with Lantern");
@@ -362,6 +362,130 @@ fn whoever_you_blocked_is_nowhere_in_it(cx: &mut TestAppContext) {
         cx.notify();
     });
     e.reads("Bo is playing Lantern", &["Play Lantern too"]);
+}
+
+impl Evening<'_> {
+    fn invisible(&mut self) {
+        self.app.shell(|s, _, _| {
+            s.client.pretend_my_status(Presence::Invisible, None);
+        });
+    }
+
+    /// Nothing was played yet: the dialog is there, on 2048, and says who'd see it.
+    fn is_asked_first(&mut self, how: &str) {
+        let twenty = self.twenty.id;
+        let (shown, now) =
+            (self.app).shell(move |s, _, _| (s.client.shown_game(), s.client.game_now(twenty)));
+        assert_eq!((shown, now.is_on()), (None, false), "{how}");
+        let tree = tree(self.app.cx);
+        assert!(tree.has("Dialog", LABEL), "{how}: {:#?}", tree.nodes);
+        let seen = "People in #games see that you play, even though you're invisible.";
+        assert!(tree.has("Status", seen), "{how}");
+        for button in ["Just me: 2048", "Play in #games: 2048"] {
+            assert!(tree.has("Button", button), "{how}: {button}");
+        }
+        self.app.cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn whoever_is_invisible_is_asked_before_a_press_in_the_row_shows_them(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.invisible();
+    e.sits(e.seat(&e.ada, &e.twenty, 1));
+    for how in ["wide", "narrow"] {
+        e.app.tab_to("Play 2048 too");
+        e.app.press("enter");
+        e.is_asked_first(how);
+        e.app.cx.simulate_resize(size(px(560.0), px(400.0)));
+    }
+    // In the list of a small window, the second game.
+    e.sits(e.seat(&e.bo, &e.lantern, 0));
+    e.app.tab_to("Games here");
+    e.app.press("enter");
+    e.app.cx.simulate_keystrokes("end enter");
+    e.is_asked_first("list");
+
+    let me = e.app.shell(|s, _, _| s.client.user());
+    e.app.shell(|s, _, _| s.client.pretend_game_seats(vec![]));
+    e.sits(e.seat(&me, &e.twenty, 3));
+    e.app.tab_to("Play 2048 here");
+    e.app.press("enter");
+    e.is_asked_first("from another device");
+}
+
+#[gpui::test]
+fn playing_again_asks_whoever_is_invisible_too(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.invisible();
+    let stopped = GameNow::Stopped(GameStop::Crashed);
+    e.yours(stopped);
+    e.app.tab_to("Play Lantern again");
+    e.app.press("enter");
+    assert!(tree(e.app.cx).has("Dialog", LABEL));
+    let lantern = e.lantern.id;
+    let now = e.app.shell(move |s, _, _| s.client.game_now(lantern));
+    assert_eq!(now, stopped, "it isn't played yet");
+}
+
+/// The game went off the server's list: no other one is offered in its place.
+#[gpui::test]
+fn whoever_is_invisible_isnt_asked_about_another_game(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.invisible();
+    e.sits(e.seat(&e.ada, &e.twenty, 1));
+    let left = vec![e.lantern.clone()];
+    e.app.shell(move |s, _, _| s.client.pretend_games(left));
+    e.app.tab_to("Play 2048 too");
+    e.app.press("enter");
+    assert!(!tree(e.app.cx).has("Dialog", LABEL));
+    let said = |s: &mut Shell| s.toasts.showing().map(|(said, _)| said.to_string());
+    assert!(e.app.until(move |s| said(s).is_some()));
+    let said = e.app.shell(|s, _, _| said(s));
+    let words = "This server doesn't have the game any more.";
+    assert_eq!(said.as_deref(), Some(words));
+    let shown = e.app.shell(|s, _, _| s.client.shown_game());
+    assert_eq!(shown, None);
+}
+
+/// Another channel came on screen, and isn't drawn yet as the key goes down.
+#[gpui::test]
+fn a_press_plays_in_the_channel_the_row_was_drawn_for(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    e.sits(e.seat(&e.ada, &e.lantern, 1));
+    e.app.tab_to("Play Lantern too");
+    e.app.cx.simulate_keystrokes("enter");
+    e.app
+        .shell(|s, _, _| s.channel = Some(s.workspaces[0].channels[1].id));
+    e.app.comes_up("enter");
+    let (game, channel) = (e.lantern.id, e.games);
+    let shown = e.app.shell(|s, _, _| s.client.shown_game());
+    assert_eq!(shown, Some(GamePlace { game, channel }));
+}
+
+#[gpui::test]
+fn whoever_goes_invisible_while_seen_playing_is_told(cx: &mut TestAppContext) {
+    let mut e = evening(cx);
+    let mut says = |presence: Presence| {
+        e.app.shell(move |s, _, cx| {
+            s.toasts = Default::default();
+            s.set_presence(presence, cx);
+            s.toasts.showing().map(|(said, _)| said.to_string())
+        })
+    };
+    assert_eq!(says(Presence::Invisible), None, "you play nothing");
+    let me = e.app.shell(|s, _, _| s.client.user());
+    e.sits(e.seat(&me, &e.lantern, 1));
+    let mut says = |presence: Presence| {
+        e.app.shell(move |s, _, cx| {
+            s.toasts = Default::default();
+            s.set_presence(presence, cx);
+            s.toasts.showing().map(|(said, _)| said.to_string())
+        })
+    };
+    let still = "You're still seen playing Lantern in #games.";
+    assert_eq!(says(Presence::Invisible).as_deref(), Some(still));
+    assert_eq!(says(Presence::Idle), None);
 }
 
 #[gpui::test]

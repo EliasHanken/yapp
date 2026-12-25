@@ -15,6 +15,7 @@ use std::time::Duration;
 use reqwest::Method;
 use time::OffsetDateTime;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use yapp_domain::{ChannelId, ChannelUse, GameId, UserId, WorkspaceId};
 use yapp_protocol::game_seats::{
     GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TakeGameSeatRequest,
@@ -37,7 +38,9 @@ const SPREAD: Duration = Duration::from_secs(3);
 const TOGETHER: Duration = Duration::from_millis(250);
 /// Waits before asking again when no answer came, doubling up to the longest.
 const AGAIN_FIRST: Duration = Duration::from_millis(500);
-const AGAIN_LONGEST: Duration = Duration::from_secs(5);
+const AGAIN_LONGEST: Duration = Duration::from_secs(60);
+/// How often in a row a request may be overtaken before it counts as refused.
+const OVERTAKEN_MOST: u32 = 5;
 
 /// A game, and the channel it's shown in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,9 +152,13 @@ struct State {
     asking: Option<Ask>,
     /// How long to wait before the next one.
     wait: Option<Duration>,
+    /// You don't want to be seen any more since the last request: that waits for nothing.
+    hurry: bool,
     /// How many in a row got no answer.
     unanswered: u32,
-    /// A snapshot, or a seat of yours, was heard of while something was being asked.
+    /// How many in a row were overtaken.
+    overtaken: u32,
+    /// A seat of yours was heard of while something was being asked.
     heard_meanwhile: bool,
 }
 
@@ -163,6 +170,18 @@ impl State {
             idle,
             connected: self.connected,
             seat: self.seat,
+        }
+    }
+
+    /// Where you want to be seen playing from now on.
+    fn wish(&mut self, place: Option<GamePlace>) {
+        self.shown = place;
+        self.overtaken = 0;
+        self.hurry |= place.is_none();
+        // Somebody waits for this one: not for as long as the server was in trouble before.
+        if place.is_some() && self.unanswered > 0 {
+            self.unanswered = 0;
+            self.wait = Some(AGAIN_FIRST);
         }
     }
 
@@ -185,16 +204,21 @@ impl State {
 
     /// After each one the server is told again what this device shows: it doesn't say which
     /// device holds your seat, and one from before a crash would stay for as long as YAPP is
-    /// open.
+    /// open. Where there's no seat of yours, none on its way and none wanted, nothing is asked.
     fn snapshot(&mut self, me: UserId, seats: Vec<GameSeatDto>, open: bool) {
         let first = !std::mem::replace(&mut self.connected, true);
         self.ended = None;
+        let known = self.all.get(&me).map(|s| s.since);
         self.all = seats.into_iter().map(|s| (s.user_id, s)).collect();
+        let mine = self.all.get(&me).cloned();
         if self.asking.is_some() {
-            self.heard_meanwhile = true;
+            self.heard_meanwhile |= mine.is_some_and(|s| Some(s.since) != known);
             return;
         }
-        let mine = self.all.get(&me).cloned();
+        let nothing = mine.is_none() && self.seat == Seat::None && self.shown.is_none();
+        if nothing {
+            return;
+        }
         if let Some(seat) = mine.filter(|s| Some(s.since) > self.taken) {
             self.taken = None;
             self.heard_of_yours(&seat, open);
@@ -250,7 +274,7 @@ impl State {
         let heard_meanwhile = std::mem::take(&mut self.heard_meanwhile);
         let refused = match answer {
             Ok(seat) => {
-                self.unanswered = 0;
+                (self.unanswered, self.overtaken) = (0, 0);
                 self.seat = Seat::Here(place);
                 self.taken = Some(seat.since);
                 // While this was on its way another device sat down, or it ended again.
@@ -261,9 +285,15 @@ impl State {
                 }
                 return None;
             }
-            Err(e) if !e.is_refusal() || overtaken(&e) => {
+            Err(e) if !e.is_refusal() || self.may_be_overtaken_again(&e) => {
+                self.overtaken += u32::from(overtaken(&e));
                 self.no_answer();
                 self.seat = Seat::Unclear;
+                // Another device of yours that sat down meanwhile keeps its seat.
+                let newer = self.all.get(&me).filter(|_| heard_meanwhile).cloned();
+                if let Some(seat) = newer {
+                    self.heard_of_yours(&seat, true);
+                }
                 return None;
             }
             // Said again too often: the seat is there all the same.
@@ -274,8 +304,8 @@ impl State {
             }
             Err(e) => e,
         };
-        self.unanswered = 0;
-        if heard_meanwhile {
+        (self.unanswered, self.overtaken) = (0, 0);
+        if heard_meanwhile || overtaken(&refused) {
             self.seat = Seat::Unclear;
         }
         // Wanted somewhere else, or not at all, by now.
@@ -284,6 +314,11 @@ impl State {
         }
         self.shown = None;
         Some(NotShown::from(refused))
+    }
+
+    /// Whether `e` says that a request was overtaken, and it's worth another one.
+    fn may_be_overtaken_again(&self, e: &ApiError) -> bool {
+        overtaken(e) && self.overtaken + 1 < OVERTAKEN_MOST
     }
 
     fn got_up(&mut self, answer: std::result::Result<(), ApiError>) {
@@ -327,8 +362,8 @@ fn code(e: &ApiError) -> Option<&ErrorCode> {
 }
 
 /// Whether something came in between: you sat down on another device since asking, or the
-/// server lost the connection before this device noticed. Nobody has to hear of it. A forum is
-/// refused the same way, and never asked for.
+/// server lost the connection before this device noticed. Nobody has to hear of it, unless it
+/// goes on. A forum is refused the same way, and never asked for.
 fn overtaken(e: &ApiError) -> bool {
     code(e) == Some(&ErrorCode::InvalidRequest)
 }
@@ -417,15 +452,19 @@ impl Seats {
     /// How it goes with `game` changed: closed, it isn't shown anywhere any more.
     pub(super) fn game_is(&self, game: GameId, now: GameNow) {
         let mut state = self.lock();
-        if now == GameNow::Closed && state.shown.is_some_and(|p| p.game == game) {
-            state.shown = None;
+        if state.shown.is_some_and(|p| p.game == game) {
+            match now {
+                GameNow::Closed => state.wish(None),
+                GameNow::Stopped(_) => state.hurry = true,
+                GameNow::Fetching | GameNow::Opening | GameNow::Open => {}
+            }
         }
         drop(state);
         self.look_again();
     }
 
     fn show(&self, place: Option<GamePlace>) {
-        self.lock().shown = place;
+        self.lock().wish(place);
     }
 }
 
@@ -459,16 +498,40 @@ pub(crate) async fn run(sh: Arc<Shared>) {
     }
 }
 
-async fn step(sh: &Shared) {
-    let wait = sh.game_seats.lock().wait.take();
-    if let Some(wait) = wait {
-        tokio::time::sleep(wait).await;
+/// Wait for as long as [`State::wait`] says: no longer than what comes meanwhile says, and no
+/// more once you don't want to be seen.
+async fn pause(sh: &Shared) {
+    let mut until: Option<Instant> = None;
+    loop {
+        let (now, idle) = (shown_now(sh), sh.presence.idle());
+        {
+            let mut state = sh.game_seats.lock();
+            if let Some(wait) = state.wait.take() {
+                let then = Instant::now() + wait;
+                until = Some(until.map_or(then, |until| until.min(then)));
+            }
+            if state.hurry && ask(state.situation(now, idle)) == Some(Ask::GetUp) {
+                return;
+            }
+        }
+        let Some(until) = until else {
+            return;
+        };
+        tokio::select! {
+            () = tokio::time::sleep_until(until) => return,
+            () = sh.game_seats.wake.notified() => {}
+        }
     }
+}
+
+async fn step(sh: &Shared) {
+    pause(sh).await;
     let (now, idle) = (shown_now(sh), sh.presence.idle());
     let next = {
         let mut state = sh.game_seats.lock();
         let next = ask(state.situation(now, idle));
         state.asking = next;
+        state.hurry = false;
         next
     };
     let why = match next {
@@ -562,8 +625,30 @@ impl ClientHandle {
 
     /// Play `place`'s game as [`Self::play_game`] does, and have those who read its channel see
     /// it once it's open. One game is shown at a time: another one stays open, only yours. If
-    /// the server refuses, [`ClientEvent::GameNotShown`] says why.
-    pub async fn play_game_in(&self, place: GamePlace, window: GameWindow) -> Result<()> {
+    /// the server refuses, [`ClientEvent::GameNotShown`] says why. As with [`Self::play_game`],
+    /// the last call is what counts, whichever is awaited first.
+    pub fn play_game_in(
+        &self,
+        place: GamePlace,
+        window: GameWindow,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let ready = self.ready_to_show(place.game);
+        if ready.is_ok() {
+            self.shared.game_seats.show(Some(place));
+            changed(&self.shared);
+        }
+        let client = self.clone();
+        async move {
+            ready?;
+            let playing = client.open_game(place.game, window);
+            if playing.is_err() {
+                client.hide_game(place.game);
+            }
+            playing
+        }
+    }
+
+    fn ready_to_show(&self, game: GameId) -> Result<()> {
         if !self.server_has_games_together() {
             return Err(ClientError::ServerOutdated);
         }
@@ -571,14 +656,15 @@ impl ClientHandle {
         if self.shared.api.trying_out().is_on() {
             return Err(crate::trying_out::refusal());
         }
-        let before = self.shown_game();
-        self.shared.game_seats.show(Some(place));
-        let playing = self.open_game(place.game, window);
-        if playing.is_err() {
-            self.shared.game_seats.show(before);
+        let there = self.game_now(game).is_on() || self.games().iter().any(|g| g.id == game);
+        there.then_some(()).ok_or(ClientError::NotFound)
+    }
+
+    /// Nobody sees any more that you play `game`, if they did.
+    pub(super) fn hide_game(&self, game: GameId) {
+        if self.shown_game().is_some_and(|p| p.game == game) {
+            self.keep_game_to_yourself();
         }
-        changed(&self.shared);
-        playing
     }
 
     /// Nobody sees any more that you play: your game goes on.

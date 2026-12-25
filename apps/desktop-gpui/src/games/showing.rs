@@ -8,8 +8,8 @@ use crate::room_row::all_of;
 use crate::shell::Shell;
 use crate::welcome_page::rules_line;
 
-/// The most of a channel's name that goes on a button.
-const NAME_ON_BUTTON: usize = 24;
+/// The most of a name that goes on a button, or in the row before what it says of them.
+const NAME_MOST: usize = 24;
 
 /// Whether a game can be shown where you are.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,16 +47,14 @@ impl Spot {
 
     /// Who sees it, said before you press. `invisible`: you're shown as offline otherwise.
     pub fn who_sees(&self, invisible: bool) -> String {
-        let who = match &self.seen_by {
-            SeenBy::Channel(name) => format!("People in #{name} see"),
-            SeenBy::People(names) => match names.as_slice() {
-                [one] => format!("{one} sees"),
-                names => format!("{} see", all_of(names)),
-            },
+        let seen = match &self.seen_by {
+            SeenBy::Channel(name) => format!("People in #{name} see that you play"),
+            // People choose their names: as the first word, "Nobody" would turn it round.
+            SeenBy::People(_) => format!("Seen {}", self.place()),
         };
         match invisible {
-            true => format!("{who} that you play, even though you're invisible."),
-            false => format!("{who} that you play."),
+            true => format!("{seen}, even though you're invisible."),
+            false => format!("{seen}."),
         }
     }
 
@@ -69,10 +67,10 @@ impl Spot {
     }
 }
 
-fn shortened(name: &str) -> String {
-    match name.chars().count() > NAME_ON_BUTTON {
+pub(super) fn shortened(name: &str) -> String {
+    match name.chars().count() > NAME_MOST {
         true => {
-            let start: String = name.chars().take(NAME_ON_BUTTON - 1).collect();
+            let start: String = name.chars().take(NAME_MOST - 1).collect();
             format!("{}…", start.trim_end())
         }
         false => name.to_owned(),
@@ -141,5 +139,40 @@ impl Shell {
         }
         (!self.client.may_use(channel, ChannelUse::Post))
             .then(|| format!("Only some roles may write {place}."))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen_by(seen_by: SeenBy) -> Spot {
+        Spot {
+            channel: ChannelId::new(),
+            seen_by,
+        }
+    }
+
+    /// Names are anyone's to choose, so no person's stands where the sentence begins.
+    #[test]
+    fn who_sees_it_is_said_whatever_theyre_called() {
+        let with = |names: &[&str]| {
+            let names = names.iter().map(|n| (*n).to_owned()).collect();
+            seen_by(SeenBy::People(names))
+        };
+        let nobody = with(&["Nobody"]);
+        assert_eq!(
+            nobody.who_sees(false),
+            "Seen in your conversation with Nobody."
+        );
+        assert_eq!(
+            nobody.who_sees(true),
+            "Seen in your conversation with Nobody, even though you're invisible."
+        );
+        let two = with(&["Ada", "Bo"]).who_sees(false);
+        assert_eq!(two, "Seen in your conversation with Ada and Bo.");
+        let channel = seen_by(SeenBy::Channel("games".to_owned()));
+        let said = "People in #games see that you play.";
+        assert_eq!(channel.who_sees(false), said);
     }
 }

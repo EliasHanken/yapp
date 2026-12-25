@@ -5,6 +5,7 @@ use yapp_client_core::GameStop;
 use yapp_domain::{GameId, UserId};
 
 use super::ended;
+use super::showing::shortened;
 use crate::room_row::all_of;
 
 /// How it goes with your own board in one of the channel's games.
@@ -84,10 +85,15 @@ impl Act {
 }
 
 impl Line {
+    /// Whether you're among those who play it.
+    fn you_play(&self) -> bool {
+        matches!(self.yours, Some(Yours::Open | Yours::Elsewhere))
+    }
+
+    /// Everyone who plays it, their names short enough that the rest of the sentence is seen.
     fn names(&self) -> Vec<String> {
-        let you = matches!(self.yours, Some(Yours::Open | Yours::Elsewhere));
-        let others = self.others.iter().map(|p| p.name.clone());
-        you.then(|| "You".to_owned())
+        let others = self.others.iter().map(|p| shortened(&p.name));
+        (self.you_play().then(|| "You".to_owned()))
             .into_iter()
             .chain(others)
             .collect()
@@ -97,7 +103,7 @@ impl Line {
     fn who_plays(&self) -> String {
         let names = self.names();
         match names.as_slice() {
-            [one] if one != "You" => format!("{one} is playing"),
+            [one] if !self.you_play() => format!("{one} is playing"),
             names => format!("{} are playing", all_of(names)),
         }
     }
@@ -287,6 +293,20 @@ mod tests {
         );
         let said = "Ada, Bo, Mira and 4 others are playing Lantern";
         assert_eq!(wide(&[many]), is(said, "", &["Play too"]));
+    }
+
+    /// Names are anyone's to choose.
+    #[test]
+    fn a_name_never_turns_the_sentence_round() {
+        let you = line("Lantern", &["You"], None);
+        assert_eq!(wide(std::slice::from_ref(&you)).0, "You is playing Lantern");
+        assert_eq!(you.in_list(), "You is playing");
+        let yours = line("Lantern", &[], Some(Yours::Elsewhere));
+        assert_eq!(yours.in_list(), "You are playing");
+        let long = format!("Ada {}", "a".repeat(60));
+        let long = line("Lantern", &[&long], None);
+        let said = "Ada aaaaaaaaaaaaaaaaaaa… is playing Lantern";
+        assert_eq!(wide(&[long]).0, said);
     }
 
     #[test]
