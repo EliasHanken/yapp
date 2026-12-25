@@ -446,8 +446,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// The list of games on `place`'s, to be played there or by yourself: it says who'll see
-    /// someone who thinks nobody does.
+    /// The list of games with `place`'s chosen, to play there or by yourself. It says who'd
+    /// see you, though you're invisible.
     fn ask_before_showing(
         &mut self,
         place: GamePlace,
