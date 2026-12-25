@@ -352,6 +352,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// `target`'s place in the call view as while it's popped out, without a window: for the
+    /// app without one (`look.rs`).
+    #[cfg(all(debug_assertions, any(test, feature = "drawing-bench")))]
+    pub(crate) fn pretend_popped_out(&mut self, target: Target, cx: &mut Context<Self>) {
+        let width = f32::from(tile_size(PopOutPrefs::default().width as f32).width);
+        self.pop_outs.out.push(Out {
+            target,
+            display: String::new(),
+            corner: Corner::BottomRight,
+            width,
+            rested: width,
+            opened: None,
+        });
+        cx.notify();
+    }
+
     /// `target`'s window is there. Whether it is still wanted: it may have been put
     /// back, or gone with the call, while it opened.
     fn pop_out_opened(

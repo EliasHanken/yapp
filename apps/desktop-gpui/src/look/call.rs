@@ -9,11 +9,13 @@ use yapp_client_core::call::{
     YourCamera,
 };
 use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
 
 use super::hands::Hands;
 use super::steps::MadeUpCall;
+use crate::pop_out::Target;
 use crate::root::Root;
 use crate::shell::Shell;
 
@@ -30,6 +32,12 @@ const PICTURE: (u32, u32) = (640, 360);
 pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), String> {
     let others: Vec<UserDto> = (1..call.people).map(other).collect();
     let last = others.last().map(|person| person.id);
+    let first = others.first().map(|person| person.id);
+    // Whom the last one talks aside to: the one before, or you.
+    let aside = call.aside.then(|| {
+        let before = others.iter().rev().nth(1).map(|person| person.id);
+        (last, before)
+    });
     let people = others.clone();
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
@@ -63,7 +71,10 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 sharing: None,
                 camera: call.cameras && nth % 2 == 1,
                 muted_by_staff: false,
-                aside: None,
+                aside: (aside.filter(|(who, _)| *who == Some(user))).map(|(_, to)| AsideDto {
+                    to: [to.unwrap_or(me)].into_iter().collect(),
+                    talking: true,
+                }),
                 terminal: None,
             })
             .collect();
@@ -96,12 +107,18 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             Some(())
         })
     })?;
+    if let Some(user) = first.filter(|_| call.out) {
+        in_shell(hands, move |shell, cx| {
+            shell.pretend_popped_out(Target::Person(user), cx);
+            Some(())
+        })?;
+    }
     if call.weak {
         // A tile says so once it has been so for a while; and the app's own call, which has
         // nobody to connect to, says in the first seconds that this one isn't connected.
         for _ in 0..7 {
             in_shell(hands, |shell, cx| {
-                pretend_weak(shell, shell.channel?);
+                pretend_weak(shell, shell.channel?, aside.and_then(|(who, _)| who));
                 cx.notify();
                 Some(())
             })?;
@@ -111,15 +128,18 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     Ok(())
 }
 
-/// Of those with you in `channel`, some have a weak connection and some a poor one.
-fn pretend_weak(shell: &Shell, channel: ChannelId) {
+/// Of those with you in `channel`, some have a weak connection and some a poor one, but
+/// not `but`.
+fn pretend_weak(shell: &Shell, channel: ChannelId, but: Option<UserId>) {
     let client = &shell.client;
     let me = client.user_id();
     let others = client
         .voice_in(channel)
         .into_iter()
         .map(|seat| seat.user_id);
-    let others: Vec<UserId> = others.filter(|user| *user != me).collect();
+    let others: Vec<UserId> = others
+        .filter(|user| *user != me && Some(*user) != but)
+        .collect();
     // The round trip of each, in milliseconds.
     let pings = others.iter().zip([60, 400, 1000].into_iter().cycle());
     let pings = pings.map(|(user, rtt_ms)| VoicePingDto {
