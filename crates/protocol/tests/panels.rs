@@ -294,6 +294,7 @@ fn golden_presses_answers_and_events() {
             widget_id: "thursday".into(),
             custom_id: "in".into(),
             row: Some("lift-1".into()),
+            private_only: false,
         },
     };
     check(

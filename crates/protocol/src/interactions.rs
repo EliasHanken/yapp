@@ -344,6 +344,10 @@ pub enum InteractionAction {
         /// The row it's on, if it's a row's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         row: Option<String>,
+        /// On a panel: they may look at it, but not use commands in the channel. An answer
+        /// for the channel is refused (`private_only`), one for them alone isn't.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_only: bool,
     },
     /// Something a newer server lets people do: answered by no handler. Never sent.
     #[serde(other)]

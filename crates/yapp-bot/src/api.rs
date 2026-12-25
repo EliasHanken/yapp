@@ -6,8 +6,9 @@
 //! The token goes in one header of each request and nowhere else: not in a URL, not in
 //! an error, not in a log line.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::{Method, Response};
@@ -24,11 +25,13 @@ use yapp_protocol::bot::{
 use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto, is_storage_key};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
 use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse};
+use yapp_protocol::panels::{BotPanelDto, BotPanelsResponse, ClearPanelResponse, SetPanelResponse};
 use yapp_protocol::version::MESSAGE_CARDS;
 use yapp_protocol::widgets::{SetWidgetRequest, WidgetDto, WidgetNode};
 
 use crate::error::{Error, Result};
 use crate::message::Message;
+use crate::panel::PanelPage;
 use crate::secret::{BotToken, TOKEN_ENV};
 
 /// The environment variable naming the server, and its default: a server on this
@@ -65,6 +68,8 @@ struct Inner {
     tls: Arc<rustls::ClientConfig>,
     /// The server has said it takes cards. Never the opposite: it may be upgraded.
     takes_cards: AtomicBool,
+    /// One for each key [`Client::update`] is changing.
+    changing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Which page of a channel's history.
@@ -108,6 +113,7 @@ impl Client {
                 token,
                 tls,
                 takes_cards: AtomicBool::new(false),
+                changing: Mutex::default(),
             }),
         })
     }
@@ -123,6 +129,8 @@ impl Client {
                 tls: Arc::clone(&self.inner.tls),
                 // The same server, so it takes what it took.
                 takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
+                // Another bot, with storage of its own.
+                changing: Mutex::default(),
             }),
         }
     }
@@ -279,6 +287,38 @@ impl Client {
         self.send(Method::DELETE, url, None::<&()>).await.map(drop)
     }
 
+    /// Where people added the bot's panels (`widgets`). A [`crate::Panel`] asks by itself.
+    pub async fn panels(&self) -> Result<Vec<BotPanelDto>> {
+        let r: BotPanelsResponse = self.get(&["panels"]).await?;
+        Ok(r.panels)
+    }
+
+    /// Set the page of panel `panel_id` in `channel` (`widgets`), as [`crate::Panel`] does
+    /// for you. A page that can't be shown is [`Error::Page`], and isn't sent.
+    pub async fn set_panel(
+        &self,
+        channel: ChannelId,
+        panel_id: &str,
+        page: PanelPage,
+    ) -> Result<SetPanelResponse> {
+        let problems = page.problems();
+        if !problems.is_empty() {
+            return Err(Error::Page(problems));
+        }
+        let url = self.panel_url(channel, panel_id);
+        let page = page.into_request();
+        decode(self.send(Method::PUT, url, Some(&page)).await?).await
+    }
+
+    /// Take the page of panel `panel_id` in `channel` back, and answer its new `rev`. The
+    /// panel stays: "hasn't put anything here yet".
+    pub async fn clear_panel(&self, channel: ChannelId, panel_id: &str) -> Result<u64> {
+        let url = self.panel_url(channel, panel_id);
+        let cleared = self.send(Method::DELETE, url, None::<&()>).await?;
+        let cleared: ClearPanelResponse = decode(cleared).await?;
+        Ok(cleared.rev)
+    }
+
     /// What the bot keeps under `key`, or `None` if nothing. Storage is this
     /// installation's own and needs no scope: up to 500 keys, 16 KB a value and 1 MB in
     /// all, deleted when the app is uninstalled.
@@ -304,6 +344,41 @@ impl Client {
         };
         let url = self.storage_url(key)?;
         self.send(Method::PUT, url, Some(&req)).await.map(drop)
+    }
+
+    /// Change what's kept under `key`: `change` gets it as it is (`T::default()` if there's
+    /// nothing yet), and what it leaves is kept. Answers what `change` returns.
+    ///
+    /// Two at once, from handlers of two people who pressed in the same moment, go one after
+    /// the other, so neither is lost, as it could be with [`Self::stored`] and
+    /// [`Self::store`]. That holds for this client and its clones, in one running program:
+    /// if you run the bot twice, or write with [`Self::store`] meanwhile, the last one wins.
+    ///
+    /// ```no_run
+    /// # async fn run(client: yapp_bot::Client) -> yapp_bot::Result<()> {
+    /// let wins = client.update("wins", |wins: &mut u32| { *wins += 1; *wins }).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn update<T, R>(&self, key: &str, change: impl FnOnce(&mut T) -> R) -> Result<R>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
+        let turn = self.turn(key);
+        let _turn = turn.lock().await;
+        let mut value: T = self.stored(key).await?.unwrap_or_default();
+        let answer = change(&mut value);
+        self.store(key, &value).await?;
+        Ok(answer)
+    }
+
+    /// What whoever changes `key` holds meanwhile.
+    fn turn(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let changing = self.inner.changing.lock();
+        let mut changing = changing.unwrap_or_else(PoisonError::into_inner);
+        // Those nobody holds or waits for.
+        changing.retain(|_, turn| Arc::strong_count(turn) > 1);
+        Arc::clone(changing.entry(key.to_owned()).or_default())
     }
 
     /// Keep nothing under `key` any more (fine if nothing was there).
@@ -402,6 +477,10 @@ impl Client {
         Ok(self.url(&["storage", key]))
     }
 
+    fn panel_url(&self, channel: ChannelId, panel: &str) -> Url {
+        self.url(&["channels", &channel.to_string(), "panels", panel])
+    }
+
     fn message_url(&self, channel: ChannelId, message: MessageId, rest: &[&str]) -> Url {
         let (channel, message) = (channel.to_string(), message.to_string());
         let mut segments = vec!["channels", &channel, "messages", &message];
@@ -456,6 +535,9 @@ async fn check(resp: Response) -> Result<Response> {
         .and_then(|v| v.parse().ok())
         .map(Duration::from_secs);
     let (code, message) = match resp.json::<ErrorBody>().await {
+        Ok(body) if !body.error.problems.is_empty() => {
+            return Err(Error::Page(body.error.problems));
+        }
         Ok(body) => (body.error.code, body.error.message),
         Err(_) => (
             ErrorCode::Unknown,

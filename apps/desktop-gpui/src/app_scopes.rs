@@ -9,7 +9,7 @@ pub fn scope_meaning(scope: &str) -> &str {
         "messages:read" => "Read messages in the channels it can see",
         "messages:write" => "Post messages, and edit and delete its own",
         "reactions:write" => "Add and remove its own reactions",
-        "widgets" => "Show widgets in the Details panel",
+        "widgets" => "Show widgets in Details, and pages on a tab beside the chat",
         other => other,
     }
 }
