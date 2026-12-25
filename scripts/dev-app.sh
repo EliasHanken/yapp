@@ -18,6 +18,7 @@ if [[ "${1:-}" != --no-build ]]; then
   cargo build -q -p yapp-gpui -p yapp-term
   # By itself, as in the release: together they'd share what each asks of a crate.
   cargo build -q -p yapp-game
+  cargo build -q -p yapp-panel
 fi
 
 app="target/debug/YAPP Dev.app"
@@ -26,8 +27,9 @@ mkdir -p "$app/Contents/MacOS"
 # would make macOS resolve the binary outside the bundle).
 cp -c target/debug/yapp-gpui "$app/Contents/MacOS/yapp-gpui" 2>/dev/null \
   || cp target/debug/yapp-gpui "$app/Contents/MacOS/yapp-gpui"
-# Beside it, as in the release: what shares a terminal in a call, and a game's window.
-for program in yapp-term yapp-game; do
+# Beside it, as in the release: what shares a terminal in a call, a game's window, and what
+# keeps a panel going.
+for program in yapp-term yapp-game yapp-panel; do
   if [ -f "target/debug/$program" ]; then
     cp "target/debug/$program" "$app/Contents/MacOS/$program"
   fi

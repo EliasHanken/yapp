@@ -1,4 +1,4 @@
-//! `app run` against a real server, with a shell script as the maker's program and Bob's app
+//! `yapp-panel run` against a real server, with a shell script as the maker's program and Bob's app
 //! pressing its buttons.
 
 use std::path::Path;
@@ -27,7 +27,7 @@ use super::folder::Panel;
 use super::link::{Folder, Link};
 use super::program::Program;
 use super::run::serve;
-use crate::app::dev::{Output, http_client};
+use crate::{Output, http};
 
 const PW: &str = "pw-app-run-123";
 const T: Duration = Duration::from_secs(20);
@@ -55,7 +55,7 @@ impl Env {
         let state = AppState::with_config(server_pool(&pool), Config::default());
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let origin = origin(&srv);
-        let http = http_client(T).unwrap();
+        let http = http::client(T).unwrap();
         sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
             .execute(&pool)
             .await

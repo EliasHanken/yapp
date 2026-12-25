@@ -11,6 +11,7 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
+use panel_helper::{Output, http};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -29,7 +30,7 @@ use yapp_server::testing::{Seeded, seed_basic_with_hash, server_pool};
 use super::caught::{Place, Replays};
 use super::forwarder::{self, Forwarder};
 use super::passthrough::PassThrough;
-use super::{Output, http_client, replay};
+use super::replay;
 
 const PW: &str = "pw-app-dev-123";
 const T: Duration = Duration::from_secs(10);
@@ -57,7 +58,7 @@ impl Env {
         let state = AppState::with_config(server_pool(&pool), Config::default());
         let srv = spawn(state, "127.0.0.1:0".parse().unwrap()).await.unwrap();
         let origin = Url::parse(&format!("http://{}", srv.addr)).unwrap();
-        let http = http_client(T).unwrap();
+        let http = http::client(T).unwrap();
         sqlx::query("UPDATE users SET instance_admin = true WHERE username = 'alice'")
             .execute(&pool)
             .await

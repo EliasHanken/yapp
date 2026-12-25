@@ -4,7 +4,7 @@
 //!
 //! For people: `POST /v1/channels/{id}/panels/make` ([`MakePanelRequest`]), `GET` and `POST
 //! /v1/installations/{id}/link` ([`AppLinkDto`], [`LinkCodeDto`]), and `POST
-//! /v1/installations/{id}/writes`, and `GET /v1/apps/panel-guide` ([`PanelGuideResponse`]).
+//! /v1/installations/{id}/writes`.
 //! For the helper on that computer, without signing in: `POST
 //! /v1/app-links` ([`TradeCodeRequest`]).
 
@@ -27,14 +27,6 @@ pub struct MakePanelRequest {
     /// The bot may write messages in the chat too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,
-}
-
-/// `GET /v1/apps/panel-guide`: what an AI needs to know to write the program behind a panel on
-/// this server. It's the same for everyone and names nobody.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PanelGuideResponse {
-    /// English, in Markdown.
-    pub text: String,
 }
 
 /// What was made, and the code that links a computer to it.

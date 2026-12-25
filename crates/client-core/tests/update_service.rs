@@ -142,12 +142,16 @@ fn start_with(
     )
 }
 
+/// How long a check may take: on a Mac its own disk image tools unpack the update, which took
+/// them over 10 s on a busy one. Only a failing test waits this long.
+const SETTLES: Duration = Duration::from_secs(60);
+
 /// Ask for a check and wait until it has settled.
 async fn check_now(u: &Updater) -> UpdateStatus {
     let mut changes = u.subscribe();
     changes.borrow_and_update();
     u.check_now();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(SETTLES, async {
         loop {
             changes.changed().await.unwrap();
             let status = changes.borrow_and_update().clone();

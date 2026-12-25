@@ -27,7 +27,8 @@ impl Panel {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
                 "There's no {FILE} in {}. Start this in your program's folder, or make one:\n\n{EXAMPLE}",
-                folder.display()
+                // Not "." for the one it's started in.
+                std::path::absolute(folder)?.display()
             ),
             Err(e) => return Err(e).with_context(|| format!("Can't read {}", path.display())),
         };

@@ -1,0 +1,62 @@
+[package]
+name = "yapp-panel"
+version = "0.0.1"
+description = "The helper that keeps a panel going on its maker's computer."
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# `yapp-cli app run` and `app check` are the same code.
+[lib]
+name = "panel_helper"
+
+[[bin]]
+name = "yapp-panel"
+path = "src/main.rs"
+
+# Small, as it ships beside the app: nothing here that yapp-bot doesn't bring, but what
+# reads its folder and its line.
+[dependencies]
+yapp-app-content = { path = "../../crates/app-content" }
+yapp-bot = { path = "../../crates/yapp-bot" }
+yapp-domain = { path = "../../crates/domain" }
+yapp-protocol = { path = "../../crates/protocol" }
+yapp-server-address = { path = "../../crates/server-address" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+jiff = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["formatting"] }
+# `panel.toml`.
+toml = "1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+url = { version = "2", features = ["serde"] }
+# The number the helper gives this computer.
+uuid = { version = "1", features = ["serde", "v4"] }
+# This computer's name, for the page in YAPP that says which one keeps a panel going.
+whoami = "2"
+
+[target.'cfg(unix)'.dependencies]
+# Stops the program's whole process group, and throws away what was typed before a question.
+# A safe wrapper, so there's no `unsafe` here.
+nix = { version = "0.31", default-features = false, features = ["signal", "term"] }
+
+[dev-dependencies]
+# The server itself (AGPL), and a client that sees what people see.
+yapp-client-core = { path = "../../crates/client-core" }
+# The app's part: where it puts this program, and the line that starts it.
+yapp-helper-program = { path = "../../crates/helper-program" }
+yapp-server = { path = "../server", features = ["testing"] }
+axum = "0.8"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true
