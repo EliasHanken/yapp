@@ -20,6 +20,8 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use super::placing::{NARROWEST, STEP, WIDEST, dragged_width, parts, tile_size};
 use super::ports::Ports;
 use super::rules::Target;
+use crate::aside::words::within;
+use crate::aside::{OnTile, render_whom};
 use crate::avatar::{ProfileImages, avatar_in, chosen_colour};
 use crate::icons::{Icon, icon};
 use crate::job::Jobs;
@@ -95,6 +97,8 @@ pub(crate) struct Tile {
     video: Option<Entity<Video>>,
     /// How loud they speak now, if they do.
     level: Option<f32>,
+    /// Whom they talk aside to, while they do.
+    aside: Option<OnTile>,
     focus: FocusHandle,
     menu: ContextMenu<()>,
     /// The pointer is on it.
@@ -155,6 +159,7 @@ impl Tile {
             seat: None,
             video: None,
             level: None,
+            aside: None,
             focus: cx.focus_handle(),
             menu: ContextMenu::new(cx),
             pointed_at: false,
@@ -172,7 +177,7 @@ impl Tile {
             ports,
             _watching: watching,
         };
-        tile.refresh(None, None, cx);
+        tile.refresh(None, None, None, cx);
         tile
     }
 
@@ -183,11 +188,12 @@ impl Tile {
 
     /// Something about your call changed: read who this is and how they are again, and
     /// draw `video` (none: their picture, or that the share is on its way). `level`: how
-    /// loud they speak now, if they do.
+    /// loud they speak now, if they do; `aside`: whom to, if that's aside.
     pub(crate) fn refresh(
         &mut self,
         video: Option<Entity<Video>>,
         level: Option<f32>,
+        aside: Option<OnTile>,
         cx: &mut Context<Self>,
     ) {
         let user = self.target.user();
@@ -199,6 +205,7 @@ impl Tile {
         }
         self.video = video;
         self.level = level;
+        self.aside = aside;
         cx.notify();
     }
 
@@ -247,6 +254,10 @@ impl Tile {
             }
             (Target::Person(_), Some(seat)) => describe(name, seat),
             (Target::Person(_), None) => name.clone(),
+        };
+        let what = match &self.aside {
+            Some(aside) => format!("{what}, {}", within(aside.all.clone())),
+            None => what,
         };
         format!("{what}. Popped out of your call. Escape puts it back.")
     }
@@ -513,7 +524,7 @@ impl Tile {
             .into_any_element()
     }
 
-    /// Their name with the mute mark, or whose share it is: at the bottom, away from the
+    /// Their name with the mute mark and whom they talk aside to, or whose share it is: at the bottom, away from the
     /// sizing corner.
     fn render_name(&self, on_right: bool, width: f32) -> AnyElement {
         let t = self.theme;
@@ -548,6 +559,9 @@ impl Tile {
             .text_color(c.text)
             .children(mark.map(|mark| icon(mark, 12.0, c.muted)))
             .child(div().min_w_0().truncate().child(name))
+            .children((self.aside.as_ref()).map(|aside| {
+                render_whom(Some(aside.whom.clone()), 12.0, width * 0.4, &t).flex_none()
+            }))
             .into_any_element()
     }
 }

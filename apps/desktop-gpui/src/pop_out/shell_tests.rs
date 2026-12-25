@@ -16,6 +16,7 @@ use yapp_client_core::call::{
 use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
+use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
 
@@ -596,6 +597,35 @@ fn a_tile_without_a_camera_shows_who_it_is_and_whether_they_speak(cx: &mut TestA
         s.on_event(Some(ClientEvent::SpeakingChanged), cx);
     });
     assert!(said(&mut call).contains("speaking"));
+}
+
+/// Behind a game the main window isn't seen: their tile says that they talk aside, and to
+/// whom.
+#[gpui::test]
+fn a_tile_says_whom_they_talk_aside_to(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 2);
+    let (a, b, room) = (call.others[0], call.others[1], call.room);
+    call.pop_out(Target::Person(a));
+    let tile = call.tile(Target::Person(a));
+    let name = call.shell(|s, _| s.person_in_call(b).display_name);
+    for talking in [true, false] {
+        call.shell(|s, _| {
+            s.client.pretend_voice_joined(VoiceStateDto {
+                aside: Some(AsideDto {
+                    to: [b].into_iter().collect(),
+                    talking,
+                }),
+                ..seat(a, room)
+            })
+        });
+        call.news();
+        let said = call.cx.update(|_, cx| tile.read(cx).said());
+        assert_eq!(
+            said.contains(&format!("talking aside to {name}")),
+            talking,
+            "{said}"
+        );
+    }
 }
 
 #[gpui::test]

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui::{Modifiers, MouseButton, TestAppContext};
+use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
 use yapp_client_core::call::{AsideError, PretendCall, TalkingAside};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::aside::AsideDto;
@@ -621,4 +621,39 @@ fn whoever_goes_by_themselves_and_whom_you_cant_hear_is_said(cx: &mut TestAppCon
     let said = c.toast();
     assert_eq!(said.as_deref(), Some("Bo can't be reached aside any more"));
     assert!(c.says().contains(&"You can't hear Bo".to_owned()));
+}
+
+/// That somebody talks aside is seen on their tile in the smallest window too, and whom to
+/// where there's room for a name. It outlasts every other sign: nobody is kept in the dark.
+#[gpui::test]
+fn a_tile_says_who_talks_aside_at_every_size(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let lounge = c.rooms[0];
+    c.o.shell(|s, _, cx| s.select_channel(lounge, cx));
+    let (bo, eve) = (c.id("Bo"), c.id("Eve"));
+    for camera in [false, true] {
+        let talks = VoiceStateDto {
+            aside: Some(AsideDto {
+                to: [eve].into_iter().collect(),
+                talking: true,
+            }),
+            self_mute: true,
+            camera,
+            ..seat(bo, lounge)
+        };
+        let mut seats = vec![talks, seat(eve, lounge)];
+        seats.extend((0..14).map(|_| seat(UserId::new(), lounge)));
+        c.sits(lounge, seats);
+        for ([wide, high], named) in [([1600.0, 1200.0], true), ([560.0, 400.0], false)] {
+            c.o.cx.simulate_resize(size(px(wide), px(high)));
+            c.o.cx.run_until_parked();
+            let at = format!("camera {camera}, {wide} × {high}");
+            let sign = c.o.cx.debug_bounds("aside-sign").expect(&at);
+            let tile: &'static str = format!("tile-{bo}").leak();
+            let tile = c.o.cx.debug_bounds(tile).expect("a tile");
+            assert!(tile.contains(&sign.center()), "{at}: {sign:?} in {tile:?}");
+            let whom = c.o.cx.debug_bounds("aside-sign-whom");
+            assert_eq!(whom.is_some(), named, "{at}: whom to");
+        }
+    }
 }

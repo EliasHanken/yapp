@@ -19,6 +19,8 @@ pub(crate) enum Sign {
     Cut(Icon),
     /// Not as loud as usual for you.
     Volume,
+    /// Talking aside, to you or others.
+    Aside,
     /// Showing a screen or a terminal.
     Sharing(Icon),
     /// The connection, while it isn't good.
@@ -29,7 +31,8 @@ impl Sign {
     /// How long it stays as a tile gets narrower: the lowest goes last.
     fn goes(self) -> u8 {
         match self {
-            Sign::ComingIn | Sign::Declined | Sign::NoAnswer => 0,
+            // Who talks aside is never kept from anyone.
+            Sign::ComingIn | Sign::Declined | Sign::NoAnswer | Sign::Aside => 0,
             Sign::Cut(_) => 1,
             Sign::Connection(CallQuality::Poor) => 2,
             Sign::Connection(_) => 3,
@@ -80,6 +83,10 @@ mod tests {
         assert_eq!(on(120.0, &all), [MUTED]);
         assert_eq!(on(70.0, &all), [MUTED], "no name, one sign");
         assert_eq!(on(70.0, &[SHARING, WEAK]), [WEAK]);
+        let aside = [MUTED, Sign::Aside, POOR];
+        assert_eq!(on(210.0, &aside), aside);
+        assert_eq!(on(150.0, &aside), [MUTED, Sign::Aside]);
+        assert_eq!(on(70.0, &aside), [Sign::Aside], "it outlasts all others");
         assert_eq!(on(70.0, &[Sign::ComingIn]), [Sign::ComingIn]);
         assert_eq!(on(70.0, &[]), []);
     }

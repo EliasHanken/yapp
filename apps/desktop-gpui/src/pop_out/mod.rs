@@ -528,7 +528,11 @@ impl Shell {
             }
             Target::Share(_) => (self.share_videos.draw(user, Fit::Whole, cx), None),
         };
-        tile.update(cx, |tile, cx| tile.refresh(video, level, cx));
+        let aside = match target {
+            Target::Person(_) => self.aside_on_tile(user),
+            Target::Share(_) => None,
+        };
+        tile.update(cx, |tile, cx| tile.refresh(video, level, aside, cx));
     }
 
     /// Whether `user`'s camera is there to draw in a tile. While the server is away nobody

@@ -21,8 +21,8 @@ mod tests;
 pub(crate) mod words;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use yapp_client_core::call::AsideError;
 use yapp_domain::{ChannelId, UserId};
@@ -32,6 +32,7 @@ use yapp_protocol::http::VoiceStateDto;
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
+use crate::stage::TileSize;
 use crate::theme::Theme;
 use crate::ui::menu::ContextMenu;
 use crate::ui::tooltip::Tooltip;
@@ -226,27 +227,77 @@ impl Shell {
         words::mark(state.aside.as_ref()?, me, |user| self.aside_name(user))
     }
 
-    /// The same on their tile: whom to, in short, and all of it under the pointer.
-    pub(crate) fn render_aside_mark(&self, state: &VoiceStateDto) -> Option<AnyElement> {
-        let t = self.theme;
+    /// The same of `user`, for where they've a tile: all of it, and whom to in short.
+    pub(crate) fn aside_on_tile(&self, user: UserId) -> Option<OnTile> {
+        let room = self.client.voice_channel_of(user)?;
+        let seats = self.client.voice_in(room);
+        let state = seats.iter().find(|seat| seat.user_id == user)?;
         let all = self.aside_mark(state)?;
         let me = self.client.user_id();
-        let whom = words::whom_to(state.aside.as_ref()?, me, |user| self.aside_name(user))?;
-        let mark = div()
-            .id(SharedString::from(format!("aside-mark-{}", state.user_id)))
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Theme::space(1))
-            .text_color(t.colors.accent_text)
-            .child(icon(Icon::Listening, 12.0, t.colors.accent_text))
-            .child(div().min_w_0().truncate().child(SharedString::from(whom)))
+        let whom = words::whom_to(state.aside.as_ref()?, me, |one| self.aside_name(one))?;
+        Some(OnTile { all, whom })
+    }
+
+    /// The sign of it on `user`'s tile of `size`, `high` across: with whom to where there's
+    /// room for a second name, and all of it under the pointer. `place` tells it from
+    /// another tile's.
+    pub(crate) fn render_aside_sign(
+        &self,
+        place: &'static str,
+        user: UserId,
+        size: TileSize,
+        high: f32,
+    ) -> Option<AnyElement> {
+        let t = self.theme;
+        let OnTile { all, whom } = self.aside_on_tile(user)?;
+        let named = size.width >= ROOM_FOR_WHOM;
+        let sign = div()
+            .id(SharedString::from(format!("aside-{place}-{user}")))
+            .debug_selector(|| "aside-sign".into())
+            .flex_none()
+            .child(render_whom(
+                named.then_some(whom),
+                high,
+                size.width * 0.4,
+                &t,
+            ))
             .tooltip(Tooltip::builder(all, t));
-        Some(mark.into_any_element())
+        Some(sign.into_any_element())
     }
 
     /// Whether you should hear `user` in your call and can't.
     pub(crate) fn is_unheard(&self, user: UserId) -> bool {
         self.aside_call().is_some() && self.client.unheard().contains(&user)
     }
+}
+
+/// Tiles this wide have room for whom somebody talks aside to, beside their own name.
+const ROOM_FOR_WHOM: f32 = 130.0;
+
+/// What a tile says of someone who talks aside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OnTile {
+    /// "Talking aside to Bo and Eve".
+    pub all: String,
+    /// "Bo +1".
+    pub whom: String,
+}
+
+/// The mark of talking aside, `high` across, and `whom` to, at most `wide`.
+pub(crate) fn render_whom(whom: Option<String>, high: f32, wide: f32, t: &Theme) -> Div {
+    let ink = t.colors.accent_text;
+    let whom = whom.map(|whom| {
+        div()
+            .debug_selector(|| "aside-sign-whom".into())
+            .max_w(px(wide))
+            .truncate()
+            .child(SharedString::from(whom))
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap(Theme::space(1))
+        .text_color(ink)
+        .child(icon(Icon::Listening, high, ink))
+        .children(whom)
 }

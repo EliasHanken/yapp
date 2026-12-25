@@ -708,6 +708,7 @@ impl Shell {
         let connection = connection.and_then(|connection| connection.sign);
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
+            .chain(self.aside_mark(state).map(|_| Sign::Aside))
             .chain(sharing.map(Sign::Sharing))
             .chain(connection.map(Sign::Connection))
             .collect()
@@ -740,6 +741,7 @@ impl Shell {
             Sign::NoAnswer => Some(came_to_nothing("no-answer", Icon::Pending, high, &t)),
             Sign::Cut(mark) => Some(icon(mark, high, cut_off).into_any_element()),
             Sign::Volume => self.volume_sign(place, who, high),
+            Sign::Aside => self.render_aside_sign(place, who, size, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
             Sign::Connection(_) => {
                 call_delay::render_sign("connection", who, connection?, high, &t)
