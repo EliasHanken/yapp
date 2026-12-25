@@ -643,6 +643,14 @@ const fn in_grid(keys: &'static [&'static str], does: &'static str, action: supe
     Key::new(keys, does, grid::KEY_CONTEXT, action)
 }
 
+const fn in_row_button(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, crate::panels::BUTTON_CONTEXT, action).goes_on()
+}
+
 const fn in_tabs(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, tabs::KEY_CONTEXT, action).goes_on()
 }
@@ -729,6 +737,9 @@ const USUAL_IN_LISTS: &[Key] = &[
     in_grid(&["end"], "The last", || Box::new(grid::Last)).goes_on(),
     in_grid(&["pageup"], "A page up", || Box::new(grid::PageUp)).goes_on(),
     in_grid(&["pagedown"], "A page down", || Box::new(grid::PageDown)).goes_on(),
+    in_row_button(&["left"], "Back to its row", || Box::new(grid::Left)),
+    in_row_button(&["up"], "The row above", || Box::new(grid::Up)),
+    in_row_button(&["down"], "The row below", || Box::new(grid::Down)),
     in_tabs(&["left"], "The one before", || Box::new(tabs::Before)),
     in_tabs(&["right"], "The next one", || Box::new(tabs::After)),
     in_tabs(&["home"], "The first", || Box::new(tabs::First)),

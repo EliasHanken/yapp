@@ -3343,9 +3343,13 @@ impl Shell {
             .or_else(|| self.render_only_others_post_note())
     }
 
-    pub(crate) fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.begin_drawing_voice_messages(ComposeTarget::Channel);
-        if let Some(panel) = self.render_panel(cx) {
+        if let Some(panel) = self.render_panel(window, cx) {
             return panel;
         }
         let t = self.theme;

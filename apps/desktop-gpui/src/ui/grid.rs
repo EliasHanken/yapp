@@ -6,8 +6,8 @@
 //! The owner keeps a [`Grid`], says how many cells it [holds](Grid::holds) before drawing
 //! them, and draws each through [`Grid::cell`], in whatever columns or rows it likes: the
 //! grid learns where they are from where they were drawn. What goes past the first or last
-//! row is the owner's to answer ([`Went`]), such as going back to a search box. The share picker's list is one too, with a role of
-//! its own.
+//! row is the owner's to answer ([`Went`]), such as going back to a search box. The share picker's list and a
+//! panel's rows are ones too, with a role of their own.
 //!
 //! Its keys are in [`crate::keys`].
 
@@ -210,6 +210,12 @@ impl Grid {
     /// `el` as cell `i`: with a ring while the keys are on it. A click on it leaves the
     /// keys where they were.
     pub fn cell(&self, i: usize, el: Stateful<Div>, window: &Window, t: &Theme) -> Stateful<Div> {
+        let lit = self.has_keys(window) && self.lit() == Some(i);
+        (self.placed(i, el, window)).when(lit, |d| d.child(ring(t)))
+    }
+
+    /// The same without the ring, for an owner that draws it somewhere in `el` itself.
+    pub fn placed(&self, i: usize, el: Stateful<Div>, window: &Window) -> Stateful<Div> {
         let (places, scroll) = (self.places.clone(), self.scroll.clone());
         let lit = self.has_keys(window) && self.lit() == Some(i);
         keeps_focus(el)
@@ -229,10 +235,6 @@ impl Grid {
                 .absolute()
                 .inset_0(),
             )
-            .when(lit, |d| {
-                let ring = div().absolute().inset_0().rounded(px(t.radius.sm));
-                d.child(ring.border_2().border_color(t.colors.focus_ring))
-            })
     }
 
     /// Whether the lit cell is outside what scrolls.
@@ -242,6 +244,12 @@ impl Grid {
         let view = self.scroll.bounds();
         cell.top() < view.top() || cell.bottom() > view.bottom()
     }
+}
+
+/// The ring round the cell the keys are on, as a child of it.
+pub fn ring(t: &Theme) -> Div {
+    let ring = div().absolute().inset_0().rounded(px(t.radius.sm));
+    ring.border_2().border_color(t.colors.focus_ring)
 }
 
 /// What a letter pressed on a grid would write, for an owner whose search box takes it.
