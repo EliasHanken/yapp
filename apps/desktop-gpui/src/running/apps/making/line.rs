@@ -5,7 +5,7 @@
 use yapp_client_core::server_address;
 
 /// The helper that runs the program.
-const HELPER: &str = "yapp-cli";
+pub(super) const HELPER: &str = "yapp-cli";
 
 /// Which kind of computer it's for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,12 +34,21 @@ impl System {
         }
     }
 
-    /// Where the line is pasted.
-    pub(super) fn terminal(self) -> &'static str {
+    /// The easiest way to a terminal that's in a folder.
+    pub(super) fn terminal_in_folder(self) -> &'static str {
         match self {
-            System::Windows => "PowerShell",
-            System::Mac => "Terminal",
-            System::Linux => "a terminal",
+            System::Windows => {
+                "Open the folder in File Explorer, click the address bar at the top, type \
+                 powershell and press Enter."
+            }
+            System::Mac => {
+                "Open Terminal, type cd and a space, drag the folder into the window and press \
+                 Enter."
+            }
+            System::Linux => {
+                "Open the folder in your file manager, right-click in it and choose to open a \
+                 terminal there."
+            }
         }
     }
 }
@@ -67,6 +76,11 @@ pub(super) fn start(server: &str, code: &str) -> Option<String> {
 /// The line that starts it once its computer is linked.
 pub(super) fn again() -> String {
     format!("{HELPER} app run")
+}
+
+/// The line that tries the program in this folder, without a server.
+pub(super) fn check() -> String {
+    format!("{HELPER} app check")
 }
 
 /// `server` as it goes in a line.

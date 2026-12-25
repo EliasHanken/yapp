@@ -1,5 +1,5 @@
 //! Every block a panel's page may hold, its fields, and what each is for: the one table
-//! behind [`crate::page`], and later the JSON Schema and the guide for people's own AIs.
+//! behind [`crate::page`], the JSON [`crate::schema`] and the [`crate::guide`] for people's own AIs.
 
 use yapp_protocol::panels::{RowIcon, RowTone};
 
@@ -171,7 +171,7 @@ const ROW: &[Field] = &[
     Field::optional(
         "person",
         Holds::Person,
-        "A person's id: their picture, and their name if there's no title.",
+        "Their picture, and their name if there's no title.",
     )
     .also(&["user", "user_id", "member", "avatar"]),
     Field::optional(
@@ -213,7 +213,7 @@ const ROW: &[Field] = &[
     Field::optional(
         "bar",
         Holds::Number(0, BAR_FULL as u32),
-        "How full, from 0 to 100. You decide what full means.",
+        "How full it is. You decide what full means.",
     )
     .also(&["progress", "percent", "percentage"]),
     Field::optional(
@@ -339,8 +339,9 @@ pub const BLOCKS: &[Block] = &[
     Block {
         kind: "channel",
         says: "A way into a channel, for those who can see it.",
-        fields: &[Field::needed("id", Holds::Channel, "The channel's id.")
-            .also(&["channel_id", "channel"])],
+        fields: &[
+            Field::needed("id", Holds::Channel, "Where it goes.").also(&["channel_id", "channel"])
+        ],
         example: r#"{"type": "channel", "id": "0193f000-0000-7000-8000-00000000000a"}"#,
         also: &["channel_link"],
     },
