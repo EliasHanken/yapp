@@ -13,7 +13,7 @@ pub fn open() -> io::Result<SocketAddr> {
                 Ok(caller) => {
                     drop(caller);
                     #[cfg(feature = "trial")]
-                    crate::line("trial turned-away");
+                    crate::trial::line("trial turned-away");
                 }
                 // Too many at once: they're gone in a moment.
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),

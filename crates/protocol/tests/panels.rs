@@ -13,6 +13,7 @@ use time::macros::datetime;
 use uuid::Uuid;
 use yapp_domain::{ChannelId, DeliveryId, InstallationId, InteractionId, MessageId, UserId};
 use yapp_protocol::bot::BotMemberDto;
+use yapp_protocol::chart::{Chart, ChartLimit, ChartShape, Series};
 use yapp_protocol::events::{EVENT_VERSION, Event, EventEnvelope};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{AuditAction, ErrorBody, ErrorCode, ErrorDetail, UserDto};
@@ -104,9 +105,58 @@ fn content() -> Vec<WidgetNode> {
                     button: Some(RowButton::new("ask", "Ask")),
                     ..PanelRow::new("pitch")
                 },
+                PanelRow {
+                    title: Some("Dragon, left wing".into()),
+                    tone: Some(RowTone::Busy),
+                    bar: Some(50),
+                    runs: Some(Runs {
+                        from: datetime!(2026-12-24 18:00 UTC),
+                        until: datetime!(2026-12-24 22:30 UTC),
+                    }),
+                    ..PanelRow::new("print")
+                },
             ],
         },
+        WidgetNode::Chart(memory()),
     ]
+}
+
+/// With a step nobody measured, and decimals as they came.
+fn memory() -> Chart {
+    let number = |text: &str| text.parse().unwrap();
+    Chart {
+        label: "Memory".into(),
+        unit: Some("GB".into()),
+        shape: ChartShape::Bars,
+        from: datetime!(2026-12-24 17:00 UTC),
+        every_seconds: 1_200,
+        low: Some(number("0")),
+        high: Some(number("4")),
+        limit: Some(ChartLimit {
+            at: number("3.8"),
+            label: "Nearly full".into(),
+        }),
+        series: vec![Series {
+            name: "Server".into(),
+            values: vec![
+                Some(number("1.2")),
+                None,
+                Some(number("0")),
+                Some(number("3")),
+            ],
+        }],
+    }
+}
+
+#[test]
+fn a_shape_from_a_newer_server_is_drawn_as_a_line() {
+    let mut newer = serde_json::to_value(WidgetNode::Chart(memory())).unwrap();
+    newer["shape"] = json!("pie");
+    let WidgetNode::Chart(read) = serde_json::from_value(newer).unwrap() else {
+        panic!("still a chart");
+    };
+    assert_eq!(read.shape, ChartShape::Unknown);
+    assert_eq!(read.series, memory().series);
 }
 
 #[test]
@@ -184,6 +234,7 @@ fn golden_what_people_see() {
                     rev: 42,
                     added_by: Some(person(1)),
                     quiet_since: None,
+                    open_sheets: vec!["log".into()],
                 },
                 PanelDto {
                     installation_id: installation(),
@@ -195,6 +246,7 @@ fn golden_what_people_see() {
                     rev: 7,
                     added_by: None,
                     quiet_since: Some(datetime!(2026-12-24 20:41 UTC)),
+                    open_sheets: Vec::new(),
                 },
             ],
         },
@@ -220,6 +272,7 @@ fn golden_what_people_see() {
             changed_at: datetime!(2026-12-24 20:40 UTC),
             sent_at: datetime!(2026-12-24 20:41 UTC),
             quiet_since: Some(datetime!(2026-12-24 20:44 UTC)),
+            now: Some(datetime!(2026-12-24 20:45 UTC)),
         },
     );
     check(
@@ -350,6 +403,24 @@ fn golden_panel_frames() {
     }
 }
 
+/// An app from before `runs` knows only the bar, and a server from before says no `now`.
+#[test]
+fn what_runs_is_a_still_bar_to_an_older_app() {
+    #[derive(serde::Deserialize)]
+    struct Before {
+        title: String,
+        bar: u8,
+    }
+    let page = serde_json::to_value(content()).unwrap();
+    let print: Before = serde_json::from_value(page[1]["rows"][3].clone()).unwrap();
+    assert_eq!((&*print.title, print.bar), ("Dragon, left wing", 50));
+
+    let mut answer: Value = serde_json::from_str(include_str!("golden/panel_page.json")).unwrap();
+    assert!(answer.as_object_mut().unwrap().remove("now").is_some());
+    let answer = serde_json::from_value(answer).unwrap();
+    assert!(matches!(answer, PanelAnswer::Page { now: None, .. }));
+}
+
 /// Lists that will grow: a word this app doesn't know never costs it the page.
 #[test]
 fn a_newer_servers_words_dont_close_the_page() {
@@ -359,6 +430,7 @@ fn a_newer_servers_words_dont_close_the_page() {
         changed_at: datetime!(2026-12-24 20:40 UTC),
         sent_at: datetime!(2026-12-24 20:41 UTC),
         quiet_since: None,
+        now: None,
     })
     .unwrap();
     let row = page.pointer_mut("/content/1/rows/0").unwrap();
@@ -366,7 +438,7 @@ fn a_newer_servers_words_dont_close_the_page() {
     row["tone"] = json!("on_fire");
     row["button"]["style"] = json!("glowing");
     row["sparkline"] = json!([1, 2, 3]);
-    let block = json!({ "type": "chart", "points": [1, 2] });
+    let block = json!({ "type": "hologram", "points": [1, 2] });
     page["content"][0] = block.clone();
     let PanelAnswer::Page { content, .. } = serde_json::from_value(page).unwrap() else {
         panic!("still a page")
@@ -461,7 +533,7 @@ fn a_block_that_cant_be_read_is_refused_from_a_bot() {
 
 #[test]
 fn a_page_with_a_block_from_the_future_is_kept_as_it_came() {
-    let page = json!([{ "type": "chart", "points": [1, 2] }, { "type": "divider" }]);
+    let page = json!([{ "type": "hologram", "points": [1, 2] }, { "type": "divider" }]);
     let read: Vec<WidgetNode> = serde_json::from_value(page.clone()).unwrap();
     assert_eq!(serde_json::to_value(read).unwrap(), page);
 }
@@ -505,6 +577,8 @@ fn golden_audit_actions() {
             AuditAction::PanelAdded,
             AuditAction::PanelShown,
             AuditAction::PanelRemoved,
+            AuditAction::PanelLinesOpened,
+            AuditAction::PanelLinesClosed,
         ],
     );
 }

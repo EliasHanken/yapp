@@ -8,9 +8,11 @@
 use std::fmt::Write as _;
 
 use serde_json::json;
+use yapp_protocol::lines::{Ink, LINE_CHARS, LINES, SHEETS};
 use yapp_protocol::panels::PageProblem;
 
 use crate::blocks::{BLOCKS, Block, Field, Holds};
+use crate::chart;
 use crate::page::{self, PAGE_BYTES};
 use crate::program::{EVERY, PRESS, TIME};
 use crate::text::{CUSTOM_ID_CHARS, TEXT_CHARS, TEXT_LINES};
@@ -79,6 +81,19 @@ fn rules(kind: &str) -> Option<String> {
         "rows" => format!(
             "1 to {ROWS} of them. Not inside a `list`. This is the one to use for most things."
         ),
+        "lines" => format!(
+            "1 to {SHEETS} sheets, with {LINES} lines on a page together: show the last ones, or \
+             the part that matters. A sheet opens at its top, or at the first line marked `here`. \
+             Not inside a `list`. Send no secrets in it, and none of a terminal's colour codes."
+        ),
+        "chart" => format!(
+            "At most {} on a page, each with at most {} series of {} to {} numbers. Not inside a \
+             `list`. For a longer time take longer steps, each with its highest number.",
+            chart::CHARTS,
+            chart::SERIES.1,
+            chart::POINTS.0,
+            chart::POINTS.1,
+        ),
         "list" => format!("Lists nest at most {} deep.", MAX_DEPTH - 1),
         "people" => format!("1 to {PEOPLE} of them: with nobody to show, leave the block out."),
         "button" => "Each needs a `custom_id` of its own. If it belongs to a thing on the page, \
@@ -89,7 +104,7 @@ fn rules(kind: &str) -> Option<String> {
 }
 
 fn list(out: &mut String, fields: &[Field], depth: usize) {
-    for field in fields {
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let set_in = "  ".repeat(depth);
         let _ = write!(out, "{set_in}- `{}`: ", field.name);
         if field.required {
@@ -99,6 +114,7 @@ fn list(out: &mut String, fields: &[Field], depth: usize) {
         let inside = match field.holds {
             Holds::Each(inside) => Some(("Each has:", inside)),
             Holds::One(inside) => Some(("It has:", inside)),
+            Holds::Lines(inside) => Some(("Or, for more than words, in `{ }`:", inside)),
             _ => None,
         };
         if let Some((has, _)) = inside {
@@ -129,6 +145,9 @@ fn holds(holds: &Holds) -> String {
                 thousands(*most as usize)
             )
         }
+        Holds::YesOrNo => "`true` or `false`".to_owned(),
+        Holds::Amount => "a number".to_owned(),
+        Holds::Amounts => "a list of numbers".to_owned(),
         Holds::Time => "a moment with its zone, like `2026-12-24T18:00:00+01:00`".to_owned(),
         Holds::Person => "a person's id".to_owned(),
         Holds::People => "a list of people's ids, each once".to_owned(),
@@ -137,6 +156,11 @@ fn holds(holds: &Holds) -> String {
         Holds::Blocks => "a list of blocks".to_owned(),
         Holds::Each(_) => "a list".to_owned(),
         Holds::One(_) => "one thing in `{ }`".to_owned(),
+        Holds::Lines(_) => format!("a list, each line a text ({LINE_CHARS})"),
+        Holds::Runs => format!(
+            "text, or a list of texts, where `[\"words\", \"red\"]` has a colour: `{}`",
+            Ink::WORDS.join("`, `")
+        ),
     }
 }
 

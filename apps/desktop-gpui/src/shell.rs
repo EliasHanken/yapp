@@ -60,7 +60,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
-use crate::ui::section_label::section_label;
+use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
 use crate::unread;
@@ -257,11 +257,11 @@ pub struct Shell {
     pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
     pub(crate) soundboard: crate::soundboard::Soundboard,
+    /// Who plays what, over the chat.
+    pub(crate) game_row: crate::games::row::GameRow,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
-    /// Whose figures the stage has a place for, or with a screen reader, says.
-    pub(crate) figures_on_screen: Vec<UserId>,
     /// Decides when this device has been left alone.
     pub(crate) idle: crate::idle::IdleWatch,
     pub(crate) workspaces: Vec<WorkspaceView>,
@@ -292,9 +292,10 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
-    /// The call stage's height once you've dragged its edge (`None`: a share of the
-    /// window).
-    pub(crate) stage_height: Option<f32>,
+    /// What the call stage keeps between draws: its height, and where its tiles stand.
+    pub(crate) stage_look: crate::stage::Standing,
+    /// The menu of your own share's tile while you've hidden it.
+    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -435,7 +436,8 @@ pub struct Shell {
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
     pub(crate) command_fetches: crate::app_commands::CommandFetches,
-    /// What you picked lately from the composer's suggestions: ranked higher next time.
+    /// What you picked lately from the composer's suggestions: ranked higher next time,
+    /// also after a restart (`Shell::keep_picks`).
     pub(crate) suggestion_recents: yapp_client_core::composer::Recents,
     /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
     pub(crate) answer_cards_held: bool,
@@ -516,6 +518,8 @@ pub struct Shell {
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
+    /// The menu of the picture in it.
+    pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
@@ -582,10 +586,11 @@ impl Shell {
                 this.mark_seen_if_watching(cx);
             }),
             cx.on_focus_lost(window, |this, window, cx| this.keep_the_keys(window, cx)),
-            // Out of sight nothing is drawn, so this is said here: others' cameras pause,
-            // and come back with the redraw.
+            // Out of sight nothing is drawn, so this is said here: others' cameras and your
+            // own share's picture pause, and come back with the redraw.
             cx.observe_window_visibility(window, |this, _, window, cx| {
                 this.follow_cameras(window);
+                this.follow_your_preview(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
                 cx.notify();
@@ -644,8 +649,10 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
+        let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let mut shell = Shell {
@@ -693,8 +700,8 @@ impl Shell {
             toasts: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
+            game_row: crate::games::row::GameRow::new(cx),
             call_figures: Default::default(),
-            figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
             workspaces: Vec::new(),
             directs: Vec::new(),
@@ -709,7 +716,8 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
-            stage_height: None,
+            stage_look: crate::stage::Standing::new(stage_share),
+            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -750,7 +758,7 @@ impl Shell {
             nodes: Default::default(),
             channel_commands: HashMap::new(),
             command_fetches: Default::default(),
-            suggestion_recents: Default::default(),
+            suggestion_recents,
             channel_widgets: HashMap::new(),
             panels: crate::panels::Panels::new(cx),
             open_select: None,
@@ -830,6 +838,7 @@ impl Shell {
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
+            picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
                 // The notice over your bar and the dot on Settings follow the updater.
@@ -1166,13 +1175,15 @@ impl Shell {
                 if self.connection_quality().is_none() {
                     self.call_details.close();
                 }
-                if !self.call_details.is_open() && !self.call_figures_changed() {
+                if !self.call_details.is_open()
+                    && !self.call_figures_changed(cx.background_executor().now())
+                {
                     return;
                 }
             }
             // Each person's delay, on the stage's tiles and in Call details.
             Some(ClientEvent::VoiceDelaysChanged) => {
-                if !self.call_figures_changed() {
+                if !self.call_figures_changed(cx.background_executor().now()) {
                     return;
                 }
             }
@@ -1210,6 +1221,8 @@ impl Shell {
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
             Some(ClientEvent::GamesChanged) => self.games_changed(cx),
             Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
+            Some(ClientEvent::GameSeatsChanged) => self.game_seats_changed(cx),
+            Some(ClientEvent::GameNotShown { place, why }) => self.game_not_shown(place, &why, cx),
             // The core reads your call's anew and says so.
             Some(ClientEvent::SoundsChanged { workspace_id }) => {
                 if let Some(run) = self
@@ -1248,6 +1261,8 @@ impl Shell {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
             }
+            // Nothing shows it yet (side talk slice 3).
+            Some(ClientEvent::AsideChanged) => return,
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
@@ -1991,7 +2006,7 @@ impl Shell {
 
     /// May you set `channel`'s slow mode? Moderators, admins and the owner, on a server
     /// that has it (beta slice 5b).
-    fn may_slow(&self, channel: ChannelId) -> bool {
+    pub(crate) fn may_slow(&self, channel: ChannelId) -> bool {
         self.client.server_has_moderation()
             && self
                 .standing_in_workspace_of(channel)
@@ -2023,7 +2038,7 @@ impl Shell {
             .map(|w| w.standing)
     }
 
-    /// The "Edit channel" dialog for `channel`, if you may edit it (owners and admins).
+    /// The "Edit channel" dialog for `channel`, if you may edit it or set its slow mode.
     pub(crate) fn open_channel_editor_for(
         &mut self,
         channel: ChannelId,
@@ -2699,7 +2714,12 @@ impl Shell {
         let (banner, tint) = self.look_of_the_list(window, cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
-        let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
+        let label = |text: &'static str| {
+            section_label(text, &t)
+                .debug_selector(|| format!("heading-{text}"))
+                .px(Theme::space(2))
+                .py(px(4.0))
+        };
         let blocks = self.channel_blocks();
         let shown = crate::channel_sections::shown(&blocks);
         let channels = ws
@@ -2730,6 +2750,7 @@ impl Shell {
                         bell: self.client.has_room_bell(ch.id),
                         // A voice room lists who's in it instead.
                         in_call: false,
+                        playing: self.played_in(ch.id),
                         locked: voice::needs_lock(ch),
                         person: None,
                         tint,
@@ -2817,6 +2838,7 @@ impl Shell {
                         muted: d.muted,
                         bell: false,
                         in_call: !self.client.voice_in(d.id).is_empty(),
+                        playing: self.played_in(d.id),
                         locked: false,
                         person: match d.others.as_slice() {
                             [one] => Some(one.clone()),
@@ -2873,8 +2895,8 @@ impl Shell {
                                     }),
                                 |d| {
                                     d.child(
-                                        icon_button("new-channel", Icon::Add, "New channel", &t)
-                                            .size(px(20.0))
+                                        heading_button("new-channel", Icon::Add, "New channel", &t)
+                                            .debug_selector(|| "new-channel".to_owned())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.new_channel(window, cx)
                                             })),
@@ -2887,11 +2909,16 @@ impl Shell {
                         group()
                             .child(label("Direct messages").when(!self.fixture, |d| {
                                 d.child(
-                                    icon_button("new-direct", Icon::NewMessage, "New message", &t)
-                                        .size(px(20.0))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.new_direct(window, cx)
-                                        })),
+                                    heading_button(
+                                        "new-direct",
+                                        Icon::NewMessage,
+                                        "New message",
+                                        &t,
+                                    )
+                                    .debug_selector(|| "new-direct".to_owned())
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.new_direct(window, cx),
+                                    )),
                                 )
                             }))
                             // Friends head Direct messages.
@@ -3027,6 +3054,7 @@ impl Shell {
             muted,
             bell,
             in_call,
+            playing,
             locked,
             person,
             tint,
@@ -3044,6 +3072,10 @@ impl Shell {
         let aria = match in_call {
             true => format!("{aria}, call going"),
             false => aria,
+        };
+        let aria = match &playing {
+            Some(playing) => format!("{aria}, {playing}"),
+            None => aria,
         };
         let aria = match locked {
             true => format!("{aria}, private"),
@@ -3087,6 +3119,9 @@ impl Shell {
         }
         if in_call {
             row = row.after_label(icon(Icon::Call, 12.0, c.accent));
+        }
+        if playing.is_some() {
+            row = row.after_label(crate::games::signs::sign(12.0, &t));
         }
         if muted {
             row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
@@ -3235,9 +3270,11 @@ impl Shell {
                     .child(back)
                     .child(way_back::inside(&t))
             }))
+            // The first to go in a small window, before the title and never a button.
             .children(place.map(|place| {
-                div()
-                    .flex_none()
+                crate::panels::gives_way(div())
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(Theme::space(2))
@@ -3249,9 +3286,10 @@ impl Shell {
                 div()
                     .id("channel-title")
                     .role(Role::Heading)
+                    .debug_selector(|| "channel-title".into())
                     .aria_label(title.clone())
                     .relative()
-                    .flex_none()
+                    .min_w(px(0.0))
                     .max_w(px(240.0))
                     .flex()
                     .items_center()
@@ -3287,6 +3325,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
+                    .children(self.render_add_first_panel(cx))
                     .children(self.render_call_button(cx))
                     .children(self.render_block_toggle(cx))
                     .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {
@@ -3346,6 +3385,7 @@ impl Shell {
                                 .shortcut(crate::keys::DETAILS.shown())
                                 .look(Look::open(self.left_at.details_open))
                                 .build(&t)
+                                .debug_selector(|| "toggle-details".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                         )
                     }),
@@ -3431,7 +3471,7 @@ impl Render for Shell {
         self.follow_joining();
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
-        self.make_call_figures();
+        self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.go_if_its_here(window, cx);
         let t = self.theme;
@@ -3600,10 +3640,27 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
+                self.settle_hidden_share_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,
                     None => self.render_stage(window, cx),
+                };
+                // The chat keeps its floor under a stage; alone, all of the room is its.
+                let floor = match stage {
+                    Some(_) => crate::stage::chat_floor(f32::from(window.viewport_size().height)),
+                    None => 0.0,
+                };
+                let under_stage = |chat: Vec<AnyElement>| {
+                    div()
+                        .flex_grow(1.0)
+                        .flex_shrink_1()
+                        .flex_basis(px(floor))
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(chat)
                 };
                 let gone = self.render_gone(window, cx);
                 // Rules that wait for you open their page once, and close the composer.
@@ -3638,9 +3695,13 @@ impl Render for Shell {
                     StyleRefinement::default().flex_1().w_full().min_h_0(),
                     window,
                 );
+                // Who plays there is the chat's top line, wherever the chat is.
+                let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
+                let playing = (chat_here.then(|| self.render_game_row(window, cx))).flatten();
                 let (chat, beside) = match watching {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
-                        let beside = self.render_chat_beside(width, [body, composer], cx);
+                        let chat = playing.into_iter().chain([body, composer]).collect();
+                        let beside = self.render_chat_beside(width, chat, cx);
                         (None, Some(beside))
                     }
                     Some(_) => (None, None),
@@ -3651,7 +3712,10 @@ impl Render for Shell {
                     }
                     // What you write goes to the chat, so its box waits there.
                     None if self.open_panel().is_some() => (Some(vec![body]), None),
-                    None => (Some(vec![body, composer]), None),
+                    None => {
+                        let chat = playing.into_iter().chain([body, composer]);
+                        (Some(chat.collect()), None)
+                    }
                 };
                 let around = (!alone).then(|| {
                     [
@@ -3724,7 +3788,7 @@ impl Render for Shell {
                                         .children(banner)
                                         .children(catch_up)
                                         .children(stage)
-                                        .children(chat.into_iter().flatten())
+                                        .children(chat.map(under_stage))
                                 }
                             }),
                     )
@@ -3845,6 +3909,8 @@ struct SidebarItem {
     bell: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
+    /// What people play there: a small sign after its name.
+    playing: Option<String>,
     /// A private channel whose icon doesn't say so: a small lock after its name.
     locked: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.

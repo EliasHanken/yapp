@@ -12,11 +12,13 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::interactions::WidgetButton;
+use yapp_client_core::running::Running;
 use yapp_domain::ChannelId;
 use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::{PanelDto, PanelRow, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
+use super::moving;
 use crate::app_nodes::bar;
 use crate::app_widgets::{BotButton, Reach};
 use crate::icons::{Icon, icon};
@@ -58,6 +60,16 @@ pub(super) struct RowList {
     button: FocusHandle,
     /// The rows it was drawn with last.
     ids: Vec<String>,
+    /// What was said of the row the keys are on, if it runs by itself.
+    told: Option<Told>,
+}
+
+/// What a screen reader heard of a row when the keys came to it. The time left goes on, and
+/// would be read out each second.
+struct Told {
+    row: PanelRow,
+    over: bool,
+    said: String,
 }
 
 /// What of a row has the keys.
@@ -73,7 +85,23 @@ impl RowList {
             grid: Grid::new(scroll, cx),
             button: cx.focus_handle(),
             ids: Vec::new(),
+            told: None,
         }
+    }
+
+    /// What to say of the row the keys are on, `now` being what it would be this moment: it
+    /// stays the same until the row is another, or its time is over.
+    fn still_said(&mut self, shown: &Shown<'_>) -> Option<String> {
+        let over = shown.running.as_ref()?.is_over();
+        let same = |told: &&Told| told.row == *shown.row && told.over == over;
+        if self.told.as_ref().filter(same).is_none() {
+            self.told = Some(Told {
+                row: shown.row.clone(),
+                over,
+                said: shown.said.clone(),
+            });
+        }
+        self.told.as_ref().map(|told| told.said.clone())
     }
 
     fn has_keys(&self, window: &Window) -> Option<Has> {
@@ -121,6 +149,8 @@ struct Shown<'a> {
     value: Option<String>,
     /// Under the value.
     under: Vec<String>,
+    /// How far it is, if it runs by itself.
+    running: Option<Running>,
 }
 
 impl Shell {
@@ -210,10 +240,18 @@ impl Shell {
         if rows.iter().any(|row| row.at.is_some()) {
             self.keep_times_fresh(cx);
         }
-        let shown: Vec<Shown<'_>> = rows
+        let mut shown: Vec<Shown<'_>> = rows
             .iter()
             .map(|row| self.shown_row(channel, row))
             .collect();
+        if let Some(list) = self.panels.open.as_mut().and_then(|o| o.rows.get_mut(n)) {
+            let on = list.has_keys(window).and_then(|_| list.grid.lit());
+            let said = on.and_then(|i| shown.get(i).and_then(|row| list.still_said(row)));
+            match (on.and_then(|i| shown.get_mut(i)), said) {
+                (Some(row), Some(said)) => row.said = said,
+                _ => list.told = None,
+            }
+        }
         let columns = self.columns(&shown, window);
         let gliding = Gliding::default();
         let mut drawn = Vec::with_capacity(rows.len());
@@ -257,12 +295,11 @@ impl Shell {
 
     fn shown_row<'a>(&self, channel: ChannelId, row: &'a PanelRow) -> Shown<'a> {
         let reader = self.node_reader(channel);
-        let moment = row.at.map(|at| reader.moment(at));
-        // A moment is the value when there's none, else it's under it.
-        let (value, at) = match (&row.value, moment) {
-            (Some(value), at) => (Some(value.clone()), at),
-            (None, at) => (at, None),
-        };
+        let running = reader.running(row);
+        // The time left, or else a moment, is the value when there's none, and else under it.
+        let left = running.as_ref().map(|now| now.left.clone());
+        let mut times = left.into_iter().chain(row.at.map(|at| reader.moment(at)));
+        let value = row.value.clone().or_else(|| times.next());
         Shown {
             row,
             said: reader.say_row(row),
@@ -270,7 +307,8 @@ impl Shell {
             person: row.person.and_then(|id| reader.person(id)).cloned(),
             yours: reader.is_you(row),
             value,
-            under: row.value_note.clone().into_iter().chain(at).collect(),
+            under: row.value_note.clone().into_iter().chain(times).collect(),
+            running,
         }
     }
 
@@ -388,6 +426,7 @@ impl Shell {
                 },
                 bot: &panel.bot,
                 label: &button.label,
+                row: Some(&shown.name),
                 style: button.style,
                 on: button.on.contains(&me),
                 off,
@@ -411,6 +450,10 @@ impl Shell {
             .flatten()
             .collect();
         let whole = whole.join(". ");
+        // One that runs moves by itself, and what the bot sent is for older apps.
+        let still = row.bar.map(|full| f32::from(full.min(100)) / 100.0);
+        let share = shown.running.as_ref().map(|now| now.share).or(still);
+        let next = shown.running.as_ref().and_then(|now| now.next);
         // The row the keys are on shows all it says: a tooltip takes a pointer.
         let cut = has.is_none();
         let about = div()
@@ -427,18 +470,17 @@ impl Shell {
                     .child(
                         div()
                             .min_w_0()
-                            .when(cut, |d| d.line_clamp(2))
+                            .when(cut, two_lines)
                             .child(shown.name.clone()),
                     )
                     .when(shown.yours, |d| d.child(you(&row.id, &t))),
             )
             .children(row.note.clone().map(|note| {
                 let note = div().mt(px(2.0)).child(note);
-                let note = note.when(cut, |d| d.line_clamp(2));
+                let note = note.when(cut, two_lines);
                 note.text_size(px(t.size.small)).text_color(c.muted)
             }))
-            .children(row.bar.map(|full| {
-                let share = f32::from(full.min(100)) / 100.0;
+            .children(share.map(|share| {
                 let fill = match row.tone {
                     Some(RowTone::Warning) => c.warning,
                     Some(RowTone::Bad) => c.danger,
@@ -447,6 +489,8 @@ impl Shell {
                 bar(share, fill, &t)
                     .mt(px(5.0))
                     .debug_selector(named("bar"))
+                    .relative()
+                    .children(next.map(|next| moving::seen(next, cx)))
             }))
             .children(under.map(|button| div().mt(px(6.0)).child(button)))
             .when(cut && long, |d| d.tooltip(Tooltip::builder(whole, t)));
@@ -580,6 +624,11 @@ impl Shell {
             })
         })
     }
+}
+
+/// Its words on two lines at most, with "…" where more is cut off.
+pub(super) fn two_lines(words: gpui::Div) -> gpui::Div {
+    words.line_clamp(2).text_ellipsis()
 }
 
 /// The keyboard's ring round a row.

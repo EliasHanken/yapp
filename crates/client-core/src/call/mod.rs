@@ -25,6 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+pub(crate) mod aside;
 mod backgrounds;
 mod camera;
 mod camera_ask;
@@ -56,6 +57,7 @@ pub(crate) mod terminals;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use time::OffsetDateTime;
@@ -65,11 +67,13 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
+pub use aside::{Aside, AsideError, AsideWay, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
 pub use camera::{
-    CameraError, CameraStop, CameraView, MAX_CAMERAS, SelfView, TileSize, YourCamera,
+    CameraError, CameraStop, CameraView, MAX_CAMERAS, MAX_LARGE, SelfView, TileSize, TileSizes,
+    YourCamera, sizes_asked,
 };
 use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};
@@ -120,6 +124,8 @@ use crate::client::ClientHandle;
 
 /// The preference that keeps your own share hidden from your call's stage.
 const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
+/// The preference for how much of the window your call's stage takes.
+const STAGE_SHARE: &str = "stage.share_of_window";
 
 /// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -298,6 +304,25 @@ pub trait Call: Send {
     /// ([`ShareStarted::sound`]). How it goes comes as [`CallEvent::ShareSound`]; the
     /// picture goes on either way.
     fn share_sound(&self, on: bool) {
+        let _ = on;
+    }
+
+    /// Whom you talk aside to, who else is in the call, and whether you hold the key. While
+    /// you do nobody but those chosen gets a word of you, by any way: rather nobody at all.
+    /// The engine says how it stands with [`CallEvent::Aside`].
+    fn talk_aside(&self, aside: Aside) {
+        let _ = aside;
+    }
+
+    /// Those who talk aside to you now, by the media server's names for them: hear what they
+    /// say aside, and of nobody else. Nobody, until it's said.
+    fn hear_asides(&self, of: HashSet<String>) {
+        let _ = of;
+    }
+
+    /// Whether to look whose voices don't come, and say so ([`CallEvent::Unheard`]). It
+    /// doesn't, until it's told to.
+    fn look_for_unheard(&self, on: bool) {
         let _ = on;
     }
 
@@ -490,6 +515,11 @@ pub enum CallEvent {
     CameraEffect(Option<CameraEffectFallback>),
     /// What became of the direct connection of that try ([`Call::direct`]).
     Direct(DirectTry, DirectNews),
+    /// How it stands with talking aside ([`Call::talk_aside`]), as that changes.
+    Aside(AsideWay),
+    /// Whose voices you should hear and don't get, as that changes, by the media server's
+    /// name for them. Why isn't known: they keep it from you, or the connection is bad.
+    Unheard(Vec<String>),
     /// A packet of a terminal that `from` shares, by the media server's own word for who
     /// sent it ([`PacketLine`]).
     Packet {
@@ -623,6 +653,12 @@ pub(crate) struct Calls {
     direct_offers: Mutex<u64>,
     /// Where the next call will likely be.
     last_server: ready::LastServer,
+    /// What the app is shown of talking aside.
+    aside: Mutex<aside::AsideShown>,
+    /// The server knows talking aside, as of the last connection.
+    pub(crate) server_asides: AtomicBool,
+    /// The key for talking aside, as of this moment: the driver may be busy connecting.
+    pub(crate) aside_key: aside::Key,
 }
 
 /// What the app asks of the driver.
@@ -638,6 +674,7 @@ pub(crate) enum CallCommand {
     CameraOff(oneshot::Sender<()>),
     BringMicrophoneBack,
     Direct(DirectWord),
+    Aside(aside::AsideWord),
     /// Play it, if that's no later than this.
     PlaySound(SoundToPlay, tokio::time::Instant),
 }
@@ -978,7 +1015,7 @@ impl Calls {
     }
 
     pub(crate) fn camera_view(&self) -> CameraView {
-        self.lock().camera_view
+        self.lock().camera_view.clone()
     }
 
     pub(crate) fn camera_preview(&self) -> Option<PreviewSize> {
@@ -1018,6 +1055,10 @@ impl Calls {
 
     pub(crate) async fn retry_wanted(&self) {
         self.retry.notified().await;
+    }
+
+    pub(crate) fn aside(&self) -> MutexGuard<'_, aside::AsideShown> {
+        self.aside.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, CallsInner> {
@@ -1211,6 +1252,20 @@ impl ClientHandle {
         }
     }
 
+    /// How much of the window's height your call's stage takes on this device, if you
+    /// dragged its edge.
+    pub fn stage_share(&self) -> Option<f32> {
+        let stored = self.shared.cache.pref(STAGE_SHARE).ok().flatten()?;
+        stored.parse().ok().filter(|share: &f32| share.is_finite())
+    }
+
+    /// Keep how much of the window's height the stage takes; on this device.
+    pub fn keep_stage_share(&self, share: f32) {
+        if let Err(e) = (self.shared.cache).queue_pref(STAGE_SHARE, &share.to_string()) {
+            tracing::warn!(error = %e, "couldn't keep the stage's height");
+        }
+    }
+
     /// Whether what your share captures includes this app's own windows, so that,
     /// drawn here, it would show itself (false without a share).
     pub fn your_share_shows_this_app(&self) -> bool {
@@ -1328,7 +1383,9 @@ impl ClientHandle {
     pub fn show_cameras(&self, view: CameraView) {
         let changed = {
             let mut inner = self.shared.calls.lock();
-            std::mem::replace(&mut inner.camera_view, view) != view
+            let changed = inner.camera_view != view;
+            inner.camera_view = view;
+            changed
         };
         if changed {
             self.shared.calls.command(CallCommand::Follow);

@@ -36,7 +36,7 @@ server knows a certain bot.
   While someone is on a panel, messages stay unread and Chat shows how many.
 - **The line above the page is ours,** always there: title, bot, Bot or Official, when it changed. The name opens the app
   card. ⋯ has *Copy as text*, *About this app*, and for those who may: *Show to everyone*, *Remove from this channel*.
-- **Adding:** Details › Panels › **Add a panel**, the same in ⌘K and the channel's menu, and the + in the tab row. The
+- **Adding:** Details › Panels › **Add a panel**, the same in ⌘K and the channel's menu, and the + in the tab row (in the header while a channel has no panels). The
   sheet lists panels of installed apps, whose each is, and what its bot may do. A bot that can't see this private channel
   is listed, switched off, with a way to let it in for whoever may. At most 5 in a channel, in the order added; trials
   and stopped ones count.
@@ -69,7 +69,8 @@ cards use.
 | heading, text, list, key and value, progress, divider, time, people, channel, button | There today | Step 1 |
 | **rows** | Scores, lifts with free seats, machines, tasks | Step 1 |
 | **link** | A map, a document, a shop's order page | Step 2 |
-| form, chart, picture | A sign-up, a temperature, a floor plan | When two makers ask |
+| **chart** | Memory, how wet the soil is, who came each week | `chart.v1`, below |
+| form, picture | A sign-up, a floor plan | When two makers ask |
 
 **Rows** ship whole in step 1, so there's never an app that knows rows but not their buttons:
 
@@ -87,6 +88,7 @@ pub struct PanelRow {
     pub at: Option<OffsetDateTime>,          // a moment, in the reader's own zone: below
     pub tone: Option<RowTone>,               // good, busy, warning, bad, off, unsure: a shape and a colour on the value
     pub bar: Option<u8>,                     // 0 to 100. The bot decides what full means
+    pub runs: Option<Runs>,                  // from and until, a year apart at most: below
     pub button: Option<RowButton>,           // custom_id, label, style, on: below
 }
 ```
@@ -98,6 +100,10 @@ pub struct PanelRow {
 - **`on`** lists the people the button is on for. For them it's drawn as pressed in, with a tick, and read as "pressed".
   The bot decides what the next press does. "I'm in", "I'm on it", a vote, a seat. The ids are as open as those in
   `people`.
+- **`runs`** is for something with a known end: a print, a song, a break, a countdown. The app moves the bar and counts
+  down by itself, so the whole of it is one page. The time left stands where `at` would, the value if there's none, else
+  under it. After the end it's "any moment now", never "done": only the bot knows. An app from before it drops the field
+  and shows `bar`, standing still, so a bot sends both, and the SDK does that by itself.
 - **A press names its row,** so every row's button may be called "in".
 
 **The 16 icons:** person, people, clock, calendar, place, home, car, food, game, trophy, music, book, computer, tool,
@@ -110,6 +116,40 @@ reduced. It never sorts or counts. A person the reader can't see is "Someone els
 follows today (`cards::Reader`). **The mark for "you" has to look like something words can't imitate:** a bot can write
 "You" in `lead` or `title`, so the word alone says nothing. It's a tinted ground across the row with a bar in the page's
 margin, where no block reaches, and "You" in a filled shape.
+
+**Chart** is numbers over time, one to three series with the same steps, as a line or as bars:
+
+```rust
+Chart { label, unit, shape,                  // line, bars
+        from, every_seconds,                 // the first number's moment, and a second to a year between two
+        low, high,                           // where the axis ends, unless a number goes further
+        limit: Option<{ at, label }>,        // one line across that means something
+        series: Vec<{ name, values }> }      // 2 to 120 each, and as many in each; null where there's none
+```
+
+- **A gap isn't zero.** A line has a hole there, a zero bar is flat and a missing one isn't there, and it reads "no number".
+- **It can't hide what it does with the axis.** Low and high are always written. Bars always grow from zero, whatever `low`
+  says. A number outside `low` and `high` makes the axis longer, it's never cut off. Numbers with next to nothing between
+  them count as the same all along: the axis begins at zero or makes room for a whole one, so its ends always read apart.
+- **Numbers go as they came** (`serde_json::Number`), up to 1,000,000,000,000 either way, and none nearer to zero than
+  1e-300 that isn't zero. Only the app rounds, to write them.
+- **At most 8 charts on a page:** each is drawn and measured anew whenever the page is, and is a Tab stop.
+- **The app draws all of it:** three colours of its own, each with a contrast of 3 to 1 or more in both themes, and lines that
+  go differently too (whole, dashed, dotted; bars filled, striped, light). A bot chooses none of it. The first, one between and
+  the last moment stand under it on the reader's own clock, and the last is "now" while it is.
+- **The limit's words** stand by its line where nothing is drawn, over or under it, left or right. Where there's no such place
+  they stand beside the title.
+- **One Tab stop.** ← and → read its steps, Home and End go to the ends, and the pointer reads what it's over. The keys stay on
+  a moment when newer numbers come. A screen reader hears what it's about, the number now, the lowest, the highest, and which
+  side of the limit it's on. It can't know which side is the bad one: the label says that. What the bot wrote is in quotes
+  there, and the side comes before the limit's name, so a bot's words can't pass for what the app found.
+- **Beside the plot numbers are whole while the plot keeps half the page's width.** Where it wouldn't, they're written short,
+  all the same way and 8 characters at most: the unit goes first, then it's three digits in thousands, millions and so on
+  ("240 bn"), or "2e-7" under one. Read with the pointer, the keys or a screen reader they stay whole.
+- **Only on panels,** like rows, and not in a list. `yapp_client_core::chart` works out places and words, so every app says
+  the same.
+- **An older server** refuses a page with a block it doesn't know, so it says `chart.v1` in `BotSelfDto.features`. The SDK leaves
+  charts out where that's missing, says so once in the log, and asks again when the bot is connected again.
 
 **Limits for a page:** 24 KB of content, counted as we store it, without the maker's spaces (a request may be 32 KB,
 `MAX_REQUEST_BYTES`), 150 blocks (a row counts as one), 12,000 characters, 15 buttons besides one in each row, 200 people,
@@ -149,7 +189,7 @@ GET /v1/channels/{id}/panels                        state: shown, trying. why (i
 GET /v1/channels/{id}/panels/available              left: how many more fit
     {"panels": [{"installation_id", "panel_id", "title", "bot": {...}, "bot_reads": true}], "left": 3}
 GET /v1/channels/{id}/panels/{installation}/{panel}?rev=42
-    {"type": "page", "rev": 42, "content": [...], "changed_at", "sent_at", "quiet_since"}
+    {"type": "page", "rev": 42, "content": [...], "changed_at", "sent_at", "quiet_since", "now"}
     {"type": "unchanged", "rev": 42, "sent_at", "quiet_since"}       you have it already
     {"type": "nothing", "rev": 43}                                   nothing sent yet, or cleared
 
@@ -322,6 +362,10 @@ a delivered webhook, at most one write a minute.
 - Without: quiet when the bot hasn't been heard from for an hour. A webhook bot has no reason to call, so for it only when
   the latest delivery also failed (`last_delivery_error`).
 - One function on the server decides (`apps/panels/quiet.rs`), and sends `quiet_since`. A stopped panel has none. Apps don't compare clocks.
+- Only for `runs`: a page comes with `now`, the time on the server, and the app counts by that clock, since its own may be
+  wrong. A server from before doesn't say, and then its own has to do.
+- What runs is drawn again when it looks different, at most once a second, only while it's in view in a window that shows
+  (`panels/moving.rs`). A screen reader hears the time left when the keys come to the row, not each second.
 - Gone for good? The age is always shown, and an admin removes it. We don't delete by ourselves.
 
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules

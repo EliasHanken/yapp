@@ -6,6 +6,7 @@
 
 #![allow(unsafe_code)] // Calls into macOS; each block says why it is sound.
 
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::{c_char, c_void};
 use std::hash::{Hash, Hasher};
@@ -18,17 +19,21 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSModalPanelRunLoopMode};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSModalPanelRunLoopMode, NSWindow, NSWindowStyleMask,
+};
 use objc2_foundation::{
     NSArray, NSDate, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSOperatingSystemVersion,
-    NSProcessInfo, NSRunLoop, NSString, NSURL,
+    NSProcessInfo, NSRange, NSRunLoop, NSString, NSURL,
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFrameInfo, WKMediaCaptureType,
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision,
-    WKPreferences, WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore, WKWindowFeatures,
+    WKPreferences, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use winit::event_loop::EventLoop;
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
@@ -36,9 +41,10 @@ use wry::{
     WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewBuilderExtMacos, WebViewExtDarwin,
     WebViewExtMacOS,
 };
+use yapp_web_game::link::talk::{LONGEST_SAID, Refused};
 use yapp_web_game::link::{End, OLDEST_MACOS, StoreId};
 
-use super::TellWindow;
+use super::{Posts, TellWindow};
 use crate::page::may_go;
 use crate::window::{Event, Limits};
 
@@ -82,6 +88,9 @@ const OFF: &[(&str, isize)] = &[
 /// The first macOS where a game can have a store of its own.
 const ALWAYS: isize = 14;
 
+/// Where YAPP's part of the page posts what the page says: `webkit.messageHandlers.yapp`.
+const DOOR: &str = "yapp";
+
 /// Whether this Mac is new enough: [`OLDEST_MACOS`].
 pub fn fits_here() -> Result<(), (End, String)> {
     let info = NSProcessInfo::processInfo();
@@ -123,15 +132,32 @@ pub fn prepare(_limits: Limits) {
     }
 }
 
-pub fn event_loop(limits: Limits) -> EventLoop<Event> {
+/// How much memory this computer has.
+pub fn memory_here() -> Option<u64> {
+    Some(NSProcessInfo::processInfo().physicalMemory())
+}
+
+/// `inside`: the game opens inside the app.
+pub fn event_loop(limits: Limits, inside: bool) -> EventLoop<Event> {
     let mut builder = EventLoop::with_user_event();
-    if limits.quiet {
+    if limits.quiet || inside {
         // Not in the Dock, and nobody's window loses the keys.
         builder
             .with_activation_policy(ActivationPolicy::Accessory)
             .with_activate_ignoring_other_apps(false);
     }
     builder.build().expect("an event loop")
+}
+
+/// Whether the program is in the Dock and in ⌘-Tab, as a game with a window of its own is.
+pub fn in_dock(shown: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    NSApplication::sharedApplication(mtm).setActivationPolicy(match shown {
+        true => NSApplicationActivationPolicy::Regular,
+        false => NSApplicationActivationPolicy::Accessory,
+    });
 }
 
 pub fn dress<'a>(
@@ -161,24 +187,49 @@ const NO_WRITING_TOOLS: isize = -1;
 
 pub struct Locks {
     view: Retained<WKWebView>,
+    tell: TellWindow,
+    /// It makes no sound whatever it's told: the trial's.
+    quiet: bool,
+    silent: Cell<bool>,
+    /// From the moment its window goes to fill the screen until it's back.
+    fills_the_screen: Rc<Cell<bool>>,
+    /// The question about a page that doesn't answer, while it's asked in this window.
+    asking: RefCell<Option<Asking>>,
     // The web view only borrows its delegate.
     _warden: Retained<Warden>,
     // Listens for as long as it's held.
     _keys: Option<Retained<AnyObject>>,
-    #[cfg(feature = "trial")]
-    _menus: Retained<AnyObject>,
 }
 
 impl Locks {
     /// Puts the locks on, then says [`Event::Locked`]. Nothing may be loaded before that.
-    pub fn new(view: &Rc<WebView>, limits: Limits, tell: TellWindow) -> Result<Self, String> {
+    /// What the page says through `yapp` goes to `posted`.
+    pub fn new(
+        view: &Rc<WebView>,
+        limits: Limits,
+        tell: TellWindow,
+        posted: Posts,
+    ) -> Result<Self, String> {
         let mtm = MainThreadMarker::new().ok_or("not the main thread")?;
         let wk: Retained<WKWebView> = Retained::into_super(view.webview());
-        let warden = Warden::new(mtm, tell.clone(), limits.walls);
+        let warden = Warden::new(mtm, tell.clone(), limits.walls, posted);
         // Safety: plain calls on the main thread; private ones are checked for first.
         unsafe {
             wk.setNavigationDelegate(Some(ProtocolObject::from_ref(&*warden)));
             wk.setUIDelegate(Some(ProtocolObject::from_ref(&*warden)));
+            // `yapp`: in the page itself and in no frame, before any script of the page's.
+            let pages = wk.configuration().userContentController();
+            let ours = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(crate::talk::SCRIPT),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
+            pages.addUserScript(&ours);
+            pages.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*warden),
+                &NSString::from_str(DOOR),
+            );
             let settings = wk.configuration().preferences();
             settings.setElementFullscreenEnabled(false);
             // Off in macOS 27 already. A name alone can carry a secret out, past every proxy.
@@ -206,12 +257,18 @@ impl Locks {
                 tell(Event::Locked);
             }
         }
+        #[cfg(feature = "trial")]
+        selection_trial::no_menus();
+        let fills_the_screen = watch_full_screen(&wk, &tell);
         Ok(Self {
             view: wk,
+            tell: tell.clone(),
+            quiet: limits.quiet,
+            silent: Cell::new(false),
+            fills_the_screen,
+            asking: RefCell::new(None),
             _warden: warden,
             _keys: leave_by_keys(tell),
-            #[cfg(feature = "trial")]
-            _menus: selection_trial::no_menus(),
         })
     }
 
@@ -238,13 +295,77 @@ impl Locks {
         }
     }
 
-    /// No sound from here on.
-    pub fn mute(&self) {
+    /// Whether it makes a sound from here on.
+    pub fn mute(&self, silent: bool) {
+        if self.silent.replace(silent) == silent {
+            return;
+        }
         // Safety: checked for first; a private setter that takes a set of flags: 1 is sound.
         unsafe {
             if self.view.respondsToSelector(sel!(_setPageMuted:)) {
-                let _: () = msg_send![&self.view, _setPageMuted: 1usize];
+                let _: () = msg_send![&self.view, _setPageMuted: usize::from(silent || self.quiet)];
             }
+        }
+    }
+
+    /// Whether it would make none in a release.
+    #[cfg(feature = "trial")]
+    pub fn is_silent(&self) -> bool {
+        self.silent.get()
+    }
+
+    /// Also while it's on its way there or back. [`Event::WindowAgain`] says it's over.
+    pub fn fills_the_screen(&self) -> bool {
+        // The window itself is asked too: it may fill the screen long after anybody waited
+        // for it to come back.
+        let fills =
+            |window: Retained<NSWindow>| window.styleMask().contains(NSWindowStyleMask::FullScreen);
+        self.fills_the_screen.get() || self.view.window().is_some_and(fills)
+    }
+
+    /// Asks in this window whether to wait for a page that doesn't answer or to close it, or
+    /// takes the question away.
+    pub fn ask_busy(&self, asks: bool) {
+        let mut asking = self.asking.borrow_mut();
+        match asks {
+            true if asking.is_none() => *asking = Asking::over(&self.view, self.tell.clone()),
+            true => {}
+            false => *asking = None,
+        }
+    }
+
+    /// Gives the keys to the question, if there is one in this window. Whether it has them.
+    pub fn keys_to_the_question(&self) -> bool {
+        let asking = self.asking.borrow();
+        // The trial's window never takes the keys.
+        asking
+            .as_ref()
+            .is_some_and(|asking| self.quiet || asking.take_keys())
+    }
+
+    /// Whether the question is there, for the trial; and one of its buttons, pressed.
+    #[cfg(feature = "trial")]
+    pub fn asks_busy(&self) -> bool {
+        self.asking.borrow().is_some()
+    }
+
+    #[cfg(feature = "trial")]
+    pub fn answer(&self, answer: Answer) {
+        if let Some(asking) = self.asking.borrow().as_ref() {
+            asking.press(answer);
+        }
+    }
+
+    /// Given up on: the system never said that it's over. What the window itself says of it
+    /// still counts.
+    pub fn forget_the_screen(&self) {
+        self.fills_the_screen.set(false);
+    }
+
+    /// Show the window where it is, behind the one somebody works in, and leave them the keys.
+    pub fn show_unasked(&self) {
+        if let Some(window) = self.view.window() {
+            window.orderFront(None);
         }
     }
 
@@ -308,7 +429,7 @@ impl Locks {
         unsafe {
             let store = self.view.configuration().websiteDataStore();
             if !store.respondsToSelector(sel!(_prefetchedDNSHostnameCountForTesting:)) {
-                return crate::line("trial early-lookups unknown");
+                return crate::trial::line("trial early-lookups unknown");
             }
             let done = RcBlock::new(then);
             let _: () = msg_send![&store, _prefetchedDNSHostnameCountForTesting: &*done];
@@ -328,6 +449,44 @@ impl Locks {
             }
             let _: () = msg_send![&self.view, _doAfterNextPresentationUpdate: &*done];
         }
+    }
+}
+
+/// winit takes a window for back to its size before macOS has begun to shrink it.
+fn watch_full_screen(view: &WKWebView, tell: &TellWindow) -> Rc<Cell<bool>> {
+    let fills = Rc::new(Cell::new(false));
+    let window = view.window();
+    let window: Option<&AnyObject> = window.as_deref().map(|window| &****window);
+    let there = fills.clone();
+    listen(
+        "NSWindowWillEnterFullScreenNotification",
+        window,
+        move |_| {
+            there.set(true);
+        },
+    );
+    let (there, tell) = (fills.clone(), tell.clone());
+    listen("NSWindowDidExitFullScreenNotification", window, move |_| {
+        there.set(false);
+        tell(Event::WindowAgain);
+    });
+    fills
+}
+
+/// Calls `then` for each piece of news with this name, about `from` or anything, with what it's
+/// about. For as long as the program runs.
+fn listen(name: &str, from: Option<&AnyObject>, then: impl Fn(Option<&AnyObject>) + 'static) {
+    let heard = RcBlock::new(move |news: NonNull<AnyObject>| {
+        // Safety: the system passes a note, which names what it's about.
+        let about: Option<Retained<AnyObject>> = unsafe { msg_send![news.as_ref(), object] };
+        then(about.as_deref());
+    });
+    let none: Option<&AnyObject> = None;
+    // Safety: plain calls on the main thread; the centre copies the block and keeps it.
+    unsafe {
+        let centre: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let _: Retained<AnyObject> = msg_send![&centre, addObserverForName: &*NSString::from_str(name),
+            object: from, queue: none, usingBlock: &*heard];
     }
 }
 
@@ -510,6 +669,7 @@ struct Ivars {
     tell: TellWindow,
     /// Without them the trial sees what the system does by itself.
     walls: bool,
+    posted: Posts,
 }
 
 define_class!(
@@ -586,6 +746,22 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn ended(&self, _view: &WKWebView) {
             (self.ivars().tell)(Event::PageEnded);
+        }
+    }
+
+    unsafe impl WKScriptMessageHandler for Warden {
+        /// What a page posts through `yapp`. A page can post anything here, as often as it
+        /// likes: only text from the page itself is taken, and none that is longer than a
+        /// word of ours can be is even copied.
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn posted(&self, _pages: &WKUserContentController, message: &WKScriptMessage) {
+            // Safety: plain getters of a message WebKit made.
+            let (body, main) = unsafe { (message.body(), message.frameInfo().isMainFrame()) };
+            let text = match body.downcast_ref::<NSString>() {
+                Some(text) if main => text_of(text),
+                _ => Err(Refused::Unknown),
+            };
+            (self.ivars().posted)(text);
         }
     }
 
@@ -718,9 +894,31 @@ define_class!(
     }
 );
 
+/// A page's text as ours, if it's short enough to be a word and is text at all. A page's
+/// string can hold half a character, which no text of ours can: read sign by sign, so
+/// nothing here trusts the system to have made text of it.
+fn text_of(posted: &NSString) -> Result<String, Refused> {
+    // Counted in the page's own signs, of which no text has more than it has bytes.
+    let length = posted.length();
+    if length > LONGEST_SAID {
+        return Err(Refused::TooLong);
+    }
+    let mut signs = vec![0u16; length];
+    if let Some(room) = NonNull::new(signs.as_mut_ptr()) {
+        // Safety: there's room for exactly as many signs as the range has.
+        unsafe { posted.getCharacters_range(room, NSRange::new(0, length)) };
+    }
+    String::from_utf16(&signs).map_err(|_| Refused::Unknown)
+}
+
 impl Warden {
-    fn new(mtm: MainThreadMarker, tell: TellWindow, walls: bool) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(Ivars { tell, walls });
+    fn new(mtm: MainThreadMarker, tell: TellWindow, walls: bool, posted: Posts) -> Retained<Self> {
+        let ivars = Ivars {
+            tell,
+            walls,
+            posted,
+        };
+        let this = mtm.alloc::<Self>().set_ivars(ivars);
         // Safety: NSObject's plain init.
         unsafe { msg_send![super(this), init] }
     }
@@ -730,15 +928,24 @@ impl Warden {
     }
 }
 
+mod alone;
+mod asking;
+#[cfg(feature = "trial")]
+pub use asking::Answer;
+use asking::Asking;
 #[cfg(feature = "trial")]
 pub mod clipboard;
+mod inside;
 mod selection;
 #[cfg(feature = "trial")]
 mod selection_trial;
 #[cfg(feature = "trial")]
 pub use selection_trial::quit;
 mod store;
+#[cfg(feature = "trial")]
+pub mod windows_trial;
 
+pub use inside::{Inside, fits_inside};
 pub use store::Store;
 
 /// Deletes everything the game with this store kept.

@@ -1,6 +1,6 @@
-# ADR-0021: Web games run in a window of their own
+# ADR-0021: Web games run in a program of their own
 
-- Status: accepted (founder, 2026-12-24)
+- Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -14,8 +14,15 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 
 ## Decision
 
-1. **A web page runs only in the game window:** a program of its own, `yapp-game`, showing the system's web view
-   through `wry`. YAPP's own process and windows never show HTML, and never link `wry`.
+1. **A web page runs only in the game's own program,** `yapp-game`, with the system's web view through `wry`. YAPP's
+   own process never loads, parses or runs a page, and never links `wry`. **It may show the picture that program
+   makes**, in a place YAPP chooses and frames, and hand it the keys and the pointer meant for that place. Of the page,
+   only its picture comes back: no text, no address and no command. Where that isn't tried and safe, the game has a
+   window of its own.
+
+   **For games only, never for anything private,** such as a page with a sign-in. The picture is handed over by a
+   number macOS gives it, and any program the same person runs can show the picture if it learns that number. So the
+   number goes over the pipe between the two programs and nowhere else.
 2. **Only approved games.** Whoever runs the server approves each. Nobody types an address.
 3. **Games are packages our server keeps**, one file with a digest. The window has no internet. A live site through
    our server comes later, with its own decision about hosts.
@@ -24,9 +31,14 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    and so are the system's own ways to hand a page's words on: its menu, Services, Look Up, dragging out.
    A system gets games once the window has attacked itself there (`apps/game-window/trial`, which CI runs on
    Windows, macOS 15 and macOS 26). So far that's the Mac, from macOS 15 on.
-5. **The window knows nothing of the person.** It gets no token, no name and no folder but the game's own, and a clean
-   environment. All it needs comes over a pipe from the app, the package too: any program can read another's
-   arguments. The same pipe says Show and Stop, and the window ends with it, once the game's last save is written.
+5. **The window knows nothing of the person by itself.** It gets no token, no name and no folder but the game's own,
+   and a clean environment. All it needs comes over a pipe from the app, the package too: any program can read
+   another's arguments. The same pipe says Show and Stop, and hands over the picture, the keys and the pointer of a
+   game inside the app. **The page may say and hear messages through that pipe** (`yapp` in the page,
+   [the plan](../plans/2026-12-25-networked-games.md)), one line at a time, under a word of their own, limited in
+   length and number by the window and again by the app. It never learns an address or an account's id. Of people at
+   its table it may know a seat, a name and a picture, and where the game has a program, never more than that program
+   was given. The window ends with the pipe, once the game's last save is written.
 6. **What a game keeps** is stored for each account, server and game, up to a limit, and goes when the game is
    removed. Another maker's game can't take its name and so its saves.
 7. **A page's score is never believed.** Judged scores belong to the Play box.
@@ -36,6 +48,8 @@ ADR-0019 stands for the Play box. Both share one list of games and its approval,
 ## Alternatives considered
 
 - **The web view inside YAPP's window.** Lost: a page would share the app's process, session and call.
+- **The window laid over the app's,** without a frame. Lost: it trailed behind while the app's window moved, and no
+  menu of ours could lie over it.
 - **The person's own browser.** Lost: the game would have the internet, and our own domain's trust.
 - **Our own copy of a browser engine.** Lost on size, over 200 MB, and on keeping it safe.
 - **Live websites first.** Lost: the server would fetch what a page chooses.
@@ -48,4 +62,10 @@ ADR-0019 stands for the Play box. Both share one list of games and its approval,
 - **Weak spots:** we can't fix a hole in a system's web view. On Windows two walls are settings Microsoft offers no way
   to set, so we write them in the browser's own files: the file picker, and calls outside the proxy. The window's
   program isn't in a sandbox of its own yet.
+- **The picture in the app** hangs on calls Apple doesn't document: for the picture itself, and for refusing the page
+  every list, calendar and hint that would stand outside its place. One that's gone is noticed and the game gets its own
+  window, but a macOS can also leave the place empty without an error, and neither program can see that. So a game is
+  inside only on versions where somebody has looked (`SEEN_ON` in `apps/game-window/src/locks/mac/inside.rs`; so far
+  macOS 27). Not on Windows or Linux yet. A screen reader finds nothing in it: such a person needs the window. So does
+  a game with a `<select>`, a date or a colour to pick, as those open nothing in the app.
 - **Revisit when** a wall fails on a new system, Apple removes a switch, or live sites are built.

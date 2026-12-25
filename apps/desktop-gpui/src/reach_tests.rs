@@ -316,7 +316,7 @@ fn a_damaged_picture_says_so_and_can_only_be_saved(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("enter");
     let tree = a11y_tree::tree(o.cx);
     assert!(tree.has("Status", "This picture is damaged."));
-    assert!(tree.has("Button", "Download…"));
+    assert!(tree.has("Button", "Save…"));
     assert!(!retries(&tree));
 }
 
@@ -349,7 +349,7 @@ fn a_picture_found_damaged_as_its_drawn_says_so_in_its_place(cx: &mut TestAppCon
     assert!(o.shell(|s, _, _| s.image_viewer.is_some()));
     // There and in the message under it.
     assert!((0..20).any(|_| says_so(&mut o) == 2));
-    assert!(a11y_tree::tree(o.cx).has("Button", "Download…"));
+    assert!(a11y_tree::tree(o.cx).has("Button", "Save…"));
 }
 
 #[gpui::test]
@@ -541,7 +541,7 @@ openings! {
     },
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
     Games => |s, window, cx| {
-        crate::games::shell_tests::pretend_window(cx);
+        crate::games::pretend_window(cx);
         s.client
             .pretend_games(vec![crate::games::shell_tests::game("2048")]);
         s.open_games(window, cx)

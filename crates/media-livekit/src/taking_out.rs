@@ -1,9 +1,15 @@
 //! Taking a track of yours out of a call's room.
 
 use std::panic::AssertUnwindSafe;
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use livekit::prelude::{LocalParticipant, TrackSid};
+
+/// The wait after taking out one the media server may never have been told of, before another
+/// is published. The SDK (0.13) tells that it's gone 150 ms later. A track announced before
+/// that is taken for the one that goes ([`crate::announcing`]).
+pub(crate) const UNTIL_GONE: Duration = Duration::from_secs(1);
 
 /// Take the track `me` published as `sid` out of the room; nothing happens if it isn't there.
 ///

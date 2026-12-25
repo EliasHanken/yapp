@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use reqwest::{Method, Response};
@@ -47,6 +47,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most an answer may be. The members of a large workspace come in one, and so do a hundred
 /// long messages.
 const ANSWER_BYTES: usize = 8 * 1024 * 1024;
+const OLD_SERVER: &str = "This YAPP server is too old for some of the blocks on this bot's panel. \
+    They're left out, and the rest is shown. They come once the server is updated and the page \
+    changes, or the bot is started again.";
 
 /// A client for the bot API, cheap to clone and share between handlers.
 #[derive(Clone)]
@@ -71,6 +74,10 @@ struct Inner {
     tls: Arc<rustls::ClientConfig>,
     /// The server has said it takes cards. Never the opposite: it may be upgraded.
     takes_cards: AtomicBool,
+    /// What the server can do, as it said last. It may do more by now.
+    features: Mutex<Vec<String>>,
+    /// The log says already that it's too old for some of a page.
+    said_old: AtomicBool,
     /// One for each key [`Client::update`] is changing.
     changing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -116,6 +123,8 @@ impl Client {
                 token,
                 tls,
                 takes_cards: AtomicBool::new(false),
+                features: Mutex::default(),
+                said_old: AtomicBool::new(false),
                 changing: Mutex::default(),
             }),
         })
@@ -132,6 +141,8 @@ impl Client {
                 tls: Arc::clone(&self.inner.tls),
                 // The same server, so it takes what it took.
                 takes_cards: AtomicBool::new(self.inner.takes_cards.load(Ordering::Relaxed)),
+                features: Mutex::default(),
+                said_old: AtomicBool::new(false),
                 // Another bot, with storage of its own.
                 changing: Mutex::default(),
             }),
@@ -297,7 +308,8 @@ impl Client {
     }
 
     /// Set the page of panel `panel_id` in `channel` (`widgets`), as [`crate::Panel`] does
-    /// for you. A page that can't be shown is [`Error::Page`], and isn't sent.
+    /// for you. A page that can't be shown is [`Error::Page`], and isn't sent. A server from
+    /// before one of its blocks gets the page without that block, and the log says so.
     pub async fn set_panel(
         &self,
         channel: ChannelId,
@@ -309,7 +321,7 @@ impl Client {
             return Err(Error::Page(problems));
         }
         let url = self.panel_url(channel, panel_id);
-        let page = page.into_request();
+        let page = self.fitted_page(page).await.into_request();
         decode(self.send(Method::PUT, url, Some(&page)).await?).await
     }
 
@@ -457,6 +469,32 @@ impl Client {
                 message
             }
         }
+    }
+
+    /// `page` as this server takes it: one from before a block refuses the whole page, so it
+    /// gets the rest. If it can't be asked right now, the page goes as it is.
+    async fn fitted_page(&self, page: PanelPage) -> PanelPage {
+        let known = |features: &[String]| page.needs().all(|n| features.iter().any(|f| f == n));
+        if known(&self.features()) {
+            return page;
+        }
+        let features = match self.me().await {
+            Ok(me) => me.features,
+            Err(e) => {
+                tracing::warn!(error = %e, "can't ask the server what it can show");
+                return page;
+            }
+        };
+        if !known(&features) && !self.inner.said_old.swap(true, Ordering::Relaxed) {
+            tracing::warn!("{OLD_SERVER}");
+        }
+        let page = page.for_a_server_with(&features);
+        *self.features() = features;
+        page
+    }
+
+    fn features(&self) -> MutexGuard<'_, Vec<String>> {
+        (self.inner.features.lock()).unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The bot gateway's address: this server's, over `ws` or `wss`.

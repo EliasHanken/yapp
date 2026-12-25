@@ -15,7 +15,7 @@ use yapp_protocol::http::UserDto;
 use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::widgets::WidgetDto;
 
-use crate::app_components::chip;
+use crate::app_components::{chip, spoken};
 use crate::app_nodes::Place;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -28,6 +28,8 @@ pub(crate) struct BotButton<'a> {
     pub at: WidgetButton,
     pub bot: &'a UserDto,
     pub label: &'a str,
+    /// The name of the row it's on, for who can't see that: a list may have three "Restart".
+    pub row: Option<&'a str>,
     pub style: ButtonStyle,
     /// It's on for you ("I'm in"): drawn as pressed in.
     pub on: bool,
@@ -168,11 +170,14 @@ impl Shell {
             at,
             bot,
             label,
+            row,
             style,
             on,
             off,
             reach,
         } = button;
+        let row = row.filter(|row| !label.contains(row));
+        let whole = row.map_or_else(|| label.to_owned(), |row| format!("{label}, {row}"));
         let bot = cards::name(bot).to_owned();
         let target = InteractionTarget::WidgetButton(at.clone());
         let state = self.client.interaction(&target).map(|p| p.state);
@@ -181,6 +186,7 @@ impl Shell {
         let works = !off && state != Some(InteractionState::Waiting);
         let mark = self.mark_button(&at);
         let chip = chip(id, label, style, state, &bot, &t)
+            .aria_label(SharedString::from(spoken(&whole, state, &bot)))
             .when_some(mark, |d, mark| d.relative().child(mark))
             .when(on, |d| {
                 d.aria_toggled(true.into())
@@ -192,7 +198,7 @@ impl Shell {
             })
             .when(off, |d| {
                 d.aria_label(SharedString::from(format!(
-                    "{label}, not while you're offline"
+                    "{whole}, not while you're offline"
                 )))
                 .opacity(0.5)
                 .cursor_default()

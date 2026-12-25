@@ -82,6 +82,7 @@ impl Shell {
             channels: workspace.map_or(&[], |w| w.channels.as_slice()),
             you: self.client.user_id(),
             now: OffsetDateTime::now_utc(),
+            ahead: self.server_ahead(),
             zone: &self.tz,
         }
     }
@@ -162,6 +163,7 @@ impl Shell {
                         },
                         bot,
                         label,
+                        row: None,
                         style: *style,
                         on: false,
                         off,
@@ -182,7 +184,9 @@ impl Shell {
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
                 // Only a panel's page has them, which draws them itself (`panels/rows.rs`),
                 // whatever a newer server lets by elsewhere.
-                WidgetNode::Rows { .. } => continue,
+                WidgetNode::Rows { .. } | WidgetNode::Lines { .. } | WidgetNode::Chart(_) => {
+                    continue;
+                }
                 // A panel says that there's something (`panels/drawing.rs`); elsewhere it's
                 // left out.
                 WidgetNode::Unknown(_) => continue,
@@ -395,7 +399,8 @@ fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
 
 /// A bar filled as far as `share` of it, in the colour `fill`.
 pub(crate) fn bar(share: f32, fill: gpui::Hsla, t: &Theme) -> gpui::Div {
-    let full = div().h_full().w(relative(share)).rounded(px(3.0));
+    let full = div().debug_selector(|| "bar-full".into());
+    let full = full.h_full().w(relative(share)).rounded(px(3.0));
     div()
         .h(px(6.0))
         .w_full()

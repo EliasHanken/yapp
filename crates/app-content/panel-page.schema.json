@@ -12,6 +12,12 @@
           "$ref": "#/$defs/rows"
         },
         {
+          "$ref": "#/$defs/lines"
+        },
+        {
+          "$ref": "#/$defs/chart"
+        },
+        {
           "$ref": "#/$defs/list"
         },
         {
@@ -124,6 +130,124 @@
       ],
       "type": "object"
     },
+    "chart": {
+      "additionalProperties": false,
+      "description": "Numbers over time, as lines or bars. The app draws it and its axis.",
+      "properties": {
+        "every_seconds": {
+          "description": "How long after a number the next one was.",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "from": {
+          "description": "When the first number was.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "high": {
+          "description": "Where the axis ends, unless a number is higher.",
+          "maximum": 1000000000000,
+          "minimum": -1000000000000,
+          "type": "number"
+        },
+        "label": {
+          "description": "What it's about.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "additionalProperties": false,
+          "description": "One line across that means something.",
+          "properties": {
+            "at": {
+              "description": "At which number.",
+              "maximum": 1000000000000,
+              "minimum": -1000000000000,
+              "type": "number"
+            },
+            "label": {
+              "description": "What it means: Full.",
+              "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "at",
+            "label"
+          ],
+          "type": "object"
+        },
+        "low": {
+          "description": "Where the axis begins, unless a number is lower.",
+          "maximum": 1000000000000,
+          "minimum": -1000000000000,
+          "type": "number"
+        },
+        "series": {
+          "description": "What was counted. Each has as many numbers as the others.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "What it is.",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "values": {
+                "description": "The oldest first. null where there was none: a gap, which isn't zero.",
+                "items": {
+                  "maximum": 1000000000000,
+                  "minimum": -1000000000000,
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "maxItems": 120,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "values"
+            ],
+            "type": "object"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        "shape": {
+          "description": "A line if you don't say. Bars are for what's counted anew each step.",
+          "enum": [
+            "line",
+            "bars"
+          ]
+        },
+        "type": {
+          "const": "chart"
+        },
+        "unit": {
+          "description": "Written after each number: %, GB.",
+          "maxLength": 8,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "label",
+        "from",
+        "every_seconds",
+        "series"
+      ],
+      "type": "object"
+    },
     "divider": {
       "additionalProperties": false,
       "description": "A line between parts.",
@@ -195,6 +319,128 @@
       "required": [
         "type",
         "rows"
+      ],
+      "type": "object"
+    },
+    "lines": {
+      "additionalProperties": false,
+      "description": "Text in letters of one width, line by line: code, a log, what a program printed.",
+      "properties": {
+        "sheets": {
+          "description": "One for each file or log. With two or more, each gets a tab.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Your own name for it, used once on the page. Keep it, and people stay on their tab.",
+                "pattern": "^[!-~]{1,100}$",
+                "type": "string"
+              },
+              "lines": {
+                "description": "From the top, the newest last in a log.",
+                "items": {
+                  "oneOf": [
+                    {
+                      "maxLength": 400,
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "mark": {
+                          "description": "What matters about it: a sign before it, which is read aloud too.",
+                          "enum": [
+                            "here",
+                            "added",
+                            "removed",
+                            "bad",
+                            "fine"
+                          ]
+                        },
+                        "n": {
+                          "description": "Its number in the file.",
+                          "maximum": 9999999,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "text": {
+                          "description": "The words. Spaces before them stay.",
+                          "oneOf": [
+                            {
+                              "maxLength": 400,
+                              "type": "string"
+                            },
+                            {
+                              "items": {
+                                "oneOf": [
+                                  {
+                                    "maxLength": 400,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "maxItems": 2,
+                                    "minItems": 2,
+                                    "prefixItems": [
+                                      {
+                                        "maxLength": 400,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "soft",
+                                          "strong",
+                                          "red",
+                                          "green",
+                                          "yellow",
+                                          "blue",
+                                          "purple",
+                                          "teal"
+                                        ]
+                                      }
+                                    ],
+                                    "type": "array"
+                                  }
+                                ]
+                              },
+                              "type": "array"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              "title": {
+                "description": "What it is: server.rs, Game log.",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "lines"
+        }
+      },
+      "required": [
+        "type",
+        "sheets"
       ],
       "type": "object"
     },
@@ -396,6 +642,27 @@
                 "description": "Their picture, and their name if there's no title.",
                 "format": "uuid",
                 "type": "string"
+              },
+              "runs": {
+                "additionalProperties": false,
+                "description": "For something with a known end: the bar moves and the time left counts down by themselves, from one page. Send `bar` too, for an older YAPP.",
+                "properties": {
+                  "from": {
+                    "description": "When it began.",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "until": {
+                    "description": "When it ends, within a year. Then it says \"any moment now\" until you send a new page.",
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "until"
+                ],
+                "type": "object"
               },
               "title": {
                 "description": "What the row is about. A row needs this or a person.",

@@ -29,10 +29,11 @@ use yapp_client_core::call::{
 };
 
 use crate::arriving::{keep_claimed, silenced, silent_once_gone, silent_until_ours, wanted};
+use crate::asides::{self, ForYou};
 use crate::camera::CameraSender;
 use crate::devices::{self, IfGone, devices_error};
 use crate::direct::{Beside, Direct, Patience, Present, SetTrackChain};
-use crate::even::{EvenVoices, is_voice};
+use crate::even::EvenVoices;
 use crate::gate::{Gate, Gated};
 use crate::headless::{self, Hear, SAMPLE_RATE};
 use crate::meter;
@@ -43,20 +44,23 @@ use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
-use crate::share::watch::{Watchers, always_heard, hear_everyone};
+use crate::share::watch::{Watchers, always_heard, hear_everyone, is_a_voice};
 use crate::share::{OwnSound, Sharer};
 use crate::signalling;
 use crate::soundboard::CallSounds;
 use crate::stats::{self, Totals};
+use crate::unheard;
 use crate::{Audio, LiveKitEngine};
 
+mod aside;
 mod fresh_start;
 mod held_rights;
 mod leaving;
 mod microphone;
 
+use aside::Aside;
 use held_rights::{After, HeldRights, May};
-use microphone::{InCall, Microphone};
+use microphone::{InCall, InSilence, Microphone};
 
 /// Opus's ceiling for the microphone, in bits per second. Without one, LiveKit's SDK
 /// sets 48 kbit/s (its MUSIC preset); 64 leaves Opus more bits for the same voice, for
@@ -112,6 +116,12 @@ pub(crate) struct LiveKitCall {
     own_volumes: Arc<OwnVolumes>,
     /// A direct connection beside the room, if client-core asks for one.
     direct: Direct,
+    /// What you say to a few alone.
+    aside: Aside,
+    /// Whose talking aside you hear.
+    for_you: Arc<ForYou>,
+    /// Notices whose voice doesn't come.
+    unheard: unheard::Looking,
     /// Your camera, if this engine has one.
     camera: Option<CameraSender>,
 }
@@ -217,7 +227,9 @@ impl LiveKitCall {
                 track.clone(),
                 gate,
                 controls.send,
+                pass.microphone,
                 in_the_room,
+                devices.is_some().then(device_in_silence),
             ))
         };
         let set_chain: SetChain = if devices.is_some() {
@@ -300,15 +312,25 @@ impl LiveKitCall {
         let keeper = yapp_client_core::spawning::spawn(
             microphone.0.clone().keep(room.clone(), events.clone()),
         );
+        let for_you = Arc::new(ForYou::default());
+        let events_for_share = events.clone();
+        let sharer = Sharer::new(screens, events_for_share.clone());
+        let aside = Aside::new(
+            room.clone(),
+            microphone.0.clone(),
+            sharer.sent.sound.clone(),
+            direct.clone(),
+            events.clone(),
+        );
+        let unheard = unheard::Looking::new(room.clone(), events.clone());
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
+            let for_you = for_you.clone();
             let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
-                always_heard(track) || share_sounds.wants(track, by)
+                always_heard(track) || for_you.wants(track, by) || share_sounds.wants(track, by)
             };
             keep_claimed(move || wanted(&room, &is_wanted), silenced)
         });
-        let events_for_share = events.clone();
-        let sharer = Sharer::new(screens, events_for_share.clone());
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
         // Who comes or goes from here on, `follow` hears.
         for person in present(&room) {
@@ -329,6 +351,8 @@ impl LiveKitCall {
                     listening: ears.clone(),
                 }),
                 direct: direct.clone(),
+                for_you: for_you.clone(),
+                voices: voices.clone(),
                 own_volumes: own_volumes.clone(),
                 share_sounds: share_sounds.clone(),
             },
@@ -356,6 +380,9 @@ impl LiveKitCall {
             }),
             own_volumes,
             direct,
+            aside,
+            for_you,
+            unheard,
             room,
             microphone,
             follower,
@@ -379,6 +406,8 @@ impl LiveKitCall {
         // First: they'd still tell it what happens in the room.
         self.follower.abort();
         self.keeper.abort();
+        self.aside.stop();
+        self.unheard.look(false);
         self.direct.stop();
         self.sounds.end();
         self.sharer.drop_share();
@@ -412,6 +441,18 @@ impl Call for LiveKitCall {
         self.own_volumes.set(&self.room, identity, volume);
     }
 
+    fn talk_aside(&self, aside: yapp_client_core::call::Aside) {
+        self.aside.set(aside);
+    }
+
+    fn hear_asides(&self, of: HashSet<String>) {
+        self.for_you.set(&self.room, of);
+    }
+
+    fn look_for_unheard(&self, on: bool) {
+        self.unheard.look(on);
+    }
+
     fn play_sound(&self, sound: SoundToPlay) -> BoxFuture<'static, Result<SoundRoute, CallError>> {
         Box::pin(self.sounds.clone().play(sound))
     }
@@ -422,9 +463,9 @@ impl Call for LiveKitCall {
 
     /// The switch runs on a blocking thread and may finish after client-core stopped
     /// waiting. Two things keep a late finish from undoing what happened meanwhile:
-    /// - The SDK's switch restarts capture if it was running. So once it's done, if the
-    ///   microphone is muted by then, capture is stopped again (libwebrtc would have
-    ///   stopped it on mute, but the restart came after). Unmuting starts it again.
+    /// - The SDK's switch restarts capture if it was running. If the microphone is muted by
+    ///   then, what it restarts is the made-up silence, and the new device stays closed
+    ///   ([`device_in_silence`]). Unmuting opens it.
     /// - After a hang-up, the switch's own handle on the device module is the last one;
     ///   dropping it when done releases the module, which stops capture and playout.
     ///
@@ -435,7 +476,6 @@ impl Call for LiveKitCall {
         device: Option<ChosenDevice>,
     ) -> BoxFuture<'static, Result<(), CallError>> {
         let platform = self.devices.clone();
-        let microphone = self.microphone.0.clone();
         Box::pin(async move {
             // Headless: there are none to switch.
             let Some(platform) = platform else {
@@ -443,15 +483,7 @@ impl Call for LiveKitCall {
             };
             // Restarting the sound card blocks.
             tokio::task::spawn_blocking(move || {
-                let switched = devices::select(&platform, kind, device.as_ref(), IfGone::Fail);
-                if kind == DeviceKind::Input {
-                    microphone.with_sending(|sending| {
-                        if !sending && platform.is_recording_initialized() {
-                            let _ = platform.stop_recording();
-                        }
-                    });
-                }
-                switched
+                devices::select(&platform, kind, device.as_ref(), IfGone::Fail)
             })
             .await
             .map_err(|e| CallError::Devices(format!("switching stopped: {e}")))?
@@ -731,8 +763,7 @@ fn others_speaking(room: &Room) -> Vec<HeardSpeaker> {
 /// Whether `person` has a microphone in the room other than `publication`: a new one may
 /// come before the old one goes.
 fn speaks_besides(person: &RemoteParticipant, publication: &RemoteTrackPublication) -> bool {
-    (person.track_publications().values())
-        .any(|p| is_voice(p.source()) && p.sid() != publication.sid())
+    (person.track_publications().values()).any(|p| always_heard(p) && p.sid() != publication.sid())
 }
 
 /// Who is in the room.
@@ -740,7 +771,7 @@ fn present(room: &Room) -> Vec<Present> {
     let people = room.remote_participants().into_values();
     let present = people.map(|person| Present {
         identity: person.identity().to_string(),
-        microphone: (person.track_publications().values()).any(|p| is_voice(p.source())),
+        microphone: (person.track_publications().values()).any(always_heard),
     });
     present.collect()
 }
@@ -750,6 +781,9 @@ struct Hearing {
     ears: Option<Ears>,
     /// Which of their two ways a voice is heard, evened out.
     direct: Direct,
+    /// Whose talking aside is.
+    for_you: Arc<ForYou>,
+    voices: Arc<EvenVoices>,
     own_volumes: Arc<OwnVolumes>,
     share_sounds: Arc<ShareSounds>,
 }
@@ -828,7 +862,10 @@ async fn follow(
             RoomEvent::TrackPublished {
                 publication,
                 participant,
-            } => watchers.published(&publication, &participant),
+            } => {
+                watchers.published(&publication, &participant);
+                hearing.for_you.published(&publication, &participant);
+            }
             // A voice too may be given back, to be asked for anew ([`keep_claimed`]): they
             // still have it in the room.
             RoomEvent::TrackUnsubscribed {
@@ -846,7 +883,7 @@ async fn follow(
                 participant,
             } => {
                 watchers.unsubscribed(&publication, &participant);
-                if is_voice(publication.source()) && !speaks_besides(&participant, &publication) {
+                if always_heard(&publication) && !speaks_besides(&participant, &publication) {
                     hearing.direct.gone(participant.identity().as_str());
                 }
             }
@@ -867,9 +904,13 @@ async fn follow(
                 if let RemoteTrack::Audio(track) = track {
                     let identity = participant.identity().to_string();
                     let own = hearing.own_volumes.arrived(&publication, &identity);
-                    let voice = is_voice(publication.source());
+                    let voice = always_heard(&publication);
                     if voice {
                         hearing.direct.relayed(&identity, &track.rtc_track(), own);
+                    } else if is_a_voice(&publication) {
+                        // Theirs too, beside the other: it never comes directly.
+                        let voice = hearing.voices.voice(&identity, own);
+                        track.rtc_track().set_playout_processor(Box::new(voice));
                     }
                     if let Some(ears) = &hearing.ears {
                         let hear = ears.hear.clone();
@@ -889,7 +930,8 @@ async fn follow(
                 hearing.direct.left(person.identity().as_str());
             }
             RoomEvent::LocalTrackRepublished { publication, .. } => {
-                if publication.source() == TrackSource::Microphone {
+                if publication.source() == TrackSource::Microphone && !asides::is_ours(&publication)
+                {
                     microphone.republished(&room, &publication).await;
                 }
                 for sent in &sent {
@@ -1044,6 +1086,29 @@ fn set_chain(track: &LocalAudioTrack, chain: Chain) {
     }
 }
 
+/// How many calls have a microphone track open for what you say. Held while the device
+/// module is told, so the last word it gets is the one that holds.
+static OPEN_MICROPHONES: Mutex<usize> = Mutex::new(0);
+
+/// Keeps the microphone's device closed unless a call has a track open for what you say:
+/// whatever else the engine records for meanwhile gets silence in its place. Closed from
+/// here on, before a call's first track, as a factory begins with it open. Each call says
+/// when it opens and closes its own, in turn.
+fn device_in_silence() -> InSilence {
+    let runtime = LkRuntime::instance();
+    let tell = move |open: usize| runtime.pc_factory().set_adm_recording_silent(open == 0);
+    let lock = || OPEN_MICROPHONES.lock().unwrap_or_else(|p| p.into_inner());
+    tell(*lock());
+    Arc::new(move |silent| {
+        let mut open = lock();
+        *open = match silent {
+            true => open.saturating_sub(1),
+            false => *open + 1,
+        };
+        tell(*open);
+    })
+}
+
 /// Our processor in the capture hook of the audio processing every device call's
 /// capture goes through, until dropped. The hook is shared: a call that ends after the
 /// next one installed its processor leaves that one in place.
@@ -1132,6 +1197,8 @@ fn without(message: &str, secret: &str) -> String {
 }
 
 #[cfg(test)]
+mod aside_tests;
+#[cfg(test)]
 mod camera_layer_tests;
 #[cfg(test)]
 mod fresh_start_tests;
@@ -1156,9 +1223,65 @@ mod sounds_tests;
 #[cfg(test)]
 mod voices_tests;
 
+/// A test's turn with the device module's switch, which all calls in a process share.
+#[cfg(test)]
+pub(crate) async fn device_alone() -> Alone {
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    Alone {
+        _turn: ALONE.lock().await,
+    }
+}
+
+/// The turn of [`device_alone`]. After it the device is open to whatever records, as a factory
+/// begins with it: left closed, the made-up device of every later test in the process records.
+#[cfg(test)]
+pub(crate) struct Alone {
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let runtime = LkRuntime::instance();
+        runtime.pc_factory().set_adm_recording_silent(false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A factory begins with the device open to whatever records. No test has a microphone:
+    /// this goes by what the device module is asked for.
+    #[tokio::test]
+    async fn the_device_is_closed_unless_a_call_has_a_microphone_open() {
+        let _alone = device_alone().await;
+        let runtime = LkRuntime::instance();
+        let is_closed = || runtime.pc_factory().adm_recording_silent();
+        runtime.pc_factory().set_adm_recording_silent(false);
+        let one = device_in_silence();
+        assert!(is_closed(), "from before a call's first track");
+        let another = device_in_silence();
+        one(false);
+        assert!(!is_closed());
+        another(false);
+        one(true);
+        assert!(!is_closed(), "the other call still has one open");
+        another(true);
+        assert!(is_closed());
+    }
+
+    /// With the switch left on, the made-up device of every later test in the process records.
+    #[tokio::test]
+    async fn a_tests_turn_leaves_the_device_as_a_factory_begins_with_it() {
+        let runtime = LkRuntime::instance();
+        {
+            let _alone = device_alone().await;
+            runtime.pc_factory().set_adm_recording_silent(true);
+        }
+        let _alone = device_alone().await;
+        assert!(!runtime.pc_factory().adm_recording_silent());
+    }
 
     #[test]
     fn errors_never_quote_the_pass() {

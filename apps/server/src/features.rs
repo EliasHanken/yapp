@@ -9,9 +9,10 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use yapp_protocol::version::{
     ACCOUNT, CALLS_DIRECT, CAMERA, CHANNEL_ACCESS, CHANNEL_BANS, DM_REQUESTS, EVENTS,
-    FEATURES_HEADER, FORUM, FRIENDS, GAMES, INBOX, MODERATION, ONBOARDING, PASSKEYS,
-    PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS, TWO_FACTOR, VOICE_ASIDE,
-    VOICE_HOST, VOICE_PING, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO, header_names,
+    FEATURES_HEADER, FORUM, FRIENDS, GAMES, GAMES_TOGETHER, INBOX, LINES_LIVE, MODERATION,
+    ONBOARDING, PASSKEYS, PROFILE_EXTRAS, ROLES, ROOMS, SECTIONS, SOUNDBOARD, TERMINAL, THREADS,
+    TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_PING, VOICE_RECLAIM, WELCOME, WELCOME_TO_DO,
+    header_names,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,6 +64,10 @@ pub struct ClientFeatures {
     pub soundboard: bool,
     /// `games.v1`: it lists the server's games and plays them in a window of their own.
     pub games: bool,
+    /// `games.together.v1`: it shows who plays in a channel, and may sit down there.
+    pub games_together: bool,
+    /// `lines.live.v1`: it follows the live lines of panels.
+    pub live_lines: bool,
     /// `terminal.v1`: it may share a terminal in a call, and watch one.
     pub terminals: bool,
     /// `voice.aside.v1`: it may talk aside to people in a call, and be talked to.
@@ -112,6 +117,8 @@ impl ClientFeatures {
             channel_bans: named(CHANNEL_BANS),
             soundboard: named(SOUNDBOARD),
             games: named(GAMES),
+            games_together: named(GAMES_TOGETHER),
+            live_lines: named(LINES_LIVE),
             terminals: named(TERMINAL),
             asides: named(VOICE_ASIDE),
             passkeys: named(PASSKEYS),

@@ -17,7 +17,7 @@ use yapp_protocol::http::{MemberDto, UserDto};
 use yapp_protocol::peace::{FilterAction, HeldForReviewDto, TimeoutDto, WordFilterResponse};
 
 use super::pages::{PEACE, WORD_FILTER};
-use super::{After, RunPanel, card, standing};
+use super::{After, RunPanel, card, entry_id, standing};
 use crate::blocking::shown_name;
 use crate::confirm::asks;
 use crate::form;
@@ -29,6 +29,7 @@ use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crate::ui::button;
 use crate::ui::icon_button::danger_icon_button;
+use crate::ui::in_view::in_view;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 
@@ -405,7 +406,7 @@ impl RunPanel {
                     "They can still read, but can't post, react, vote or start conversations \
                      until it ends.",
                 ))
-                .child(lengths)
+                .child(in_view("time-out-for-part", lengths))
                 .child(
                     div()
                         .px(Theme::space(2))
@@ -415,7 +416,8 @@ impl RunPanel {
                         .border_color(c.line)
                         .child(self.peace.timeout_reason.clone()),
                 )
-                .child(
+                .child(in_view(
+                    "time-out-buttons",
                     div()
                         .flex()
                         .justify_end()
@@ -432,7 +434,7 @@ impl RunPanel {
                             button::primary_button("time-out-confirm", "Time out", !self.busy, &t)
                                 .on_click(cx.listener(|this, _, _, cx| this.time_out(cx))),
                         ),
-                )
+                ))
                 .into_any_element(),
         )
     }
@@ -475,41 +477,60 @@ impl RunPanel {
                             .on_click(cx.listener(|this, _, _, cx| this.lock_down(cx))),
                     ),
             });
-        let timeouts =
-            self.peace.timeouts.as_ref().map(|list| match list {
-                Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-                Remote::Loaded(list) if list.is_empty() => {
-                    div().text_color(c.muted).child("No one is timed out.")
-                }
-                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(2)).children(
-                    list.iter().enumerate().map(|(i, to)| {
+        let timeouts = self.peace.timeouts.as_ref().map(|list| match list {
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
+            Remote::Loaded(list) if list.is_empty() => {
+                div().text_color(c.muted).child("No one is timed out.")
+            }
+            Remote::Loaded(list) => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(2))
+                    .children(list.iter().map(|to| {
                         let id = to.user.id;
                         let until = moment_label(to.until.unix_timestamp() * 1000, &self.tz);
                         let why = match to.reason.is_empty() {
                             true => format!("Timed out until {until}"),
                             false => format!("Timed out until {until}: {}", to.reason),
                         };
-                        div()
+                        let row = div()
                             .flex()
                             .flex_col()
                             .gap(Theme::space(1))
                             .child(
-                                super::person_row(&to.user, None, None, &self.images, false, &t)
-                                    .child(
-                                        form::link(("lift-timeout", i), "Lift", c.accent_text, &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.lift_timeout(id, cx)
-                                            })),
+                                super::person_row(
+                                    &to.user,
+                                    None,
+                                    None,
+                                    None,
+                                    &self.images,
+                                    false,
+                                    &t,
+                                )
+                                .child(
+                                    form::link(
+                                        entry_id("lift-timeout", id),
+                                        "Lift",
+                                        c.accent_text,
+                                        &t,
+                                    )
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.lift_timeout(id, cx)
+                                        }),
                                     ),
+                                ),
                             )
-                            .child(div().pl(Theme::space(8)).text_color(c.muted).child(why))
-                    }),
-                ),
-            });
+                            .child(div().pl(Theme::space(8)).text_color(c.muted).child(why));
+                        in_view(entry_id("timeout-part", id), row)
+                    }))
+            }
+        });
         Some(
             card(PEACE, &t)
-                .children(lockdown)
+                .children(lockdown.map(|line| in_view("lockdown-part", line)))
                 .children(timeouts)
                 .into_any_element(),
         )
@@ -520,15 +541,18 @@ impl RunPanel {
         let held = self.peace.held.as_ref()?;
         let t = self.theme;
         let c = t.colors;
-        let body =
-            match held {
-                Remote::Loading => div().text_color(c.muted).child("Loading…"),
-                Remote::Failed(e) => div().child(problem(e.clone(), &t)),
-                Remote::Loaded(list) if list.is_empty() => {
-                    div().text_color(c.muted).child("Nothing is held.")
-                }
-                Remote::Loaded(list) => div().flex().flex_col().gap(Theme::space(3)).children(
-                    list.iter().enumerate().map(|(i, (h, channel))| {
+        let body = match held {
+            Remote::Loading => div().text_color(c.muted).child("Loading…"),
+            Remote::Failed(e) => div().child(problem(e.clone(), &t)),
+            Remote::Loaded(list) if list.is_empty() => {
+                div().text_color(c.muted).child("Nothing is held.")
+            }
+            Remote::Loaded(list) => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(3))
+                    .children(list.iter().map(|(h, channel)| {
                         let (id, author) = (h.id, h.author.clone());
                         let yours = self.may_decide(author.id);
                         let when = moment_label(h.held_at.unix_timestamp() * 1000, &self.tz);
@@ -552,12 +576,12 @@ impl RunPanel {
                                     .then(|| div().text_color(c.muted).child(NOT_YOURS_TO_DECIDE)),
                             )
                             .children((yours == Some(true)).then(|| {
-                                div()
+                                let buttons = div()
                                     .flex()
                                     .gap(Theme::space(2))
                                     .child(
                                         button::secondary_button(
-                                            ("held-release", i),
+                                            entry_id("held-release", id),
                                             "Release",
                                             &t,
                                         )
@@ -566,15 +590,22 @@ impl RunPanel {
                                         ),
                                     )
                                     .child(
-                                        button::danger_button(("held-delete", i), "Delete", &t)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                        button::danger_button(
+                                            entry_id("held-delete", id),
+                                            "Delete",
+                                            &t,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
                                                 this.delete_held(id, &author, cx)
-                                            })),
-                                    )
+                                            }),
+                                        ),
+                                    );
+                                in_view(entry_id("held-buttons", id), buttons)
                             }))
-                    }),
-                ),
-            };
+                    }))
+            }
+        };
         Some(div().child(body).into_any_element())
     }
 
@@ -599,22 +630,32 @@ impl RunPanel {
             Remote::Loaded(f) if f.entries.is_empty() => div().text_color(c.muted).child(
                 "No words yet. Messages with a word here are blocked, or held for a moderator.",
             ),
-            Remote::Loaded(f) => div().flex().flex_col().gap(Theme::space(1)).children(
-                f.entries.iter().enumerate().map(|(i, e)| {
-                    let id = e.id;
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(Theme::space(3))
-                        .child(div().flex_1().child(filter_line(&e.pattern, e.action)))
-                        .child(
-                            danger_icon_button(("filter-remove", i), Icon::Delete, "Remove", &t)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_filtered_word(id, cx)
-                                })),
-                        )
-                }),
-            ),
+            Remote::Loaded(f) => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Theme::space(1))
+                    .children(f.entries.iter().map(|e| {
+                        let id = e.id;
+                        let row = div()
+                            .flex()
+                            .items_center()
+                            .gap(Theme::space(3))
+                            .child(div().flex_1().child(filter_line(&e.pattern, e.action)))
+                            .child(
+                                danger_icon_button(
+                                    entry_id("filter-remove", id),
+                                    Icon::Delete,
+                                    "Remove",
+                                    &t,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.remove_filtered_word(id, cx),
+                                )),
+                            );
+                        in_view(entry_id("filter-part", id), row)
+                    }))
+            }
         };
         let chosen = self.peace.filter_action;
         let actions = segmented("filter-action", "What it does", &t).children(
@@ -636,7 +677,8 @@ impl RunPanel {
         Some(
             card(WORD_FILTER, &t)
                 .child(body)
-                .child(
+                .child(in_view(
+                    "filter-add-part",
                     div()
                         .flex()
                         .items_center()
@@ -646,8 +688,8 @@ impl RunPanel {
                             button::secondary_button("filter-add", "Add", &t)
                                 .on_click(cx.listener(|this, _, _, cx| this.add_filtered_word(cx))),
                         ),
-                )
-                .child(actions)
+                ))
+                .child(in_view("filter-action-part", actions))
                 .child(
                     div()
                         .text_size(px(t.size.caption))
@@ -662,7 +704,8 @@ impl RunPanel {
                         .font_weight(FontWeight::MEDIUM)
                         .child("What a blocked sender sees"),
                 )
-                .child(
+                .child(in_view(
+                    "filter-note-part",
                     div()
                         .flex()
                         .items_center()
@@ -672,7 +715,7 @@ impl RunPanel {
                             button::secondary_button("filter-note-save", "Save", &t)
                                 .on_click(cx.listener(|this, _, _, cx| this.save_filter_note(cx))),
                         ),
-                )
+                ))
                 .into_any_element(),
         )
     }

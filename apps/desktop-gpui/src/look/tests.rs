@@ -1,7 +1,7 @@
 use gpui::{Keystroke, point, px, size};
 use yapp_client_core::Appearance;
 
-use super::steps::{At, Press, Step, read};
+use super::steps::{At, MadeUpCall, Playing, Press, Step, Table, read};
 
 fn one(line: &str) -> Result<Step, String> {
     let mut steps = read(line)?;
@@ -44,6 +44,26 @@ fn the_mouse_goes_to_a_point_or_to_what_the_code_named() {
 }
 
 #[test]
+fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
+    let call = |people, cameras, share, weak| {
+        Ok(Step::Call(MadeUpCall {
+            people,
+            cameras,
+            share,
+            weak,
+        }))
+    };
+    assert_eq!(one("call 9"), call(9, false, false, false));
+    assert_eq!(one("call 4 share cameras"), call(4, true, true, false));
+    assert_eq!(one("call 25 cameras"), call(25, true, false, false));
+    assert_eq!(one("call 6 weak"), call(6, false, false, true));
+    for wrong in ["call", "call 0", "call 100", "call nine", "call 4 loudly"] {
+        let said = one(wrong).expect_err(wrong);
+        assert!(said.contains("call is `call 9`"), "{wrong}: {said}");
+    }
+}
+
+#[test]
 fn a_key_has_as_many_modifiers_as_it_needs() {
     let Ok(Step::Keys(keys)) = one("key ctrl-shift-pagedown escape") else {
         panic!("keys")
@@ -51,6 +71,22 @@ fn a_key_has_as_many_modifiers_as_it_needs() {
     let Keystroke { modifiers, key, .. } = &keys[0];
     assert!(modifiers.control && modifiers.shift && !modifiers.alt);
     assert_eq!((key.as_str(), keys[1].key.as_str()), ("pagedown", "escape"));
+}
+
+#[test]
+fn who_plays_is_told_by_game() {
+    let table = |game: &str, people: &[&str]| Table {
+        game: game.into(),
+        people: people.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let both = vec![table("Lantern", &["bob", "carol"]), table("2048", &["you"])];
+    assert_eq!(
+        one("playing Lantern: bob carol; 2048: you"),
+        Ok(Step::Playing(both))
+    );
+    assert_eq!(one("playing"), Ok(Step::Playing(vec![])), "nobody any more");
+    let yours = Step::Yours("Moon Lander".into(), Playing::Stopped);
+    assert_eq!(one("yours Moon Lander stopped"), Ok(yours));
 }
 
 #[test]
@@ -85,6 +121,11 @@ fn what_cant_be_read_says_which_line() {
         "picture ../a.png",
         "picture /tmp/a.png",
         "picture a.jpg",
+        "playing Lantern",
+        "playing Lantern:",
+        "yours Lantern",
+        "yours Lantern soon",
+        "no-games please",
         "frames glide",
         "frames glide 8",
         "frames glide 0 key down",
@@ -134,12 +175,14 @@ mod drawn {
     use std::time::Duration;
 
     use gpui::{
-        Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-        Role, StatefulInteractiveElement as _, Styled as _, Window, div, rgb,
+        Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+        ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Window,
+        div, rgb,
     };
 
     use super::super::hands::Hands;
     use super::*;
+    use crate::ui::grid::{Grid, GridKey, Step};
 
     /// A square that's red until what's done to it gives it another colour.
     struct Square(u32);
@@ -279,6 +322,87 @@ mod drawn {
         hands.update(|_, window, cx| window.focus_prev(cx)).unwrap();
         hands.press("Turn green").unwrap();
         assert_eq!(colour(&mut hands, 25, 25), GREEN);
+    }
+
+    /// A list as on a panel: one Tab stop, and each row has a button the arrows go to.
+    struct Shelf {
+        grid: Grid,
+        buttons: Vec<FocusHandle>,
+        pressed: Option<usize>,
+    }
+
+    const SHELF: [&str; 3] = ["shop", "database", "letters"];
+
+    impl Shelf {
+        fn new(cx: &mut Context<Self>) -> Self {
+            let mut grid = Grid::new(Default::default(), cx);
+            grid.holds(SHELF.len());
+            Shelf {
+                grid,
+                buttons: SHELF.iter().map(|_| cx.focus_handle()).collect(),
+                pressed: None,
+            }
+        }
+    }
+
+    impl Render for Shelf {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let rows: Vec<_> = (SHELF.iter().enumerate())
+                .map(|(i, name)| {
+                    let button = div()
+                        .id(("button", i))
+                        .role(Role::Button)
+                        .aria_label(format!("Restart, {name}"))
+                        .track_focus(&self.buttons[i].clone().tab_stop(false))
+                        .size(px(10.0))
+                        .on_click(cx.listener(move |this, _, _, _| this.pressed = Some(i)));
+                    let row = div().id(("row", i)).h(px(20.0));
+                    let row = self.grid.placed(i, row, window).role(Role::ListItem);
+                    row.aria_label(*name).child(div().child(button))
+                })
+                .collect();
+            let shelf = cx.entity().downgrade();
+            let list = self
+                .grid
+                .frame(div().id("shelf"), window, move |key, window, cx| {
+                    let _ = shelf.update(cx, |this, cx| {
+                        match (key, this.grid.lit()) {
+                            (GridKey::Go(Step::Right), Some(lit)) => {
+                                window.focus(&this.buttons[lit], cx);
+                            }
+                            (GridKey::Go(step), _) => drop(this.grid.step(*step)),
+                            _ => {}
+                        }
+                        cx.notify();
+                    });
+                });
+            div()
+                .size_full()
+                .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "tab" {
+                        window.focus_next(cx);
+                    }
+                })
+                .child(div().id("before").tab_index(0).size(px(10.0)))
+                .child(list.role(Role::List).children(rows))
+        }
+    }
+
+    #[test]
+    fn press_gets_to_the_button_of_a_row() {
+        use gpui::AppContext as _;
+        let text = std::sync::Arc::new(gpui::NoopTextSystem);
+        let size = size(px(200.0), px(100.0));
+        let mut hands = Hands::on(text, size, |_, cx| cx.new(Shelf::new)).unwrap();
+        // The app always has the keys somewhere.
+        hands.update(|_, window, cx| window.focus_next(cx)).unwrap();
+        // From above the list, further down it, and back up.
+        for (i, name) in [(1, "database"), (2, "letters"), (0, "shop")] {
+            hands.press(&format!("Restart, {name}")).unwrap();
+            let pressed = hands.update(|shelf, _, _| shelf.pressed.take()).unwrap();
+            assert_eq!(pressed, Some(i), "{name}");
+        }
+        assert!(hands.press("Restart, moon").is_err());
     }
 
     /// It turns blue in `ms` milliseconds.

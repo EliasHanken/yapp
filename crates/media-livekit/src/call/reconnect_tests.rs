@@ -13,6 +13,7 @@ use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
 use yapp_server::media::{MaySend, MediaBackend as _, Occupant, Pass};
 
 use super::*;
+use crate::capture::TestScreens;
 use crate::{Headless, Pace};
 
 /// Longer than anything here takes on a busy machine.
@@ -99,6 +100,7 @@ pub(super) async fn placed_through(
     let sources = [
         MediaSource::Microphone,
         MediaSource::ScreenShare,
+        MediaSource::ScreenShareAudio,
         MediaSource::Camera,
     ];
     let mut pass = pass(&media, channel, &sources);
@@ -116,8 +118,13 @@ pub(super) async fn placed_with(
     audio: Headless,
 ) -> Placed {
     let (events, heard) = CallEvents::channel();
+    let hear = audio.hear.clone();
+    let mut engine = LiveKitEngine::headless(audio).with_screens(Arc::new(TestScreens::default()));
+    if let Some(hear) = hear {
+        engine = engine.with_share_ear(hear);
+    }
     let (call, _) = LiveKitCall::connect(
-        LiveKitEngine::headless(audio),
+        engine,
         pass,
         CallControls {
             send: true,

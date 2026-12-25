@@ -7,6 +7,7 @@ mod app;
 mod inbox;
 mod mcp;
 mod netsim;
+mod typed;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -422,6 +423,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::EvenVoicesChanged
                         | ClientEvent::PersonVolumesChanged
                         | ClientEvent::ShareChanged
+                        | ClientEvent::AsideChanged
                         | ClientEvent::TerminalChanged
                         | ClientEvent::TerminalScreen { .. }
                         | ClientEvent::ShareFrame { .. }
@@ -435,6 +437,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                         | ClientEvent::EventsChanged { .. }
                         | ClientEvent::GamesChanged
                         | ClientEvent::GameNowChanged { .. }
+                        | ClientEvent::GameSeatsChanged
+                        | ClientEvent::GameNotShown { .. }
                         | ClientEvent::DmRequestsChanged
                         | ClientEvent::FriendsChanged
                         | ClientEvent::Waved { .. }
@@ -707,7 +711,6 @@ async fn shutdown_signal() {
 /// Run the network simulator in front of `server` until `q` or Ctrl-C.
 async fn netsim_prompt(server: &Url, listen: SocketAddr, preset: &str) -> Result<()> {
     use netsim::{Command, Conditions, NetSim, parse_command};
-    use tokio::io::AsyncBufReadExt as _;
 
     let upstream = server
         .socket_addrs(|| None)?
@@ -727,10 +730,10 @@ async fn netsim_prompt(server: &Url, listen: SocketAddr, preset: &str) -> Result
     println!("netsim: {} -> {upstream}", net.addr());
     println!("start an app with YAPP_SERVER=http://{}", net.addr());
     println!("{}\n[{}]", netsim::HELP, net.conditions());
-    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    let mut lines = typed::TypedLines::stdin();
     loop {
         let line = tokio::select! {
-            line = lines.next_line() => line?,
+            line = lines.next() => line,
             _ = tokio::signal::ctrl_c() => None,
         };
         let Some(line) = line else { return Ok(()) };

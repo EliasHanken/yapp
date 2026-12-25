@@ -2,6 +2,7 @@
 //! name of its own here, for whoever shows it; the others are only listed.
 
 use super::{Key, Place, Sheet};
+use crate::panels::lines;
 use crate::running::look;
 use crate::running::roles::keys as roles;
 use crate::shell::{self, CloseTopmost};
@@ -9,9 +10,9 @@ use crate::ui::way_back::GoBack;
 use crate::ui::{day_grid, grid, menu, scroll_keys, tabs, toolbar};
 use crate::{
     activity, call_controls, catch_up, catching_up, channel_events, channel_sections,
-    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, message_row,
-    paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing, terminal_screen,
-    text_input, voice_message, watch_and_talk,
+    composer_palette, confirm, dm_requests, dropdown, emoji_picker, form, gif_shelf, image_viewer,
+    message_row, paged, panels, quick_capture, search, settings, sign_in, soundboard, tabbing,
+    terminal_screen, text_input, voice_message, watch_and_talk,
 };
 
 /// Every key there is, by group.
@@ -434,7 +435,7 @@ const IN_A_CALL: &[Key] = &[
     ),
 ];
 
-// Reading: Activity, Events, Catch up, pictures and shared terminals.
+// Reading: Activity, Events, Catch up, pictures, shared terminals and lines on a panel.
 
 pub const DONE: Key = Key::heard(&["e"], "Done with it, in Activity");
 pub const JOIN_EVENT: Key = Key::heard(&["j"], "Join an event's voice room, in Activity");
@@ -452,6 +453,12 @@ pub const PICTURE_LARGER: Key = Key::heard(&["+", "="], "A picture larger");
 pub const PICTURE_SMALLER: Key = Key::heard(&["-"], "A picture smaller");
 pub const PICTURE_ACTUAL: Key = Key::heard(&["1"], "A picture at its actual size");
 pub const PICTURE_FITTED: Key = Key::heard(&["0"], "A picture fitted to the window");
+pub const PICTURE_COPY: Key = Key::new(
+    &["mod-c"],
+    "Copy the picture you opened",
+    image_viewer::KEY_CONTEXT,
+    || Box::new(image_viewer::CopyImage),
+);
 
 const fn in_terminal(
     keys: &'static [&'static str],
@@ -459,6 +466,22 @@ const fn in_terminal(
     action: super::Does,
 ) -> Key {
     Key::new(keys, does, terminal_screen::KEY_CONTEXT, action)
+}
+
+const fn in_lines_of(
+    keys: &'static [&'static str],
+    does: &'static str,
+    action: super::Does,
+) -> Key {
+    Key::new(keys, does, lines::KEY_CONTEXT, action)
+}
+
+fn read_to(to: grid::Step) -> Box<dyn gpui::Action> {
+    Box::new(lines::Go { to, marks: false })
+}
+
+fn mark_to(to: grid::Step) -> Box<dyn gpui::Action> {
+    Box::new(lines::Go { to, marks: true })
 }
 
 const READING: &[Key] = &[
@@ -507,6 +530,7 @@ const READING: &[Key] = &[
     PICTURE_SMALLER,
     PICTURE_ACTUAL,
     PICTURE_FITTED,
+    PICTURE_COPY,
     in_terminal(&["up"], "A line up, in a terminal", || {
         Box::new(terminal_screen::LineUp)
     })
@@ -539,6 +563,83 @@ const READING: &[Key] = &[
         Box::new(terminal_screen::ToEnd)
     })
     .goes_on(),
+    in_lines_of(&["up"], "A line up, in lines on a panel", || {
+        read_to(grid::Step::Up)
+    })
+    .goes_on(),
+    in_lines_of(&["down"], "A line down, in lines on a panel", || {
+        read_to(grid::Step::Down)
+    })
+    .goes_on(),
+    in_lines_of(&["left"], "To the left, in lines on a panel", || {
+        read_to(grid::Step::Left)
+    })
+    .goes_on(),
+    in_lines_of(&["right"], "To the right, in lines on a panel", || {
+        read_to(grid::Step::Right)
+    })
+    .goes_on(),
+    in_lines_of(&["pageup"], "A page up, in lines on a panel", || {
+        read_to(grid::Step::PageUp)
+    })
+    .goes_on(),
+    in_lines_of(&["pagedown"], "A page down, in lines on a panel", || {
+        read_to(grid::Step::PageDown)
+    })
+    .goes_on(),
+    in_lines_of(&["home"], "The first line, in lines on a panel", || {
+        read_to(grid::Step::First)
+    })
+    .goes_on(),
+    in_lines_of(&["end"], "The last line, in lines on a panel", || {
+        read_to(grid::Step::Last)
+    })
+    .goes_on(),
+    in_lines_of(&["shift-up"], "Mark a line up, in lines on a panel", || {
+        mark_to(grid::Step::Up)
+    })
+    .goes_on(),
+    in_lines_of(
+        &["shift-down"],
+        "Mark a line down, in lines on a panel",
+        || mark_to(grid::Step::Down),
+    )
+    .goes_on(),
+    in_lines_of(
+        &["shift-pageup"],
+        "Mark a page up, in lines on a panel",
+        || mark_to(grid::Step::PageUp),
+    )
+    .goes_on(),
+    in_lines_of(
+        &["shift-pagedown"],
+        "Mark a page down, in lines on a panel",
+        || mark_to(grid::Step::PageDown),
+    )
+    .goes_on(),
+    in_lines_of(
+        &["shift-home"],
+        "Mark up to the first line, in lines on a panel",
+        || mark_to(grid::Step::First),
+    )
+    .goes_on(),
+    in_lines_of(
+        &["shift-end"],
+        "Mark down to the last line, in lines on a panel",
+        || mark_to(grid::Step::Last),
+    )
+    .goes_on(),
+    in_lines_of(&["mod-a"], "Mark them all, in lines on a panel", || {
+        Box::new(lines::All)
+    }),
+    in_lines_of(
+        &["mod-c"],
+        "Copy what's marked, in lines on a panel",
+        || Box::new(lines::Copy),
+    ),
+    in_lines_of(&["escape"], "Back to the panel, in its lines", || {
+        Box::new(lines::Leave)
+    }),
 ];
 
 // Lists and menus.
@@ -682,6 +783,11 @@ const fn in_events(keys: &'static [&'static str], does: &'static str, action: su
     Key::new(keys, does, channel_events::LIST_CONTEXT, action)
 }
 
+/// A chart on a panel.
+const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, panels::CHART_CONTEXT, action)
+}
+
 /// A month to pick a day in.
 const fn in_month(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, day_grid::KEY_CONTEXT, action)
@@ -791,6 +897,13 @@ const USUAL_IN_LISTS: &[Key] = &[
         channel_events::PAGE_CONTEXT,
         || Box::new(channel_events::BackToEvents),
     ),
+    in_chart(&["left"], "The step before", || {
+        Box::new(panels::StepBefore)
+    })
+    .goes_on(),
+    in_chart(&["right"], "The step after", || Box::new(panels::StepAfter)).goes_on(),
+    in_chart(&["home"], "The first step", || Box::new(panels::FirstStep)),
+    in_chart(&["end"], "The last step", || Box::new(panels::LastStep)),
     in_month(&["left"], "The day before", || {
         Box::new(day_grid::DayBefore)
     })

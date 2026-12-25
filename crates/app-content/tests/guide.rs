@@ -1,4 +1,4 @@
-//! The guide for people's own AIs, its two examples, and the JSON Schema, held against the
+//! The guide for people's own AIs, the examples in examples/panels, and the JSON Schema, held against the
 //! check the server uses.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -26,11 +26,13 @@ fn written_in<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
 #[test]
 fn the_guide_has_every_block_field_and_word() {
     fn all_there(fields: &[Field], section: &str) {
-        for field in fields {
+        for field in fields.iter().filter(|field| !field.unsaid) {
             assert!(section.contains(&format!("- `{}`: ", field.name)));
             assert!(section.contains(field.says), "{}", field.name);
             match field.holds {
-                Holds::Each(fields) | Holds::One(fields) => all_there(fields, section),
+                Holds::Each(fields) | Holds::One(fields) | Holds::Lines(fields) => {
+                    all_there(fields, section);
+                }
                 Holds::Word(words) => {
                     for word in words {
                         assert!(section.contains(&format!("`{word}`")), "{word}");
@@ -134,7 +136,9 @@ fn what_the_guide_shows_is_true() {
 fn the_guide_stays_short_and_plain() {
     let text = guide::text();
     let words = text.split_whitespace().count();
-    assert!(words < 3_000, "{words} words");
+    // Every block is told with its fields and one written out, so each new kind adds some hundred
+    // words. The rest of the text doesn't grow with them.
+    assert!(words < 3_700, "{words} words");
     assert!(
         text.is_ascii(),
         "it goes through any clipboard and terminal"
@@ -193,8 +197,28 @@ fn python() -> &'static str {
 }
 
 fn press(who: &str) -> Value {
-    json!({ "why": "press", "channel": CHANNEL, "maker": MIRA, "button": "in", "row": "me",
-            "by": { "id": who, "name": "Mira" }, "pressed_at": "2026-12-25T18:02:11Z" })
+    press_on(who, "in", Some("me"))
+}
+
+fn press_on(who: &str, button: &str, row: Option<&str>) -> Value {
+    let mut asked = json!({ "why": "press", "channel": CHANNEL, "maker": MIRA, "button": button,
+            "by": { "id": who, "name": "Mira" }, "pressed_at": "2026-12-25T18:02:11Z" });
+    if let Some(row) = row {
+        asked["row"] = row.into();
+    }
+    asked
+}
+
+/// The row called `id`, wherever it is on the page.
+fn row(answer: &Value, id: &str) -> Value {
+    let blocks = answer["page"]["content"].as_array().unwrap().iter();
+    let mut rows = blocks
+        .filter_map(|block| block["rows"].as_array())
+        .flatten();
+    let found = rows.find(|row| row["id"] == id);
+    found
+        .unwrap_or_else(|| panic!("no row {id}: {answer}"))
+        .clone()
 }
 
 fn time() -> Value {
@@ -269,10 +293,99 @@ fn my_server_says_what_it_knows_and_since_when() {
     assert_eq!(answer["page"]["content"][2]["rows"][1]["title"], "Zoë");
 }
 
-/// Both `panel.toml` are as the guide says to write one.
+#[test]
+fn football_fills_the_cars_and_lets_people_go_again() {
+    let football = Copy::of("football", |program| program);
+    let id = |n: usize| format!("0193f000-0000-7000-8000-1{n:011}");
+    let coming = |answer: &Value| answer["page"]["content"][2]["text"].clone();
+    assert_eq!(coming(&football.run(time())), "Coming, 0 of 11");
+
+    let station = Some("station");
+    let answer = football.run(press_on(MIRA, "drive", station));
+    assert_eq!(coming(&answer), "Coming, 1 of 11");
+    let car = row(&answer, "station");
+    assert_eq!(
+        (&car["person"], &car["value"]),
+        (&json!(MIRA), &json!("3 seats free"))
+    );
+    let answer = football.run(press_on(&id(1), "drive", station));
+    assert_eq!(
+        row(&answer, "station")["person"],
+        MIRA,
+        "somebody was quicker"
+    );
+    for n in 1..=3 {
+        football.run(press_on(&id(n), "seat", station));
+    }
+    let answer = football.run(press_on(&id(4), "seat", station));
+    assert_eq!(answer["say"], "Sorry, that car is full.");
+    assert_eq!(coming(&answer), "Coming, 4 of 11");
+    assert_eq!(row(&answer, "station")["value"], "Full");
+
+    // The seat, the shirts and the place in the team are free again. Twice is once.
+    let shirts = Some("shirts");
+    let answer = football.run(press_on(&id(2), "will", shirts));
+    let washes = row(&answer, "shirts");
+    assert_eq!(
+        (&washes["icon"], &washes["value"]),
+        (&json!("tool"), &json!("Mira"))
+    );
+    for _ in 0..2 {
+        let answer = football.run(press_on(&id(2), "not", None));
+        assert_eq!(coming(&answer), "Coming, 3 of 11");
+        assert_eq!(row(&answer, "station")["value"], "1 seat free");
+        assert_eq!(row(&answer, "shirts")["value"], "Nobody yet");
+    }
+}
+
+#[test]
+fn printers_go_on_with_the_next_one_and_say_when_theyre_done() {
+    let printers = Copy::of("printers", |program| program);
+    let answer = printers.run(time());
+    assert!(
+        !printers.0.path().join("notes.json").exists(),
+        "only tried out"
+    );
+    let runs = row(&answer, "printer-1");
+    assert!(
+        runs["runs"]["until"].is_string() && runs["bar"].is_u64(),
+        "{runs}"
+    );
+    assert_eq!(runs["tone"], "busy");
+    assert_eq!(row(&answer, "printer-3")["value"], "Done");
+
+    let took = |n: usize| press_on(MIRA, "off", Some(["printer-3", "printer-1"][n]));
+    let answer = printers.run(took(0));
+    assert_eq!(answer["say"], "Thank you! Dragon, right wing starts now.");
+    assert_eq!(row(&answer, "printer-3")["title"], "Dragon, right wing");
+    assert_eq!(row(&answer, "waits-1")["title"], "Spare knob for the oven");
+    // Pressed twice by mistake, or while it still prints: nothing.
+    for n in 0..2 {
+        let again = printers.run(took(n));
+        assert_eq!(row(&again, "waits-1"), row(&answer, "waits-1"));
+    }
+    let filled = printers.run(press_on(MIRA, "filled", Some("printer-4")));
+    assert_eq!(row(&filled, "printer-4")["bar"], 62);
+
+    // All of them end while nobody looks.
+    let notes = printers.0.path().join("notes.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&notes).unwrap()).unwrap();
+    for printer in kept["printers"].as_array_mut().unwrap() {
+        printer["from"] = (printer["from"].as_f64().unwrap() - 86_400.0).into();
+    }
+    std::fs::write(&notes, kept.to_string()).unwrap();
+    let mut later = time();
+    later["check"] = false.into();
+    let answer = printers.run(later);
+    for n in 1..=4 {
+        assert_eq!(row(&answer, &format!("printer-{n}"))["value"], "Done");
+    }
+}
+
+/// Each `panel.toml` is as the guide says to write one.
 #[test]
 fn the_examples_start_as_the_guide_says() {
-    for name in ["thursday", "my-server"] {
+    for name in ["thursday", "my-server", "football", "printers"] {
         let toml = std::fs::read_to_string(example(name).join("panel.toml")).unwrap();
         let mut lines = toml.lines();
         assert_eq!(lines.next(), Some(r#"run = ["python3", "panel.py"]"#));
@@ -309,7 +422,23 @@ fn the_schema_takes_every_block_and_refuses_what_the_check_does() {
     }
     let list = |inside: Value| json!({ "type": "list", "items": [inside] });
     let rows = |row: Value| json!({ "type": "rows", "rows": [row] });
+    let sheet = |lines: Value| json!({ "type": "lines", "sheets": [{ "id": "a", "title": "Log", "lines": lines }] });
+    let chart = |every: u32, high: Value, values: Value| {
+        json!({
+            "type": "chart", "label": "Soil", "from": "2026-12-24T17:00:00Z",
+            "every_seconds": every, "high": high,
+            "series": [{ "name": "Bed 1", "values": values }],
+        })
+    };
+    let good = chart(60, json!(-0.5), json!([-3, null]));
+    assert_eq!(wrong(&json!({ "content": [good] })), None);
     for bad in [
+        chart(0, json!(100), json!([1, 2])),
+        chart(60, json!("100"), json!([1, 2])),
+        chart(60, json!(2e12), json!([1, 2])),
+        chart(60, json!(100), json!([1])),
+        chart(60, json!(100), json!([1, "2"])),
+        list(chart(60, json!(100), json!([1, 2]))),
         json!({ "type": "table", "rows": [] }),
         json!({ "type": "heading" }),
         json!({ "type": "heading", "text": 4 }),
@@ -323,6 +452,13 @@ fn the_schema_takes_every_block_and_refuses_what_the_check_does() {
         rows(json!({ "id": "a", "title": "Cups", "bar": 101 })),
         json!({ "type": "rows", "rows": [] }),
         list(rows(json!({ "id": "a", "title": "Cups" }))),
+        json!({ "type": "lines", "sheets": [] }),
+        sheet(json!("one\ntwo")),
+        sheet(json!([4])),
+        sheet(json!([{ "text": "x", "mark": "great" }])),
+        sheet(json!([{ "text": [["x", "pink"]] }])),
+        sheet(json!([{ "text": [["x"]] }])),
+        list(sheet(json!(["x"]))),
     ] {
         let page = json!({ "content": [bad] });
         assert!(wrong(&page).is_some(), "the schema takes {page}");
@@ -365,21 +501,29 @@ fn against(all: &Value, schema: &Value, value: &Value, at: &str) -> Option<Strin
                     .iter()
                     .all(|name| !value[name.as_str().unwrap()].is_null())
             }),
-            "type" => match says.as_str().unwrap() {
-                "object" => value.is_object(),
-                "array" => value.is_array(),
-                "string" => value.is_string(),
-                "integer" => value.is_u64(),
-                other => panic!("{other}"),
-            },
+            "type" => {
+                let is = |kind: &Value| match kind.as_str().unwrap() {
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    "string" => value.is_string(),
+                    "integer" => value.is_u64(),
+                    "number" => value.is_number(),
+                    "null" => value.is_null(),
+                    other => panic!("{other}"),
+                };
+                says.as_array()
+                    .map_or_else(|| is(says), |any| any.iter().any(is))
+            }
             "const" => value == says,
             "enum" => says.as_array().unwrap().contains(value),
-            "minimum" => value.as_u64() >= says.as_u64(),
-            "maximum" => value.as_u64() <= says.as_u64(),
+            "minimum" => value.is_null() || value.as_f64() >= says.as_f64(),
+            "maximum" => value.as_f64() <= says.as_f64(),
             "minLength" => chars.is_some_and(|n| long(n, false)),
             "maxLength" => chars.is_some_and(|n| long(n, true)),
             "minItems" => items.is_some_and(|all| long(all.len(), false)),
             "maxItems" => items.is_some_and(|all| long(all.len(), true)),
+            "prefixItems" => (says.as_array().unwrap().iter().zip(items.unwrap()))
+                .all(|(says, one)| against(all, says, one, at).is_none()),
             "uniqueItems" => {
                 items.is_some_and(|all| (1..all.len()).all(|n| !all[..n].contains(&all[n])))
             }

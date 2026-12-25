@@ -1,0 +1,925 @@
+#![allow(clippy::unwrap_used)]
+
+use std::sync::atomic::{AtomicU16, Ordering};
+
+use tokio::time::{Instant, timeout};
+use yapp_domain::GameLabel;
+use yapp_protocol::games::GameKind;
+use yapp_protocol::version::GAMES_TOGETHER;
+
+use super::*;
+use crate::client::ClientConfig;
+use crate::games::GameStop;
+use crate::inbox::testing::FakeServer;
+
+fn at(second: i64) -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_766_000_000 + second).unwrap()
+}
+
+fn place() -> GamePlace {
+    GamePlace {
+        game: GameId::new(),
+        channel: ChannelId::new(),
+    }
+}
+
+/// `user` at `place`'s game there since `second`.
+fn seat(user: UserId, place: GamePlace, second: i64) -> GameSeatDto {
+    GameSeatDto {
+        user_id: user,
+        channel_id: place.channel,
+        game: SeatGameDto {
+            id: place.game,
+            name: GameLabel::parse("Lantern").unwrap(),
+            kind: GameKind::Web,
+        },
+        since: at(second),
+    }
+}
+
+// ---- what to ask -----------------------------------------------------------------------
+
+const PLAYING: Situation = Situation {
+    shown: None,
+    game: GameNow::Open,
+    idle: false,
+    connected: true,
+    seat: Seat::None,
+};
+
+#[test]
+fn a_seat_is_taken_once_the_game_is_open_and_not_before() {
+    let place = place();
+    let wanted = Situation {
+        shown: Some(place),
+        ..PLAYING
+    };
+    for game in [GameNow::Closed, GameNow::Fetching, GameNow::Opening] {
+        assert_eq!(ask(Situation { game, ..wanted }), None, "{game:?}");
+    }
+    assert_eq!(ask(wanted), Some(Ask::Sit(place)));
+    let sits = Situation {
+        seat: Seat::Here(place),
+        ..wanted
+    };
+    assert_eq!(ask(sits), None, "once");
+}
+
+#[test]
+fn a_game_only_you_know_of_asks_for_nothing() {
+    assert_eq!(ask(PLAYING), None);
+}
+
+#[test]
+fn the_seat_goes_with_the_game_and_when_you_say_so() {
+    let place = place();
+    let sits = Situation {
+        shown: Some(place),
+        seat: Seat::Here(place),
+        ..PLAYING
+    };
+    let stopped = GameNow::Stopped(GameStop::Crashed);
+    for game in [GameNow::Closed, stopped, GameNow::Fetching] {
+        assert_eq!(ask(Situation { game, ..sits }), Some(Ask::GetUp));
+    }
+    let kept_to_yourself = Situation {
+        shown: None,
+        ..sits
+    };
+    assert_eq!(ask(kept_to_yourself), Some(Ask::GetUp));
+}
+
+#[test]
+fn another_game_or_channel_moves_you() {
+    let (here, there) = (place(), place());
+    let moved = Situation {
+        shown: Some(there),
+        seat: Seat::Here(here),
+        ..PLAYING
+    };
+    assert_eq!(ask(moved), Some(Ask::Sit(there)));
+}
+
+#[test]
+fn whoever_is_away_gets_up_and_sits_down_again_when_back() {
+    let place = place();
+    let away = Situation {
+        shown: Some(place),
+        seat: Seat::Here(place),
+        idle: true,
+        ..PLAYING
+    };
+    assert_eq!(ask(away), Some(Ask::GetUp));
+    let up = Situation {
+        seat: Seat::None,
+        ..away
+    };
+    assert_eq!(ask(up), None);
+    assert_eq!(ask(Situation { idle: false, ..up }), Some(Ask::Sit(place)));
+}
+
+#[test]
+fn nothing_is_asked_without_a_connection() {
+    let place = place();
+    for (shown, seat) in [(Some(place), Seat::None), (None, Seat::Here(place))] {
+        let away = Situation {
+            shown,
+            seat,
+            connected: false,
+            ..PLAYING
+        };
+        assert_eq!(ask(away), None);
+    }
+}
+
+#[test]
+fn a_seat_from_before_a_crash_is_given_up() {
+    let left_behind = Situation {
+        seat: Seat::Unclear,
+        game: GameNow::Closed,
+        ..PLAYING
+    };
+    assert_eq!(ask(left_behind), Some(Ask::GetUp));
+}
+
+// ---- frames and answers, in any order --------------------------------------------------
+
+/// You, at an open game shown at `place`, with the seat taken at second 10.
+fn sitting(me: UserId, place: GamePlace) -> State {
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, Vec::new(), true);
+    assert_eq!(state.next(), Some(Ask::Sit(place)));
+    assert_eq!(state.sat(me, place, Ok(seat(me, place, 10))), None);
+    state.joined(me, seat(me, place, 10), true);
+    assert_eq!(state.next(), None);
+    state
+}
+
+impl State {
+    /// What's asked with the game open and you there.
+    fn next(&self) -> Option<Ask> {
+        ask(self.situation(GameNow::Open, false))
+    }
+}
+
+fn status(code: ErrorCode, status: u16, message: &str) -> ApiError {
+    ApiError::Status {
+        status,
+        code,
+        message: message.into(),
+        retry_after_s: None,
+        limit: None,
+        user_id: None,
+    }
+}
+
+#[test]
+fn after_a_restart_of_the_server_the_seat_is_taken_again_a_moment_later() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = sitting(me, place);
+    state.connected = false;
+    assert_eq!(state.next(), None);
+    state.snapshot(me, Vec::new(), true);
+    assert!(state.wait.is_some_and(|w| w <= SPREAD), "not all at once");
+    assert_eq!(state.next(), Some(Ask::Sit(place)));
+}
+
+#[test]
+fn a_seat_the_server_kept_is_said_again_after_a_snapshot() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = sitting(me, place);
+    state.connected = false;
+    state.snapshot(me, vec![seat(me, place, 10)], true);
+    assert_eq!(state.next(), Some(Ask::Sit(place)), "said again, no more");
+    assert_eq!(state.sat(me, place, Ok(seat(me, place, 10))), None);
+    assert_eq!((state.next(), state.shown), (None, Some(place)));
+}
+
+/// As many snapshots come as channels are gained, and seats are limited in how often.
+#[test]
+fn too_often_said_again_doesnt_end_a_seat_thats_there() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = sitting(me, place);
+    state.snapshot(me, vec![seat(me, place, 10)], true);
+    let often = || Err(status(ErrorCode::RateLimited, 429, "slow down"));
+    assert_eq!(state.sat(me, place, often()), None);
+    assert_eq!((state.next(), state.shown), (None, Some(place)));
+    // One that isn't there yet is refused, and why is said.
+    let elsewhere = self::place();
+    state.shown = Some(elsewhere);
+    let why = state.sat(me, elsewhere, often());
+    assert_eq!(why, Some(NotShown::TooFast { retry_after_s: 60 }));
+}
+
+#[test]
+fn a_seat_the_server_ends_unasked_is_never_taken_again() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = sitting(me, place);
+    state.left(me, me, place.channel);
+    assert_eq!((state.next(), state.shown), (None, None));
+    state.snapshot(me, Vec::new(), true);
+    assert_eq!(state.next(), None, "nor after a snapshot");
+}
+
+/// Nobody is asked about a seat that isn't there: most people play nothing.
+#[test]
+fn a_snapshot_is_answered_only_where_theres_something_to_say() {
+    let (me, place) = (UserId::new(), place());
+    let others = || vec![seat(UserId::new(), place, 1)];
+    let mut state = State::default();
+    state.snapshot(me, others(), false);
+    assert_eq!((state.next(), state.wait), (None, None));
+    // Yours is there, from before a crash or on another device.
+    state.snapshot(me, vec![seat(me, place, 2)], false);
+    assert_eq!(state.next(), Some(Ask::GetUp));
+    assert!(state.wait.is_some());
+    // One may be, as the last request got no answer.
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, others(), true);
+    assert_eq!(state.next(), Some(Ask::Sit(place)), "you want to be seen");
+    state.sat(me, place, Err(ApiError::Transport("gone".into())));
+    state.shown = None;
+    state.snapshot(me, others(), true);
+    assert_eq!(state.next(), Some(Ask::GetUp));
+
+    // It came while the seat was being given up: that isn't said twice.
+    let mut state = sitting(me, place);
+    state.shown = None;
+    state.asking = Some(Ask::GetUp);
+    state.snapshot(me, vec![seat(me, place, 10)], true);
+    state.got_up(Ok(()));
+    assert_eq!(state.next(), None);
+}
+
+#[test]
+fn a_seat_that_ended_before_the_answer_came_stays_ended() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, Vec::new(), true);
+    state.asking = Some(Ask::Sit(place));
+    state.joined(me, seat(me, place, 10), true);
+    state.left(me, me, place.channel);
+    assert_eq!(state.sat(me, place, Ok(seat(me, place, 10))), None);
+    assert_eq!((state.next(), state.shown), (None, None));
+}
+
+#[test]
+fn what_the_frames_say_late_of_an_earlier_seat_is_old() {
+    let (me, first, second) = (UserId::new(), place(), place());
+    let mut state = sitting(me, first);
+    state.shown = Some(second);
+    assert_eq!(state.sat(me, second, Ok(seat(me, second, 20))), None);
+    // Only now does it hear of the first, and that it left it.
+    state.joined(me, seat(me, first, 10), true);
+    assert_eq!(state.shown, Some(second));
+    state.left(me, me, first.channel);
+    state.joined(me, seat(me, second, 20), true);
+    assert_eq!((state.next(), state.shown), (None, Some(second)));
+    // And a snapshot made before it sat down.
+    state.snapshot(me, vec![seat(me, first, 10)], true);
+    assert_eq!(state.next(), Some(Ask::Sit(second)));
+}
+
+#[test]
+fn getting_up_and_sitting_down_again_in_the_same_channel_holds() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = sitting(me, place);
+    state.got_up(Ok(()));
+    assert_eq!(state.sat(me, place, Ok(seat(me, place, 30))), None);
+    state.left(me, me, place.channel);
+    state.joined(me, seat(me, place, 30), true);
+    assert_eq!((state.next(), state.shown), (None, Some(place)));
+}
+
+#[test]
+fn another_device_of_yours_that_sits_down_wins() {
+    let (me, here, there) = (UserId::new(), place(), place());
+    let mut state = sitting(me, here);
+    state.left(me, me, here.channel);
+    state.joined(me, seat(me, there, 20), true);
+    assert_eq!(state.shown, None);
+    // Harmless: a seat another device holds stays.
+    assert_eq!(state.next(), Some(Ask::GetUp));
+
+    // Also when this one was away meanwhile.
+    let mut state = sitting(me, here);
+    state.connected = false;
+    state.snapshot(me, vec![seat(me, there, 20)], true);
+    assert_eq!((state.next(), state.shown), (Some(Ask::GetUp), None));
+
+    // Or gave its seat up, as nobody was there.
+    let mut state = sitting(me, here);
+    state.got_up(Ok(()));
+    state.left(me, me, here.channel);
+    state.joined(me, seat(me, there, 20), true);
+    assert_eq!((state.next(), state.shown), (Some(Ask::GetUp), None));
+}
+
+/// Without an answer the server may still sit you down, later than all it's asked since.
+#[test]
+fn a_seat_that_may_have_been_given_is_given_up_when_its_not_wanted_any_more() {
+    let (me, place) = (UserId::new(), place());
+    let no_answer = || Err(ApiError::Transport("gone".into()));
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, Vec::new(), true);
+    state.sat(me, place, no_answer());
+    state.shown = None;
+    assert_eq!(state.next(), Some(Ask::GetUp), "just me, by now");
+    state.got_up(Ok(()));
+    assert_eq!(state.next(), None);
+    // The server got to it only now.
+    state.joined(me, seat(me, place, 10), false);
+    assert_eq!(state.next(), Some(Ask::GetUp));
+
+    // Or while it's asked to give it up.
+    state.asking = Some(Ask::GetUp);
+    state.joined(me, seat(me, place, 12), false);
+    state.got_up(Ok(()));
+    assert_eq!(state.next(), Some(Ask::GetUp), "it may have come after");
+    state.got_up(Ok(()));
+    assert_eq!(state.next(), None, "once");
+}
+
+#[test]
+fn a_refusal_ends_it_and_says_why() {
+    let (me, first, second) = (UserId::new(), place(), place());
+    let mut state = sitting(me, first);
+    state.shown = Some(second);
+    let refused = || {
+        let words = ChannelUse::Post.refusal();
+        Err(status(ErrorCode::Forbidden, 403, &words))
+    };
+    let why = state.sat(me, second, refused());
+    assert_eq!(why, Some(NotShown::OnlySome(ChannelUse::Post)));
+    assert_eq!(state.next(), Some(Ask::GetUp), "nor at the first");
+
+    let mut state = sitting(me, first);
+    state.shown = None;
+    assert_eq!(
+        state.sat(me, second, refused()),
+        None,
+        "not wanted any more"
+    );
+}
+
+#[test]
+fn without_an_answer_it_asks_again_later_and_less_often() {
+    let (me, place) = (UserId::new(), place());
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, Vec::new(), true);
+    let mut waits = Vec::new();
+    for _ in 0..9 {
+        let gone = ApiError::Transport("gone".into());
+        assert_eq!(state.sat(me, place, Err(gone)), None);
+        waits.push(state.wait.take().unwrap());
+        assert_eq!(state.next(), Some(Ask::Sit(place)));
+    }
+    assert!(waits.is_sorted() && waits[0] < waits[1], "{waits:?}");
+    assert_eq!(waits[8], Duration::from_secs(60));
+}
+
+/// It lost the connection before this device noticed, or you sat down on another device since.
+#[test]
+fn an_overtaken_request_is_no_refusal_and_what_you_want_now_is_asked() {
+    let (me, place) = (UserId::new(), place());
+    let overtaken = || Err(status(ErrorCode::InvalidRequest, 400, "since asking"));
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, Vec::new(), true);
+    assert_eq!(state.sat(me, place, overtaken()), None, "nothing is said");
+    assert!(state.wait.is_some(), "not at once");
+    assert_eq!(state.next(), Some(Ask::Sit(place)));
+    state.shown = None;
+    assert_eq!(state.next(), Some(Ask::GetUp));
+}
+
+#[test]
+fn whats_overtaken_time_after_time_is_given_up_and_said() {
+    let (me, place) = (UserId::new(), place());
+    let words = "connect to the gateway before you play with others";
+    let mut state = State {
+        shown: Some(place),
+        ..State::default()
+    };
+    state.snapshot(me, Vec::new(), true);
+    let said: Vec<_> = (0..5)
+        .map(|_| {
+            let overtaken = status(ErrorCode::InvalidRequest, 400, words);
+            state.sat(me, place, Err(overtaken))
+        })
+        .collect();
+    assert_eq!(said[..4], [None, None, None, None]);
+    assert_eq!(said[4], Some(NotShown::Other(words.into())));
+    assert_eq!((state.next(), state.shown), (Some(Ask::GetUp), None));
+}
+
+/// Your phone sat down while the laptop's request was on its way. It isn't taken back.
+#[test]
+fn a_request_overtaken_by_another_device_of_yours_isnt_made_again() {
+    let (me, here, wanted, phone) = (UserId::new(), place(), place(), place());
+    let overtaken = || Err(status(ErrorCode::InvalidRequest, 400, "since asking"));
+    let mut state = sitting(me, here);
+    state.shown = Some(wanted);
+    state.asking = Some(Ask::Sit(wanted));
+    state.joined(me, seat(me, phone, 20), true);
+    state.asking = None;
+    assert_eq!(state.sat(me, wanted, overtaken()), None);
+    assert_eq!(state.shown, None);
+    assert_eq!(state.next(), Some(Ask::GetUp), "harmless: it's the phone's");
+
+    // Asked for after hearing of the phone, it's wanted here, also as a snapshot says the
+    // same of the phone once more.
+    let mut state = sitting(me, here);
+    state.joined(me, seat(me, phone, 20), true);
+    state.shown = Some(wanted);
+    state.asking = Some(Ask::Sit(wanted));
+    state.snapshot(me, vec![seat(me, phone, 20)], true);
+    state.asking = None;
+    assert_eq!(state.sat(me, wanted, overtaken()), None);
+    assert_eq!(state.next(), Some(Ask::Sit(wanted)));
+}
+
+#[test]
+fn a_refusal_in_words_keeps_them() {
+    let why = |code, message: &str| NotShown::from(status(code, 403, message));
+    let off = "games are turned off in this community's channels";
+    assert_eq!(why(ErrorCode::Forbidden, off), NotShown::Other(off.into()));
+    assert_eq!(
+        why(ErrorCode::Forbidden, "forbidden"),
+        NotShown::MayNotWrite
+    );
+    assert_eq!(why(ErrorCode::TimedOut, "until"), NotShown::TimedOut);
+    assert_eq!(why(ErrorCode::Conflict, "full"), NotShown::Full);
+}
+
+// ---- against a server that answers -----------------------------------------------------
+
+struct Here {
+    client: ClientHandle,
+    server: FakeServer,
+    events: tokio::sync::broadcast::Receiver<ClientEvent>,
+    _dir: tempfile::TempDir,
+}
+
+/// A client whose seats are kept in step with a stand-in, which gives a seat to whoever asks
+/// while `answer` is 200, each a second after the one before.
+async fn here(answer: Arc<AtomicU16>) -> Here {
+    here_after(Duration::ZERO, answer).await
+}
+
+/// The same with a stand-in that answers only after `wait`.
+async fn here_after(wait: Duration, answer: Arc<AtomicU16>) -> Here {
+    let me = UserId::new();
+    let taken = std::sync::Mutex::new(0);
+    let server = FakeServer::start_slow(wait, move |asked| {
+        let answer = answer.load(Ordering::Relaxed);
+        if answer != 200 {
+            let body = r#"{"error":{"code":"timed_out","message":"until later"}}"#;
+            return (answer, body.into());
+        }
+        if asked.what.starts_with("DELETE") {
+            return (204, String::new());
+        }
+        let req: TakeGameSeatRequest = serde_json::from_str(&asked.body).unwrap();
+        let mut second = taken.lock().unwrap();
+        *second += 1;
+        let place = GamePlace {
+            game: req.game_id,
+            channel: req.channel_id,
+        };
+        let seat = seat(me, place, *second);
+        let body = serde_json::to_string(&GameSeatResponse { seat }).unwrap();
+        (200, body)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.db");
+    let client = ClientHandle::without_tasks(&path, me, server.origin.clone()).unwrap();
+    client.shared.game_seats.server_has(true);
+    tokio::spawn(run(client.shared.clone()));
+    let events = client.events();
+    Here {
+        client,
+        server,
+        events,
+        _dir: dir,
+    }
+}
+
+const T: Duration = Duration::from_secs(10);
+
+impl Here {
+    /// What was asked, once there were `n`, by its method.
+    async fn asked(&self, n: usize) -> Vec<String> {
+        let all = || async {
+            while self.server.asked().len() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let came = timeout(T, all()).await;
+        assert!(came.is_ok(), "{:?}", self.server.asked());
+        // Whatever comes after them isn't meant to.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let method = |what: String| what.split(' ').next().unwrap_or_default().to_owned();
+        (self.server.asked().into_iter())
+            .map(|a| method(a.what))
+            .collect()
+    }
+
+    /// The server said on connecting that nobody plays: there's nothing to say back.
+    async fn connected(&self) {
+        self.hear(Heard::Snapshot(Vec::new()));
+        assert_eq!(self.asked(0).await, [""; 0]);
+    }
+
+    /// What's asked next goes without an answer, and the pause after it is a long one.
+    fn in_trouble(&self, answer: &AtomicU16) {
+        self.client.shared.game_seats.lock().unanswered = 6;
+        answer.store(500, Ordering::Relaxed);
+    }
+
+    /// How it goes with `game` now, without a window.
+    fn game_is(&self, game: GameId, now: GameNow) {
+        let (asks, _) = crate::games::window::asks();
+        let playing = crate::games::Playing {
+            now,
+            wanted_inside: false,
+            picture: None,
+            busy: false,
+            asks,
+            task: None,
+        };
+        self.client.shared.games.lock().plays.insert(game, playing);
+        super::super::now(&self.client.shared, game, now);
+    }
+
+    fn show(&self, place: Option<GamePlace>) {
+        self.client.shared.game_seats.show(place);
+        changed(&self.client.shared);
+    }
+
+    fn hear(&self, heard: Heard) {
+        Seats::hear(&self.client.shared, heard);
+    }
+}
+
+#[tokio::test]
+async fn a_shown_game_takes_a_seat_when_it_opens_and_gives_it_up_when_it_closes() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let place = place();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Fetching);
+    here.game_is(place.game, GameNow::Opening);
+    assert_eq!(here.asked(0).await, [""; 0], "not before it's open");
+    here.game_is(place.game, GameNow::Open);
+    assert_eq!(here.asked(1).await, ["PUT"]);
+    here.game_is(place.game, GameNow::Closed);
+    assert_eq!(here.asked(2).await, ["PUT", "DELETE"]);
+    assert_eq!(here.client.shown_game(), None);
+}
+
+#[tokio::test]
+async fn a_seat_being_given_up_isnt_another_devices() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (me, place) = (here.client.user_id(), place());
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    // The first the stand-in gave: the frame comes with it, and stays a moment longer.
+    here.hear(Heard::Joined(seat(me, place, 1)));
+    here.show(None);
+    assert_eq!(here.asked(2).await, ["PUT", "DELETE"]);
+    assert!(!here.client.plays_on_another_device());
+    here.hear(Heard::Left(me, place.channel));
+    here.hear(Heard::Joined(seat(me, place, 5)));
+    assert!(here.client.plays_on_another_device());
+}
+
+#[tokio::test]
+async fn an_idle_computer_gives_the_seat_up_until_somebodys_back() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let place = place();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    here.client.set_idle(true).await.unwrap();
+    assert_eq!(here.asked(2).await, ["PUT", "DELETE"]);
+    here.client.set_idle(false).await.unwrap();
+    assert_eq!(here.asked(3).await, ["PUT", "DELETE", "PUT"]);
+}
+
+#[tokio::test]
+async fn one_request_goes_at_a_time_and_only_the_last_wish_counts() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (first, last) = (place(), place());
+    here.connected().await;
+    here.game_is(first.game, GameNow::Open);
+    here.game_is(last.game, GameNow::Open);
+    // Pressed faster than the server can answer, on one thread: none has begun yet.
+    here.show(Some(first));
+    here.show(None);
+    here.show(Some(last));
+    assert_eq!(here.asked(1).await, ["PUT"]);
+    let body = &here.server.bodies("PUT")[0];
+    assert!(body.contains(&last.channel.to_string()), "{body}");
+}
+
+/// YAPP crashed or was updated and is back before the server gave up on it.
+#[tokio::test]
+async fn a_seat_left_from_before_a_crash_is_given_up_on_connecting() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (me, place) = (here.client.user_id(), place());
+    here.hear(Heard::Snapshot(vec![seat(me, place, 1)]));
+    assert_eq!(here.asked(1).await, ["DELETE"]);
+}
+
+#[tokio::test]
+async fn snapshots_that_come_together_are_answered_once_with_what_is_shown() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (me, place) = (here.client.user_id(), place());
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    // Let into three channels.
+    for _ in 0..3 {
+        here.hear(Heard::Snapshot(vec![seat(me, place, 1)]));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(here.asked(2).await, ["PUT", "PUT"]);
+    tokio::time::sleep(TOGETHER * 2).await;
+    assert_eq!(here.asked(2).await.len(), 2, "and no more");
+    assert_eq!(here.client.shown_game(), Some(place));
+}
+
+/// The stand-in takes its time to answer, and the wish changes meanwhile.
+#[tokio::test]
+async fn whoever_goes_back_to_just_me_before_the_answer_isnt_left_shown() {
+    let slow = Duration::from_millis(400);
+    let here = here_after(slow, Arc::new(AtomicU16::new(200))).await;
+    let (first, last) = (place(), place());
+    here.connected().await;
+    here.game_is(first.game, GameNow::Open);
+    here.game_is(last.game, GameNow::Open);
+    here.show(Some(first));
+    here.asked(1).await;
+    here.show(None);
+    here.show(Some(last));
+    here.show(None);
+    assert_eq!(here.asked(1).await, ["PUT"], "it waits for the answer");
+    assert_eq!(here.asked(2).await, ["PUT", "DELETE"], "and never `last`");
+    tokio::time::sleep(slow * 2).await;
+    assert_eq!(here.asked(2).await.len(), 2);
+    assert_eq!(here.client.shown_game(), None);
+}
+
+#[tokio::test]
+async fn a_refusal_is_told_once_and_nothing_asks_again() {
+    let mut here = here(Arc::new(AtomicU16::new(403))).await;
+    let place = place();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    let told = timeout(T, async {
+        loop {
+            if let ClientEvent::GameNotShown { place, why } = here.events.recv().await.unwrap() {
+                return (place, why);
+            }
+        }
+    });
+    assert_eq!(told.await.unwrap(), (place, NotShown::TimedOut));
+    assert_eq!(here.client.shown_game(), None);
+    assert_eq!(here.client.game_now(place.game), GameNow::Open);
+    here.hear(Heard::Snapshot(Vec::new()));
+    tokio::time::sleep(TOGETHER * 2).await;
+    assert_eq!(here.asked(1).await, ["PUT"]);
+}
+
+#[tokio::test]
+async fn a_server_in_trouble_is_asked_again() {
+    let answer = Arc::new(AtomicU16::new(500));
+    let here = here(answer.clone()).await;
+    let place = place();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    answer.store(200, Ordering::Relaxed);
+    let from = Instant::now();
+    assert_eq!(here.asked(2).await[..2], ["PUT", "PUT"]);
+    assert!(from.elapsed() < T);
+    assert_eq!(here.client.shown_game(), Some(place));
+}
+
+/// What ends being seen, and how.
+type Ends = fn(&Here, GamePlace);
+
+/// The server is in trouble, and the next time it's asked is a while away.
+#[tokio::test]
+async fn getting_up_doesnt_wait_out_a_pause() {
+    let ways: [(&str, Ends); 3] = [
+        ("kept to yourself", |here, _| {
+            here.client.keep_game_to_yourself()
+        }),
+        ("closed", |here, place| {
+            here.game_is(place.game, GameNow::Closed)
+        }),
+        ("broken", |here, place| {
+            here.game_is(place.game, GameNow::Stopped(GameStop::Crashed))
+        }),
+    ];
+    for (way, ends) in ways {
+        let answer = Arc::new(AtomicU16::new(200));
+        let here = here(answer.clone()).await;
+        let place = place();
+        here.connected().await;
+        here.show(Some(place));
+        here.in_trouble(&answer);
+        here.game_is(place.game, GameNow::Open);
+        assert_eq!(here.asked(1).await, ["PUT"], "{way}");
+        answer.store(200, Ordering::Relaxed);
+        ends(&here, place);
+        let from = Instant::now();
+        assert_eq!(here.asked(2).await, ["PUT", "DELETE"], "{way}");
+        assert!(from.elapsed() < Duration::from_secs(2), "{way}");
+    }
+}
+
+/// But one that isn't answered isn't asked over and over.
+#[tokio::test]
+async fn getting_up_is_asked_again_less_often_too() {
+    let answer = Arc::new(AtomicU16::new(200));
+    let here = here(answer.clone()).await;
+    let place = place();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    here.in_trouble(&answer);
+    here.show(None);
+    here.asked(2).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(here.asked(2).await, ["PUT", "DELETE"]);
+}
+
+/// Nor does whoever connects again, or presses once more, wait for that long.
+#[tokio::test]
+async fn a_new_wish_or_connection_cuts_a_long_pause_short() {
+    let news: [(&str, Ends); 2] = [
+        ("connected again", |here, _| {
+            here.client.shared.game_seats.forget();
+            here.hear(Heard::Snapshot(Vec::new()));
+        }),
+        ("pressed again", |here, place| here.show(Some(place))),
+    ];
+    for (what, comes) in news {
+        let answer = Arc::new(AtomicU16::new(200));
+        let here = here(answer.clone()).await;
+        let place = place();
+        here.connected().await;
+        here.show(Some(place));
+        here.in_trouble(&answer);
+        here.game_is(place.game, GameNow::Open);
+        here.asked(1).await;
+        answer.store(200, Ordering::Relaxed);
+        comes(&here, place);
+        assert_eq!(here.asked(2).await, ["PUT", "PUT"], "{what}");
+        assert_eq!(here.client.shown_game(), Some(place), "{what}");
+    }
+}
+
+/// The window's program isn't there: these games never open by themselves.
+fn no_window() -> GameWindow {
+    GameWindow {
+        program: "/nowhere/yapp-game".into(),
+        data_dir: "/nowhere".into(),
+    }
+}
+
+#[tokio::test]
+async fn just_me_wins_also_over_a_game_that_is_shown() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let place = place();
+    here.connected().await;
+    here.show(Some(place));
+    here.game_is(place.game, GameNow::Open);
+    here.asked(1).await;
+    let alone = here.client.play_game(place.game, no_window());
+    alone.await.unwrap();
+    assert_eq!(here.client.shown_game(), None);
+    assert_eq!(here.asked(2).await, ["PUT", "DELETE"]);
+}
+
+/// Each press runs as a job of its own, and they may pass each other.
+#[tokio::test]
+async fn what_was_pressed_last_counts_whichever_runs_first() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let place = place();
+    here.game_is(place.game, GameNow::Open);
+    let shown = here.client.play_game_in(place, no_window());
+    let alone = here.client.play_game(place.game, no_window());
+    alone.await.unwrap();
+    shown.await.unwrap();
+    assert_eq!(here.client.shown_game(), None);
+
+    let alone = here.client.play_game(place.game, no_window());
+    let shown = here.client.play_game_in(place, no_window());
+    shown.await.unwrap();
+    alone.await.unwrap();
+    assert_eq!(here.client.shown_game(), Some(place));
+}
+
+/// One the server doesn't have changes nothing about the one you're seen at.
+#[tokio::test]
+async fn a_game_that_isnt_there_shows_nothing() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (first, gone) = (place(), place());
+    here.game_is(first.game, GameNow::Open);
+    here.show(Some(first));
+    let failed = here.client.play_game_in(gone, no_window()).await;
+    assert!(matches!(failed, Err(ClientError::NotFound)), "{failed:?}");
+    assert_eq!(here.client.shown_game(), Some(first));
+}
+
+/// Joining branches once left it out: then no server tells the app of any of this.
+#[test]
+fn the_app_names_playing_together() {
+    let origin = url::Url::parse("http://127.0.0.1:1").unwrap();
+    let config = ClientConfig::new(origin, "/nowhere".into());
+    assert!(config.features.contains(&GAMES_TOGETHER));
+}
+
+// ---- who plays where -------------------------------------------------------------------
+
+/// Who plays in a channel you were just let into may be told before the list has it.
+#[tokio::test]
+async fn a_seat_in_a_channel_the_list_doesnt_have_yet_is_kept() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (ada, place) = (UserId::new(), place());
+    here.hear(Heard::Snapshot(vec![seat(ada, place, 1)]));
+    let before = ListWorkspacesResponse {
+        workspaces: Vec::new(),
+        direct: Vec::new(),
+    };
+    here.client.shared.store_directory(before).await.unwrap();
+    let games = here.client.games_played_in(place.channel);
+    assert_eq!(games[0].players, [ada]);
+}
+
+#[tokio::test]
+async fn a_channels_games_are_told_by_game_in_the_order_people_sat_down() {
+    let here = here(Arc::new(AtomicU16::new(200))).await;
+    let (lantern, other_channel) = (place(), place());
+    let pong = GamePlace {
+        game: GameId::new(),
+        ..lantern
+    };
+    let [ada, bo, mira, cy] = std::array::from_fn(|_| UserId::new());
+    here.hear(Heard::Snapshot(vec![
+        seat(bo, lantern, 3),
+        seat(mira, pong, 2),
+        seat(ada, lantern, 1),
+        seat(cy, other_channel, 0),
+    ]));
+    let played = |here: &Here| -> Vec<_> {
+        let games = here.client.games_played_in(lantern.channel);
+        games.into_iter().map(|g| (g.game.id, g.players)).collect()
+    };
+    let both = [(lantern.game, vec![ada, bo]), (pong.game, vec![mira])];
+    assert_eq!(played(&here), both);
+    assert_eq!(here.client.game_of(cy).unwrap().game.id, other_channel.game);
+
+    here.client.shared.set_blocked(ada, true);
+    let without = [(pong.game, vec![mira]), (lantern.game, vec![bo])];
+    assert_eq!(played(&here), without, "whom you blocked isn't there");
+    assert_eq!(here.client.game_of(ada), None);
+
+    here.hear(Heard::Left(mira, other_channel.channel));
+    assert_eq!(played(&here), without, "not from there");
+    here.hear(Heard::Left(mira, pong.channel));
+    assert_eq!(played(&here), [(lantern.game, vec![bo])]);
+    here.hear(Heard::Joined(seat(bo, pong, 9)));
+    assert_eq!(played(&here), [(pong.game, vec![bo])], "one seat each");
+    assert!(here.client.shared.game_seats.forget());
+    assert_eq!(played(&here), []);
+}

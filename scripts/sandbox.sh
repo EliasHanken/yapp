@@ -12,6 +12,7 @@
 #                                    do what a file of steps says in the app without a
 #                                    window, and leave its pictures in the folder
 #   scripts/sandbox.sh panels        add made-up panels to look at: #panels,
+#                                    #panels-with-lines, #panels-that-move,
 #                                    #panels-without-a-page and the private
 #                                    #panels-to-add, and the bot that answers Game
 #                                    night's buttons (the server must be up)
@@ -28,6 +29,8 @@
 #   YAPP_SANDBOX_DB       database name (default yapp_sandbox)
 #   YAPP_DISPLAY          which display the app opens on, counting from 1
 #   YAPP_PG_CONTAINER     the dev Postgres container (default yapp-dev-postgres-1)
+#   YAPP_BUILT            1 runs the programs that are in target/debug as they are, without
+#                         building: for downloaded ones (docs/testing-on-screen.md)
 # GIF search works when ~/.config/yapp/klipy.key exists (never commit a key).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -57,17 +60,17 @@ start_panels_bot() {
 case "${1:-}" in
   up)
     is_someone "${2:-alice}"
-    cargo build -q -p yapp-server -p yapp-cli -p yapp-gpui
+    build yapp-server yapp-cli yapp-gpui
     serve
     open_app "${2:-alice}"
     ;;
   serve)
-    cargo build -q -p yapp-server -p yapp-cli
+    build yapp-server yapp-cli
     serve
     ;;
   app)
     is_someone "${2:-alice}"
-    cargo build -q -p yapp-gpui
+    build yapp-gpui
     open_app "${2:-alice}"
     ;;
   look)

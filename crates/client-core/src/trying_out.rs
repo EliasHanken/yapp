@@ -93,12 +93,20 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
     let by_itself = [
         (Method::PUT, "/v1/account/activity"),
         (Method::PUT, "/v1/voice/ping"),
+        // Playing where others see it was asked for before (`games::seats`).
+        (Method::PUT, "/v1/games/seat"),
         (Method::POST, "/v1/voice/media-token"),
+        // Asked again for those chosen before, and that you talk to them; choosing itself
+        // is refused before it comes here (`call::aside`).
+        (Method::PUT, "/v1/voice/aside"),
+        (Method::PUT, "/v1/voice/aside/talking"),
     ];
     let your_own = [
         (Method::PATCH, "/v1/voice"),
         (Method::DELETE, "/v1/voice"),
+        (Method::DELETE, "/v1/games/seat"),
         (Method::DELETE, "/v1/voice/share"),
+        (Method::DELETE, "/v1/voice/aside"),
         (Method::DELETE, "/v1/voice/camera"),
         (Method::DELETE, "/v1/voice/terminal"),
         (Method::DELETE, "/v1/sessions/current"),
@@ -172,6 +180,8 @@ mod tests {
     fn only_reading_a_call_you_are_in_and_signing_out_go_on_meanwhile() {
         for (method, path) in [
             (Method::DELETE, "/v1/voice"),
+            (Method::PUT, "/v1/games/seat"),
+            (Method::DELETE, "/v1/games/seat"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
             (Method::DELETE, "/v1/voice/terminal"),
@@ -189,6 +199,7 @@ mod tests {
         }
         for (method, path) in [
             (Method::PUT, "/v1/channels/01900000/voice"),
+            (Method::PUT, "/v1/workspaces/01900000/games"),
             (Method::PUT, "/v1/voice/share"),
             (Method::PUT, "/v1/voice/camera"),
             (Method::POST, "/v1/voice/sound"),

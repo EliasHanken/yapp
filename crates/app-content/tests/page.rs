@@ -9,7 +9,9 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use yapp_app_content::blocks::{BLOCKS, Field, Holds, PAGE};
 use yapp_app_content::page::{PAGE_BYTES, Page, read};
-use yapp_app_content::tree::{MAX_PROBLEMS, PEOPLE, ROWS, SHORT_CHARS, TEXT_CHARS};
+use yapp_app_content::tree::{
+    MAX_PROBLEMS, PEOPLE, ROWS, SHORT_CHARS, TEXT_CHARS, WidgetTree, card_ok,
+};
 use yapp_protocol::panels::{PageProblem, PanelRow, RowIcon, RowTone};
 use yapp_protocol::widgets::WidgetNode;
 
@@ -74,12 +76,13 @@ fn every_example_passes_and_uses_every_field() {
 
 /// `from` has each of `fields`, in one of its things at least where there are many.
 fn all_used(from: &Value, fields: &[Field], at: &str) {
-    for field in fields {
+    // What nobody is told of yet isn't in an example either.
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let at = format!("{at}.{}", field.name);
         let value = &from[field.name];
         assert!(!value.is_null(), "{at} isn't in the example");
         match field.holds {
-            Holds::Each(fields) => all_used(&value[0], fields, &at),
+            Holds::Each(fields) | Holds::Lines(fields) => all_used(&value[0], fields, &at),
             Holds::One(fields) => all_used(value, fields, &at),
             _ => {}
         }
@@ -104,6 +107,7 @@ fn the_table_has_every_field_of_a_row() {
         at: Some(_),
         tone: Some(_),
         bar: Some(_),
+        runs: Some(_),
         button: Some(_),
     } = full
     else {
@@ -139,7 +143,7 @@ fn other_names_are_clear() {
     fn fields(all: &[Field], at: &str) {
         clear(all.iter().map(|f| (f.name, f.also)).collect(), at);
         for field in all {
-            if let Holds::Each(inner) | Holds::One(inner) = field.holds {
+            if let Holds::Each(inner) | Holds::One(inner) | Holds::Lines(inner) = field.holds {
                 fields(inner, &format!("{at}.{}", field.name));
             }
         }
@@ -151,7 +155,180 @@ fn other_names_are_clear() {
     }
 }
 
+// ---- What runs by itself ----
+
+fn running(from: &str, until: &str) -> Value {
+    let runs = json!({ "from": from, "until": until });
+    rows(vec![
+        json!({ "id": "print", "title": "The wing", "bar": 40, "runs": runs }),
+    ])
+}
+
+#[test]
+fn what_runs_ends_after_it_began_and_within_a_year() {
+    let from = "2026-12-24T14:00:00Z";
+    for until in ["2026-12-24T14:00:01Z", "2027-12-24T14:00:00Z"] {
+        fine(running(from, until));
+    }
+    // The same moment, in two zones.
+    for until in ["2026-12-24T13:00:00Z", "2026-12-24T15:00:00+01:00"] {
+        let told = problem(running(from, until));
+        assert_eq!(told.at, "content[0].rows[0].runs.until", "{until}");
+        assert_eq!(told.what, "This doesn't end after it begins.");
+    }
+    let told = problem(running(from, "2027-12-24T14:00:01Z"));
+    assert_eq!(told.at, "content[0].rows[0].runs.until");
+    assert_eq!(told.what, "This goes on for more than a year.");
+    let told = problems(running("1999-01-01T00:00:00Z", "1999-01-02T00:00:00Z"));
+    let runs = "content[0].rows[0].runs";
+    assert_eq!(
+        places(&told),
+        [format!("{runs}.from"), format!("{runs}.until")]
+    );
+}
+
+#[test]
+fn half_of_what_runs_is_told_and_other_names_are_known() {
+    let told = problem(rows(vec![json!({
+        "id": "print", "title": "The wing", "runs": { "from": "2026-12-24T14:00:00Z" }
+    })]));
+    assert_eq!(told.what, "`until` is missing.");
+    let told = problem(rows(vec![json!({
+        "id": "print", "title": "The wing",
+        "runs": { "from": "2026-12-24T14:00:00Z", "end": "2026-12-24T18:30:00Z" }
+    })]));
+    assert_eq!(told.fix, "Did you mean `until`?");
+}
+
 // ---- What to change ----
+
+/// A good chart with `more` in it.
+fn chart(more: Value) -> Value {
+    let mut chart = json!({
+        "type": "chart", "label": "Soil", "from": "2026-12-24T17:00:00Z", "every_seconds": 300,
+        "series": [{ "name": "Bed 1", "values": [41, 44.5, null] }],
+    });
+    for (field, value) in more.as_object().unwrap() {
+        chart[field] = value.clone();
+    }
+    json!([chart])
+}
+
+#[test]
+fn a_charts_numbers_are_kept_as_they_came_and_a_gap_stays_a_gap() {
+    let page = fine(chart(
+        json!({ "limit": { "at": 30.25, "label": "Too dry" } }),
+    ));
+    let stored = serde_json::to_string(&page.content).unwrap();
+    assert!(stored.contains("[41,44.5,null]"), "{stored}");
+    assert!(stored.contains(r#""at":30.25"#), "{stored}");
+}
+
+#[test]
+fn whats_wrong_with_a_chart_is_told_where_it_is() {
+    let series = |values: Value| json!({ "series": [{ "name": "A", "values": values }] });
+    let one = |values: Value| json!({ "name": "A", "values": values });
+    for (more, at, fix) in [
+        (
+            series(json!([1, "2"])),
+            "series[0].values[1]",
+            "without quotes",
+        ),
+        (
+            series(json!([1, true])),
+            "series[0].values[1]",
+            "like 3 or 4.5",
+        ),
+        (series(json!([1])), "series[0].values", "Send 2 at least"),
+        (
+            series(json!(vec![1; 121])),
+            "series[0].values",
+            "longer steps",
+        ),
+        (
+            series(json!([1, 1e13])),
+            "series[0].values[1]",
+            "larger unit",
+        ),
+        (series(json!([1, 1e-301])), "series[0].values[1]", "Send 0"),
+        (json!({ "low": -5e-324 }), "low", "Send 0"),
+        (
+            json!({ "limit": { "at": 5e-324, "label": "x" } }),
+            "limit.at",
+            "Send 0",
+        ),
+        (json!({ "series": [] }), "series", "Show 1 to 3"),
+        (
+            json!({ "series": vec![one(json!([1, 2])); 4] }),
+            "series",
+            "another chart",
+        ),
+        (
+            json!({ "series": [one(json!([1, 2, 3])), one(json!([1, 2]))] }),
+            "series[1].values",
+            "null where there's none",
+        ),
+        (json!({ "low": 5, "high": 5 }), "high", "over `low`"),
+        (json!({ "low": "0" }), "low", "without quotes"),
+        (
+            json!({ "limit": { "at": -1e13, "label": "x" } }),
+            "limit.at",
+            "larger unit",
+        ),
+        (
+            json!({ "every_seconds": 0 }),
+            "every_seconds",
+            "one that is",
+        ),
+        (json!({ "shape": "bar" }), "shape", "`bars`"),
+        (json!({ "min": 0 }), "min", "`low`"),
+        (json!({ "colour": "red" }), "colour", "What fits here"),
+        (
+            json!({ "from": "2199-12-31T00:00:00Z", "every_seconds": 86_400 }),
+            "every_seconds",
+            "2000 to 2199",
+        ),
+    ] {
+        let told = problem(chart(more.clone()));
+        assert_eq!(told.at, format!("content[0].{at}"), "{more}");
+        assert!(told.fix.contains(fix), "{more}: {}", told.fix);
+    }
+    let three = |values: Value| json!({ "series": vec![one(values); 3] });
+    fine(chart(three(json!(vec![1; 120]))));
+    fine(chart(three(json!([null, null]))));
+    fine(chart(three(json!([0, -0.0, 1e-300, -1e-300]))));
+}
+
+#[test]
+fn a_page_holds_eight_charts() {
+    let charts = |n: usize| Value::Array(vec![chart(json!({}))[0].clone(); n]);
+    fine(charts(8));
+    // Told once, where it begins. One that can't stand where it is counts too.
+    let list = json!({ "type": "list", "items": chart(json!({})) });
+    for mut many in [charts(10), charts(9)] {
+        many.as_array_mut().unwrap().insert(2, list.clone());
+        let told = problems(many);
+        assert_eq!(places(&told), ["content[2].items[0]", "content[8]"]);
+        assert_eq!(
+            told[1].what,
+            "From here on it's too much: a page has at most 8 charts."
+        );
+        assert!(told[1].fix.contains("several series"), "{}", told[1].fix);
+    }
+}
+
+#[test]
+fn only_a_page_itself_holds_a_chart() {
+    let list = json!([{ "type": "list", "items": chart(json!({})) }]);
+    let told = problem(list);
+    assert_eq!(
+        (told.at.as_str(), told.what.as_str()),
+        ("content[0].items[0]", "A chart can't stand in a list.")
+    );
+    let chart: Vec<WidgetNode> = serde_json::from_value(chart(json!({}))).unwrap();
+    assert!(card_ok(&chart, "card").is_err());
+    assert!(WidgetTree::parse(chart).is_err());
+}
 
 #[test]
 fn an_unknown_field_says_which_was_meant() {
@@ -262,7 +439,7 @@ fn all_thats_wrong_is_told_at_once_with_its_place() {
         { "type": "heading", "text": 1 },
         { "type": "rows", "rows": [{ "id": "a b", "title": "A" }, { "id": "c" }] },
         { "type": "button", "custom_id": "in", "label": "In", "stile": "primary" },
-        { "type": "list", "items": [{ "type": "chart" }, { "type": "progress", "value": 3, "max": 2 }] },
+        { "type": "list", "items": [{ "type": "hologram" }, { "type": "progress", "value": 3, "max": 2 }] },
         { "type": "time", "at": "1999-01-01T00:00:00Z" }
     ]));
     let places = places(&told);
@@ -312,7 +489,7 @@ fn a_bad_row_doesnt_hide_whats_wrong_with_the_others() {
 
 #[test]
 fn at_most_twenty_problems_are_told() {
-    let bad = vec![json!({ "type": "chart" }); 60];
+    let bad = vec![json!({ "type": "hologram" }); 60];
     assert_eq!(problems(json!(bad)).len(), MAX_PROBLEMS);
     let bad = vec![json!({ "type": "progress", "value": 2, "max": 1 }); 60];
     assert_eq!(problems(json!(bad)).len(), MAX_PROBLEMS);
@@ -597,6 +774,7 @@ fn any_json() -> impl Strategy<Value = Value> {
             "list",
             "button",
             "good",
+            "chart",
             "2026-12-24T18:00:00Z",
             "0193f000-0000-7000-8000-000000000001",
         ])
@@ -618,6 +796,11 @@ fn any_json() -> impl Strategy<Value = Value> {
         "label",
         "fresh_for",
         "tone",
+        "series",
+        "values",
+        "from",
+        "every_seconds",
+        "limit",
         "odd",
     ]);
     let leaf = prop_oneof![

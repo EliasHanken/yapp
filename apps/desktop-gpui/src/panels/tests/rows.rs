@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point};
+use gpui::{
+    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, Styled as _, point,
+};
 
 use super::*;
 
@@ -22,21 +24,21 @@ fn ladder(names: &[&str]) -> WidgetNode {
 }
 
 /// The open panel shows `content` now.
-fn shows(o: &mut Opened<'_>, content: Vec<WidgetNode>) {
+pub(super) fn shows(o: &mut Opened<'_>, content: Vec<WidgetNode>) {
     let rev = o.shell(|s, _, _| s.panels.asked) + 10;
     answers(o, Ok(page(rev, content)));
     o.cx.run_until_parked();
 }
 
 /// A window on a panel that shows `content`.
-fn on<'a>(cx: &'a mut TestAppContext, content: Vec<WidgetNode>) -> Opened<'a> {
+pub(super) fn on<'a>(cx: &'a mut TestAppContext, content: Vec<WidgetNode>) -> Opened<'a> {
     let (mut o, _) = games(cx, &["Scores", "Thursday"]);
     open_nth(&mut o, 0);
     shows(&mut o, content);
     o
 }
 
-fn at(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
+pub(super) fn at(o: &mut Opened<'_>, what: &str) -> Bounds<Pixels> {
     maybe_at(o, what).unwrap_or_else(|| panic!("{what} isn't drawn"))
 }
 
@@ -46,7 +48,7 @@ fn maybe_at(o: &mut Opened<'_>, what: &str) -> Option<Bounds<Pixels>> {
 }
 
 /// What a screen reader is on.
-fn lit(o: &mut Opened<'_>) -> String {
+pub(super) fn lit(o: &mut Opened<'_>) -> String {
     let tree = a11y_tree::tree(o.cx);
     let on = tree.active.clone().or(tree.focus.clone());
     let node = tree.nodes.into_iter().find(|n| Some(&n.key) == on.as_ref());
@@ -125,6 +127,41 @@ fn a_list_is_one_stop_and_the_arrows_walk_it(cx: &mut TestAppContext) {
     assert_eq!(lit(&mut o), "Press a");
     o.cx.simulate_keystrokes("shift-tab");
     assert_eq!(lit(&mut o), "2, Bo, 3");
+}
+
+#[gpui::test]
+fn a_rows_button_says_its_row(cx: &mut TestAppContext) {
+    let row = |name: &str, does: &str| PanelRow {
+        title: Some(name.into()),
+        button: Some(RowButton::new("do", does)),
+        ..PanelRow::new(name.to_lowercase())
+    };
+    let rows = vec![
+        row("shop", "Restart"),
+        row("letters", "Restart"),
+        // The bot has said it already.
+        row("Ada", "Cheer Ada"),
+    ];
+    let mut o = on(cx, vec![WidgetNode::Rows { rows }]);
+    let said = |o: &mut Opened<'_>| -> Vec<String> {
+        let tree = a11y_tree::tree(o.cx);
+        let all = tree.with_role("Button").into_iter();
+        let all = all.filter_map(|n| n.label.clone());
+        all.filter(|l| l.starts_with("Restart") || l.starts_with("Cheer"))
+            .collect()
+    };
+    assert_eq!(
+        said(&mut o),
+        ["Restart, shop", "Restart, letters", "Cheer Ada"]
+    );
+    o.shell(|s, _, cx| {
+        s.connection = yapp_client_core::ConnectionState::Offline {
+            retry_in_ms: 60_000,
+        };
+        cx.notify();
+    });
+    let off = "Restart, shop, not while you're offline";
+    assert_eq!(said(&mut o)[0], off);
 }
 
 #[gpui::test]
@@ -209,9 +246,9 @@ fn a_press_never_goes_to_what_its_button_became(cx: &mut TestAppContext) {
     assert_eq!(did(&mut o).as_deref(), Some("stop"));
 
     o.cx.simulate_keystrokes("tab right enter");
-    assert_eq!(lit(&mut o), "start");
+    assert_eq!(lit(&mut o), "start, The mill");
     shows(&mut o, vec![mill("stop")]);
-    assert_eq!(lit(&mut o), "stop", "the keys stay");
+    assert_eq!(lit(&mut o), "stop, The mill", "the keys stay");
     o.comes_up("enter");
     assert_eq!(did(&mut o), None);
     // Held on, it's still that one press.
@@ -490,6 +527,16 @@ fn the_open_tab_is_in_sight_and_doesnt_push_the_others(cx: &mut TestAppContext) 
     resize(&mut o, NARROW);
     let tab = at(&mut o, "panel-tab-5");
     assert!(tab.right() <= px(NARROW.0), "{tab:?}");
+}
+
+/// A test can't read drawn words, so this asks how they're drawn.
+#[test]
+fn words_cut_after_two_lines_end_in_dots() {
+    let mut words = crate::panels::rows::two_lines(gpui::div());
+    let style = words.text_style();
+    assert_eq!(style.line_clamp, Some(2));
+    let dots = gpui::TextOverflow::Truncate("…".into());
+    assert_eq!(style.text_overflow, Some(dots));
 }
 
 #[gpui::test]

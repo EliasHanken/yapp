@@ -2,11 +2,11 @@
 //! is, and how old), and the page, or why there's none.
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Font, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Pixels, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    fill, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, relative,
-    size,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, Font, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseUpEvent, ParentElement as _, Pixels,
+    Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 use yapp_client_core::ConnectionState;
 use yapp_client_core::cards;
@@ -175,12 +175,8 @@ impl Shell {
             .overflow_x_scroll()
             .track_scroll(&self.panels.tabs_scroll)
             .children(tabs);
-        let add = (self.channel.is_some_and(|here| self.manages_panels(here))).then(|| {
-            icon_button("panel-add", Icon::Add, "Add a panel", &t)
-                .debug_selector(|| "panel-add".into())
-                .mr(Theme::space(2))
-                .on_click(cx.listener(|this, _, window, cx| this.add_panel_here(window, cx)))
-        });
+        let add = (self.channel.is_some_and(|here| self.manages_panels(here)))
+            .then(|| self.render_add_panel(cx).mr(Theme::space(2)));
         let around = div().relative().flex_none().h(px(TABS_HEIGHT));
         Some(
             around
@@ -200,6 +196,20 @@ impl Shell {
                 .child(div().absolute().bottom_0().w_full().h(px(1.0)).bg(c.line))
                 .into_any_element(),
         )
+    }
+
+    /// The + in the header of a channel without panels, which has no tabs to hold it. Not
+    /// before it's known that there are none, so it doesn't come and go.
+    pub(crate) fn render_add_first_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let here = self.channel?;
+        let none = self.panels.lists.get(&here).is_some_and(Vec::is_empty);
+        (none && self.manages_panels(here)).then(|| self.render_add_panel(cx).into_any_element())
+    }
+
+    fn render_add_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        icon_button("panel-add", Icon::Add, "Add a panel", &self.theme)
+            .debug_selector(|| "panel-add".into())
+            .on_click(cx.listener(|this, _, window, cx| this.add_panel_here(window, cx)))
     }
 
     /// Finds out how wide the channel is drawn, and draws again if that changed.
@@ -263,6 +273,8 @@ impl Shell {
             _ => None,
         };
         self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        self.settle_lines(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        self.settle_charts(page.map_or(&[], |page| page.content.as_slice()), window, cx);
         if let Some(open) = &self.panels.open {
             open.buttons.begin();
         }
@@ -716,6 +728,8 @@ impl Shell {
             )
         });
         let (mut lists, mut buttons) = (0usize, 0usize);
+        let mut boxes = 0..;
+        let mut charts = 0usize;
         for (i, run) in runs.enumerate() {
             let part = div().id(("panel-part", i));
             if let [WidgetNode::Unknown(_), ..] = run {
@@ -734,6 +748,16 @@ impl Shell {
                 };
                 parts.push(self.render_rows(on, rows, window, cx));
                 lists += 1;
+                continue;
+            }
+            if let [WidgetNode::Lines { .. }] = run {
+                parts.push(self.render_lines(boxes.next().unwrap_or_default()));
+                continue;
+            }
+            if let [WidgetNode::Chart(chart)] = run {
+                let chart = self.render_chart(channel, charts, chart, window, cx);
+                parts.push(in_view(("panel-chart-part", charts), chart).into_any_element());
+                charts += 1;
                 continue;
             }
             let said = self.node_reader(channel).spoken(run);
@@ -771,7 +795,7 @@ impl Shell {
     }
 }
 
-const NEEDS_NEWER: &str = "This part needs a newer YAPP";
+pub(super) const NEEDS_NEWER: &str = "This part needs a newer YAPP";
 
 /// A line of ours over a page, with a button if there's something to do.
 fn note(
@@ -826,13 +850,13 @@ fn grey_lines(slow: bool, t: &Theme) -> AnyElement {
 }
 
 /// `el` gets narrower long before what stands beside it does.
-fn gives_way(mut el: Stateful<gpui::Div>) -> Stateful<gpui::Div> {
+pub(crate) fn gives_way<E: gpui::Styled>(mut el: E) -> E {
     el.style().flex_shrink = Some(1000.0);
     el
 }
 
 /// A soft edge at each end of what scrolls sideways, where it goes on.
-fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
+pub(super) fn soft_ends(scroll: &ScrollHandle, t: &Theme) -> impl IntoElement + use<> {
     let (scroll, ground) = (scroll.clone(), t.colors.bg);
     let paint = move |at: Bounds<Pixels>, window: &mut Window| {
         let gone = -scroll.offset().x;

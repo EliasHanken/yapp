@@ -199,6 +199,8 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_events = features.iter().any(|f| f == version::EVENTS);
     let wants_panels = features.iter().any(|f| f == version::PANELS);
     let wants_later = features.iter().any(|f| f == version::ANSWER_LATER);
+    let wants_games_together = features.iter().any(|f| f == version::GAMES_TOGETHER);
+    let wants_live_lines = features.iter().any(|f| f == version::LINES_LIVE);
     let user = session.user.id;
     let (chosen, chosen_rev) = presence::chosen(&state.pool, user)
         .await
@@ -249,6 +251,8 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_events,
         wants_panels,
         wants_later,
+        wants_games_together,
+        wants_live_lines,
     });
     let result = async {
         // Everything sent before the live pump.
@@ -338,6 +342,13 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                     hub.tell_watchers_again(user, session.session_id);
                 }
             }
+            if wants_games_together && let Some(seats) = hub.games_shown_to(conn) {
+                // Like voice: fresh, with changes since registering queued behind it.
+                let frame = ServerFrame::GameSnapshot { seats };
+                send_frame(socket, &frame, state.config.send_timeout)
+                    .await
+                    .map_err(|_| close::BAD_FRAME)?;
+            }
             if wants_calls && !kill.is_killed() {
                 // Rings decided from here on are queued behind it.
                 let rings = hub.rings_of(user);
@@ -365,6 +376,11 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     .await;
     hub.unregister(conn);
     voice::device_gone(state, user, session.session_id);
+    if result == Err(close::SESSION_REVOKED) {
+        // Its time was up, or it was signed out as it connected.
+        crate::apps::panels::session_over(state, session.session_id);
+    }
+    crate::games::seats::device_gone(state, user, session.session_id, session.expires_at);
     // If that was the last device, tell whoever shares something with them now (not at
     // connect time: someone removed meanwhile must not hear it). The hub records the
     // change even if no one can be told.

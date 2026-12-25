@@ -13103,6 +13103,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "keyring-core",
+ "proptest",
  "rcgen",
  "reqwest 0.13.5",
  "ring",
@@ -13313,6 +13314,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-harbor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+ "yapp-machine",
+]
+
+[[package]]
 name = "yapp-helper-program"
 version = "0.0.1"
 dependencies = [
@@ -13350,6 +13365,9 @@ dependencies = [
  "yapp-build-line",
  "yapp-domain",
  "yapp-front-desk",
+ "yapp-harbor",
+ "yapp-machine",
+ "yapp-minecraft",
  "yapp-mission-control",
  "yapp-protocol",
  "yapp-server",
@@ -13377,6 +13395,21 @@ dependencies = [
  "uuid",
  "yapp-domain",
  "yapp-protocol",
+]
+
+[[package]]
+name = "yapp-machine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "yapp-bot",
 ]
 
 [[package]]
@@ -13445,10 +13478,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-minecraft"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "yapp-bot",
+ "yapp-machine",
+]
+
+[[package]]
 name = "yapp-mission-control"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",

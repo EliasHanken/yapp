@@ -5,6 +5,7 @@
 use std::sync::{Arc, OnceLock};
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, MatchedPath, Path, Query, Request, State};
 use axum::http::StatusCode;
@@ -27,6 +28,7 @@ use yapp_protocol::bot_storage::{PutStorageRequest, StoredValueDto};
 use yapp_protocol::interactions::{
     BotAnswerRequest, BotAnswerResponse, CommandsResponse, InteractRequest, InteractResponse,
 };
+use yapp_protocol::live_lines::{LinesAnswer, OpenLinesRequest};
 use yapp_protocol::panels::{
     AddPanelRequest, AvailablePanelsResponse, BotPanelsResponse, ChangePanelRequest,
     ClearPanelResponse, PanelAnswer, PanelDto, PanelGone, PanelsResponse, SetPanelResponse,
@@ -37,12 +39,13 @@ use crate::app::AppState;
 use crate::apps::app_log::{self, Caller, Refusal};
 use crate::apps::bot::{self, BotPrincipal};
 use crate::apps::limits::Use;
-use crate::apps::panels::Whose;
+use crate::apps::panels::{Place, Whose};
 use crate::apps::{
     api, directory, installs, interactions, panels, registry, secrets, storage, widgets,
 };
 use crate::auth::AuthedSession;
 use crate::error::{AppError, ErrorFacts};
+use crate::features::ClientFeatures;
 use crate::finish::to_the_end;
 use crate::http::{HistoryQuery, json_error, parse_id, require_instance_admin};
 
@@ -673,6 +676,27 @@ pub async fn bot_clear_panel(
         .map(Json)
 }
 
+/// `POST /v1/bot/channels/{id}/panels/{panel_id}/lines/{sheet}`: lines for those who look.
+/// Counted before they're read, as pages are.
+pub async fn bot_send_lines(
+    State(state): State<AppState>,
+    bot: BotPrincipal,
+    Path((channel, panel, sheet)): Path<(String, String, String)>,
+    req: Request,
+) -> Result<StatusCode, AppError> {
+    api::count(&state, &bot, Use::Lines)?;
+    let channel = parse_id::<ChannelId>(&channel)?;
+    let body = Bytes::from_request(req, &state).await;
+    let body = body.map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => AppError::PayloadTooLarge,
+        _ => AppError::InvalidRequest(e.body_text()),
+    })?;
+    let sent = serde_json::from_slice(&body)
+        .map_err(|e| AppError::InvalidRequest(format!("this isn't {{\"lines\": [ ]}}: {e}")))?;
+    panels::send_lines(&state, &bot, channel, (&panel, &sheet), sent, body.len()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `GET /v1/bot/storage/{key}`: what the bot keeps there.
 pub async fn bot_stored(
     State(state): State<AppState>,
@@ -775,6 +799,72 @@ pub async fn panel_page(
     panels::page(&state, reader, channel, panel, has.rev)
         .await
         .map(Json)
+}
+
+/// The panel a path names.
+fn place(channel: &str, installation: &str, panel: String) -> Result<Place, AppError> {
+    Ok(Place {
+        channel: parse_id(channel)?,
+        installation: parse_id(installation)?,
+        panel,
+    })
+}
+
+/// `GET /v1/channels/{id}/panels/{installation}/{panel_id}/lines/{sheet}`: look at a live sheet,
+/// and get what you don't have of it.
+pub async fn panel_lines(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path((channel, installation, panel, sheet)): Path<(String, String, String, String)>,
+    query: Result<Query<panels::Has>, QueryRejection>,
+) -> Result<Json<LinesAnswer>, AppError> {
+    speaks_live_lines(features)?;
+    let place = place(&channel, &installation, panel)?;
+    let Query(has) = query.map_err(|e| AppError::InvalidRequest(e.body_text()))?;
+    let device = (session.user.id, session.session_id);
+    // To its end: whoever is let in is asked about once more.
+    to_the_end(async move { panels::look_at_lines(&state, device, place, &sheet, has).await })
+        .await
+        .map(Json)
+}
+
+/// `DELETE` there: you turned away from it.
+pub async fn leave_panel_lines(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path((channel, installation, panel, sheet)): Path<(String, String, String, String)>,
+) -> Result<StatusCode, AppError> {
+    speaks_live_lines(features)?;
+    let place = place(&channel, &installation, panel)?;
+    panels::leave_lines(&state, session.session_id, place, &sheet);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT` there: who may look at it.
+pub async fn open_panel_lines(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path((channel, installation, panel, sheet)): Path<(String, String, String, String)>,
+    body: Result<Json<OpenLinesRequest>, JsonRejection>,
+) -> Result<Json<PanelDto>, AppError> {
+    speaks_live_lines(features)?;
+    let place = place(&channel, &installation, panel)?;
+    let Json(req) = body.map_err(json_error)?;
+    let actor = session.user.id;
+    state.limit_change(actor)?;
+    to_the_end(async move { panels::open_lines(&state, actor, place, &sheet, req).await })
+        .await
+        .map(Json)
+}
+
+fn speaks_live_lines(features: ClientFeatures) -> Result<(), AppError> {
+    match features.live_lines {
+        true => Ok(()),
+        false => Err(AppError::UnknownEndpoint),
+    }
 }
 
 /// `PATCH /v1/channels/{id}/panels/{installation}/{panel_id}`: show everyone what you try.

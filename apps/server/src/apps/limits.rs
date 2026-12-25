@@ -37,6 +37,12 @@ pub struct Budget {
     pub panel_change_every: Duration,
     /// What a day's changed pages weigh together, in bytes.
     pub panel_bytes_per_day: u32,
+    /// Times a second it sends live lines, to all sheets together; refused ones too.
+    pub lines_per_second: u32,
+    /// Times a second it sends some to any one sheet that somebody looks at.
+    pub sheet_lines_per_second: u32,
+    /// What a day's live lines weigh together, in bytes.
+    pub line_bytes_per_day: u32,
 }
 
 impl Default for Budget {
@@ -54,6 +60,9 @@ impl Default for Budget {
             panel_changes_per_minute: 20,
             panel_change_every: Duration::from_secs(2),
             panel_bytes_per_day: 50_000_000,
+            lines_per_second: 8,
+            sheet_lines_per_second: 2,
+            line_bytes_per_day: 200_000_000,
         }
     }
 }
@@ -111,6 +120,10 @@ pub enum Use {
     Panel,
     /// Changing a panel's page to one of so many bytes.
     PanelChange(u32),
+    /// Sending live lines, whatever becomes of them.
+    Lines,
+    /// Those for a sheet that somebody looks at: a number for the sheet, and their bytes.
+    SheetLines(u64, u32),
 }
 
 /// A request over a limit: when to try again, and which limit it was, in words.
@@ -131,6 +144,9 @@ enum Counter {
     Panel,
     PanelChanges,
     PanelBytes,
+    Lines,
+    SheetLines(u64),
+    LineBytes,
 }
 
 /// What one window has counted, oldest first.
@@ -207,11 +223,11 @@ impl BotLimiter {
         now: Instant,
     ) -> Result<(), Refused> {
         let weight = match what {
-            Use::PanelChange(bytes) => u64::from(bytes),
+            Use::PanelChange(bytes) | Use::SheetLines(_, bytes) => u64::from(bytes),
             _ => 1,
         };
         let weight = |counter| match counter {
-            Counter::PanelBytes => weight,
+            Counter::PanelBytes | Counter::LineBytes => weight,
             _ => 1,
         };
         let windows: Vec<(Counter, u32, Duration, &'static str)> = match what {
@@ -233,6 +249,26 @@ impl BotLimiter {
                     budget.panel_bytes_per_day,
                     DAY,
                     "bytes of panels a day",
+                ),
+            ],
+            Use::Lines => vec![(
+                Counter::Lines,
+                budget.lines_per_second,
+                SECOND,
+                "times a second of sending lines",
+            )],
+            Use::SheetLines(sheet, _) => vec![
+                (
+                    Counter::SheetLines(sheet),
+                    budget.sheet_lines_per_second,
+                    SECOND,
+                    "times a second of sending lines to one sheet",
+                ),
+                (
+                    Counter::LineBytes,
+                    budget.line_bytes_per_day,
+                    DAY,
+                    "bytes of lines a day",
                 ),
             ],
             Use::Read => vec![(
@@ -344,8 +380,8 @@ fn span(counter: Counter) -> Duration {
         | Counter::FailedAcks
         | Counter::Panel
         | Counter::PanelChanges => MINUTE,
-        Counter::WritesDay | Counter::PanelBytes => DAY,
-        Counter::Channel(_) => SECOND,
+        Counter::WritesDay | Counter::PanelBytes | Counter::LineBytes => DAY,
+        Counter::Channel(_) | Counter::Lines | Counter::SheetLines(_) => SECOND,
     }
 }
 
@@ -546,6 +582,33 @@ mod tests {
         assert_eq!(r.limit, "panel changes a minute");
         assert!(l.take(i, own, Use::Panel, later).is_ok(), "counted apart");
         assert!(l.take(i, own, Use::PanelChange(60), t + DAY).is_ok());
+    }
+
+    #[test]
+    fn live_lines_are_counted_by_the_bot_the_sheet_and_the_day() {
+        let l = BotLimiter::default();
+        let i = InstallationId::new();
+        let t = Instant::now();
+        let own = Budget {
+            line_bytes_per_day: 100,
+            ..Budget::default()
+        };
+        for _ in 0..8 {
+            assert!(l.take(i, own, Use::Lines, t).is_ok());
+        }
+        assert!(l.take(i, own, Use::Lines, t).is_err());
+        assert!(l.take(i, own, Use::Lines, t + SECOND).is_ok());
+        for _ in 0..2 {
+            assert!(l.take(i, own, Use::SheetLines(1, 20), t).is_ok());
+        }
+        let r = l.take(i, own, Use::SheetLines(1, 20), t).unwrap_err();
+        assert_eq!(r.limit, "times a second of sending lines to one sheet");
+        assert!(l.take(i, own, Use::SheetLines(2, 60), t).is_ok());
+        let later = t + 60 * MINUTE;
+        let r = l.take(i, own, Use::SheetLines(1, 1), later).unwrap_err();
+        assert_eq!(r.limit, "bytes of lines a day");
+        assert!(l.take(i, own, Use::PanelChange(1), later).is_ok(), "apart");
+        assert!(l.take(i, own, Use::SheetLines(1, 100), t + DAY).is_ok());
     }
 
     #[test]

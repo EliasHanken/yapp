@@ -28,5 +28,7 @@ Then, in a channel: Details, Panels, Add a panel, **Mission control**.
 a station for the band", "it should fly for two minutes". The stations are the list at the top of
 `flight.rs` and the flight is the table under it.
 
-A bot's panels get 18 new pages a minute in all, so a flight has a slower page the higher it is
+The count is one page: it says when it began and when it ends (`Row::runs`), and everyone's app
+counts down by itself. The flight can't do that, since somebody may press at any moment. A bot's
+panels get 18 new pages a minute in all, so a flight has a slower page the higher it is
 (`Flight::next_page`).

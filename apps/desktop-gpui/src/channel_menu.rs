@@ -13,6 +13,8 @@
 //! room ends instead, for its maker and moderators.
 
 pub(crate) mod opening;
+#[cfg(test)]
+mod shell_tests;
 
 use std::time::Duration;
 
@@ -188,6 +190,8 @@ pub(crate) struct ChannelFacts {
     pub linkable: bool,
     /// What you may do with it as a temporary room, if it is one.
     pub room: Option<RoomPowers>,
+    /// You may set its slow mode, on a server that has it.
+    pub slows: bool,
     /// You may add a bot's panel to it.
     pub panels: bool,
     /// You may see who is kept out of it (`crate::keeping_out`).
@@ -229,9 +233,10 @@ pub(crate) fn channel_actions(f: &ChannelFacts) -> Vec<ChannelAction> {
     if f.linkable {
         rows.push(CopyLink);
     }
-    if f.room
-        .map_or(f.standing.may(Power::ManageChannels), |r| r.rename)
-    {
+    // Those who only set its slow mode find just that there. On a room the row says Rename,
+    // so it's for those who may.
+    let edits = f.standing.may(Power::ManageChannels) || f.slows;
+    if f.room.map_or(edits, |r| r.rename) {
         rows.push(Edit);
     }
     if f.panels {
@@ -468,6 +473,7 @@ mod tests {
             bell: false,
             linkable: true,
             room: None,
+            slows: false,
             panels: false,
             kept_out: false,
             arrange: None,
@@ -535,6 +541,30 @@ mod tests {
                 "{role:?}"
             );
         }
+    }
+
+    #[test]
+    fn someone_who_only_sets_the_slow_mode_edits_a_channel_but_not_a_room() {
+        let slows = |f| ChannelFacts { slows: true, ..f };
+        let moderator = text(Role::Moderator, ChannelKind::Public);
+        assert_eq!(
+            channel_actions(&slows(moderator)),
+            [Mute, NotifyAbout, CopyLink, Edit]
+        );
+        let lounge = voice(Role::Moderator, Seat::Here);
+        assert_eq!(
+            channel_actions(&slows(lounge.clone())),
+            [LeaveVoice, RoomBell, CopyLink, Edit]
+        );
+        let room = ChannelFacts {
+            room: Some(RoomPowers::of(false, lounge.standing)),
+            ..slows(lounge)
+        };
+        assert_eq!(
+            channel_actions(&room),
+            [LeaveVoice, RoomBell, CopyLink, EndRoom],
+            "Rename the room would be a promise it can't keep"
+        );
     }
 
     #[test]

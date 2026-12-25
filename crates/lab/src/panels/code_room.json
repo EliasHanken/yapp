@@ -1,0 +1,85 @@
+[
+  {
+    "type": "rows",
+    "rows": [
+      {
+        "id": "change",
+        "icon": "tool",
+        "title": "Save the world before stopping",
+        "note": "Change 218, by Bo. 3 files",
+        "tone": "bad",
+        "value": "1 test failed",
+        "value_note": "41 of 42 passed"
+      },
+      {
+        "id": "look",
+        "icon": "people",
+        "title": "Who looks at it",
+        "tone": "unsure",
+        "value": "Nobody yet",
+        "button": {"custom_id": "look", "label": "I’ll look", "style": "primary"}
+      }
+    ]
+  },
+  {
+    "type": "lines",
+    "sheets": [
+      {
+        "id": "server",
+        "title": "server.rs",
+        "lines": [
+          {"n": 38, "text": [["impl", "purple"], " ", ["Server", "teal"], " {"]},
+          {"n": 39, "text": ["    ", ["/// Ends the evening for everyone.", "soft"]]},
+          {"n": 40, "text": ["    ", ["pub fn", "purple"], " ", ["stop", "blue"], "(&", ["mut", "purple"], " self) {"], "mark": "removed"},
+          {"n": 41, "text": ["        self.players.", ["clear", "blue"], "();"], "mark": "removed"},
+          {
+            "n": 40,
+            "text": ["    ", ["pub fn", "purple"], " ", ["stop", "blue"], "(&", ["mut", "purple"], " self) -> ", ["Result", "teal"], "<()> {"],
+            "mark": "added"
+          },
+          {"n": 41, "text": ["        ", ["// Save first: a stop must never cost a roof.", "soft"]], "mark": "added"},
+          {"n": 42, "text": ["        self.world.", ["save", "blue"], "()?;"], "mark": "added"},
+          {"n": 43, "text": ["        self.players.", ["clear", "blue"], "();"], "mark": "added"},
+          {"n": 44, "text": ["        self.", ["note", "blue"], "(", ["\"Stopping the server\"", "green"], ");"]},
+          {"n": 45, "text": ["        ", ["Ok", "teal"], "(())"], "mark": "added"},
+          {"n": 46, "text": "    }"},
+          {"n": 47, "text": "}"}
+        ]
+      },
+      {
+        "id": "compose",
+        "title": "compose.yml",
+        "lines": [
+          {"n": 1, "text": [["services", "blue"], ":"]},
+          {"n": 2, "text": ["  ", ["minecraft", "blue"], ":"]},
+          {"n": 3, "text": ["    ", ["image", "blue"], ": ", ["minecraft:1.21", "green"]]},
+          {"n": 4, "text": ["    ", ["memory", "blue"], ": ", ["4g", "yellow"], "              ", ["# this was too little", "soft"]], "mark": "here"},
+          {"n": 5, "text": ["    ", ["restart", "blue"], ": ", ["unless-stopped", "green"]]},
+          {"n": 6, "text": ["    ", ["ports", "blue"], ": [", ["25565", "yellow"], "]"]},
+          {"n": 7, "text": ["    ", ["environment", "blue"], ":"]},
+          {"n": 8, "text": ["      ", ["MAX_PLAYERS", "blue"], ": ", ["8", "yellow"]]},
+          {"n": 9, "text": ["      ", ["MAIL_PASSWORD", "blue"], ": ", ["hidden", "soft"]]}
+        ]
+      },
+      {
+        "id": "broke",
+        "title": "What broke",
+        "lines": [
+          {"text": [["$ cargo test", "strong"]]},
+          "   Compiling northside v0.4.0",
+          "    Finished in 41 s",
+          {"text": ["test saves_before_stopping ... ", ["ok", "green"]]},
+          {"text": ["test counts_players ... ", ["ok", "green"]]},
+          {"text": ["test a_full_disk_is_told ... ", ["FAILED", "red"]], "mark": "bad"},
+          "",
+          {"text": [["thread", "red"], " panicked at src/disk.rs:57"]},
+          {"text": ["  left:  ", ["\"Saved\"", "yellow"]]},
+          {"text": ["  right: ", ["\"The disk is full\"", "yellow"]]},
+          "",
+          {"text": ["41 passed, ", ["1 failed", "red"]]}
+        ]
+      }
+    ]
+  },
+  {"type": "button", "custom_id": "again", "label": "Run the tests again", "style": "secondary"}
+]

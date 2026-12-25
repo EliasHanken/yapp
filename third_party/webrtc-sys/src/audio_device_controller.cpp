@@ -250,6 +250,14 @@ bool AudioDeviceController::adm_recording_enabled() const {
   return adm_proxy_->recording_enabled();
 }
 
+void AudioDeviceController::set_adm_recording_silent(bool silent) const {
+  adm_proxy_->set_recording_silent(silent);
+}
+
+bool AudioDeviceController::adm_recording_silent() const {
+  return adm_proxy_->recording_silent();
+}
+
 void AudioDeviceController::set_adm_playout_enabled(bool enabled) const {
   adm_proxy_->set_playout_enabled(enabled);
 }

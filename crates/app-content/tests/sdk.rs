@@ -10,8 +10,9 @@ use proptest::option;
 use proptest::prelude::*;
 use time::OffsetDateTime;
 use yapp_app_content::page;
-use yapp_bot::types::{ChannelId, PageProblem, RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row};
+use yapp_app_content::tree::MAX_PROBLEMS;
+use yapp_bot::types::{ChannelId, Ink, LineMark, PageProblem, RowIcon, RowTone, UserId};
+use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 
 fn servers(page: &PanelPage) -> Vec<PageProblem> {
     let body = serde_json::to_value(page.clone().into_request()).unwrap();
@@ -20,6 +21,14 @@ fn servers(page: &PanelPage) -> Vec<PageProblem> {
 
 fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
     let (mut sdks, mut servers) = (page.problems(), servers(page));
+    // Of more than can be told the server leaves out how long the page holds, which it reads
+    // last.
+    if sdks.len() == MAX_PROBLEMS && servers.len() == MAX_PROBLEMS {
+        for problems in [&mut sdks, &mut servers] {
+            problems.retain(|p| p.at != "fresh_for");
+            problems.truncate(MAX_PROBLEMS - 1);
+        }
+    }
     // A block whose numbers can't be read weighs nothing for the server, which refuses the
     // page for them. The SDK tells of its weight too.
     let unread = |p: &PageProblem| p.at != "fresh_for" && p.what.contains("a whole number");
@@ -44,9 +53,15 @@ enum Part {
     People(String, usize),
     Channel,
     Divider,
-    Row(MadeRow),
+    Row(Box<MadeRow>),
+    Chart(MadeChart),
     Button(String, String),
+    /// Each sheet's id, its title, and its lines.
+    Lines(Vec<(String, String, Vec<MadeLine>)>),
 }
+
+/// Its words, some more in a colour, its number, and as often as it's there.
+type MadeLine = (String, Option<String>, Option<u32>, usize);
 
 #[derive(Debug, Clone)]
 struct MadeRow {
@@ -58,9 +73,40 @@ struct MadeRow {
     value_note: Option<String>,
     at: Option<OffsetDateTime>,
     bar: Option<u64>,
+    runs: Option<(OffsetDateTime, OffsetDateTime)>,
     person: bool,
     /// Its name, its label, and for how many it's on.
     button: Option<(String, String, usize)>,
+}
+
+#[derive(Debug, Clone)]
+struct MadeChart {
+    label: String,
+    unit: Option<String>,
+    from: OffsetDateTime,
+    every: u64,
+    ends: (Option<f64>, Option<f64>),
+    limit: Option<(f64, String)>,
+    /// Their names, and how many numbers each has.
+    series: Vec<(String, usize)>,
+    number: f64,
+}
+
+impl MadeChart {
+    fn build(self) -> Chart {
+        let mut chart = Chart::bars(self.label, self.from, Duration::from_secs(self.every));
+        chart = chart.low(self.ends.0).high(self.ends.1);
+        if let Some(unit) = self.unit {
+            chart = chart.unit(unit);
+        }
+        if let Some((at, label)) = self.limit {
+            chart = chart.limit(at, label);
+        }
+        self.series.into_iter().fold(chart, |chart, (name, n)| {
+            let values = (0..n).map(|i| (i % 5 != 1).then_some(self.number));
+            chart.series(name, values)
+        })
+    }
 }
 
 fn people(n: usize) -> Vec<UserId> {
@@ -87,6 +133,9 @@ impl MadeRow {
         if let Some(bar) = self.bar {
             row = row.bar(bar, 100);
         }
+        if let Some((from, until)) = self.runs {
+            row = row.runs(from, until);
+        }
         if self.person {
             row = row.person(UserId::new());
         }
@@ -111,12 +160,28 @@ fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
             Part::Channel => page.channel(ChannelId::new()),
             Part::Divider => page.divider(),
             Part::Row(row) => page.row(row.build()),
+            Part::Chart(chart) => page.chart(chart.build()),
             Part::Button(id, label) => page.button(id, label),
+            Part::Lines(sheets) => page.lines(sheets.into_iter().map(sheet)),
         });
     match fresh_for {
         Some(seconds) => page.fresh_for(Duration::from_secs(seconds.into())),
         None => page,
     }
+}
+
+fn sheet((id, title, lines): (String, String, Vec<MadeLine>)) -> Sheet {
+    let line = |(text, more, n, times): MadeLine| {
+        let mut line = Line::new(text).mark(LineMark::Bad);
+        if let Some(more) = more {
+            line = line.ink(more, Ink::Red);
+        }
+        if let Some(n) = n {
+            line = line.number(n);
+        }
+        std::iter::repeat_n(line, times)
+    };
+    Sheet::new(id, title).lines(lines.into_iter().flat_map(line))
 }
 
 /// Words as bots send them: short, long, empty, on many lines, or with something hidden.
@@ -149,6 +214,13 @@ fn moment() -> impl Strategy<Value = OffsetDateTime> {
     .prop_map(|at| OffsetDateTime::from_unix_timestamp(at).unwrap())
 }
 
+/// From when to when something goes on: often near a year, or not after it began.
+fn runs() -> impl Strategy<Value = (OffsetDateTime, OffsetDateTime)> {
+    const YEAR: i64 = 31_536_000;
+    let long = prop_oneof![4 => 1..YEAR, 1 => -2..3_i64, 1 => YEAR - 2..YEAR + 3];
+    (moment(), long).prop_map(|(from, long)| (from, from + time::Duration::seconds(long)))
+}
+
 fn row() -> impl Strategy<Value = MadeRow> {
     let texts = (
         option::of(words()),
@@ -161,10 +233,11 @@ fn row() -> impl Strategy<Value = MadeRow> {
     let rest = (
         option::of(moment()),
         option::of(0..200_u64),
+        option::of(runs()),
         any::<bool>(),
         button,
     );
-    (name(), texts, rest).prop_map(|(id, texts, (at, bar, person, button))| {
+    (name(), texts, rest).prop_map(|(id, texts, (at, bar, runs, person, button))| {
         let (lead, title, note, value, value_note) = texts;
         MadeRow {
             id,
@@ -175,10 +248,58 @@ fn row() -> impl Strategy<Value = MadeRow> {
             value_note,
             at,
             bar,
+            runs,
             person,
             button,
         }
     })
+}
+
+fn line() -> impl Strategy<Value = MadeLine> {
+    let number = prop_oneof![8 => 0..200_u32, 1 => 9_999_990..10_000_010_u32];
+    let times = prop_oneof![8 => 1..4_usize, 1 => 60..90_usize];
+    (words(), option::of(words()), option::of(number), times)
+}
+
+fn lines() -> impl Strategy<Value = Part> {
+    let sheet = || (name(), words(), vec(line(), 0..5));
+    prop_oneof![8 => vec(sheet(), 1..4), 1 => vec(sheet(), 7..10)].prop_map(Part::Lines)
+}
+
+/// Around what may be shown: numbers near the largest and the smallest, too few and too many of
+/// them, and a last one past the years there are.
+fn chart() -> impl Strategy<Value = MadeChart> {
+    let number = || {
+        prop_oneof![
+            8 => -100.0..100.0_f64,
+            1 => Just(1e12),
+            1 => Just(-1.5e12),
+            1 => prop_oneof![Just(0.0), Just(5e-324), Just(-1e-301), Just(1e-300)],
+        ]
+    };
+    let every = prop_oneof![8 => 1..90_000_u64, 1 => Just(0), 1 => 31_535_999..31_536_002_u64];
+    let count = prop_oneof![1 => 0..3_usize, 1 => 119..122_usize];
+    let series = (vec((words(), Just(0)), 0..5), vec(count, 5), any::<bool>());
+    let series = series.prop_map(|(names, counts, same)| {
+        let counts = counts.iter().map(|n| if same { counts[0] } else { *n });
+        let named = names.into_iter().zip(counts.collect::<Vec<_>>());
+        named.map(|((name, _), n)| (name, n)).collect()
+    });
+    let ends = (option::of(number()), option::of(number()));
+    let limit = option::of((number(), words()));
+    let words = (words(), option::of(words()));
+    (words, moment(), every, ends, limit, series, number()).prop_map(
+        |((label, unit), from, every, ends, limit, series, number)| MadeChart {
+            label,
+            unit,
+            from,
+            every,
+            ends,
+            limit,
+            series,
+            number,
+        },
+    )
 }
 
 fn part() -> impl Strategy<Value = Part> {
@@ -193,8 +314,10 @@ fn part() -> impl Strategy<Value = Part> {
         1 => (words(), 0..60_usize).prop_map(|(l, n)| Part::People(l, n)),
         1 => Just(Part::Channel),
         1 => Just(Part::Divider),
-        6 => row().prop_map(Part::Row),
+        6 => row().prop_map(|row| Part::Row(Box::new(row))),
+        3 => chart().prop_map(Part::Chart),
         2 => (name(), words()).prop_map(|(id, l)| Part::Button(id, l)),
+        3 => lines(),
     ]
 }
 
@@ -240,6 +363,27 @@ fn both_allow_the_same_number_of_buttons() {
     assert!(!refused.is_empty() && refused.len() < 15, "{refused:?}");
 }
 
+/// Around the most charts a page may have, some of them with steps that can't be read.
+#[test]
+fn both_allow_the_same_number_of_charts() {
+    let chart = |every: u64| {
+        let from = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        Chart::line("Soil", from, Duration::from_secs(every)).series("Bed 1", [1, 2])
+    };
+    let mut refused = Vec::new();
+    for n in 7..=10_usize {
+        for unread in [None, Some(0), Some(n - 1)] {
+            let charts = (0..n).map(|i| chart(if Some(i) == unread { 0 } else { 60 }));
+            let page = charts.fold(PanelPage::new(), PanelPage::chart);
+            both_say_the_same(&page).unwrap();
+            if page.problems().iter().any(|p| p.what.contains("8 charts")) {
+                refused.push((n, unread));
+            }
+        }
+    }
+    assert_eq!(refused.len(), 4, "{refused:?}");
+}
+
 /// A page with everything on it, and nothing wrong.
 #[test]
 fn a_good_page_of_the_sdk_is_taken_as_it_is() {
@@ -269,7 +413,33 @@ fn a_good_page_of_the_sdk_is_taken_as_it_is() {
                 .at(OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap())
                 .tone(RowTone::Good)
                 .bar(3, 4)
+                .runs(
+                    OffsetDateTime::from_unix_timestamp(1_799_990_000).unwrap(),
+                    OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+                )
                 .toggle("in", "Ride along", [ada]),
+        )
+        .lines([
+            Sheet::new("code", "server.rs")
+                .line(
+                    Line::new("let seats = 8;")
+                        .number(41)
+                        .mark(LineMark::Removed),
+                )
+                .line(Line::default().ink("let", Ink::Purple).text(" seats = 10;")),
+            Sheet::new("log", "Game log").line(Line::from_ansi("\u{1b}[32mready\u{1b}[0m")),
+        ])
+        .chart(
+            Chart::bars(
+                "Who came",
+                OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+                Duration::from_secs(604_800),
+            )
+            .unit("people")
+            .low(0)
+            .high(15)
+            .limit(9.5, "Enough")
+            .series("Thursdays", [Some(8), None, Some(12)]),
         )
         .primary("in", "I'm in")
         .button("out", "I can't")

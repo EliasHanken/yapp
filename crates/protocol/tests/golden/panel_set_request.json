@@ -40,9 +40,44 @@
           "id": "pitch",
           "title": "Pitch",
           "tone": "unsure"
+        },
+        {
+          "bar": 50,
+          "id": "print",
+          "runs": {
+            "from": "2026-12-24T18:00:00Z",
+            "until": "2026-12-24T22:30:00Z"
+          },
+          "title": "Dragon, left wing",
+          "tone": "busy"
         }
       ],
       "type": "rows"
+    },
+    {
+      "every_seconds": 1200,
+      "from": "2026-12-24T17:00:00Z",
+      "high": 4,
+      "label": "Memory",
+      "limit": {
+        "at": 3.8,
+        "label": "Nearly full"
+      },
+      "low": 0,
+      "series": [
+        {
+          "name": "Server",
+          "values": [
+            1.2,
+            null,
+            0,
+            3
+          ]
+        }
+      ],
+      "shape": "bars",
+      "type": "chart",
+      "unit": "GB"
     }
   ],
   "fresh_for": 180

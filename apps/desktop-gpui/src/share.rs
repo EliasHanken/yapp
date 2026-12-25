@@ -338,26 +338,6 @@ impl Shell {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line),
                 )
-                // Your own share's tile, hidden, comes back from here.
-                .when(
-                    crate::watching::can_show_yours(
-                        &self.client.screen_share(),
-                        self.your_share_hidden,
-                    ),
-                    |row| {
-                        row.child(
-                            icon_button(
-                                "sharing-show-yours",
-                                Icon::ShowYourShare,
-                                "Show your share on the stage",
-                                &t,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.hide_your_share(false, cx)),
-                            ),
-                        )
-                    },
-                )
                 .children(sound.map(|sound| self.render_sound_switch(&sound, cx)))
                 .children(stop.map(|stop| {
                     div()
@@ -438,7 +418,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 
 #[cfg(test)]
 mod tests {

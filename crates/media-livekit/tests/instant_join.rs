@@ -50,7 +50,7 @@ use support::onset::{Bursts, Summary};
 use support::{Ear, LiveKitEnv, PW, Stack, eventually, livekit, relay};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use url::Url;
-use yapp_client_core::call::{CallState, CameraView, TileSize};
+use yapp_client_core::call::{CallState, CameraView, TileSize, TileSizes};
 use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState, NoiseSuppression};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, UserId};
 use yapp_media_livekit::capture::TestCamera;
@@ -334,10 +334,10 @@ async fn bobs_app() {
     let ear = Ear::new();
     let client = sign_in("bob", origin.parse().unwrap(), home.as_ref(), &ear).await;
     assert_eq!(client.connection(), ConnectionState::Online);
-    client.show_cameras(CameraView::Tiles(TileSize {
+    client.show_cameras(CameraView::Tiles(TileSizes::all(TileSize {
         width: 320,
         height: 180,
-    }));
+    })));
     tokio::time::sleep(OPEN_FOR).await;
     for _ in 0..JOINS {
         let clicked = Instant::now();

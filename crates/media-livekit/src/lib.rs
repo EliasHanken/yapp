@@ -52,7 +52,9 @@
 //! this device, before the media server hears of it. It keeps the track published.
 //! libwebrtc (LiveKit's fork) then also stops capturing once every track it sends is
 //! muted, which should turn the OS's "microphone in use" indicator off while muted, at
-//! the cost of restarting capture on unmute. Not yet seen on a real Mac. Why not
+//! the cost of restarting capture on unmute. While it sends another sound, as your share's,
+//! it goes on capturing: then from no microphone, as the device is closed unless a
+//! microphone track is open (`call/microphone.rs`). Not yet seen on a real Mac. Why not
 //! unpublish instead, and per-person volume (not in the SDK): see "Microphone indicator"
 //! and "Per-person volume" in docs/research/livekit-spike.md.
 //!
@@ -76,7 +78,9 @@
 //!
 //! A shared terminal's text ([`packets`]) goes as data, to the people it's addressed to.
 
+mod announcing;
 mod arriving;
+mod asides;
 mod awake;
 mod call;
 mod camera;
@@ -104,6 +108,7 @@ mod signalling;
 pub mod soundboard;
 mod stats;
 mod taking_out;
+mod unheard;
 pub mod videos;
 
 use std::fmt;

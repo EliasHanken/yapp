@@ -16,7 +16,8 @@ use webview2_com::{
 };
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
@@ -34,10 +35,13 @@ use windows::Win32::{
 };
 use windows_core::Interface;
 use winit::event_loop::EventLoop;
+use winit::window::Window;
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use yapp_web_game::link::inside::{PictureId, Place};
 use yapp_web_game::link::{End, StoreId};
 
-use super::{CLOSING, TellWindow, patiently, settings};
+use super::{CLOSING, Posts, TellWindow, patiently, settings};
+use crate::hands::Give;
 use crate::kept::Folder;
 use crate::window::{Event, Limits};
 
@@ -57,8 +61,65 @@ pub fn fits_here() -> Result<(), (End, String)> {
 
 pub fn prepare(_limits: Limits) {}
 
-pub fn event_loop(_limits: Limits) -> EventLoop<Event> {
+/// How much memory this computer has.
+pub fn memory_here() -> Option<u64> {
+    let mut all = PERFORMANCE_INFORMATION::default();
+    let length = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // Safety: the structure's true length is passed.
+    unsafe { GetPerformanceInfo(&raw mut all, length) }.ok()?;
+    Some(all.PhysicalTotal as u64 * all.PageSize as u64)
+}
+
+pub fn event_loop(_limits: Limits, _inside: bool) -> EventLoop<Event> {
     EventLoop::with_user_event().build().expect("an event loop")
+}
+
+/// The taskbar shows every window by itself.
+pub fn in_dock(_shown: bool) {}
+
+/// Whether a game can be inside the app here. It can't yet: nobody has tried how one program's
+/// WebView2 would show in another's window.
+pub fn fits_inside(_limits: Limits) -> Result<(), String> {
+    Err("not on Windows yet".into())
+}
+
+/// A game inside the app: there is none.
+pub enum Inside {}
+
+impl Inside {
+    pub fn enter(
+        _locks: &Locks,
+        _frame: &Window,
+        _place: Place,
+        _seen: bool,
+        limits: Limits,
+    ) -> Result<Inside, String> {
+        fits_inside(limits).and(Err("not on Windows yet".into()))
+    }
+
+    pub fn leave(self, _frame: &Window) {
+        match self {}
+    }
+
+    pub fn picture(&self) -> Option<PictureId> {
+        match *self {}
+    }
+
+    pub fn place(&self, _place: Place) {
+        match *self {}
+    }
+
+    pub fn shown(&self, _shown: bool) {
+        match *self {}
+    }
+
+    pub fn keys(&self, _has: bool) {
+        match *self {}
+    }
+
+    pub fn give(&self, _give: &Give) {
+        match *self {}
+    }
 }
 
 /// What a game keeps: a folder with all that WebView2 needs for this game alone.
@@ -134,7 +195,13 @@ pub struct Locks {
 
 impl Locks {
     /// Puts the locks on, then says [`Event::Locked`]. Nothing may be loaded before that.
-    pub fn new(view: &Rc<WebView>, _limits: Limits, tell: TellWindow) -> Result<Self, String> {
+    /// No page talks here yet: it has no `yapp`, and web messages stay off.
+    pub fn new(
+        view: &Rc<WebView>,
+        _limits: Limits,
+        tell: TellWindow,
+        _posted: Posts,
+    ) -> Result<Self, String> {
         let this = Self { view: view.clone() };
         this.lock(&tell).map_err(|e| e.to_string())?;
         tell(Event::Locked);
@@ -206,14 +273,31 @@ impl Locks {
         let _ = self.view.evaluate_script_with_callback(script, then);
     }
 
-    /// No sound from here on.
-    pub fn mute(&self) {
+    /// Whether it makes a sound from here on.
+    pub fn mute(&self, silent: bool) {
         // Safety: COM calls on the thread that made the web view.
         let _ = unsafe {
             let web = self.view.webview().cast::<ICoreWebView2_8>();
-            web.and_then(|web| web.SetIsMuted(true))
+            web.and_then(|web| web.SetIsMuted(silent))
         };
     }
+
+    pub fn fills_the_screen(&self) -> bool {
+        false
+    }
+
+    pub fn forget_the_screen(&self) {}
+
+    /// The question about a page that doesn't answer isn't asked in this window yet: the app
+    /// hears of it, and the keys that close a window work as always.
+    pub fn ask_busy(&self, _asks: bool) {}
+
+    pub fn keys_to_the_question(&self) -> bool {
+        false
+    }
+
+    /// The window is there as it opened: none was ever out of sight, inside the app.
+    pub fn show_unasked(&self) {}
 
     /// Calls back once all the page saved is with the browser. That writes it before it goes:
     /// it isn't ended with this program, but closes by itself, and keeps the folder until then.
@@ -278,7 +362,7 @@ impl Locks {
     /// Nothing here counts them; trial/lookups.py watches the network instead.
     #[cfg(feature = "trial")]
     pub fn early_lookups(&self, _: impl Fn(usize) + 'static) {
-        crate::line("trial early-lookups unknown");
+        crate::trial::line("trial early-lookups unknown");
     }
 
     /// What the button that closes the window sends.
@@ -305,7 +389,7 @@ impl Locks {
             settings.and_then(|s| s.AreDefaultContextMenusEnabled(&mut opens))
         };
         if asked.is_err() || opens.as_bool() {
-            crate::line("trial menu-opened");
+            crate::trial::line("trial menu-opened");
         }
     }
 

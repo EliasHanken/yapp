@@ -6,7 +6,7 @@ use yapp_client_core::ClientError;
 use yapp_domain::Power;
 
 use super::setup::keep;
-use super::{RunPanel, event_settings, peace, room_settings, welcome_editor};
+use super::{RunPanel, event_settings, game_settings, peace, room_settings, welcome_editor};
 use crate::remote::Remote;
 
 /// Have `section` if you `may`: one that's there already keeps what it shows.
@@ -75,6 +75,11 @@ impl RunPanel {
             let (rt, client) = (rt.clone(), client.clone());
             cx.new(|cx| event_settings::EventSettings::new(rt, client, theme, ws, cx))
         });
+        let games = settings && client.server_has_games_together();
+        keep(&mut self.game_settings, games, || {
+            let (rt, client) = (rt.clone(), client.clone());
+            cx.new(|_| game_settings::GameSettings::new(rt, client, theme, ws))
+        });
         let rooms = settings && client.server_has_rooms();
         keep(&mut self.room_settings, rooms, || {
             cx.new(|cx| room_settings::RoomSettings::new(rt, client, theme, ws, cx))
@@ -112,6 +117,7 @@ pub(crate) mod tests {
                 everyone_makes_events: false,
                 everyone_moves: false,
                 link_cards_off: false,
+                games_off: false,
                 kept_out: Vec::new(),
                 sections: Vec::new(),
                 tone: Default::default(),

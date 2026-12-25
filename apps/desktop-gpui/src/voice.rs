@@ -174,6 +174,24 @@ pub(crate) fn signal(quality: CallQuality) -> Signal {
     Signal { bars, label, tone }
 }
 
+/// A signal's three bars, the last of them `high`, those that are out in `out`: for a row
+/// with its children at the end.
+pub(crate) fn signal_bars(
+    s: Signal,
+    high: f32,
+    out: gpui::Hsla,
+    c: &crate::theme::ThemeColors,
+) -> impl Iterator<Item = Div> {
+    let on = tone_color(s.tone, c);
+    (1..=3u8).map(move |n| {
+        div()
+            .w(px((high * 3.0 / 13.0).max(2.0)))
+            .h(px(high * (4.0 + 3.0 * f32::from(n)) / 13.0))
+            .rounded(px(1.0))
+            .bg(if n <= s.bars { on } else { out })
+    })
+}
+
 /// What the voice bar says when the server never heard your mute or deafen.
 fn out_of_step_line(choice: VoiceChoice) -> &'static str {
     match choice.self_deaf {
@@ -400,7 +418,12 @@ impl Shell {
         let face = self.lit_faces.note(Face::InRoom(state.user_id), face);
         // Room for the ring outside the picture, so a lit ring keeps to its own row.
         let picture = div().m(px(3.0)).child(face);
+        let plays = self.played_by(state.user_id);
         let label = self.describe_in_voice(&person.display_name, state, speaking);
+        let label = match &plays {
+            Some(plays) => format!("{label}, {plays}"),
+            None => label,
+        };
         let marker = mute_mark(state);
         let marker_color = match state.muted_by_staff {
             true => c.warning,
@@ -468,6 +491,7 @@ impl Shell {
                 d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(plays.map(|_| crate::games::signs::sign(13.0, &t)))
             .children(self.played_sign("list", person.id))
             .children(self.volume_sign("list", person.id, 13.0))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))
@@ -689,14 +713,7 @@ impl Shell {
     fn render_signal(&self, s: Signal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let on = tone_color(s.tone, &c);
-        let bars = (1..=3u8).map(move |n| {
-            div()
-                .w(px(3.0))
-                .h(px(4.0 + 3.0 * f32::from(n)))
-                .rounded(px(1.0))
-                .bg(if n <= s.bars { on } else { c.line })
-        });
+        let bars = signal_bars(s, 13.0, c.line, &c);
         let open = self.call_details.is_open();
         div()
             .relative()

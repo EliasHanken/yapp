@@ -126,3 +126,27 @@ by = "odette"
 text = "The soup is lentil. There's more than we need, so bring a jar."
 answers = [{ by = "caspian", text = "Is a small bucket a jar?" }]
 react = { wilma = "🥣", noor = "🥣" }
+
+[[scenes]]
+story = "northside"
+in = "general"
+by = "kim"
+text = "Found my pick. It was in the bass."
+answers = [{ by = "sam", text = "Is it plugged in?" }]
+react = { robin = "🎸" }
+
+[[scenes]]
+story = "northside"
+in = "server-room"
+by = "robin"
+text = "The roof has a hole again. I didn't leave a hole."
+answers = [{ by = "bo", text = "That's a window now." }]
+react = { ada = "😂" }
+
+[[scenes]]
+story = "northside"
+in = "harbor"
+by = "tove"
+text = "Somebody ordered nine green mugs. We don't make green mugs."
+answers = [{ by = "ada", text = "We do now, I think." }]
+react = { bo = "🟢" }

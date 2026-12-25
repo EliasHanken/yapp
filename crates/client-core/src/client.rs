@@ -329,6 +329,14 @@ pub enum ClientEvent {
     GameNowChanged {
         game: yapp_domain::GameId,
     },
+    /// Who plays what in the channels you read changed ([`ClientHandle::games_played_in`]), or
+    /// where you're seen playing ([`ClientHandle::shown_game`]).
+    GameSeatsChanged,
+    /// The game you play isn't shown at `place`, and goes on, only yours.
+    GameNotShown {
+        place: crate::GamePlace,
+        why: crate::NotShown,
+    },
     /// What [`ClientHandle::call_sounds`] says changed.
     CallSoundsChanged,
     /// A workspace's sounds changed: ask for them again with [`ClientHandle::sounds`].
@@ -338,6 +346,9 @@ pub enum ClientEvent {
     /// Your own screen share started, stopped or changed (see
     /// [`ClientHandle::screen_share`]).
     ShareChanged,
+    /// Whom you talk aside to changed, or how that stands ([`ClientHandle::talking_aside`]),
+    /// or whom you can't hear ([`ClientHandle::unheard`]).
+    AsideChanged,
     /// Sharing your terminal got further, or who watches it changed
     /// ([`ClientHandle::your_terminal`]).
     TerminalChanged,
@@ -907,6 +918,7 @@ impl ClientHandle {
             crate::spawning::spawn(crate::inbox::watch(shared.clone(), inbox_events)),
             crate::spawning::spawn(crate::inbox::run(shared.clone())),
             crate::spawning::spawn(crate::channel_events::run(shared.clone())),
+            crate::spawning::spawn(crate::games::seats::run(shared.clone())),
             crate::spawning::spawn(crate::profile_extras::local_time_loop(shared.clone())),
             crate::spawning::spawn(crate::alone::run(
                 shared.clone(),
@@ -1004,6 +1016,7 @@ impl ClientHandle {
             soundboard: Default::default(),
             room_bells: Default::default(),
             games: Default::default(),
+            game_seats: Default::default(),
             upload_limit: Default::default(),
             server_threads: Default::default(),
             server_threads_also: Default::default(),

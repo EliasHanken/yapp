@@ -1,8 +1,12 @@
 //! Every block a panel's page may hold, its fields, and what each is for: the one table
 //! behind [`crate::page`], the JSON [`crate::schema`] and the [`crate::guide`] for people's own AIs.
 
+pub(crate) mod lines;
+
+use yapp_protocol::chart::ChartShape;
 use yapp_protocol::panels::{RowIcon, RowTone};
 
+use crate::chart::{CHART_CHARS, LONGEST_STEP, NAME_CHARS, UNIT_CHARS};
 use crate::text::LABEL_CHARS;
 use crate::tree::{
     BAR_FULL, LEAD_CHARS, NOTE_CHARS, PROGRESS_MAX, ROW_VALUE_CHARS, SHORT_CHARS, VALUE_CHARS,
@@ -34,6 +38,8 @@ pub struct Field {
     pub says: &'static str,
     /// What people call it elsewhere.
     pub also: &'static [&'static str],
+    /// It's read, and neither the schema, the guide nor a problem names it: no app shows it yet.
+    pub unsaid: bool,
 }
 
 /// What becomes of a field whose words have nothing in them.
@@ -58,6 +64,12 @@ pub enum Holds {
     Name,
     /// A whole number, from and to.
     Number(u32, u32),
+    /// Yes or no.
+    YesOrNo,
+    /// Any number, also one with decimals.
+    Amount,
+    /// Such numbers, and null where there's none.
+    Amounts,
     /// A moment with its zone, as in RFC 3339.
     Time,
     /// A person's id.
@@ -74,6 +86,10 @@ pub enum Holds {
     Each(&'static [Field]),
     /// One thing with these fields.
     One(&'static [Field]),
+    /// Lines of letters of one width, each words or a thing with these fields.
+    Lines(&'static [Field]),
+    /// The words of such a line, some in a colour.
+    Runs,
 }
 
 impl Field {
@@ -85,6 +101,7 @@ impl Field {
             empty: Empty::Gone,
             says,
             also: &[],
+            unsaid: false,
         }
     }
 
@@ -101,6 +118,13 @@ impl Field {
 
     const fn also(self, also: &'static [&'static str]) -> Self {
         Field { also, ..self }
+    }
+
+    const fn unsaid(self) -> Self {
+        Field {
+            unsaid: true,
+            ..self
+        }
     }
 }
 
@@ -151,6 +175,16 @@ const ROW_BUTTON: &[Field] = &[
         "The people it's on for: they see it pressed in.",
     )
     .also(&["pressed", "active", "selected"]),
+];
+
+const RUNS: &[Field] = &[
+    Field::needed("from", Holds::Time, "When it began.").also(&["start", "since", "begin"]),
+    Field::needed(
+        "until",
+        Holds::Time,
+        "When it ends, within a year. Then it says \"any moment now\" until you send a new page.",
+    )
+    .also(&["end", "to", "ends"]),
 ];
 
 const ROW: &[Field] = &[
@@ -217,11 +251,87 @@ const ROW: &[Field] = &[
     )
     .also(&["progress", "percent", "percentage"]),
     Field::optional(
+        "runs",
+        Holds::One(RUNS),
+        "For something with a known end: the bar moves and the time left counts down by \
+         themselves, from one page. Send `bar` too, for an older YAPP.",
+    )
+    .also(&["countdown", "timer", "duration"]),
+    Field::optional(
         "button",
         Holds::One(ROW_BUTTON),
         "One button, at the row's end.",
     )
     .also(&["action", "buttons"]),
+];
+
+const CHART: &[Field] = &[
+    Field::needed("label", Holds::Line(CHART_CHARS), "What it's about.")
+        .or(Empty::Dash)
+        .also(&["title", "name", "text"]),
+    Field::optional(
+        "unit",
+        Holds::Line(UNIT_CHARS),
+        "Written after each number: %, GB.",
+    )
+    .also(&["suffix", "units"]),
+    Field::optional(
+        "shape",
+        Holds::Word(ChartShape::WORDS),
+        "A line if you don't say. Bars are for what's counted anew each step.",
+    )
+    .also(&["kind", "style", "chart_type"]),
+    Field::needed("from", Holds::Time, "When the first number was.")
+        .also(&["start", "since", "begin"]),
+    Field::needed(
+        "every_seconds",
+        Holds::Number(1, LONGEST_STEP),
+        "How long after a number the next one was.",
+    )
+    .also(&["every", "step", "interval", "seconds"]),
+    Field::optional(
+        "low",
+        Holds::Amount,
+        "Where the axis begins, unless a number is lower.",
+    )
+    .also(&["min", "minimum"]),
+    Field::optional(
+        "high",
+        Holds::Amount,
+        "Where the axis ends, unless a number is higher.",
+    )
+    .also(&["max", "maximum"]),
+    Field::optional(
+        "limit",
+        Holds::One(LIMIT),
+        "One line across that means something.",
+    )
+    .also(&["threshold", "target", "line"]),
+    Field::needed(
+        "series",
+        Holds::Each(SERIES),
+        "What was counted. Each has as many numbers as the others.",
+    )
+    .also(&["data", "lines", "datasets", "values"]),
+];
+
+const LIMIT: &[Field] = &[
+    Field::needed("at", Holds::Amount, "At which number.").also(&["value", "y"]),
+    Field::needed("label", Holds::Line(NAME_CHARS), "What it means: Full.")
+        .or(Empty::Dash)
+        .also(&["name", "text", "title"]),
+];
+
+const SERIES: &[Field] = &[
+    Field::needed("name", Holds::Line(NAME_CHARS), "What it is.")
+        .or(Empty::Dash)
+        .also(&["label", "title"]),
+    Field::needed(
+        "values",
+        Holds::Amounts,
+        "The oldest first. null where there was none: a gap, which isn't zero.",
+    )
+    .also(&["data", "points", "numbers"]),
 ];
 
 const KEY_AND_VALUE: &[Field] = &[
@@ -265,11 +375,23 @@ pub const BLOCKS: &[Block] = &[
             {"id": "lift-1", "lead": "1", "icon": "car", "person": "0193f000-0000-7000-8000-000000000001",
              "title": "Ada drives", "note": "From the station", "value": "3 of 4", "value_note": "leaves",
              "at": "2026-12-24T17:30:00Z", "tone": "good", "bar": 75,
+             "runs": {"from": "2026-12-24T16:30:00Z", "until": "2026-12-24T17:30:00Z"},
              "button": {"custom_id": "in", "label": "Ride along", "style": "primary",
                         "on": ["0193f000-0000-7000-8000-000000000002"]}},
             {"id": "lift-2", "title": "One more car?", "value": "Not yet", "tone": "unsure"}
         ]}"#,
         also: &["table", "grid", "leaderboard", "status"],
+    },
+    lines::BLOCK,
+    Block {
+        kind: "chart",
+        says: "Numbers over time, as lines or bars. The app draws it and its axis.",
+        fields: CHART,
+        example: r#"{"type": "chart", "label": "Memory", "unit": "%", "shape": "bars",
+            "from": "2026-12-24T17:00:00Z", "every_seconds": 300, "low": 0, "high": 100,
+            "limit": {"at": 90.5, "label": "Nearly full"},
+            "series": [{"name": "Server", "values": [41, 44.5, null, 62]}]}"#,
+        also: &["graph", "plot", "sparkline", "line_chart", "bar_chart"],
     },
     Block {
         kind: "list",

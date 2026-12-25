@@ -12,13 +12,15 @@
 //!
 //! And it knows who is in which voice channel ([`voice`]), which calls in
 //! conversations ring whom ([`calls`]), and between which two devices a one-to-one
-//! call's signals travel ([`direct`]).
+//! call's signals travel ([`direct`]). And who sits at a game in which channel
+//! ([`game_seats`]).
 
 mod asides;
 mod blocks;
 mod calls;
 mod direct;
 mod friends;
+mod game_seats;
 mod moves;
 mod rooms;
 mod some;
@@ -50,6 +52,7 @@ pub type EncodedFrame = Utf8Bytes;
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
+pub use game_seats::{GameSeatRefused, HeldGameSeat};
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
 pub use terminals::{TerminalRefused, WatchRefused};
@@ -149,6 +152,10 @@ struct Conn {
     panels: bool,
     /// Negotiated `answer.later.v1`.
     later: bool,
+    /// Negotiated `games.together.v1`.
+    games_together: bool,
+    /// Negotiated `lines.live.v1`.
+    live_lines: bool,
     /// Negotiated `voice.host.v1`: can say who moved it, and what it may send.
     voice_host: bool,
     /// Negotiated `soundboard.v1`: told the sounds played in its call, and of new ones.
@@ -194,6 +201,8 @@ pub enum Audience {
     Panels,
     /// Only connections that negotiated `answer.later.v1`: `interaction.waiting`.
     Later,
+    /// Only connections that negotiated `lines.live.v1`: `panel.lines` and `panel.watching`.
+    LiveLines,
 }
 
 impl Audience {
@@ -222,6 +231,7 @@ impl Audience {
             Audience::Events => conn.events,
             Audience::Panels => conn.panels,
             Audience::Later => conn.later,
+            Audience::LiveLines => conn.live_lines,
         }
     }
 }
@@ -271,6 +281,8 @@ pub struct Registration {
     pub wants_events: bool,
     pub wants_panels: bool,
     pub wants_later: bool,
+    pub wants_games_together: bool,
+    pub wants_live_lines: bool,
 }
 
 /// What someone chose to show: a status, and maybe a sentence.
@@ -349,6 +361,8 @@ struct Inner {
     idle: HashSet<SessionId>,
     /// Who is in which voice channel.
     seats: voice::Seats,
+    /// Who sits at a game in which channel.
+    game_seats: game_seats::GameSeats,
     /// The calls going on in conversations, and whom they ring.
     calls: calls::Calls,
     /// Since when each temporary room has been empty.
@@ -494,6 +508,8 @@ pub struct Hub {
     next_terminal_turn: AtomicU64,
     /// See [`Hub::aside_turn`].
     next_aside_turn: AtomicU64,
+    /// See [`Hub::game_turn`].
+    next_game_turn: AtomicU64,
     /// Told of every voice seat the media server must follow, when someone listens.
     seat_changes: std::sync::Mutex<Option<SeatChanges>>,
     /// Told of every call in a conversation that ends, when someone listens.
@@ -511,6 +527,7 @@ impl Hub {
             next_rights_turn: AtomicU64::new(1),
             next_terminal_turn: AtomicU64::new(1),
             next_aside_turn: AtomicU64::new(1),
+            next_game_turn: AtomicU64::new(1),
             seat_changes: Default::default(),
             call_ends: Default::default(),
             access_moves: Default::default(),
@@ -564,6 +581,8 @@ impl Hub {
             wants_events,
             wants_panels,
             wants_later,
+            wants_games_together,
+            wants_live_lines,
         } = r;
         let handle = Conn {
             tx: tx.clone(),
@@ -593,6 +612,8 @@ impl Hub {
             events: wants_events,
             panels: wants_panels,
             later: wants_later,
+            games_together: wants_games_together,
+            live_lines: wants_live_lines,
         };
         let mut out = voice::Outbox::default();
         let mut inner = self.write();
@@ -623,6 +644,9 @@ impl Hub {
             .insert(conn, handle.clone());
         inner.choose(user, chosen, presence_rev);
         inner.voice_reconnected(user, session, self.aside_turn(), &mut out);
+        if wants_games_together {
+            inner.game_device_back(user, session);
+        }
         inner.conns.insert(
             conn,
             ConnEntry {
@@ -649,11 +673,13 @@ impl Hub {
                     inner.by_user.remove(&entry.user);
                     inner.chosen.remove(&entry.user);
                     inner.blocks.disconnected(entry.user);
+                    inner.game_seats.forget_person(entry.user);
                 }
             }
             // A device that reconnects starts out active; it says again if it's idle.
             if !inner.session_connected(entry.user, entry.session) {
                 inner.idle.remove(&entry.session);
+                inner.game_seats.forget_device(entry.session);
             }
             for ch in entry.channels {
                 if let Some(conns) = inner.by_channel.get_mut(&ch) {
@@ -912,8 +938,9 @@ impl Hub {
                 }
             }
         }
-        // A signed-out device leaves voice now, not after the grace period.
+        // A signed-out device leaves voice, and a game, now: not after the grace period.
         self.unseat_session(session);
+        self.end_games_of(session);
     }
 
     /// The workspaces or channels `users` can see changed: their devices refetch them and
@@ -992,10 +1019,13 @@ impl Hub {
             }
         }
         let (_, dead) = deliver(told.iter().map(|(id, conn)| (id, conn)), &frame);
+        let mut out = voice::Outbox::default();
+        inner.show_gained_games(told.iter().map(|(id, conn)| (id, conn)), gained, &mut out);
         drop(inner);
         for id in dead {
             self.unregister(id);
         }
+        self.finish_voice(out);
     }
 
     /// Something in `users`' channel lists changed that isn't access (a topic, a mute):
