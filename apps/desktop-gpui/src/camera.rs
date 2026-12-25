@@ -10,13 +10,13 @@
 use std::collections::HashSet;
 
 use yapp_client_core::call::{
-    CameraEffectFallback, CameraError, CameraSettings, CameraStop, CameraView, TileSize, YourCamera,
+    CameraEffectFallback, CameraError, CameraSettings, CameraStop, CameraView, TileSize, TileSizes,
+    YourCamera,
 };
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
 
 use crate::ended_unseen::{EndedUnseen, Shown};
-use crate::watching::SHARE_TILE_WIDTH;
 
 /// Whether this app offers a camera of yours: the button, the preview, the effects and
 /// Settings › Video. Shipped apps do where [`shipped_on`] says; dev builds only with the
@@ -68,10 +68,6 @@ pub(crate) mod testing {
 fn shipped_on(os: &str) -> bool {
     matches!(os, "macos" | "windows")
 }
-
-/// A camera tile's width on the stage, as a share's; it keeps a 16:9 shape.
-pub(crate) const CAMERA_TILE_WIDTH: f32 = SHARE_TILE_WIDTH;
-pub(crate) const CAMERA_TILE_HEIGHT: f32 = CAMERA_TILE_WIDTH * 9.0 / 16.0;
 
 /// What pressing the camera button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,17 +255,22 @@ pub(crate) fn draws_camera(
 }
 
 /// How the app draws others' cameras now, for client-core: `enlarged` alone (who, and
-/// the area it fills in points), else in tiles while the stage of your call is on screen
-/// (`in_view`), else hidden. `scale` is the screen's pixels a point.
+/// the area it fills in points), else in tiles of the size the stage of your call shows
+/// them at (`tile`, in points; none while it isn't on screen), else hidden. `scale` is the
+/// screen's pixels a point.
 pub(crate) fn camera_view(
-    in_view: bool,
+    tile: Option<(f32, f32)>,
     enlarged: Option<(UserId, f32, f32)>,
     scale: f32,
 ) -> CameraView {
-    match enlarged {
-        Some((user, width, height)) => CameraView::Enlarged(user, pixels(width, height, scale)),
-        None if in_view => CameraView::Tiles(pixels(CAMERA_TILE_WIDTH, CAMERA_TILE_HEIGHT, scale)),
-        None => CameraView::Hidden,
+    match (enlarged, tile) {
+        (Some((user, width, height)), _) => {
+            CameraView::Enlarged(user, pixels(width, height, scale))
+        }
+        (None, Some((width, height))) => {
+            CameraView::Tiles(TileSizes::all(pixels(width, height, scale)))
+        }
+        (None, None) => CameraView::Hidden,
     }
 }
 
@@ -528,18 +529,18 @@ mod tests {
 
     #[test]
     fn cameras_are_received_at_the_size_they_are_drawn_and_not_off_screen() {
-        assert_eq!(camera_view(false, None, 2.0), CameraView::Hidden);
+        assert_eq!(camera_view(None, None, 2.0), CameraView::Hidden);
         assert_eq!(
-            camera_view(true, None, 2.0),
-            CameraView::Tiles(TileSize {
-                width: 512,
-                height: 288,
-            }),
-            "a tile on a Retina screen"
+            camera_view(Some((311.0, 175.0)), None, 2.0),
+            CameraView::Tiles(TileSizes::all(TileSize {
+                width: 622,
+                height: 350,
+            })),
+            "the tiles' own size, on a Retina screen"
         );
         let ada = UserId::new();
         assert_eq!(
-            camera_view(false, Some((ada, 1200.0, 700.0)), 1.5),
+            camera_view(None, Some((ada, 1200.0, 700.0)), 1.5),
             CameraView::Enlarged(
                 ada,
                 TileSize {

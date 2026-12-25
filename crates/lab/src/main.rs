@@ -98,6 +98,14 @@ enum Cmd {
         #[arg(long)]
         channel: String,
     },
+    /// Let everyone who reads a channel follow the logs on an installed app's panels there.
+    OpenLogs {
+        /// The app's id, as in its manifest.
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        channel: String,
+    },
     /// Let the made-up people go about their day while an app of the showcase is open, until
     /// stopped.
     People {
@@ -198,6 +206,13 @@ async fn main() -> Result<()> {
             let said =
                 yapp_lab::bots::use_command(&cli.server, &story, &app, &channel, &command, &text);
             println!("#{channel}: {}", said.await?);
+        }
+        Cmd::OpenLogs { app, channel } => {
+            let opened = yapp_lab::bots::open_logs(&cli.server, &story, &app, &channel);
+            println!(
+                "#{channel}: everyone can watch {}",
+                opened.await?.join(", ")
+            );
         }
         Cmd::AddPanels { app, channel } => {
             let added = yapp_lab::bots::add_panels(&cli.server, &story, &app, &channel).await?;

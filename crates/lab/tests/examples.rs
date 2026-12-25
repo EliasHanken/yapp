@@ -15,7 +15,7 @@ use time::macros::offset;
 use yapp_bot::{Bot, BotToken, Client, Panel, PanelPage};
 use yapp_domain::InstallationId;
 use yapp_lab::api::{Api, Session};
-use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk, command, installation};
+use yapp_lab::bots::{add_panels, as_asked, ask_the_front_desk, command, installation, open_logs};
 use yapp_lab::making::{make_panel, show_panel};
 use yapp_lab::seed::{channel_named, community, password, seed, words};
 use yapp_lab::story::{Now, Story};
@@ -367,6 +367,138 @@ impl Shown<'_> {
     }
 }
 
+/// Somebody's app looking at a live sheet of a panel.
+#[cfg(unix)]
+struct Looking<'a> {
+    me: &'a Session,
+    path: Vec<String>,
+    lines: Vec<yapp_protocol::lines::Line>,
+}
+
+#[cfg(unix)]
+impl Shown<'_> {
+    /// `me` turns to the live sheet `sheet`.
+    fn looks<'a>(&self, me: &'a Session, sheet: &str) -> Looking<'a> {
+        let app = self.app.to_string();
+        let path = [
+            "v1",
+            "channels",
+            &self.channel,
+            "panels",
+            &app,
+            self.panel,
+            "lines",
+            sheet,
+        ];
+        Looking {
+            me,
+            path: path.map(str::to_owned).to_vec(),
+            lines: Vec::new(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Looking<'_> {
+    /// Ask for what's there, as an app does that has nothing.
+    async fn asks(&mut self) -> yapp_protocol::live_lines::LinesAnswer {
+        use yapp_protocol::live_lines::LinesAnswer;
+        let path: Vec<&str> = self.path.iter().map(String::as_str).collect();
+        let answer: LinesAnswer = self.me.get(&path).await.unwrap();
+        if let LinesAnswer::Live { parts, .. } = &answer {
+            let lines = parts.iter().flat_map(|part| part.lines.iter().cloned());
+            self.lines = lines.collect();
+        }
+        answer
+    }
+
+    /// Wait for a line with `words` in it.
+    async fn reads(&mut self, words: &str) -> yapp_protocol::lines::Line {
+        let wait = async {
+            loop {
+                self.asks().await;
+                let found = self.lines.iter().find(|line| line.words().contains(words));
+                if let Some(line) = found {
+                    return line.clone();
+                }
+                // Somebody may ask twice a second.
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+        };
+        let came = tokio::time::timeout(SOON, wait).await;
+        let read: Vec<String> = self.lines.iter().map(|line| line.words()).collect();
+        came.unwrap_or_else(|_| panic!("never {words:?}: {read:#?}"))
+    }
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_games_log_comes_live_while_somebody_looks(pool: PgPool) {
+    use yapp_protocol::lines::LineMark;
+    use yapp_protocol::live_lines::LinesAnswer;
+    let place = place(&pool, "northside").await;
+    let northside = Northside::start().await;
+    let manifest = include_str!("../../../examples/minecraft/yapp-app.toml");
+    let (id, client) = place.install(manifest).await;
+    let settings = northside.settings(include_str!("../../../examples/minecraft/minecraft.toml"));
+    let bot = yapp_minecraft::bot(client, settings).await.unwrap();
+    let app = "dev.yapp.minecraft";
+    let game = place.run(id, app, bot, "server-room", "server").await;
+    let (mira, bo) = (place.person("mira").await, place.person("bo").await);
+    game.has(&mira, r#""live":true"#).await;
+
+    // Mira manages channels: the log is hers to read, and the bot begins when she looks.
+    let mut log = game.looks(&mira, "minecraft");
+    let first = log.asks().await;
+    let LinesAnswer::Live { watching, .. } = first else {
+        panic!("{first:?}")
+    };
+    assert_eq!(watching, [mira.user]);
+    log.reads(" INFO ").await;
+    // Nobody opened it to the channel: Bo reads the room, and not the log.
+    assert_eq!(
+        game.looks(&bo, "minecraft").asks().await,
+        LinesAnswer::NotForYou
+    );
+
+    // What's written from now on comes too, and what went wrong is marked.
+    northside.does(&["break", "memory"]).await;
+    let fell = log.reads("Out of memory").await;
+    assert_eq!(fell.mark, Some(LineMark::Bad));
+    // None of it is on the page, which is kept, but the line the bot quotes there: why it fell.
+    let page = [
+        "v1",
+        "channels",
+        &game.channel,
+        "panels",
+        &id.to_string(),
+        "server",
+    ];
+    let page: serde_json::Value = mira.get(&page).await.unwrap();
+    assert!(!page.to_string().contains("INFO"), "{page:#}");
+
+    // As the showcase does once, for everyone who reads the room.
+    let address = &game.place.address;
+    for _ in 0..2 {
+        let opened = open_logs(address, &game.place.story, app, "server-room").await;
+        assert_eq!(opened.unwrap(), ["Game log"]);
+    }
+    let mut bos = game.looks(&bo, "minecraft");
+    let answer = bos.asks().await;
+    let LinesAnswer::Live { watching, .. } = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(watching.contains(&bo.user) && watching.contains(&mira.user));
+    // What came before that isn't for Bo, and what's written from now on is.
+    northside.does(&["mend"]).await;
+    bos.reads(" INFO ").await;
+    assert!(
+        !bos.lines
+            .iter()
+            .any(|line| line.words().contains("Out of memory"))
+    );
+}
+
 #[cfg(unix)]
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPool) {
@@ -446,7 +578,12 @@ async fn a_bad_version_goes_live_and_an_admin_goes_back(pool: PgPool) {
     let (ada, tove) = (place.person("ada").await, place.person("tove").await);
 
     harbor.says(&ada, "shop", "Running").await;
+    let opened = open_logs(&harbor.place.address, &harbor.place.story, app, "harbor").await;
+    let logs = ["shop", "database", "letters", "nightly-backup", "Deploy"];
+    assert_eq!(opened.unwrap(), logs);
+    let mut deploys = harbor.looks(&tove, "deploy");
     northside.does(&["break", "deploy"]).await;
+    deploys.reads("1.8.2").await;
     harbor.says(&ada, "shop", "Not well").await;
     harbor.has(&ada, "4 of 10 orders fail since version").await;
     harbor.has(&ada, "Go back to 1.8.1").await;

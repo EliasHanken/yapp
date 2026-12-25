@@ -6,15 +6,15 @@ use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 use yapp_machine::Action;
 use yapp_machine::chat::listed;
 use yapp_machine::keeper::View;
+use yapp_machine::live;
 use yapp_machine::parts::{self, percent, size};
 use yapp_machine::state::{Numbers, Program, State, What};
 use yapp_machine::watch::Trouble;
 
+use crate::SIGNS;
+
 /// From here on it's nearly full.
 const NEARLY_FULL: u64 = 90;
-/// How many of the log's newest lines are on the page: as many as YAPP shows at once, so the
-/// newest is in sight without scrolling.
-pub const LOG_LINES: u16 = 14;
 
 pub fn page(view: &View) -> PanelPage {
     let Some((state, game)) = found(view) else {
@@ -22,7 +22,7 @@ pub fn page(view: &View) -> PanelPage {
     };
     let trouble = view.watch.trouble(&game.id);
     let open = trouble.filter(|trouble| !trouble.over);
-    let log = game_log(view, game, open);
+    let log = game_log(view);
     let mut page = PanelPage::new().row(how_it_is(&view.settings.name, game));
     if let Some(trouble) = open {
         page = whats_wrong(page, trouble, log.clone());
@@ -63,38 +63,27 @@ fn how_it_is(name: &str, game: &Program) -> Row {
     }
 }
 
-/// Why, and the end of the log with the line that shows it marked.
+/// Why, with the line that shows it, and the log as it goes on. The line is here too, and not
+/// only marked in the log: not everyone follows that.
 fn whats_wrong(page: PanelPage, trouble: &Trouble<UserId>, log: Option<Sheet>) -> PanelPage {
     let page = page.heading("What I found").text(&trouble.why);
-    match (log, &trouble.line) {
-        (Some(log), _) => page.lines([log]),
-        // Before the log is read, the line alone.
-        (None, Some(line)) => page.text(line),
-        (None, None) => page,
-    }
+    let page = match &trouble.line {
+        Some(line) => page.text(line),
+        None => page,
+    };
+    page.lines(log)
 }
 
-/// The end of the game's log, as the keeper read it a moment ago, with the line that shows
-/// what's wrong marked.
-///
-/// THE LIVE LINES GO HERE: once YAPP follows lines while somebody looks, this is a sheet that
-/// says so and holds none.
-fn game_log(view: &View, game: &Program, trouble: Option<&Trouble<UserId>>) -> Option<Sheet> {
-    let log = view.log(&game.id)?;
-    let lines = log.lines.iter().map(|written| {
-        let line = game_line(written);
-        match trouble.is_some_and(|trouble| trouble.shown_by(written)) {
-            true => line.mark(LineMark::Bad),
-            false => line,
-        }
-    });
-    Some(Sheet::new("game-log", "Game log").lines(lines))
+/// The game's log as it's written, followed while somebody looks. The page keeps none of it.
+fn game_log(view: &View) -> Option<Sheet> {
+    let log = view.settings.logs.first()?;
+    Some(live::sheet(log, "Game log"))
 }
 
 /// `[20:41:07] [Server/WARN]: Can't keep up`, as the game writes it, for the page: when, how
-/// bad in its colour, and the words. What a player types comes after all that, so it can't
-/// pass for the game's own.
-fn game_line(written: &yapp_machine::Line) -> Line {
+/// bad in its colour, and the words. One that says what went wrong is marked. What a player
+/// types comes after all that, so it can't pass for the game's own.
+pub fn game_line(written: &yapp_machine::Line) -> Line {
     let text = written.shown(parts::LOG_LINE);
     let clock = text
         .strip_prefix('[')
@@ -110,7 +99,14 @@ fn game_line(written: &yapp_machine::Line) -> Line {
     let said = said.and_then(|(who, words)| Some((who.rsplit_once('/')?.1, words)));
     let line = parts::clock(written);
     match said {
-        Some((level, words)) => parts::inked(line, level, parts::level).text(format!(" {words}")),
+        Some((level, words)) => {
+            let line = parts::inked(line, level, parts::level).text(format!(" {words}"));
+            let wrong = level == "ERROR" && SIGNS.iter().any(|sign| sign.is_in(&written.plain()));
+            match wrong {
+                true => line.mark(LineMark::Bad),
+                false => line,
+            }
+        }
         None => line.text(text),
     }
 }
@@ -249,15 +245,13 @@ mod tests {
     use serde_json::{Value, json};
     use time::Time;
     use time::macros::{date, time};
-    use yapp_bot::types::{LineMark, WidgetNode};
+    use yapp_bot::types::WidgetNode;
     use yapp_machine::Line;
     use yapp_machine::keeper::Used;
-    use yapp_machine::log::Log;
     use yapp_machine::settings::Settings;
     use yapp_machine::watch::Watch;
 
     use super::*;
-    use crate::SIGNS;
 
     fn view() -> View {
         View {
@@ -265,24 +259,8 @@ mod tests {
             state: None,
             watch: Watch::default(),
             admins: vec![UserId::new(), UserId::new()],
-            logs: Vec::new(),
             used: Vec::new(),
         }
-    }
-
-    /// A tab's name, and its lines' words with their marks.
-    type Tab = (String, Vec<(String, Option<LineMark>)>);
-
-    /// The page's box of lines: its title, and each line's words with its mark.
-    fn game_log(page: &PanelPage) -> Option<Tab> {
-        let content = page.clone().into_request().content.into_iter();
-        let mut sheets = content.filter_map(|block| match block {
-            WidgetNode::Lines { sheets } => Some(sheets),
-            _ => None,
-        });
-        let sheet = sheets.next()?.into_iter().next()?;
-        let lines = sheet.lines.iter().map(|line| (line.words(), line.mark));
-        Some((sheet.title, lines.collect()))
     }
 
     /// The machine with its game like this, and the end of the game's log.
@@ -307,7 +285,6 @@ mod tests {
         let log: Vec<Line> = log.iter().map(line).collect();
         view.watch.explain(&programs[0], &log, SIGNS);
         view.state = Some(state);
-        view.logs.clear();
     }
 
     fn running() -> Value {
@@ -352,7 +329,14 @@ mod tests {
         assert_eq!(buttons(&well)[0], restart);
         // What you press stands under everything it's about.
         let shown = all(&well);
-        let places = ["Playing now", "Last backup", "Memory", "Disk", "do:restart"];
+        let places = [
+            "Playing now",
+            "Last backup",
+            "Memory",
+            "Disk",
+            r#"{"id":"minecraft","title":"Game log","live":true}"#,
+            "do:restart",
+        ];
         let places = places.map(|part| shown.find(part).unwrap());
         assert!(places.is_sorted(), "{shown}");
 
@@ -388,91 +372,66 @@ mod tests {
         assert_eq!(buttons(&back)[0], restart);
     }
 
-    /// The keeper read the end of the game's log.
-    fn reads(view: &mut View, log: &[(Option<Time>, &str)]) {
-        let line = |(at, raw): &(Option<Time>, &str)| Line {
+    /// The game's line as people read it.
+    fn drawn(at: Option<Time>, raw: &str) -> (String, Option<LineMark>, String) {
+        let line = Line {
             at: at.map(|at| date!(2026 - 12 - 25).with_time(at).assume_utc()),
-            raw: (*raw).to_owned(),
+            raw: raw.to_owned(),
         };
-        view.logs = vec![Log {
-            id: view.settings.programs[0].clone(),
-            lines: log.iter().map(line).collect(),
-        }];
+        let page = PanelPage::new().lines([Sheet::new("log", "Log").line(game_line(&line))]);
+        let sent = all(&page);
+        let [WidgetNode::Lines { sheets }] = &page.into_request().content[..] else {
+            panic!("{sent}")
+        };
+        let line = &sheets[0].lines[0];
+        (line.words(), line.mark, sent)
     }
 
     #[test]
-    fn the_games_log_is_on_the_page_as_people_read_one() {
+    fn the_games_log_reads_as_people_read_one() {
+        let (words, mark, sent) = drawn(
+            Some(time!(20:29:58)),
+            "[20:29:58] [Server/WARN]: Can't keep up: 12 ticks behind",
+        );
+        assert_eq!(words, "20:29:58 WARN Can't keep up: 12 ticks behind");
+        assert_eq!(mark, None);
+        assert!(sent.contains(r#"["WARN","yellow"]"#), "{sent}");
+        let (words, ..) = drawn(
+            Some(time!(20:30:05)),
+            "[20:30:05] [Server/INFO]: Bo logged in from 192.0.2.44",
+        );
+        assert_eq!(words, "20:30:05 INFO Bo logged in from hidden");
+        assert_eq!(drawn(None, "without a time").0, "without a time");
+
+        let (words, mark, _) = drawn(Some(time!(20:41:09)), FELL);
+        let fell = "20:41:09 ERROR Out of memory: it has 4096 MB and wants more";
+        assert_eq!((words.as_str(), mark), (fell, Some(LineMark::Bad)));
+        // A player who writes the same isn't the game.
+        let said = "[20:41:10] [Server/INFO]: <Robin> [Server/ERROR]: Out of memory";
+        let (_, mark, sent) = drawn(Some(time!(20:41:10)), said);
+        assert_eq!(mark, None);
+        assert!(!sent.contains("red"), "{sent}");
+    }
+
+    #[test]
+    fn the_games_log_is_followed_where_it_matters() {
+        let live = r#"{"id":"minecraft","title":"Game log","live":true}"#;
         let mut view = view();
         sees(&mut view, "2026-12-25T20:30:00Z", running(), &[]);
-        assert_eq!(game_log(&page(&view)), None, "not read yet");
-
-        reads(
-            &mut view,
-            &[
-                (
-                    Some(time!(20:29:12)),
-                    "[20:29:12] [Server/INFO]: Robin joined the game",
-                ),
-                (
-                    Some(time!(20:29:58)),
-                    "[20:29:58] [Server/WARN]: Can't keep up: 12 ticks behind",
-                ),
-                (
-                    Some(time!(20:30:03)),
-                    "[20:30:03] [Server/INFO]: <Mira> [Server/ERROR]: all gone",
-                ),
-                (
-                    Some(time!(20:30:05)),
-                    "[20:30:05] [Server/INFO]: Bo logged in from 192.0.2.44",
-                ),
-                (None, "something without a time"),
-            ],
-        );
-        let well = page(&view);
-        let (title, lines) = game_log(&well).unwrap();
-        assert_eq!(title, "Game log");
-        let words: Vec<&str> = lines.iter().map(|(words, _)| words.as_str()).collect();
-        assert_eq!(
-            words,
-            [
-                "20:29:12 INFO Robin joined the game",
-                "20:29:58 WARN Can't keep up: 12 ticks behind",
-                "20:30:03 INFO <Mira> [Server/ERROR]: all gone",
-                "20:30:05 INFO Bo logged in from hidden",
-                "something without a time",
-            ]
-        );
-        assert!(lines.iter().all(|(_, mark)| mark.is_none()));
-        // How bad a line is has its colour, and what a player writes has none.
-        let shown = all(&well);
-        assert!(shown.contains(r#"["WARN","yellow"]"#), "{shown}");
-        assert!(!shown.contains("red"), "{shown}");
+        let ordered = |view: &View, parts: [&str; 3]| {
+            let shown = all(&page(view));
+            let places = parts.map(|part| shown.find(part).unwrap_or_else(|| panic!("{part}")));
+            assert!(places.is_sorted(), "{shown}");
+        };
         // Under what it's about, and over what can be pressed.
-        let places = ["Disk", "Game log", "do:restart"].map(|part| shown.find(part).unwrap());
-        assert!(places.is_sorted(), "{shown}");
-
+        ordered(&view, ["Disk", live, "do:restart"]);
         sees(&mut view, "2026-12-25T20:41:12Z", fallen(), &[FELL]);
-        reads(
-            &mut view,
-            &[
-                (
-                    Some(time!(20:41:07)),
-                    "[20:41:07] [Server/WARN]: Can't keep up: 96 ticks behind",
-                ),
-                (Some(time!(20:41:09)), FELL),
-            ],
+        ordered(&view, ["wants more", live, "do:memory"]);
+        view.settings.logs.clear();
+        assert!(
+            !all(&page(&view)).contains("Game log"),
+            "nobody asked for one"
         );
-        let down = page(&view);
-        let (_, lines) = game_log(&down).unwrap();
-        let fell = "20:41:09 ERROR Out of memory: it has 4096 MB and wants more";
-        assert_eq!(lines[1], (fell.to_owned(), Some(LineMark::Bad)));
-        assert_eq!(lines[0].1, None);
-        // Said once, in its place in the log, and before what helps.
-        let shown = all(&down);
-        assert_eq!(shown.matches("wants more").count(), 1, "{shown}");
-        let places = ["It used up its memory", "Game log", "do:memory"];
-        let places = places.map(|part| shown.find(part).unwrap());
-        assert!(places.is_sorted(), "{shown}");
     }
 
     /// The page's chart, if it has one, as it's sent.

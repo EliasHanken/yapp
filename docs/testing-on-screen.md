@@ -17,7 +17,7 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
-scripts/sandbox.sh panels        # made-up panels and their bot, in five channels of their own
+scripts/sandbox.sh panels        # made-up panels and their bot, in six channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
@@ -27,6 +27,7 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
   `panels-with-lines` has a change with its files and what broke, and a log.
+  `panels-live` has a log that comes as it's written, while someone watches it.
   In `panels-that-move` something goes on: Printers counts down by itself from one page, and
   Greenhouse has charts (a line near its limit, a climb into it, a gap, bars, three at once,
   long numbers).
@@ -205,6 +206,9 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   `scripts/showcase.sh break northside memory` (or `crash`, `hang`, `disk`, `deploy`, `letters`), and
   `mend northside`, or bring it back on the page. `scripts/check-northside.sh` checks all of that in a
   minute or two, in a machine of its own.
+- **Northside's logs come live**, in #server-room and #harbor. Everyone in the room can follow them, and
+  whoever does sees who else is. Press **Watch** first, once on this computer. The showcase opens them
+  to the room once, so one you close again stays closed.
 - **Small panels** in Python in the other rooms, from [`examples/panels`](../examples/panels):
   Saturday in #football, Printers in #printers, Stock in #shop and so on. They were made as anyone makes one, so mira has them under
   her own bots, and `yapp-panel` runs them.
@@ -266,6 +270,7 @@ key escape
 | `size 1200x800` | The inside of the window: without the system's title bar |
 | `light`, `dark` | The app's appearance, for this look alone |
 | `open #general` | Opens the channel, once the chat is there |
+| `call 9` | A made-up call in the open voice room or conversation: you and eight made-up people, nothing sent or heard. `call 4 cameras` turns every other camera on, `call 4 share` adds a share of your own; both words work together. The cameras' pictures go when the window's size changes: say `call` again after `size` |
 | `click`, `double-click`, `right-click` | At `x y`, or at `@selector` |
 | `frames glide 8 click @tab` | The step, whichever it is, and a picture of each of the frames right after it: `glide-1.png` to `glide-8.png`, 16 milliseconds apart for the app, 120 at most |
 | `move x y` | The pointer goes there and stays (or `move @selector`) |

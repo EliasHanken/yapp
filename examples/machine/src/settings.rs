@@ -19,6 +19,10 @@ pub struct Settings {
     pub every: u16,
     /// The programs it's about.
     pub programs: Vec<Id>,
+    /// Its logs that people may follow on the panel, as the machine calls them. Without this
+    /// there are none.
+    #[serde(default)]
+    pub logs: Vec<Id>,
     /// Who may press the buttons, by username.
     pub admins: Vec<String>,
 }
@@ -49,7 +53,8 @@ mod tests {
     fn settings_that_cannot_work_say_why() {
         let good =
             "name = \"Box\"\ncommand = [\"ask\"]\nevery = 5\nprograms = [\"web\"]\nadmins = []";
-        assert_eq!(Settings::from_toml(good).unwrap().programs.len(), 1);
+        let settings = Settings::from_toml(good).unwrap();
+        assert_eq!((settings.programs.len(), settings.logs.len()), (1, 0));
         let with = |from: &str, to: &str| {
             let text = good.replace(from, to);
             format!("{:#}", Settings::from_toml(&text).unwrap_err())

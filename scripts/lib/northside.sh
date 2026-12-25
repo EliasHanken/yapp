@@ -20,16 +20,18 @@ start_northside() {
 }
 
 # The settings of a bot (examples/minecraft, examples/harbor) that's about it: what people call
-# what it shows, and which of its programs.
+# what it shows, which of its programs, and which logs besides theirs people can follow.
 northside_settings() {
-  local called="$1" programs
-  shift
+  local called="$1" more="$2" programs logs
+  shift 2
   programs="$(printf '"%s", ' "$@")"
+  logs="$programs${more:+\"$more\"}"
   cat <<TOML
 name = "$called"
 command = ["$(command -v docker)", "exec", "--interactive", "$northside", "/opt/northside/northside"]
 every = 3
 programs = [${programs%, }]
+logs = [${logs%, }]
 # Ada and Mira run the place. Bo only has the machine.
 admins = ["ada", "mira"]
 TOML

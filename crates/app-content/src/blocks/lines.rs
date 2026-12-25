@@ -44,7 +44,7 @@ const SHEET: &[Field] = &[
         "From the top, the newest last in a log.",
     )
     .also(&["content", "text", "code", "body"]),
-    // Said once the app can follow them (`lines.live.v1`).
+    // Said once `yapp-panel` follows a file: a page alone never brings them.
     Field::optional(
         "live",
         Holds::YesOrNo,

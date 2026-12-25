@@ -5,6 +5,7 @@ use yapp_protocol::lines::{Ink, Line, LineMark, Run, Sheet};
 
 use super::rows::{at, lit, on, shows};
 use super::*;
+use crate::panels::lines::GOES_ON;
 
 fn sheet(id: &str, lines: Vec<Line>) -> Sheet {
     Sheet {
@@ -74,12 +75,12 @@ fn small(text: &str) -> WidgetNode {
 fn a_remark_after_lines_is_at_the_foot_of_their_box(cx: &mut TestAppContext) {
     let remark = "Green lines are new. The bot chose the colours.";
     let mut o = on(cx, vec![change(1), small(remark), text("After it")]);
-    let (all, foot) = (at(&mut o, "lines-box"), at(&mut o, "lines-foot"));
+    let (all, foot) = (at(&mut o, "lines-box"), at(&mut o, "lines-remark"));
     assert!(all.contains(&foot.center()) && foot.bottom() <= all.bottom());
     assert!(a11y_tree::tree(o.cx).has("Note", remark));
     // The next page has none.
     shows(&mut o, vec![change(1), text(remark)]);
-    assert!(o.cx.debug_bounds("lines-foot").is_none());
+    assert!(o.cx.debug_bounds("lines-remark").is_none());
 }
 
 /// YAPP's own words are at the foot of lines that come live.
@@ -90,7 +91,7 @@ fn no_remark_of_a_bot_is_at_the_foot_of_live_lines(cx: &mut TestAppContext) {
         ..sheet("log", Vec::new())
     };
     let o = on(cx, vec![lines(vec![live]), small("Mira is watching")]);
-    assert!(o.cx.debug_bounds("lines-foot").is_none());
+    assert!(o.cx.debug_bounds("lines-remark").is_none());
     assert!(
         a11y_tree::tree(o.cx).has("Group", "Mira is watching."),
         "it's under the box"
@@ -250,16 +251,9 @@ fn it_opens_on_the_line_to_look_at_and_stays_at_the_end(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_sheet_without_lines_says_why(cx: &mut TestAppContext) {
+fn a_sheet_without_lines_says_so(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![lines(vec![sheet("server", vec![])])]);
     assert!(says(&mut o, "Nothing here yet"));
-    let live = Sheet {
-        live: true,
-        ..sheet("server", vec![])
-    };
-    shows(&mut o, vec![lines(vec![live])]);
-    assert!(says(&mut o, "This part needs a newer YAPP"));
-    assert!(!says(&mut o, "Nothing here yet"));
 }
 
 #[gpui::test]
@@ -285,4 +279,82 @@ fn a_long_line_goes_on_to_the_side_and_the_page_stays_as_wide(cx: &mut TestAppCo
     });
     let text = at(&mut o, "lines-text");
     assert!(at(&mut o, "line-0").right() >= text.right() - px(2.0));
+}
+
+/// Which sides line `i` says it goes on to: left, right. The signs' ground hides what's under
+/// it.
+fn goes_on(o: &mut Opened<'_>, i: usize) -> [bool; 2] {
+    let (row, view) = (at(o, &format!("line-{i}")), at(o, "lines-text"));
+    let signs: Vec<_> = o.shell(|_, window, _| {
+        let scale = window.scale_factor();
+        let quads = window.painted_quads().into_iter();
+        quads
+            .filter(|quad| {
+                quad.background
+                    .as_solid()
+                    .is_some_and(|ground| ground.a == 1.0)
+            })
+            .map(|quad| quad.bounds.map(|at| px(at.as_f32() / scale)))
+            .filter(|at| at.size.width == px(GOES_ON) && (at.top() - row.top()).abs() < px(1.0))
+            .collect()
+    });
+    let middle = view.center().x;
+    [
+        signs.iter().any(|at| at.right() < middle),
+        signs.iter().any(|at| at.left() > middle),
+    ]
+}
+
+/// Else nobody would know of the words that are copied with it.
+#[gpui::test]
+fn a_line_that_goes_on_to_the_side_says_so(cx: &mut TestAppContext) {
+    let long = format!("run{}now", " ".repeat(100));
+    let all = vec![
+        numbered(1, None, &long),
+        numbered(2, None, "short"),
+        numbered(3, Some(LineMark::Added), &long),
+        numbered(4, None, ""),
+    ];
+    let mut o = on(cx, vec![lines(vec![sheet("server", all)])]);
+    resize(&mut o, NARROW);
+    let every = |o: &mut Opened<'_>| [0, 1, 2, 3].map(|i| goes_on(o, i));
+    let (none, left, right) = ([false, false], [true, false], [false, true]);
+    assert_eq!(every(&mut o), [right, none, right, none]);
+
+    o.tab_to("server.rs, 4 lines");
+    o.cx.simulate_keystrokes("right");
+    let both = [true, true];
+    assert_eq!(every(&mut o), [both, left, both, none]);
+    // The sign isn't part of what's copied, and stays on a marked line.
+    o.cx.simulate_keystrokes("cmd-c");
+    assert_eq!(copied(&mut o), Some(long));
+    o.cx.simulate_keystrokes("cmd-a");
+    assert_eq!(every(&mut o), [both, left, both, none]);
+
+    o.cx.simulate_keystrokes(&["right"; 20].join(" "));
+    assert_eq!(every(&mut o), [left, left, left, none]);
+}
+
+/// Letters that another font draws aren't as wide as ours, so they're measured.
+#[gpui::test]
+fn it_scrolls_to_the_end_of_the_longest_line_whatever_its_letters(cx: &mut TestAppContext) {
+    // In a test every letter is as wide.
+    let of = |letter: &str| {
+        vec![lines(vec![sheet(
+            "server",
+            vec![Line::plain(letter.repeat(200))],
+        )])]
+    };
+    let mut o = on(cx, of("x"));
+    let ours = at(&mut o, "line-0").size.width;
+    assert!(ours > at(&mut o, "lines-text").size.width);
+    shows(&mut o, of("語"));
+    assert_eq!(at(&mut o, "line-0").size.width, ours);
+    // One further down is measured when it comes in view.
+    let mut far = vec![Line::plain("short"); 40];
+    far.push(Line::plain("語".repeat(400)));
+    shows(&mut o, vec![lines(vec![sheet("server", far)])]);
+    o.tab_to("server.rs, 41 lines");
+    o.cx.simulate_keystrokes("end");
+    assert!(at(&mut o, "line-40").size.width > ours * 1.9);
 }

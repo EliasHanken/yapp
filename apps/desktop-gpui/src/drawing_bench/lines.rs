@@ -34,7 +34,53 @@ pub fn run() -> Result<(), String> {
         frames(&mut cx, "plain", count, plain)?;
         frames(&mut cx, "in colours", count, colours)?;
     }
-    frames(&mut cx, "all letters different", 200, different)
+    frames(&mut cx, "all letters different", 200, different)?;
+    pages(&mut cx)
+}
+
+/// Draws a new page a frame, a line longer each time as a log grows, all of it in letters that
+/// have to be measured: that must cost no more than the lines in view.
+fn pages(cx: &mut HeadlessAppContext) -> Result<(), String> {
+    const LINES: usize = 200;
+    let page = |nth: usize| sheet((nth..nth + LINES).map(different).collect());
+    let window = open(cx, page(0))?;
+    let mut took = Vec::with_capacity(FRAMES);
+    for nth in 0..FRAMES {
+        let page = [page(nth + 1)];
+        let from = Instant::now();
+        cx.update_window(window.into(), |view, _, cx| {
+            let lines: Entity<LinesBox> = view.downcast().expect("the lines");
+            lines.update(cx, |lines, cx| {
+                lines.set(&page, None);
+                cx.notify();
+            });
+        })
+        .map_err(|e| e.to_string())?;
+        took.push(from.elapsed());
+        cx.run_until_parked();
+    }
+    print("lines, a new page of 200 all letters different", &took);
+    Ok(())
+}
+
+fn sheet(lines: Vec<Line>) -> Sheet {
+    Sheet {
+        id: "log".into(),
+        title: "Game log".into(),
+        lines,
+        ..Sheet::default()
+    }
+}
+
+fn open(cx: &mut HeadlessAppContext, sheet: Sheet) -> Result<WindowHandle<LinesBox>, String> {
+    cx.open_window(size(px(480.0), px(320.0)), |_, cx| {
+        cx.new(|cx| {
+            let mut lines = LinesBox::new(cx);
+            lines.set(&[sheet], None);
+            lines
+        })
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Draws a sheet of `count` lines, each made by `line`, while it scrolls by one a frame.
@@ -44,21 +90,7 @@ fn frames(
     count: usize,
     line: fn(usize) -> Line,
 ) -> Result<(), String> {
-    let sheet = Sheet {
-        id: "log".into(),
-        title: "Game log".into(),
-        lines: (0..count).map(line).collect(),
-        ..Sheet::default()
-    };
-    let window: WindowHandle<LinesBox> = cx
-        .open_window(size(px(480.0), px(320.0)), |_, cx| {
-            cx.new(|cx| {
-                let mut lines = LinesBox::new(cx);
-                lines.set(&[sheet], None);
-                lines
-            })
-        })
-        .map_err(|e| e.to_string())?;
+    let window = open(cx, sheet((0..count).map(line).collect()))?;
     let mut took = Vec::with_capacity(FRAMES);
     for nth in 0..FRAMES {
         let from = Instant::now();

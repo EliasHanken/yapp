@@ -31,7 +31,7 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell::{CloseTopmost, Shell};
-use crate::stage::TileSize;
+use crate::stage::{Detail, TileSize, tile_label};
 use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent, terminal_name};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
@@ -478,7 +478,8 @@ impl Shell {
     }
 
     /// `user`'s terminal on the stage: whose it is, and Watch; once watched, a small
-    /// picture of it, which opens it, and Stop watching.
+    /// picture of it, which opens it, and Stop watching. A tile too small to read a
+    /// terminal in shows its sign alone.
     pub(crate) fn render_terminal_tile(
         &mut self,
         user: UserId,
@@ -487,31 +488,42 @@ impl Shell {
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let (width, height) = size.terminal();
+        let detail = size.detail();
         let title = terminal_name(&self.name_in_call(user));
         let watched = self.client.watched_terminals().contains(&user);
-        let inside = match watched {
-            true => {
-                let screen = self.terminal_screen(user, cx);
-                screen.update(cx, |screen, _| screen.drawn_in(Place::Tile));
-                Kept(screen).into_any_element()
-            }
-            false => div()
+        let sign = |with_words: bool| {
+            div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .gap(Theme::space(2))
-                .child(icon(Icon::Terminal, 28.0, c.muted))
-                .child(
-                    div()
-                        .text_size(px(t.size.small))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c.text)
-                        .child("Watch"),
-                )
-                .into_any_element(),
+                .when(detail != Detail::Sign, |d| d.pb(Theme::space(4)))
+                .child(icon(
+                    Icon::Terminal,
+                    if size.roomy() { 28.0 } else { 16.0 },
+                    c.muted,
+                ))
+                .when(with_words && size.roomy(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(t.size.small))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c.text)
+                            .child("Watch"),
+                    )
+                })
+                .into_any_element()
+        };
+        let inside = match watched {
+            true if !size.shows_a_terminal() => sign(false),
+            true => {
+                let screen = self.terminal_screen(user, cx);
+                screen.update(cx, |screen, _| screen.drawn_in(Place::Tile));
+                Kept(screen).into_any_element()
+            }
+            false => sign(true),
         };
         let does = if watched { "open" } else { "watch" };
         let stop = icon_button(
@@ -531,9 +543,8 @@ impl Shell {
             .aria_label(SharedString::from(format!("{title}, {does}")))
             .map(reachable)
             .relative()
-            .w(px(width))
-            .h(px(height))
-            .flex_none()
+            .w(px(size.width))
+            .h(px(size.height))
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.rail)
@@ -544,32 +555,20 @@ impl Shell {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(user, window, cx)))
             .child(inside)
-            .when(watched, |d| {
+            .when(watched && detail != Detail::Sign, |d| {
                 d.child(
                     div()
                         .absolute()
                         .top(Theme::space(1))
                         .right(Theme::space(1))
                         .rounded(px(t.radius.sm))
-                        .bg(c.bg.opacity(0.85))
+                        .bg(c.bg.opacity(0.9))
                         .child(stop),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(Theme::space(1))
-                    .bottom(Theme::space(1))
-                    .max_w(px(width - 16.0))
-                    .px(Theme::space(2))
-                    .py(px(2.0))
-                    .rounded(px(t.radius.sm))
-                    .bg(c.bg.opacity(0.85))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .truncate()
-                    .child(title),
+            .children(
+                (detail != Detail::Sign)
+                    .then(|| tile_label(size, &t).child(div().min_w_0().truncate().child(title))),
             )
             .into_any_element()
     }

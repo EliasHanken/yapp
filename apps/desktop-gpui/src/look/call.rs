@@ -1,0 +1,145 @@
+//! A made-up call to look at: nobody is in it and nothing is sent. The people in it are
+//! made up too, with names of their own, so a tile looks as it does with someone in it.
+
+use std::sync::Arc;
+
+use yapp_client_core::call::{Picture, ShareFrame, ShareStarted, ShareTarget, YourCamera};
+use yapp_domain::UserId;
+use yapp_protocol::http::{UserDto, VoiceStateDto};
+
+use super::hands::Hands;
+use super::steps::MadeUpCall;
+use crate::root::Root;
+use crate::shell::Shell;
+
+/// Whoever is in it beside you, in this order; more than these are numbered.
+const NAMES: [&str; 24] = [
+    "Ada", "Bo", "Mira", "Jon", "Tamsin", "Ines", "Kofi", "Pavel", "Rosa", "Silas", "Wren", "Lumi",
+    "Bram", "Edda", "Noor", "Teo", "Uma", "Viggo", "Yara", "Zeno", "Hana", "Odin", "Pia", "Rune",
+];
+
+/// A camera's picture, in pixels.
+const PICTURE: (u32, u32) = (640, 360);
+
+/// Puts you in `call` in the open channel, with the others known by name.
+pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), String> {
+    let others: Vec<UserDto> = (1..call.people).map(other).collect();
+    let last = others.last().map(|person| person.id);
+    let people = others.clone();
+    in_shell(hands, move |shell, _| {
+        let known = shell.client.clone();
+        drop(
+            shell
+                .rt
+                .spawn(async move { known.pretend_people(people).await }),
+        );
+        Some(())
+    })?;
+    // Their names are kept by the time their tiles are drawn.
+    let known = hands.wait_for(|hands| {
+        let knows = |shell: &mut Shell, _: &mut gpui::Context<Shell>| {
+            last.is_none_or(|last| shell.client.known_user(last).is_some())
+                .then_some(())
+        };
+        in_shell(hands, knows).ok()
+    });
+    known.ok_or("the made-up people were never kept")?;
+    in_shell(hands, move |shell, cx| {
+        let channel = shell.channel?;
+        let me = shell.client.user_id();
+        let in_it = std::iter::once(me).chain(others.iter().map(|person| person.id));
+        let seats: Vec<VoiceStateDto> = in_it
+            .enumerate()
+            .map(|(nth, user)| VoiceStateDto {
+                user_id: user,
+                channel_id: channel,
+                self_mute: nth % 5 == 2,
+                self_deaf: false,
+                sharing: None,
+                camera: call.cameras && nth % 2 == 1,
+                muted_by_staff: false,
+                aside: None,
+                terminal: None,
+            })
+            .collect();
+        let with_camera: Vec<UserId> = (seats.iter().filter(|seat| seat.camera))
+            .map(|seat| seat.user_id)
+            .collect();
+        shell
+            .client
+            .pretend_in_call(channel, seats, YourCamera::Off);
+        if call.share {
+            let screen = ShareTarget::Screen(1);
+            (shell.client).pretend_sharing(screen, ShareStarted::default());
+        }
+        cx.notify();
+        Some(with_camera)
+    })
+    // Once their tiles are there and have said how big they are, which waits until that
+    // size has rested: the app's own call, which isn't in this one, takes the cameras for
+    // unwanted when it hears that.
+    .and_then(|with_camera| {
+        hands.live(2 * super::SETTLE);
+        in_shell(hands, move |shell, cx| {
+            let client = shell.client.clone();
+            client.pretend_cameras_received(with_camera.iter().copied());
+            for (nth, user) in with_camera.into_iter().enumerate() {
+                client.pretend_camera_frame(user, picture(nth));
+                shell.camera_frame_came(user, cx);
+            }
+            cx.notify();
+            Some(())
+        })
+    })
+}
+
+/// Does `change` to the chat, which must be there and say yes.
+fn in_shell<T>(
+    hands: &mut Hands<Root>,
+    change: impl FnOnce(&mut Shell, &mut gpui::Context<Shell>) -> Option<T>,
+) -> Result<T, String> {
+    let done = hands.update(|root, _, cx| {
+        let shell = root.chat()?.clone();
+        shell.update(cx, change)
+    })?;
+    done.ok_or_else(|| "a call needs the chat, with a voice room or a conversation open".into())
+}
+
+fn other(nth: usize) -> UserDto {
+    let name = match NAMES.get(nth - 1) {
+        Some(name) => (*name).to_owned(),
+        None => format!("Guest {nth}"),
+    };
+    UserDto {
+        id: UserId::new(),
+        username: name.to_lowercase().replace(' ', "-"),
+        display_name: name,
+        avatar: None,
+        bot: false,
+    }
+}
+
+/// What the `nth` camera shows: one colour, lighter towards the top, each its own.
+fn picture(nth: usize) -> ShareFrame {
+    let (width, height) = PICTURE;
+    let tint = [
+        (96, 140, 190),
+        (150, 120, 170),
+        (110, 160, 130),
+        (180, 140, 100),
+    ][nth % 4];
+    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        let light = 1.15 - 0.5 * row as f32 / height as f32;
+        let shade = |part: u8| (f32::from(part) * light).min(255.0) as u8;
+        let (red, green, blue) = (shade(tint.0), shade(tint.1), shade(tint.2));
+        for _ in 0..width {
+            bytes.extend([blue, green, red, 255]);
+        }
+    }
+    ShareFrame {
+        width,
+        height,
+        picture: Picture::Bgra(Arc::new(bytes)),
+    }
+}

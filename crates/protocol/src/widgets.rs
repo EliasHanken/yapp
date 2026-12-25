@@ -31,8 +31,9 @@ pub enum WidgetNode {
     /// A paragraph; may hold line breaks.
     Text {
         text: String,
-        /// A remark beside what matters: the app draws it small and grey. Only on panels
-        /// (`panels.v2`), and an app from before it draws it like the rest.
+        /// A remark beside what matters: the app draws it small and grey. Only on a
+        /// panel's page (`panels.v2`), and refused elsewhere. An app from before it draws it
+        /// like the rest.
         #[serde(default, skip_serializing_if = "is_false")]
         small: bool,
     },

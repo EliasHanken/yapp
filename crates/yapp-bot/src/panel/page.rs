@@ -9,7 +9,7 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
 };
-use yapp_protocol::version::{LINES, PANEL_CHARTS, PANELS_2};
+use yapp_protocol::version::{LINES, LINES_LIVE, PANEL_CHARTS, PANELS_2};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
 use super::chart::Chart;
@@ -225,14 +225,21 @@ impl PanelPage {
     /// What the server has to be able to do for its blocks, beyond panels.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
         let second = self.content.iter().any(is_second).then_some(PANELS_2);
-        self.content.iter().filter_map(needs).chain(second)
+        self.content.iter().flat_map(needs).chain(second)
     }
 
-    /// Without what a server that can do no more than `features` would refuse: some blocks, and
-    /// of others only how they look.
+    /// Without what a server that can do no more than `features` would refuse the page for: a
+    /// block it doesn't know, the sheets of one whose lines come live, and of others how they
+    /// look.
     pub(crate) fn for_a_server_with(mut self, features: &[String]) -> PanelPage {
         let can = |need: &str| features.iter().any(|f| f == need);
-        self.content.retain(|block| needs(block).is_none_or(can));
+        self.content.retain_mut(|block| match block {
+            WidgetNode::Lines { sheets } => {
+                sheets.retain(|sheet| !sheet.live || can(LINES_LIVE));
+                can(LINES) && !sheets.is_empty()
+            }
+            block => needs(block).all(can),
+        });
         if !can(PANELS_2) {
             self.content.iter_mut().for_each(as_before);
         }
@@ -380,13 +387,14 @@ impl Row {
     }
 }
 
-/// The feature a server must have for this block, if it's newer than panels.
-fn needs(block: &WidgetNode) -> Option<&'static str> {
-    match block {
-        WidgetNode::Lines { .. } => Some(LINES),
-        WidgetNode::Chart(_) => Some(PANEL_CHARTS),
-        _ => None,
-    }
+/// The features a server must have for this block, if it's newer than panels.
+fn needs(block: &WidgetNode) -> impl Iterator<Item = &'static str> {
+    let (first, live) = match block {
+        WidgetNode::Lines { sheets } => (Some(LINES), sheets.iter().any(|sheet| sheet.live)),
+        WidgetNode::Chart(_) => (Some(PANEL_CHARTS), false),
+        _ => (None, false),
+    };
+    first.into_iter().chain(live.then_some(LINES_LIVE))
 }
 
 /// Whether something in it takes `panels.v2`.

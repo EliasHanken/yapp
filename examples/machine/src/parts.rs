@@ -50,10 +50,10 @@ fn being_done(doing: &Doing) -> &'static str {
     }
 }
 
-/// The longest a log's line gets on a page before it's cut: a page holds 12,000 characters.
-pub const LOG_LINE: usize = 96;
+/// The longest a log's line gets before it's cut: what a sheet shows of one.
+pub const LOG_LINE: usize = 400;
 
-/// How a log's line begins on a page: when it was written, by the machine's own clock (in the
+/// How a log's line begins on a sheet: when it was written, by the machine's own clock (in the
 /// zone the machine says), in the pale ink. Nothing where the machine doesn't say when.
 pub fn clock(line: &log::Line) -> Line {
     match line.at {

@@ -5,6 +5,7 @@
 mod adding;
 mod chart;
 mod lines;
+mod live_lines;
 mod looks;
 mod moving;
 mod rows;

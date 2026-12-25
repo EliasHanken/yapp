@@ -294,9 +294,10 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
-    /// The call stage's height once you've dragged its edge (`None`: a share of the
-    /// window).
-    pub(crate) stage_height: Option<f32>,
+    /// What the call stage keeps between draws: its height, and where its tiles stand.
+    pub(crate) stage_look: crate::stage::Standing,
+    /// The menu of your own share's tile while you've hidden it.
+    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -593,6 +594,7 @@ impl Shell {
                 this.follow_cameras(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
+                this.settle_live_lines(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
@@ -649,6 +651,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
         let suggestion_recents = client.recent_picks();
@@ -716,7 +719,8 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
-            stage_height: None,
+            stage_look: crate::stage::Standing::new(stage_share),
+            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -1254,6 +1258,7 @@ impl Shell {
                 panel,
                 rev,
             }) => return self.panel_changed(channel_id, &panel, rev, cx),
+            Some(ClientEvent::LiveLinesChanged(at)) => return self.live_lines_changed(&at, cx),
             Some(ClientEvent::ShareChanged) => {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
@@ -3465,6 +3470,7 @@ impl Render for Shell {
         self.settle_call_details(window, cx);
         self.make_call_figures();
         self.look_at_panel(cx);
+        self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
         let t = self.theme;
         let c = t.colors;
@@ -3632,10 +3638,27 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
+                self.settle_hidden_share_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,
                     None => self.render_stage(window, cx),
+                };
+                // The chat keeps its floor under a stage; alone, all of the room is its.
+                let floor = match stage {
+                    Some(_) => crate::stage::chat_floor(f32::from(window.viewport_size().height)),
+                    None => 0.0,
+                };
+                let under_stage = |chat: Vec<AnyElement>| {
+                    div()
+                        .flex_grow(1.0)
+                        .flex_shrink_1()
+                        .flex_basis(px(floor))
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(chat)
                 };
                 let gone = self.render_gone(window, cx);
                 // Rules that wait for you open their page once, and close the composer.
@@ -3763,7 +3786,7 @@ impl Render for Shell {
                                         .children(banner)
                                         .children(catch_up)
                                         .children(stage)
-                                        .children(chat.into_iter().flatten())
+                                        .children(chat.map(under_stage))
                                 }
                             }),
                     )

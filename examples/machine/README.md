@@ -28,8 +28,10 @@ Most of a bot that keeps a machine on a panel is the same for every machine, so 
 ([`keeper.rs`](src/keeper.rs)): it looks every few seconds, reads the log when something goes wrong,
 says so in the chat once and once more when it's well again, remembers what happened, and has done
 what an admin presses. The first of the two says what else it looked at, and has an "I'm on it" for
-anyone who reads it: that only says so, and changes nothing on the machine. If the page shows logs, it reads the end of each every few seconds
-(`log_lines`, and `View::logs` for the page). A bot adds its page and how to read its logs:
+anyone who reads it: that only says so, and changes nothing on the machine. The logs named in its settings can be
+followed on the panel as they're written: the machine is asked for one only while somebody looks,
+and nothing of it is kept ([`live.rs`](src/live.rs)). A bot adds its page, how to read its logs, and
+how a line of them looks:
 
 ```rust
 const SIGNS: &[Sign] = &[Sign {
@@ -37,7 +39,7 @@ const SIGNS: &[Sign] = &[Sign {
     means: Some("It used up its memory and stopped."),
     helps: Some(What::Memory),
 }];
-let about = About { panel: "server", signs: SIGNS, log_lines: 14, page };
+let about = About { panel: "server", signs: SIGNS, line, past, page };
 keeper::bot(client, Settings::read(path)?, about).await?.run().await
 ```
 

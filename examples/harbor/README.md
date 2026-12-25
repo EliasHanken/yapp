@@ -44,9 +44,10 @@ Then, in a channel only the right people can read: Details, Panels, Add a panel,
   your server, so have a way back before you put it on the machine's list.
 - **The machine has the last word.** Its own program does only what's on its list
   ([how to write one](../machine/README.md#ask-your-own-machine)).
-- **A log has things in it that aren't for everybody**, and the last lines of each are on the page
-  for all who see the channel. The bot hides the passwords and addresses it recognises and will miss
-  some, so use a private channel. For a page without logs, set `LOG_LINES` in `src/page.rs` to 0.
+- **A log has things in it that aren't for everybody.** `logs` in `harbor.toml` names what can be followed
+  on the panel. At first only people who may manage channels see it; one of them can right-click it
+  and let everyone there watch. The bot hides the passwords and addresses it recognises and will miss
+  some, so use a private channel. For a page without logs, leave `logs` out.
 
 ## Make it yours
 

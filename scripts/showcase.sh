@@ -106,8 +106,8 @@ start_examples() {
   local bot
   export TOUR_FILE="$dir/tour.toml"
   export MINECRAFT_CONFIG="$dir/minecraft.toml" HARBOR_CONFIG="$dir/harbor.toml"
-  northside_settings "Minecraft on Bo's machine" minecraft >"$MINECRAFT_CONFIG"
-  northside_settings harbor shop database letters nightly-backup >"$HARBOR_CONFIG"
+  northside_settings "Minecraft on Bo's machine" "" minecraft >"$MINECRAFT_CONFIG"
+  northside_settings harbor deploy shop database letters nightly-backup >"$HARBOR_CONFIG"
   while read -r -u 3 bot _; do
     # A place that was made by halves may be without its own.
     [[ ! -f "$dir/$bot/.yapp/bot-token" ]] || start_bot "$bot" "yapp-$bot" "$dir/$bot"
@@ -119,6 +119,20 @@ stop_examples() {
   while read -r -u 3 bot _; do
     [[ -z "$bot" ]] || stop "$dir/$bot.pid"
   done 3<<<"$bots"
+}
+
+# Let everyone in Northside's rooms follow the logs there, once: whoever closes one again has
+# it stay closed. A showcase from before logs came live gets it with its next start.
+open_logs() {
+  [[ ! -f "$dir/logs-open" && -f "$dir/places" ]] || return 0
+  grep -qx northside "$dir/places" || return 0
+  if lab --story northside open-logs --app dev.yapp.minecraft --channel server-room &&
+    lab --story northside open-logs --app dev.yapp.harbor --channel harbor; then
+    touch "$dir/logs-open"
+  else
+    echo "$name: not everyone can watch Northside's logs yet. The rest is fine, and the next" \
+      "\"$command up\" tries again" >&2
+  fi
 }
 
 # ---- the small panels -------------------------------------------------------------------
@@ -445,6 +459,7 @@ up() {
     make_late_panels $late || echo "$name: a new panel of Northside isn't there yet." \
       "The rest is fine, and the next \"$command up\" tries again" >&2
   fi
+  open_logs
   start_people
   status
   echo "$name: open it with $command app"

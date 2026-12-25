@@ -115,6 +115,13 @@ pub struct Sign {
     pub helps: Option<What>,
 }
 
+impl Sign {
+    /// Whether `text` has all of its words in it.
+    pub fn is_in(&self, text: &str) -> bool {
+        self.words.iter().all(|words| text.contains(words))
+    }
+}
+
 impl<Who> Default for Watch<Who> {
     fn default() -> Watch<Who> {
         Watch {
@@ -222,10 +229,7 @@ impl<Who> Watch<Who> {
         let Some(began) = wrong else {
             return false;
         };
-        let sign = |text: &str| {
-            let says = |sign: &&Sign| sign.words.iter().all(|words| text.contains(words));
-            signs.iter().find(says)
-        };
+        let sign = |text: &str| signs.iter().find(|sign| sign.is_in(text));
         let new = |line: &&Line| line.at.is_none_or(|at| began.at - at < TOGETHER);
         let mut lines = log.iter().rev().filter(new);
         let in_log =
