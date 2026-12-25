@@ -705,8 +705,10 @@ impl Shell {
                 }))
         });
         let files = (!row.attachments.is_empty()).then(|| {
-            self.render_attachments(row, ComposeTarget::Thread, cx)
-                .into_any_element()
+            let files = self.render_attachments(row, ComposeTarget::Thread, cx);
+            // A file's own rows alone: the message's are on its row in the channel.
+            let menu = self.render_row_menu(ComposeTarget::Thread, row, &[], cx);
+            div().relative().child(files).children(menu)
         });
         let gif = row
             .gif

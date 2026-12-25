@@ -516,6 +516,8 @@ pub struct Shell {
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
+    /// The menu of the picture in it.
+    pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
@@ -830,6 +832,7 @@ impl Shell {
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
+            picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
                 // The notice over your bar and the dot on Settings follow the updater.

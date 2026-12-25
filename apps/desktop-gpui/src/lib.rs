@@ -90,6 +90,7 @@ mod ended_unseen;
 mod errors;
 mod escape;
 mod file_dialog;
+mod file_menu;
 mod files_said;
 mod first_moves;
 mod flags;
