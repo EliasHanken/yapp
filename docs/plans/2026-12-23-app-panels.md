@@ -36,7 +36,7 @@ server knows a certain bot.
   While someone is on a panel, messages stay unread and Chat shows how many.
 - **The line above the page is ours,** always there: title, bot, Bot or Official, when it changed. The name opens the app
   card. ⋯ has *Copy as text*, *About this app*, and for those who may: *Show to everyone*, *Remove from this channel*.
-- **Adding:** Details › Panels › **Add a panel**, the same in ⌘K and the channel's menu, and the + in the tab row. The
+- **Adding:** Details › Panels › **Add a panel**, the same in ⌘K and the channel's menu, and the + in the tab row (in the header while a channel has no panels). The
   sheet lists panels of installed apps, whose each is, and what its bot may do. A bot that can't see this private channel
   is listed, switched off, with a way to let it in for whoever may. At most 5 in a channel, in the order added; trials
   and stopped ones count.

@@ -3282,6 +3282,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))
+                    .children(self.render_add_first_panel(cx))
                     .children(self.render_call_button(cx))
                     .children(self.render_block_toggle(cx))
                     .when_some(self.channel.filter(|_| !self.fixture), |d, channel| {

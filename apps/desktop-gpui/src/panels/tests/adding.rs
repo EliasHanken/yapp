@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{Entity, VisualTestContext};
+use gpui::{Entity, Modifiers, VisualTestContext};
 use yapp_client_core::ClientError;
 use yapp_domain::{ChannelKind, Power};
 use yapp_protocol::apps::{WorkspaceAppDto, WorkspaceAppsResponse};
@@ -132,6 +132,38 @@ fn ways_in(o: &mut Opened<'_>, channel: ChannelId) -> [bool; 4] {
         (menu, s.here(&[], cx).panels)
     });
     [plus, details, menu, search]
+}
+
+#[gpui::test]
+fn a_channels_first_panel_is_added_from_the_header(cx: &mut TestAppContext) {
+    let (mut o, channel) = as_role(cx, Role::Owner, &[]);
+    assert_eq!(ways_in(&mut o, channel), [true; 4]);
+    assert!(o.cx.debug_bounds("panel-tabs").is_none());
+    let header = o.cx.debug_bounds("panel-add").expect("the +");
+    o.cx.simulate_click(header.center(), Modifiers::default());
+    assert!(says(&mut o, "Add a panel to #games"));
+    o.shell(|s, window, cx| s.close_modal(window, cx));
+
+    // Once there's a panel the + is at the end of the tabs, and only there.
+    o.shell(|s, _, cx| s.panels_listed(channel, vec![panel("Scores")], cx));
+    o.cx.run_until_parked();
+    let tabs = o.cx.debug_bounds("panel-tabs").expect("the tabs");
+    let plus = o.cx.debug_bounds("panel-add").expect("the +");
+    assert!(header.bottom() <= tabs.top() && plus.top() >= tabs.top());
+
+    // While nobody knows whether it has any, there's none to come and go.
+    o.shell(|s, _, cx| {
+        s.panels.lists.clear();
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    assert!(o.cx.debug_bounds("panel-add").is_none());
+}
+
+#[gpui::test]
+fn who_cant_manage_channels_sees_no_plus_in_the_header(cx: &mut TestAppContext) {
+    let (mut o, channel) = as_role(cx, Role::Member, &[]);
+    assert_eq!(ways_in(&mut o, channel), [false; 4]);
 }
 
 #[gpui::test]
