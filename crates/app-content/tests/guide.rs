@@ -286,10 +286,12 @@ fn the_examples_start_as_the_guide_says() {
 #[test]
 fn the_schemas_file_is_the_schema() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("panel-page.schema.json");
-    let now = serde_json::to_string_pretty(&schema::page()).unwrap() + "\n";
+    let now = schema::page();
     let kept = std::fs::read_to_string(&path).unwrap_or_default();
-    if kept.replace('\r', "") != now {
+    // As values: whether the text keeps the fields' order depends on what else is built along.
+    if serde_json::from_str::<Value>(&kept).ok().as_ref() != Some(&now) {
         let new = std::env::temp_dir().join("panel-page.schema.json");
+        let now = serde_json::to_string_pretty(&now).unwrap() + "\n";
         std::fs::write(&new, now).unwrap();
         panic!(
             "The blocks changed. Copy {} over {}.",
