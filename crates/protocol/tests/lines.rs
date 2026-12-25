@@ -197,6 +197,45 @@ fn what_nobody_can_see_is_written_out() {
     );
 }
 
+/// Marks that only change how their neighbour looks draw nothing by themselves, and a row of
+/// them holds words that are copied with the line.
+#[test]
+fn marks_that_draw_nothing_are_written_out_too() {
+    let hidden = |text: &str| mended(Line::plain(text));
+    let said = vec![LineMended::Hidden];
+    assert_eq!(
+        hidden("ok\u{fe01}\u{fe0f}"),
+        ("ok‹U+FE01›‹U+FE0F›".to_owned(), said.clone())
+    );
+    assert_eq!(
+        hidden("a\u{e0101}b\u{34f}c\u{180b}"),
+        ("a‹U+E0101›b‹U+034F›c‹U+180B›".to_owned(), said.clone())
+    );
+    assert_eq!(
+        hidden("name\u{3164}\u{115f} = 1"),
+        ("name‹U+3164›‹U+115F› = 1".to_owned(), said.clone())
+    );
+    assert_eq!(
+        hidden("✔\u{fe0f}\u{fe0f} done"),
+        ("✔\u{fe0f}‹U+FE0F› done".to_owned(), said),
+        "one is the emoji's own, the next is nobody's"
+    );
+}
+
+/// An emoji's selector right after it is how the emoji is spelled.
+#[test]
+fn an_emoji_keeps_its_own_selector() {
+    let plain = |text: &str| mended(Line::plain(text));
+    for line in [
+        "✔\u{fe0f} 41 passed",
+        "1\u{fe0f}\u{20e3} first",
+        "☎\u{fe0e} call",
+        "❤\u{fe0f}\u{200d}🔥",
+    ] {
+        assert_eq!(plain(line), (line.to_owned(), Vec::new()), "{line:?}");
+    }
+}
+
 #[test]
 fn a_long_line_is_cut_wherever_its_colours_are() {
     let long = |text: Vec<Run>| {

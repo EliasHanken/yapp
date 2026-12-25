@@ -270,19 +270,26 @@ pub fn has_hidden_characters(text: &str) -> bool {
 
 /// `text` less what [`has_hidden_characters`] finds in it.
 pub fn without_hidden_characters(text: &str) -> String {
-    with_each_hidden(text, |_, _| {})
+    with_each_hidden(text, |_, _| false, |_, _| {})
 }
 
-/// `text` with what [`has_hidden_characters`] finds in it written out, like `‹U+202E›`: for
-/// code and logs, where taking it out would hide that it was there.
+/// `text` with what nobody sees in it written out, like `‹U+202E›`: for code and logs, where
+/// taking it out would hide that it was there. That's what [`has_hidden_characters`] finds,
+/// and the marks that draw nothing by themselves ([`draws_nothing`]): in a name they're part
+/// of how a letter looks, in a log a row of them is words that are copied with the line.
 pub fn with_hidden_characters_written_out(text: &str) -> String {
-    with_each_hidden(text, |out, hidden| {
+    with_each_hidden(text, draws_nothing, |out, hidden| {
         out.push_str(&format!("‹U+{:04X}›", u32::from(hidden)));
     })
 }
 
-/// `text`, where `put` says what stands for each character that's hidden.
-fn with_each_hidden(text: &str, put: impl Fn(&mut String, char)) -> String {
+/// `text`, where `put` says what stands for each character that's hidden, or that `also`
+/// finds at that place.
+fn with_each_hidden(
+    text: &str,
+    also: impl Fn(&[char], usize) -> bool,
+    put: impl Fn(&mut String, char),
+) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut kept = String::with_capacity(text.len());
     let mut i = 0;
@@ -294,7 +301,8 @@ fn with_each_hidden(text: &str, put: impl Fn(&mut String, char)) -> String {
             i = end;
             continue;
         }
-        if !is_hidden_char(chars[i]) || is_joining(&chars, i) {
+        let hidden = is_hidden_char(chars[i]) && !is_joining(&chars, i);
+        if !hidden && !also(&chars, i) {
             kept.push(chars[i]);
         } else {
             put(&mut kept, chars[i]);
@@ -308,6 +316,7 @@ const ZWJ: char = '\u{200D}';
 const ZWNJ: char = '\u{200C}';
 const BLACK_FLAG: char = '\u{1F3F4}';
 const CANCEL_TAG: char = '\u{E007F}';
+const TEXT_PRESENTATION: char = '\u{FE0E}';
 const EMOJI_PRESENTATION: char = '\u{FE0F}';
 
 /// Cc, Cf, Zl or Zp: the categories [`has_hidden_characters`] starts from.
@@ -320,6 +329,28 @@ fn is_hidden_char(c: char) -> bool {
             | GeneralCategory::LineSeparator
             | GeneralCategory::ParagraphSeparator
     )
+}
+
+/// Is the character at `i` one that Unicode says to draw nothing for, without being in the
+/// categories of [`is_hidden_char`]: a variation selector, the grapheme joiner, a filler? One
+/// selector right after a character that takes one (an emoji, or a keycap's digit) is that
+/// character's spelling, and isn't counted.
+fn draws_nothing(chars: &[char], i: usize) -> bool {
+    use unicode_properties::UnicodeEmoji;
+    match chars[i] {
+        TEXT_PRESENTATION | EMOJI_PRESENTATION => !(i > 0 && chars[i - 1].is_emoji_char()),
+        '\u{034F}'
+        | '\u{115F}'..='\u{1160}'
+        | '\u{17B4}'..='\u{17B5}'
+        | '\u{180B}'..='\u{180D}'
+        | '\u{180F}'
+        | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0D}'
+        | '\u{FFA0}'
+        | '\u{FFF0}'..='\u{FFF8}'
+        | '\u{E0000}'..='\u{E0FFF}' => true,
+        _ => false,
+    }
 }
 
 /// The subdivision flags whose tags are let through, as the text their tags spell.
