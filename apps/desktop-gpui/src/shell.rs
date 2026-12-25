@@ -2346,10 +2346,14 @@ impl Shell {
                 self.reload_workspaces();
                 self.select_channel(*channel, cx);
             }
-            // The page would cover the card.
-            RunEvent::ViewProfile(user, at) => {
-                let opener = crate::profile_card::Opener::Author;
-                self.open_profile_card(user.clone(), opener, *at, window, cx)
+            // The page would cover the card. A card shows and sets roles in the workspace on
+            // screen, so the page's comes there first.
+            RunEvent::ViewProfile(workspace, user, at) => {
+                if let Some(ix) = self.workspaces.iter().position(|w| w.id == *workspace) {
+                    self.switch_workspace(ix, cx);
+                    let opener = crate::profile_card::Opener::Author;
+                    self.open_profile_card(user.clone(), opener, *at, window, cx)
+                }
             }
             RunEvent::Report(subject) => self.open_report(subject.clone(), window, cx),
             RunEvent::OpenWelcome(workspace) => {

@@ -78,7 +78,12 @@ impl RunPanel {
         match action {
             PersonAction::Message => self.message(user.id, cx),
             PersonAction::ViewProfile => {
-                cx.emit(RunEvent::ViewProfile(user, at.unwrap_or_default()))
+                let workspace = self.target.workspace;
+                cx.emit(RunEvent::ViewProfile(
+                    workspace,
+                    user,
+                    at.unwrap_or_default(),
+                ))
             }
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))

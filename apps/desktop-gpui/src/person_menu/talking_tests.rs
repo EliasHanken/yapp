@@ -2,11 +2,12 @@
 
 use gpui::{Focusable as _, Point, TestAppContext};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
-use yapp_protocol::http::{DirectDto, UserDto, WorkspaceDto};
+use yapp_protocol::http::{DirectDto, MemberDto, UserDto, WorkspaceDto};
 
 use super::MenuPlace;
 use super::shell_tests::{choose, menu, seat};
 use crate::composer::ComposeTarget;
+use crate::role_look::tests::{a_member, a_role};
 use crate::room_row::tests::asked;
 use crate::running::RunPage;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
@@ -241,6 +242,50 @@ fn the_people_page_gives_way_to_the_profile_you_asked_for(cx: &mut TestAppContex
     h.o.cx.simulate_keystrokes("escape");
     assert!(!card(&mut h));
     let writing = (h.o).shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window));
+    assert!(writing, "the keys are in the message box");
+}
+
+/// The People page can be another workspace's than the one on screen.
+#[gpui::test]
+fn the_profile_opens_in_the_workspace_the_people_page_is_of(cx: &mut TestAppContext) {
+    let home = workspace("Home", Role::Admin, &["general"]);
+    let work = workspace("Work", Role::Member, &["plans"]);
+    let mut o = open(cx, vec![home.clone(), work.clone()], vec![]);
+    let (host, guide) = (a_role("Host", &[]), a_role("Guide", &[]));
+    let mira = a_member("Mira", Role::Member, &[host.id]);
+    let at_work = MemberDto {
+        roles: vec![guide.id],
+        ..mira.clone()
+    };
+    o.shell(|s, _, cx| {
+        s.client.pretend_roles();
+        s.select_channel(home.channels[0].id, cx);
+    });
+    let page = o.shell(|s, window, cx| {
+        let work = s.workspaces.iter().position(|w| w.id == work.id);
+        s.open_run(work.expect("Work"), RunPage::People, window, cx)
+    });
+    let (page, user) = (page.expect("the page"), mira.user.clone());
+    o.cx.update(|window, cx| {
+        page.update(cx, |page, cx| page.open_menu_for_tests(user, window, cx));
+    });
+    o.cx.run_until_parked();
+    choose(&mut o, "View profile");
+    o.shell(|s, _, cx| {
+        (s.member_roles).one_arrived_for_tests(home.id, mira, vec![host]);
+        (s.member_roles).one_arrived_for_tests(work.id, at_work, vec![guide]);
+        cx.notify();
+    });
+    let tree = crate::a11y_tree::tree(o.cx);
+    assert!(tree.has("Dialog", "Profile of Mira"));
+    assert!(tree.has("Group", "Role: Guide"), "hers at Work");
+    assert!(
+        !tree.has("Button", "Set roles for Mira"),
+        "you may at Home, not at Work"
+    );
+    assert_eq!(o.shell(|s, _, _| s.channel), Some(work.channels[0].id));
+    o.cx.simulate_keystrokes("escape");
+    let writing = o.shell(|s, window, cx| s.composer.input.focus_handle(cx).is_focused(window));
     assert!(writing, "the keys are in the message box");
 }
 
