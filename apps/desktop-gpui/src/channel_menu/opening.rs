@@ -101,6 +101,7 @@ impl Shell {
             bell: self.client.has_room_bell(ch.id),
             linkable: self.client.channel_link(ch.id).is_some(),
             room: self.room_powers(ch.id),
+            slows: self.may_slow(ch.id),
             panels: self.manages_panels(ch.id),
             kept_out: self.sees_kept_out(ch.id),
             arrange: self.arrange_facts(ch.id),
