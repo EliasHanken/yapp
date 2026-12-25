@@ -7,13 +7,14 @@
 //! is shown.
 
 use std::path::Path;
+use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow, bail};
 use time::OffsetDateTime;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use url::Url;
 use yapp_bot::bot::UNHANDLED;
@@ -24,6 +25,7 @@ use yapp_protocol::http::ErrorCode;
 use yapp_protocol::interactions::InteractionAction;
 
 use super::check::{self, FOR_A_PAGE};
+use super::computer::Computer;
 use super::contract::{self, Answer, Asked, By, Press, Why};
 use super::folder::Panel;
 use super::link::{
@@ -50,6 +52,8 @@ const NAP: Duration = Duration::from_secs(10);
 const SWITCHED_ON: Duration = Duration::from_secs(60);
 /// When the server can't be reached.
 const TRY_AGAIN: Duration = Duration::from_secs(15);
+/// What a paste put in the window comes within this.
+const TYPED_BEFORE: Duration = Duration::from_millis(300);
 /// How long a page without `fresh_for` is true: so many times `every`, and at least this.
 const TIMES_EVERY: u32 = 3;
 const FRESH_FOR: Duration = Duration::from_secs(180);
@@ -70,7 +74,7 @@ pub async fn run(folder: &Path, link: Option<(&Url, &str)>) -> Result<ExitCode> 
         }
     });
     let panel = Panel::in_folder(folder)?;
-    let held = Folder::hold(folder)?;
+    let held = Folder::hold(folder, Computer::this())?;
     // Asked before Ctrl-C is ours: nobody would hear it while this waits for an answer.
     let may = match link {
         Some(_) => may_link_anew(&held).await?,
@@ -105,12 +109,13 @@ async fn may_link_anew(held: &Folder) -> Result<bool> {
 /// here, as them.
 fn may_go_on(held: &Folder) -> Result<bool> {
     let link = held.link()?.ok_or_else(not_linked)?;
-    if link.is_from_here() {
+    if held.is_from_here(&link) {
         return Ok(true);
     }
     let (name, server) = (&link.name, shown(&link.server));
     let elsewhere = format!(
-        "This folder was linked to {name} on {server} by another computer, {}.",
+        "This folder was linked to {name} on {server} by a computer called {}, and this one \
+         doesn't look like the same.",
         link.computer
     );
     let yes = is_yes(
@@ -124,17 +129,30 @@ fn may_go_on(held: &Folder) -> Result<bool> {
     Ok(yes)
 }
 
-/// Ask `question` about what `is`. Where nobody can answer, `otherwise` says what to do.
+/// Ask `question` about what `is`. Where nobody can answer, `otherwise` says what to do. What
+/// was typed or pasted before the question is no answer to it.
 fn is_yes(is: &str, question: &str, otherwise: &str) -> Result<bool> {
-    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    use std::io::{IsTerminal as _, Write as _, stdin};
 
-    if !std::io::stdin().is_terminal() {
+    if !stdin().is_terminal() {
         bail!("{is} {otherwise}");
     }
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdin().lines() {
+            if tell.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    std::thread::sleep(TYPED_BEFORE);
+    // Half a line too, where the system can.
+    #[cfg(unix)]
+    let _ = nix::sys::termios::tcflush(stdin(), nix::sys::termios::FlushArg::TCIFLUSH);
+    while told.try_recv().is_ok() {}
     print!("{} {question} [y/N] ", terminal_safe(is));
     std::io::stdout().flush()?;
-    let mut said = String::new();
-    std::io::stdin().lock().read_line(&mut said)?;
+    let said = told.recv().unwrap_or_else(|_| Ok(String::new()))?;
     Ok(matches!(said.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
@@ -216,19 +234,23 @@ pub async fn serve(
 /// The token was refused. Whether it's taken again, however long that takes; not if the server
 /// doesn't know it any more.
 async fn comes_back(client: &Client, name: &str, out: &Output, look: Duration) -> bool {
-    let mut said = false;
+    let (mut off, mut away) = (false, false);
     loop {
         match client.me().await {
             Err(e) if is_unknown(&e) => return false,
-            Err(e) if is_switched_off(&e) && !said => {
-                said = true;
-                out(said_at(&format!(
-                    "{name} is switched off in YAPP. This goes on once it's switched on again."
-                )));
+            Err(e) if is_switched_off(&e) => {
+                if !std::mem::replace(&mut off, true) {
+                    out(said_at(&format!(
+                        "{name} is switched off in YAPP. This goes on once it's switched on again."
+                    )));
+                }
             }
-            // The server can't be reached, or it's still off.
-            Err(_) => {}
-            Ok(_) if said => {
+            Err(e) => {
+                if !std::mem::replace(&mut away, true) {
+                    out(no_answer(&e));
+                }
+            }
+            Ok(_) if off => {
                 out(said_at(&format!("{name} is switched on again.")));
                 return true;
             }
@@ -251,6 +273,7 @@ async fn connected(
 ) -> Error {
     let (pressed, presses) = mpsc::channel(PRESSES);
     let moved = Arc::new(Notify::new());
+    let over = Arc::new(watch::Sender::new(false));
     let runner = Runner {
         client: client.clone(),
         program,
@@ -259,6 +282,7 @@ async fn connected(
         out: Arc::clone(&out),
         presses,
         moved: Arc::clone(&moved),
+        over: Arc::clone(&over),
         places: Places::new(every),
         look: Instant::now(),
         awake: Awake::new(Instant::now(), SystemTime::now()),
@@ -274,13 +298,24 @@ async fn connected(
             }
             async { Ok(()) }
         });
-    tokio::select! {
-        ended = bot.run() => match ended {
-            Err(e) => e,
-            Ok(()) => Error::Network("the connection ended".to_owned()),
-        },
-        e = runner.run() => e,
-    }
+    let mut runs = pin!(runner.run());
+    let ended = tokio::select! {
+        ended = bot.run() => ended,
+        e = &mut runs => return e,
+    };
+    // The program may be in the middle of its notes.
+    over.send_replace(true);
+    let _ = runs.await;
+    ended.err().unwrap_or_else(connection_ended)
+}
+
+async fn is_over(over: &watch::Sender<bool>) {
+    // It can't fail while there's a sender, which is here.
+    let _ = over.subscribe().wait_for(|over| *over).await;
+}
+
+fn connection_ended() -> Error {
+    Error::Network("the connection ended".to_owned())
 }
 
 /// Someone who pressed and waits.
@@ -399,6 +434,8 @@ struct Runner {
     presses: mpsc::Receiver<Waiting>,
     /// The panel was added somewhere, or taken away.
     moved: Arc<Notify>,
+    /// The connection ended for good: what's under way is the last.
+    over: Arc<watch::Sender<bool>>,
     places: Places,
     /// When to ask where the panel is.
     look: Instant,
@@ -409,9 +446,12 @@ struct Runner {
 }
 
 impl Runner {
-    /// Until the server doesn't know this computer any more.
+    /// Until the server doesn't know this computer any more, or it's all over.
     async fn run(mut self) -> Error {
         loop {
+            if *self.over.borrow() {
+                return connection_ended();
+            }
             if let Err(e) = self.step().await {
                 return e;
             }
@@ -443,6 +483,7 @@ impl Runner {
                         self.look = Instant::now();
                         Ok(())
                     }
+                    () = is_over(&self.over) => Ok(()),
                     () = sleep_until(until) => Ok(()),
                 }
             }
@@ -739,9 +780,7 @@ impl Runner {
             return Ok((*wait).max(Duration::from_secs(1)));
         }
         if !std::mem::replace(&mut self.away, true) {
-            (self.out)(said_at(&format!(
-                "the server doesn't answer, trying again: {e}"
-            )));
+            (self.out)(no_answer(&e));
         }
         Ok(TRY_AGAIN)
     }
@@ -751,6 +790,10 @@ impl Runner {
             (self.out)(said_at("the server is back"));
         }
     }
+}
+
+fn no_answer(e: &Error) -> String {
+    said_at(&format!("the server doesn't answer, trying again: {e}"))
 }
 
 /// How long an answer waits so that its page can go first.
@@ -813,10 +856,12 @@ mod tests {
                 name: "Thursday".into(),
                 maker: UserId::new(),
                 computer: String::new(),
+                computer_id: None,
             },
             out: Arc::new(|_| {}),
             presses: waiting,
             moved: Arc::default(),
+            over: Arc::new(watch::Sender::new(false)),
             places: Places::new(None),
             look: Instant::now() + LOOK,
             awake: Awake::new(Instant::now(), SystemTime::now()),

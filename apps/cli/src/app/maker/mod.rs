@@ -6,6 +6,7 @@
 //! it isn't kept in a box; it's kept from the bot's token as far as that goes.
 
 pub mod check;
+pub mod computer;
 pub mod contract;
 pub mod folder;
 pub mod link;

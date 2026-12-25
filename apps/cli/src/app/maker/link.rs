@@ -9,11 +9,13 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use uuid::Uuid;
 use yapp_bot::{BotToken, Client};
-use yapp_domain::{InstallationId, UserId, without_hidden_characters};
+use yapp_domain::{InstallationId, UserId};
 use yapp_protocol::http::{ErrorBody, ErrorCode};
-use yapp_protocol::making::{COMPUTER_CHARS, TradeCodeRequest, TradeCodeResponse};
+use yapp_protocol::making::{TradeCodeRequest, TradeCodeResponse};
 
+use super::computer::Computer;
 use crate::app::{dev, secrets};
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -42,28 +44,25 @@ pub struct Link {
     pub name: String,
     /// Who made it, and the code.
     pub maker: UserId,
-    /// Where the code was used. A folder that came from elsewhere may be somebody else's.
+    /// Where the code was used, for people to read.
     pub computer: String,
-}
-
-impl Link {
-    /// Linked on this computer.
-    pub fn is_from_here(&self) -> bool {
-        self.computer == this_computer()
-    }
+    /// The same, to be sure of it. A folder that came from elsewhere may be somebody else's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_id: Option<Uuid>,
 }
 
 /// A folder with a panel's program, held by this helper alone.
 #[derive(Debug)]
 pub struct Folder {
     path: PathBuf,
+    here: Computer,
     /// Let go when the helper ends, however it does.
     _held: File,
 }
 
 impl Folder {
-    /// Hold `path`. It has to be a place where a token can be kept.
-    pub fn hold(path: &Path) -> Result<Folder> {
+    /// Hold `path` on the computer `here`. It has to be a place where a token can be kept.
+    pub fn hold(path: &Path, here: Computer) -> Result<Folder> {
         secrets::create_private_dir(&secrets::dir(path))?;
         let held = secrets::dir(path).join("running");
         let mut how = File::options();
@@ -80,6 +79,7 @@ impl Folder {
         }
         Ok(Folder {
             path: path.to_owned(),
+            here,
             _held: held,
         })
     }
@@ -87,6 +87,11 @@ impl Folder {
     /// What it's linked to, if it is.
     pub fn link(&self) -> Result<Option<Link>> {
         of(&self.path)
+    }
+
+    /// Whether `link` was made on this computer.
+    pub fn is_from_here(&self, link: &Link) -> bool {
+        link.computer_id.is_some() && link.computer_id == self.here.id
     }
 
     /// The app of `link`, as this folder's token opens it.
@@ -114,14 +119,15 @@ impl Folder {
             installation_id,
             name,
             maker,
-        } = trade(server, &code).await?;
+        } = trade(server, &code, &self.here.name).await?;
         let token = BotToken::new(token).context("The server gave a token that can't be used")?;
         let link = Link {
             server: server.clone(),
             installation_id,
             name,
             maker,
-            computer: this_computer(),
+            computer: self.here.name.clone(),
+            computer_id: self.here.id,
         };
         secrets::write(&secrets::token_file(&self.path), token.expose())?;
         self.keep(&link)?;
@@ -135,7 +141,8 @@ impl Folder {
     /// Go on with `link` on this computer, though it was made on another.
     pub fn bring_here(&self, link: Link) -> Result<()> {
         self.keep(&Link {
-            computer: this_computer(),
+            computer: self.here.name.clone(),
+            computer_id: self.here.id,
             ..link
         })
     }
@@ -230,7 +237,7 @@ fn may_carry_a_secret(server: &Url) -> Result<()> {
     bail!("The server's address has to start with https://. Copy the line from YAPP again.")
 }
 
-async fn trade(server: &Url, code: &str) -> Result<TradeCodeResponse> {
+async fn trade(server: &Url, code: &str, computer: &str) -> Result<TradeCodeResponse> {
     let mut url = server.clone();
     url.path_segments_mut()
         .map_err(|()| anyhow!("That server address can't be used."))?
@@ -238,7 +245,7 @@ async fn trade(server: &Url, code: &str) -> Result<TradeCodeResponse> {
         .extend(["v1", "app-links"]);
     let asked = serde_json::to_string(&TradeCodeRequest {
         code: code.to_owned(),
-        computer: this_computer(),
+        computer: computer.to_owned(),
     })?;
     let request = dev::http_client(PATIENCE)?
         .post(url)
@@ -284,21 +291,6 @@ async fn trade(server: &Url, code: &str) -> Result<TradeCodeResponse> {
     })
 }
 
-/// This computer's name, for whoever made the panel: which one keeps it going.
-fn this_computer() -> String {
-    let name = whoami::hostname().unwrap_or_default();
-    fitting_name(name.strip_suffix(".local").unwrap_or(&name))
-}
-
-fn fitting_name(name: &str) -> String {
-    let name = without_hidden_characters(name).replace(char::is_control, "");
-    let name: String = name.trim().chars().take(COMPUTER_CHARS).collect();
-    match name.trim_end() {
-        "" => "A computer".to_owned(),
-        name => name.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -306,6 +298,7 @@ mod tests {
     use axum::Router;
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::post;
+    use yapp_protocol::making::COMPUTER_CHARS;
 
     use super::*;
 
@@ -313,6 +306,10 @@ mod tests {
     const GOOD: &str = r#"{"token": "yapp_b_fine", "installation_id":
         "0193f7a0-0000-7000-8000-000000000001", "name": "Thursday",
         "maker": "0193f7a0-0000-7000-8000-000000000002"}"#;
+
+    fn hold(folder: &Path) -> Folder {
+        Folder::hold(folder, Computer::somewhere()).unwrap()
+    }
 
     /// A server that answers the trade with this, and what it was asked.
     async fn pretend(status: u16, body: &'static str) -> (Url, Arc<Mutex<Vec<String>>>) {
@@ -336,7 +333,7 @@ mod tests {
     async fn a_code_is_traded_once_and_the_token_kept_for_its_owner() {
         let (server, asked) = pretend(200, GOOD).await;
         let folder = tempfile::tempdir().unwrap();
-        let held = Folder::hold(folder.path()).unwrap();
+        let held = hold(folder.path());
         assert_eq!(held.link().unwrap(), None);
         let link = held.link_to(&server, "k7qm 4m2b").await.unwrap();
         assert_eq!((link.name.as_str(), &link.server), ("Thursday", &server));
@@ -369,7 +366,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join(".gitignore"), b"caf\xe9\n").unwrap();
         std::fs::write(folder.path().join("panel.py"), "").unwrap();
-        let held = Folder::hold(folder.path()).unwrap();
+        let held = hold(folder.path());
         held.link_to(&server, CODE).await.unwrap();
         let git = |args: &[&str]| {
             let mut git = std::process::Command::new("git");
@@ -387,7 +384,7 @@ mod tests {
     async fn a_token_isnt_sent_where_it_can_be_read() {
         let (server, _) = pretend(200, GOOD).await;
         let folder = tempfile::tempdir().unwrap();
-        let held = Folder::hold(folder.path()).unwrap();
+        let held = hold(folder.path());
         let link = held.link_to(&server, CODE).await.unwrap();
         held.client(&link).unwrap();
         let server = Url::parse("http://yapp.example").unwrap();
@@ -395,20 +392,40 @@ mod tests {
         assert!(e.to_string().contains("https://"), "{e}");
     }
 
+    /// A name says nothing: the network may change it, and somebody else's may be the same.
     #[test]
-    fn it_knows_a_link_made_on_another_computer() {
+    fn its_the_number_that_says_whether_a_link_is_from_here() {
         let folder = tempfile::tempdir().unwrap();
-        let held = Folder::hold(folder.path()).unwrap();
-        let link = Link {
+        let held = hold(folder.path());
+        let link = |computer: Computer| Link {
             server: Url::parse("https://yapp.example").unwrap(),
             installation_id: InstallationId::new(),
             name: "Thursday".into(),
             maker: UserId::new(),
-            computer: "MIRAS-LAPTOP-NOT-THIS-ONE".into(),
+            computer: computer.name,
+            computer_id: computer.id,
         };
-        assert!(!link.is_from_here());
-        held.bring_here(link).unwrap();
-        assert!(held.link().unwrap().unwrap().is_from_here());
+        let renamed = Computer {
+            name: "dhcp-17".into(),
+            ..held.here.clone()
+        };
+        assert!(held.is_from_here(&link(renamed)));
+        for id in [Some(Uuid::new_v4()), None] {
+            let namesake = link(Computer {
+                id,
+                ..held.here.clone()
+            });
+            assert!(!held.is_from_here(&namesake));
+            held.bring_here(namesake).unwrap();
+            assert!(held.is_from_here(&held.link().unwrap().unwrap()));
+        }
+        // Without a number of its own nothing is from here.
+        let here = Computer {
+            id: None,
+            ..held.here.clone()
+        };
+        let held = Folder { here, ..held };
+        assert!(!held.is_from_here(&link(held.here.clone())));
     }
 
     #[tokio::test]
@@ -429,7 +446,7 @@ mod tests {
         for (status, body, words) in answers {
             let (server, asked) = pretend(status, body).await;
             let folder = tempfile::tempdir().unwrap();
-            let held = Folder::hold(folder.path()).unwrap();
+            let held = hold(folder.path());
             let e = held.link_to(&server, CODE).await.unwrap_err().to_string();
             assert!(e.contains(words), "{status}: {e}");
             assert!(!e.to_lowercase().contains("k7qm"), "{e}");
@@ -448,7 +465,7 @@ mod tests {
     async fn a_mistake_here_doesnt_cost_the_code() {
         let (server, asked) = pretend(200, GOOD).await;
         let folder = tempfile::tempdir().unwrap();
-        let held = Folder::hold(folder.path()).unwrap();
+        let held = hold(folder.path());
         for code in ["", "K7QM", "K7QM-4M2B-", "K7QM-4M2BB", "K7QM/4M2B"] {
             let whole = code.len() == 10 && code.ends_with('-');
             assert_eq!(held.link_to(&server, code).await.is_ok(), whole, "{code}");
@@ -470,22 +487,15 @@ mod tests {
     }
 
     #[test]
-    fn a_computers_name_fits_and_is_never_empty() {
-        assert_eq!(fitting_name("ADA-LAPTOP"), "ADA-LAPTOP");
-        assert_eq!(
-            fitting_name(&"é".repeat(60)).chars().count(),
-            COMPUTER_CHARS
-        );
-        assert_eq!(fitting_name(" a\u{7}\u{200b}b "), "ab");
-        assert_eq!(fitting_name("\n"), "A computer");
-    }
-
-    #[test]
     fn a_synced_folder_is_noticed() {
         let shared = |path: &str| {
             let _held = tempfile::tempfile().unwrap();
             let path = PathBuf::from(path);
-            Folder { path, _held }.looks_shared()
+            let here = Computer {
+                name: String::new(),
+                id: None,
+            };
+            Folder { path, here, _held }.looks_shared()
         };
         assert!(shared(
             "/Users/ada/Library/CloudStorage/GoogleDrive-ada/panel"

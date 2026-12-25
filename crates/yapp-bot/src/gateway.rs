@@ -16,7 +16,7 @@
 //! - **Reconnect.** A dropped connection, a server restart or a missed `ready` reconnects
 //!   after a backoff that doubles from [`Options::min_backoff`] to
 //!   [`Options::max_backoff`], with jitter so many bots don't return at once; it starts
-//!   over after each connection that got `ready`.
+//!   over after a connection that lasted a minute.
 //! - **Silence.** A connection can die without a word: the computer slept, or a router
 //!   forgot it. So the bot pings every [`Options::ping_every`], which the server answers,
 //!   and reconnects once nothing came for [`Options::silent_for`].
@@ -74,7 +74,7 @@ impl Default for Options {
 /// How one connection ended.
 enum End {
     /// Try again: the connection dropped, or never got going. `ready` says whether it
-    /// got as far as `ready`, which resets the backoff.
+    /// got as far as `ready`.
     Retry { ready: bool, why: String },
     /// Stop: reconnecting can't help.
     Fatal(Error),
@@ -89,13 +89,17 @@ pub async fn run(bot: Arc<Bot>, options: Options) -> Result<()> {
     }
 }
 
+/// A connection that ends sooner is no sign that the next one holds.
+const LASTED: Duration = Duration::from_secs(60);
+
 async fn stay_connected(bot: &Arc<Bot>, options: &Options) -> Result<()> {
     let mut backoff = Backoff::new(options.min_backoff, options.max_backoff);
     loop {
+        let began = tokio::time::Instant::now();
         match connection(bot, options).await {
             End::Fatal(e) => return Err(e),
             End::Retry { ready, why } => {
-                if ready {
+                if ready && began.elapsed() >= LASTED {
                     backoff.reset();
                 }
                 let wait = backoff.next_wait();

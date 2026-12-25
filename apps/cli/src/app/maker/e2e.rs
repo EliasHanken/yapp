@@ -22,6 +22,7 @@ use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::testing::{Seeded, insert_channel, seed_basic_with_hash, server_pool};
 
+use super::computer::Computer;
 use super::folder::Panel;
 use super::link::{Folder, Link};
 use super::program::Program;
@@ -121,6 +122,7 @@ impl Env {
             name: "Thursday".into(),
             maker: self.s.alice,
             computer: String::new(),
+            computer_id: None,
         };
         let token = BotToken::new(self.app.token.clone()).unwrap();
         let client = Client::new(link.server.as_str(), token).unwrap();
@@ -482,7 +484,7 @@ async fn a_code_from_the_page_starts_a_panel(pool: PgPool) {
         panel: made.panel_id,
     };
 
-    let held = Folder::hold(env.folder.path()).unwrap();
+    let held = Folder::hold(env.folder.path(), Computer::somewhere()).unwrap();
     let wrong = held.link_to(&at, "K7QM-4M2B").await.unwrap_err();
     let link = held.link_to(&at, &made.link.code).await.unwrap();
     assert_eq!((link.name.as_str(), link.maker), ("Mine", env.s.alice));
@@ -543,13 +545,41 @@ async fn an_app_thats_switched_off_goes_on_once_its_on_again(pool: PgPool) {
     running.abort();
 }
 
+/// The link ends while the program is at its notes: it gets to finish them.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_program_under_way_finishes_when_the_link_ends(pool: PgPool) {
+    let script = format!(
+        "{PAGE}
+        if pressed in; then
+            echo > at-it; sleep 1.5; echo saved > notes
+        fi
+        page Hi"
+    );
+    let env = Env::new(pool, &["widgets"], "1m", &script).await;
+    env.add(env.s.a_general, "shown").await;
+    let running = env.run().await;
+    env.shows(env.s.a_general, "Hi").await;
+    let off = async {
+        eventually("it's at it", async || !env.wrote("at-it").is_empty()).await;
+        let path = format!("/v1/installations/{}/disable", env.app.installation.id);
+        let origin = origin(&env.srv);
+        ask(&env.http, &origin, "POST", &env.alice, &path, Value::Null).await;
+        assert_eq!(env.wrote("notes"), "", "too late to say anything");
+    };
+    tokio::join!(env.press("in"), off);
+    eventually("its notes", async || env.wrote("notes") == "saved\n").await;
+    let off = "Thursday is switched off in YAPP";
+    eventually(off, async || env.said().contains(off)).await;
+    running.abort();
+}
+
 /// One helper for each folder.
 #[test]
 fn a_folder_is_held_by_one() {
     let folder = tempfile::tempdir().unwrap();
-    let held = Folder::hold(folder.path()).unwrap();
-    let second = Folder::hold(folder.path()).unwrap_err();
+    let held = Folder::hold(folder.path(), Computer::somewhere()).unwrap();
+    let second = Folder::hold(folder.path(), Computer::somewhere()).unwrap_err();
     assert!(second.to_string().contains("running already"), "{second}");
     drop(held);
-    Folder::hold(Path::new(folder.path())).unwrap();
+    Folder::hold(Path::new(folder.path()), Computer::somewhere()).unwrap();
 }
