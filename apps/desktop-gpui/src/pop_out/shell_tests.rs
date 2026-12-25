@@ -471,13 +471,23 @@ fn a_popped_out_camera_is_asked_for_once_at_its_windows_size(cx: &mut TestAppCon
     expected.sort();
     assert_eq!(call.asked(), expected, "hers once, at her window's size");
 
+    // Her window is covered while the stage is in view: her place there draws no picture.
+    let window = call.tile_window(Target::Person(a));
+    (call.cx).simulate_window_visibility_change(window, WindowVisibility::Hidden);
+    call.cx.run_until_parked();
+    let mut others = vec![(b, on_stage), (c, on_stage)];
+    others.sort();
+    assert_eq!(call.asked(), others, "nothing for hers");
+    (call.cx).simulate_window_visibility_change(window, WindowVisibility::Visible);
+    call.cx.run_until_parked();
+    assert_eq!(call.asked(), expected, "and again once it's seen");
+
     // The main window is minimised, or behind a game: only the tile's is received.
     call.cx.simulate_visibility_change(WindowVisibility::Hidden);
     call.cx.run_until_parked();
     assert_eq!(call.asked(), [(a, (640, 360))]);
 
     // The tile's own window can't be seen either: nothing is.
-    let window = call.tile_window(Target::Person(a));
     (call.cx).simulate_window_visibility_change(window, WindowVisibility::Hidden);
     call.cx.run_until_parked();
     assert!(call.asked().is_empty());

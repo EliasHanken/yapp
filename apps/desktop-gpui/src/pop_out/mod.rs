@@ -571,12 +571,13 @@ impl Shell {
     }
 
     /// Tell client-core whose cameras are drawn in tiles that are out, and how big:
-    /// each at the size its window covers, none while that can't be seen.
+    /// each at the size its window covers, none while that can't be seen. One that hasn't
+    /// opened yet is drawn as before.
     fn pop_outs_ask(&mut self, cx: &App) {
-        let out = self.pop_outs.out.iter().map(|out| {
-            let scale = out.tile().and_then(|tile| tile.read(cx).seen_at());
+        let out = self.pop_outs.out.iter().filter_map(|out| {
+            let scale = out.tile()?.read(cx).seen_at();
             let size = scale.map(|scale| rules::asked_size(tile_size(out.rested), scale));
-            (out.target, size)
+            Some((out.target, size))
         });
         let asked: CamerasApart = rules::cameras_asked(out).collect();
         self.client.show_cameras_apart(asked);

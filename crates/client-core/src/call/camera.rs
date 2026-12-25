@@ -240,8 +240,9 @@ fn asked(picture: TileSize, large: bool) -> TileSize {
 }
 
 /// Others' cameras the app draws in windows of their own, and how big each is there, in
-/// pixels. They go on while the main window draws none.
-pub type CamerasApart = HashMap<UserId, TileSize>;
+/// pixels: `None` while that window can't be seen. They go on while the main window draws
+/// none, and have no picture among its tiles.
+pub type CamerasApart = HashMap<UserId, Option<TileSize>>;
 
 /// The cameras to receive, and at what size: see the top for which.
 pub(crate) fn to_receive(
@@ -260,7 +261,7 @@ pub(crate) fn to_receive(
     // Those in windows of their own first: what the main window draws changes nothing for
     // them.
     let mut picked: Vec<UserId> = (on.iter().copied())
-        .filter(|user| apart.contains_key(user))
+        .filter(|user| matches!(apart.get(user), Some(Some(_))))
         .take(MAX_CAMERAS)
         .collect();
     let mut enlarged = None;
@@ -275,7 +276,8 @@ pub(crate) fn to_receive(
         }
         CameraView::Tiles(tiles) => {
             let speakers = recent_speakers.iter().copied().filter(|u| on.contains(u));
-            for user in speakers.chain(on.iter().copied()) {
+            let in_tiles = |user: &UserId| !apart.contains_key(user);
+            for user in speakers.chain(on.iter().copied()).filter(in_tiles) {
                 if picked.len() == MAX_CAMERAS {
                     break;
                 }
@@ -288,11 +290,12 @@ pub(crate) fn to_receive(
     };
     // In a window of its own, its tile isn't drawn: that window's size counts. One that is
     // enlarged too is received once, for the bigger of the two.
-    let tiles = apart.iter().fold(tiles, |tiles, (user, size)| {
+    let seen = (apart.iter()).filter_map(|(user, size)| Some((user, (*size)?)));
+    let tiles = seen.fold(tiles, |tiles, (user, size)| {
         let bigger = enlarged == Some(*user) && tiles.of(*user).width > size.width;
         match bigger {
             true => tiles,
-            false => tiles.with(*user, *size),
+            false => tiles.with(*user, size),
         }
     });
     sizes_asked(&tiles, &picked)
@@ -444,7 +447,7 @@ mod tests {
             seat(ada, room, true),
             seat(bob, room, true),
         ];
-        let apart = CamerasApart::from([(ada, OWN)]);
+        let apart = CamerasApart::from([(ada, Some(OWN))]);
         assert_eq!(
             to_receive(&seats, me, CameraView::Hidden, &apart, &[], |_| false),
             HashMap::from([(ada, OWN)]),
@@ -467,13 +470,21 @@ mod tests {
             HashMap::from([(ada, OWN), (bob, BIG)]),
             "beside the one enlarged"
         );
+
+        // Nobody can see her window: nothing is asked for, but where she is enlarged.
+        let covered = CamerasApart::from([(ada, None)]);
+        let asked = |view| to_receive(&seats, me, view, &covered, &[ada], |_| false);
+        assert!(asked(CameraView::Hidden).is_empty());
+        assert_eq!(asked(tiles()), HashMap::from([(bob, TILE)]));
+        let enlarged = asked(CameraView::Enlarged(ada, BIG));
+        assert_eq!(enlarged, HashMap::from([(ada, BIG)]));
     }
 
     #[test]
     fn a_camera_in_a_window_of_its_own_is_asked_for_as_one_in_a_tile_is() {
         let (me, people, seats) = cameras(6);
         // 800 × 450 is stretched from the middle layer, wherever it's drawn.
-        let apart = CamerasApart::from([(people[5], sized(800, 450))]);
+        let apart = CamerasApart::from([(people[5], Some(sized(800, 450)))]);
         let middle = sized(640, 360);
         assert_eq!(
             to_receive(&seats, me, CameraView::Hidden, &apart, &[], |_| false),
@@ -485,7 +496,7 @@ mod tests {
 
         // And it counts among the few that get the large layer.
         let large = sized(1280, 720);
-        let apart = CamerasApart::from([(people[5], large)]);
+        let apart = CamerasApart::from([(people[5], Some(large))]);
         let view = CameraView::Tiles(TileSizes::all(sized(1000, 562)));
         let got = to_receive(&seats, me, view, &apart, &[], |_| false);
         assert_eq!(got[&people[5]], large, "the biggest");
@@ -502,7 +513,12 @@ mod tests {
             seat(ada, room, true),
             seat(bob, room, false),
         ];
-        let apart = CamerasApart::from([(me, OWN), (ada, OWN), (bob, OWN), (cy, OWN)]);
+        let apart = CamerasApart::from([
+            (me, Some(OWN)),
+            (ada, Some(OWN)),
+            (bob, Some(OWN)),
+            (cy, Some(OWN)),
+        ]);
         assert!(
             to_receive(&seats, me, CameraView::Hidden, &apart, &[], |u| u == ada).is_empty(),
             "not mine, not a blocked person's, not one that is off, not one who left"
@@ -514,7 +530,7 @@ mod tests {
         let (me, ada) = (UserId::new(), UserId::new());
         let room = ChannelId::new();
         let seats = [seat(me, room, true), seat(ada, room, true)];
-        let apart = CamerasApart::from([(ada, OWN)]);
+        let apart = CamerasApart::from([(ada, Some(OWN))]);
         assert_eq!(
             to_receive(
                 &seats,
@@ -526,7 +542,7 @@ mod tests {
             ),
             HashMap::from([(ada, BIG)]),
         );
-        let apart = CamerasApart::from([(ada, BIG)]);
+        let apart = CamerasApart::from([(ada, Some(BIG))]);
         assert_eq!(
             to_receive(
                 &seats,
@@ -545,7 +561,7 @@ mod tests {
         let (me, room) = (UserId::new(), ChannelId::new());
         let people: Vec<UserId> = (0..12).map(|_| UserId::new()).collect();
         let seats: Vec<_> = people.iter().map(|u| seat(*u, room, true)).collect();
-        let apart = CamerasApart::from([(people[11], OWN)]);
+        let apart = CamerasApart::from([(people[11], Some(OWN))]);
         let got = to_receive(&seats, me, tiles(), &apart, &[], |_| false);
         assert_eq!(got.len(), MAX_CAMERAS);
         assert_eq!(got[&people[11]], OWN);
