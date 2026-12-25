@@ -3,12 +3,15 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Window};
+use gpui::{App, Bounds, Context, IntoElement, Pixels, Point, Window};
 use yapp_client_core::ClientError;
 use yapp_client_core::interactions::{InteractionTarget, WidgetButton};
 use yapp_client_core::panels::PanelKey;
 use yapp_domain::{ChannelId, MessageId};
 
+use super::OpenPanel;
+use super::buttons::held_still;
+use crate::app_widgets::BotPress;
 use crate::escape::{Layer, topmost};
 use crate::shell::Shell;
 
@@ -17,6 +20,14 @@ use crate::shell::Shell;
 const A_PRESS_COUNTS: Duration = Duration::from_secs(10);
 /// How long someone waits on the panel for the message that answers them.
 const COMES_WITHIN: Duration = Duration::from_secs(10);
+
+/// The mouse is down on a button since here.
+pub(super) struct Pressing {
+    press: BotPress,
+    from: Point<Pixels>,
+    /// Where that button was.
+    place: Option<Bounds<Pixels>>,
+}
 
 /// Your last press on the open panel.
 pub(super) struct Press {
@@ -32,17 +43,84 @@ pub(super) struct Going {
 }
 
 impl Shell {
-    /// Press `button` of `bot`, which says `label`, in a widget or on the open panel.
-    pub(crate) fn press_bot_button(
+    /// The open panel, if `button` is on it.
+    fn panel_with(&mut self, button: &WidgetButton) -> Option<&mut OpenPanel> {
+        let open = self.panels.open.as_mut();
+        open.filter(|open| open.key == button.place())
+    }
+
+    /// What finds out where `button` is, if it's on the open panel.
+    pub(crate) fn mark_button(&self, button: &WidgetButton) -> Option<impl IntoElement + use<>> {
+        let open = self.panels.open.as_ref();
+        let open = open.filter(|open| open.key == button.place())?;
+        Some(open.buttons.mark(button, &open.scroll))
+    }
+
+    /// The mouse went down on a button, at `from`. On the open panel it's kept: the button
+    /// may move away under the pointer before it's let go. One that just came there instead
+    /// of another isn't pressed.
+    pub(crate) fn press_begins(
         &mut self,
-        button: WidgetButton,
-        bot: String,
-        label: String,
+        press: &BotPress,
+        from: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let now = cx.background_executor().now();
+        let Some(open) = self.panel_with(&press.at) else {
+            return;
+        };
+        let pointer = from - open.scroll.offset();
+        open.pressing = (!open.buttons.too_soon(&press.at, pointer, now)).then(|| Pressing {
+            press: press.clone(),
+            from,
+            place: open.buttons.place(&press.at),
+        });
+    }
+
+    /// The mouse goes down somewhere on the open panel: what it was down on is over.
+    pub(super) fn press_ends(&mut self) {
+        if let Some(open) = &mut self.panels.open {
+            open.pressing = None;
+        }
+    }
+
+    /// A button was clicked, or pressed with a key. On the open panel a click counts if it
+    /// began as a press.
+    pub(crate) fn press_clicked(
+        &mut self,
+        press: &BotPress,
+        with_keys: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.panel_with(&press.at);
+        let began = open.is_none_or(|open| open.pressing.take().is_some());
+        if began || with_keys {
+            self.press_bot_button(press.clone(), cx);
+        }
+    }
+
+    /// The mouse was let go `at` a place, over the open panel or not. If it's where a press
+    /// began and its button moved away or went, that one is pressed, whatever is there now.
+    /// From a button that stayed, the pointer was taken off to not press it.
+    pub(super) fn press_let_go(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let open = self.panels.open.as_mut();
+        let Some((pressing, buttons)) =
+            open.and_then(|open| Some((open.pressing.take()?, open.buttons.clone())))
+        else {
+            return;
+        };
+        let Pressing { press, from, place } = pressing;
+        if held_still(from, at) && buttons.place(&press.at) != place {
+            self.press_bot_button(press, cx);
+        }
+    }
+
+    /// Press a button in a widget or on the open panel.
+    pub(crate) fn press_bot_button(&mut self, press: BotPress, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let at = button.clone();
-        let job = (self.rt).spawn(async move { client.press_widget(at, &bot, &label).await });
+        let button = press.at.clone();
+        let BotPress { at, bot, said } = press;
+        let job = (self.rt).spawn(async move { client.press_widget(at, &bot, &said).await });
         let place = button.place();
         let open = self.panels.open.as_mut();
         let Some(open) = open.filter(|open| open.key == place) else {
@@ -154,6 +232,18 @@ impl Shell {
 }
 
 impl Press {
+    /// The row whose button it was.
+    #[cfg(test)]
+    pub(super) fn row(&self) -> Option<&str> {
+        self.button.row.as_deref()
+    }
+
+    /// What that button does.
+    #[cfg(test)]
+    pub(super) fn custom_id(&self) -> &str {
+        &self.button.custom_id
+    }
+
     /// Whether what changes now is likely its doing.
     pub(super) fn counts(&self) -> bool {
         self.at.elapsed() < A_PRESS_COUNTS

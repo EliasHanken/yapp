@@ -14,6 +14,7 @@
 
 pg="${YAPP_PG_CONTAINER:-yapp-dev-postgres-1}"
 server="http://127.0.0.1:$port"
+cli=target/debug/yapp-cli
 export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:${YAPP_PG_PORT:-55532}/$db"
 
 fail() { echo "$name: $*" >&2; exit 1; }
@@ -93,8 +94,11 @@ app_binary() {
 # folder, if it isn't the one their app has.
 sign_in() {
   local data="${2:-$dir/$1}"
-  [[ -d "$data" ]] || YAPP_PASSWORD="password-$1-dev" target/debug/yapp-cli --server "$server" \
-    --data-dir "$data" login "$1" >/dev/null
+  [[ ! -d "$data" ]] || return 0
+  YAPP_PASSWORD="password-$1-dev" "$cli" --server "$server" --data-dir "$data" login "$1" >/dev/null
+  # As a first install notes it (install.sh), or the app takes the folder for an older
+  # version's and opens What's new over everything.
+  sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml >"$data/whats-new-seen"
 }
 
 # Open the desktop app, signed in as $1.

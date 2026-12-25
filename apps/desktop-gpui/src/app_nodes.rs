@@ -4,8 +4,6 @@
 //! what's drawn for them is only what this app already holds for its reader
 //! ([`yapp_client_core::cards::Reader`]).
 
-mod rows;
-
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -23,7 +21,7 @@ use yapp_protocol::http::UserDto;
 use yapp_protocol::panels::PanelDto;
 use yapp_protocol::widgets::{KeyValueRow, WidgetDto, WidgetNode};
 
-use crate::app_widgets::BotButton;
+use crate::app_widgets::{BotButton, Reach};
 use crate::icons::icon;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -82,6 +80,7 @@ impl Shell {
         Reader {
             people: self.channel_people.get(&channel).map(Vec::as_slice),
             channels: workspace.map_or(&[], |w| w.channels.as_slice()),
+            you: self.client.user_id(),
             now: OffsetDateTime::now_utc(),
             zone: &self.tz,
         }
@@ -166,6 +165,7 @@ impl Shell {
                         style: *style,
                         on: false,
                         off,
+                        reach: Reach::Tab,
                     };
                     self.render_bot_button(button, cx)
                 }
@@ -180,11 +180,9 @@ impl Shell {
                     labelled(label.as_deref(), people, &t)
                 }
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
-                WidgetNode::Rows { rows } => match place {
-                    Place::Panel { panel, off } => self.render_rows(channel, panel, off, rows, cx),
-                    // They come only on panels, whatever a newer server lets by.
-                    Place::Widget { .. } | Place::Card { .. } => continue,
-                },
+                // Only a panel's page has them, which draws them itself (`panels/rows.rs`),
+                // whatever a newer server lets by elsewhere.
+                WidgetNode::Rows { .. } => continue,
                 // A panel says that there's something (`panels/drawing.rs`); elsewhere it's
                 // left out.
                 WidgetNode::Unknown(_) => continue,
@@ -266,7 +264,12 @@ impl Shell {
 
     /// Fetch who can read `channel` again if `ids` name someone we don't know there: they
     /// may have joined since.
-    fn ask_who_they_are(&mut self, channel: ChannelId, ids: &[UserId], cx: &mut Context<Self>) {
+    pub(crate) fn ask_who_they_are(
+        &mut self,
+        channel: ChannelId,
+        ids: &[UserId],
+        cx: &mut Context<Self>,
+    ) {
         let unknown = self.node_reader(channel).unknown(ids);
         self.unknown_people_named(channel, &unknown, cx);
     }
@@ -307,7 +310,6 @@ fn labelled(label: Option<&str>, what: gpui::Div, t: &Theme) -> AnyElement {
     };
     div()
         .flex()
-        .items_baseline()
         .gap(Theme::space(2))
         .child(
             div()
@@ -387,19 +389,19 @@ fn progress(label: String, value: u32, max: u32, t: &Theme) -> AnyElement {
                         .child(format!("{value} / {max}")),
                 ),
         )
-        .child(bar(share, t))
+        .child(bar(share, c.accent, t))
         .into_any_element()
 }
 
-/// A bar filled as far as `share` of it.
-fn bar(share: f32, t: &Theme) -> gpui::Div {
+/// A bar filled as far as `share` of it, in the colour `fill`.
+pub(crate) fn bar(share: f32, fill: gpui::Hsla, t: &Theme) -> gpui::Div {
     let full = div().h_full().w(relative(share)).rounded(px(3.0));
     div()
         .h(px(6.0))
         .w_full()
         .rounded(px(3.0))
-        .bg(t.colors.hover)
-        .child(full.bg(t.colors.accent))
+        .bg(t.colors.selected)
+        .child(full.bg(fill))
 }
 
 /// The button that opens `channel`: its icon and name.
