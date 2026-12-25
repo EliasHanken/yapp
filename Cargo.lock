@@ -13380,6 +13380,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapp-machine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "yapp-marks"
 version = "0.0.1"
 dependencies = [

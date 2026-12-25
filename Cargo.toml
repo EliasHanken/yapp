@@ -44,6 +44,7 @@ members = [
     "examples/build-line",
     "examples/demo-bot",
     "examples/front-desk",
+    "examples/machine",
     "examples/mission-control",
     "examples/server-watch",
     "examples/tour",

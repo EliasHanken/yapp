@@ -88,6 +88,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
 | `crates/lab` | the repository's | Seeds the test lab and the showcase (`scripts/lab.sh`, `scripts/showcase.sh`) through the public API, and is their made-up people | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
+| `examples/machine` | Apache-2.0 OR MIT | For bots: asks a machine how its programs are, reads their logs, does what its list has | nothing of ours |
 | `examples/server-watch` | Apache-2.0 OR MIT | A bot to copy from: one message that shows how a server is | yapp-bot |
 | `examples/tour` | Apache-2.0 OR MIT | A bot with a panel to copy from: a list of things to try, ticked when done | yapp-bot |
 | `examples/mission-control` | Apache-2.0 OR MIT | A bot with a panel to copy from: a crew launches a pretend rocket | yapp-bot |
