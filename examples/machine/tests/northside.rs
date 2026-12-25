@@ -85,10 +85,14 @@ impl Northside {
         assert!(matches!(answer, Answer::Began(_)), "{action:?}: {answer:?}");
     }
 
-    /// `break memory` and the like, as somebody at the showcase types it.
-    async fn hears(&self, words: &[&str]) {
+    /// `break memory` and the like, as somebody at the showcase types it. What it tells them
+    /// meanwhile.
+    async fn hears(&self, words: &[&str]) -> String {
         let mut command = tokio::process::Command::from(asks(&self.command, words));
-        assert!(command.status().await.unwrap().success(), "{words:?}");
+        let done = command.stderr(Stdio::piped()).output().await.unwrap();
+        let said = String::from_utf8(done.stderr).unwrap();
+        assert!(done.status.success(), "{words:?}: {said}");
+        said
     }
 }
 
@@ -341,6 +345,39 @@ async fn a_bad_version_goes_back_and_is_not_brought_out_again() {
     assert_eq!(back.version.as_deref(), Some("1.8.2"));
     assert_eq!(back.next.as_deref(), Some("1.8.4"), "1.8.3 was the bad one");
     assert!(!back.can.contains(&What::Back));
+}
+
+/// Somebody pressed a button in the app just before they typed it.
+#[tokio::test]
+async fn breaking_and_mending_wait_for_what_is_under_way() {
+    let northside = Northside::new().await;
+    let (game, shop, letters) = (named("minecraft"), named("shop"), named("letters"));
+    northside.begins(Action::Deploy(shop.clone())).await;
+    let said = northside.hears(&["break", "deploy"]).await;
+    assert_eq!(said, "The shop is putting out 1.8.2. Waiting for that…\n");
+    let state = northside.machine.state().await.unwrap();
+    let bad = state.program(&shop).unwrap();
+    assert_eq!(bad.state, Condition::Trouble);
+    assert_eq!(
+        bad.version.as_deref(),
+        Some("1.8.3"),
+        "theirs was a good one"
+    );
+
+    northside.begins(Action::Back(shop)).await;
+    let said = northside.hears(&["mend"]).await;
+    assert_eq!(said, "The shop is going back to 1.8.2. Waiting for that…\n");
+
+    northside.begins(Action::Restart(game.clone())).await;
+    let said = northside.hears(&["break", "crash"]).await;
+    assert_eq!(said, "Minecraft is starting again. Waiting for that…\n");
+    northside.begins(Action::Restart(game)).await;
+    let said = northside.hears(&["mend"]).await;
+    assert!(said.starts_with("Minecraft is starting"), "{said}");
+
+    northside.begins(Action::Restart(letters)).await;
+    let said = northside.hears(&["break", "letters"]).await;
+    assert!(said.contains("Waiting for that"), "{said}");
 }
 
 #[tokio::test]
