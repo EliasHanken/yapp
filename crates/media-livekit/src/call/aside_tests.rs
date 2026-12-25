@@ -738,16 +738,18 @@ async fn muted_you_can_talk_aside_and_are_muted_after() {
     scene.choose(&["Bo"]).await;
     scene.is(AsideWay::Ready).await;
     let down = scene.hold().await;
-    assert!(scene.heard("Bo").comes(down, true).await.is_some());
+    let came = scene.heard("Bo").comes(down, true).await;
+    let late = came.expect("he hears you") - down;
     let up = scene.let_go().await;
-    tokio::time::sleep(ON_ITS_WAY).await;
+    // What was said before you let go still comes, as late as the rest.
+    let rest = late + ON_ITS_WAY;
+    tokio::time::sleep(rest).await;
     for (who, heard) in scene.all() {
-        assert_eq!(
-            heard.first(up + ON_ITS_WAY, |_| true),
-            None,
-            "{who} hears nothing"
-        );
+        assert_eq!(heard.first(down, |tone| tone == TO_ALL), None, "{who}");
+        let after = heard.first(up + rest, |_| true);
+        assert_eq!(after, None, "{who}: he heard you after {late:?}");
     }
+    eprintln!("he heard you after {late:?}");
     scene.no_leaks();
 }
 
