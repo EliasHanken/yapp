@@ -1,6 +1,8 @@
 //! Every block a panel's page may hold, its fields, and what each is for: the one table
 //! behind [`crate::page`], the JSON [`crate::schema`] and the [`crate::guide`] for people's own AIs.
 
+mod lines;
+
 use yapp_protocol::panels::{RowIcon, RowTone};
 
 use crate::text::LABEL_CHARS;
@@ -74,6 +76,10 @@ pub enum Holds {
     Each(&'static [Field]),
     /// One thing with these fields.
     One(&'static [Field]),
+    /// Lines of letters of one width, each words or a thing with these fields.
+    Lines(&'static [Field]),
+    /// The words of such a line, some in a colour.
+    Runs,
 }
 
 impl Field {
@@ -271,6 +277,7 @@ pub const BLOCKS: &[Block] = &[
         ]}"#,
         also: &["table", "grid", "leaderboard", "status"],
     },
+    lines::BLOCK,
     Block {
         kind: "list",
         says: "Blocks one under another, further in. A list may hold one more list.",

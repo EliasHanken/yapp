@@ -35,6 +35,7 @@ pub mod inbox;
 pub mod interactions;
 pub mod invite;
 mod kinds;
+pub mod lines;
 pub mod link_cards;
 pub mod look;
 pub mod making;

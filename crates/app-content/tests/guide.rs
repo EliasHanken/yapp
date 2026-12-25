@@ -30,7 +30,9 @@ fn the_guide_has_every_block_field_and_word() {
             assert!(section.contains(&format!("- `{}`: ", field.name)));
             assert!(section.contains(field.says), "{}", field.name);
             match field.holds {
-                Holds::Each(fields) | Holds::One(fields) => all_there(fields, section),
+                Holds::Each(fields) | Holds::One(fields) | Holds::Lines(fields) => {
+                    all_there(fields, section);
+                }
                 Holds::Word(words) => {
                     for word in words {
                         assert!(section.contains(&format!("`{word}`")), "{word}");
@@ -134,7 +136,7 @@ fn what_the_guide_shows_is_true() {
 fn the_guide_stays_short_and_plain() {
     let text = guide::text();
     let words = text.split_whitespace().count();
-    assert!(words < 3_000, "{words} words");
+    assert!(words < 3_500, "{words} words");
     assert!(
         text.is_ascii(),
         "it goes through any clipboard and terminal"
@@ -309,6 +311,7 @@ fn the_schema_takes_every_block_and_refuses_what_the_check_does() {
     }
     let list = |inside: Value| json!({ "type": "list", "items": [inside] });
     let rows = |row: Value| json!({ "type": "rows", "rows": [row] });
+    let sheet = |lines: Value| json!({ "type": "lines", "sheets": [{ "id": "a", "title": "Log", "lines": lines }] });
     for bad in [
         json!({ "type": "table", "rows": [] }),
         json!({ "type": "heading" }),
@@ -323,6 +326,13 @@ fn the_schema_takes_every_block_and_refuses_what_the_check_does() {
         rows(json!({ "id": "a", "title": "Cups", "bar": 101 })),
         json!({ "type": "rows", "rows": [] }),
         list(rows(json!({ "id": "a", "title": "Cups" }))),
+        json!({ "type": "lines", "sheets": [] }),
+        sheet(json!("one\ntwo")),
+        sheet(json!([4])),
+        sheet(json!([{ "text": "x", "mark": "great" }])),
+        sheet(json!([{ "text": [["x", "pink"]] }])),
+        sheet(json!([{ "text": [["x"]] }])),
+        list(sheet(json!(["x"]))),
     ] {
         let page = json!({ "content": [bad] });
         assert!(wrong(&page).is_some(), "the schema takes {page}");
@@ -380,6 +390,8 @@ fn against(all: &Value, schema: &Value, value: &Value, at: &str) -> Option<Strin
             "maxLength" => chars.is_some_and(|n| long(n, true)),
             "minItems" => items.is_some_and(|all| long(all.len(), false)),
             "maxItems" => items.is_some_and(|all| long(all.len(), true)),
+            "prefixItems" => (says.as_array().unwrap().iter().zip(items.unwrap()))
+                .all(|(says, one)| against(all, says, one, at).is_none()),
             "uniqueItems" => {
                 items.is_some_and(|all| (1..all.len()).all(|n| !all[..n].contains(&all[n])))
             }

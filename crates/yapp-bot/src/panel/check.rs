@@ -5,10 +5,13 @@
 //! Words that are too long or hold something hidden are no problem: the server mends them.
 //! What's counted here is what it keeps then ([`mended`]).
 
+mod lines;
+
 use std::collections::HashSet;
 
 use time::{OffsetDateTime, UtcOffset};
 use yapp_domain::{has_hidden_characters, without_hidden_characters};
+use yapp_protocol::lines::LINES as LINES_ON_SHEETS;
 use yapp_protocol::panels::{PageProblem, PanelRow};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
@@ -62,6 +65,7 @@ enum Total {
     Lines,
     People,
     Buttons,
+    InSheets,
 }
 
 #[derive(Default)]
@@ -74,6 +78,9 @@ struct Check<'a> {
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
+    /// The ids of the sheets, and their lines together.
+    sheets: HashSet<&'a str>,
+    in_sheets: usize,
     /// The totals already told of.
     over: HashSet<Total>,
 }
@@ -113,6 +120,10 @@ impl<'a> Check<'a> {
                 format!("a page has at most {BUTTONS} buttons"),
                 "Take some out, or put them on rows.",
             ),
+            Total::InSheets => (
+                format!("a page has at most {LINES_ON_SHEETS} lines on its sheets"),
+                "Show the last ones, or the part that matters.",
+            ),
         };
         self.wrong(at, format!("From here on it's too much: {rule}."), fix);
     }
@@ -124,12 +135,16 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn text(&mut self, text: &str, at: &str) {
-        self.chars += text.chars().count();
-        self.lines += text.split('\n').count();
+    fn chars(&mut self, more: usize, at: &str) {
+        self.chars += more;
         if self.chars > CHARS {
             self.total(Total::Chars, at);
         }
+    }
+
+    fn text(&mut self, text: &str, at: &str) {
+        self.chars(text.chars().count(), at);
+        self.lines += text.split('\n').count();
         if self.lines > LINES {
             self.total(Total::Lines, at);
         }
@@ -254,6 +269,7 @@ impl<'a> Check<'a> {
                     self.row(row, &at);
                 }
             }
+            WidgetNode::Lines { sheets } => self.sheets(sheets, at),
             // An id or nothing, and what the builder can't make.
             WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
@@ -329,6 +345,7 @@ fn mend(block: &mut WidgetNode) {
         | WidgetNode::People { label, .. } => mend_some(label, SHORT_CHARS),
         WidgetNode::Button { label, .. } => *label = line(label, LABEL_CHARS),
         WidgetNode::Rows { rows } => rows.iter_mut().for_each(mend_row),
+        WidgetNode::Lines { sheets } => lines::mend(sheets),
         WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
     }
 }
