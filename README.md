@@ -48,8 +48,9 @@ This is what's on `main`. Some of it is newer than the latest download:
   voice messages. It works offline and sends when you're back.
 - **Activity:** one list of what needs you, and Catch up to go through the rest.
 - **Voice:** rooms you drop into and calls in direct messages, with noise suppression,
-  push-to-talk, a volume for each person and a soundboard. Share a screen, a camera or a
-  terminal. A call goes on while the server restarts.
+  push-to-talk, a volume for each person and a soundboard.
+  Share a screen, a camera or a terminal.
+  A call goes on while the server restarts.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
   you can watch as they're written. You can make your own with the AI you use, and run it from
   your computer.
