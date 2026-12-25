@@ -287,3 +287,56 @@ async fn what_a_newer_server_sends_is_skipped_or_acked_and_the_bot_carries_on() 
         .unwrap();
     assert!(matches!(ended, Err(Error::Replaced)), "{ended:?}");
 }
+
+/// The server was away when the bot asked for its panels: it asks again as soon as it's
+/// connected, not half a minute later.
+#[tokio::test]
+async fn once_its_connected_the_bot_looks_after_its_panels_at_once() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::new(&server, BotToken::new(TOKEN).unwrap()).unwrap();
+    let panel = yapp_bot::Panel::new("list", |_, _| async {
+        Ok(yapp_bot::PanelPage::new().text("Hello"))
+    });
+    let running = tokio::spawn(Bot::new(client).panel(&panel).run());
+
+    // Everything but the gateway is answered with a 503.
+    let mut asked = 0;
+    let mut gateway = None;
+    let first = async |asked: &mut u32, gateway: &mut Option<TcpStream>| {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut start = [0; 32];
+        while tcp.peek(&mut start).await.unwrap() < start.len() {
+            tokio::task::yield_now().await;
+        }
+        if start.starts_with(b"GET /v1/bot/me") {
+            let mut request = vec![0; 4096];
+            let _ = tcp.read(&mut request).await.unwrap();
+            let away = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\
+                        Content-Length: 0\r\n\r\n";
+            tcp.write_all(away.as_bytes()).await.unwrap();
+            *asked += 1;
+        } else {
+            *gateway = Some(tcp);
+        }
+    };
+    while asked == 0 || gateway.is_none() {
+        first(&mut asked, &mut gateway).await;
+    }
+    // The bot has read that answer by then.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(asked, 1);
+    let ws = tokio_tungstenite::accept_async(gateway.take().unwrap()).await;
+    let mut ws = ws.unwrap();
+    say_ready(&mut ws).await;
+    let again = async {
+        while asked < 2 {
+            first(&mut asked, &mut gateway).await;
+        }
+    };
+    let soon = tokio::time::timeout(Duration::from_secs(5), again).await;
+    running.abort();
+    soon.expect("it asks again once it's connected");
+}

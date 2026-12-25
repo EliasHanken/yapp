@@ -165,6 +165,11 @@ impl Bot {
         crate::gateway::run(Arc::new(self), crate::gateway::Options::default()).await
     }
 
+    /// The gateway is ready, for the first time or again.
+    pub(crate) fn connected(&self) {
+        self.bell.connected();
+    }
+
     /// Give `event` to its handler, once per `delivery_id`.
     pub async fn dispatch(&self, event: EventEnvelope) -> Result<Dispatched> {
         let id = event.delivery_id;

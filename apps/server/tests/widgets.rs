@@ -18,7 +18,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::apps::InstallAppResponse;
 use yapp_protocol::events::Event;
 use yapp_protocol::gateway::ServerFrame;
@@ -530,4 +530,59 @@ async fn what_only_panels_have_is_refused(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}
+
+/// Where only some may use commands, a widget's button is no way around that. A button on a
+/// message is: whoever posted it there put it before everyone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_widget_button_says_no_more_in_the_channel_than_a_command_would(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let scopes = ["widgets", "messages:write", "commands"];
+    let poll = c.widget_app(&alice, "com.example.poll", &scopes).await;
+    let mut bot = gateway(&c, &poll.token).await;
+    let here = c.s.a_general;
+    let r = c.set_widget(&poll.token, here, "poll", content()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let asks = json!({ "client_message_id": MessageId::new(), "body": "Lunch?", "components": [
+        { "type": "button", "custom_id": "yes", "label": "Yes" }] });
+    let path = format!("/v1/bot/channels/{here}/messages");
+    let r = c.post_json(&poll.token, &path, &asks).await;
+    assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+    let message: Value = r.json().await.unwrap();
+    sqlx::query("UPDATE channels SET limited = '{commands}'")
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let answer = async |r: reqwest::Response, body: Value| {
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        let id = r.json::<InteractResponse>().await.unwrap().interaction_id;
+        let path = format!("/v1/bot/interactions/{id}/answer");
+        c.post_json(&poll.token, &path, &body).await
+    };
+    let private_only = async |bot: &mut Ws| match next_interaction(bot).await.action {
+        InteractionAction::WidgetButton { private_only, .. } => private_only,
+        other => panic!("{other:?}"),
+    };
+
+    let all = json!({ "body": "Counted, everyone" });
+    let r = c.press(&bob, here, &poll, "poll", "vote:pizza").await;
+    assert!(private_only(&mut bot).await);
+    let r = answer(r, all.clone()).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "private_only");
+    let r = c.press(&bob, here, &poll, "poll", "vote:pizza").await;
+    assert!(private_only(&mut bot).await);
+    let r = answer(r, json!({ "body": "Counted", "ephemeral": true })).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = c.press(&alice, here, &poll, "poll", "vote:pizza").await;
+    assert!(!private_only(&mut bot).await);
+    assert_eq!(answer(r, all.clone()).await.status(), StatusCode::OK);
+
+    let id = message["message"]["id"].as_str().or(message["id"].as_str());
+    let press = json!({ "type": "button", "message_id": id.unwrap(), "custom_id": "yes" });
+    let path = format!("/v1/channels/{here}/interactions");
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let r = c.post_json(&bob, &path, &press).await;
+    assert_eq!(answer(r, all).await.status(), StatusCode::OK);
 }
