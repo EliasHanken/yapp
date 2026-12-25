@@ -599,17 +599,99 @@ async fn after_an_outage_the_pages_are_there_as_soon_as_the_server_is() {
     }
 }
 
-/// One page the server trips over doesn't hold up the others.
+/// The same with pages made from what the bot keeps on the server: then it's the drawing
+/// that fails.
+#[tokio::test(start_paused = true)]
+async fn after_an_outage_pages_drawn_from_the_server_are_there_as_soon() {
+    for (connects, soon) in [(true, 3 * SECOND), (false, 32 * SECOND)] {
+        let channels: Vec<ChannelId> = (0..8).map(|_| ChannelId::new()).collect();
+        let server = Fake::new(&channels);
+        let kept = Arc::new(AtomicU32::new(0));
+        let (reads, stored) = (server.clone(), Arc::clone(&kept));
+        let panel = Panel::new("scores", move |_, _| {
+            let page = match reads.state().away {
+                true => Err(Error::Network("nobody there".into())),
+                false => Ok(says(&stored.load(Ordering::Relaxed).to_string())),
+            };
+            async move { page }
+        });
+        let (bell, task) = run(&server, &panel);
+        sleep(5 * SECOND).await;
+        server.state().away = true;
+        for n in 1..=60 {
+            kept.store(n, Ordering::Relaxed);
+            panel.changed_everywhere();
+            sleep(10 * SECOND).await;
+        }
+        server.state().away = false;
+        if connects {
+            bell.connected();
+        }
+        sleep(soon).await;
+        for channel in &channels {
+            assert_eq!(server.shows(*channel), Some(says("60")), "{connects}");
+        }
+        task.abort();
+    }
+}
+
+/// A page that was asking the server for something when the bot was connected again: that
+/// it failed is from before.
+#[tokio::test(start_paused = true)]
+async fn a_draw_that_fails_from_before_the_bot_was_back_is_done_again_at_once() {
+    let channel = ChannelId::new();
+    let server = Fake::new(&[channel]);
+    let reads = server.clone();
+    let panel = Panel::new("scores", move |_, _| {
+        let away = reads.state().away;
+        async move {
+            if away {
+                sleep(4 * SECOND).await;
+                return Err(Error::Network("nobody there".into()));
+            }
+            Ok(says("Here"))
+        }
+    });
+    server.state().away = true;
+    let (bell, task) = run(&server, &panel);
+    sleep(2 * SECOND).await;
+    server.state().away = false;
+    bell.connected();
+    sleep(5 * SECOND).await;
+    assert_eq!(server.shows(channel), Some(says("Here")));
+    task.abort();
+}
+
+/// One page the server trips over each time, at once, beside others that take a moment to
+/// draw: they get through, and it's tried less and less.
 #[tokio::test(start_paused = true)]
 async fn a_page_the_server_fails_at_holds_up_nobody_for_long() {
     let mut channels: Vec<ChannelId> = (0..6).map(|_| ChannelId::new()).collect();
     channels.sort_unstable();
+    let bad = channels[0];
     let server = Fake::new(&channels);
-    server.state().trips_over = Some(channels[0]);
-    let _kept = keep(&server, says("one"));
-    sleep(2 * MINUTE).await;
+    server.state().trips_over = Some(bad);
+    let start = Instant::now();
+    let panel = Panel::new("scores", move |_, channel| async move {
+        if channel != bad {
+            sleep(SECOND / 5).await;
+        }
+        let minutes = start.elapsed().as_secs() / 60;
+        Ok(says(&minutes.to_string()))
+    });
+    let (_bell, task) = run(&server, &panel.every(20 * SECOND));
+    sleep(MINUTE + 50 * SECOND).await;
     for channel in &channels[1..] {
-        assert_eq!(server.shows(*channel), Some(says("one")));
+        assert_eq!(server.shows(*channel), Some(says("1")));
+    }
+    sleep(58 * MINUTE).await;
+    task.abort();
+    let state = server.state();
+    assert!(state.failed <= 14, "it failed {} times", state.failed);
+    // Whoever changes every minute is never a minute late because of it.
+    for channel in &channels[1..] {
+        let came = state.came.iter().filter(|(_, c, _)| c == channel);
+        assert!(came.count() >= 59);
     }
 }
 

@@ -141,7 +141,7 @@ impl Bell {
         self.rung.notify_one();
     }
 
-    /// The bot is connected: whatever the server couldn't do before, it may now.
+    /// The bot is connected: what went wrong with the server before is over.
     pub(crate) fn connected(&self) {
         self.back.store(true, Ordering::Relaxed);
         self.rung.notify_one();
