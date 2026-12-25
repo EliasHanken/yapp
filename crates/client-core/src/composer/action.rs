@@ -4,14 +4,16 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use yapp_domain::UserId;
 
 use crate::commands::PickedCommand;
 
 /// A stable name for an action, unique across sources: `person:<id>`, `emoji:👍`,
 /// `app-command:<installation>:poll`. Recents and a list's highlight follow it across
-/// refreshes of the results.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// refreshes of the results. Recents are kept between runs, so a changed key is a pick
+/// forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ActionKey(String);
 
 impl ActionKey {
