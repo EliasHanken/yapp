@@ -5,6 +5,9 @@ Build first: cargo build -p yapp-game --features trial. Every part opens windows
 and make no sound, and aims only at listeners of its own on this computer. It ends with an error
 if anything isn't as it should be, or if it couldn't tell.
 
+On a Mac, YAPP_DISPLAY=2 puts every window on the second display, numbered as for the app, and
+opens none if that display isn't there: somebody may be working on the other.
+
 --inside opens every game as inside YAPP's own window: unseen, with its picture's number for the
 app. The walls have to hold there as well.
 """
@@ -201,7 +204,7 @@ class Trial:
         for what, end, page, limits in [
             ("another package", "wrong-package", (package, "0" * 64), {}),
             ("a package that says it is too large", "wrong-package", (package, digest), {"size": 1 << 40}),
-            ("a page that never answers", "stuck", "loop", {"TRIAL_PATIENCE": 6}),
+            ("a page that never answers", "stuck", "loop", {"TRIAL_PATIENCE": 6, "TRIAL_GIVES_UP": 14}),
             ("a page that takes all memory", "too-big", "memory", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps Blobs elsewhere", blobs, "blobs", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps too much", "too-full", "full", {"TRIAL_MAX_KEPT": 20 << 20}),
@@ -388,6 +391,8 @@ class Trial:
             self.check("it closes when asked", window.tell("leave") or (window.wait("ended", 5) or (0, ""))[1] == "closed", window.lines)
         self.put_away(place)
         self.never_loads(place)
+        self.out_before_its_there(place)
+        self.busy_inside(place)
         self.popups()
         for fault in ("system", "calls", "number", "drawn"):
             with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
@@ -568,7 +573,7 @@ class Trial:
         with self.window("chain", TRIAL_TO_LOAD=1500) as window:
             window.INSIDE or self.check("in its own window it counts as there", window.wait("opened", 5) and not window.wait("own-window", 0), window.lines)
         for end, script, limits in [("too-big", "self.all = []; setInterval(() => all.push(new Uint8Array(20 << 20).fill(7)), 20); 'ok'", {"TRIAL_MAX_MEMORY": 700 << 20}),
-                                    ("stuck", "setTimeout(() => { for (;;); }, 50); 'ok'", {"TRIAL_PATIENCE": 3})]:
+                                    ("stuck", "setTimeout(() => { for (;;); }, 50); 'ok'", {"TRIAL_PATIENCE": 3, "TRIAL_GIVES_UP": 16})]:
             with self.window("chain", inside=place, TRIAL_TO_LOAD=30000, **limits) as window:
                 # Run before the page is there, the script lands in the empty one that the page then replaces,
                 # and nothing grows or hangs. A slow computer needs more than a second for the page.
@@ -579,6 +584,175 @@ class Trial:
                 window.run(script)
                 ended = window.wait("ended", 15)
                 self.check(f"while it loads: {end}", isinstance(there, dict) and ended and ended[1] == end and not window.wait("opened", 0), (there, window.lines))
+
+    def out_before_its_there(self, place):
+        """Asked out and in again before its page may load: it was on the screen, and leaves it as a window that was."""
+        with self.window("inside", inside=place, TRIAL_LOCKS_AFTER=4000) as window:
+            window.tell("out")
+            out = window.wait("own-window", 3)
+            seen = self.in_sight(window)
+            window.tell("in " + json.dumps(place))
+            went = window.wait("went-in", 3)
+            time.sleep(0.3)
+            early = out and seen and went and went[1] == "true" and self.in_sight(window) == [] and not window.wait("opened", 0)
+            self.check("out and in before its page may load: it leaves the screen as a window that was on it", early, (out, seen, went, window.lines))
+            self.check("then it opens inside", window.wait("opened", 15) and window.pictures and self.in_sight(window) == [], window.lines)
+
+    def busy_inside(self, place):
+        """A page inside the app that doesn't answer: the app is told, and only a window of its own asks."""
+        with self.window("silent", inside=place, TRIAL_GIVES_UP=240) as window:
+            window.wait("opened")
+            window.run("silent(600000)")
+            busy = window.wait("busy", 12)
+            self.check("inside the app: the app hears that it's busy, and nothing shows", busy and window.ask("question") is False and self.in_sight(window) == [], window.lines)
+            window.tell("out")
+            out = window.wait("own-window", 5)
+            self.check("taken out while it's busy: asked in its window", out and window.ask("question") is True, window.lines)
+            window.tell("in " + json.dumps(place))
+            time.sleep(1)
+            self.check("back inside: not asked there", window.ask("question") is False and self.in_sight(window) == [] and not window.wait("ended", 0), window.lines)
+
+    def talk(self):
+        """What a page says and hears through `yapp`: as it was said, to one that listens late too, and nothing a page may not say."""
+        if sys.platform != "darwin":
+            return print("      no page talks here yet")
+
+        def hear(window, kind, who, m):
+            window.tell("hear " + json.dumps({kind: {"from": who, "m": m}}, separators=(",", ":")))
+
+        def said(window):
+            return [json.loads(line) for line in window.all("talk")]
+
+        berries = "bl\u00e5b\u00e6r \u2028 \U0001fad0 ' \" \\ </script>"
+        with self.window("talk") as window:
+            # Before its page is there, and long before it listens.
+            for heard in [("say", {"seat": 1}, {"n": 1}), ("now", {"seat": 2}, [1, 1]), ("say", "program", berries),
+                          ("now", {"seat": 2}, [2, 2]), ("now", "program", 12)]:
+                hear(window, *heard)
+            window.wait("opened")
+            hear(window, "say", {"seat": 1}, {"n": 2}), hear(window, "now", {"seat": 2}, [3, 3])
+            time.sleep(1)
+            early, counts = window.value("state()"), window.ask("talked")
+            self.check("what it says at once arrives, as it said it", window.all("talk") == ['{"say":{"to":"program","m":{"hello":"first"}}}'], window.lines)
+            waits = isinstance(early, dict) and early["heard"] == [] and early["has"] == ["hear", "now", "say"] and counts and counts["waiting"] > 0 and not counts["let_go"]
+            self.check("before it listens it hears nothing, and all of it waits", waits, (early, counts))
+            time.sleep(max(0, 6 - early["since"] / 1000) if isinstance(early, dict) else 6)
+            late, counts = window.value("state()"), window.ask("talked")
+            # In order, and of where somebody stands only the newest.
+            right = [[{"n": 1}, 1], [berries, "program"], [12, "program"], [{"n": 2}, 1], [[3, 3], 2]]
+            heard = late["heard"] if isinstance(late, dict) else None
+            self.check("listening after 5 seconds, it missed nothing", heard and [h[:2] for h in heard] == right and all(h[2] >= 5000 for h in heard) and not counts["waiting"] and not counts["let_go"], (late, counts))
+            hear(window, "say", {"seat": 9}, None)
+            window.run("yapp.say({a: [1, 0.30000000000000004]}); yapp.say('to one', 3); yapp.say(null, 'lead'); yapp.now({x: 1.5}); 'ok'")
+            time.sleep(0.5)
+            right = [{"say": {"to": "all", "m": {"a": [1, 0.30000000000000004]}}}, {"say": {"to": {"seat": 3}, "m": "to one"}},
+                     {"say": {"to": "lead", "m": None}}, {"now": {"m": {"x": 1.5}}}]
+            now = window.value("state()")
+            self.check("then it hears at once, and says to whom it likes", said(window)[1:] == right and isinstance(now, dict) and now["heard"][-1][:2] == [None, 9], (window.all("talk"), now))
+            for odd in ('hear {"say":{"from":"yapp","m":1}}', 'hear {"say":{"from":{"seat":1},"m":1},"x":1}', 'hear {"say":{"m":1,"from":{"seat":1}}}',
+                        'hear "afresh"', "hear", 'hear {"shout":{"from":"program","m":1}}'):
+                window.tell(odd)
+            time.sleep(0.5)
+            after = window.value("state()")
+            self.check("what the app never says, the page never hears", isinstance(after, dict) and len(after["heard"]) == len(now["heard"]), after)
+        with self.window("talk") as window:
+            # More than may wait for a page that doesn't listen yet.
+            for number in range(20):
+                hear(window, "say", "program", "x" * 60000 + str(number))
+            window.wait("opened")
+            time.sleep(6.5)
+            late, counts = window.value("state()"), window.ask("talked")
+            heard = late["heard"] if isinstance(late, dict) else None
+            told = heard and heard[0][:2] == [{"missed": True}, "yapp"] and len(heard) < 4 and counts["let_go"] >= 17
+            self.check("more than a megabyte before it listens: let go, and it hears that first", told and "afresh" in said(window), (heard and [h[1:] for h in heard], counts, [line[:40] for line in window.all("talk")]))
+        mark = "rude-7f3a"
+        with self.window("rude") as window:
+            window.wait("opened")
+            time.sleep(1.5)
+
+            def step(script):
+                before = window.ask("talked")
+                posted = window.value(script)
+                time.sleep(1.5)
+                after = window.ask("talked")
+                return posted, {word: after[word] - before[word] for word in ("passed", "too_long", "too_many", "unknown")}
+
+            posted, counts = step("rude.other()")
+            # Each is counted: as none of ours, or past the 30 a second that are looked at.
+            refused = isinstance(posted, int) and posted > 40 and counts["unknown"] >= 30 and counts["unknown"] + counts["too_many"] == posted and not counts["passed"]
+            self.check(f"other words, {posted} of them: none gets through", refused and window.all("talk") == [], (posted, counts, window.all("talk")))
+            frame = window.value("JSON.stringify(rude.frame)")
+            self.check("a frame has no yapp", not isinstance(frame, dict) or frame["has"] == "undefined", frame)
+            posted, counts = step("rude.long()")
+            self.check("too long: none gets through", posted in (3, 4) and counts["too_long"] == posted and not counts["passed"] and window.all("talk") == [], (posted, counts))
+            posted, counts = step("rude.longest()")
+            sizes = [len(json.dumps(word.get("say", word.get("now"))["m"])) for word in said(window)]
+            self.check("as long as it may be: whole", counts["passed"] == 2 and sizes == [16 << 10, 1 << 10], (counts, sizes))
+            posted, counts = step("rude.odd()")
+            right = "a line\nended crashed\r\ntalk \u2028 \u0000 bl\u00e5b\u00e6r \U0001fad0 \\ \""
+            last = said(window)[-1] if window.all("talk") else None
+            self.check("what a line can't hold is said all the same, as one line", last == {"say": {"to": "all", "m": right}} and not window.wait("ended", 0), (last, counts))
+            before = len(window.all("talk"))
+            posted, counts = step("rude.many(5000)")
+            got = [word["say"]["m"] for word in said(window)[before:]]
+            few = 30 <= len(got) <= 80 and got == list(range(len(got))) and counts["too_many"] == 5000 - counts["passed"]
+            self.check(f"too many: {len(got)} of 5000 get through, the first ones", few, (got[:5], counts))
+            time.sleep(1)
+            before = len(window.all("talk"))
+            posted, counts = step("rude.much(30)")
+            got = len(window.all("talk")) - before
+            self.check(f"too much: {got} of 30 large ones get through", 4 <= got <= 20 and counts["too_many"] == 30 - counts["passed"], counts)
+            window.run("rude.flood()")
+            time.sleep(1)
+            before, began = len(window.all("talk")), time.perf_counter()
+            time.sleep(6)
+            got, took = len(window.all("talk")) - before, time.perf_counter() - began
+            counts, size = window.ask("talked"), window.size()
+            calm = got <= 30 * took + 35 and counts and counts["too_many"] > 10000 and window.run("'here'") == "here" and not window.wait("ended", 0)
+            self.check(f"a flood without end: {got} in {took:.1f} s get through, and the window goes on", calm, (got, counts, size, window.lines[-3:]))
+        log = b"".join(window.errors).decode("utf-8", "replace")
+        own = [line for line in window.all("talk") if mark in line]
+        self.check("nothing a page said is in the log, and nothing of what was refused is passed on", mark not in log and not own, (log[-400:], [line[:60] for line in own[:2]]))
+
+    def busy(self):
+        """A page that doesn't answer: somebody is asked and it isn't ended. Only one that is silent for good is, and it closes meanwhile."""
+        # A window of its own asks in it. One inside the app leaves that to the app.
+        asks = sys.platform == "darwin" and not GameWindow.INSIDE
+        with self.window("silent") as window:
+            window.wait("opened")
+            began = time.perf_counter()
+            window.run("silent(20000)")
+            busy, after = window.wait("busy", 12), time.perf_counter() - began
+            self.check(f"silent for 5 seconds: after {after:.1f} s it's busy, and not ended", busy and 4 < after < 9 and not window.wait("ended", 0), window.lines)
+            if sys.platform == "darwin":
+                self.check("asked in its window" if asks else "nothing is asked where nobody sees it", window.ask("question") is asks, window.lines)
+            answers, after = window.wait("answers", 25), time.perf_counter() - began
+            goes_on = answers and 18 < after < 30 and window.run("'here'") == "here" and window.said("busy") == 1 and not window.wait("ended", 0)
+            self.check(f"silent for 20 seconds: after {after:.1f} s it answers and goes on", goes_on, window.lines)
+            if sys.platform == "darwin":
+                self.check("and nothing is asked any more", window.ask("question") is False, window.lines)
+            ticks = window.value("ticks")
+            time.sleep(2.5)
+            self.check("its page runs as before", isinstance(ticks, int) and window.value("ticks") > ticks, ticks)
+        # For good: 3 minutes with us, 20 seconds here.
+        for what, answer, end in [("Close", "answer close", "closed"), ("Wait", "answer wait", "stuck"), ("no answer", None, "stuck"), ("the app closes it", "leave", "closed")]:
+            if answer and answer.startswith("answer") and not asks:
+                continue
+            with self.window("silent", TRIAL_GIVES_UP=80) as window:
+                window.wait("opened")
+                began = time.perf_counter()
+                window.run("silent(600000)")
+                busy = window.wait("busy", 12)
+                answer and window.tell(answer)
+                if sys.platform == "darwin" and end == "stuck":
+                    # Waited for, it isn't asked about again: it has until it's given up on.
+                    time.sleep(1)
+                    asked = window.ask("question")
+                    self.check(f"silent for good, {what}: {'still asked' if asks and not answer else 'nothing is asked'}", asked is (asks and not answer), (asked, window.lines))
+                ended, after = window.wait("ended", 30), time.perf_counter() - began
+                in_time = after < 14 if end == "closed" else 17 < after < 30
+                right = busy and ended and ended[1] == end and in_time and len(window.all("ended")) == 1 and not window.said("answers")
+                self.check(f"silent for good, {what}: {end} after {after:.1f} s", right, window.lines)
 
     def popups(self):
         """All that macOS would open for a page in a window or menu of its own, pressed one by one."""
@@ -644,7 +818,7 @@ class Trial:
 
 
 def main():
-    parts = "ways leaving asks ends keep full selection inside game_opens".split()
+    parts = "ways leaving asks ends keep full selection inside talk busy game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")

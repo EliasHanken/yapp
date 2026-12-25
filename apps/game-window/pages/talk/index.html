@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>talk</title><p>This game listens late, as an engine does.
+<script>
+// Said before anything of the page is there to say it to.
+yapp.say({ hello: "first" }, "program");
+const began = performance.now(), heard = [];
+const since = () => Math.round(performance.now() - began);
+// Five seconds after its page: nothing that came meanwhile may be missed.
+setTimeout(() => yapp.hear((m, from) => heard.push([m, from, since()])), 5000);
+function state() {
+  return JSON.stringify({ heard, since: since(), has: Object.keys(yapp).sort() });
+}
+</script>
