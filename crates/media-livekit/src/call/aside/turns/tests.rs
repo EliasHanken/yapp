@@ -76,7 +76,7 @@ impl You {
         let source = RtcAudioSource::Native(NativeAudioSource::new(options, 48_000, 1, 1000));
         let track = LocalAudioTrack::create_audio_track("microphone", source.clone());
         let gate = Gate::default();
-        let microphone = Microphone::new(track, gate.clone(), send, Arc::new(|_| {}), None);
+        let microphone = Microphone::new(track, gate.clone(), send, true, Arc::new(|_| {}), None);
         let direct = Direct::new(Beside {
             source,
             voices: Arc::default(),

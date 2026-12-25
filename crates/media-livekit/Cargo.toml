@@ -19,7 +19,10 @@ yapp-video-file = { path = "../video-file" }
 tempfile = "3"
 # Pinned exactly: the SDK is pre-1.0 and its API moves between minor versions
 # (docs/research/livekit-spike.md). It links LiveKit's prebuilt libwebrtc; see
-# scripts/libwebrtc.sh for how that is fetched and checked.
+# scripts/libwebrtc.sh for how that is fetched and checked. Side talk goes by when this
+# version announces a track and when it doesn't (src/announcing.rs): before another, and
+# before another media server (.github/workflows/ci.yml), the test
+# `sounds_that_were_never_sent_leave_no_place_to_take` must pass with it.
 livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }

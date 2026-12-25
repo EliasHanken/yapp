@@ -178,6 +178,9 @@ jobs:
       - name: LiveKit for the call engine's end-to-end test (loopback only)
         if: matrix.parts == 'media'
         # LiveKit's documented dev key and secret; the server lives only inside the job.
+        # Before another version, here and in deployment/hetzner/box/setup.sh: side talk goes
+        # by how this one gives a track its place, which media-livekit's test
+        # `sounds_that_were_never_sent_leave_no_place_to_take` tries. It must pass on the new one.
         run: |
           docker run -d --name livekit \
             -p 127.0.0.1:17890:7880 -p 127.0.0.1:17891:17891 -p 127.0.0.1:17892:17892/udp \

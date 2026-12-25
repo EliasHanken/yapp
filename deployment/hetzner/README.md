@@ -402,7 +402,9 @@ database. The team's data must go in **before** that, while the database is stil
   Don't copy the file by hand: that loses the updates name (section 11).
 - **LiveKit:** pinned to 1.14.0, the version the project tests against. Upgrading means
   changing `LIVEKIT_VERSION` and both digests in `box/setup.sh`, from the GitHub release
-  page, and running it again.
+  page, and running it again. Before that, run media-livekit's test
+  `sounds_that_were_never_sent_leave_no_place_to_take` against the new version: side talk
+  goes by how 1.14 gives a track its place (`crates/media-livekit/src/announcing.rs`).
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
   14 days. Caddy's logs keep paths but never query strings.
 

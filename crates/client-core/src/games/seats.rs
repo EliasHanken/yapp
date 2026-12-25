@@ -1,0 +1,723 @@
+//! Playing together in a channel (`games.together.v1`,
+//! docs/plans/2026-12-25-play-together.md): who plays what where, as the server says, and
+//! whether you're seen playing. A game you play is yours alone until you ask for it to be shown
+//! in a channel. Then this device takes a seat there once the game's window is open, and gives
+//! it up when it closes, while you're away, or when you say so: [`ask`] is all of that.
+//!
+//! A seat is known by when it was taken (`since`), as the server's frames and its answers come
+//! over two connections, in any order. The server's word is final: a seat it ends without being
+//! asked isn't taken again, and the game goes on, only yours.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use reqwest::Method;
+use time::OffsetDateTime;
+use tokio::sync::Notify;
+use tokio::time::Instant;
+use yapp_domain::{ChannelId, ChannelUse, GameId, UserId, WorkspaceId};
+use yapp_protocol::game_seats::{
+    GameSeatDto, GameSeatResponse, SeatGameDto, SetGamesRequest, TakeGameSeatRequest,
+};
+use yapp_protocol::http::{ErrorCode, ListWorkspacesResponse};
+
+use super::{GameNow, GameWindow};
+use crate::api::ApiError;
+use crate::client::{ClientEvent, ClientHandle};
+use crate::engine::Shared;
+use crate::error::{ClientError, Result};
+
+const SEAT: &str = "/v1/games/seat";
+
+/// After a restart of the server everyone connects again, and says what they show: at a random
+/// moment within this.
+const SPREAD: Duration = Duration::from_secs(3);
+/// Snapshots that come within this of the first are answered together: one comes for each
+/// channel you gain, and taking a seat is limited in how often.
+const TOGETHER: Duration = Duration::from_millis(250);
+/// Waits before asking again when no answer came, doubling up to the longest.
+const AGAIN_FIRST: Duration = Duration::from_millis(500);
+const AGAIN_LONGEST: Duration = Duration::from_secs(60);
+/// How often in a row a request may be overtaken before it counts as refused.
+const OVERTAKEN_MOST: u32 = 5;
+
+/// A game, and the channel it's shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GamePlace {
+    pub game: GameId,
+    pub channel: ChannelId,
+}
+
+/// A game people play in a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameHere {
+    pub game: SeatGameDto,
+    /// In the order they sat down; you among them if you did, on any of your devices.
+    pub players: Vec<UserId>,
+}
+
+/// Why the server doesn't show that you play in a channel. The game goes on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotShown {
+    /// Only some roles may do this there.
+    OnlySome(ChannelUse),
+    /// You may not write there.
+    MayNotWrite,
+    TimedOut,
+    /// The channel, or the game on the server, is gone.
+    Gone,
+    /// As many people play there as can.
+    Full,
+    TooFast {
+        retry_after_s: u64,
+    },
+    /// Why, as the server says it.
+    Other(String),
+}
+
+/// What this device asks of the server about its seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Sit(GamePlace),
+    GetUp,
+}
+
+/// The seat of yours the server has, as far as this device knows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Seat {
+    #[default]
+    None,
+    /// Taken by this device.
+    Here(GamePlace),
+    /// You may have one this device doesn't know to be its own: another device of yours took
+    /// it, or this one did before YAPP was closed or crashed, or with a request that got no
+    /// answer. The server may carry that one out late, after all it was asked since.
+    Unclear,
+}
+
+/// All that [`ask`] looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Situation {
+    /// Where you want to be seen playing.
+    shown: Option<GamePlace>,
+    /// How it goes with that game.
+    game: GameNow,
+    /// Nobody has touched this computer for a while.
+    idle: bool,
+    /// Connected, and told who plays.
+    connected: bool,
+    seat: Seat,
+}
+
+/// What to ask of the server now, if anything.
+fn ask(now: Situation) -> Option<Ask> {
+    if !now.connected {
+        return None;
+    }
+    let playing = now.game == GameNow::Open && !now.idle;
+    match (now.shown.filter(|_| playing), now.seat) {
+        (Some(place), Seat::Here(seat)) if place == seat => None,
+        (Some(place), _) => Some(Ask::Sit(place)),
+        (None, Seat::None) => None,
+        // A seat another device holds stays: the server sees to that.
+        (None, Seat::Here(_) | Seat::Unclear) => Some(Ask::GetUp),
+    }
+}
+
+/// Who plays where, and your part in it.
+#[derive(Default)]
+pub(crate) struct Seats {
+    state: Mutex<State>,
+    wake: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    /// Whether the server has it.
+    server: bool,
+    /// The workspaces that turned it off.
+    off: HashSet<WorkspaceId>,
+    /// Told who plays on this connection.
+    connected: bool,
+    /// Everyone's seat, as the server's frames say.
+    all: HashMap<UserId, GameSeatDto>,
+    shown: Option<GamePlace>,
+    seat: Seat,
+    /// When this device last took a seat: what the frames say of an earlier one of yours is old.
+    taken: Option<OffsetDateTime>,
+    /// The last seat of yours the server ended: its answer to taking it may come later.
+    ended: Option<OffsetDateTime>,
+    /// What was asked and isn't answered yet: the next goes only after that.
+    asking: Option<Ask>,
+    /// How long to wait before the next one.
+    wait: Option<Duration>,
+    /// You don't want to be seen any more since the last request: that waits for nothing.
+    hurry: bool,
+    /// How many in a row got no answer.
+    unanswered: u32,
+    /// How many in a row were overtaken.
+    overtaken: u32,
+    /// A seat of yours was heard of while something was being asked.
+    heard_meanwhile: bool,
+}
+
+impl State {
+    fn situation(&self, game: GameNow, idle: bool) -> Situation {
+        Situation {
+            shown: self.shown,
+            game,
+            idle,
+            connected: self.connected,
+            seat: self.seat,
+        }
+    }
+
+    /// Where you want to be seen playing from now on.
+    fn wish(&mut self, place: Option<GamePlace>) {
+        self.shown = place;
+        self.overtaken = 0;
+        self.hurry |= place.is_none();
+        // Somebody waits for this one: not for as long as the server was in trouble before.
+        if place.is_some() && self.unanswered > 0 {
+            self.unanswered = 0;
+            self.wait = Some(AGAIN_FIRST);
+        }
+    }
+
+    /// What `seat` of yours, heard of while nothing is being asked, says about this device's.
+    /// `open`: the game you want to be seen at is.
+    fn heard_of_yours(&mut self, seat: &GameSeatDto, open: bool) {
+        let place = place_of(seat);
+        // Older than the one this device has: the frames are behind.
+        let old = self.taken.is_some_and(|taken| seat.since <= taken);
+        let known = self.shown == Some(place) && self.seat != Seat::None;
+        if old || known {
+            return;
+        }
+        if open && self.shown != Some(place) {
+            self.shown = None;
+        }
+        // Another device's, or one this device asked for once and doesn't want any more.
+        self.seat = Seat::Unclear;
+    }
+
+    /// After each one the server is told again what this device shows: it doesn't say which
+    /// device holds your seat, and one from before a crash would stay for as long as YAPP is
+    /// open. Where there's no seat of yours, none on its way and none wanted, nothing is asked.
+    fn snapshot(&mut self, me: UserId, seats: Vec<GameSeatDto>, open: bool) {
+        let first = !std::mem::replace(&mut self.connected, true);
+        self.ended = None;
+        let known = self.all.get(&me).map(|s| s.since);
+        self.all = seats.into_iter().map(|s| (s.user_id, s)).collect();
+        let mine = self.all.get(&me).cloned();
+        if self.asking.is_some() {
+            self.heard_meanwhile |= mine.is_some_and(|s| Some(s.since) != known);
+            return;
+        }
+        let nothing = mine.is_none() && self.seat == Seat::None && self.shown.is_none();
+        if nothing {
+            return;
+        }
+        if let Some(seat) = mine.filter(|s| Some(s.since) > self.taken) {
+            self.taken = None;
+            self.heard_of_yours(&seat, open);
+        }
+        self.seat = Seat::Unclear;
+        self.wait = Some(match first {
+            true => SPREAD.mul_f32(fastrand::f32()),
+            false => TOGETHER,
+        });
+    }
+
+    fn joined(&mut self, me: UserId, seat: GameSeatDto, open: bool) {
+        if seat.user_id == me {
+            match self.asking {
+                None => self.heard_of_yours(&seat, open),
+                Some(_) => self.heard_meanwhile = true,
+            }
+        }
+        self.all.insert(seat.user_id, seat);
+    }
+
+    fn left(&mut self, me: UserId, user: UserId, channel: ChannelId) {
+        let there = (self.all.get(&user)).is_some_and(|s| s.channel_id == channel);
+        // From a channel they moved away from, the seat they have now stays.
+        let Some(seat) = there.then(|| self.all.remove(&user)).flatten() else {
+            return;
+        };
+        if user != me {
+            return;
+        }
+        self.ended = Some(seat.since);
+        // The server took you out: the game is only yours from here on.
+        if self.asking.is_none() && self.taken == Some(seat.since) && self.seat != Seat::None {
+            self.seat = Seat::None;
+            self.shown = None;
+        }
+    }
+
+    /// Whether the seat this device took last is at `place`, and still there.
+    fn holds(&self, me: UserId, place: GamePlace) -> bool {
+        let seat = self.all.get(&me);
+        seat.is_some_and(|s| place_of(s) == place && Some(s.since) == self.taken)
+    }
+
+    /// The answer to asking for a seat at `place`: why you aren't shown there, if you still
+    /// want to be.
+    fn sat(
+        &mut self,
+        me: UserId,
+        place: GamePlace,
+        answer: std::result::Result<GameSeatDto, ApiError>,
+    ) -> Option<NotShown> {
+        let heard_meanwhile = std::mem::take(&mut self.heard_meanwhile);
+        let refused = match answer {
+            Ok(seat) => {
+                (self.unanswered, self.overtaken) = (0, 0);
+                self.seat = Seat::Here(place);
+                self.taken = Some(seat.since);
+                // While this was on its way another device sat down, or it ended again.
+                let newer = (self.all.get(&me)).is_some_and(|s| s.since > seat.since);
+                if newer || self.ended == Some(seat.since) {
+                    self.shown = None;
+                    self.seat = if newer { Seat::Unclear } else { Seat::None };
+                }
+                return None;
+            }
+            Err(e) if !e.is_refusal() || self.may_be_overtaken_again(&e) => {
+                self.overtaken += u32::from(overtaken(&e));
+                self.no_answer();
+                self.seat = Seat::Unclear;
+                // Another device of yours that sat down meanwhile keeps its seat.
+                let newer = self.all.get(&me).filter(|_| heard_meanwhile).cloned();
+                if let Some(seat) = newer {
+                    self.heard_of_yours(&seat, true);
+                }
+                return None;
+            }
+            // Said again too often: the seat is there all the same.
+            Err(e) if too_often(&e) && self.holds(me, place) => {
+                self.unanswered = 0;
+                self.seat = Seat::Here(place);
+                return None;
+            }
+            Err(e) => e,
+        };
+        (self.unanswered, self.overtaken) = (0, 0);
+        if heard_meanwhile || overtaken(&refused) {
+            self.seat = Seat::Unclear;
+        }
+        // Wanted somewhere else, or not at all, by now.
+        if self.shown != Some(place) {
+            return None;
+        }
+        self.shown = None;
+        Some(NotShown::from(refused))
+    }
+
+    /// Whether `e` says that a request was overtaken, and it's worth another one.
+    fn may_be_overtaken_again(&self, e: &ApiError) -> bool {
+        overtaken(e) && self.overtaken + 1 < OVERTAKEN_MOST
+    }
+
+    fn got_up(&mut self, answer: std::result::Result<(), ApiError>) {
+        match answer {
+            Err(e) if !e.is_refusal() => self.no_answer(),
+            _ => {
+                self.unanswered = 0;
+                // One heard of meanwhile may be from after this was carried out.
+                let again = std::mem::take(&mut self.heard_meanwhile);
+                self.seat = if again { Seat::Unclear } else { Seat::None };
+            }
+        }
+    }
+
+    /// From here on it's made up: a real server, if there's one, isn't asked for any of it.
+    #[cfg(feature = "testing")]
+    fn pretended(&mut self) {
+        self.connected = false;
+        self.seat = Seat::None;
+    }
+
+    fn no_answer(&mut self) {
+        let longer = AGAIN_FIRST.saturating_mul(1 << self.unanswered.min(8));
+        self.wait = Some(longer.min(AGAIN_LONGEST));
+        self.unanswered += 1;
+    }
+}
+
+fn place_of(seat: &GameSeatDto) -> GamePlace {
+    GamePlace {
+        game: seat.game.id,
+        channel: seat.channel_id,
+    }
+}
+
+fn code(e: &ApiError) -> Option<&ErrorCode> {
+    match e {
+        ApiError::Status { code, .. } => Some(code),
+        _ => None,
+    }
+}
+
+/// Whether something came in between: you sat down on another device since asking, or the
+/// server lost the connection before this device noticed. Nobody has to hear of it, unless it
+/// goes on. A forum is refused the same way, and never asked for.
+fn overtaken(e: &ApiError) -> bool {
+    code(e) == Some(&ErrorCode::InvalidRequest)
+}
+
+fn too_often(e: &ApiError) -> bool {
+    code(e) == Some(&ErrorCode::RateLimited)
+}
+
+impl From<ApiError> for NotShown {
+    fn from(e: ApiError) -> NotShown {
+        let ApiError::Status {
+            code,
+            message,
+            retry_after_s,
+            ..
+        } = e
+        else {
+            return NotShown::Other(e.to_string());
+        };
+        match code {
+            ErrorCode::Forbidden => {
+                let limited = ChannelUse::ALL.into_iter().find(|u| u.refusal() == message);
+                match limited {
+                    Some(what) => NotShown::OnlySome(what),
+                    // Its own words say which switch is off; "forbidden" alone says nothing.
+                    None if message.contains(' ') => NotShown::Other(message),
+                    None => NotShown::MayNotWrite,
+                }
+            }
+            ErrorCode::NotFound => NotShown::Gone,
+            ErrorCode::TimedOut => NotShown::TimedOut,
+            ErrorCode::Conflict => NotShown::Full,
+            ErrorCode::RateLimited => NotShown::TooFast {
+                retry_after_s: retry_after_s.unwrap_or(60),
+            },
+            _ => NotShown::Other(message),
+        }
+    }
+}
+
+impl Seats {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Something [`ask`] looks at changed.
+    pub(crate) fn look_again(&self) {
+        self.wake.notify_one();
+    }
+
+    /// The server said whether it has it, on connecting.
+    pub(crate) fn server_has(&self, has: bool) {
+        self.lock().server = has;
+    }
+
+    /// Take what the workspace list says.
+    pub(crate) fn take_directory(&self, dir: &ListWorkspacesResponse) {
+        let off = dir.workspaces.iter().filter(|w| w.games_off);
+        self.lock().off = off.map(|w| w.id).collect();
+    }
+
+    /// Off the gateway nobody is known to play. Returns whether anyone was.
+    pub(crate) fn forget(&self) -> bool {
+        let mut state = self.lock();
+        state.connected = false;
+        let anyone = !state.all.is_empty();
+        state.all.clear();
+        anyone
+    }
+
+    /// Everyone's seats, as `game.snapshot`, `game.joined` and `game.left` say.
+    pub(crate) fn hear(sh: &Shared, heard: Heard) {
+        let open = shown_now(sh) == GameNow::Open;
+        let me = sh.user.id;
+        {
+            let mut state = sh.game_seats.lock();
+            match heard {
+                Heard::Snapshot(seats) => state.snapshot(me, seats, open),
+                Heard::Joined(seat) => state.joined(me, seat, open),
+                Heard::Left(user, channel) => state.left(me, user, channel),
+            }
+        }
+        changed(sh);
+    }
+
+    /// How it goes with `game` changed: closed, it isn't shown anywhere any more.
+    pub(super) fn game_is(&self, game: GameId, now: GameNow) {
+        let mut state = self.lock();
+        if state.shown.is_some_and(|p| p.game == game) {
+            match now {
+                GameNow::Closed => state.wish(None),
+                GameNow::Stopped(_) => state.hurry = true,
+                GameNow::Fetching | GameNow::Opening | GameNow::Open => {}
+            }
+        }
+        drop(state);
+        self.look_again();
+    }
+
+    fn show(&self, place: Option<GamePlace>) {
+        self.lock().wish(place);
+    }
+}
+
+/// What the server said about seats.
+pub(crate) enum Heard {
+    Snapshot(Vec<GameSeatDto>),
+    Joined(GameSeatDto),
+    Left(UserId, ChannelId),
+}
+
+fn changed(sh: &Shared) {
+    sh.game_seats.look_again();
+    let _ = sh.events.send(ClientEvent::GameSeatsChanged);
+}
+
+/// How it goes with the game you want to be seen at.
+fn shown_now(sh: &Shared) -> GameNow {
+    let shown = sh.game_seats.lock().shown;
+    let held = sh.games.lock();
+    let playing = shown.and_then(|p| held.plays.get(&p.game));
+    playing.map(|p| p.now).unwrap_or_default()
+}
+
+/// Keeps the server in step with what [`ask`] says, one request after the other.
+pub(crate) async fn run(sh: Arc<Shared>) {
+    loop {
+        tokio::select! {
+            () = step(&sh) => {}
+            () = sh.cancel.cancelled() => return,
+        }
+    }
+}
+
+/// Wait for as long as [`State::wait`] says: no longer than what comes meanwhile says, and no
+/// more once you don't want to be seen.
+async fn pause(sh: &Shared) {
+    let mut until: Option<Instant> = None;
+    loop {
+        let (now, idle) = (shown_now(sh), sh.presence.idle());
+        {
+            let mut state = sh.game_seats.lock();
+            if let Some(wait) = state.wait.take() {
+                let then = Instant::now() + wait;
+                until = Some(until.map_or(then, |until| until.min(then)));
+            }
+            if state.hurry && ask(state.situation(now, idle)) == Some(Ask::GetUp) {
+                return;
+            }
+        }
+        let Some(until) = until else {
+            return;
+        };
+        tokio::select! {
+            () = tokio::time::sleep_until(until) => return,
+            () = sh.game_seats.wake.notified() => {}
+        }
+    }
+}
+
+async fn step(sh: &Shared) {
+    pause(sh).await;
+    let (now, idle) = (shown_now(sh), sh.presence.idle());
+    let next = {
+        let mut state = sh.game_seats.lock();
+        let next = ask(state.situation(now, idle));
+        state.asking = next;
+        state.hurry = false;
+        next
+    };
+    let why = match next {
+        None => return sh.game_seats.wake.notified().await,
+        Some(Ask::Sit(place)) => {
+            let req = TakeGameSeatRequest {
+                channel_id: place.channel,
+                game_id: place.game,
+            };
+            let answer = sh.api.ask_json(Method::PUT, SEAT, &req).await;
+            let answer = answer.map(|r: GameSeatResponse| r.seat);
+            let mut state = sh.game_seats.lock();
+            state.asking = None;
+            let why = state.sat(sh.user.id, place, answer);
+            why.map(|why| (place, why))
+        }
+        Some(Ask::GetUp) => {
+            let answer = sh.api.send(Method::DELETE, SEAT).await;
+            let mut state = sh.game_seats.lock();
+            state.asking = None;
+            state.got_up(answer);
+            None
+        }
+    };
+    changed(sh);
+    if let Some((place, why)) = why {
+        let _ = sh.events.send(ClientEvent::GameNotShown { place, why });
+    }
+}
+
+impl ClientHandle {
+    /// Whether the server shows who plays in a channel (`games.together.v1`): offer it only
+    /// then.
+    pub fn server_has_games_together(&self) -> bool {
+        self.shared.game_seats.lock().server
+    }
+
+    /// Whether people play together in `workspace`'s channels: not where it turned that off.
+    pub fn games_on_in(&self, workspace: WorkspaceId) -> bool {
+        !self.shared.game_seats.lock().off.contains(&workspace)
+    }
+
+    /// The games people play in `channel`, the first to start first; without people you've
+    /// blocked. Empty while not connected. [`ClientEvent::GameSeatsChanged`] says when it
+    /// changes.
+    pub fn games_played_in(&self, channel: ChannelId) -> Vec<GameHere> {
+        let mut seats: Vec<GameSeatDto> = {
+            let state = self.shared.game_seats.lock();
+            let there = state.all.values().filter(|s| s.channel_id == channel);
+            there.cloned().collect()
+        };
+        seats.retain(|s| !self.shared.blocks.contains(s.user_id));
+        seats.sort_by_key(|s| (s.since, s.user_id));
+        let mut games: Vec<GameHere> = Vec::new();
+        for seat in seats {
+            match games.iter_mut().find(|g| g.game.id == seat.game.id) {
+                Some(game) => game.players.push(seat.user_id),
+                None => games.push(GameHere {
+                    game: seat.game,
+                    players: vec![seat.user_id],
+                }),
+            }
+        }
+        games
+    }
+
+    /// What `user` plays, in a channel you read; not for people you've blocked.
+    pub fn game_of(&self, user: UserId) -> Option<GameSeatDto> {
+        let seat = self.shared.game_seats.lock().all.get(&user).cloned();
+        seat.filter(|_| !self.shared.blocks.contains(user))
+    }
+
+    /// Whether you're seen playing by what another of your devices does. Not while this one
+    /// gives its seat up, which the server says a moment later.
+    pub fn plays_on_another_device(&self) -> bool {
+        let state = self.shared.game_seats.lock();
+        let yours = state.all.get(&self.shared.user.id);
+        let own = match state.asking {
+            Some(Ask::Sit(_)) => true,
+            Some(Ask::GetUp) => matches!(state.seat, Seat::Here(_)),
+            None => false,
+        };
+        !own && yours.is_some_and(|seat| state.taken != Some(seat.since))
+    }
+
+    /// The game this device plays, or is about to, where others see it, and that channel.
+    /// Still there once it stopped by itself, until [`Self::keep_game_to_yourself`].
+    pub fn shown_game(&self) -> Option<GamePlace> {
+        self.shared.game_seats.lock().shown
+    }
+
+    /// Play `place`'s game as [`Self::play_game`] does, and have those who read its channel see
+    /// it once it's open. One game is shown at a time: another one stays open, only yours. If
+    /// the server refuses, [`ClientEvent::GameNotShown`] says why. As with [`Self::play_game`],
+    /// the last call is what counts, whichever is awaited first.
+    pub fn play_game_in(
+        &self,
+        place: GamePlace,
+        window: GameWindow,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        let ready = self.ready_to_show(place.game);
+        if ready.is_ok() {
+            self.shared.game_seats.show(Some(place));
+            changed(&self.shared);
+        }
+        let client = self.clone();
+        async move {
+            ready?;
+            let playing = client.open_game(place.game, window, None);
+            if playing.is_err() {
+                client.hide_game(place.game);
+            }
+            playing
+        }
+    }
+
+    fn ready_to_show(&self, game: GameId) -> Result<()> {
+        if !self.server_has_games_together() {
+            return Err(ClientError::ServerOutdated);
+        }
+        // Taking the seat goes out by itself later, so it's refused here.
+        if self.shared.api.trying_out().is_on() {
+            return Err(crate::trying_out::refusal());
+        }
+        let there = self.game_now(game).is_on() || self.games().iter().any(|g| g.id == game);
+        there.then_some(()).ok_or(ClientError::NotFound)
+    }
+
+    /// Nobody sees any more that you play `game`, if they did.
+    pub(super) fn hide_game(&self, game: GameId) {
+        if self.shown_game().is_some_and(|p| p.game == game) {
+            self.keep_game_to_yourself();
+        }
+    }
+
+    /// Nobody sees any more that you play: your game goes on.
+    pub fn keep_game_to_yourself(&self) {
+        self.shared.game_seats.show(None);
+        changed(&self.shared);
+    }
+
+    /// Turn playing together on or off in `workspace`'s channels, for whoever may change its
+    /// settings. Off ends it there at once; everyone still plays by themselves.
+    pub async fn set_games(&self, workspace: WorkspaceId, enabled: bool) -> Result<()> {
+        let path = format!("/v1/workspaces/{workspace}/games");
+        let req = SetGamesRequest { enabled };
+        self.shared.api.send_json(Method::PUT, &path, &req).await?;
+        self.refresh_workspaces().await
+    }
+
+    /// Pretend a server that shows who plays said that these people sit at games, and nobody
+    /// else, for an app's tests with an offline client.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_seats(&self, seats: Vec<GameSeatDto>) {
+        {
+            let mut state = self.shared.game_seats.lock();
+            state.server = true;
+            state.pretended();
+            state.all = seats.into_iter().map(|s| (s.user_id, s)).collect();
+        }
+        changed(&self.shared);
+    }
+
+    /// Pretend the server said that someone sat down.
+    #[cfg(feature = "testing")]
+    pub fn pretend_game_joined(&self, seat: GameSeatDto) {
+        Seats::hear(&self.shared, Heard::Joined(seat));
+    }
+
+    /// Pretend `workspace` turned playing together off, and no other did.
+    #[cfg(feature = "testing")]
+    pub fn pretend_games_off(&self, workspace: Option<WorkspaceId>) {
+        self.shared.game_seats.lock().off = workspace.into_iter().collect();
+    }
+
+    /// Pretend you play `place`'s game there, or are about to, without a window.
+    #[cfg(feature = "testing")]
+    pub fn pretend_shown_game(&self, place: Option<GamePlace>) {
+        {
+            let mut state = self.shared.game_seats.lock();
+            state.pretended();
+            state.shown = place;
+        }
+        changed(&self.shared);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,7 @@
 # Right-click menus and editable details
 
+**Whatever has buttons answers a right-click with the same actions in words.** The same words, in the same order, and only what works now. Moving about (arrows, scrolling, going to a place in a video) isn't an action on the thing and gets no row.
+
 What you can do to each thing in YAPP, and what you can change about it. One page, so menus stay the same everywhere and nothing is only reachable by mouse.
 
 Founder, 2026-12-18: "write down right click actions and editable details like for voice channels, and channels etc". This is the plan, built one small slice at a time in today's look.
@@ -29,7 +31,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | | Invite people ✅ | who may invite; anyone in a private channel | Opens the invite with this channel picked; in a private channel, adds people to it |
 | | Pin to top of the sidebar | everyone | Your own order, only for you |
 | Copy | Copy link to the channel ✅ | everyone | A `yapp://channel/…` link; opening it in the app comes next |
-| Settings | Edit channel ✅ (name ✅, topic ✅) | admins | Opens the channel's details |
+| Settings | Edit channel ✅ (name ✅, topic ✅, slow mode ✅) | admins; moderators for the slow mode | Opens the channel's details. A moderator finds only the slow mode there |
 | | Add a panel… ✅ | admins, on a server with panels | A bot's page beside the chat |
 | | Who's kept out… ✅ | who may keep people out of a channel | |
 | | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
@@ -44,7 +46,7 @@ Right-click on the channel in the sidebar, or the channel name in the header.
 | Topic | admins (and members if the admin allows it) | ✅ for admins; letting members is to build |
 | Who can see it: everyone, or only some roles and people | admins | ✅ on Who can see and use it, with `channel.access.v1`; older servers set it at creation only |
 | Who may post: everyone, or only some roles (announcements) | admins | ✅ on Who can see and use it, with `channel.access.v1` |
-| Slow mode: one message per 5 s up to 6 h per person | admins, moderators | ✅ Moderators don't see Edit channel in the menu yet: they get to it from the Ctrl+J / ⌘J palette |
+| Slow mode: one message per 5 s up to 6 h per person | admins, moderators | ✅ |
 | Your notify level | you | ✅ |
 | Your mute | you | ✅ |
 
@@ -60,7 +62,7 @@ Right-click on the voice channel in the sidebar ✅ or its name in the header �
 | | Invite people ✅ | who may invite; anyone in a private one | |
 | | Mute the chat | everyone | The voice channel's text, not the call |
 | Copy | Copy link to the call ✅ | everyone | Opens the app and asks before joining (as invites do ✅); opening comes next |
-| Settings | Edit voice channel ✅ | admins | |
+| Settings | Edit voice channel ✅ | admins; moderators for the slow mode | As for a text channel |
 | | Who's kept out… ✅ | who may keep people out of a channel | |
 | | Move… ✅ (up, down, to a section, to a new one) | admins, with `sections.v1` | Also by drag, and ⇧⌘↑ ⇧⌘↓ on the row |
 | Danger | Leave the channel ✅ | members of a private one | Asks |
@@ -214,20 +216,43 @@ Right-click on a thread summary, or in the thread panel's header. Neither has a 
 | Close thread | everyone | A button in the thread's header |
 | Lock replies | moderators | |
 
-## Files, images, GIFs and links in a message
+## Pictures, videos and files
+
+A right-click on one in a message, or the Menu key or ⇧F10 on it, opens a menu of its own: these rows, a line, then its message's rows as above. Beside it, it's the message's menu alone. Atop a thread it has only these.
+
+| Thing | Row | Notes |
+|---|---|---|
+| Picture, sticker | Open ✅ | A press does the same |
+| | Copy image ✅ | |
+| | Save… ✅ | |
+| | Show in folder ✅ · Open in default app ✅ | |
+| | Try again ✅ | First, and with Save… alone, when it couldn't be loaded. While it loads or if it's damaged there's Save… only |
+| | Forward… | A message with an image can't be forwarded yet |
+| Video | Play ✅ / Pause ✅ / Stop loading ✅ · Sound off ✅ / Sound on ✅ · Save… ✅ | What its buttons say then. One that doesn't play here is a file |
+| File | Save… ✅ | |
+| | Open · Show in folder | To build: YAPP doesn't keep where you saved it |
+| Voice message | | To build: a right-click opens the message's menu |
+
+## The opened picture
+
+Right-click anywhere in the viewer, or the Menu key or ⇧F10. The press that closes the menu does nothing else, so it can't close the viewer.
+
+| Group | Row | Shows when |
+|---|---|---|
+| Look | Actual size (1) ✅ / Fit to window (0) ✅ | It's here, and there's something to switch to |
+| | Zoom in (+) · Zoom out (−) | To build, with the buttons for them |
+| The file | Copy image (⌘C) ✅ · Save… ✅ · Show in folder ✅ · Open in default app ✅ | As in a message, Try again too |
+| Its message | Reply ✅ · Go to the message ✅ · Copy link to the message ✅ | It's in one, which is still there. Reply where you may, and it goes where the picture was seen: the channel, or the thread |
+| Close | Close (Esc) ✅ | Always |
+
+Not there: React, whose picker belongs to the message (Go to the message gets you there), and an address to open in a browser, as files need a sign-in.
+
+## GIFs, links and code in a message
 
 None has a menu of its own yet: a right-click opens the message's.
 
 | Thing | Row | Where you do it today |
 |---|---|---|
-| Image | Open | A press opens the viewer |
-| | Copy image · Save as… | Buttons in the viewer |
-| | Copy link | |
-| | Forward… | A message with an image can't be forwarded yet |
-| File | Open | |
-| | Show in Finder | Only for an image: a button in the viewer |
-| | Save as… | A button on the file |
-| | Copy link | |
 | GIF | Add to my GIFs | The star on it |
 | | Copy link | |
 | | Forward… | The message's menu |
@@ -271,5 +296,5 @@ One small menu component, `ui::menu::ContextMenu` ✅ (the person menu was the f
 3. ✅ The workspace menu. Conversations still have only the person's menu, and groups none.
 4. Call menus: ✅ per-person volume and mute for me (docs/plans/2026-12-22-person-volume.md), ✅ move, mute for everyone and disconnect. Focus on their share is left.
 5. Voice channel details: people limit, audio quality. ✅ Who can join, speak, share and use a camera.
-6. Files and images: Save as, Copy image, Show in Finder.
+6. ✅ Pictures, videos and files, in a message and opened. GIFs, links, code and voice messages are left.
 7. Profile details: ✅ a status sentence. Pronouns are left.

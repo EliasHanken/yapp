@@ -12,14 +12,22 @@
 #[cfg(all(feature = "trial", not(debug_assertions)))]
 compile_error!("the `trial` feature is for debug builds alone");
 
+#[cfg(any(target_os = "macos", windows, test))]
+mod busy;
+#[cfg(any(target_os = "macos", windows, test))]
+mod hands;
 #[cfg(any(target_os = "macos", windows))]
 mod kept;
 #[cfg(any(target_os = "macos", windows))]
 mod locks;
+#[cfg(any(target_os = "macos", windows, test))]
+mod memory;
 #[cfg(any(target_os = "macos", windows))]
 mod nowhere;
 #[cfg(any(target_os = "macos", windows))]
 mod page;
+#[cfg(any(target_os = "macos", windows, test))]
+mod talk;
 #[cfg(feature = "trial")]
 mod trial;
 #[cfg(any(target_os = "macos", windows))]
@@ -58,14 +66,12 @@ fn main() {
 }
 
 /// Tell the app.
-fn say(tell: link::Tell) {
-    line(&tell.to_string());
-}
-
-fn line(text: &str) {
+fn say(tell: Tell) {
     let mut out = std::io::stdout().lock();
     // The app may be gone: the closed pipe ends us a moment later.
-    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+    let _ = out
+        .write_all(tell.to_line().as_bytes())
+        .and_then(|()| out.flush());
 }
 
 /// Say why there is no game, for the app and, in more words, for the log.

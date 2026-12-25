@@ -20,6 +20,9 @@ pub use windows::*;
 
 pub type TellWindow = Rc<dyn Fn(Event)>;
 
+/// Takes what a page posted through `yapp`: its text, or why there is none to read.
+pub type Posts = Rc<dyn Fn(Result<String, yapp_web_game::link::talk::Refused>)>;
+
 /// How long the browser of a window just closed may keep a game's folder. Until it's gone
 /// WebView2 opens no other there, as each window's proxy, and so its settings, differ. On a
 /// Mac nothing is in the way.

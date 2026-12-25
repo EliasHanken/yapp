@@ -27,6 +27,13 @@ pub(super) enum Step {
     /// `press Save`: Tab to the control a screen reader calls that (and the arrows, when
     /// it's on a row of a list), then Enter.
     Press(String),
+    /// `playing Lantern: bob carol; 2048: you`: who sits at which game in the open channel,
+    /// and nobody else.
+    Playing(Vec<Table>),
+    /// `yours Lantern open`: how it goes with your own there.
+    Yours(String, Playing),
+    /// `no-games`: as on a system that can't play them.
+    NoGames,
     /// `wait 500`, in milliseconds.
     Wait(Duration),
     /// `until some words`: until a screen reader would find them.
@@ -44,6 +51,21 @@ pub(super) enum Press {
     Left,
     Double,
     Right,
+}
+
+/// A game, and the usernames of those who play it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Table {
+    pub game: String,
+    pub people: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Playing {
+    Getting,
+    Open,
+    Stopped,
+    Closed,
 }
 
 /// A place in the window.
@@ -94,6 +116,10 @@ fn step(line: &str) -> Result<Step, String> {
         "key" => Step::Keys(keys(&words()?)?),
         "type" => Step::Type(words()?),
         "press" => Step::Press(words()?),
+        "playing" => Step::Playing(tables(rest)?),
+        "yours" => yours(rest)?,
+        "no-games" if rest.is_empty() => Step::NoGames,
+        "no-games" => return Err("no-games takes nothing".into()),
         "wait" => match rest.parse() {
             Ok(ms) => Step::Wait(Duration::from_millis(ms)),
             Err(_) => return Err("wait how many milliseconds?".into()),
@@ -129,6 +155,33 @@ fn frames(text: &str) -> Result<Step, String> {
             Box::new(step),
         )),
     }
+}
+
+/// Nothing at all: nobody plays.
+fn tables(text: &str) -> Result<Vec<Table>, String> {
+    let tables = text.split(';').map(str::trim).filter(|t| !t.is_empty());
+    let table = |text: &str| {
+        let (game, people) = text.split_once(':')?;
+        let people: Vec<_> = people.split_whitespace().map(str::to_owned).collect();
+        let game = game.trim().to_owned();
+        (!game.is_empty() && !people.is_empty()).then_some(Table { game, people })
+    };
+    let tables: Option<_> = tables.map(table).collect();
+    tables.ok_or_else(|| "playing is `playing Lantern: bob carol; 2048: you`".into())
+}
+
+fn yours(text: &str) -> Result<Step, String> {
+    let how = |word| match word {
+        "getting" => Some(Playing::Getting),
+        "open" => Some(Playing::Open),
+        "stopped" => Some(Playing::Stopped),
+        "closed" => Some(Playing::Closed),
+        _ => None,
+    };
+    let read = text.rsplit_once(char::is_whitespace);
+    let read = read.and_then(|(game, word)| Some((game.trim().to_owned(), how(word)?)));
+    let (game, how) = read.ok_or("yours is `yours Lantern open`, or getting, stopped, closed")?;
+    Ok(Step::Yours(game, how))
 }
 
 fn window_size(text: &str) -> Result<Size<Pixels>, String> {

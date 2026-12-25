@@ -365,7 +365,8 @@ impl Shell {
             return;
         }
         let local_id = row.local_id;
-        self.row_menu.keyed(RowMenu { local_id, pane }, window, cx);
+        let target = RowMenu::of_message(local_id, pane);
+        self.row_menu.keyed(target, window, cx);
         cx.notify();
     }
 

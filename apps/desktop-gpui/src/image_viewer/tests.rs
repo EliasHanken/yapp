@@ -1,5 +1,7 @@
 //! Stepping past the rows on screen, and what the viewer says when something fails.
 
+mod menu;
+
 use std::path::Path;
 
 use gpui::TestAppContext;

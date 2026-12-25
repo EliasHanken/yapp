@@ -172,11 +172,15 @@ async fn whom_you_muted_isnt_heard_in_the_place_of_another_while_the_app_is_busy
     tokio::time::sleep(Duration::from_millis(1_000)).await;
     speaks(&three.bo, BO).await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let now = three.places();
-    assert!(
-        adas.iter().all(|place| now.contains(place)),
-        "it's another place"
-    );
+    // A voice that's nobody's yet may be given back and asked for anew just now: its place
+    // is there again a moment later.
+    let taken = async {
+        while !adas.iter().all(|place| three.places().contains(place)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let taken = tokio::time::timeout(T, taken).await;
+    taken.expect("it's another place");
     three.bo_was_never_heard();
     drop(busy);
     three.ada_is_heard().await;

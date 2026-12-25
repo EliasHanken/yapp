@@ -4,7 +4,7 @@
 //! says, and its menu what you hear from it.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
@@ -293,10 +293,14 @@ impl Shell {
         (title(None, conversation_name(&direct.others), &t), sections)
     }
 
-    /// The first few of `people`, overlapping.
-    fn render_faces(&mut self, people: &[UserDto], cx: &mut Context<Self>) -> AnyElement {
+    /// The first few of `people`, overlapping, on something in colour `ring`.
+    pub(crate) fn render_faces(
+        &mut self,
+        people: &[UserDto],
+        ring: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let size = AvatarSize::Row.px();
-        let ring = self.theme.colors.bg;
         let faces: Vec<AnyElement> = (people.iter().take(STACKED).enumerate())
             .map(|(i, u)| {
                 div()

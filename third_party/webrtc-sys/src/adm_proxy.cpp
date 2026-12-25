@@ -274,6 +274,14 @@ void AdmProxy::set_recording_silent(bool silent) {
   });
 }
 
+// YAPP patch
+bool AdmProxy::recording_silent() const {
+  return RunOnWorker([this] {
+    RTC_DCHECK_RUN_ON(worker_thread_);
+    return recording_silent_;
+  });
+}
+
 void AdmProxy::set_playout_enabled(bool enabled) {
   RunOnWorker([this, enabled] {
     RTC_DCHECK_RUN_ON(worker_thread_);

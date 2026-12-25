@@ -16,6 +16,7 @@ stop_media() {
 
 # A LiveKit of its own, set up as for the tests but with keys made just now.
 start_media() {
+  # The version the tests run against (.github/workflows/ci.yml says what another needs).
   local livekit=livekit/livekit-server:v1.14.0
   local tcp=$((media_port + 1)) udp=$((media_port + 2))
   docker image inspect "$livekit" >/dev/null 2>&1 ||

@@ -55,14 +55,19 @@ impl Rail {
     }
 }
 
-/// What a workspace's icon says to a screen reader.
-fn spoken(name: &str, attention: &Attention) -> SharedString {
+/// What a workspace's icon says to a screen reader. That it's `open` is in the words, since
+/// Windows tells nobody that a button is selected.
+fn spoken(name: &str, open: bool, attention: &Attention) -> SharedString {
+    let name = match open {
+        true => format!("Workspace {name}, open"),
+        false => format!("Workspace {name}"),
+    };
     match attention {
-        Attention::None => format!("Workspace {name}"),
-        Attention::Unread => format!("Workspace {name}, unread"),
+        Attention::None => name,
+        Attention::Unread => format!("{name}, unread"),
         Attention::Mentions(m) => {
             let count = m.trim_start_matches('@');
-            format!("Workspace {name}, {count} mentioning you")
+            format!("{name}, {count} mentioning you")
         }
     }
     .into()
@@ -161,13 +166,14 @@ impl Shell {
             workspace: ws.id,
             from: Hangs::Rail,
         };
+        let open = i == self.ws_ix;
         let size = t.layout.rail_tile;
         let around = RING + GAP;
         div()
             .id(("ws", i))
             .debug_selector(move || format!("ws-{i}"))
             .role(Role::Button)
-            .aria_label(spoken(&ws.name, &attention))
+            .aria_label(spoken(&ws.name, open, &attention))
             .track_focus(&self.rail.keys[i])
             .map(reachable)
             .relative()
@@ -175,7 +181,7 @@ impl Shell {
             .p(px(GAP))
             .border_2()
             .rounded(px(corner(size) + around))
-            .border_color(match i == self.ws_ix {
+            .border_color(match open {
                 true => c.text,
                 false => gpui::transparent_black(),
             })
@@ -314,6 +320,30 @@ mod tests {
             .iter()
             .find(|n| Some(&n.key) == tree.focus.as_ref());
         assert_eq!(on.and_then(|n| n.label.as_deref()), Some("Workspace Work"));
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_hears_which_workspace_is_open(cx: &mut TestAppContext) {
+        let both = ["Home", "Work"].map(|name| workspace(name, Role::Member, &["general"]));
+        let there = both[1].channels[0].id;
+        let hello = message(there, 1, &person("Mira"), "hello");
+        let mut o = open(cx, both.into(), vec![hello]);
+        let icons = |o: &mut Opened<'_>| {
+            let mut names = a11y_tree::tree(o.cx).buttons_in("Workspaces");
+            names.retain(|name| name.starts_with("Workspace "));
+            names
+        };
+        assert_eq!(
+            icons(&mut o),
+            ["Workspace Home, open", "Workspace Work, unread"]
+        );
+        o.shell(|s, _, cx| {
+            s.switch_workspace(1, cx);
+            cx.notify();
+        });
+        let now = icons(&mut o);
+        assert_eq!(now[0], "Workspace Home");
+        assert!(now[1].starts_with("Workspace Work, open"), "{now:?}");
     }
 
     #[gpui::test]

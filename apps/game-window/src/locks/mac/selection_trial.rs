@@ -2,37 +2,27 @@
 
 #![allow(unsafe_code)] // Calls into macOS; each block says why it is sound.
 
-use std::ptr::NonNull;
-
-use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
-use super::Locks;
 use super::selection::OUTSIDE;
-use crate::line;
+use super::{Locks, listen};
+use crate::trial::line;
 
-/// Close every menu the moment it opens, and say that it did.
-pub fn no_menus() -> Retained<AnyObject> {
-    let opened = RcBlock::new(|note: NonNull<AnyObject>| {
-        line("trial menu-opened");
-        // Safety: the note comes from a menu, which it names.
-        unsafe {
-            let menu: Option<Retained<AnyObject>> = msg_send![note.as_ref(), object];
-            if let Some(menu) = menu {
-                let _: () = msg_send![&menu, cancelTrackingWithoutAnimation];
-            }
+/// Close every menu the moment it opens, and say that it did. Inside the app that's a wall's
+/// work, and it says so itself.
+pub fn no_menus() {
+    listen("NSMenuDidBeginTrackingNotification", None, |menu| {
+        if let Some(menu) = menu
+            && !super::alone::stands()
+        {
+            line("trial menu-opened");
+            // Safety: the news is a menu's.
+            unsafe { msg_send![menu, cancelTrackingWithoutAnimation] }
         }
     });
-    let name = NSString::from_str("NSMenuDidBeginTrackingNotification");
-    let none: Option<&AnyObject> = None;
-    // Safety: the centre copies the block and hands back who listens.
-    unsafe {
-        let centre: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
-        msg_send![&centre, addObserverForName: &*name, object: none, queue: none, usingBlock: &*opened]
-    }
 }
 
 /// Quit the program as its menu does, once this event is over.

@@ -52,6 +52,45 @@ fn who_may_move_people_is_for_the_owner_and_admins_to_say(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_games_switch_says_what_it_cant_stop(cx: &mut TestAppContext) {
+    let (rt, client, _dir) = offline_client();
+    let page = |role: Role, workspace| RunTarget {
+        workspace,
+        workspace_name: "Gamers".into(),
+        standing: Standing::before_roles(role),
+        private_channel: None,
+        open_channel: None,
+        landing: None,
+        page: RunPage::Channels,
+    };
+    let mut switch = |role: Role, workspace| {
+        let (rt, client) = (crate::job::Jobs::on(rt.handle()), client.clone());
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let theme = Theme::load(true);
+            RunPanel::new(rt, client, theme, page(role, workspace), window, cx)
+        });
+        let tree = crate::a11y_tree::tree(cx);
+        let mut named = tree.nodes.iter().filter(|n| n.toggled.is_some());
+        named.find_map(|n| {
+            let label = n.label.clone()?;
+            let ours = label.starts_with("Play together in channels");
+            ours.then_some((n.toggled.clone()?, label))
+        })
+    };
+    let community = WorkspaceId::new();
+    assert_eq!(switch(Role::Owner, community), None, "an older server");
+    client.pretend_game_seats(vec![]);
+    assert_eq!(switch(Role::Moderator, community), None);
+    let (on, _) = switch(Role::Owner, community).expect("there");
+    assert_eq!(on, "True", "until somebody turns it off");
+    client.pretend_games_off(Some(community));
+    let (on, says) = switch(Role::Admin, community).expect("there");
+    assert_eq!(on, "False");
+    let alone = "People can still play by themselves.";
+    assert!(says.ends_with(alone), "{says}");
+}
+
+#[gpui::test]
 fn tab_walks_the_page_and_wraps_inside_it(cx: &mut TestAppContext) {
     cx.update(crate::keys::bind_keys);
     let (rt, client, _dir) = offline_client();
