@@ -285,7 +285,9 @@ impl Shell {
         let key = PanelKey::from(&panel);
         // Where the answer to you comes then.
         let working = (self.client.working_on(&key))
-            .map(|bot| note("panel-working", Icon::Pending, working_line(&bot), None, &t));
+            .map(|bot| note("panel-working", Icon::Pending, working_line(&bot), None, &t))
+            // Off what's scrolled under it.
+            .map(|line| line.pb(Theme::space(2)));
         let answers = self.render_answers_on(&key, cx);
         let answers = answers.map(|cards| {
             let beside = div().flex_none().max_w(px(PAGE_WIDTH));
