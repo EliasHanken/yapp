@@ -6,6 +6,7 @@
 mod adding;
 mod buttons;
 mod drawing;
+mod looks;
 mod managing;
 mod presses;
 mod rows;
@@ -24,6 +25,7 @@ use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::looks::Look;
 use self::managing::Act;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
@@ -104,6 +106,8 @@ struct OpenPanel {
     pressing: Option<Pressing>,
     pressed: Option<Press>,
     going: Option<Going>,
+    /// How it's looked at while you try it.
+    look: Look,
 }
 
 impl Panels {
@@ -394,6 +398,7 @@ impl Shell {
             pressing: None,
             pressed: None,
             going: None,
+            look: Look::default(),
         });
         self.ask_for_page(false, cx);
         cx.notify();
