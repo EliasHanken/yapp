@@ -570,10 +570,15 @@ class Trial:
         for end, script, limits in [("too-big", "self.all = []; setInterval(() => all.push(new Uint8Array(20 << 20).fill(7)), 20); 'ok'", {"TRIAL_MAX_MEMORY": 700 << 20}),
                                     ("stuck", "setTimeout(() => { for (;;); }, 50); 'ok'", {"TRIAL_PATIENCE": 3})]:
             with self.window("chain", inside=place, TRIAL_TO_LOAD=30000, **limits) as window:
-                time.sleep(1)
+                # Run before the page is there, the script lands in the empty one that the page then replaces,
+                # and nothing grows or hangs. A slow computer needs more than a second for the page.
+                there, wait = window.value("now()"), time.perf_counter() + 10
+                while not isinstance(there, dict) and time.perf_counter() < wait and not window.wait("ended", 0):
+                    time.sleep(0.1)
+                    there = window.value("now()")
                 window.run(script)
                 ended = window.wait("ended", 15)
-                self.check(f"while it loads: {end}", ended and ended[1] == end and not window.wait("opened", 0), window.lines)
+                self.check(f"while it loads: {end}", isinstance(there, dict) and ended and ended[1] == end and not window.wait("opened", 0), (there, window.lines))
 
     def popups(self):
         """All that macOS would open for a page in a window or menu of its own, pressed one by one."""
