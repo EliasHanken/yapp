@@ -24,6 +24,11 @@ rtc:
   # those watchers a quarter to a half more of the share's bandwidth meanwhile.
   flexfec:
     downstream_enabled: true
+  # How often a camera's sender may be asked for a key frame of the small picture (LiveKit's
+  # own: 500ms). Someone who joins from far away sees the others sooner, and it cost nothing
+  # measurable while watchers lost packets (docs/benchmarks/voice.md).
+  pli_throttle:
+    low_quality: 100ms
 logging:
   level: info
 # As docs/self-hosting.md requires: removal voids the tokens a person holds, and the
