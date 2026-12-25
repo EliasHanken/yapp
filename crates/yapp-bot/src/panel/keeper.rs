@@ -38,6 +38,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// After something went wrong; twice as long after each time more, up to the longest.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 const LONGEST_WAIT: Duration = Duration::from_secs(8 * 60);
+/// The server is in trouble. Not longer: it's back any moment, and then everything is due.
+const AWAY: Duration = Duration::from_secs(15);
 /// A panel that's gone may be back: somebody took it away and added it again, say.
 const LOOK_SOON: Duration = Duration::from_secs(60);
 /// How often to ask where the panels are, in case an event was lost.
@@ -105,22 +107,34 @@ type Key = (usize, ChannelId);
 /// A page as it was drawn, or why it wasn't.
 type Drawn = std::result::Result<Option<PanelPage>, String>;
 
+/// A page being drawn.
+#[derive(Clone, Copy)]
+struct Draw {
+    /// What an earlier one made is for a panel that was taken away since.
+    number: u64,
+    /// Since when it was due: its turn, if it can't be sent now.
+    since: Instant,
+    /// It may be sent as a new page: there's a slot kept for it.
+    as_new: bool,
+}
+
 /// A place a panel is in.
 struct Place {
     /// The page's `rev`, as the server said last.
     rev: u64,
     /// Since when, or from when, it's to be drawn again.
     due: Option<Instant>,
-    /// It's being drawn.
-    drawing: bool,
+    drawing: Option<Draw>,
     /// Not before: a page was just drawn here, or something went wrong.
     rest: Option<Instant>,
-    /// How often in a row something went wrong.
+    /// How often in a row its page came to nothing.
     failed: u32,
     /// What's on it, if that was sent here; `None` inside for nothing.
     shows: Option<Option<PanelPage>>,
     /// When that must be sent again to stay true.
     renew: Option<Instant>,
+    /// It was up for that, and is another page by now: it waits for a new one's slot.
+    turned_new: bool,
     /// What the server wouldn't have: not sent twice.
     refused: Option<PanelPage>,
 }
@@ -130,18 +144,19 @@ impl Place {
         Place {
             rev,
             due: Some(now),
-            drawing: false,
+            drawing: None,
             rest: None,
             failed: 0,
             shows: None,
             renew: None,
+            turned_new: false,
             refused: None,
         }
     }
 
     /// When it's due and may be drawn, if it is.
     fn next(&self) -> Option<Instant> {
-        let due = self.due.filter(|_| !self.drawing)?;
+        let due = self.due.filter(|_| self.drawing.is_none())?;
         Some(self.rest.map_or(due, |rest| rest.max(due)))
     }
 
@@ -150,7 +165,7 @@ impl Place {
         self.renew.is_some_and(|renew| renew <= now)
     }
 
-    /// Something went wrong at `now`: wait, longer each time.
+    /// This page came to nothing at `now`: wait, longer each time.
     fn wait(&mut self, now: Instant) {
         let longer = TRY_AGAIN * 2_u32.saturating_pow(self.failed.min(8));
         self.failed += 1;
@@ -168,10 +183,14 @@ pub(crate) struct Keeper<'a, S> {
     /// The server said that the bot may have panels.
     may: bool,
     places: BTreeMap<Key, Place>,
-    drawing: JoinSet<(Key, Drawn)>,
+    drawing: JoinSet<(Key, Draw, Drawn)>,
+    /// How many were begun.
+    draws: u64,
     look: Instant,
     /// Nothing is sent before: the server said so.
     pause: Instant,
+    /// Nor before this, while it's in trouble; over once the bot is connected again.
+    away: Option<Instant>,
     sent: VecDeque<Instant>,
     new: VecDeque<Instant>,
     /// What the log said already.
@@ -194,8 +213,10 @@ impl<'a, S: Server> Keeper<'a, S> {
             may: false,
             places: BTreeMap::new(),
             drawing: JoinSet::new(),
+            draws: 0,
             look: now,
             pause: now,
+            away: None,
             sent: VecDeque::new(),
             new: VecDeque::new(),
             said: BTreeSet::new(),
@@ -226,6 +247,9 @@ impl<'a, S: Server> Keeper<'a, S> {
         if self.bell.moved.swap(false, Ordering::Relaxed) {
             self.look = now;
         }
+        if self.bell.back.swap(false, Ordering::Relaxed) && self.away.take().is_some() {
+            self.look = now;
+        }
         for (i, panel) in self.panels.iter().enumerate() {
             let changed = std::mem::take(&mut *panel.channels());
             for ((of, channel), place) in &mut self.places {
@@ -245,7 +269,11 @@ impl<'a, S: Server> Keeper<'a, S> {
             Ok(None) => self.places.clear(),
             Err(e) => {
                 tracing::warn!(error = %e, "can't ask where the bot's panels are");
-                self.look = Instant::now() + told_to_wait(&e).unwrap_or(TRY_AGAIN);
+                let now = Instant::now();
+                self.look = now + told_to_wait(&e).unwrap_or(TRY_AGAIN);
+                if is_trouble(&e) {
+                    self.away = Some(now + AWAY);
+                }
                 // What it may do is asked again.
                 self.may &= !e.is(ErrorCode::MissingScope);
             }
@@ -312,11 +340,13 @@ impl<'a, S: Server> Keeper<'a, S> {
             let now = Instant::now();
             // What's being drawn may all have to be sent.
             let busy = self.drawing.len();
-            let sent = self.pause.max(free_at(&mut self.sent, SENT - busy, now));
-            let new = sent.max(free_at(&mut self.new, NEW - busy, now));
+            let sent = free_at(&mut self.sent, SENT - busy, now).max(self.not_before(now));
+            let kept = self.slots_kept();
+            let new = sent.max(free_at(&mut self.new, NEW - kept, now));
             let next = self.places.iter().filter_map(|(key, place)| {
                 // The same page once more isn't a new one.
-                let room = if place.must_renew(now) { sent } else { new };
+                let renews = place.must_renew(now) && !place.turned_new;
+                let room = if renews { sent } else { new };
                 Some((place.next()?.max(room), place.due, *key))
             });
             let next: Vec<_> = next.collect();
@@ -324,45 +354,68 @@ impl<'a, S: Server> Keeper<'a, S> {
             let Some((_, _, key)) = may.min_by_key(|(_, due, _)| *due) else {
                 return next.iter().map(|(at, ..)| *at).min();
             };
-            self.draw(*key);
+            self.draw(*key, new <= now);
         }
         None
     }
 
+    /// How many pages being drawn may be sent as new ones.
+    fn slots_kept(&self) -> usize {
+        let drawing = self.places.values().filter_map(|place| place.drawing);
+        drawing.filter(|draw| draw.as_new).count()
+    }
+
     /// Draw the page at `key`, on a task of its own.
-    fn draw(&mut self, key: Key) {
+    fn draw(&mut self, key: Key, as_new: bool) {
         let Some(place) = self.places.get_mut(&key) else {
             return;
         };
-        (place.drawing, place.due) = (true, None);
-        let page = (self.panels[key.0].draw)(self.client.clone(), key.1);
+        self.draws += 1;
+        let draw = Draw {
+            number: self.draws,
+            since: place.due.unwrap_or_else(Instant::now),
+            as_new,
+        };
+        (place.drawing, place.due) = (Some(draw), None);
+        let (panel, client) = (self.panels[key.0].clone(), self.client.clone());
         self.drawing.spawn(async move {
-            // On one more: a page that panics takes nothing with it, not even its place.
+            // On one more: a page that panics takes nothing with it, not even its place. That
+            // may be the bot's own code before it gets to its `async`.
             let mut task = JoinSet::new();
-            task.spawn(page);
+            task.spawn(async move { (panel.draw)(client, key.1).await });
             let page = match timeout(DRAWING, task.join_next()).await {
                 Ok(Some(Ok(page))) => page.map_err(|e| e.to_string()),
                 Ok(Some(Err(e))) => Err(e.to_string()),
                 Ok(None) => Err("nothing drew it".into()),
                 Err(_) => Err(format!("it took more than {} seconds", DRAWING.as_secs())),
             };
-            (key, page)
+            (key, draw, page)
         });
     }
 
+    /// Nothing is sent before this.
+    fn not_before(&self, now: Instant) -> Instant {
+        self.pause.max(self.away.unwrap_or(now))
+    }
+
     /// A page was drawn: send it, if there's something new to it.
-    async fn drawn(&mut self, drawn: std::result::Result<(Key, Drawn), JoinError>) {
+    async fn drawn(&mut self, drawn: std::result::Result<(Key, Draw, Drawn), JoinError>) {
         // The task above can't panic, and nobody aborts it.
-        let Ok((key, drawn)) = drawn else { return };
+        let Ok((key, draw, drawn)) = drawn else {
+            return;
+        };
         let (i, channel) = key;
         let panel = &self.panels[i];
         let now = Instant::now();
-        let new_at = free_at(&mut self.new, NEW, now);
-        // The panel may be gone meanwhile.
-        let Some(place) = self.places.get_mut(&key) else {
+        let may_go = self.not_before(now) <= now;
+        // The panel may be gone meanwhile, or gone and added again.
+        let place = self.places.get_mut(&key);
+        let Some(place) =
+            place.filter(|place| place.drawing.is_some_and(|by| by.number == draw.number))
+        else {
             return;
         };
-        place.drawing = false;
+        place.drawing = None;
         place.rest = Some(now + APART);
         let page = match drawn {
             Ok(page) => page,
@@ -373,16 +426,19 @@ impl<'a, S: Server> Keeper<'a, S> {
             }
         };
         // It may have changed again while it was drawn: then it's due already.
+        let changed = place.due;
         let every = |now: Instant| panel.every.map(|every| now + every);
-        place.due = earlier(place.due, earlier(every(now), place.renew));
+        place.due = earlier(changed, earlier(every(now), place.renew));
         let known = place.shows.as_ref() == Some(&page);
         if (known && !place.must_renew(now)) || (page.is_some() && place.refused == page) {
-            place.failed = 0;
+            (place.failed, place.turned_new) = (0, false);
             return;
         }
-        // Only what was drawn to be renewed, and turned out to be another page.
-        if !known && new_at > now {
-            place.due = Some(new_at);
+        place.turned_new = !known;
+        // It can't go now: it was up for renewal and turned out to be another page, or the
+        // server got into trouble meanwhile. It's drawn again when it can, in its turn.
+        if !may_go || !(known || draw.as_new) {
+            place.due = Some(draw.since);
             return;
         }
 
@@ -414,13 +470,12 @@ impl<'a, S: Server> Keeper<'a, S> {
                     );
                 }
                 let holds = page.as_ref().and_then(|page| page.fresh_for);
-                let again = place.due.filter(|due| *due <= now);
                 place.rev = answer.rev;
                 place.renew = holds.map(|s| now + Duration::from_secs(s.into()) / 2);
-                place.due = earlier(again, earlier(every(now), place.renew));
+                place.due = earlier(changed, earlier(every(now), place.renew));
                 place.shows = Some(page);
                 place.refused = None;
-                place.failed = 0;
+                (place.failed, place.turned_new) = (0, false);
             }
             Err(e) => {
                 tracing::warn!(panel = panel.id(), %channel, error = %e, "a panel's page wasn't sent");
@@ -429,7 +484,7 @@ impl<'a, S: Server> Keeper<'a, S> {
                         place.refused = page;
                         // The last good one stays, and fades when it isn't true any more.
                         place.renew = None;
-                        place.due = every(now);
+                        place.due = earlier(changed, every(now));
                     }
                     // Somebody took the panel away, or the bot may have none now.
                     Error::Api {
@@ -442,6 +497,11 @@ impl<'a, S: Server> Keeper<'a, S> {
                     e => match told_to_wait(&e) {
                         Some(wait) if e.is(ErrorCode::RateLimited) => {
                             self.pause = now + wait;
+                            place.due = Some(now);
+                        }
+                        // Behind the others: it may be this page that the server fails at.
+                        _ if is_trouble(&e) => {
+                            self.away = Some(now + AWAY);
                             place.due = Some(now);
                         }
                         _ => place.wait(now),
@@ -471,6 +531,11 @@ fn unknown_panel(id: &str, panels: &[Panel]) -> String {
          manifest (yapp-app.toml).",
         drawn.join(" and ")
     )
+}
+
+/// The server can't be reached or fails, whatever it's asked.
+fn is_trouble(e: &Error) -> bool {
+    matches!(e, Error::Network(_) | Error::Api { status: 500.., .. })
 }
 
 /// How long the server said to wait, if it did.

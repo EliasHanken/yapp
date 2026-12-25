@@ -174,10 +174,10 @@ impl Interaction {
         }
     }
 
-    /// Whoever pressed may look at this panel, but only some roles may start things in the
-    /// channel: what you'd post there with [`Self::reply`] or [`Self::reply_and_show`] is
-    /// refused, and they're told so privately. Ask before you begin something that needs a
-    /// message, a game say. [`Self::reply_private`] always works.
+    /// Whoever pressed may look at this widget or panel, but only some roles may start
+    /// things in the channel: what you'd post there with [`Self::reply`] or
+    /// [`Self::reply_and_show`] is refused, and they're told so privately. Ask before you
+    /// begin something that needs a message, a game say. [`Self::reply_private`] always works.
     pub fn private_only(&self) -> bool {
         matches!(
             self.data.action,

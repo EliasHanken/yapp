@@ -130,12 +130,20 @@ pub(crate) struct Bell {
     rung: Notify,
     /// Where the panels are changed.
     moved: AtomicBool,
+    /// The server is there again.
+    back: AtomicBool,
 }
 
 impl Bell {
     /// People added a panel somewhere, or took one away.
     pub(crate) fn moved(&self) {
         self.moved.store(true, Ordering::Relaxed);
+        self.rung.notify_one();
+    }
+
+    /// The bot is connected: whatever the server couldn't do before, it may now.
+    pub(crate) fn connected(&self) {
+        self.back.store(true, Ordering::Relaxed);
         self.rung.notify_one();
     }
 }
