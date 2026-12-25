@@ -101,8 +101,9 @@ mod tests {
         let thing = "[[things]]\nid = \"a\"\ntitle = \"A\"\n";
         assert!(refused("things = []").contains("nothing on the list"));
         assert!(refused(&thing.repeat(2)).contains("used twice"));
-        let long = thing.replace("\"A\"", &format!("{:?}", "A".repeat(81)));
-        assert!(!refused(&long).is_empty());
+        // What YAPP wouldn't take, in its own words.
+        let spaces = thing.replace("\"a\"", "\"a b\"");
+        assert!(refused(&spaces).contains("rows"), "{}", refused(&spaces));
         assert!(refused(&thing.replace("title", "tilte")).contains("tilte"));
     }
 }

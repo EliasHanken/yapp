@@ -356,7 +356,7 @@ async fn three_places_with_one_owner_each_with_its_look(pool: PgPool) {
         let api = Api::new(&address).unwrap();
         let mira = api.login("mira", &password("mira")).await.unwrap();
         let place = community(&mira, story).await.unwrap().unwrap();
-        let look = place.look.unwrap();
+        let look = place.look;
         let emoji = story.community.look.emoji.clone();
         assert_eq!(look.icon, IconDto::Emoji { emoji });
         assert_eq!(look.banner, BannerDto::Drawn);
