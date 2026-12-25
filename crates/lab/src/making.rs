@@ -20,13 +20,20 @@ use crate::story::{Press, Story};
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
-/// The story's owner makes the panel `name` in `channel`. Returns the code for `yapp-panel run
-/// --link`, which is good for ten minutes.
-pub async fn make_panel(server: &str, story: &Story, channel: &str, name: &str) -> Result<String> {
+/// The story's owner makes the panel `name` in `channel`, kept by a bot called `bot` or else as
+/// the panel is. Returns the code for `yapp-panel run --link`, which is good for ten minutes.
+pub async fn make_panel(
+    server: &str,
+    story: &Story,
+    channel: &str,
+    name: &str,
+    bot: Option<String>,
+) -> Result<String> {
     let (owner, _) = at_home(server, story).await?;
     let id = channel_named(&owner, story, channel).await?.to_string();
     let ask = MakePanelRequest {
         name: name.to_owned(),
+        bot,
         writes: false,
     };
     let path = ["v1", "channels", &id, "panels", "make"];

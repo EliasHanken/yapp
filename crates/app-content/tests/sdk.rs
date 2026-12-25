@@ -10,13 +10,14 @@ use proptest::option;
 use proptest::prelude::*;
 use time::OffsetDateTime;
 use yapp_app_content::page;
-use yapp_app_content::tree::MAX_PROBLEMS;
+use yapp_app_content::tree::{Live, MAX_PROBLEMS};
 use yapp_bot::types::{ChannelId, Ink, LineMark, PageProblem, RowIcon, RowTone, UserId};
 use yapp_bot::{Chart, Line, PanelPage, Row, Sheet};
 
 fn servers(page: &PanelPage) -> Vec<PageProblem> {
     let body = serde_json::to_value(page.clone().into_request()).unwrap();
-    page::read(&body).err().unwrap_or_default()
+    // As for a bot that stays connected: its lines may come live.
+    page::read_with(&body, Live::Can).err().unwrap_or_default()
 }
 
 fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
@@ -46,6 +47,7 @@ fn both_say_the_same(page: &PanelPage) -> Result<(), TestCaseError> {
 enum Part {
     Heading(String),
     Text(String),
+    Small(String),
     List(Vec<String>),
     Pair(String, String),
     Progress(String, u32, u32),
@@ -56,8 +58,8 @@ enum Part {
     Row(Box<MadeRow>),
     Chart(MadeChart),
     Button(String, String),
-    /// Each sheet's id, its title, and its lines.
-    Lines(Vec<(String, String, Vec<MadeLine>)>),
+    /// Each sheet's id, its title, its lines, and whether they come live.
+    Lines(Vec<(String, String, Vec<MadeLine>, bool)>),
 }
 
 /// Its words, some more in a colour, its number, and as often as it's there.
@@ -152,6 +154,7 @@ fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
         .fold(PanelPage::new(), |page, part| match part {
             Part::Heading(text) => page.heading(text),
             Part::Text(text) => page.text(text),
+            Part::Small(text) => page.small(text),
             Part::List(items) => page.list(items),
             Part::Pair(key, value) => page.pair(key, value),
             Part::Progress(label, value, max) => page.progress(label, value, max),
@@ -170,7 +173,7 @@ fn build(parts: Vec<Part>, fresh_for: Option<u32>) -> PanelPage {
     }
 }
 
-fn sheet((id, title, lines): (String, String, Vec<MadeLine>)) -> Sheet {
+fn sheet((id, title, lines, live): (String, String, Vec<MadeLine>, bool)) -> Sheet {
     let line = |(text, more, n, times): MadeLine| {
         let mut line = Line::new(text).mark(LineMark::Bad);
         if let Some(more) = more {
@@ -181,7 +184,11 @@ fn sheet((id, title, lines): (String, String, Vec<MadeLine>)) -> Sheet {
         }
         std::iter::repeat_n(line, times)
     };
-    Sheet::new(id, title).lines(lines.into_iter().flat_map(line))
+    let sheet = match live {
+        true => Sheet::live(id, title),
+        false => Sheet::new(id, title),
+    };
+    sheet.lines(lines.into_iter().flat_map(line))
 }
 
 /// Words as bots send them: short, long, empty, on many lines, or with something hidden.
@@ -262,7 +269,8 @@ fn line() -> impl Strategy<Value = MadeLine> {
 }
 
 fn lines() -> impl Strategy<Value = Part> {
-    let sheet = || (name(), words(), vec(line(), 0..5));
+    let live = prop_oneof![4 => Just(false), 1 => Just(true)];
+    let sheet = move || (name(), words(), vec(line(), 0..5), live.clone());
     prop_oneof![8 => vec(sheet(), 1..4), 1 => vec(sheet(), 7..10)].prop_map(Part::Lines)
 }
 
@@ -307,6 +315,7 @@ fn part() -> impl Strategy<Value = Part> {
     prop_oneof![
         1 => words().prop_map(Part::Heading),
         3 => words().prop_map(Part::Text),
+        2 => words().prop_map(Part::Small),
         1 => vec(words(), 0..4).prop_map(Part::List),
         2 => (words(), words()).prop_map(|(k, v)| Part::Pair(k, v)),
         1 => (words(), number(), number()).prop_map(|(l, v, m)| Part::Progress(l, v, m)),

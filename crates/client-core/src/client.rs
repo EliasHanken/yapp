@@ -416,6 +416,9 @@ pub enum ClientEvent {
         panel: crate::panels::PanelKey,
         rev: u64,
     },
+    /// There's more on a live sheet you follow, somebody came or left, or how it goes changed:
+    /// read it from its [`Following`](crate::live_lines::Following).
+    LiveLinesChanged(Box<crate::live_lines::LinesPlace>),
     /// The answer to your press on `panel` is this message in its channel: show it to
     /// someone still on the panel. It may still be on its way here.
     TakeThere {
@@ -1068,6 +1071,7 @@ impl ClientHandle {
             typists: Default::default(),
             interactions: Default::default(),
             polls: Default::default(),
+            live_lines: Default::default(),
             channel_events,
             directory_order: Default::default(),
             backlog: Default::default(),

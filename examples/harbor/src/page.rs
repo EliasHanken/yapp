@@ -3,18 +3,17 @@
 
 use yapp_bot::types::{Ink, LineMark, RowIcon, RowTone, UserId};
 use yapp_bot::{Chart, PanelPage, Row, Sheet};
-use yapp_machine::Action;
 use yapp_machine::keeper::View;
-use yapp_machine::log::Log;
+use yapp_machine::live;
 use yapp_machine::parts::{self, percent, size};
 use yapp_machine::state::{Condition, Numbers, Program, State, What};
 use yapp_machine::watch::Trouble;
+use yapp_machine::{Action, Id, Line};
+
+use crate::SIGNS;
 
 /// From here on it's nearly full.
 const NEARLY_FULL: u64 = 90;
-/// How many of each log's newest lines are on the page: as many as YAPP shows at once, so the
-/// newest is in sight without scrolling.
-pub const LOG_LINES: u16 = 14;
 
 pub fn page(view: &View) -> PanelPage {
     let Some(state) = &view.state else {
@@ -24,19 +23,20 @@ pub fn page(view: &View) -> PanelPage {
     let programs: Vec<&Program> = programs.filter_map(|id| state.program(id)).collect();
     let open = |program: &Program| open(view, program);
 
-    let mut page = PanelPage::new().heading("The machine");
-    page = match view.used(None).and_then(|used| last_day(used, state)) {
+    let page = PanelPage::new();
+    // The chart says itself what it's about.
+    let mut page = match view.used(None).and_then(|used| last_day(used, state)) {
         Some(chart) => page.chart(chart),
-        None => page.rows(numbers(state)),
+        None => page.heading("The machine").rows(numbers(state)),
     };
     page = page.heading("What runs on it");
-    page = page.rows(programs.iter().map(|program| row(program, open(program))));
+    page = page.rows((programs.iter()).map(|program| row(program, open(program), state)));
     for program in &programs {
         if let Some(trouble) = open(program) {
             page = whats_wrong(page, program, trouble);
         }
     }
-    page = page.lines(logs(view, &programs));
+    page = page.lines(logs(view, state));
     for program in programs.iter().filter(|program| open(program).is_none()) {
         page = deploy(page, program);
     }
@@ -45,7 +45,7 @@ pub fn page(view: &View) -> PanelPage {
         page = parts::what_happened(page, trouble);
     }
     match state.pretend {
-        true => page.text("A pretend machine. Nothing here is real, so press what you like."),
+        true => page.small("A pretend machine. Nothing here is real, so press what you like."),
         false => page,
     }
 }
@@ -93,9 +93,9 @@ fn numbers(state: &State) -> [Row; 3] {
     ]
 }
 
-fn row(program: &Program, trouble: Option<&Trouble<UserId>>) -> Row {
+fn row(program: &Program, trouble: Option<&Trouble<UserId>>, state: &State) -> Row {
     let row = Row::new(program.id.as_str()).title(&program.name);
-    let row = row.icon(RowIcon::Computer).note(about(program));
+    let row = row.icon(RowIcon::Box).note(about(program, state));
     // THE MOVING BAR GOES HERE: while something is being done with it (`program.doing`), from
     // when it began to when it's most likely done.
     let row = parts::condition(row, program);
@@ -106,10 +106,14 @@ fn row(program: &Program, trouble: Option<&Trouble<UserId>>) -> Row {
     button(row, program, trouble)
 }
 
-/// "version 1.8.1, 212 MB".
-fn about(program: &Program) -> String {
+/// "version 1.8.1, 212 MB", or "up 41 days, 388 MB" where nobody puts a new version from here.
+fn about(program: &Program, state: &State) -> String {
+    let runs = program.state == Condition::Running && !program.can.contains(&What::Deploy);
+    let days = (program.since.filter(|_| runs)).map(|since| (state.at - since).whole_days());
+    let up = days.filter(|days| *days > 1);
+    let up = up.map(|days| format!("up {days} days"));
     let version = program.version.as_ref();
-    let version = version.map(|version| format!("version {version}"));
+    let version = up.or(version.map(|version| format!("version {version}")));
     let memory = Some(program.memory_mb).filter(|mb| *mb > 0).map(size);
     let both: Vec<String> = version.into_iter().chain(memory).collect();
     both.join(", ")
@@ -159,39 +163,33 @@ fn whats_wrong(page: PanelPage, program: &Program, trouble: &Trouble<UserId>) ->
     }
 }
 
-/// The end of each log, as the keeper read it a moment ago, on a tab of its own: the
-/// programs' own first, then what else there is to read, like how the deploys went.
-///
-/// THE LIVE LINES GO HERE: once YAPP follows lines while somebody looks, these are sheets
-/// that say so and hold none.
-fn logs(view: &View, programs: &[&Program]) -> Vec<Sheet> {
-    let own = programs.iter().filter_map(|program| {
-        let log = view.log(&program.id)?;
-        Some(sheet(log, &program.name, open(view, program)))
-    });
-    let own_log = |log: &&Log| programs.iter().any(|program| program.id == log.id);
-    let rest = view.logs.iter().filter(|log| !own_log(log));
-    let rest = rest.map(|log| sheet(log, &titled(log.id.as_str()), None));
-    own.chain(rest).collect()
+/// The logs as they're written, each followed on a tab of its own while somebody looks. The
+/// page keeps none of it.
+fn logs(view: &View, state: &State) -> impl Iterator<Item = Sheet> {
+    let titled = |id: &Id| match state.program(id) {
+        Some(program) => program.name.clone(),
+        None => titled(id.as_str()),
+    };
+    let logs = view.settings.logs.iter();
+    logs.map(move |id| live::sheet(id, &titled(id)))
 }
 
-/// "Deploy", for the log `deploy`.
+/// "Deploy", for the log `deploy`, which is no program's own.
 fn titled(id: &str) -> String {
     let mut letters = id.chars();
     let first = letters.next().map(|first| first.to_ascii_uppercase());
     first.into_iter().chain(letters).collect()
 }
 
-fn sheet(log: &Log, title: &str, trouble: Option<&Trouble<UserId>>) -> Sheet {
-    let lines = log.lines.iter().map(|written| {
-        let words = written.shown(parts::LOG_LINE);
-        let line = parts::inked(parts::clock(written), &words, ink_for(&words));
-        match trouble.is_some_and(|trouble| trouble.shown_by(written)) {
-            true => line.mark(LineMark::Bad),
-            false => line,
-        }
-    });
-    Sheet::new(log.id.as_str(), title).lines(lines)
+/// A line of any of the logs: when, and its words in their colours. One that says what went
+/// wrong is marked.
+pub fn log_line(written: &Line) -> yapp_bot::Line {
+    let words = written.shown(parts::LOG_LINE);
+    let line = parts::inked(parts::clock(written), &words, ink_for(&words));
+    match SIGNS.iter().any(|sign| sign.is_in(&written.plain())) {
+        true => line.mark(LineMark::Bad),
+        false => line,
+    }
 }
 
 /// The colours of a line's words: how bad it says it is, and for a request to the shop what
@@ -236,13 +234,10 @@ mod tests {
     use time::macros::datetime;
     use yapp_bot::types::{LineMark, WidgetNode};
     use yapp_machine::keeper::Used;
-    use yapp_machine::log::Log;
     use yapp_machine::settings::Settings;
     use yapp_machine::watch::Watch;
-    use yapp_machine::{Id, Line};
 
     use super::*;
-    use crate::SIGNS;
 
     fn view() -> View {
         View {
@@ -250,7 +245,6 @@ mod tests {
             state: None,
             watch: Watch::default(),
             admins: vec![UserId::new()],
-            logs: Vec::new(),
             used: Vec::new(),
         }
     }
@@ -341,6 +335,8 @@ mod tests {
                 {"name": "Disk", "values": [70, null, 72, 74]}]});
         assert_eq!(chart(&page(&view)), Some(drawn));
         assert_eq!(rows(&page(&view)), [false; 3], "not twice");
+        let title = r#""text":"The machine""#;
+        assert!(!all(&page(&view)).contains(title), "the chart has its own");
     }
 
     #[test]
@@ -365,6 +361,23 @@ mod tests {
         let numbers = serde_json::from_value(numbers).unwrap();
         view.used = vec![Used { by: None, numbers }];
         assert_eq!(chart(&page(&view)), None);
+    }
+
+    #[test]
+    fn what_gets_no_new_version_from_here_says_how_long_its_up() {
+        let mut view = view();
+        let runs = |since: &str| json!({"version": "18.1", "since": since});
+        sees(&mut view, "database", runs("2026-11-14T20:00:00Z"), "");
+        assert!(all(&page(&view)).contains("up 41 days, 212 MB"));
+        sees(&mut view, "database", runs("2026-12-25T20:00:00Z"), "");
+        assert!(all(&page(&view)).contains("version 18.1, 212 MB"));
+        sees(
+            &mut view,
+            "shop",
+            json!({"since": "2026-11-14T20:00:00Z"}),
+            "",
+        );
+        assert!(all(&page(&view)).contains("version 1.8.1, 212 MB"));
     }
 
     #[test]
@@ -427,118 +440,66 @@ mod tests {
         assert_eq!(labels(&page(&view)), fine);
     }
 
-    /// The keeper read the end of these logs.
-    fn reads(view: &mut View, logs: &[(&str, &[&str])]) {
-        let at = datetime!(2026-12-25 21:04:08 UTC);
-        let line = |raw: &&str| Line {
-            at: Some(at),
-            raw: (*raw).to_owned(),
+    /// A log's line as people read it.
+    fn drawn(raw: &str) -> (String, Option<LineMark>, String) {
+        let line = Line {
+            at: Some(datetime!(2026-12-25 21:04:08 UTC)),
+            raw: raw.to_owned(),
         };
-        let log = |(id, lines): &(&str, &[&str])| Log {
-            id: id.parse().unwrap(),
-            lines: lines.iter().map(line).collect(),
+        let page = PanelPage::new().lines([Sheet::new("log", "Log").line(log_line(&line))]);
+        let sent = all(&page);
+        let [WidgetNode::Lines { sheets }] = &page.into_request().content[..] else {
+            panic!("{sent}")
         };
-        view.logs = logs.iter().map(log).collect();
-    }
-
-    /// A tab's name, and its lines' words with their marks.
-    type Tab = (String, Vec<(String, Option<LineMark>)>);
-
-    /// The tabs of the page's box of lines.
-    fn tabs(page: &PanelPage) -> Vec<Tab> {
-        let content = page.clone().into_request().content.into_iter();
-        let mut boxes = content.filter_map(|block| match block {
-            WidgetNode::Lines { sheets } => Some(sheets),
-            _ => None,
-        });
-        let sheets = boxes.next().unwrap_or_default().into_iter();
-        assert_eq!(boxes.next(), None, "one box, with a tab for each");
-        sheets
-            .map(|sheet| {
-                let lines = sheet.lines.iter().map(|line| (line.words(), line.mark));
-                (sheet.title, lines.collect())
-            })
-            .collect()
+        let line = &sheets[0].lines[0];
+        (line.words(), line.mark, sent)
     }
 
     #[test]
-    fn each_log_has_a_tab_and_the_line_that_broke_something_is_marked() {
+    fn each_log_has_a_tab_that_is_followed() {
         let mut view = view();
         sees(&mut view, "shop", json!({}), "");
-        assert_eq!(tabs(&page(&view)), [], "not read yet");
-
-        let asked = "GET  /mugs/green     \u{1b}[33m404\u{1b}[0m    6 ms";
-        let secret = "config: MAIL_USER=mugs MAIL_PASSWORD=made-up-7f3a";
-        reads(
-            &mut view,
-            &[
-                ("shop", &[asked, "POST /basket 200   31 ms"]),
-                ("deploy", &["1.8.1 is live"]),
-                ("letters", &[secret, "INFO letter 4071 is out"]),
-            ],
-        );
-        let well = page(&view);
-        let line = |words: &str| (words.to_owned(), None);
-        assert_eq!(
-            tabs(&well),
-            [
-                (
-                    "shop".to_owned(),
-                    vec![
-                        line("21:04:08 GET  /mugs/green     404    6 ms"),
-                        line("21:04:08 POST /basket 200   31 ms"),
-                    ]
-                ),
-                (
-                    "letters".to_owned(),
-                    vec![
-                        line("21:04:08 config: MAIL_USER=mugs MAIL_PASSWORD=hidden"),
-                        line("21:04:08 INFO letter 4071 is out"),
-                    ]
-                ),
-                ("Deploy".to_owned(), vec![line("21:04:08 1.8.1 is live")]),
-            ]
-        );
-        let shown = all(&well);
-        for ink in [
-            r#"["GET","blue"]"#,
-            r#"["POST","purple"]"#,
-            r#"["404","yellow"]"#,
-            r#"["200","green"]"#,
-            r#"["INFO","green"]"#,
-        ] {
-            assert!(shown.contains(ink), "{ink}: {shown}");
-        }
-        // Under the programs, and over the new version's button.
-        let places = ["nightly-backup", "21:04:08", "do:deploy"];
-        let places = places.map(|part| shown.find(part).unwrap());
-        assert!(places.is_sorted(), "{shown}");
-
-        let bad = json!({"state": "trouble", "version": "1.8.2", "previous": "1.8.1",
-            "why": "4 of 10 orders fail since version 1.8.2.",
-            "can": ["restart", "deploy", "back"]});
-        let failed = "POST /order           \u{1b}[31m500\u{1b}[0m    6 ms";
-        sees(&mut view, "shop", bad, failed);
-        reads(&mut view, &[("shop", &[asked, failed, failed])]);
-        let marks: Vec<_> = tabs(&page(&view))[0].1.iter().map(|line| line.1).collect();
-        assert_eq!(marks, [None, Some(LineMark::Bad), Some(LineMark::Bad)]);
-        assert!(all(&page(&view)).contains(r#"["500","red"]"#));
-    }
-
-    #[test]
-    fn a_page_full_of_long_lines_still_fits() {
-        let mut view = view();
-        let long = "POST /order body ".to_owned() + &"{\"id\":1,\"mug\":\"blue\"},".repeat(200);
-        let lines = vec![long.as_str(); usize::from(LOG_LINES)];
-        let ids = ["shop", "database", "letters", "nightly-backup"];
-        sees(&mut view, "shop", json!({}), "");
-        let logs: Vec<(&str, &[&str])> = (ids.iter().chain(&["deploy"]))
-            .map(|id| (*id, lines.as_slice()))
-            .collect();
-        reads(&mut view, &logs);
         let page = page(&view);
-        assert_eq!(page.problems(), []);
-        assert_eq!(tabs(&page).len(), 5);
+        let shown = all(&page);
+        let live = |id, title| format!(r#"{{"id":"{id}","title":"{title}","live":true}}"#);
+        // Under the programs, and over the new version's button.
+        let places = [
+            r#""id":"nightly-backup""#.to_owned(),
+            live("shop", "shop"),
+            live("database", "database"),
+            live("deploy", "Deploy"),
+            "do:deploy".to_owned(),
+        ];
+        let places = places.map(|part| shown.find(&part).unwrap_or_else(|| panic!("{part}")));
+        assert!(places.is_sorted(), "{shown}");
+        view.settings.logs.clear();
+        assert!(
+            !all(&self::page(&view)).contains("live"),
+            "nobody asked for one"
+        );
+    }
+
+    #[test]
+    fn a_logs_line_has_its_colours_and_the_one_that_broke_something_is_marked() {
+        let (words, mark, sent) = drawn("GET  /mugs/green     \u{1b}[33m404\u{1b}[0m    6 ms");
+        assert_eq!(words, "21:04:08 GET  /mugs/green     404    6 ms");
+        assert_eq!(mark, None);
+        assert!(sent.contains(r#"["GET","blue"]"#) && sent.contains(r#"["404","yellow"]"#));
+        let (words, _, _) = drawn("config: MAIL_USER=mugs MAIL_PASSWORD=made-up-7f3a");
+        assert_eq!(
+            words,
+            "21:04:08 config: MAIL_USER=mugs MAIL_PASSWORD=hidden"
+        );
+        assert!(
+            drawn("INFO letter 4071 is out")
+                .2
+                .contains(r#"["INFO","green"]"#)
+        );
+        let (_, mark, sent) = drawn("POST /order           \u{1b}[31m500\u{1b}[0m    6 ms");
+        assert_eq!(mark, Some(LineMark::Bad));
+        assert!(sent.contains(r#"["POST","purple"]"#) && sent.contains(r#"["500","red"]"#));
+        // However long it is.
+        drawn(&("POST /order body ".to_owned() + &"{\"id\":1,\"mug\":\"blue\"},".repeat(200)));
     }
 
     #[test]

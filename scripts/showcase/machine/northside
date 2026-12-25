@@ -644,7 +644,7 @@ sub keep_number {
 # As such servers write them: the time, who says it, and how bad it is.
 sub game_line {
     my ( $line, $level, $at ) = @_;
-    return strftime( '[%T]', gmtime( $at // time ) ) . ' [Server/' . ( $level // 'INFO' ) . "]: $line";
+    return strftime( '[%T]', localtime( $at // time ) ) . ' [Server/' . ( $level // 'INFO' ) . "]: $line";
 }
 
 sub any { return $_[ int rand @_ ] }
@@ -959,6 +959,12 @@ sub encoded { return JSON::PP->new->canonical->encode( $_[0] ) }
 
 sub utc { return strftime( '%FT%TZ', gmtime $_[0] ) }
 
+# The same moment on this machine's clock (TZ), with how far that is from UTC: +01:00.
+sub here {
+    my @at = localtime $_[0];
+    return strftime( '%FT%T', @at ) . strftime( '%z', @at ) =~ s/(\d\d)\z/:$1/r;
+}
+
 # Swapped in whole, so nobody reads the half of it.
 sub keep_json {
     my ( $name, $value ) = @_;
@@ -980,7 +986,7 @@ sub note {
         $size = 0;
     }
     # Half a line would run into the next one.
-    truncate $log, $size unless write_file( $log, utc( $at // time ) . " $line\n", '>>' );
+    truncate $log, $size unless write_file( $log, here( $at // time ) . " $line\n", '>>' );
 }
 
 sub disk {

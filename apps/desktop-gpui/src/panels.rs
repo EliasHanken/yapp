@@ -88,6 +88,8 @@ pub(crate) struct Panels {
     room: Rc<Cell<Pixels>>,
     page: FocusHandle,
     menu: ContextMenu<PanelKey>,
+    /// Whether you watch live lines on this device, once it's been read.
+    watches: Cell<Option<bool>>,
 }
 
 struct OpenPanel {
@@ -146,6 +148,7 @@ impl Panels {
             room: Rc::default(),
             page: cx.focus_handle(),
             menu: ContextMenu::new(cx),
+            watches: Cell::default(),
         }
     }
 

@@ -268,7 +268,7 @@ mod tests {
     }
 
     fn page(text: &str) -> PanelPage {
-        PanelPage::of(vec![WidgetNode::Text { text: text.into() }], Some(180))
+        PanelPage::of(vec![WidgetNode::text(text)], Some(180))
     }
 
     #[test]

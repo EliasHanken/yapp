@@ -64,6 +64,54 @@ fn into_the_text(o: &mut Opened<'_>) {
     o.tab_to("server.rs, 3 lines");
 }
 
+fn small(text: &str) -> WidgetNode {
+    WidgetNode::Text {
+        text: text.into(),
+        small: true,
+    }
+}
+
+#[gpui::test]
+fn a_remark_after_lines_is_at_the_foot_of_their_box(cx: &mut TestAppContext) {
+    let remark = "Green lines are new. The bot chose the colours.";
+    let mut o = on(cx, vec![change(1), small(remark), text("After it")]);
+    let (all, foot) = (at(&mut o, "lines-box"), at(&mut o, "lines-remark"));
+    assert!(all.contains(&foot.center()) && foot.bottom() <= all.bottom());
+    assert!(a11y_tree::tree(o.cx).has("Note", remark));
+    // The next page has none.
+    shows(&mut o, vec![change(1), text(remark)]);
+    assert!(o.cx.debug_bounds("lines-remark").is_none());
+}
+
+/// YAPP's own words are at the foot of lines that come live.
+#[gpui::test]
+fn no_remark_of_a_bot_is_at_the_foot_of_live_lines(cx: &mut TestAppContext) {
+    let live = Sheet {
+        live: true,
+        ..sheet("log", Vec::new())
+    };
+    let o = on(cx, vec![lines(vec![live]), small("Mira is watching")]);
+    assert!(o.cx.debug_bounds("lines-remark").is_none());
+    assert!(
+        a11y_tree::tree(o.cx).has("Group", "Mira is watching."),
+        "it's under the box"
+    );
+}
+
+#[gpui::test]
+fn a_remark_after_a_button_is_beside_it_where_theres_room(cx: &mut TestAppContext) {
+    let mut o = on(cx, vec![button("water"), small("Twice a day at most")]);
+    let page = at(&mut o, "panel-content");
+    let remark = at(&mut o, "panel-remark");
+    assert!(remark.left() > page.left() && remark.top() < page.bottom() - px(8.0));
+    assert!(a11y_tree::tree(o.cx).has("Group", "Twice a day at most."));
+    let many = (0..4).map(|n| button(&format!("a-long-name-{n}")));
+    shows(&mut o, many.chain([small("Twice a day at most")]).collect());
+    resize(&mut o, NARROW);
+    let (remark, page) = (at(&mut o, "panel-remark"), at(&mut o, "panel-content"));
+    assert!(remark.right() <= page.right());
+}
+
 #[gpui::test]
 fn a_line_is_said_with_its_number_and_what_it_is(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![change(1)]);
@@ -203,16 +251,9 @@ fn it_opens_on_the_line_to_look_at_and_stays_at_the_end(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_sheet_without_lines_says_why(cx: &mut TestAppContext) {
+fn a_sheet_without_lines_says_so(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![lines(vec![sheet("server", vec![])])]);
     assert!(says(&mut o, "Nothing here yet"));
-    let live = Sheet {
-        live: true,
-        ..sheet("server", vec![])
-    };
-    shows(&mut o, vec![lines(vec![live])]);
-    assert!(says(&mut o, "This part needs a newer YAPP"));
-    assert!(!says(&mut o, "Nothing here yet"));
 }
 
 #[gpui::test]
@@ -242,7 +283,7 @@ fn a_long_line_goes_on_to_the_side_and_the_page_stays_as_wide(cx: &mut TestAppCo
 
 /// Which sides line `i` says it goes on to: left, right. The signs' ground hides what's under
 /// it.
-fn goes_on(o: &mut Opened<'_>, i: usize) -> [bool; 2] {
+pub(super) fn goes_on(o: &mut Opened<'_>, i: usize) -> [bool; 2] {
     let (row, view) = (at(o, &format!("line-{i}")), at(o, "lines-text"));
     let signs: Vec<_> = o.shell(|_, window, _| {
         let scale = window.scale_factor();

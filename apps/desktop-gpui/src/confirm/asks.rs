@@ -197,6 +197,19 @@ pub fn remove_panel(panel: PanelGoes<'_>) -> Ask {
     }
 }
 
+/// Letting everyone who reads `place` watch the live sheet `title` that `bot` writes.
+pub fn let_everyone_watch(title: &str, place: &str, bot: &str) -> Ask {
+    Ask {
+        title: format!("Let everyone in {place} watch {title}?"),
+        detail: format!(
+            "Everyone who can read {place} gets what {bot} writes there from now on, and {bot} \
+             may send its last lines again. A log can hold passwords and people's addresses: \
+             look through it first."
+        ),
+        action: "Let everyone watch",
+    }
+}
+
 /// Ending the temporary room `name`, with `others` in voice there besides you.
 pub fn end_room(name: &str, others: usize) -> Ask {
     Ask {

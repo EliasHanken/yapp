@@ -50,7 +50,7 @@ pub async fn bot(client: Client, settings: Settings) -> anyhow::Result<Bot> {
     let about = About {
         panel: PANEL,
         signs: SIGNS,
-        log_lines: page::LOG_LINES,
+        line: page::log_line,
         // A day.
         past: Past::Machine(1440),
         page: page::page,

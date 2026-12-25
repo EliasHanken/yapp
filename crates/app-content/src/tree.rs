@@ -38,7 +38,7 @@ pub(crate) struct Limits {
     pub people: usize,
     /// Buttons outside rows, or why there can be none.
     pub buttons: Result<usize, &'static str>,
-    /// Whether it may hold `rows` and charts. An app from before them would leave a hole.
+    /// Whether it may hold `rows`, charts and small text. An app from before them would leave a hole.
     rows: bool,
     /// How many problems to tell of: all that's wrong with a page, else the first.
     problems: usize,
@@ -200,7 +200,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
     let mut out = Vec::new();
     for node in content {
         match node {
-            WidgetNode::Heading { text } | WidgetNode::Text { text } => out.push(text.clone()),
+            WidgetNode::Heading { text } | WidgetNode::Text { text, .. } => out.push(text.clone()),
             WidgetNode::List { items } => out.extend(words(items)),
             WidgetNode::KeyValue { rows } => {
                 out.extend(rows.iter().map(|r| format!("{}: {}", r.key, r.value)));
@@ -457,7 +457,13 @@ impl<'a> Check<'a> {
     fn node(&mut self, node: &'a WidgetNode, depth: usize, at: &str) {
         match node {
             WidgetNode::Heading { text } => self.line(text, SHORT_CHARS, at, "text"),
-            WidgetNode::Text { text } => {
+            WidgetNode::Text { text, small } => {
+                if *small && !self.limits.rows {
+                    let rule = "small text is for a panel's page";
+                    let what = "Text can't be small here.";
+                    let wrong = Wrong::new(rule, what, "Leave small out.");
+                    self.wrong(format!("{at}.small"), wrong);
+                }
                 self.is_ok(format!("{at}.text"), paragraph_ok(text));
                 self.text(text, at);
             }
@@ -681,7 +687,7 @@ mod tests {
     const MAX_BUTTONS: usize = 5;
 
     fn text(t: &str) -> WidgetNode {
-        WidgetNode::Text { text: t.into() }
+        WidgetNode::text(t)
     }
 
     fn button(id: &str) -> WidgetNode {
@@ -818,6 +824,20 @@ mod tests {
         ];
         assert!(ok(content.clone()));
         assert_eq!(card_ok(&content, "card"), Ok(()));
+    }
+
+    /// A remark belongs to a page (`panels.v2`), and not to a card among people's messages.
+    #[test]
+    fn small_text_is_for_pages_only() {
+        let small = WidgetNode::Text {
+            text: "by the way".into(),
+            small: true,
+        };
+        for content in [vec![small.clone()], vec![list(vec![small.clone()])]] {
+            assert!(card_ok(&content, "card").is_err());
+            assert!(refused(content).contains("small"));
+        }
+        assert_eq!(page_problems(&[small], Live::Can), []);
     }
 
     #[test]

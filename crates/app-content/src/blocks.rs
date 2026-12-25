@@ -359,9 +359,18 @@ pub const BLOCKS: &[Block] = &[
     Block {
         kind: "text",
         says: "A paragraph. It may have line breaks.",
-        fields: &[Field::needed("text", Holds::Paragraph, "The words.")
-            .also(&["content", "body", "value"])],
-        example: r#"{"type": "text", "text": "We start at the north gate.\nBring water."}"#,
+        fields: &[
+            Field::needed("text", Holds::Paragraph, "The words.")
+                .also(&["content", "body", "value"]),
+            Field::optional(
+                "small",
+                Holds::YesOrNo,
+                "Small and grey, for a remark. Right after `lines` it's at the foot of their box, \
+                 after a button beside it.",
+            )
+            .also(&["muted", "caption", "footnote", "secondary"]),
+        ],
+        example: r#"{"type": "text", "text": "We start at the north gate.\nBring water.", "small": true}"#,
         also: &["paragraph", "markdown", "body"],
     },
     Block {

@@ -475,6 +475,15 @@ const fn in_lines_of(
 ) -> Key {
     Key::new(keys, does, lines::KEY_CONTEXT, action)
 }
+pub const LAST_LINE: Key = in_lines_of(&["end"], "The last line, in lines on a panel", || {
+    read_to(grid::Step::Last)
+})
+.goes_on();
+pub const COPY_LINES: Key = in_lines_of(
+    &["mod-c"],
+    "Copy what's marked, in lines on a panel",
+    || Box::new(lines::Copy),
+);
 
 fn read_to(to: grid::Step) -> Box<dyn gpui::Action> {
     Box::new(lines::Go { to, marks: false })
@@ -591,10 +600,7 @@ const READING: &[Key] = &[
         read_to(grid::Step::First)
     })
     .goes_on(),
-    in_lines_of(&["end"], "The last line, in lines on a panel", || {
-        read_to(grid::Step::Last)
-    })
-    .goes_on(),
+    LAST_LINE,
     in_lines_of(&["shift-up"], "Mark a line up, in lines on a panel", || {
         mark_to(grid::Step::Up)
     })
@@ -632,11 +638,7 @@ const READING: &[Key] = &[
     in_lines_of(&["mod-a"], "Mark them all, in lines on a panel", || {
         Box::new(lines::All)
     }),
-    in_lines_of(
-        &["mod-c"],
-        "Copy what's marked, in lines on a panel",
-        || Box::new(lines::Copy),
-    ),
+    COPY_LINES,
     in_lines_of(&["escape"], "Back to the panel, in its lines", || {
         Box::new(lines::Leave)
     }),
