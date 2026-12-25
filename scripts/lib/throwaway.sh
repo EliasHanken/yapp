@@ -89,10 +89,12 @@ app_binary() {
   fi
 }
 
-# Sign $1 in with the CLI, unless they are: the app reads the same session file.
+# Sign $1 in with the CLI, unless they are: the app reads the same session file. $2 is the
+# folder, if it isn't the one their app has.
 sign_in() {
-  [[ -d "$dir/$1" ]] || YAPP_PASSWORD="password-$1-dev" target/debug/yapp-cli --server "$server" \
-    --data-dir "$dir/$1" login "$1" >/dev/null
+  local data="${2:-$dir/$1}"
+  [[ -d "$data" ]] || YAPP_PASSWORD="password-$1-dev" target/debug/yapp-cli --server "$server" \
+    --data-dir "$data" login "$1" >/dev/null
 }
 
 # Open the desktop app, signed in as $1.
@@ -107,6 +109,15 @@ open_app() {
     sleep 0.5
   done
   echo "$name: app open as $user (pid $(cat "$dir/app-$user.pid"), log $dir/app-$user.log)"
+}
+
+# Do the steps in file $1 as $3 in the app without a window, with its pictures in folder $2
+# (docs/testing-on-screen.md). It's a device of its own, so their app may be open too.
+look() {
+  [[ -n "$1" && -n "$2" ]] || fail "look <steps file> <folder for the pictures> [who]"
+  cargo build -q -p yapp-gpui --features drawing-bench --bin yapp-look
+  sign_in "$3" "$dir/look-$3"
+  YAPP_DATA_DIR="$dir/look-$3" YAPP_SERVER="$server" target/debug/yapp-look "$1" "$2"
 }
 
 stop_apps() {
