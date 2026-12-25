@@ -43,6 +43,14 @@ Collective". More in [running.md](../running.md).
 `yapp-cli` talks to `http://127.0.0.1:7171` unless you set `YAPP_SERVER` (or pass
 `--server`).
 
+**On Windows**, use Git Bash: the commands below are the same there. In
+PowerShell, `yapp-cli` works as it is, but variables are set another way:
+
+```powershell
+$env:DATABASE_URL = "postgres://yapp:yapp-dev-only@127.0.0.1:55532/yapp"   # step 1
+$env:YAPP_PASSWORD = "password-alice-dev"; yapp-cli login alice            # step 2
+```
+
 ## 2. Log in
 
 ```sh
@@ -315,6 +323,9 @@ cd hello-ts
 node --test verify.test.ts                          # Python: python3 -m unittest
 yapp-cli app install "Dev Collective"
 ```
+
+On Windows, Python from python.org is `python`, not `python3`: run `python -m unittest`.
+If either only says that Python was not found, or opens the Microsoft Store, install it first.
 
 You get the manifest, a README, a `.gitignore` for `.yapp/`, and:
 
