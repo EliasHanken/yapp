@@ -19,6 +19,7 @@ mod app_nodes;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
+mod aside;
 mod attachments;
 mod avatar;
 mod bench;

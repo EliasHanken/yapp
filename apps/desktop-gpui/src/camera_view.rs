@@ -432,6 +432,12 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.text)
                     .children(mark.map(|m| icon(m, 12.0, mark_ink)))
+                    // Whom to is in the tile's name for a screen reader, and in your bar
+                    // if it's you.
+                    .children(
+                        (self.aside_mark(state))
+                            .map(|_| icon(Icon::Listening, 12.0, c.accent_text)),
+                    )
                     .children(self.volume_sign("camera", user, 12.0))
                     .child(name_and_delay(
                         &person,

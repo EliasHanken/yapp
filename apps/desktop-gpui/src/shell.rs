@@ -294,6 +294,8 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
+    /// Talking aside in your call (`aside.rs`).
+    pub(crate) aside: crate::aside::Asides,
     /// The call stage's height once you've dragged its edge (`None`: a share of the
     /// window).
     pub(crate) stage_height: Option<f32>,
@@ -580,6 +582,7 @@ impl Shell {
                 } else {
                     crate::keys::window_left(cx);
                     this.let_go_of_talk_key();
+                    this.let_go_of_aside_key();
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
@@ -595,6 +598,8 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
+                // A key that comes up from here on isn't seen.
+                this.let_go_of_aside_key();
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
@@ -714,6 +719,7 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
+            aside: crate::aside::Asides::new(cx),
             stage_height: None,
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
@@ -1256,8 +1262,8 @@ impl Shell {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
             }
-            // Nothing shows it yet (side talk slice 3).
-            Some(ClientEvent::AsideChanged) => return,
+            // Your bar and the tiles read it while rendering; who went is said.
+            Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
@@ -3451,6 +3457,7 @@ impl Render for Shell {
         self.follow_joining();
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
+        self.settle_aside(window, cx);
         self.make_call_figures();
         self.look_at_panel(cx);
         self.go_if_its_here(window, cx);
@@ -3459,8 +3466,8 @@ impl Render for Shell {
         let root = crate::keys::tells(div())
             .key_context("Shell")
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
-            .capture_key_up(cx.listener(|this, ev, _, cx| this.talk_key_up(ev, cx)))
+            .capture_key_down(cx.listener(|this, ev, _, cx| this.held_key_down(ev, cx)))
+            .capture_key_up(cx.listener(|this, ev, _, cx| this.held_key_up(ev, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )

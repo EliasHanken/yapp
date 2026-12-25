@@ -13,7 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, Places, Talk, card_more_actions, everyday_actions, mention_text, person_menu,
-    with_channel,
+    with_aside, with_channel,
 };
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
@@ -236,6 +236,7 @@ impl Shell {
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Call => self.call_person(&user, cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
+            PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
@@ -459,6 +460,9 @@ impl Shell {
             actions.push(volume);
             // Not beside Join: you don't hear them yet, and the slider goes to nothing.
             actions.extend(talk.join.is_none().then_some(mute));
+        }
+        if let Some(aside) = self.aside_action(user.id) {
+            actions = with_aside(actions, aside);
         }
         actions.extend(self.sounds_action(user.id));
         let guest = self.guest(user.id);

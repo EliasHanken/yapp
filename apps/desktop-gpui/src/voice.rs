@@ -678,6 +678,7 @@ impl Shell {
                 .flex_col()
                 .child(place)
                 .child(more)
+                .children(self.render_aside(cx))
                 .child(
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())

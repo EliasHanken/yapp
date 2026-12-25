@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 
 use tokio::sync::mpsc;
 
+use super::aside::{self, AsideWay, AsideWord, TalkingAside};
 use super::camera_ask::is_wanted;
 use super::{
     CallCommand, CallEngine, CallState, CameraAsk, CameraError, CameraSetup, CameraStop,
@@ -98,6 +99,26 @@ impl ClientHandle {
         let _ = self.shared.events.send(ClientEvent::ShareChanged);
     }
 
+    /// The server has side talk, or not, and this app speaks it.
+    pub fn pretend_server_has_asides(&self, has: bool) {
+        let calls = &self.shared.calls;
+        calls.server_asides.store(has, Ordering::Relaxed);
+    }
+
+    /// You talk aside as `yours` says, or to nobody.
+    pub fn pretend_talking_aside(&self, yours: Option<TalkingAside>) {
+        aside::show(&self.shared, |shown| {
+            std::mem::replace(&mut shown.yours, yours.clone()) != yours
+        });
+    }
+
+    /// Those in your call you should hear and can't are `unheard`.
+    pub fn pretend_unheard(&self, unheard: Vec<UserId>) {
+        aside::show(&self.shared, |shown| {
+            std::mem::replace(&mut shown.unheard, unheard.clone()) != unheard
+        });
+    }
+
     /// The next picture of `user`'s share is `frame`.
     pub fn pretend_share_frame(&self, user: UserId, frame: ShareFrame) {
         let frames = &self.shared.calls.frames;
@@ -155,6 +176,7 @@ impl PretendCall {
                     }
                     let _ = reply.send(());
                 }
+                CallCommand::Aside(word) => self.aside(word),
                 _ => {}
             }
         }
@@ -165,5 +187,28 @@ impl PretendCall {
         }
         let _ = sh.events.send(ClientEvent::CameraChanged);
         self.camera.is_some()
+    }
+
+    /// As a server that agrees to everyone, and an engine that's ready at once.
+    fn aside(&self, word: AsideWord) {
+        let held = self.client.shared.calls.aside_key.now().is_down();
+        let now = self.client.talking_aside();
+        let to = match word {
+            AsideWord::Choose(to, reply) => {
+                let _ = reply.send(Ok(()));
+                Some(to.into_iter().collect())
+            }
+            AsideWord::End => None,
+            AsideWord::Key => now.map(|now| now.to),
+        };
+        self.client.pretend_talking_aside(to.map(|to| TalkingAside {
+            to,
+            held,
+            way: match held {
+                true => AsideWay::Open,
+                false => AsideWay::Ready,
+            },
+            refused: None,
+        }));
     }
 }

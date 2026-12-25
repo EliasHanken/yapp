@@ -36,6 +36,7 @@ mod capture;
 mod check;
 mod delete_account;
 mod developer;
+mod aside;
 mod direct_calls;
 pub(crate) mod find;
 mod friend_requests;
@@ -513,6 +514,7 @@ impl SettingsPanel {
         panel.load_dm_from(cx);
         panel.load_requests_from(cx);
         panel.load_direct_calls(cx);
+        panel.load_aside(cx);
         panel.load_export(cx);
         panel.listen_for_export(cx);
         if let Some(page) = &panel.ai_tools {
@@ -1814,6 +1816,7 @@ mod tests {
     ) {
         client.pretend_server_has(has.friends, has.dm_requests);
         client.pretend_server_has_direct_calls(has.direct_calls);
+        client.pretend_server_has_asides(has.asides);
         client.pretend_server_has_two_factor(has.two_factor);
         client.pretend_passkeys(has.passkeys, Some(Vec::new()));
         client.pretend_server_has_profile_extras(has.profile_extras);
@@ -1835,6 +1838,7 @@ mod tests {
                     .then_some(Remote::Loaded(yapp_domain::FriendRequestsFrom::Everyone));
                 p.privacy.direct = (has.direct_calls)
                     .then_some(Remote::Loaded(yapp_domain::DirectConnections::Talk));
+                p.privacy.aside = (has.asides).then_some(Remote::Loaded(true));
                 p.privacy.dm_from =
                     (has.dm_requests).then_some(Remote::Loaded(yapp_domain::DmFrom::Workspaces));
                 cx.notify();

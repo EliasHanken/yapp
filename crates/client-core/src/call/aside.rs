@@ -26,6 +26,9 @@ use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, sentence};
 
+/// Where this device keeps the key that's held to talk aside.
+const KEY_PREF: &str = "voice.aside_key";
+
 /// Whom an engine lets hear what ([`super::Call::talk_aside`]), by the media server's names
 /// for them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -241,6 +244,23 @@ impl ClientHandle {
     pub async fn set_reachable_aside(&self, reachable: bool) -> Result<(), ClientError> {
         self.ensure_not_trying_out()?;
         Ok(self.shared.api.set_aside_settings(reachable).await?)
+    }
+
+    /// The key that's held to talk aside, in the app's own notation (the client only keeps
+    /// it), on this device. None until one is set.
+    pub fn aside_key(&self) -> Option<String> {
+        let stored = self.shared.cache.pref(KEY_PREF).ok().flatten();
+        stored.filter(|key| !key.is_empty())
+    }
+
+    /// Set that key, or clear it with `None`.
+    pub async fn set_aside_key(&self, key: Option<&str>) -> Result<(), ClientError> {
+        let key = key.unwrap_or_default();
+        self.shared.cache.set_pref(KEY_PREF, key).await?;
+        // The old key's release would no longer count.
+        self.hold_aside(false);
+        let _ = self.shared.events.send(ClientEvent::AsideChanged);
+        Ok(())
     }
 
     fn aside_word(&self, word: AsideWord) {

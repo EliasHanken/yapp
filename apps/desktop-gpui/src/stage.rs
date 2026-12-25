@@ -116,7 +116,7 @@ struct Tile {
     person: UserDto,
     /// How loud they are while speaking.
     level: Option<f32>,
-    caption: Option<&'static str>,
+    caption: Option<SharedString>,
     /// What a screen reader says for it.
     label: String,
     /// Not in the call: faded.
@@ -489,7 +489,9 @@ impl Shell {
         for state in &on.people {
             let person = self.person_in_call(state.user_id);
             let level = self.speaking_level(state.user_id, cx);
-            let caption = tile_caption(state, level.is_some());
+            // Who talks aside, and to whom, says more than that they speak.
+            let caption = (self.aside_mark(state).map(SharedString::from))
+                .or_else(|| tile_caption(state, level.is_some()).map(SharedString::from));
             let mut label = self.describe_in_voice(&person.display_name, state, level.is_some());
             let delay = figures.as_ref().and_then(|f| f.of(state.user_id));
             if let Some(delay) = delay {
@@ -524,7 +526,7 @@ impl Shell {
             let tile = Tile {
                 person,
                 level: None,
-                caption: Some(ghost.line()),
+                caption: Some(ghost.line().into()),
                 label,
                 ghost: true,
                 cut_off: None,
