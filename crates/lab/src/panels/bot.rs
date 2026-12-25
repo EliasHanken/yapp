@@ -19,7 +19,7 @@ use yapp_protocol::interactions::{BotAnswerRequest, InteractionAction};
 use yapp_protocol::panels::BotPanelsResponse;
 use yapp_protocol::widgets::WidgetNode;
 
-use super::{GAME_ID, Ladder, Thursday, people, scores, set_page, sign_in};
+use super::{GAME_ID, Ladder, Thursday, live, people, scores, set_page, sign_in};
 use crate::api::{Api, Session};
 
 /// Answer presses in the workspace called `place`, whose owner is `owner`, until stopped.
@@ -85,7 +85,8 @@ async fn bot(server: &str, owner: &str, place: &str) -> Result<(Bot, Pages)> {
         .button("bring", of_thursday(Thursday::brings))
         .button("mix", of_ladder(|ladder, _, _| ladder.mix()))
         .button("up", of_ladder(|ladder, _, row| ladder.up(row)))
-        .button("play", move |press| play(playing.clone(), press));
+        .button("play", move |press| play(playing.clone(), press))
+        .live_lines(&live::log());
     Ok((bot, pages))
 }
 
@@ -123,6 +124,7 @@ impl Pages {
             match panel.as_str() {
                 "thursday" => self.thursday.change(&channel, |_| {}).await,
                 "ladder" => self.ladder.change(&channel, |_| {}).await,
+                live::PANEL => set_page(bot, &channel, panel, live::page()).await?,
                 panel => set_page(bot, &channel, panel, scores(&self.people)).await?,
             }
         }

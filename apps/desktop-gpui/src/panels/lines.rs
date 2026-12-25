@@ -9,11 +9,15 @@
 //! The bot says what a colour or a mark is for, and the app picks ones that can be read here
 //! (`lines/looks.rs`). A long line isn't wrapped, as then nothing lines up: it goes on to the
 //! side, and its number and sign stay in sight.
+//!
+//! A sheet may also be a log that's followed as it's written: `lines/live.rs`.
 
+mod live;
 mod looks;
 
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -26,8 +30,9 @@ use gpui::{
 use yapp_protocol::lines::{Line, LineMark, Sheet};
 use yapp_protocol::widgets::WidgetNode;
 
+use self::live::{Follow, LiveFacts, LiveIn};
 use self::looks::{Cut, Looks};
-use super::drawing::{NEEDS_NEWER, soft_ends};
+use super::drawing::soft_ends;
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::terminal_grid::Cells;
@@ -35,6 +40,7 @@ use crate::theme::Theme;
 use crate::ui::grid::Step;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
+use crate::ui::menu::{ContextMenu, Opener, ShowMenu};
 use crate::ui::tabs::Tabs;
 
 /// Go to another line, and mark what's between.
@@ -61,11 +67,19 @@ const TAB_NAME: f32 = 160.0;
 const SIDEWAYS: f32 = 8.0;
 
 /// What was done in a box of lines that the app around it has to hear of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinesEvent {
     Copied,
     /// Esc: the keys go back to the panel.
     Left,
+    /// You'll watch live sheets, or not any more.
+    Watch(bool),
+    /// Have everyone here watch this live sheet, or only those who manage the channel.
+    LetWatch {
+        sheet: String,
+        title: SharedString,
+        everyone: bool,
+    },
 }
 
 /// One block's sheets, and where they're read.
@@ -77,6 +91,13 @@ pub(crate) struct LinesBox {
     focus: FocusHandle,
     tabs: Tabs,
     tabs_scroll: ScrollHandle,
+    menu: ContextMenu<()>,
+    /// Whose live sheets these are, once the app has said so.
+    whose: Option<LiveIn>,
+    facts: LiveFacts,
+    /// When a screen reader was last told that something's wrong, and in what words.
+    told: Option<(SharedString, Instant)>,
+    began: Instant,
 }
 
 /// A sheet, and where it's read.
@@ -89,6 +110,8 @@ struct Open {
     at: usize,
     from: Option<usize>,
     scroll: UniformListScrollHandle,
+    /// Its lines come live, and you watch them: they're those [`lines`](Self::lines).
+    follow: Option<Follow>,
 }
 
 impl Open {
@@ -107,11 +130,19 @@ impl Open {
             at: here.unwrap_or(0),
             from: None,
             scroll,
+            follow: None,
         }
     }
 
     /// The same sheet, with what it says now. Whoever reads its end stays there.
     fn now(self, sheet: &Sheet) -> Self {
+        if self.live && sheet.live {
+            // What's on it doesn't come with the page.
+            return Open {
+                title: sheet.title.clone().into(),
+                ..self
+            };
+        }
         let last = sheet.lines.len().saturating_sub(1);
         let grew = *self.lines != *sheet.lines;
         if grew && self.scroll.is_scrolled_to_end() == Some(true) {
@@ -127,6 +158,7 @@ impl Open {
             at: self.at.min(last),
             // Other lines are where the marked ones were.
             from: self.from.filter(|_| !grew),
+            follow: None,
             ..self
         }
     }
@@ -159,6 +191,11 @@ impl LinesBox {
             focus: cx.focus_handle(),
             tabs: Tabs::new(cx),
             tabs_scroll: ScrollHandle::new(),
+            menu: ContextMenu::new(cx),
+            whose: None,
+            facts: LiveFacts::default(),
+            told: None,
+            began: Instant::now(),
         }
     }
 
@@ -185,6 +222,8 @@ impl LinesBox {
 
     fn turn_to(&mut self, sheet: usize, cx: &mut Context<Self>) {
         self.on = sheet;
+        self.menu.dismiss();
+        self.follow_whats_shown(cx);
         self.tabs_scroll.scroll_to_item(sheet);
         cx.notify();
     }
@@ -212,6 +251,10 @@ impl LinesBox {
             }
         };
         sheet.go(to, go.marks);
+        let last = sheet.at + 1 >= sheet.lines.len();
+        if let Some(follow) = &mut sheet.follow {
+            follow.went(last && !go.marks);
+        }
         cx.notify();
     }
 
@@ -228,6 +271,9 @@ impl LinesBox {
         if let Some(sheet) = self.sheets.get_mut(self.on) {
             // What's in view stays: nobody asked to go to the end.
             (sheet.from, sheet.at) = (Some(0), sheet.lines.len().saturating_sub(1));
+            if let Some(follow) = &mut sheet.follow {
+                follow.went(false);
+            }
             cx.notify();
         }
     }
@@ -274,10 +320,25 @@ impl LinesBox {
                 .into_any_element(),
             _ => self.render_tabs(t, window, cx),
         };
+        let by_button = self.menu.opener() == Some(Opener::Button);
         let copy = (!sheet.lines.is_empty()).then(|| {
             icon_button("lines-copy", Icon::Copy, "Copy all lines", t)
                 .debug_selector(|| "lines-copy".into())
                 .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx)))
+        });
+        // Where there's more to do than what the buttons beside it do.
+        let more = sheet.live.then(|| {
+            div()
+                .relative()
+                .child(
+                    icon_button("lines-more", Icon::More, "More", t)
+                        .debug_selector(|| "lines-more".into())
+                        .on_click(cx.listener(|this, click, window, cx| {
+                            this.menu.button_clicked((), click, window, cx);
+                            cx.notify();
+                        })),
+                )
+                .children(self.render_menu(sheet, t, cx).filter(|_| by_button))
         });
         div()
             .flex_none()
@@ -301,7 +362,9 @@ impl LinesBox {
                     .child(names)
                     .child(soft_ends(&self.tabs_scroll, t)),
             )
+            .children(self.live_sign(sheet, t))
             .children(copy)
+            .children(more)
     }
 
     fn render_tabs(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -400,7 +463,10 @@ impl LinesBox {
         })
         .track_scroll(&sheet.scroll)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .h(px(ROW * count.min(ROWS) as f32))
+        // Live, it's as high as it gets: what's under it doesn't jump.
+        .h(px(
+            ROW * if sheet.live { ROWS } else { count.min(ROWS) } as f32
+        ))
         .w_full();
         let of = match count {
             1 => format!("{}, 1 line", sheet.title),
@@ -434,6 +500,9 @@ impl LinesBox {
         };
         if sheet.at != i || (sheet.from.is_some() && !marks) {
             sheet.go(i, marks);
+            if let Some(follow) = &mut sheet.follow {
+                follow.went(false);
+            }
             cx.notify();
         }
     }
@@ -443,17 +512,13 @@ impl Render for LinesBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::appearance::theme(window, cx);
         let c = t.colors;
+        self.menu.settle(window, cx);
         let Some(sheet) = self.sheets.get(self.on) else {
             return div().into_any_element();
         };
-        let instead = match (sheet.live, sheet.lines.is_empty()) {
-            // Never as a sheet with nothing on it: its lines are elsewhere.
-            (true, _) => Some(NEEDS_NEWER),
-            (false, true) => Some("Nothing here yet"),
-            (false, false) => None,
-        };
-        let text = match instead {
-            Some(words) => div()
+        let words = "Nothing here yet";
+        let nothing = || {
+            div()
                 .id("lines-instead")
                 .role(Role::Note)
                 .aria_label(words)
@@ -461,10 +526,16 @@ impl Render for LinesBox {
                 .text_size(px(t.size.small))
                 .text_color(c.muted)
                 .child(words)
-                .into_any_element(),
-            None => self.render_text(sheet, &t, window, cx),
+                .into_any_element()
         };
-        div()
+        let instead = match sheet.live {
+            true => self.render_no_lines(sheet, &t, cx),
+            false => sheet.lines.is_empty().then(nothing),
+        };
+        let text = instead.unwrap_or_else(|| self.render_text(sheet, &t, window, cx));
+        let menu = self.menu.opener().is_some_and(|by| by != Opener::Button);
+        let menu = menu.then(|| self.render_menu(sheet, &t, cx)).flatten();
+        let all = div()
             .debug_selector(|| "lines-box".into())
             .w_full()
             .flex()
@@ -475,7 +546,31 @@ impl Render for LinesBox {
             .border_color(c.line)
             .bg(looks::ground(&t))
             .child(self.render_header(sheet, &t, window, cx))
-            .child(text)
+            .child(
+                div()
+                    .relative()
+                    .child(text)
+                    .children(self.render_newer(sheet, &t, cx)),
+            )
+            .children(self.render_foot(sheet, &t))
+            .children(self.render_told());
+        // The menu isn't cut off where the box ends.
+        div()
+            .relative()
+            .w_full()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, press, window, cx| {
+                    this.menu.right_clicked((), press, window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                this.menu.keyed((), window, cx);
+                cx.notify();
+            }))
+            .child(all)
+            .children(menu)
             .into_any_element()
     }
 }
@@ -547,6 +642,7 @@ impl Shell {
         if gone.iter().any(held) {
             window.focus(&self.panels.page, cx);
         }
+        self.settle_live_lines(window, cx);
     }
 
     fn lines_say(
@@ -559,6 +655,12 @@ impl Shell {
         match event {
             LinesEvent::Copied => self.show_toast("Copied", None, cx),
             LinesEvent::Left => drop(self.focus_panel(window, cx)),
+            LinesEvent::Watch(on) => self.watch_lines(*on, cx),
+            LinesEvent::LetWatch {
+                sheet,
+                title,
+                everyone,
+            } => self.let_watch(sheet.clone(), title.clone(), *everyone, window, cx),
         }
     }
 

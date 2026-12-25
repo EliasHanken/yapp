@@ -593,6 +593,7 @@ impl Shell {
                 this.follow_cameras(window);
                 this.mind_voice_message_sight(window, cx);
                 this.mind_video_sight(window, cx);
+                this.settle_live_lines(window, cx);
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
@@ -1254,6 +1255,7 @@ impl Shell {
                 panel,
                 rev,
             }) => return self.panel_changed(channel_id, &panel, rev, cx),
+            Some(ClientEvent::LiveLinesChanged(at)) => return self.live_lines_changed(&at, cx),
             Some(ClientEvent::ShareChanged) => {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
@@ -3465,6 +3467,7 @@ impl Render for Shell {
         self.settle_call_details(window, cx);
         self.make_call_figures();
         self.look_at_panel(cx);
+        self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
         let t = self.theme;
         let c = t.colors;

@@ -1,10 +1,11 @@
 //! Made-up panels for a throwaway server (`scripts/sandbox.sh panels`), to look at them in
-//! the app: a channel with good pages, one with lines on them, one with a panel in each state
+//! the app: a channel with good pages, one with lines on them, one with a log that comes live, one with a panel in each state
 //! that has none, and a private one to add some to, whose bots can't see it yet.
 //! [`bot`] answers the presses on Game night's; nothing runs behind the others.
 
 pub mod bot;
 mod lines;
+mod live;
 mod moving;
 
 use anyhow::{Context as _, Result, ensure};
@@ -31,6 +32,7 @@ use crate::bots::as_asked;
 use crate::seed::password;
 
 pub use lines::LINES;
+pub use live::LIVE;
 
 /// The channel with pages to look at.
 pub const GOOD: &str = "panels";
@@ -44,10 +46,11 @@ pub const PRIVATE: &str = "panels-to-add";
 /// A page's id in its app's manifest, and its name.
 type Panel = (&'static str, &'static str);
 
-const GAME: [Panel; 3] = [
+const GAME: [Panel; 4] = [
     ("scores", "Scores"),
     ("thursday", "Thursday"),
     ("ladder", "Ladder"),
+    (live::PANEL, "Server"),
 ];
 const GAME_ID: &str = "game-night";
 /// What else Game night's manifest has: a command.
@@ -149,6 +152,9 @@ impl Fill {
         self.add(channel, &mill, "machines", Some(machines(now)))
             .await?;
         self.add(channel, &game, "ladder", Some(Ladder::new(&people).page()))
+            .await?;
+        let live = self.channel(LIVE, ChannelKind::Public).await?;
+        self.add(live, &game, live::PANEL, Some(live::page()))
             .await?;
         let moving = self.channel(MOVING, ChannelKind::Public).await?;
         self.add(moving, &mill, "printers", Some(moving::printers(now)))

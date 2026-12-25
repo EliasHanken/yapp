@@ -39,7 +39,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-pub use context::{ContextMenu, Edge, ShowMenu};
+pub use context::{ContextMenu, Edge, Opener, ShowMenu};
 pub use slider::{MenuSlider, Scale};
 pub use state::MenuState;
 

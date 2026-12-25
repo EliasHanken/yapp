@@ -17,7 +17,7 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
-scripts/sandbox.sh panels        # made-up panels and their bot, in five channels of their own
+scripts/sandbox.sh panels        # made-up panels and their bot, in six channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
@@ -27,9 +27,14 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
   `panels-with-lines` has a change with its files and what broke, and a log.
+<<<<<<< ours
   In `panels-that-move` something goes on: Printers counts down by itself from one page, and
   Greenhouse has charts (a line near its limit, a climb into it, a gap, bars, three at once,
   long numbers).
+=======
+  `panels-live` has a log that comes as it's written, while someone watches it.
+  In `panels-that-move` something goes on by itself, from one page: Printers counts down.
+>>>>>>> theirs
   `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
   channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in

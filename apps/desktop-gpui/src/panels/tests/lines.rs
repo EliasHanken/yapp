@@ -202,16 +202,9 @@ fn it_opens_on_the_line_to_look_at_and_stays_at_the_end(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_sheet_without_lines_says_why(cx: &mut TestAppContext) {
+fn a_sheet_without_lines_says_so(cx: &mut TestAppContext) {
     let mut o = on(cx, vec![lines(vec![sheet("server", vec![])])]);
     assert!(says(&mut o, "Nothing here yet"));
-    let live = Sheet {
-        live: true,
-        ..sheet("server", vec![])
-    };
-    shows(&mut o, vec![lines(vec![live])]);
-    assert!(says(&mut o, "This part needs a newer YAPP"));
-    assert!(!says(&mut o, "Nothing here yet"));
 }
 
 #[gpui::test]
