@@ -518,6 +518,7 @@ fn a_batch_that_went_out_lets_the_next_report_start_another() {
         wants_passkeys: false,
         wants_events: false,
         wants_panels: false,
+        wants_later: false,
     });
     let arrival = Arrival::new(hub.seat_turn(), false, false);
     hub.join_voice(user, session, room, arrival).unwrap();

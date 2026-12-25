@@ -80,8 +80,8 @@ pub enum AppError {
     /// A bot's answer for the channel, to a press on a widget or panel by someone who
     /// may only look there.
     #[error(
-        "whoever pressed may look at this widget or panel, but not use commands in the channel: \
-         answer them alone, with `ephemeral`"
+        "whoever used the bot may not start things in this channel, or not any more: answer \
+         them alone, with `ephemeral`"
     )]
     PrivateOnly,
     /// A bot went over one of its installation's limits.

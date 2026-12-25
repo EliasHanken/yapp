@@ -21,9 +21,7 @@ use yapp_client_core::commands::{
 };
 use yapp_client_core::composer::sources::{app_command_action, builtin_command_action};
 use yapp_client_core::composer::{Action, Effect, Section, Session, Suggesting, Trigger};
-use yapp_client_core::interactions::{
-    FAILED_SHOWN, InteractionState, InteractionTarget, WAIT_FOR_ANSWER,
-};
+use yapp_client_core::interactions::{InteractionState, InteractionTarget};
 use yapp_domain::ChannelId;
 use yapp_protocol::interactions::CommandDto;
 
@@ -140,6 +138,11 @@ mod tests;
 fn is_command(text: &str) -> bool {
     let after = text.trim_start().strip_prefix('/');
     after.is_some_and(|rest| !rest.starts_with(|c: char| c == '/' || c.is_whitespace()))
+}
+
+/// What's said while `bot` needs longer than its first seconds.
+pub(crate) fn working_line(bot: &str) -> String {
+    format!("{bot} is working on it…")
 }
 
 impl Shell {
@@ -519,12 +522,14 @@ impl Shell {
     }
 
     /// After using an app: redraw when its answer would be late (it then shows it
-    /// failed), and when that's no longer shown.
+    /// failed), and when that's no longer shown. A bot that says it needs longer moves both.
     pub(crate) fn redraw_when_interactions_change(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let nudge = Duration::from_millis(50);
-            for wait in [WAIT_FOR_ANSWER + nudge, FAILED_SHOWN] {
-                cx.background_executor().timer(wait).await;
+            loop {
+                let next = this.update(cx, |s, _| s.client.next_interaction_change());
+                let Ok(Some(wait)) = next else { return };
+                cx.background_executor().timer(wait + nudge).await;
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
@@ -542,6 +547,9 @@ impl Shell {
             .interaction(&InteractionTarget::Command { channel })?;
         let c = self.theme.colors;
         let (glyph, tone, line) = match shown.state {
+            InteractionState::Waiting if shown.at_work => {
+                (Icon::Pending, c.muted, working_line(&shown.bot))
+            }
             InteractionState::Waiting => (
                 Icon::Pending,
                 c.muted,

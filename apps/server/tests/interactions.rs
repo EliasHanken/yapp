@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Ctx, Ws, error_code, next_matching};
 use uuid::Uuid;
-use yapp_domain::{ChannelId, InteractionId};
+use yapp_domain::{ChannelId, InteractionId, UserId};
 use yapp_protocol::apps::InstallAppResponse;
 use yapp_protocol::bot::BotMessageDto;
 use yapp_protocol::events::{Event, EventEnvelope};
@@ -33,6 +33,7 @@ use yapp_protocol::interactions::{
     BotAnswerResponse, ButtonDto, ButtonStyle, CommandsResponse, ComponentDto, InteractResponse,
     InteractionAction, InteractionData, OptionKindDto, OptionValue,
 };
+use yapp_protocol::version::ANSWER_LATER;
 use yapp_server::app::Config;
 use yapp_server::apps::delivery::DeliveryConfig;
 use yapp_server::apps::limits::Budget;
@@ -1446,4 +1447,226 @@ async fn a_channel_named_is_the_channel_and_only_one_the_person_reads(pool: PgPo
         let values = option_values(&got);
         assert_eq!(values[2].1["channel"]["id"], json!(expected), "{name}");
     }
+}
+
+// ---- Answering later (`answer.later.v1`) -----------------------------------------------
+
+/// Three seconds and two minutes, a good deal shorter.
+fn hurried() -> Config {
+    let mut config = quick();
+    config.delivery.interaction_timeout = Duration::from_secs(1);
+    config.delivery.later_timeout = Duration::from_secs(4);
+    config
+}
+
+/// The frames about interaction `id` until it's answered, or `within` is over.
+async fn heard(ws: &mut Ws, id: InteractionId, within: Duration) -> Vec<&'static str> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut heard = Vec::new();
+    let until = tokio::time::Instant::now() + within;
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(until, ws.next()).await {
+        let Message::Text(text) = frame else {
+            continue;
+        };
+        let Ok(Some(frame)) = ServerFrame::decode(&text) else {
+            continue;
+        };
+        heard.push(match frame {
+            ServerFrame::InteractionWaiting { interaction_id, .. } if interaction_id == id => {
+                "waiting"
+            }
+            ServerFrame::EphemeralMessage(e) if e.interaction_id == id => "only you",
+            ServerFrame::MessageCreated { .. } => "message",
+            ServerFrame::InteractionAnswered { interaction_id, .. } if interaction_id == id => {
+                "answered"
+            }
+            _ => continue,
+        });
+        if heard.last() == Some(&"answered") {
+            break;
+        }
+    }
+    heard
+}
+
+/// The bot people write with the SDK, which says nothing of time: `/poll 5` works for five
+/// seconds. One second here is about three, and four are two minutes.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_slow_bot_has_two_minutes_and_not_more(pool: PgPool) {
+    let c = Ctx::with_config(pool, hurried()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let token = yapp_bot::BotToken::new(poll.token.clone()).unwrap();
+    let client = yapp_bot::Client::new(&format!("http://{}", c.srv.addr), token).unwrap();
+    let bot = yapp_bot::Bot::new(client).command("poll", |i| async move {
+        let took = i.text().parse().unwrap();
+        tokio::time::sleep(Duration::from_secs(took)).await;
+        i.reply(format!("That took {took}")).await.map(drop)
+    });
+    let running = tokio::spawn(bot.run());
+    let mut bobs = c.gateway_with(&bob, &[ANSWER_LATER]).await;
+    let mut use_it = async |took: &str| {
+        let r = c
+            .use_command(&bob, c.s.a_general, &poll, "poll", took)
+            .await;
+        let started: InteractResponse = r.json().await.unwrap();
+        heard(&mut bobs, started.interaction_id, Duration::from_secs(6)).await
+    };
+
+    // The bot may still be connecting.
+    while use_it("0").await != ["message", "answered"] {}
+    assert_eq!(use_it("2").await, ["waiting", "message", "answered"]);
+    assert_eq!(use_it("5").await, ["waiting"], "too late even so");
+    let said = c.history(&bob, c.s.a_general).await;
+    assert_eq!(said.last().unwrap().body, "That took 2");
+    running.abort();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn later_is_said_once_by_the_bot_itself_and_in_time(pool: PgPool) {
+    let c = Ctx::with_config(pool, hurried()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let other = c.command_app(&alice, "com.example.other", &[], ROLL).await;
+    let later = json!({ "later": true });
+    // An app from before this, and one that knows it.
+    let mut old = c.gateway(&bob).await;
+    let mut new = c.gateway_with(&bob, &[ANSWER_LATER]).await;
+    let mut alices = c.gateway_with(&alice, &[ANSWER_LATER]).await;
+
+    let r = c.use_command(&bob, c.s.a_general, &poll, "poll", "").await;
+    let started: InteractResponse = r.json().await.unwrap();
+    let id = started.interaction_id;
+    let r = c.answer(&other.token, id, later.clone()).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "another's");
+    let both = json!({ "later": true, "body": "Soon", "ephemeral": true });
+    let r = c.answer(&poll.token, id, both).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "nothing with it");
+
+    let until = async || {
+        let r = c.answer(&poll.token, id, later.clone()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer: BotAnswerResponse = r.json().await.unwrap();
+        answer.expires_at.expect("a new time")
+    };
+    let first = until().await;
+    assert_eq!(first - started.expires_at, time::Duration::seconds(3));
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(until().await, first, "said again, it adds nothing");
+
+    let r = c
+        .answer(
+            &poll.token,
+            id,
+            json!({ "body": "Here", "ephemeral": true }),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK, "after its first time was over");
+    let long = Duration::from_secs(2);
+    assert_eq!(
+        heard(&mut new, id, long).await,
+        ["waiting", "only you", "answered"]
+    );
+    assert_eq!(heard(&mut old, id, long).await, ["only you", "answered"]);
+    let others = |f: &ServerFrame| matches!(f, ServerFrame::InteractionWaiting { .. });
+    assert!(!any_within(&mut alices, Duration::from_millis(300), others).await);
+
+    let r = c.answer(&poll.token, id, later.clone()).await;
+    assert_eq!(r.status(), StatusCode::GONE, "it's answered");
+    let id = c.used(&bob, &poll, "poll").await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let r = c.answer(&poll.token, id, later).await;
+    assert_eq!(r.status(), StatusCode::GONE, "too late to ask");
+}
+
+/// Whoever said `later` has the interaction: it isn't sent again, also not when the bot
+/// connects anew before it's done.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_interaction_being_worked_on_isnt_sent_again(pool: PgPool) {
+    let c = Ctx::with_config(pool, hurried()).await;
+    let alice = c.login("alice").await;
+    let bob = c.login("bob").await;
+    let poll = c.command_app(&alice, "com.example.poll", &[], POLL).await;
+    let mut bot = gateway(&c, &poll.token).await;
+    let id = c.used(&bob, &poll, "poll").await;
+    assert_eq!(next_interaction(&mut bot).await.interaction_id, id);
+    let r = c.answer(&poll.token, id, json!({ "later": true })).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    // Gone before it could acknowledge the event.
+    drop(bot);
+    let mut bot = gateway(&c, &poll.token).await;
+    let second = c.used(&bob, &poll, "poll").await;
+    assert_eq!(next_interaction(&mut bot).await.interaction_id, second);
+    let r = c.answer(&poll.token, id, json!({})).await;
+    assert_eq!(r.status(), StatusCode::OK, "and may still be answered");
+}
+
+/// Two minutes are long: whoever used the app may be timed out or gone by then, and the bot
+/// out of the channel.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_answer_is_said_only_if_it_still_may_be(pool: PgPool) {
+    let c = Ctx::with_config(pool, quick()).await;
+    let (alice, bob) = (c.login("alice").await, c.login("bob").await);
+    let poll = c
+        .command_app(&alice, "com.example.poll", &["messages:write"], POLL)
+        .await;
+    let later = json!({ "later": true });
+    let everyone = json!({ "body": "Counted, everyone" });
+    let only_you = json!({ "body": "Counted", "ephemeral": true });
+
+    // Timed out since: nothing in the channel for them, but they may read their answer.
+    let id = c.used(&bob, &poll, "poll").await;
+    let r = c.answer(&poll.token, id, later.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let path = format!("/v1/workspaces/{}/timeouts/{}", c.s.ws_a, c.s.bob);
+    let r = c.http.put(c.url(&path)).bearer_auth(&alice);
+    let r = r.json(&json!({ "minutes": 5 })).send().await.unwrap();
+    assert!(r.status().is_success());
+    let r = c.answer(&poll.token, id, everyone.clone()).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(r).await, "private_only");
+    assert!(c.history(&alice, c.s.a_general).await.is_empty());
+    let r = c.answer(&poll.token, id, only_you.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // A private channel, which whoever asked or the bot was taken out of since.
+    let (private, bot) = (c.s.a_private, poll.installation.bot.id);
+    let joins = "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) \
+                 ON CONFLICT DO NOTHING";
+    let leaves = "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2";
+    let set = async |what: &'static str, who: UserId| {
+        let done = sqlx::query(what)
+            .bind(private.as_uuid())
+            .bind(who.as_uuid());
+        done.execute(&c.pool).await.unwrap();
+    };
+    for (gone, answer) in [
+        (bot, only_you.clone()),
+        (c.s.alice, only_you),
+        (c.s.alice, everyone),
+    ] {
+        set(joins, bot).await;
+        set(joins, c.s.alice).await;
+        let r = c.use_command(&alice, private, &poll, "poll", "").await;
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        let id = r.json::<InteractResponse>().await.unwrap();
+        let id = id.interaction_id;
+        let r = c.answer(&poll.token, id, later.clone()).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        set(leaves, gone).await;
+        let r = c.answer(&poll.token, id, answer.clone()).await;
+        assert!(r.status().is_client_error(), "{answer} after {gone} left");
+    }
+    let said: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE channel_id = $1")
+        .bind(private.as_uuid())
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(said, 0);
 }

@@ -20,7 +20,9 @@
 //!
 //! Events arrive at least once, so [`Bot::dispatch`] runs each `delivery_id` once
 //! (remembered for ten minutes) and forgets it again if its handler fails, so the
-//! server's retry runs it. An interaction nothing handles is answered privately with a
+//! server's retry runs it. A handler that takes more than two seconds to answer an
+//! interaction goes on by itself, with two minutes from the use: see [`crate::interaction`].
+//! An interaction nothing handles is answered privately with a
 //! short notice, so the person isn't left waiting for nothing.
 
 use std::collections::HashMap;
@@ -43,7 +45,7 @@ use crate::panel::keeper::{Keeper, NOT_KEPT};
 use crate::panel::{Bell, Panel};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
-type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type InteractionHandler = Arc<dyn Fn(Interaction) -> BoxFuture + Send + Sync>;
 type EventHandler = Arc<dyn Fn(Client, EventEnvelope) -> BoxFuture + Send + Sync>;
 
@@ -241,7 +243,9 @@ impl Bot {
                 let Event::Interaction(data) = event.event else {
                     unreachable!("matched above")
                 };
-                handler(Interaction::new(data, self.client.clone())).await?;
+                let handler = Arc::clone(handler);
+                let i = Interaction::new(data, self.client.clone());
+                crate::later::run(move |i| handler(i), i).await?;
                 Ok(Dispatched::Handled)
             }
             None if self.events.is_some() => self.fallback(event).await,

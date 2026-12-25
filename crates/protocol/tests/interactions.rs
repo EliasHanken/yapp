@@ -224,6 +224,7 @@ fn golden_interactions() {
             components: components(),
             ephemeral: false,
             take_there: false,
+            later: false,
         },
     );
     check(
@@ -233,14 +234,36 @@ fn golden_interactions() {
             components: Vec::new(),
             ephemeral: true,
             take_there: false,
+            later: false,
         },
     );
-    check("bot_answer_response", &BotAnswerResponse { message: None });
+    check(
+        "bot_answer_later_request",
+        &BotAnswerRequest {
+            later: true,
+            ..BotAnswerRequest::default()
+        },
+    );
+    check(
+        "bot_answer_later_response",
+        &BotAnswerResponse {
+            message: None,
+            expires_at: Some(datetime!(2026-12-16 10:17:30 UTC)),
+        },
+    );
+    check("bot_answer_response", &BotAnswerResponse::default());
     check(
         "interaction_answered_frame",
         &ServerFrame::InteractionAnswered {
             interaction_id: InteractionId::from_uuid(uid(70)),
             take_there: None,
+        },
+    );
+    check(
+        "interaction_waiting_frame",
+        &ServerFrame::InteractionWaiting {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+            seconds: 120,
         },
     );
     check(
@@ -258,6 +281,10 @@ fn the_new_frames_are_known() {
         ServerFrame::InteractionAnswered {
             interaction_id: InteractionId::from_uuid(uid(70)),
             take_there: None,
+        },
+        ServerFrame::InteractionWaiting {
+            interaction_id: InteractionId::from_uuid(uid(70)),
+            seconds: 120,
         },
         ServerFrame::EphemeralMessage(EphemeralMessage {
             interaction_id: InteractionId::from_uuid(uid(70)),

@@ -44,6 +44,8 @@ const GAME: [Panel; 3] = [
     ("ladder", "Ladder"),
 ];
 const GAME_ID: &str = "game-night";
+/// What else Game night's manifest has: a command.
+const GAME_ASK: &str = "[[commands]]\nname = \"referee\"\ndescription = \"Ask the referee\"\n";
 const MILL: [Panel; 1] = [("machines", "Machines")];
 const EMPTY: [Panel; 4] = [
     ("nothing", "Nothing sent"),
@@ -192,9 +194,13 @@ impl Fill {
         let panels = panels.iter().map(|(id, title)| {
             format!("[[widgets]]\nid = {id:?}\nslot = \"channel.panel\"\ntitle = {title:?}\n")
         });
+        let (scope, commands) = match id {
+            GAME_ID => (", \"commands\"", GAME_ASK),
+            _ => ("", ""),
+        };
         let manifest = format!(
             "manifest = 1\nid = \"com.example.{id}\"\nname = {name:?}\nversion = \"1.0.0\"\n\
-             host_api = \"^1\"\nscopes = [\"widgets\", \"messages:write\"]\n{}",
+             host_api = \"^1\"\nscopes = [\"widgets\", \"messages:write\"{scope}]\n{commands}{}",
             panels.collect::<String>()
         );
         let upload = ManifestUpload { manifest };
@@ -291,6 +297,7 @@ fn scores(people: &[UserId]) -> Vec<WidgetNode> {
         text("Whoever has the most on the last day chooses the next game."),
         button("again", "Play again", ButtonStyle::Primary),
         button("rules", "The rules", ButtonStyle::Secondary),
+        button("referee", "Ask the referee", ButtonStyle::Secondary),
     ]
 }
 

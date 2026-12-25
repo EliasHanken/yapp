@@ -312,6 +312,13 @@ pub const VOICE_ASIDE: &str = "voice.aside.v1";
 /// A bot finds it in `features` of `GET /v1/bot/me`.
 pub const PANELS: &str = "panels.v1";
 
+/// A bot that needs longer says so ([`crate::interactions::BotAnswerRequest::later`]), and
+/// has two minutes to answer a command or a press instead of three seconds. The
+/// `interaction.waiting` frame reaches only connections that name this. A bot finds it in
+/// `features` of `GET /v1/bot/me`; a server without it refuses `later`, and the bot can
+/// still answer in time.
+pub const ANSWER_LATER: &str = "answer.later.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -369,6 +376,7 @@ pub const FEATURES: &[&str] = &[
     VOICE_ASIDE,
     GAMES,
     PANELS,
+    ANSWER_LATER,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
