@@ -137,11 +137,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// The chat beside a large picture: the messages and the message box.
+    /// The chat beside a large picture: who plays there, the messages and the message box.
     pub(crate) fn render_chat_beside(
         &self,
         width: f32,
-        chat: [AnyElement; 2],
+        chat: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()

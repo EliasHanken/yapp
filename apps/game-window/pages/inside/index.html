@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>inside</title>
+<style>body { margin: 0; height: 100vh } input { position: absolute; left: 0; top: 0; width: 100px; height: 20px }</style>
+<input id="field">
+<script>
+  // What a game shown inside the app hears.
+  let heard = [];
+  let frames = 0;
+  const started = Math.random();
+  for (const kind of ["keydown", "keyup"]) {
+    addEventListener(kind, (e) => heard.push([kind, e.code, e.key, e.repeat, e.shiftKey, e.isTrusted]));
+  }
+  for (const kind of ["mousedown", "mouseup", "mousemove", "dblclick", "contextmenu"]) {
+    addEventListener(kind, (e) => heard.push([kind, e.button, e.clientX, e.clientY, e.detail, e.shiftKey]));
+  }
+  // As a game does that uses the right button.
+  addEventListener("contextmenu", (e) => e.preventDefault());
+  addEventListener("wheel", (e) => heard.push(["wheel", e.deltaX, e.deltaY, e.clientX, e.clientY, e.shiftKey]));
+  const frame = () => { frames += 1; requestAnimationFrame(frame); };
+  frame();
+  const take = () => { const all = heard; heard = []; return JSON.stringify(all); };
+  const now = () => JSON.stringify({ started, frames, hidden: document.hidden, focus: document.hasFocus(),
+    width: innerWidth, height: innerHeight, scale: devicePixelRatio, field: field.value });
+</script>

@@ -97,6 +97,7 @@ impl Shell {
             .bg(c.panel)
             .shadow_sm()
             .children(call)
+            .children(self.render_playing(cx))
             .child(row);
         div()
             .flex_none()

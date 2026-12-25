@@ -60,7 +60,7 @@ use crate::ui::look::Look;
 use crate::ui::menu::ShowMenu;
 use crate::ui::pill;
 use crate::ui::row::Row;
-use crate::ui::section_label::section_label;
+use crate::ui::section_label::{heading_button, section_label};
 use crate::ui::shortcut;
 use crate::ui::way_back;
 use crate::unread;
@@ -257,6 +257,8 @@ pub struct Shell {
     pub(crate) call_details: crate::call_details::CallDetails,
     /// The call's sounds, and who played what.
     pub(crate) soundboard: crate::soundboard::Soundboard,
+    /// Who plays what, over the chat.
+    pub(crate) game_row: crate::games::row::GameRow,
     /// What's drawn from the call's numbers, made once per draw: a new sample redraws
     /// only if it changes this.
     pub(crate) call_figures: crate::call_delay::CallFigures,
@@ -435,7 +437,8 @@ pub struct Shell {
     /// Apps' commands in each channel opened, for `/` suggestions (see `app_commands.rs`).
     pub(crate) channel_commands: HashMap<ChannelId, Vec<yapp_protocol::interactions::CommandDto>>,
     pub(crate) command_fetches: crate::app_commands::CommandFetches,
-    /// What you picked lately from the composer's suggestions: ranked higher next time.
+    /// What you picked lately from the composer's suggestions: ranked higher next time,
+    /// also after a restart (`Shell::keep_picks`).
     pub(crate) suggestion_recents: yapp_client_core::composer::Recents,
     /// The pointer is on the answer cards above the composer: they don't fade meanwhile.
     pub(crate) answer_cards_held: bool,
@@ -516,6 +519,8 @@ pub struct Shell {
     pub(crate) lit_faces: crate::lit_faces::LitFaces,
     /// The image open in the viewer over everything (see `image_viewer.rs`).
     pub(crate) image_viewer: Option<crate::image_viewer::ImageViewer>,
+    /// The menu of the picture in it.
+    pub(crate) picture_menu: crate::ui::menu::ContextMenu<crate::image_viewer::menu::PictureMenu>,
     /// You hid your own share's tile; kept on this device.
     pub(crate) your_share_hidden: bool,
     /// Crash reports waiting for the person's answer (see `crash_offer.rs`).
@@ -646,6 +651,7 @@ impl Shell {
         let your_share_hidden = client.your_share_hidden();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
+        let suggestion_recents = client.recent_picks();
         let channel_list = crate::channel_sections::ChannelList::new(&client, cx);
         let voice_messages = crate::voice_message::VoiceMessages::new(&client, cx.focus_handle());
         let mut shell = Shell {
@@ -693,6 +699,7 @@ impl Shell {
             toasts: Default::default(),
             call_details: crate::call_details::CallDetails::new(cx),
             soundboard: Default::default(),
+            game_row: crate::games::row::GameRow::new(cx),
             call_figures: Default::default(),
             figures_on_screen: Vec::new(),
             idle: crate::idle::IdleWatch::new(Instant::now()),
@@ -750,7 +757,7 @@ impl Shell {
             nodes: Default::default(),
             channel_commands: HashMap::new(),
             command_fetches: Default::default(),
-            suggestion_recents: Default::default(),
+            suggestion_recents,
             channel_widgets: HashMap::new(),
             panels: crate::panels::Panels::new(cx),
             open_select: None,
@@ -830,6 +837,7 @@ impl Shell {
             sections: crate::sections::Sections::new(cx),
             lit_faces: crate::lit_faces::LitFaces::new(cx),
             image_viewer: None,
+            picture_menu: crate::ui::menu::ContextMenu::new(cx),
             your_share_hidden,
             _subs: {
                 // The notice over your bar and the dot on Settings follow the updater.
@@ -1210,6 +1218,8 @@ impl Shell {
             Some(ClientEvent::CallSoundsChanged) => self.sounds_changed(cx),
             Some(ClientEvent::GamesChanged) => self.games_changed(cx),
             Some(ClientEvent::GameNowChanged { game }) => self.game_now_changed(game, cx),
+            Some(ClientEvent::GameSeatsChanged) => self.game_seats_changed(cx),
+            Some(ClientEvent::GameNotShown { place, why }) => self.game_not_shown(place, &why, cx),
             // The core reads your call's anew and says so.
             Some(ClientEvent::SoundsChanged { workspace_id }) => {
                 if let Some(run) = self
@@ -1993,7 +2003,7 @@ impl Shell {
 
     /// May you set `channel`'s slow mode? Moderators, admins and the owner, on a server
     /// that has it (beta slice 5b).
-    fn may_slow(&self, channel: ChannelId) -> bool {
+    pub(crate) fn may_slow(&self, channel: ChannelId) -> bool {
         self.client.server_has_moderation()
             && self
                 .standing_in_workspace_of(channel)
@@ -2025,7 +2035,7 @@ impl Shell {
             .map(|w| w.standing)
     }
 
-    /// The "Edit channel" dialog for `channel`, if you may edit it (owners and admins).
+    /// The "Edit channel" dialog for `channel`, if you may edit it or set its slow mode.
     pub(crate) fn open_channel_editor_for(
         &mut self,
         channel: ChannelId,
@@ -2696,7 +2706,12 @@ impl Shell {
         let (banner, tint) = self.look_of_the_list(window, cx);
         let ws = self.workspaces.get(self.ws_ix);
         let group = || div().flex().flex_col().gap(px(1.0));
-        let label = |text: &'static str| section_label(text, &t).px(Theme::space(2)).py(px(4.0));
+        let label = |text: &'static str| {
+            section_label(text, &t)
+                .debug_selector(|| format!("heading-{text}"))
+                .px(Theme::space(2))
+                .py(px(4.0))
+        };
         let blocks = self.channel_blocks();
         let shown = crate::channel_sections::shown(&blocks);
         let channels = ws
@@ -2727,6 +2742,7 @@ impl Shell {
                         bell: self.client.has_room_bell(ch.id),
                         // A voice room lists who's in it instead.
                         in_call: false,
+                        playing: self.played_in(ch.id),
                         locked: voice::needs_lock(ch),
                         person: None,
                         tint,
@@ -2814,6 +2830,7 @@ impl Shell {
                         muted: d.muted,
                         bell: false,
                         in_call: !self.client.voice_in(d.id).is_empty(),
+                        playing: self.played_in(d.id),
                         locked: false,
                         person: match d.others.as_slice() {
                             [one] => Some(one.clone()),
@@ -2870,8 +2887,8 @@ impl Shell {
                                     }),
                                 |d| {
                                     d.child(
-                                        icon_button("new-channel", Icon::Add, "New channel", &t)
-                                            .size(px(20.0))
+                                        heading_button("new-channel", Icon::Add, "New channel", &t)
+                                            .debug_selector(|| "new-channel".to_owned())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.new_channel(window, cx)
                                             })),
@@ -2884,11 +2901,16 @@ impl Shell {
                         group()
                             .child(label("Direct messages").when(!self.fixture, |d| {
                                 d.child(
-                                    icon_button("new-direct", Icon::NewMessage, "New message", &t)
-                                        .size(px(20.0))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.new_direct(window, cx)
-                                        })),
+                                    heading_button(
+                                        "new-direct",
+                                        Icon::NewMessage,
+                                        "New message",
+                                        &t,
+                                    )
+                                    .debug_selector(|| "new-direct".to_owned())
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.new_direct(window, cx),
+                                    )),
                                 )
                             }))
                             // Friends head Direct messages.
@@ -3024,6 +3046,7 @@ impl Shell {
             muted,
             bell,
             in_call,
+            playing,
             locked,
             person,
             tint,
@@ -3041,6 +3064,10 @@ impl Shell {
         let aria = match in_call {
             true => format!("{aria}, call going"),
             false => aria,
+        };
+        let aria = match &playing {
+            Some(playing) => format!("{aria}, {playing}"),
+            None => aria,
         };
         let aria = match locked {
             true => format!("{aria}, private"),
@@ -3084,6 +3111,9 @@ impl Shell {
         }
         if in_call {
             row = row.after_label(icon(Icon::Call, 12.0, c.accent));
+        }
+        if playing.is_some() {
+            row = row.after_label(crate::games::signs::sign(12.0, &t));
         }
         if muted {
             row = row.after_label(icon(Icon::BellOff, 12.0, c.muted));
@@ -3640,9 +3670,13 @@ impl Render for Shell {
                     StyleRefinement::default().flex_1().w_full().min_h_0(),
                     window,
                 );
+                // Who plays there is the chat's top line, wherever the chat is.
+                let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
+                let playing = (chat_here.then(|| self.render_game_row(window, cx))).flatten();
                 let (chat, beside) = match watching {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
-                        let beside = self.render_chat_beside(width, [body, composer], cx);
+                        let chat = playing.into_iter().chain([body, composer]).collect();
+                        let beside = self.render_chat_beside(width, chat, cx);
                         (None, Some(beside))
                     }
                     Some(_) => (None, None),
@@ -3653,7 +3687,10 @@ impl Render for Shell {
                     }
                     // What you write goes to the chat, so its box waits there.
                     None if self.open_panel().is_some() => (Some(vec![body]), None),
-                    None => (Some(vec![body, composer]), None),
+                    None => {
+                        let chat = playing.into_iter().chain([body, composer]);
+                        (Some(chat.collect()), None)
+                    }
                 };
                 let around = (!alone).then(|| {
                     [
@@ -3847,6 +3884,8 @@ struct SidebarItem {
     bell: bool,
     /// A conversation with a call going: a phone mark after its name.
     in_call: bool,
+    /// What people play there: a small sign after its name.
+    playing: Option<String>,
     /// A private channel whose icon doesn't say so: a small lock after its name.
     locked: bool,
     /// The other person in a one-to-one conversation: a right-click opens their menu.

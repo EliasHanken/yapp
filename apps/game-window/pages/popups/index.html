@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8"><title>popups</title>
+<style>
+  body { margin: 0; font: 12px sans-serif }
+  form > * { position: absolute; left: 0; width: 200px; height: 20px; margin: 0; box-sizing: border-box }
+</style>
+<form></form>
+<datalist id="words"><option>one<option>two<option>three</datalist>
+<script>
+  // Everything in a page that has the system open a window or a menu of its own. The script
+  // presses one after the other, in the middle of each row.
+  const options = "<option>one<option>two<option>three";
+  const rows = {
+    "select": `<select>${options}</select>`,
+    "date": '<input type="date">', "time": '<input type="time">', "month": '<input type="month">',
+    "week": '<input type="week">', "date and time": '<input type="datetime-local">',
+    "colour": '<input type="color">', "datalist": '<input list="words">',
+    "colours of a list": '<input type="color" list="words">',
+    "asked for": `<select id="asked">${options}</select>`,
+    "tooltip": '<button type="button" title="A window of its own">hover</button>',
+    "bubble": '<button type="button" onclick="needed.reportValidity()">report</button>',
+    "needed": '<input id="needed" required>',
+    "send": "<button>send</button>",
+    "file": '<input type="file">',
+    "password": '<input type="password" autocomplete="current-password">',
+    "address": '<input autocomplete="street-address" name="address">',
+    "talk": '<button type="button" onclick="alert(1);confirm(2);prompt(3)">talk</button>',
+    "whole screen": '<button type="button" onclick="document.body.requestFullscreen?.()">whole</button>',
+  };
+  const form = document.querySelector("form");
+  form.innerHTML = Object.values(rows).join("");
+  form.addEventListener("submit", (e) => e.preventDefault());
+  [...form.children].forEach((row, i) => { row.style.top = `${i * 24}px`; });
+  const pressed = new Set();
+  addEventListener("mousedown", (e) => pressed.add([...form.children].indexOf(e.target)));
+  for (const picker of [asked, ...document.querySelectorAll('input[type="date"], input[type="color"]')]) {
+    // Asked for by the page itself, once a press allows it.
+    picker.addEventListener("keydown", () => { try { picker.showPicker(); } catch {} });
+  }
+</script>

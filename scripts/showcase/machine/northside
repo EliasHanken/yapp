@@ -12,7 +12,8 @@
 #                                     its processor, memory and players over time, as JSON;
 #                                     of all of it together for the id "machine"
 #   northside log <id> [lines]        the end of a log
-#   northside follow <id> [lines]     the same, then each new line, until its input closes
+#   northside follow <id> [lines]     an empty line once it listens, then the same, and each new
+#                                     line, until its input closes
 #   northside do restart|backup|deploy|back <id>
 #   northside do memory <id> <GB>     whether that began, as JSON. One thing at a time for each
 #   northside break memory|crash|hang|disk|deploy|letters
@@ -74,6 +75,7 @@ my @PROGRAMS = (
     {
         id      => 'shop',
         name    => 'shop',
+        called  => 'The shop',
         kind    => 'container',
         version => '1.8.1',
         cpu     => 9,
@@ -101,6 +103,7 @@ my @PROGRAMS = (
     {
         id      => 'letters',
         name    => 'letters',
+        called  => 'The program for the letters',
         kind    => 'container',
         version => '2.3',
         cpu     => 2,
@@ -796,18 +799,20 @@ sub follow {
     my $so_far = '';
     while ( sysread $file, $so_far, 65536, length $so_far ) { }
     my $rest = $so_far =~ s/([^\n]+)\z// ? $1 : '';
+    print "\n";
     print last_of( ( read_file("$log.old") // '' ) . $so_far, whole( $lines // 20 ) );
     while (1) {
+        # Asked before the last of the old one is read, or what came between would be lost.
+        my $now     = ( stat $log )[1];
+        my $another = $now && $now != ( stat $file )[1];
         while ( sysread $file, my $new, 65536 ) {
             $rest .= $new;
             print $1 if $rest =~ s/\A(.*\n)//s;
         }
         # A new log began: go on there, from its start.
-        if ( ( stat $log )[1] // 0 ) {
-            if ( ( stat _ )[1] != ( stat $file )[1] ) {
-                open $file, '<', $log or die "the log is gone\n";
-                next;
-            }
+        if ($another) {
+            open $file, '<', $log or die "the log is gone\n";
+            next;
         }
         my $input = '';
         vec( $input, fileno(STDIN), 1 ) = 1;
@@ -823,7 +828,6 @@ sub break_it {
     my $how   = shift // '';
     my $is    = sub { ( grep { $_->{id} eq $_[0] } @{ everything()->{programs} } )[0] };
     my $game  = sub { kill $_[0], read_file("$RUN/minecraft.pid") or die "it isn't running\n" };
-    my $order = sub { order(@_)->{began} or die "it's busy, try again in a moment\n" };
     my %until = (
         memory  => sub { $is->('minecraft')->{state} eq 'stopped' },
         crash   => sub { $is->('minecraft')->{state} eq 'stopped' },
@@ -833,17 +837,21 @@ sub break_it {
         letters => sub { ( $is->('letters')->{tries} // 0 ) >= 2 },
     );
     my $broken = $until{$how} or die "break what? memory, crash, hang, disk, deploy or letters\n";
-    if    ( $how eq 'crash' ) { $game->('ABRT') }
-    elsif ( $how eq 'hang' )  { $game->('STOP') }
-    elsif ( $how eq 'deploy' ) {
+    if ( $how eq 'deploy' ) {
         # Its checks go well, and then it isn't: so somebody has to go back.
-        keep_json( 'bad', { shop => next_version( kept_json('shop.conf') ) } );
-        $order->( 'deploy', 'shop' );
+        my $began = order_next( 'deploy', 'shop' );
+        keep_json( 'bad', { shop => $began->{to} } );
+    }
+    elsif ( $how eq 'letters' ) {
+        # It looks for its server as it starts, which is a while after this.
+        order_next( 'restart', 'letters' );
+        write_file( "$RUN/broken.letters", 'yes' );
     }
     else {
-        write_file( "$RUN/broken.$how", 'yes' );
-        # It looks for its server as it starts.
-        $order->( 'restart', 'letters' ) if $how eq 'letters';
+        wait_for('minecraft');
+        if    ( $how eq 'crash' ) { $game->('ABRT') }
+        elsif ( $how eq 'hang' )  { $game->('STOP') }
+        else                      { write_file( "$RUN/broken.$how", 'yes' ) }
     }
     wait_until($broken);
     print encoded( everything() ), "\n";
@@ -854,13 +862,42 @@ sub mend {
     rest(0.5);    # it may be writing the last of it
     unlink "$HOME/backups/filler";
     kill 'CONT', read_file("$RUN/minecraft.pid");
-    wait_until( sub { !-e "$RUN/shop.doing" } );
+    wait_for($_) for qw(minecraft shop letters);
     my $bad = ( kept_json('bad') // {} )->{shop} // '';
-    order( 'back',    'shop' ) if kept_json('shop.conf')->{version} eq $bad;
-    order( 'restart', 'minecraft' ) if -e "$RUN/minecraft.ended";
+    order_next( 'back',    'shop' ) if kept_json('shop.conf')->{version} eq $bad;
+    order_next( 'restart', 'minecraft' ) if -e "$RUN/minecraft.ended";
     my $well = sub { $_[0]{state} =~ /\A(?:running|waiting)\z/ && !$_[0]{doing} };
     wait_until( sub { !grep { !$well->($_) } @{ everything()->{programs} } } );
     print encoded( everything() ), "\n";
+}
+
+# Somebody may have pressed a button in the app just now: that's done first.
+sub wait_for {
+    my ($id)  = @_;
+    my $doing = kept_json("$id.doing") or return;
+    my $to    = $doing->{to} // '';
+    my %is    = (
+        restart => 'is starting again',
+        memory  => "is getting $to GB of memory",
+        backup  => 'is being backed up',
+        deploy  => "is putting out $to",
+        back    => "is going back to $to",
+    );
+    my $program = known($id);
+    my $called  = $program->{called} // $program->{name};
+    print STDERR "$called $is{ $doing->{what} }. Waiting for that…\n";
+    wait_until( sub { !-e "$RUN/$id.doing" } );
+}
+
+# `order`, once it's free.
+sub order_next {
+    my ( $what, $id ) = @_;
+    while (1) {
+        wait_for($id);
+        my $answer = order( $what, $id );
+        die "$answer->{no}\n" if $answer->{no};
+        return $answer->{began} if $answer->{began};
+    }
 }
 
 sub wait_until {

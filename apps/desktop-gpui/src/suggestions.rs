@@ -12,8 +12,8 @@ use gpui::{
 use yapp_client_core::commands::builtin_commands;
 use yapp_client_core::composer::sources::{AppCommands, BuiltinCommands, Emoji, People};
 use yapp_client_core::composer::{
-    Action, ActionContext, Effect, Empty, ListKey, ListOutcome, Registry, SeenPresence, Trigger,
-    Visual, typed_prefix,
+    Action, ActionContext, ActionKey, Effect, Empty, ListKey, ListOutcome, Registry, SeenPresence,
+    Trigger, Visual, typed_prefix,
 };
 
 use crate::app_commands::Chosen;
@@ -190,7 +190,7 @@ impl Shell {
                 composer
                     .input
                     .update(cx, |c, cx| c.replace(range, &typed, cx));
-                self.suggestion_recents.note(action.key);
+                self.note_pick(action.key);
             }
             Effect::UseCommand(picked) => {
                 let found = Chosen::find(&picked, self.commands_in(target));
@@ -202,6 +202,18 @@ impl Shell {
             Effect::Run => {}
         }
         cx.notify();
+    }
+
+    /// `key` was just picked: it ranks higher from now on.
+    pub(crate) fn note_pick(&mut self, key: ActionKey) {
+        self.suggestion_recents.note(key);
+        self.keep_picks();
+    }
+
+    /// Keep what you picked lately on this device, for after a restart.
+    pub(crate) fn keep_picks(&self) {
+        // Recents are a convenience: a failed write only loses this one.
+        let _ = self.client.keep_recent_picks(&self.suggestion_recents);
     }
 
     /// The pointer is over the item at `index` of `target`'s list.

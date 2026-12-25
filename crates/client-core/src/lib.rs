@@ -70,6 +70,7 @@ mod pretend;
 pub mod profile_extras;
 mod profiles;
 mod reads;
+mod recent_picks;
 mod recovery_codes;
 pub mod reminders;
 mod renewal;
@@ -117,7 +118,10 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
-pub use games::{GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS};
+pub use games::seats::{GameHere, GamePlace, NotShown};
+pub use games::{
+    GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS, inside as game_inside, talk as game_talk,
+};
 pub use hidden_notes::{StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};
 pub use inbox::{Inbox, InboxAbout, InboxKey, InboxPlace, InboxPlaceKind, InboxRow, InboxUndo};

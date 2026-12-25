@@ -98,6 +98,9 @@ pub fn pass_through(command: &[OsString]) -> Result<(u8, Option<String>), Stop> 
     console::take_keys_raw()?;
     // What was typed so far was typed before there was a shell to type it to.
     console::forget_keys()?;
+    // The shell begins below what the window shows already, and its console counts rows from
+    // the top of the window. So the copy, which has nothing of that, begins there too.
+    queue.push(Event::Output(console::to_cursor()?));
     let (shell, input, output) = Shell::start(&programs, size).map_err(couldnt_start)?;
     // No memory of this process in a crash report. Not before the shell starts: it would
     // inherit that, and it isn't meant for it.

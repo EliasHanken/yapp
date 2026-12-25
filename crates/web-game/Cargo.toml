@@ -11,7 +11,8 @@ license = "Apache-2.0 OR MIT"
 [dependencies]
 yapp-game-package = { path = "../game-package" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# raw_value: what a game says goes on as the game wrote it.
+serde_json = { version = "1", features = ["raw_value"] }
 
 [lints]
 workspace = true

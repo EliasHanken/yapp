@@ -1,8 +1,9 @@
 # A place for friends who run machines together (scripts/showcase.sh): a game server and a rented
-# box with a mug shop on it. All of it is made up, and the machine is a pretend one
-# (scripts/showcase/machine/northside). How this file works is said at the top of ../story.toml.
+# box with a mug shop on it, and what else they do. All of it is made up, and the machine is a
+# pretend one (scripts/showcase/machine/northside). How this file works is said at the top of
+# ../story.toml.
 #
-# More rooms come with their panels: code, printers, night-bus, shop, greenhouse, football, roof.
+# Only football and printers have their panel so far. The others are rooms to talk in until then.
 
 [community]
 name = "Northside"
@@ -75,6 +76,20 @@ role = "member"
 colour = "rose"
 bio = "Plays bass, loses picks."
 
+[[people]]
+name = "lena"
+shown = "Lena"
+role = "member"
+colour = "slate"
+bio = "Runs the shop. Counts mugs in my sleep."
+
+[[people]]
+name = "teodor"
+shown = "Teodor"
+role = "member"
+colour = "teal"
+bio = "Fishing, in the game and outside it. In goal on Saturdays."
+
 [[roles]]
 name = "Machine room"
 icon = "key"
@@ -87,7 +102,15 @@ channels = ["general", "hangout"]
 
 [[sections]]
 name = "Machines"
-channels = ["server-room", "harbor"]
+channels = ["server-room", "harbor", "code"]
+
+[[sections]]
+name = "Making"
+channels = ["printers", "night-bus", "shop"]
+
+[[sections]]
+name = "Outside"
+channels = ["greenhouse", "football", "roof"]
 
 [[channels]]
 name = "general"
@@ -106,6 +129,35 @@ only = ["mira", "ada", "bo", "robin"]
 name = "harbor"
 topic = "The rented box with the mug shop, on the Machine tab"
 only = ["mira", "ada", "bo", "tove"]
+
+[[channels]]
+name = "code"
+topic = "What changes on our machines, and who looks at it"
+
+[[channels]]
+name = "printers"
+topic = "The four printers in the shed, on the Printers tab. They're pretend ones."
+
+[[channels]]
+name = "night-bus"
+topic = "The band. Songs, mixes, and who loads the van"
+
+[[channels]]
+name = "shop"
+topic = "Mugs, tea towels and posters"
+only = ["mira", "ada", "tove", "lena"]
+
+[[channels]]
+name = "greenhouse"
+topic = "Tomatoes, and whose turn it is"
+
+[[channels]]
+name = "football"
+topic = "Who comes, who drives and who has the shirts, on the Saturday tab"
+
+[[channels]]
+name = "roof"
+topic = "Tove's box on the roof, and what's in the sky"
 
 [[sounds]]
 name = "It's back"
@@ -235,3 +287,274 @@ at = "22 min ago"
 in = "server-room"
 by = "robin"
 text = "Nearly done with the roof."
+
+# The other rooms, one after the other.
+
+[[messages]]
+at = "-6 19:05"
+in = "code"
+by = "bo"
+text = "Change 218: the game saves the world *before* it stops. A stop must never cost a roof."
+id = "saves"
+
+[[messages]]
+at = "-6 19:20"
+in = "code"
+by = "robin"
+text = "I approve of this change with my whole heart."
+re = "saves"
+reactions = { "🏠" = ["bo", "ada"] }
+
+[[messages]]
+at = "-6 19:41"
+in = "code"
+by = "ada"
+text = "And the file with 4g in it, did I break that?"
+id = "four"
+
+[[messages]]
+at = "-6 19:44"
+in = "code"
+by = "bo"
+text = "That was me. 4g was too little."
+re = "four"
+
+[[messages]]
+at = "-2 21:02"
+in = "code"
+by = "bo"
+text = "One test is red: that a full disk is told. The other 41 are fine."
+
+[[messages]]
+at = "-2 21:10"
+in = "code"
+by = "kim"
+text = "41 of 42 is better than any exam of mine."
+reactions = { "😂" = ["bo", "robin", "sam"] }
+
+[[messages]]
+at = "-2 21:16"
+in = "code"
+by = "bo"
+text = "Next I want a bot that puts the change up in here, so that everyone in the call looks at the same lines."
+reactions = { "👀" = ["robin", "ada"] }
+
+[[messages]]
+at = "-6 17:30"
+in = "printers"
+by = "robin"
+text = "The printers have a tab now: what's on each, how long it still takes, and who's next."
+reactions = { "🎉" = ["tove", "kim"] }
+
+[[messages]]
+at = "-6 17:38"
+in = "printers"
+by = "tove"
+text = "Whoever takes something off presses the button, please. Then the next one starts."
+
+[[messages]]
+at = "-4 18:10"
+in = "printers"
+by = "kim"
+text = "The chess set is for my grandfather. He always plays white, so black can wait."
+
+[[messages]]
+at = "-4 18:14"
+in = "printers"
+by = "robin"
+text = "A dragon has two wings. I checked."
+reactions = { "🐉" = ["kim", "tove", "bo"] }
+
+[[messages]]
+at = "-1 20:05"
+in = "printers"
+by = "sam"
+text = "Number 4 is out of plastic again. Is it plugged in, the plastic?"
+
+[[messages]]
+at = "24 min ago"
+in = "printers"
+by = "kim"
+text = "The white half of the chess set is done! Is anybody near the shed?"
+
+[[messages]]
+at = "-5 22:10"
+in = "night-bus"
+by = "kim"
+text = "Mix 4 of Night Bus is up. More bass, less me."
+id = "mix"
+
+[[messages]]
+at = "-5 22:31"
+in = "night-bus"
+by = "sam"
+text = "I can hear the van in it. Keep the van."
+re = "mix"
+reactions = { "🚐" = ["kim", "robin"] }
+
+[[messages]]
+at = "-3 19:00"
+in = "night-bus"
+by = "kim"
+text = ""
+poll = { question = "What do we open with on Friday?", options = ["Night Bus", "Harbour Lights", "Paper Boats"], votes = { sam = 0, robin = 0, teodor = 2, kim = 1 } }
+
+[[messages]]
+at = "-2 18:20"
+in = "night-bus"
+by = "sam"
+text = "I load the van at six. And again at ten past ten, I know."
+
+[[messages]]
+at = "-2 18:31"
+in = "night-bus"
+by = "kim"
+text = "There's soup at a quarter past eight. I'm writing down the chords, so nobody has to ask Teodor."
+reactions = { "🍲" = ["sam", "robin", "teodor"] }
+
+[[messages]]
+at = "-6 10:05"
+in = "shop"
+by = "lena"
+text = "The shop is two shelves and a box: blue mugs, tea towels, and posters with lanterns on them."
+
+[[messages]]
+at = "-6 10:12"
+in = "shop"
+by = "tove"
+text = "And me, with clay on my hands."
+reactions = { "🏺" = ["lena", "ada"] }
+
+[[messages]]
+at = "-2 16:40"
+in = "shop"
+by = "lena"
+text = "Fourteen sold today! The blue mugs go first, as always."
+reactions = { "🎉" = ["tove", "ada"] }
+
+[[messages]]
+at = "-2 16:44"
+in = "shop"
+by = "ada"
+text = "When do we get a proper till in here?"
+id = "till"
+
+[[messages]]
+at = "-2 16:52"
+in = "shop"
+by = "lena"
+text = "Later. It should show what's left on the shelf, and ask me before it orders anything. Until then I count by hand."
+re = "till"
+
+[[messages]]
+at = "-5 08:15"
+in = "greenhouse"
+by = "tove"
+text = "I watered for eight minutes. The tomatoes looked at me."
+
+[[messages]]
+at = "-4 17:30"
+in = "greenhouse"
+by = "lena"
+text = "The window sticks. It's closed now, I think."
+
+[[messages]]
+at = "-1 18:12"
+in = "greenhouse"
+by = "tove"
+text = "Watered again. Whose turn is it tomorrow?"
+id = "turn"
+
+[[messages]]
+at = "-1 18:20"
+in = "greenhouse"
+by = "teodor"
+text = "Mine. There's a box in there now that feels how wet the soil is. Once it talks to us, we can stop guessing."
+re = "turn"
+reactions = { "🍅" = ["tove", "lena"] }
+
+[[messages]]
+at = "-4 18:00"
+in = "football"
+by = "sam"
+text = "Saturday is on a tab now: who comes, who drives, and who has the shirts. So nobody has to scroll for it."
+reactions = { "⚽" = ["ada", "bo", "teodor"] }
+
+[[messages]]
+at = "-4 18:06"
+in = "football"
+by = "teodor"
+text = "I'm in goal. And I'll find the field this time."
+
+[[messages]]
+at = "-4 18:11"
+in = "football"
+by = "bo"
+text = "Fine, I'll wash the shirts."
+id = "shirts"
+
+[[messages]]
+at = "-4 18:12"
+in = "football"
+by = "ada"
+text = "That's the third time in a row!"
+re = "shirts"
+reactions = { "😂" = ["sam", "kim", "lena"] }
+
+[[messages]]
+at = "-1 19:30"
+in = "football"
+by = "lena"
+text = "Nobody has the oranges yet. I'm looking at all of you."
+reactions = { "🍊" = ["kim"] }
+
+[[messages]]
+at = "-7 17:45"
+in = "roof"
+by = "tove"
+text = "My box on the roof hears weather balloons. They talk all the way down."
+
+[[messages]]
+at = "-7 17:52"
+in = "roof"
+by = "sam"
+text = "What do they say?"
+id = "say"
+
+[[messages]]
+at = "-7 17:53"
+in = "roof"
+by = "tove"
+text = "How cold it is, mostly."
+re = "say"
+reactions = { "🎈" = ["sam", "teodor"] }
+
+[[messages]]
+at = "-3 19:10"
+in = "roof"
+by = "sam"
+text = "The wind was at eleven last night. At twelve we take the flag down."
+
+[[messages]]
+at = "-1 20:40"
+in = "roof"
+by = "tove"
+text = "The space station flies over this week. Look south-west: it's the bright one that doesn't blink."
+reactions = { "🌟" = ["sam", "kim"] }
+
+# What they pressed on a panel once it was there, in this order.
+
+[[presses]]
+in = "football"
+who = [
+  { by = "mira", button = "drive", row = "station" },
+  { by = "sam", button = "drive", row = "school" },
+  { by = "kim", button = "seat", row = "school" },
+  { by = "lena", button = "seat", row = "school" },
+  { by = "teodor", button = "seat", row = "school" },
+  { by = "ada", button = "seat", row = "station" },
+  { by = "bo", button = "coming" },
+  { by = "robin", button = "coming" },
+  { by = "tove", button = "coming" },
+  { by = "bo", button = "will", row = "shirts" },
+]

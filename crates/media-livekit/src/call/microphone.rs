@@ -22,6 +22,11 @@
 //! While you talk aside there's a second track of the same sound, for a few ([`On`]). Which
 //! of the two gets your voice is said here ([`Microphone::take_turn`]), and when by
 //! [`super::aside`], which looks after the second.
+//!
+//! The device is open only while one of the two is to carry what you say ([`InSilence`]).
+//! The engine records whenever it sends a sound that isn't muted, and that needn't be your
+//! voice: a share's sound, the second track on trial, a track the SDK opens as it publishes
+//! it. Muted, all of that gets made-up silence, and no microphone is live inside the engine.
 
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -67,7 +72,9 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// Is told that your microphone is in the room, or out of it.
 pub(super) type InTheRoom = Arc<dyn Fn(bool) + Send + Sync>;
 
-/// Has silence sent as if it were recorded, while the microphone's device stays closed.
+/// Has silence sent as if it were recorded, while the microphone's device stays closed
+/// (`true`), or lets the device record (`false`). It's closed before the first word here,
+/// and told only of changes.
 pub(super) type InSilence = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Cheap to clone.
@@ -167,7 +174,7 @@ struct Now {
     on_trial: bool,
     /// `None` with no device.
     in_silence: Option<InSilence>,
-    /// Whether that's asked for.
+    /// Whether the device is closed, as it was last told.
     is_silence: bool,
     /// The call is over.
     over: bool,
@@ -225,9 +232,13 @@ impl Now {
             Feed::Live | Feed::Behind | Feed::RunningOut => {}
             Feed::Shut | Feed::HeldBack | Feed::Silent => self.gate.set(feed),
         }
-        // On trial while you're muted, the track has to send something, and nothing you say:
-        // no reason to open the microphone, and light the system's sign that it's on.
-        let is_silence = may && self.on_trial && !usual && on == On::Room;
+        // The device records only for a track that's to carry what you say. On trial while
+        // you're muted, the second one has to send something, and nothing you say; and the
+        // engine goes on recording for whatever else it sends, a share's sound or a track the
+        // SDK opens by itself. No reason to open the microphone, and light the system's sign
+        // that it's on.
+        let hears = usual || (may && on == On::Aside && self.aside.is_some());
+        let is_silence = !hears;
         // The one opens before the other closes: with both shut the microphone stops.
         let aside_is_open = on == On::Aside || self.on_trial;
         let aside = self.aside.as_ref().map(|track| (track, aside_is_open));
@@ -305,8 +316,15 @@ impl Drop for InCall {
     }
 }
 
-/// `is` whether it's asked for by now: said only when that changes, as the call after this
-/// one has the same device.
+impl Drop for Now {
+    /// One that's let go of without having ended holds the device open no longer.
+    fn drop(&mut self) {
+        record_silence(&self.in_silence, &mut self.is_silence, true);
+    }
+}
+
+/// `is` whether the device is closed by now: said only when that changes, as other calls
+/// have the same device, and it's open while any of them wants it.
 fn record_silence(in_silence: &Option<InSilence>, is: &mut bool, wanted: bool) {
     if let Some(in_silence) = in_silence
         && std::mem::replace(is, wanted) != wanted
@@ -323,12 +341,14 @@ fn close(track: &LocalAudioTrack) {
 }
 
 impl Microphone {
-    /// `track`, whose sound comes through `gate`, muted from here on unless it's to `send`.
-    /// If it's a device's, `in_silence` can keep that closed.
+    /// `track`, whose sound comes through `gate`, muted from here on unless it's to `send`
+    /// and you `may_speak` in this call. If it's a device's, `in_silence` keeps that closed,
+    /// and has done so from before this.
     pub(super) fn new(
         track: LocalAudioTrack,
         gate: Gate,
         send: bool,
+        may_speak: bool,
         in_the_room: InTheRoom,
         in_silence: Option<InSilence>,
     ) -> Self {
@@ -337,7 +357,7 @@ impl Microphone {
                 track,
                 gate,
                 sending: send,
-                may_speak: true,
+                may_speak,
                 chain: None,
                 aside: None,
                 turn: None,
@@ -345,7 +365,7 @@ impl Microphone {
                 publishing: false,
                 on_trial: false,
                 in_silence,
-                is_silence: false,
+                is_silence: true,
                 over: false,
             })),
             silenced: Arc::default(),
@@ -394,17 +414,18 @@ impl Microphone {
                 track.disable();
             }
         }
+        // Its sounds may be sent on until the room is left: from no microphone.
         let now = &mut *now;
-        record_silence(&now.in_silence, &mut now.is_silence, false);
+        record_silence(&now.in_silence, &mut now.is_silence, true);
     }
 
-    /// Runs `f` with whether a track of it is open for what the device records, which
-    /// doesn't change meanwhile.
-    pub(super) fn with_sending<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+    /// Whether a track of it is open for what the device records.
+    #[cfg(test)]
+    fn records(&self) -> bool {
         let now = self.lock();
         let mut tracks = [Some(&now.track), now.aside.as_ref()].into_iter().flatten();
         let is_open = tracks.any(|track| !track.is_muted() && track.is_enabled());
-        f(is_open && !now.is_silence)
+        is_open && !now.is_silence
     }
 
     /// Your voice goes this way from now on, whoever would get it otherwise.
@@ -511,11 +532,7 @@ impl Microphone {
     /// room by the server's doing. The SDK (0.13) still counts it as published: it goes
     /// here too, so it's published again once you may.
     pub(super) async fn rights_changed(&self, room: &Room, may_speak: bool) {
-        {
-            let mut now = self.lock();
-            now.may_speak = may_speak;
-            now.carry_out();
-        }
+        self.may_speak_now(may_speak);
         if !may_speak {
             // Before looking what's published: `publish` looks at this after publishing,
             // so one of the two finds the track.
@@ -523,6 +540,12 @@ impl Microphone {
             self.take_all_out(room).await;
         }
         self.look();
+    }
+
+    fn may_speak_now(&self, may_speak: bool) {
+        let mut now = self.lock();
+        now.may_speak = may_speak;
+        now.carry_out();
     }
 
     /// Look whether it's in the room, and bring it back if not.
@@ -628,6 +651,12 @@ impl Microphone {
     }
 
     /// The server may never have been told of it: it's taken out, and published again.
+    ///
+    /// Both words are needed. [`Self::look`] wakes [`Self::keep`] where it waits for
+    /// something to do. The other reaches it in the middle of a look, which can wait long
+    /// for the server's word on a track that's about to go. Where the second did it, the
+    /// first leaves one more look to come after: that finds the new track in the room and
+    /// changes nothing.
     pub(super) fn announce_anew(&self) {
         self.connection().announced = Announced::ToDo;
         self.look();
@@ -971,23 +1000,29 @@ mod tests {
         assert!(!doubtful(4, 120), "a new one, long after");
     }
 
-    fn microphone(send: bool) -> Microphone {
+    fn track() -> LocalAudioTrack {
         let source = RtcAudioSource::Native(NativeAudioSource::new(
             AudioSourceOptions::default(),
             48_000,
             1,
             1000,
         ));
-        let track = LocalAudioTrack::create_audio_track("microphone", source);
-        Microphone::new(track, Gate::default(), send, Arc::new(|_| {}), None)
+        LocalAudioTrack::create_audio_track("microphone", source)
     }
 
-    /// The same with a device, and whether it stays closed whatever is sent.
-    fn with_a_device(send: bool) -> (Microphone, Arc<AtomicBool>) {
-        let microphone = microphone(send);
-        let closed = Arc::<AtomicBool>::default();
+    fn microphone(send: bool) -> Microphone {
+        Microphone::new(track(), Gate::default(), send, true, Arc::new(|_| {}), None)
+    }
+
+    /// The same with a device, and whether that's closed: it is before any call, as
+    /// [`super::super::device_in_silence`] leaves it.
+    fn with_a_device(send: bool, may_speak: bool) -> (Microphone, Arc<AtomicBool>) {
+        let closed = Arc::new(AtomicBool::new(true));
         let tell = closed.clone();
-        microphone.lock().in_silence = Some(Arc::new(move |is| tell.store(is, Ordering::SeqCst)));
+        let in_silence: InSilence = Arc::new(move |is| tell.store(is, Ordering::SeqCst));
+        let told = Arc::new(|_| {});
+        let gate = Gate::default();
+        let microphone = Microphone::new(track(), gate, send, may_speak, told, Some(in_silence));
         (microphone, closed)
     }
 
@@ -1009,36 +1044,90 @@ mod tests {
         }
     }
 
-    /// A new device may record on after that: nobody sees that it does.
+    /// Muted, the engine may go on recording for something else it sends, a share's sound
+    /// or a track the SDK opens as it publishes it: then from no microphone.
+    #[tokio::test]
+    async fn the_device_is_open_only_while_a_track_is_to_carry_what_you_say() {
+        let (microphone, closed) = with_a_device(false, true);
+        let is_closed = || closed.load(Ordering::SeqCst);
+        assert!(is_closed(), "muted from the start");
+        microphone.send(true);
+        assert!(!is_closed());
+        microphone.send(false);
+        assert!(is_closed(), "muted");
+        microphone.publishing(true);
+        assert!(is_closed(), "while it's published anew");
+        microphone.publishing(false);
+        microphone.renew();
+        assert!(is_closed(), "a new track of it");
+        microphone.send(true);
+        assert!(!is_closed());
+    }
+
+    #[tokio::test]
+    async fn where_you_may_not_speak_the_device_stays_closed() {
+        let (microphone, closed) = with_a_device(true, false);
+        let is_closed = || closed.load(Ordering::SeqCst);
+        assert!(is_closed(), "a call to listen in");
+        microphone.send(false);
+        microphone.send(true);
+        assert!(is_closed());
+        microphone.may_speak_now(true);
+        assert!(!is_closed(), "allowed since");
+        microphone.may_speak_now(false);
+        assert!(is_closed(), "and not any more");
+    }
+
+    #[tokio::test]
+    async fn once_the_call_is_over_the_device_is_closed() {
+        let (microphone, closed) = with_a_device(true, true);
+        let is_closed = || closed.load(Ordering::SeqCst);
+        assert!(!is_closed());
+        microphone.end();
+        assert!(is_closed(), "whatever is still sent while it leaves");
+        microphone.send(true);
+        assert!(is_closed(), "nor does anything late open it");
+
+        let (microphone, closed) = with_a_device(true, true);
+        assert!(!closed.load(Ordering::SeqCst));
+        drop(microphone);
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "one that's let go of unended"
+        );
+    }
+
+    /// Choosing people while muted doesn't open it, and nor does what comes after the trial.
     #[tokio::test]
     async fn muted_it_records_only_while_a_track_is_open() {
-        let (microphone, closed) = with_a_device(false);
+        let (microphone, closed) = with_a_device(false, true);
         let is_closed = || closed.load(Ordering::SeqCst);
-        let records = || microphone.with_sending(|sending| sending);
+        let records = || microphone.records();
         let track = microphone.new_aside();
         assert!(!track.is_muted() && track.is_enabled(), "on trial");
         assert!(is_closed() && !records(), "in silence");
         microphone.tried_aside();
-        assert!(!records() && !is_closed());
+        assert!(!records() && is_closed());
         microphone.take_turn(Turn {
             feed: Feed::HeldBack,
             on: On::Room,
         });
         assert!(!records(), "the key is down, and nobody can hear you yet");
+        assert!(is_closed());
         microphone.take_turn(Turn {
             feed: Feed::Behind,
             on: On::Aside,
         });
-        assert!(records(), "those you chose hear you");
+        assert!(records() && !is_closed(), "those you chose hear you");
         microphone.room_hears();
-        assert!(!records(), "muted again");
+        assert!(!records() && is_closed(), "muted again");
         microphone.send(true);
-        assert!(records());
+        assert!(records() && !is_closed());
     }
 
     #[tokio::test]
     async fn on_trial_the_device_is_open_whenever_someone_is_to_hear_you() {
-        let (microphone, closed) = with_a_device(true);
+        let (microphone, closed) = with_a_device(true, true);
         let is_closed = || closed.load(Ordering::SeqCst);
         microphone.new_aside();
         assert!(!is_closed(), "the room hears you");
@@ -1051,8 +1140,6 @@ mod tests {
         assert!(!is_closed(), "it's their turn");
         microphone.room_hears();
         assert!(is_closed());
-        microphone.end();
-        assert!(!is_closed(), "the next call may want it");
     }
 
     /// Whichever comes first, the unmute or the look that ends without having seen it send.
