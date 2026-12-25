@@ -43,7 +43,7 @@ pub async fn reclaim(
     let Json(req) = body.map_err(json_error)?;
     to_the_end(async move {
         let (user, device) = (session.user.id, session.session_id);
-        let back = restart::reclaim(&state, user, device, channel, req).await?;
+        let back = restart::reclaim(&state, user, device, channel, req, features).await?;
         Ok(Json(back))
     })
     .await

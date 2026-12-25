@@ -26,7 +26,9 @@ use crate::app::AppState;
 use crate::auth::LoginLimiter;
 use crate::authz;
 use crate::calls;
+use crate::direct_calls;
 use crate::error::AppError;
+use crate::features::ClientFeatures;
 use crate::hub::Arrival;
 use crate::media::{MaySend, MediaBackend, Occupant, Present, sources, take_out, tell, within};
 
@@ -106,12 +108,17 @@ const NOT_THERE_YET: AppError = AppError::Unavailable("you aren't in that call's
 /// good: the moment is over, they sit elsewhere now, the call is over, they left or asked
 /// again since, or they may not be there any more. While the media server doesn't have them
 /// in that room, [`NOT_THERE_YET`].
+///
+/// Two who heard each other directly go on so while this server is away, and it has offered
+/// them nothing yet: back in a conversation's call they're told so, as when joining, and
+/// once both are, the rule is asked anew ([`direct_calls::offer`]).
 pub async fn reclaim(
     state: &AppState,
     user: UserId,
     session: SessionId,
     channel: ChannelId,
     req: ReclaimVoiceRequest,
+    features: ClientFeatures,
 ) -> Result<JoinVoiceResponse, AppError> {
     let asked = state.hub.seat_turn();
     let _moment = (state.voice_restart.open().await).ok_or(AppError::NotFound)?;
@@ -127,6 +134,7 @@ pub async fn reclaim(
         Some(Room::Conversation) => true,
         Some(Room::None) | None => return Err(AppError::NotFound),
     };
+    let _seat = call.then(|| direct_calls::NewSeat::taking(state, user, channel));
     let turn = state.hub.rights_turn();
     let mut conn = state.pool.acquire().await?;
     let may = authz::media_rights(&mut conn, user, channel).await?;
@@ -169,11 +177,17 @@ pub async fn reclaim(
         }
         Ok(_) => {}
     }
+    let states = state.hub.voice_states(&[channel]);
+    // Last, as when joining.
+    let direct = match call && features.direct_calls {
+        true => direct_calls::offer(state, user, session, channel).await,
+        false => None,
+    };
     Ok(JoinVoiceResponse {
-        states: state.hub.voice_states(&[channel]),
+        states,
         // They're in the room already.
         media: None,
-        direct: None,
+        direct,
     })
 }
 

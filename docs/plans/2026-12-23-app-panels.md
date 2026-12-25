@@ -367,8 +367,8 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
    managing apps, not an official bot, and reading every channel the bot reads. Then Ada is the token's holder, and it's
    in the audit log.
 5. **Try it in private.** The panel is in the channel, but only Ada sees it (`trying`), with "Only you see this. **Show to
-   everyone**". Ada can look at it as *Quiet*, *Empty*, *Long names* and *Narrow*: the app changes the page it has,
-   nothing is sent. Real buttons, real answers, but a `post` comes to Ada alone, marked, until it's shown.
+   everyone**". ⋯ › *See how it looks* shows it as it will be one day: when its program stops, with nothing on it, with
+   long names, in a small window. The app changes the page it has, nothing is sent. Real buttons, real answers, but a `post` comes to Ada alone, marked, until it's shown.
 6. **Problems** in the panel's ⋯ shows the latest thing that went wrong, with **Copy for your AI**: the problem, the
    block's rules, and the page as sent. It's what the checker refused, or the last 4 KB the program printed as errors,
    which the helper sends with anything that looks like a key taken out. Only the maker sees it. It goes with the next

@@ -16,6 +16,7 @@ use crate::app::AppState;
 use crate::auth::{self, AuthedSession};
 use crate::authz;
 use crate::client_addr::{Client, ClientKey};
+use crate::direct_calls;
 use crate::error::AppError;
 use crate::hub::{Audience, KillReason, KillSwitch, Registration};
 use crate::messaging::{self, MAX_PAGE, Page};
@@ -329,6 +330,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 // What holds you back in it, if anything does; queued like any change.
                 if wants_voice_host {
                     hub.tell_rights_again(user, session.session_id);
+                }
+                if wants_direct_calls {
+                    direct_calls::connected(state, user, session.session_id);
                 }
                 if wants_terminals {
                     hub.tell_watchers_again(user, session.session_id);

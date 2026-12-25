@@ -3,6 +3,7 @@
 //! are made up here; nothing connects.
 
 mod adding;
+mod looks;
 mod rows;
 
 use gpui::{Focusable as _, TestAppContext, px, size};

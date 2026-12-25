@@ -17,15 +17,16 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS, FORUM, FORWARD,
-    FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED, OFFICIAL_APPS, PANELS,
-    PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS, ROLES, ROOMS, SOUNDBOARD,
-    TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES,
-    VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO, app_features,
+    APPS_DEV, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS,
+    FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
+    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
+    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
+    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
 use crate::cache::{AppliedDelta, Cache, OutboxItem, Timeline};
+use crate::call::{DirectWord, Signal};
 use crate::client::{ClientEvent, ConnectionState};
 use crate::directory::DirectoryError;
 use crate::error::ClientError;
@@ -194,6 +195,8 @@ pub(crate) struct Shared {
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
     pub(crate) server_friends: std::sync::atomic::AtomicBool,
+    /// Whether calls may go direct, as this app and the server have it (`calls.direct.v1`).
+    pub(crate) server_direct_calls: std::sync::atomic::AtomicBool,
     /// Who may move whom in voice.
     pub(crate) hosting: crate::voice_host::Hosting,
     /// Your friends and friend requests, as the server last said (or the cache kept).
@@ -491,7 +494,9 @@ async fn run_connection(sh: &Arc<Shared>, attempt: &mut u32) -> Outcome {
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL_VERSION,
         token: sh.api.token().expose().to_owned(),
-        features: app_features().into_iter().map(str::to_owned).collect(),
+        features: (sh.api.features().iter())
+            .map(|f| (*f).to_owned())
+            .collect(),
         resume,
         revisions,
     });
@@ -585,6 +590,12 @@ impl SkippedFrames {
         let kind = yapp_protocol::gateway::frame_type(text)?;
         (self.0.len() < Self::MAX && self.0.insert(kind.clone())).then_some(kind)
     }
+}
+
+/// `frame`, as if the server had just said it.
+#[cfg(feature = "testing")]
+pub(crate) async fn pretend_said(sh: &Arc<Shared>, frame: ServerFrame) {
+    handle_frame(sh, frame, &mut 0).await;
 }
 
 async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -> Option<Outcome> {
@@ -753,6 +764,7 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::dm_requests::connected(sh, ready.features.iter().any(|f| f == DM_REQUESTS));
             // And friends: lists and requests may have changed while away.
             crate::friends::connected(sh, ready.features.iter().any(|f| f == FRIENDS));
+            crate::call::direct_calls_known(sh, ready.features.iter().any(|f| f == CALLS_DIRECT));
             // And passkeys: one added meanwhile is told.
             crate::passkeys::connected(sh, ready.features.iter().any(|f| f == PASSKEYS));
             let hosting = ready.features.iter().any(|f| f == VOICE_HOST);
@@ -1156,10 +1168,22 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, [user_id]);
             crate::declines::declined(sh, channel_id, user_id);
         }
-        // Direct calls (`calls.direct.v1`): this app doesn't name the feature yet
-        // (`SERVER_ONLY_FEATURES`, until fast voice slice 7b), so a server never sends
-        // these; one that did is ignored, and the call stays on the relay.
-        ServerFrame::CallDirect { .. } | ServerFrame::CallSignal { .. } => {}
+        ServerFrame::CallDirect { channel_id, direct } => {
+            sh.calls.direct_said(channel_id, direct);
+        }
+        ServerFrame::CallSignal {
+            channel_id,
+            from,
+            signal,
+        } => match Signal::read(&signal.0) {
+            Some(signal) => sh.calls.direct_word(DirectWord::Signal {
+                room: channel_id,
+                from,
+                signal,
+            }),
+            // Not what it says: it's from the other person, and may name addresses.
+            None => tracing::debug!("a direct call's signal this app doesn't read; ignored"),
+        },
         ServerFrame::EventChanged(change) => {
             if let Err(e) = crate::channel_events::changed(sh, *change).await {
                 tracing::warn!(error = %e, "storing who's going to an event failed");

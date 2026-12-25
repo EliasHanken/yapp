@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use yapp_domain::{ChannelId, ChannelUse, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::{JoinVoiceRequest, MediaGrantDto, UpdateVoiceRequest, VoiceStateDto};
 use yapp_protocol::share::{ShareDto, ShareKind, StartShareRequest};
 
-use crate::call::ready;
+use crate::call::{DirectWord, ready};
 use crate::client::{ClientEvent, ClientHandle, ConnectionState};
 use crate::engine::Shared;
 use crate::error::ClientError;
@@ -285,6 +286,7 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
+        let offers = self.shared.calls.direct_offers();
         ready::seat_asked(&self.shared, channel);
         let joined = match self.shared.api.join_voice(channel, &req).await {
             Ok(joined) => joined,
@@ -310,6 +312,7 @@ impl ClientHandle {
         );
         expire_echoes_later(&self.shared);
         self.voice_changed();
+        direct_with_seat(&self.shared, channel, joined.direct, offers);
         Ok(())
     }
 
@@ -1623,6 +1626,11 @@ impl Voices {
         self.lock().seats_known()
     }
 
+    /// The run of the server that was last heard from, if it names one.
+    pub(crate) fn run(&self) -> Option<String> {
+        self.lock().run.clone()
+    }
+
     /// Which connection is up, or was last.
     fn connection(&self) -> u64 {
         self.lock().connections
@@ -1776,9 +1784,34 @@ impl State {
     }
 }
 
+/// The server answered with a seat in `channel`, and `direct`: who else is in it is known now,
+/// and whether the call may be direct. `offers` had come by the gateway when it was asked.
+fn direct_with_seat(sh: &Shared, channel: ChannelId, direct: Option<DirectOffer>, offers: u64) {
+    let offered_since = sh.calls.direct_offers() != offers;
+    if let Some(direct) = said_of_direct(direct, offered_since) {
+        sh.calls.direct_word(DirectWord::Said(channel, direct));
+    }
+}
+
+/// What the answer with a seat means for a direct connection.
+/// Without an offer in it there is none any more, unless one came by the gateway since the
+/// seat was asked for: the other person took theirs right after.
+fn said_of_direct(answer: Option<DirectOffer>, offered_since: bool) -> Option<DirectOffer> {
+    answer.or((!offered_since).then_some(DirectOffer::Withdrawn))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_answered_without_an_offer_ends_the_one_before_it_only() {
+        let offered = Some(DirectOffer::Offered);
+        assert_eq!(said_of_direct(offered, false), offered);
+        assert_eq!(said_of_direct(None, false), Some(DirectOffer::Withdrawn));
+        // The other person joined right after, and that reached us before the answer.
+        assert_eq!(said_of_direct(None, true), None);
+    }
 
     #[test]
     fn the_microphone_opens_only_here_unmuted_and_when_the_mode_says() {

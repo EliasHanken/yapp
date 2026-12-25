@@ -566,7 +566,7 @@ and when to look again:
     the changing app's own to act on), and doesn't tie signals to one call's id (a late
     signal from an earlier call in the same conversation is the app's to drop).
 
-**What slice 7b must do because of this slice:**
+**What slice 7b must do because of this slice** (done: "Slice 7b notes"):
 
 - (a) Send or handle a `call.direct` "withdrawn" value when a setting flips to "never"
   or a friends-only friendship ends during a call. Today the server only refuses the
@@ -577,6 +577,238 @@ and when to look again:
   whether or not an offer was made.
 - (c) Enforce `MAX_CANDIDATES` on what the other side sends.
 - (d) Remove `CALLS_DIRECT` from `SERVER_ONLY_FEATURES`, so the app names the feature.
+  Put back when it was merged ("Switched off" below).
+
+### Slice 7a notes
+
+**The checks asked for first:**
+
+- *A track of its own from the same source:* holds. With the room's track muted the direct
+  one goes on, and the other way round (`direct/tests.rs`).
+- *Capture stops when every sent track is muted:* read, not seen. libwebrtc's header
+  (`webrtc_voice_engine.h`, `OnChannelMuteStateChange`) says it takes the mute of all send
+  channels together, so a direct track that sends keeps capture running. Without a
+  microphone there's no capture to watch: look at it on a real Mac. Both tracks are muted
+  together here, so nothing depends on it.
+- *Remote audio on our own connection plays through the same mixer:* holds; the gates on
+  both streams are called from it.
+
+**Decided here:**
+
+1. **The change is made in playout** (`direct/gate.rs`), between each stream's jitter
+   buffer and the mixer, where voices are evened out. Both streams are always decoded, so
+   either can be heard from one frame to the next. *Weak spot:* the two are a few
+   milliseconds apart, so a change skips or repeats that much, and for up to 20 ms both
+   are heard, one fading in and one out (the other choice was a short silence). It waits for
+   a pause of 100 ms, for 3 s at most. Then it comes with the first sound on
+   the new way, never from a word into silence. *Revisit* if someone hears it.
+2. **A beat every 20 ms over a data channel** tells whether the path is alive (80 ms
+   without one: it isn't), as a pause in a voice sends next to nothing and ICE takes
+   seconds. *Weak spot:* its cost is an estimate, some tens of kbit/s each way, never measured; and a busy
+   computer that misses 80 ms goes back to the relay for nothing.
+3. **The relay is held against the direct way** while that plays: 150 ms of sound there
+   and none here, and the relay takes over, whatever the reason.
+4. **The SDP is filtered, not written by us.** libwebrtc writes it, and one filter cuts it
+   down both ways (`direct/sdp.rs`). No C++ change was needed to leave out link-local
+   addresses.
+5. **Deafened, their direct voice still arrives** and is thrown away. *Why:* stopping it
+   takes a renegotiation. *Revisit* with slice 11 (send nothing nobody hears).
+6. **While the room reconnects the direct way goes on**, and ends if they aren't in the
+   room once it's back. *Why:* it may be the only way they're heard.
+
+7. **While a direct connection exists, only sounds with a playout processor are played**
+   (`OnlyProcessed`, in our mixer hook; since `arriving.rs` that holds in every call, from the
+   first one on). *Why:* libwebrtc plays sources nobody announced,
+   and looking at the stats each second leaves time to be heard. *Weak spot:* it holds for
+   the whole process, so any new kind of sound in a call must get a processor, or it's
+   silent.
+8. **Addresses only to who is in the room**, with a microphone or not. While the room
+   reconnects it can't say who is, so a new try is refused then. *Weak spot:* client-core
+   has to try again afterwards.
+
+9. **A try that can't begin leaves the connection there is as it was**; one that begins ends
+   the one before without news of its own. client-core closes the one it has when the other
+   side offers anew, as they have given up theirs by then, but not while the room
+   reconnects: the offer waits until it's back.
+10. **You close, and your voice goes on for 100 ms**, so they can change to the relay's copy
+    without a gap; someone who left or was removed gets silence at once. *Weak spot:* a
+    block closes too, so it has those 100 ms; the relay's copy goes to them until the server
+    has ended the call, which is no sooner.
+11. **What they send is held to a shape line by line**, stricter than libwebrtc's parser, so
+    it has nothing of theirs to log. *Weak spot:* a later libwebrtc that writes a line
+    differently is refused, and that call stays on the relay; the tests with a real
+    description show it when it's updated.
+
+**What slice 7b must know:** the engine never goes direct by itself. It says
+`DirectNews::Works`, `Quiet` (back on the relay already) or `Over`; client-core decides
+when to `listen`, and how long to wait after a `Quiet`.
+
+### Slice 7b notes
+
+A call between two people goes direct by itself, and comes back
+(`crates/client-core/src/call/direct/`, `call/driver/direct.rs`). `course.rs` decides, from
+what happened and the time alone, so each order of events is a unit test; the driver
+carries it out.
+
+**How it goes:** the server offers it once both are in the call. The lower user id makes
+the offer. Once the connection works it's listened to after a second. If it breaks, the
+engine is back on the server's copy by itself; the next try, or the next time it's listened
+to, waits 5 s, then twice as long each time up to 5 minutes, and from 5 s again once it has
+held for a minute. The same covers a microphone that was replaced in the room, which ends
+the connection for a moment, and someone who keeps offering anew.
+
+**Decided here:**
+
+1. **A signal is `{"v": 1, "id": …, "kind": "offer" | "answer", "sdp": …}`.** The id names
+   one try. *Why:* a late or repeated signal must not count. *Weak spot:* an offer first
+   delivered in a later call with the same person is answered; it heals by itself.
+2. **Your setting is read from the server for each try**, not kept in the app. *Why:* it may
+   have changed on another device. *Weak spot:* one more request before a call goes direct.
+3. **What you take back ends here first.** "Never", "friends only", a block and an ended
+   friendship close this end before the server is told, and nothing is made or sent until it
+   has answered. *Weak spot:* blocking someone else holds a try under way back for a few
+   seconds; and where the new state still allows it (friends only, with a friend), it's
+   direct again after 5 s.
+4. **The server withdraws only what it offered**, and says so to both seats. An offer lives
+   with the two seats, so it goes with them. It's looked at after a change of setting,
+   an ended friendship, and a deleted message of theirs. (A conversation both have accepted
+   never becomes a message request again.) *Revisit* if "already talk" gets a record of its own.
+5. **10 seconds without the room.** While the room reconnects the direct connection may be
+   the only way to be heard. A removal, someone leaving or a block comes from YAPP's server
+   and ends it all the same, and a moderator's mute reaches the muted person's own app that
+   way. An app that ignored the mute would be heard until the room is back.
+   The server ends a lost device's call after 30 s; most reconnects take a few. After 10 s
+   it ends, and it's silent until the room is back. The 10 s count from when the SDK notices
+   the break, not from the break. *Revisit* with numbers from real networks.
+6. **A try waits up to 10 s for someone who has a seat but isn't in the room yet**, instead of
+   failing and waiting its turn. Most calls would otherwise go direct 5 s late.
+7. **Deafened, their voice still arrives directly and nothing of it is played** (7a's
+   decision 5 stands): stopping it takes a renegotiation.
+8. **Others are told your round trip to the server**, also while you hear someone directly,
+   since each hears you their own way. Your own tile shows the way you hear.
+9. **Call details' "Path" says which way**: "Through the server", "Direct, on the same
+   network" or "Direct". It's about what you hear; the other person may hear you the other
+   way.
+10. **A withdrawal always reaches the other seat.** A seat remembers that it was offered a
+    direct connection. Replaced without a new offer, however the join ended, the other seat
+    hears `withdrawn`; and a device whose gateway connection comes back is told
+    `still_offered` or `withdrawn`. *Why a third word:* `offered` starts a connection
+    again, which every short loss of the gateway would do. *Weak spot:* a join's answer
+    that is lost on the way leaves that app with a connection the other side has closed;
+    it ends by itself once nothing comes.
+11. **A signal that finds nobody is tried again** after the usual wait. The server's 404
+    says nothing about why, and the other device may only be offline for a moment; what
+    ends it for good is `withdrawn`. *Weak spot:* where the rule ended without a word
+    (decision 4) an app goes on trying, every 5 minutes at the slowest.
+
+**Release notes:** the server before the app. A server with slice 6 alone offers a direct
+connection to any app that names the feature, and never says when that is over.
+
+A ban from a workspace doesn't end a call in a conversation, direct or not: a conversation is
+in no workspace. A removed account does.
+
+### Slice 8 notes: the choice, and switched off
+
+**Switched off.** `calls.direct.v1` is in `version::SERVER_ONLY_FEATURES` again, and that's the
+only switch. *Why:* no test here can prove it between two real computers on a real network.
+While it's there the app doesn't name the feature, so our server offers nothing, and the driver
+drops whatever is said of a direct connection anyway
+(`an_app_that_doesnt_speak_it_never_goes_direct_whatever_it_is_told`). The tests of going direct
+name the feature themselves, so they run all the same.
+
+**Settings › Privacy › Who can connect to me directly**: friends and people I talk to, friends
+only, never. It says beside the choices that the other person can see your network address. It
+shows only where calls can go direct, so not at all while it's switched off. What counts for
+whoever hasn't chosen is one constant, `DirectConnections::DEFAULT`; the server stores a choice
+only once it's made, so it knows who hasn't. **For the founder before it's switched on:** which
+default, and whether a call says so the first time.
+
+**Hardened before it's switched on.** Their offers are taken 5 s apart at the soonest, the latest
+only. Blocking someone, ending a friendship or choosing again sends them nothing more directly
+from that moment, without the 100 ms a connection that ends is otherwise kept for. libwebrtc's own
+log stays at warnings whatever `RUST_LOG` says, and a signal prints only its length.
+
+**The Mac's question.** `NSLocalNetworkUsageDescription` is in `Info.plist`. macOS asks the first
+time the app reaches for a computer on the local network, and not because the text is there; a
+server on your own network can make it ask too, with or without direct calls. *To verify* on a
+real Mac: that it asks at the first direct call, that "Don't Allow" leaves the call on the
+relay, and whether it asks for Tailscale's addresses.
+
+**Going back when the path breaks isn't free of a gap.** The relay's copy is always there, so
+what it costs is the time to notice: 80 ms without a beat, or 150 ms of sound on the relay with
+none directly. By design about 80–150 ms of a voice can go missing; on loopback a cut was
+noticed after 62–79 ms. That replaces slice 7's estimate of 100–300 ms above, and "no lost word"
+stays to be seen on real networks.
+
+**On a computer that keeps stalling a call stays on the relay, or goes back to it.** Nothing is
+lost by that: the relay's copy is the one heard. Beats that stop for 80 ms end the direct way
+until they have been steady for 500 ms again, the app waits 5 s before it listens again (each time
+longer, up to 5 minutes), and the change waits for a pause of 100 ms on both ways, or for 3 s
+without one. So someone who never pauses, on a computer that stalls every few seconds, is never
+heard directly. Beats are counted from a fixed start, not from the last one: with timers as
+coarse as Windows' (16 ms) they'd come every 31 ms otherwise, and one late beat could be taken for
+a break.
+
+**Found on the way: someone on a slow computer never heard who came later**, on the relay, with
+or without direct calls (2026-12-24, by a test that failed on Linux). A call offers eight sections,
+and until the media server answers, libwebrtc looked for addresses for each. A slow computer took
+the answer late, so its next offer listed 264. LiveKit (1.14) refuses one that long without
+telling the app, and the SDK (0.13) then waits for an answer for good. Our calls now use one
+transport from the first offer on (`max_bundle`, third_party/README.md), so each address is listed
+once. *Weak spot:* an offer refused for another reason still leaves the SDK stuck until the call is
+joined again.
+
+**While YAPP's server restarts** (ADR-0013) the call goes on, and so does the direct connection:
+the room still says who's there, and ends it when they leave or after 10 s without the room. The
+new server has offered nobody anything, so each side ends it as its seat comes back, on the
+relay's copy without a gap, and it's offered anew, by the same rule, once both have theirs and
+a connection to hear it on. Until the new server has said who is in the call an app begins
+nothing, and answers no offer that waited from before.
+*Why not keep it:* whoever is back first can't know whether the other may still be there, nor
+whether the rule still holds. *Weak spot:* some seconds on the relay after each restart.
+*Revisit* if people notice them. Someone who doesn't come back, or may not, isn't connected to
+again.
+
+**Not built:** the Direct badge on tiles, 10 ms frames (9), and the address service (10). Without
+that one only addresses a computer knows itself are tried: **two homes over the internet stay on
+the relay**, unless both have IPv6 that lets the other in.
+
+#### Trying it with two people
+
+Both need a computer with an app built with `CALLS_DIRECT` taken out of
+`SERVER_ONLY_FEATURES`, and headphones. The server needs this version, and no change.
+
+On one home network (both on the same Wi-Fi or cable; no guest network, which keeps computers
+apart):
+
+1. Be friends, or have both written in your conversation. Open Settings › Privacy: "Who can
+   connect to me directly" is on "Friends and people I talk to" for both.
+2. One calls, and before the other answers, look at Call details: Path says "Through the
+   server".
+3. Answer. A Mac may ask about the local network: allow it. Within some seconds Path says
+   "Direct, on the same network", for both. Note the round trip before and after.
+4. Talk for a few minutes, sometimes both at once. Listen for a doubled voice, a click or a lost
+   word as it changes.
+5. Mute, talk, unmute, then deafen and undeafen: nothing is heard while muted, on either side.
+   Mute the other person for yourself: silent at once.
+6. Turn one computer's Wi-Fi off in the middle of a sentence, and on again. Then change it to a
+   phone's network: the call goes on and Path says "Through the server".
+7. One chooses "Never" during the call: both are back on the server at once, and the call goes
+   on. Choose the first again and call anew: it goes direct.
+8. Change the microphone and the headset during a direct call, and share a screen with sound.
+9. End the friendship and block each other in two more calls: the first goes back to the server
+   unless you've both written there, the second ends.
+10. Restart YAPP's server during a direct call: both go on hearing each other. Within some
+    seconds Path says "Through the server", and "Direct" again soon after.
+11. On the Mac, choose "Don't Allow" for YAPP under Local Network in System Settings, start the
+    app again and call: it stays on the server, with sound.
+
+With Tailscale: both in one tailnet, in two homes, and the same steps. Path says "Direct,
+on the same network" there too, as both addresses are the computers' own. `tailscale status`
+says whether Tailscale itself goes direct or through a relay of its own, which is slower than ours.
+
+Two homes without Tailscale: call, and check that Path stays "Through the server" and that
+nothing else is different. That's all there is to see until the address service exists.
 
 ## Open questions for the founder
 

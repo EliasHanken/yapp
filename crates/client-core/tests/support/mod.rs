@@ -102,6 +102,7 @@ impl Env {
             client_name: "YAPP test".into(),
             extra_root_certs: Vec::new(),
             call_engine: None,
+            features: yapp_protocol::version::app_features(),
             alone: Default::default(),
         }
     }
