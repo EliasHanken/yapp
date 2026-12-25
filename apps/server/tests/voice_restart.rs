@@ -29,6 +29,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use voice::state_where;
 use yapp_domain::{ChannelId, ChannelUse, SoundId, Switch, UserId};
+use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{CallRecordDto, JoinVoiceResponse, MediaGrantDto, OpenDirectResponse};
 use yapp_protocol::rooms::StartRoomResponse;
@@ -1282,4 +1283,147 @@ async fn calling_again_after_the_restart_rings(pool: PgPool) {
         !first[0].missed,
         "the one from before is recorded as it was"
     );
+}
+
+/// What an app that speaks direct calls is on the gateway for: nothing it isn't told here
+/// comes in between.
+const DIRECT: &[&str] = &["resume.v1", "voice.v1", "calls.v1", "calls.direct.v1"];
+
+/// alice and bob, who both wrote in their conversation and go direct in its call, just as the
+/// server restarts and `meanwhile` happens.
+async fn direct_through_a_restart(pool: PgPool, meanwhile: &[&str]) -> (Night, ChannelId) {
+    let night = Night::new(pool).await;
+    let dm = conversation(&night).await;
+    night.c.said(&night.alice, dm, "hi bob").await;
+    night.c.said(&night.bob, dm, "hi alice").await;
+    sqlx::query("UPDATE users SET direct_connections = 'talk'")
+        .execute(&night.c.pool)
+        .await
+        .unwrap();
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let _bob_ws = night.c.gateway_with(&night.bob, DIRECT).await;
+    for token in [&night.alice, &night.bob] {
+        let pass = night.c.sit(token, dm).await.media.expect("a pass");
+        assert!(night.media.enter(&pass));
+    }
+    assert_eq!(told_of_direct(&mut alice_ws).await, OFFERED);
+    (night.restarts(LONG, meanwhile).await, dm)
+}
+
+const OFFERED: Option<DirectOffer> = Some(DirectOffer::Offered);
+
+/// What a device hears of a direct connection within a second.
+async fn told_of_direct(ws: &mut Ws) -> Option<DirectOffer> {
+    let told = next_matching(ws, "a word on it", |f| match f {
+        ServerFrame::CallDirect { direct, .. } => Some(direct),
+        _ => None,
+    });
+    let second = Duration::from_secs(1);
+    tokio::time::timeout(second, told).await.ok()
+}
+
+impl Night {
+    /// `token`'s app, back in the call: what it's told of a direct connection.
+    async fn back_in(&self, token: &str, dm: ChannelId) -> Option<DirectOffer> {
+        let back = self.reclaim(token, dm, json!({})).await;
+        assert_eq!(back.status(), StatusCode::OK);
+        back.json::<JoinVoiceResponse>().await.unwrap().direct
+    }
+
+    async fn signals(&self, token: &str, dm: ChannelId) -> StatusCode {
+        let path = format!("/v1/calls/{dm}/signal");
+        let signal = json!({ "signal": "an address" });
+        self.c
+            .ask(token, Method::POST, &path, &signal)
+            .await
+            .status()
+    }
+}
+
+/// The new server offered nobody anything: whoever is back first hears so, and passes
+/// nothing on. It's offered once both have their seats.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_who_were_direct_are_offered_it_anew_once_both_are_back(pool: PgPool) {
+    let (night, dm) = direct_through_a_restart(pool, &[]).await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let mut bob_ws = night.c.gateway_with(&night.bob, DIRECT).await;
+    assert_eq!(night.back_in(&night.alice, dm).await, None);
+    assert_eq!(told_of_direct(&mut alice_ws).await, None);
+    let alone = night.signals(&night.alice, dm).await;
+    assert_eq!(alone, StatusCode::NOT_FOUND, "bob has no seat yet");
+
+    assert_eq!(night.back_in(&night.bob, dm).await, OFFERED);
+    assert_eq!(told_of_direct(&mut alice_ws).await, OFFERED);
+    assert_eq!(told_of_direct(&mut bob_ws).await, None, "in his answer");
+    let both = night.signals(&night.alice, dm).await;
+    assert_eq!(both, StatusCode::NO_CONTENT);
+}
+
+/// The rule is asked anew, whatever held before the restart.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_chose_never_during_the_restart_is_back_but_not_direct(pool: PgPool) {
+    let never = "UPDATE users SET direct_connections = 'never' WHERE id = :bob";
+    let (night, dm) = direct_through_a_restart(pool, &[never]).await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let _bob_ws = night.c.gateway_with(&night.bob, DIRECT).await;
+    assert_eq!(night.back_in(&night.alice, dm).await, None);
+    assert_eq!(night.back_in(&night.bob, dm).await, None);
+    assert_eq!(told_of_direct(&mut alice_ws).await, None);
+    for token in [&night.alice, &night.bob] {
+        let refused = night.signals(token, dm).await;
+        assert_eq!(refused, StatusCode::NOT_FOUND);
+    }
+}
+
+/// The answer to asking was lost, so the app asks again: a new seat, as when joining again.
+/// Without an offer this time, the other one hears that the one before is over.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_twice_leaves_nobody_with_an_offer_that_is_over(pool: PgPool) {
+    let (night, dm) = direct_through_a_restart(pool, &[]).await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let _bob_ws = night.c.gateway_with(&night.bob, DIRECT).await;
+    night.back_in(&night.alice, dm).await;
+    for _ in 0..2 {
+        assert_eq!(night.back_in(&night.bob, dm).await, OFFERED);
+        assert_eq!(told_of_direct(&mut alice_ws).await, OFFERED);
+    }
+    sqlx::query("UPDATE users SET direct_connections = 'never' WHERE id = $1")
+        .bind(night.c.s.bob.as_uuid())
+        .execute(&night.c.pool)
+        .await
+        .unwrap();
+    assert_eq!(night.back_in(&night.bob, dm).await, None);
+    let over = told_of_direct(&mut alice_ws).await;
+    assert_eq!(over, Some(DirectOffer::Withdrawn));
+}
+
+/// Alice's connection drops between the two seats: she's offered it as she connects again,
+/// and bob with her. Whoever may not hears nothing, however often they connect.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_had_no_connection_as_the_other_came_back_is_offered_it_then(pool: PgPool) {
+    let (night, dm) = direct_through_a_restart(pool, &[]).await;
+    let alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let mut bob_ws = night.c.gateway_with(&night.bob, DIRECT).await;
+    assert_eq!(night.back_in(&night.alice, dm).await, None);
+    drop(alice_ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(night.back_in(&night.bob, dm).await, None);
+
+    let choose = async |choice: &str| {
+        sqlx::query("UPDATE users SET direct_connections = $1")
+            .bind(choice)
+            .execute(&night.c.pool)
+            .await
+            .unwrap();
+    };
+    choose("never").await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    assert_eq!(told_of_direct(&mut alice_ws).await, None);
+    assert_eq!(told_of_direct(&mut bob_ws).await, None);
+    drop(alice_ws);
+    choose("talk").await;
+    let mut alice_ws = night.c.gateway_with(&night.alice, DIRECT).await;
+    let hers = told_of_direct(&mut alice_ws).await;
+    assert_eq!(hers, Some(DirectOffer::StillOffered));
+    assert_eq!(told_of_direct(&mut bob_ws).await, OFFERED);
 }

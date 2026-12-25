@@ -43,7 +43,7 @@ pub(crate) fn time() -> Instant {
 /// Does what the file at `steps` says, with its pictures in the folder `out`.
 pub fn run(steps: &Path, out: &Path) -> Result<(), String> {
     // Nobody calls here, and of calls there's most to say.
-    crate::log_to_stderr("warn,libwebrtc=off,http_client=off");
+    crate::logs::start("warn,libwebrtc=off,http_client=off");
     let text = std::fs::read_to_string(steps).map_err(|e| format!("{}: {e}", steps.display()))?;
     let steps = steps::read(&text)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;

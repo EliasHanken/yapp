@@ -6,12 +6,11 @@ use serde::{Deserialize, Serialize};
 
 /// Direct connections: with whom a one-to-one call may leave the relay. Whatever the
 /// choice, never with someone blocked, and never before both are in the call.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectConnections {
-    /// Friends and people they talk to (the default): a friend, or someone in a
+    /// Friends and people they talk to: a friend, or someone in a
     /// conversation where both have written.
-    #[default]
     Talk,
     /// Friends only.
     Friends,
@@ -23,6 +22,10 @@ pub enum DirectConnections {
 }
 
 impl DirectConnections {
+    /// For whoever hasn't chosen. The only place that says so: the server stores a choice
+    /// only once it's made, and apps ask the server.
+    pub const DEFAULT: DirectConnections = DirectConnections::Talk;
+
     pub const ALL: [DirectConnections; 3] = [
         DirectConnections::Talk,
         DirectConnections::Friends,
@@ -60,6 +63,6 @@ mod tests {
             None,
             "the catch-all is never stored"
         );
-        assert_eq!(DirectConnections::default(), DirectConnections::Talk);
+        assert!(DirectConnections::ALL.contains(&DirectConnections::DEFAULT));
     }
 }

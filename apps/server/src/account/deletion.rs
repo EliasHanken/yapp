@@ -320,7 +320,7 @@ async fn empty(tx: &mut PgConnection, user: UserId) -> Result<Purged, AppError> 
          avatar_id = NULL, banner_id = NULL, presence = 'invisible', instance_admin = false, \
          status_text = NULL, status_clear_at = NULL, local_time = false, \
          utc_offset_minutes = NULL, colour = NULL, dm_from = 'workspaces', \
-         friend_requests_from = 'everyone', direct_connections = 'talk', aside_reachable = true, \
+         friend_requests_from = 'everyone', direct_connections = NULL, aside_reachable = true, \
          deleted_at = now() \
          WHERE id = $1",
     )

@@ -10,10 +10,12 @@
 //! ports: [`FakeMediaServer`] on the server (it mints passes), [`FakeEngine`] in the app
 //! (it records what client-core asks of the call). crates/media-livekit's tests run the
 //! same flow against a real LiveKit. Being moved and hosting others is `calls/hosted.rs`,
-//! and leaving by yourself once you're alone `calls/alone.rs`.
+//! leaving by yourself once you're alone `calls/alone.rs`, and going direct
+//! `calls/direct.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod alone;
+mod direct;
 mod expecting;
 mod fresh_start;
 mod hosted;
@@ -36,7 +38,7 @@ use url::Url;
 use yapp_client_core::call::{
     AudioDevice, AudioDeviceId, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
-    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection,
+    CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
     HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
     PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, SoundRoute, SoundToPlay,
     Speaker, VoiceDelays,
@@ -143,6 +145,8 @@ struct Placed {
     people: Vec<(String, PersonVolume)>,
     /// The same, and each change.
     volumes: Vec<(String, PersonVolume)>,
+    /// What it was asked of direct connections, in order.
+    direct: Vec<direct::Asked>,
     events: CallEvents,
 }
 
@@ -181,6 +185,10 @@ struct FakeEngine {
     slow_sounds: Arc<AtomicBool>,
     /// What calls measure; see [`Stats`].
     stats: Arc<Stats>,
+    /// While set, offers and answers for a direct connection aren't ready.
+    slow_direct: Arc<AtomicBool>,
+    /// Whether the other person is on their way into the room still.
+    on_their_way: direct::OnTheirWay,
     /// Where it was told a call would be, and `None` for no call after all.
     expected: Mutex<Vec<Option<String>>>,
 }
@@ -282,6 +290,7 @@ impl CallEngine for FakeEngine {
                 sounds: Vec::new(),
                 volumes: people.clone(),
                 people,
+                direct: Vec::new(),
                 events,
             });
             let call: Box<dyn Call> = Box::new(FakeCall {
@@ -295,6 +304,8 @@ impl CallEngine for FakeEngine {
                 alone: self.alone.load(Ordering::SeqCst),
                 slow_sounds: self.slow_sounds.clone(),
                 stats: self.stats.clone(),
+                slow_direct: self.slow_direct.clone(),
+                on_their_way: self.on_their_way.clone(),
             });
             Ok(Connected {
                 call,
@@ -316,9 +327,15 @@ struct FakeCall {
     alone: bool,
     slow_sounds: Arc<AtomicBool>,
     stats: Arc<Stats>,
+    slow_direct: Arc<AtomicBool>,
+    on_their_way: direct::OnTheirWay,
 }
 
 impl Call for FakeCall {
+    fn direct(&self) -> Option<Arc<dyn DirectWay>> {
+        Some(Arc::new(direct::FakeDirect::of(self)))
+    }
+
     fn apply(&self, controls: CallControls) {
         self.calls.lock().unwrap()[self.index]
             .controls
@@ -558,6 +575,10 @@ async fn device_via(
         call_engine: Some(engine.clone()),
         ..env.config(origin, device)
     };
+    signed_in(config, user).await
+}
+
+async fn signed_in(config: ClientConfig, user: &str) -> ClientHandle {
     let c = ClientHandle::login(config, user, PW, None).await.unwrap();
     let up = || async { c.connection() == ConnectionState::Online };
     assert!(eventually(T, up).await);
@@ -2204,6 +2225,7 @@ fn going_well(bob: yapp_domain::UserId) -> MeasuredStats {
     };
     MeasuredStats {
         round_trip: Some(ms(40)),
+        server_round_trip: Some(ms(40)),
         sent_bitrate: Some(31_000),
         received: Reception {
             bitrate: Some(40_000),
@@ -2284,6 +2306,7 @@ async fn how_a_call_is_doing_is_sampled_and_announced_when_it_changes(pool: PgPo
         stats,
         CallStats {
             round_trip: Some(ms(40)),
+            server_round_trip: Some(ms(40)),
             sent_bitrate: Some(31_000),
             received: mine.received,
             codec: Some("opus".into()),
@@ -2397,6 +2420,7 @@ async fn a_call_report_says_how_it_goes_and_names_no_one(pool: PgPool) {
     for said in [
         "Call: Connected",
         "Quality: Good",
+        "Path: not measured",
         "Round trip: 40 ms",
         "Jitter: 4 ms",
         "Packet loss: 0.2%",
@@ -2672,6 +2696,7 @@ async fn env_with_pings(pool: PgPool, batch: Duration) -> Env {
 fn relayed(round_trip: u64, heard: yapp_domain::UserId, buffer: Option<u64>) -> MeasuredStats {
     MeasuredStats {
         round_trip: Some(ms(round_trip)),
+        server_round_trip: Some(ms(round_trip)),
         path: Some(CallPath::Relay),
         people: vec![MeasuredPerson {
             identity: heard.to_string(),

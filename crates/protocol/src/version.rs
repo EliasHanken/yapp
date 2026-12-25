@@ -371,9 +371,13 @@ pub const FEATURES: &[&str] = &[
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
-/// yet, so it mustn't name them. `calls.direct.v1` leaves this list when the app can take
-/// a call off the relay (fast voice slice 7b); named before that, a server would offer
-/// direct calls, and relay the other side's addresses, to an app that never answers.
+/// yet, or isn't to do it, so it mustn't name them.
+///
+/// `calls.direct.v1` is here because it's switched off: the app can go direct, but nobody
+/// has tried it between two real computers. This is its only switch. While it's here the app
+/// asks for no direct connection, answers none and ignores whatever is said of one, and its
+/// Settings don't mention it. Taken out, all of that is on.
+///
 /// `voice.aside.v1` leaves it when the app can show who talks aside and turn it off (side
 /// talk slice 3); named before that, someone could be talked to by a voice nothing explains.
 pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_ASIDE];

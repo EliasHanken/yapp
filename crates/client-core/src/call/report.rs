@@ -109,22 +109,23 @@ fn render(facts: &Facts) -> String {
 
 const NOT_MEASURED: &str = "not measured";
 
+/// Which way what you hear comes. Never an address: this gets pasted into bug reports.
+fn path(path: Option<CallPath>) -> &'static str {
+    match path {
+        Some(CallPath::Relay) => "through the server",
+        Some(CallPath::Direct { same_network: true }) => "direct, on the same network",
+        Some(CallPath::Direct {
+            same_network: false,
+        }) => "direct",
+        None => NOT_MEASURED,
+    }
+}
+
 fn duration(value: Option<Duration>) -> String {
     match value {
         None => NOT_MEASURED.to_owned(),
         Some(d) if d < Duration::from_millis(1) => "<1 ms".to_owned(),
         Some(d) => format!("{:.0} ms", d.as_secs_f64() * 1000.0),
-    }
-}
-
-fn path(value: Option<CallPath>) -> &'static str {
-    match value {
-        None => NOT_MEASURED,
-        Some(CallPath::Relay) => "relay",
-        Some(CallPath::Direct {
-            same_network: false,
-        }) => "direct",
-        Some(CallPath::Direct { same_network: true }) => "direct · same network",
     }
 }
 
@@ -306,7 +307,7 @@ mod tests {
                 ..CallStats::default()
             }))
         });
-        assert!(report.contains("Path: relay"), "{report}");
+        assert!(report.contains("Path: through the server"), "{report}");
         assert!(
             report.contains(
                 "  Person 1: jitter not measured, packet loss not measured, not measured, \
@@ -324,7 +325,7 @@ mod tests {
         assert_eq!(path(None), "not measured");
         assert_eq!(
             path(Some(CallPath::Direct { same_network: true })),
-            "direct · same network"
+            "direct, on the same network"
         );
     }
 
