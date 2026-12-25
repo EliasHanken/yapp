@@ -142,17 +142,31 @@ pub fn turn_ctrl_c_on() -> io::Result<()> {
     worked(unsafe { SetConsoleCtrlHandler(None, 0) })
 }
 
-pub fn size() -> io::Result<Size> {
+fn about() -> io::Result<CONSOLE_SCREEN_BUFFER_INFO> {
     let mut about = CONSOLE_SCREEN_BUFFER_INFO::default();
     // SAFETY: the place for the answer outlives the call.
     worked(unsafe { GetConsoleScreenBufferInfo(screen(), &mut about) })?;
+    Ok(about)
+}
+
+pub fn size() -> io::Result<Size> {
     // The part that is seen: an old window has thousands of rows above it.
-    let seen = about.srWindow;
+    let seen = about()?.srWindow;
     let count = |from: i16, to: i16| u16::try_from(i32::from(to) - i32::from(from) + 1);
     Ok(Size::nearest(
         count(seen.Left, seen.Right).unwrap_or(0),
         count(seen.Top, seen.Bottom).unwrap_or(0),
     ))
+}
+
+/// The escape code that puts the cursor of an empty screen where this window has its own.
+pub fn to_cursor() -> io::Result<Vec<u8>> {
+    let about = about()?;
+    let (seen, at) = (about.srWindow, about.dwCursorPosition);
+    // Counted from one. If it was scrolled out of sight, the nearest edge.
+    let from = |edge: i16, at: i16| (i32::from(at) - i32::from(edge)).max(0) + 1;
+    let (row, col) = (from(seen.Top, at.Y), from(seen.Left, at.X));
+    Ok(format!("\x1b[{row};{col}H").into_bytes())
 }
 
 /// What the person types.
