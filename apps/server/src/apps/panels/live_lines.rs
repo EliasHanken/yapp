@@ -427,11 +427,9 @@ async fn each_sees(
     .await?;
     let sight = |person: UserId, sheet: &LiveSheet| {
         let at = &sheet.at;
+        // By the placement: another panel in the same place has other sheets.
         let on_page = on_page.contains_key(&(sheet.placement, at.sheet.clone()));
-        let panel = panels.get(&at.place).filter(|panel| {
-            // Not if it's another one in the same place.
-            panel.placement == sheet.placement && panel.open_to(person)
-        });
+        let panel = panels.get(&at.place).filter(|p| p.open_to(person));
         let rights = rights.get(&(person, at.place.channel));
         let (Some(panel), Some(rights), true) = (panel, rights, on_page) else {
             return Sight::NoSheet;
