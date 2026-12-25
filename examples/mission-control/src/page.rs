@@ -86,20 +86,23 @@ fn counting(page: PanelPage, flight: &Flight, left: u64) -> PanelPage {
 }
 
 fn flying(page: PanelPage, r: Reading) -> PanelPage {
-    let (what, tone) = match (r.falling, r.hot) {
-        (true, _) => ("Coming down", RowTone::Busy),
-        (_, true) => ("The engine runs hot", RowTone::Warning),
-        (_, _) => ("Climbing", RowTone::Good),
+    let (what, tone) = match r {
+        Reading { gave_up: true, .. } => ("The engine gave up", RowTone::Warning),
+        Reading { falling: true, .. } => ("Coming down", RowTone::Busy),
+        Reading { hot: true, .. } => ("The engine runs hot", RowTone::Warning),
+        _ => ("Climbing", RowTone::Good),
     };
     let row = Row::new("now")
         .title(what)
         .tone(tone)
         .value(format!("{} s", r.seconds));
-    let row = match r.hot {
-        true => row
+    let row = match r {
+        Reading { hot: true, .. } => row
             .note("It gives up in a few seconds")
             .primary(THROTTLE, "Throttle down"),
-        false => row,
+        Reading { gave_up: true, .. } if r.falling => row.note("Coming down early"),
+        Reading { gave_up: true, .. } => row.note("It climbs a little further by itself"),
+        _ => row,
     };
     let first = Row::new("first").title("First stage");
     let first = match r.first_stage {
@@ -213,6 +216,27 @@ mod tests {
             });
         }
         is_fine(&page(&flight, &log, now));
+    }
+
+    #[test]
+    fn an_engine_that_gave_up_isnt_climbing() {
+        let start = Instant::now();
+        let mut flight = Flight::default();
+        for (station, ..) in STATIONS {
+            flight.say(station, UserId::new()).unwrap();
+        }
+        flight.start(start).unwrap();
+        let liftoff = start + crate::flight::COUNT;
+        flight.go_on(liftoff);
+        let says = |seconds, what: &str| {
+            let now = liftoff + Duration::from_secs(seconds);
+            format!("{:?}", page(&flight, &Log::default(), now)).contains(what)
+        };
+        assert!(says(5, "Climbing") && says(17, "runs hot"));
+        for seconds in [18, 21, 30, 41] {
+            assert!(says(seconds, "gave up"), "{seconds}");
+            assert!(!says(seconds, "Climbing"), "{seconds}");
+        }
     }
 
     #[test]

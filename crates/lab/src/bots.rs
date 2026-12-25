@@ -1,16 +1,19 @@
 //! A community's bots, added and used the way its owner would.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use reqwest::Method;
+use time::Date;
+use time::macros::date;
 use yapp_domain::MessageId;
 use yapp_protocol::apps::{
     AppDto, Approval, InstallAppRequest, InstallAppResponse, InstallationDto,
     ListInstallationsResponse,
 };
-use yapp_protocol::http::HistoryResponse;
-use yapp_protocol::interactions::InteractRequest;
+use yapp_protocol::http::{HistoryResponse, MessageDto};
+use yapp_protocol::interactions::{ComponentDto, InteractRequest};
 use yapp_protocol::official::OfficialAppsResponse;
 use yapp_protocol::panels::{AddPanelRequest, PanelDto, PanelState};
 
@@ -61,13 +64,6 @@ pub async fn use_command(
     let bot = installed.bot.id;
     let path = ["v1", "channels", &channel, "members", &bot.to_string()];
     owner.set(&path).await?;
-    let ask = InteractRequest::Command {
-        installation_id: installed.id,
-        name: command.to_owned(),
-        text: text.to_owned(),
-        options: Vec::new(),
-        utc_offset_minutes: 0,
-    };
     let newest = async || -> Result<Option<(MessageId, String)>> {
         let path = ["v1", "channels", &channel, "messages"];
         let page: HistoryResponse = owner.get(&path).await?;
@@ -76,9 +72,8 @@ pub async fn use_command(
         Ok(said.map(|m| (m.id, m.body)))
     };
     let before = newest().await?.map(|(id, _)| id);
-    let path = ["v1", "channels", &channel, "interactions"];
     for _ in 0..5 {
-        owner.send(Method::POST, &path, Some(&ask)).await?;
+        self::command(&owner, &installed, &channel, command, text).await?;
         for _ in 0..16 {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if let Some((id, body)) = newest().await?
@@ -120,6 +115,158 @@ pub async fn add_panels(
     Ok(names)
 }
 
+/// The day before Lantern's first word (examples/lantern/rules.js).
+const LANTERN_STARTS: Date = date!(2026 - 12 - 24);
+/// How it went for some of the club today, best last.
+const RESULTS: [(&str, &str); 3] = [("pavel", "5/6"), ("kofi", "4/6"), ("rosa", "3/6")];
+/// Who asked for a duel, who took it, and the columns they played, two duels at a time.
+/// Whoever takes it begins, and wins each of these.
+const DUELS: [[(&str, &str, &[usize]); 2]; 2] = [
+    [
+        ("pavel", "rosa", &[2, 3, 2, 3, 2, 4, 2]),
+        ("wren", "tamsin", &[4, 1, 4, 1, 4, 2, 4]),
+    ],
+    [
+        ("silas", "kofi", &[0, 1, 0, 1, 0, 3, 0]),
+        ("kofi", "rosa", &[3, 3, 2, 2, 1, 1, 0]),
+    ],
+];
+
+/// Have some of the club play in #mossgate, so Scores has a ladder at the first look: a few
+/// duels, and today's Lantern. Returns how many games that was.
+pub async fn play_games(server: &str, story: &Story, today: Date) -> Result<usize> {
+    let (owner, community) = at_home(server, story).await?;
+    let night = installation(&owner, &community, "yapp.game-night").await?;
+    let channel = channel_named(&owner, story, "mossgate").await?.to_string();
+    // What a bot doesn't hear is lost: once Scores has a page, it listens.
+    let app = night.id.to_string();
+    let scores = ["v1", "channels", &channel, "panels", &app, "scores"];
+    let mut listens = false;
+    for _ in 0..PATIENCE {
+        let page = owner.send(Method::GET, &scores, None::<&()>).await?;
+        listens = page.text().await?.contains("\"heading\"");
+        if listens {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    anyhow::ensure!(listens, "Game night has no Scores to show");
+
+    let api = Api::new(server)?;
+    let mut players = HashMap::new();
+    let names = DUELS
+        .iter()
+        .flatten()
+        .flat_map(|(host, winner, _)| [*host, *winner]);
+    for name in names.chain(RESULTS.iter().map(|(who, _)| *who)) {
+        if !players.contains_key(name) {
+            players.insert(name, api.login(name, &password(name)).await?);
+        }
+    }
+    let table = Table { night, channel };
+    for [one, two] in DUELS {
+        let first = table.open(&players[one.0], None).await?;
+        let second = table.open(&players[two.0], Some(first)).await?;
+        tokio::try_join!(
+            table.play(first, [&players[one.1], &players[one.0]], one.2),
+            table.play(second, [&players[two.1], &players[two.0]], two.2),
+        )?;
+    }
+    let number = (today - LANTERN_STARTS).whole_days();
+    for (who, score) in RESULTS {
+        let line = format!("Lantern {number} {score}");
+        command(&players[who], &table.night, &table.channel, "daily", &line).await?;
+        // One post a second is a bot's limit in a channel.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Ok(DUELS.as_flattened().len() + RESULTS.len())
+}
+
+/// Where duels are played.
+struct Table {
+    night: InstallationDto,
+    channel: String,
+}
+
+impl Table {
+    async fn messages(&self, reader: &Session) -> Result<Vec<MessageDto>> {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let path = ["v1", "channels", &self.channel, "messages"];
+        let page: HistoryResponse = reader.get(&path).await?;
+        Ok(page.messages)
+    }
+
+    /// `host` asks for a duel: the message that asks somebody to take it, which isn't `other`.
+    async fn open(&self, host: &Session, other: Option<MessageId>) -> Result<MessageId> {
+        command(host, &self.night, &self.channel, "duel", "").await?;
+        for _ in 0..PATIENCE {
+            let open =
+                |m: &MessageDto| Some(m.id) != other && buttons(m).any(|b| b.starts_with("join"));
+            let messages = self.messages(host).await?;
+            if let Some(asks) = messages.iter().rev().find(|m| open(m)) {
+                return Ok(asks.id);
+            }
+        }
+        anyhow::bail!("nobody was asked for a duel")
+    }
+
+    /// The first of `players` takes the duel, and they play `columns` in turn. A button can
+    /// be pressed once the message has it, so each waits for the board to show their turn.
+    async fn play(&self, duel: MessageId, players: [&Session; 2], columns: &[usize]) -> Result<()> {
+        let taken = std::iter::once((0, "join".to_owned()));
+        let moves = columns.iter().enumerate();
+        let moves = moves.map(|(turn, column)| (turn % 2, format!("drop:{turn}-{column}")));
+        for (who, custom_id) in taken.chain(moves) {
+            self.press(duel, players[who], custom_id).await?;
+        }
+        Ok(())
+    }
+
+    /// The bot may only change its messages so many times a minute, so a turn can take long.
+    async fn press(&self, duel: MessageId, who: &Session, custom_id: String) -> Result<()> {
+        for _ in 0..PATIENCE * 6 {
+            let messages = self.messages(who).await?;
+            let board = messages.iter().find(|m| m.id == duel);
+            if board.is_some_and(|m| buttons(m).any(|b| b == custom_id)) {
+                let press = InteractRequest::Button {
+                    message_id: duel,
+                    custom_id,
+                };
+                let path = ["v1", "channels", &self.channel, "interactions"];
+                return who.send(Method::POST, &path, Some(&press)).await.map(drop);
+            }
+        }
+        anyhow::bail!("the duel has no button {custom_id}")
+    }
+}
+
+/// What the message's buttons are called.
+fn buttons(message: &MessageDto) -> impl Iterator<Item = &str> {
+    message.components.iter().filter_map(|c| match c {
+        ComponentDto::Button(button) => Some(button.custom_id.as_str()),
+        _ => None,
+    })
+}
+
+/// `who` uses a command of an app in a channel.
+async fn command(
+    who: &Session,
+    app: &InstallationDto,
+    channel: &str,
+    name: &str,
+    text: &str,
+) -> Result<()> {
+    let ask = InteractRequest::Command {
+        installation_id: app.id,
+        name: name.to_owned(),
+        text: text.to_owned(),
+        options: Vec::new(),
+        utc_offset_minutes: 0,
+    };
+    let path = ["v1", "channels", channel, "interactions"];
+    who.send(Method::POST, &path, Some(&ask)).await.map(drop)
+}
+
 /// What some of the workplace's people need, the oldest first.
 const REQUESTS: [(&str, &str); 4] = [
     ("wilma", "The lamp over my desk blinks when I count"),
@@ -139,18 +286,10 @@ pub async fn ask_the_front_desk(server: &str, story: &Story) -> Result<usize> {
     let page = ["v1", "channels", &channel, "panels", &app, "requests"];
     for (who, what) in REQUESTS {
         let me = api.login(who, &password(who)).await?;
-        let ask = InteractRequest::Command {
-            installation_id: desk.id,
-            name: "request".to_owned(),
-            text: what.to_owned(),
-            options: Vec::new(),
-            utc_offset_minutes: 0,
-        };
-        let path = ["v1", "channels", &channel, "interactions"];
         let mut there = false;
         for wait in 0..PATIENCE {
             if wait % 20 == 0 {
-                me.send(Method::POST, &path, Some(&ask)).await?;
+                command(&me, &desk, &channel, "request", what).await?;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
             let shown = owner.send(Method::GET, &page, None::<&()>).await?;

@@ -33,36 +33,30 @@ pub fn page(desk: &Desk, now: OffsetDateTime) -> PanelPage {
 }
 
 fn sums(desk: &Desk, now: OffsetDateTime) -> [Row; 2] {
-    let oldest = Row::new("oldest").title("The oldest has waited");
-    let oldest = match desk.longest_wait(now) {
-        None => oldest.value("Nobody waits").tone(RowTone::Good),
-        Some(wait) => oldest.value(in_words(wait)).tone(match wait {
-            _ if wait > TOO_LONG => RowTone::Bad,
-            _ if wait > LONG => RowTone::Warning,
-            _ => RowTone::Good,
-        }),
+    // The time itself: YAPP says how long ago that is, and keeps it right.
+    let oldest = match desk.oldest() {
+        None => Row::new("oldest")
+            .title("Waiting")
+            .value("Nobody")
+            .tone(RowTone::Good),
+        Some(since) => {
+            (Row::new("oldest").title("Waiting since").at(since)).tone(match now - since {
+                wait if wait > TOO_LONG => RowTone::Bad,
+                wait if wait > LONG => RowTone::Warning,
+                _ => RowTone::Good,
+            })
+        }
     };
     let done = Row::new("done").title("Done so far");
     [oldest, done.value(desk.done.to_string())]
 }
 
+/// Without its time, which would take half of a narrow row: the oldest stands first, and its
+/// time above them.
 fn row(request: &Request) -> Row {
     Row::new(request.number.to_string())
         .person(request.by)
         .title(&request.what)
-        .at(request.at)
-}
-
-/// Roughly: a page that changed every minute would tell nobody more.
-fn in_words(wait: Duration) -> String {
-    match (wait.whole_days(), wait.whole_hours(), wait.whole_minutes()) {
-        (0, 0, 0..5) => "a moment".to_owned(),
-        (0, 0, minutes) => format!("{} minutes", minutes / 5 * 5),
-        (0, 1, _) => "an hour".to_owned(),
-        (0, hours, _) => format!("{hours} hours"),
-        (1, ..) => "a day".to_owned(),
-        (days, ..) => format!("{days} days"),
-    }
 }
 
 #[cfg(test)]
@@ -90,18 +84,19 @@ mod tests {
     }
 
     #[test]
-    fn waits_are_said_roughly() {
-        let said = [2, 14, 59, 60, 190, 60 * 30, 60 * 72].map(Duration::minutes);
-        let said = said.map(in_words);
-        let expected = [
-            "a moment",
-            "10 minutes",
-            "55 minutes",
-            "an hour",
-            "3 hours",
-            "a day",
-            "3 days",
-        ];
-        assert_eq!(said, expected);
+    fn a_long_wait_stands_out() {
+        let noon = datetime!(2026-12-25 12:00 UTC);
+        let mut desk = Desk::default();
+        desk.ask("A key", UserId::new(), noon);
+        let looks = |minutes| {
+            let page = page(&desk, noon + Duration::minutes(minutes));
+            let page = format!("{page:?}");
+            [RowTone::Good, RowTone::Warning, RowTone::Bad]
+                .into_iter()
+                .find(|tone| page.contains(&format!("{tone:?}")))
+        };
+        assert_eq!(looks(59), Some(RowTone::Good));
+        assert_eq!(looks(61), Some(RowTone::Warning));
+        assert_eq!(looks(241), Some(RowTone::Bad));
     }
 }

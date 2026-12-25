@@ -2,20 +2,27 @@
 //! When a route the seed uses changes, this fails before the lab does.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::HashMap;
+
+use futures_util::{SinkExt as _, StreamExt as _};
 use sqlx::PgPool;
 use time::macros::offset;
 use time::{Duration, OffsetDateTime};
-use yapp_domain::{ChannelMedium, Role};
+use tokio_tungstenite::tungstenite::Message;
+use yapp_domain::{ChannelMedium, Role, Status};
 use yapp_lab::api::{Api, Session};
 use yapp_lab::seed::{Outcome, channel_named, community, password, seed};
 use yapp_lab::story::{Now, STORIES, Story};
 use yapp_protocol::channel_events::EventsResponse;
 use yapp_protocol::forum::ForumPageResponse;
+use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::http::{
     HistoryResponse, ListMembersResponse, ListWorkspacesResponse, MessageDto, WorkspaceDto,
 };
 use yapp_protocol::inbox::InboxResponse;
 use yapp_protocol::look::{BannerDto, IconDto};
+use yapp_protocol::soundboard::SoundListResponse;
+use yapp_protocol::version::PRESENCE;
 use yapp_protocol::welcome::WelcomeDto;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::testing::server_pool;
@@ -340,6 +347,37 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
     );
 }
 
+/// How those are shown whom mira sees, once the made-up people came in.
+async fn online(address: &str) -> Vec<Status> {
+    let dir = tempfile::tempdir().unwrap();
+    let live = yapp_lab::people::live(address, dir.path(), true);
+    let look = async {
+        let api = Api::new(address).unwrap();
+        let mira = api.login("mira", &password("mira")).await.unwrap();
+        let (gateway, hello) = mira.hello(&[PRESENCE]).unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(gateway).await.unwrap();
+        socket.send(Message::Text(hello.into())).await.unwrap();
+        let mut shown = HashMap::new();
+        while shown.len() < 10 {
+            let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let some = match serde_json::from_str(&text) {
+                Ok(ServerFrame::PresenceSnapshot { statuses }) => statuses,
+                Ok(ServerFrame::PresenceUpdated(one)) => vec![one],
+                _ => continue,
+            };
+            let others = some.into_iter().filter(|s| s.user_id != mira.user);
+            shown.extend(others.map(|s| (s.user_id, s.status)));
+        }
+        shown.into_values().collect()
+    };
+    tokio::select! {
+        ended = live => panic!("they left: {ended:?}"),
+        shown = tokio::time::timeout(std::time::Duration::from_secs(60), look) => shown.unwrap(),
+    }
+}
+
 /// The showcase's: one person owns all three, and each has a face of its own.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn three_places_with_one_owner_each_with_its_look(pool: PgPool) {
@@ -364,7 +402,18 @@ async fn three_places_with_one_owner_each_with_its_look(pool: PgPool) {
         let welcome: WelcomeDto = mira.get(&path).await.unwrap();
         assert_eq!(welcome.suggested.len(), 3);
         assert!(welcome.suggested.iter().all(|s| !s.to_do.is_empty()));
+        let path = ["v1", "workspaces", &place.id.to_string(), "sounds"];
+        let sounds: SoundListResponse = mira.get(&path).await.unwrap();
+        assert_eq!(sounds.sounds.len(), story.sounds.len());
+        assert!(!sounds.sounds.is_empty(), "nothing to play in a call");
+        assert!(place.soundboard, "and it's on");
     }
+    let shown = online(&address).await;
+    let busy = |status| shown.iter().filter(|s| **s == status).count();
+    // One away and one busy in each, and with mira about half of all of them.
+    assert_eq!(busy(Status::Idle), 3);
+    assert_eq!(busy(Status::DoNotDisturb), 3);
+    assert_eq!(busy(Status::Online), 4);
     let all: ListWorkspacesResponse = {
         let api = Api::new(&address).unwrap();
         let mira = api.login("mira", &password("mira")).await.unwrap();

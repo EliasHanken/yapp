@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 const read = (name) =>
   readFileSync(new URL(`../../../examples/lantern/${name}`, import.meta.url), "utf8");
-const names = "{ WORDS, TRIES, judge, dayOf, wordOf, known, Round, Memory }";
-const { WORDS, TRIES, judge, dayOf, wordOf, known, Round, Memory } = vm.runInThisContext(
+const names = "{ WORDS, TRIES, judge, dayOf, wordOf, result, known, Round, Memory }";
+const { WORDS, TRIES, judge, dayOf, wordOf, result, known, Round, Memory } = vm.runInThisContext(
   `(() => {${read("words.js")}\n${read("rules.js")}\nreturn ${names};})()`,
 );
 
@@ -44,6 +44,10 @@ const round = new Round("crane", morning);
 assert.equal(round.guess("cran"), false);
 for (let i = 0; i < TRIES; i += 1) assert.equal(round.guess("stone"), true);
 assert.deepEqual([round.over, round.found, round.guess("crane")], [true, false, false]);
+
+assert.equal(result(round), "Lantern 16 X/6");
+const quick = new Round("crane", morning, ["stone", "crane"]);
+assert.equal(result(quick), "Lantern 16 2/6");
 
 // What's kept comes back, the day's beside the practice one.
 const kept = new Map();

@@ -147,6 +147,7 @@ scripts/showcase.sh app tamsin         # a second person, to be in a call with
 scripts/showcase.sh break crash        # as the lab's: the game server dies (mend: well again)
 scripts/showcase.sh people off         # the made-up people stop talking (on: they go on)
 scripts/showcase.sh status             # what's running
+scripts/showcase.sh build              # only build; YAPP_BUILT=1 up then starts without cargo
 scripts/showcase.sh down               # stop; the next up goes on from there
 scripts/showcase.sh reset              # stop, and delete its database and files
 ```
@@ -158,8 +159,9 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   mission control, a workshop and a build line. mira owns all three.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   little machine in Docker; the others pretend, and say so in their descriptions.
-- **The people** talk now and then while an app is open, silently, and use the panels too: the
-  crew takes the other stations once you took one.
+- **The people** are there while an app is open, about half of each place. They talk now and
+  then, silently, and use the panels too: the crew takes the other stations once you took one.
+  For pictures without a window: `YAPP_SHOWCASE_PEOPLE=always scripts/showcase.sh people on`.
 - **Calls** go over a LiveKit of its own on this machine, with new keys each time. Use
   headphones: two windows on one computer hear each other.
 - **Games.** Lantern is ours. Others aren't in this repository: put each in a folder with its

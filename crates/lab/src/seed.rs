@@ -12,8 +12,8 @@ use reqwest::Method;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use yapp_domain::{
-    ChannelId, ChannelKind, ClientMessageId, MessageId, PollChoice, RemindBefore, Role, RoleId,
-    SectionId, Seq, WorkspaceId,
+    ChannelId, ChannelKind, ClientMessageId, MessageId, PollChoice, Presence, RemindBefore, Role,
+    RoleId, SectionId, Seq, WorkspaceId,
 };
 use yapp_protocol::channel_events::{
     EventInput, EventTimeDto, GoingRequest, InterestRequest, NewEvent,
@@ -23,13 +23,14 @@ use yapp_protocol::http::{
     CreateChannelRequest, CreateChannelResponse, CreateInviteRequest, CreateInviteResponse,
     CreateWorkspaceRequest, CreateWorkspaceResponse, FollowedThreadsResponse,
     ListWorkspacesResponse, MarkReadRequest, MessageDto, PostMessageRequest, RegisterRequest,
-    SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
+    SetPresenceRequest, SetRoleRequest, SetTopicRequest, UpdateProfileRequest, WorkspaceDto,
 };
 use yapp_protocol::inbox::{InboxResponse, SetInboxDoneRequest};
 use yapp_protocol::look::{BannerDto, IconDto, LookDto};
 use yapp_protocol::polls::NewPoll;
 use yapp_protocol::roles::{CreateRoleRequest, RoleDto};
 use yapp_protocol::sections::{PlaceChannelRequest, SectionDto, SectionNameRequest};
+use yapp_protocol::soundboard::SetSoundboardRequest;
 use yapp_protocol::welcome::SetWelcomeRequest;
 
 use crate::api::{Api, Session};
@@ -123,6 +124,7 @@ impl<'a> Town<'a> {
         town.give_roles().await?;
         town.make_channels(&workspace).await?;
         town.write_welcome().await?;
+        town.add_sounds().await?;
         Ok(town)
     }
 
@@ -138,6 +140,19 @@ impl<'a> Town<'a> {
         };
         let path = ["v1", "workspaces", &self.workspace, "welcome"];
         self.owner().put(&path, &req).await
+    }
+
+    async fn add_sounds(&self) -> Result<()> {
+        let path = ["v1", "workspaces", &self.workspace, "sounds"];
+        for sound in &self.story.sounds {
+            let label = [("name", &sound.name), ("emoji", &sound.emoji)];
+            (self.owner().upload(&path, &label, sound.bytes()?).await)
+                .with_context(|| format!("adding the sound {}", sound.name))?;
+        }
+        // Off until whoever runs a place wants it.
+        let path = ["v1", "workspaces", &self.workspace, "soundboard"];
+        let on = SetSoundboardRequest { enabled: true };
+        self.owner().put(&path, &on).await
     }
 
     fn owner(&self) -> &Session {
@@ -184,7 +199,14 @@ impl<'a> Town<'a> {
         };
         let path = ["v1", "account", "profile"];
         let me = self.person(&person.name);
-        me.send(Method::PATCH, &path, Some(&req)).await.map(drop)
+        me.send(Method::PATCH, &path, Some(&req)).await?;
+        if person.presence == Presence::Online {
+            return Ok(());
+        }
+        let req = SetPresenceRequest {
+            presence: person.presence,
+        };
+        me.put(&["v1", "account", "presence"], &req).await
     }
 
     async fn give_roles(&self) -> Result<()> {

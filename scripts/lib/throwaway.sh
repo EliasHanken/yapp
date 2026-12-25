@@ -7,7 +7,8 @@
 #   db       its database, in the dev Postgres container
 #   dir      its folder: logs, pid files, accounts, files people upload
 #
-# YAPP_PG_CONTAINER and YAPP_PG_PORT name another Postgres than the dev one.
+# YAPP_PG_CONTAINER and YAPP_PG_PORT name another Postgres than the dev one. With YAPP_BUILT=1
+# the programs that are there are used as they are, without asking cargo.
 
 # Said here once: a name forgotten above stops at this line.
 : "${name:?}" "${port:?}" "${db:?}" "${dir:?}"
@@ -18,6 +19,8 @@ cli=target/debug/yapp-cli
 export DATABASE_URL="postgres://yapp:yapp-dev-only@127.0.0.1:${YAPP_PG_PORT:-55532}/$db"
 
 fail() { echo "$name: $*" >&2; exit 1; }
+# What's being done now, for whoever waits.
+doing() { echo "$name: $*…"; }
 
 # What isn't a throwaway: the everyday server's port, and databases others use.
 [[ "$port" != 7171 ]] || fail "7171 is the everyday server's port"
@@ -54,12 +57,49 @@ start() {
   echo $! >"$dir/$as.pid"
 }
 
+# Build these programs, each the only one of the package it's named after.
+build() {
+  local program packages=() missing=0
+  for program in "$@"; do
+    packages+=(-p "$program")
+    [[ -x "target/debug/$program" ]] || missing=1
+  done
+  [[ -z "${YAPP_BUILT:-}" || "$missing" == 1 ]] || return 0
+  [[ "$missing" == 0 ]] || doing "building $*, which takes a few minutes the first time"
+  cargo build -q "${packages[@]}"
+}
+
+# After a restart of the computer the dev database is there, but stopped.
+start_postgres() {
+  docker info >/dev/null 2>&1 ||
+    fail "Docker isn't running. Start it, wait until it says it runs, and try again."
+  case "$(docker container inspect -f '{{.State.Running}}' "$pg" 2>/dev/null)" in
+    true) ;;
+    false)
+      doing "starting the database"
+      docker start "$pg" >/dev/null
+      ;;
+    *) fail "there's no $pg here: make the dev database first (docs/development.md)" ;;
+  esac
+  for _ in $(seq 120); do
+    ! docker exec "$pg" pg_isready -q -U yapp -h 127.0.0.1 || return 0
+    sleep 0.25
+  done
+  fail "the database didn't start (docker logs $pg)"
+}
+
+has_database() {
+  docker exec "$pg" psql -U yapp -d postgres -tAc \
+    "SELECT 1 FROM pg_database WHERE datname = '$db'" | grep -q 1
+}
+
 make_database() {
-  docker exec "$pg" psql -U yapp -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'" |
-    grep -q 1 || docker exec "$pg" createdb -U yapp "$db"
+  start_postgres
+  has_database || docker exec "$pg" createdb -U yapp "$db"
 }
 
 drop_database() {
+  start_postgres
   docker exec --env PGOPTIONS=--client-min-messages=warning "$pg" \
     dropdb -U yapp --if-exists --force "$db"
 }
@@ -82,9 +122,16 @@ start_server() {
 
 app_binary() {
   if [[ "$(uname)" == Darwin ]]; then
-    # A bundle, so macOS (and accessibility and screen-capture tools) see an app.
-    scripts/dev-app.sh --no-build >/dev/null
-    echo "target/debug/YAPP Dev.app/Contents/MacOS/yapp-gpui"
+    # A bundle, so macOS (and accessibility and screen-capture tools) see an app. Made again
+    # only for new programs: one may be open.
+    local bundled="target/debug/YAPP Dev.app/Contents/MacOS/yapp-gpui" program
+    for program in yapp-gpui yapp-term yapp-game; do
+      if [[ ! -f "$bundled" || "target/debug/$program" -nt "$bundled" ]]; then
+        scripts/dev-app.sh --no-build >/dev/null
+        break
+      fi
+    done
+    echo "$bundled"
   else
     echo "target/debug/yapp-gpui"
   fi
@@ -94,11 +141,13 @@ app_binary() {
 # folder, if it isn't the one their app has.
 sign_in() {
   local data="${2:-$dir/$1}"
-  [[ ! -d "$data" ]] || return 0
+  # It lasts a week.
+  [[ ! -d "$data" || -n "$(find "$data.signed-in" -mtime +5 2>/dev/null)" ]] || return 0
   YAPP_PASSWORD="password-$1-dev" "$cli" --server "$server" --data-dir "$data" login "$1" >/dev/null
   # As a first install notes it (install.sh), or the app takes the folder for an older
   # version's and opens What's new over everything.
   sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop-gpui/Cargo.toml >"$data/whats-new-seen"
+  touch "$data.signed-in"
 }
 
 # Open the desktop app, signed in as $1.
@@ -112,6 +161,8 @@ open_app() {
     grep -q "YAPP_MARK interactive" "$dir/app-$user.log" && break
     sleep 0.5
   done
+  [[ -n "$(running_pid "$dir/app-$user.pid" yapp-gpui)" ]] ||
+    fail "the app didn't stay open (log $dir/app-$user.log)"
   echo "$name: app open as $user (pid $(cat "$dir/app-$user.pid"), log $dir/app-$user.log)"
 }
 

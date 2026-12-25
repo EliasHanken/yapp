@@ -72,6 +72,15 @@ enum Cmd {
     People {
         /// The showcase's folder, with the pid files of its apps.
         dir: std::path::PathBuf,
+        /// Also while no app is open, for pictures without a window.
+        #[arg(long)]
+        always: bool,
+    },
+    /// Have some of the club play Game night's games, for its Scores.
+    Games {
+        /// As for `seed`: which day it is.
+        #[arg(long, default_value = "+0000", value_parser = offset, allow_hyphen_values = true)]
+        utc_offset: UtcOffset,
     },
     /// Ask the front desk for a few things, as the people of the workplace.
     Requests,
@@ -140,7 +149,14 @@ async fn main() -> Result<()> {
             let added = yapp_lab::bots::add_panels(&cli.server, &story, &app, &channel).await?;
             println!("#{channel}: {} on a tab", added.join(", "));
         }
-        Cmd::People { dir } => yapp_lab::people::live(&cli.server, &dir).await?,
+        Cmd::People { dir, always } => {
+            yapp_lab::people::live(&cli.server, &dir, always).await?;
+        }
+        Cmd::Games { utc_offset } => {
+            let today = Now::at(utc_offset).day(0);
+            let played = yapp_lab::bots::play_games(&cli.server, &story, today).await?;
+            println!("#mossgate: {played} games played");
+        }
         Cmd::Requests => {
             let asked = yapp_lab::bots::ask_the_front_desk(&cli.server, &story).await?;
             println!("#front-desk: {asked} requests");

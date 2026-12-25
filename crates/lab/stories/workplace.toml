@@ -47,6 +47,8 @@ role = "moderator"
 roles = ["Workshop"]
 colour = "amber"
 bio = "Workshop. Please don't move the small hammer."
+status = "Glue on both hands"
+presence = "do_not_disturb"
 
 [[people]]
 name = "anselm"
@@ -55,6 +57,7 @@ role = "member"
 colour = "green"
 bio = "Orders and shops."
 status = "On the road until four"
+presence = "idle"
 
 [[people]]
 name = "noor"
@@ -140,6 +143,11 @@ medium = "voice"
 name = "the-books"
 only = ["mira", "odette", "wilma"]
 topic = "Money talk"
+
+[[sounds]]
+name = "Front door"
+emoji = "🔔"
+file = "bell.ogg"
 
 [event]
 at = "-3 09:30"

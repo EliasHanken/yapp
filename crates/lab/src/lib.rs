@@ -9,11 +9,13 @@
 //!   weeks ago.
 //! - [`bots`]: bots and their panels, added the way an owner adds them.
 //! - [`people`]: what they go on doing in the showcase while somebody looks.
+//! - [`online`]: who of them is there meanwhile.
 //! - [`panels`]: made-up panels for the sandbox, to look at them in the app.
 
 pub mod api;
 pub mod backdate;
 pub mod bots;
+pub mod online;
 pub mod panels;
 pub mod people;
 pub mod seed;

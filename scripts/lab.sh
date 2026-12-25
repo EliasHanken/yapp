@@ -64,7 +64,8 @@ reset() {
 }
 
 up() {
-  cargo build -q -p yapp-server -p yapp-cli -p yapp-lab -p yapp-server-watch
+  start_postgres
+  build yapp-server yapp-cli yapp-lab yapp-server-watch
   # Seeded by halves is worse than not at all: start over.
   if [[ ! -f "$dir/seeded" ]]; then
     reset >/dev/null
@@ -109,7 +110,7 @@ case "${1:-}" in
     ;;
   app)
     [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: scripts/lab.sh up"
-    cargo build -q -p yapp-gpui
+    build yapp-gpui
     open_app "${2:-$(lab owner)}"
     ;;
   look)

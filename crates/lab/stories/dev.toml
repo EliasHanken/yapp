@@ -50,6 +50,7 @@ roles = ["Flight crew"]
 colour = "green"
 bio = "Weather. It's always the weather."
 status = "Looking at clouds"
+presence = "idle"
 
 [[people]]
 name = "teo"
@@ -65,6 +66,7 @@ role = "member"
 colour = "violet"
 bio = "Prints things. Prints them again."
 status = "Waiting for a nose cone"
+presence = "do_not_disturb"
 
 [[people]]
 name = "linnea"
@@ -120,6 +122,11 @@ topic = "No question is too small. Mark yours when it's answered."
 [[channels]]
 name = "late-shift"
 medium = "voice"
+
+[[sounds]]
+name = "Liftoff"
+emoji = "🚀"
+file = "liftoff.ogg"
 
 [event]
 at = "-4 18:00"

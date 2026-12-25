@@ -135,6 +135,17 @@ main {
   margin-top: 16px;
 }
 
+#tell {
+  margin-bottom: 20px;
+}
+
+#tell code {
+  display: block;
+  margin-top: 4px;
+  font-size: 18px;
+  user-select: all;
+}
+
 .buttons {
   display: flex;
   gap: 10px;

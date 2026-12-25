@@ -8,7 +8,7 @@ use serde::Deserialize;
 use time::macros::format_description;
 use time::{Date, Duration, OffsetDateTime, Time, UtcOffset};
 use yapp_domain::{
-    ChannelMedium, IconShape, ProfileColour, Role, RoleIcon, Switch, mentioned_names,
+    ChannelMedium, IconShape, Presence, ProfileColour, Role, RoleIcon, Switch, mentioned_names,
 };
 
 /// The story as it's shipped.
@@ -18,6 +18,17 @@ pub const STORIES: [(&str, &str); 3] = [
     ("club", STORY),
     ("workplace", include_str!("../stories/workplace.toml")),
     ("dev", include_str!("../stories/dev.toml")),
+];
+
+/// The sounds in `stories/sounds/`, made for this from sine waves and noise: a kettle that
+/// comes to the boil, a small bell struck twice, and an engine that lights.
+const SOUNDS: [(&str, &[u8]); 3] = [
+    ("kettle.ogg", include_bytes!("../stories/sounds/kettle.ogg")),
+    ("bell.ogg", include_bytes!("../stories/sounds/bell.ogg")),
+    (
+        "liftoff.ogg",
+        include_bytes!("../stories/sounds/liftoff.ogg"),
+    ),
 ];
 
 /// The latest a message of a past day may be, so it's always before the ones "35 min ago",
@@ -36,6 +47,8 @@ pub struct Story {
     pub channels: Vec<Channel>,
     pub event: Event,
     pub messages: Vec<Message>,
+    /// On its soundboard.
+    pub sounds: Vec<Sound>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -87,6 +100,9 @@ pub struct Person {
     pub colour: Option<ProfileColour>,
     pub bio: Option<String>,
     pub status: Option<String>,
+    /// What they chose to show while they're connected.
+    #[serde(default)]
+    pub presence: Presence,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +119,26 @@ pub struct OwnRole {
 pub struct Section {
     pub name: String,
     pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sound {
+    pub name: String,
+    pub emoji: String,
+    /// One of [`SOUNDS`].
+    pub file: String,
+}
+
+impl Sound {
+    /// What's in the file.
+    pub fn bytes(&self) -> Result<&'static [u8]> {
+        let mut all = SOUNDS.iter();
+        let found = all.find(|(name, _)| *name == self.file);
+        found
+            .map(|(_, bytes)| *bytes)
+            .with_context(|| format!("no sound {}", self.file))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

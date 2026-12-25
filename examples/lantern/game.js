@@ -53,6 +53,8 @@ function draw() {
     button.setAttribute("aria-label", best[letter] ? `${letter}, ${SAID[best[letter]]}` : letter);
     button.disabled = round.over;
   }
+  at("tell").hidden = !(daily && round.over);
+  if (daily && round.over) at("tell").querySelector("code").textContent = `/daily ${result(round)}`;
   at("try").hidden = round.over && daily;
   at("try").disabled = !round.over && typed.length < LENGTH;
   at("try").textContent = round.over ? "Another one" : "Try it";

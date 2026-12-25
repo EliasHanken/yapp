@@ -47,6 +47,16 @@ function wordOf(day, words) {
   return words[(day * step) % words.length];
 }
 
+/** The day before the first word. */
+const START = Date.UTC(2026, 11, 24) / 86_400_000;
+
+/** A day's round in one line, "Lantern 12 3/6", as people tell each other. `/daily` in a channel
+ *  with YAPP's Game night bot takes it, and Scores counts it. */
+function result(round) {
+  const tries = round.found ? round.guesses.length : "X";
+  return `Lantern ${round.day - START} ${tries}/${TRIES}`;
+}
+
 /** What's known of each letter after these guesses: the best mark it had. */
 function known(guesses, word) {
   const best = {};

@@ -60,6 +60,7 @@ on_machine() { docker exec "$machine" /opt/mossgate/mossgate "$@"; }
 # it has no rights, little memory, and what it writes is gone when it stops.
 start_machine() {
   ! machine_runs || return 0
+  docker rm --force "$machine" >/dev/null 2>&1 || true
   docker image inspect "$image" >/dev/null 2>&1 ||
     fail "there's no $image here: start the dev database first (docs/development.md)"
   rm -rf "$dir/machine"

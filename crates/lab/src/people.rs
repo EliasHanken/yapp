@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, ensure};
 use reqwest::Method;
@@ -21,8 +21,9 @@ use yapp_protocol::panels::{PanelAnswer, PanelRow, PanelsResponse};
 use yapp_protocol::widgets::WidgetNode;
 
 use crate::api::{Api, Session};
-use crate::bots::{at_home, installation};
-use crate::seed::{channel_named, password, words};
+use crate::bots::installation;
+use crate::online::Online;
+use crate::seed::{channel_named, community, password, words};
 use crate::story::{STORIES, Story};
 
 const SMALL_TALK: &str = include_str!("../stories/small-talk.toml");
@@ -30,6 +31,9 @@ const SMALL_TALK: &str = include_str!("../stories/small-talk.toml");
 const BEAT: Duration = Duration::from_secs(5);
 /// Between two things somebody says or does in the chat: from so many beats to so many.
 const QUIET_BEATS: (usize, usize) = (4, 9);
+/// How often somebody else comes by, in beats: every five minutes.
+const NEXT_BEATS: usize = 60;
+const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -242,11 +246,29 @@ impl People {
         }
         Ok(&self.signed_in[name])
     }
+
+    /// Whoever should be online is, and nobody else.
+    async fn show(&mut self, online: &mut Online) -> Result<()> {
+        online.leave();
+        for name in online.missing() {
+            let who = self.get(&name).await?.clone();
+            online.connect(name, &who)?;
+        }
+        Ok(())
+    }
 }
 
-/// Live in the places on `server`, until stopped, for as long as an app of `dir` is open.
-/// Which lines were said is kept in `dir`.
-pub async fn live(server: &str, dir: &Path) -> Result<()> {
+/// Live in the places on `server`, until stopped, for as long as an app of `dir` is open, or
+/// `always`. Which lines were said is kept in `dir`.
+pub async fn live(server: &str, dir: &Path, always: bool) -> Result<()> {
+    loop {
+        a_day(server, dir, always).await?;
+    }
+}
+
+/// [`live`] until everyone's sign-in is a day old: it lasts a week, and this may run longer.
+async fn a_day(server: &str, dir: &Path, always: bool) -> Result<()> {
+    let began = SystemTime::now();
     let mut people = People {
         api: Api::new(server)?,
         signed_in: HashMap::new(),
@@ -267,29 +289,47 @@ pub async fn live(server: &str, dir: &Path) -> Result<()> {
     let mut first_lines: HashMap<usize, MessageId> = HashMap::new();
     let mut watched = Vec::new();
     for habit in &HABITS {
-        match watch(server, &mut people, habit).await {
+        match watch(&mut people, habit).await {
             Ok(panel) => watched.push(panel),
             // A bot that isn't there: the others are.
             Err(e) => println!("people: nobody uses {}: {e:#}", habit.app),
         }
     }
 
+    let stories: Vec<Story> = (STORIES.iter())
+        .map(|(name, _)| Story::called(name))
+        .collect::<Result<_>>()?;
+    let mut online = Online::new(&stories);
+
     let mut quiet = pause(said);
-    loop {
+    for beat in 1.. {
         tokio::time::sleep(BEAT).await;
-        if !somebody_looks(dir) {
+        // Not by an Instant, which may stand still while the computer sleeps.
+        if began.elapsed().is_ok_and(|gone| gone > A_DAY) {
+            break;
+        }
+        if !always && !somebody_looks(dir) {
+            online.everyone_leaves();
             continue;
         }
+        if beat % NEXT_BEATS == 0 {
+            online.comes_by(beat / NEXT_BEATS);
+        }
         for panel in &mut watched {
-            if let Err(e) = panel.look().await {
-                println!("people: {}: {e:#}", panel.habit.app);
+            match panel.look().await {
+                Ok(pressed) => pressed.iter().for_each(|who| online.comes(who)),
+                Err(e) => println!("people: {}: {e:#}", panel.habit.app),
             }
         }
         quiet = quiet.saturating_sub(1);
-        if quiet > 0 {
-            continue;
+        let next = steps.get(said).filter(|_| quiet == 0);
+        if let Some((_, who, _)) = next {
+            online.comes(who);
         }
-        let Some((scene, who, does)) = steps.get(said) else {
+        if let Err(e) = people.show(&mut online).await {
+            println!("people: {e:#}");
+        }
+        let Some((scene, who, does)) = next else {
             continue;
         };
         let story = &scenes[*scene];
@@ -304,6 +344,8 @@ pub async fn live(server: &str, dir: &Path) -> Result<()> {
         quiet = pause(said);
         std::fs::write(&kept, said.to_string())?;
     }
+    online.everyone_leaves();
+    Ok(())
 }
 
 /// How many beats pass before thing number `n`: uneven, and the same every time.
@@ -362,10 +404,12 @@ async fn step(
     }
 }
 
-async fn watch(server: &str, people: &mut People, habit: &'static Habit) -> Result<Watched> {
+async fn watch(people: &mut People, habit: &'static Habit) -> Result<Watched> {
     let story = STORIES.iter().find(|(name, _)| *name == habit.story);
     let story = Story::called(story.context("no such story")?.0)?;
-    let (owner, community) = at_home(server, &story).await?;
+    let owner = people.get(&story.owner().name).await?.clone();
+    let community = community(&owner, &story).await?;
+    let community = community.context("the place isn't there")?.id.to_string();
     let installed: InstallationDto = installation(&owner, &community, habit.app).await?;
     let channel = channel_named(&owner, &story, habit.channel).await?;
     let path = ["v1", "channels", &channel.to_string(), "panels"];
@@ -388,13 +432,13 @@ async fn watch(server: &str, people: &mut People, habit: &'static Habit) -> Resu
 }
 
 impl Watched {
-    /// Look at the panel, and press what there's to press.
-    async fn look(&mut self) -> Result<()> {
+    /// Look at the panel, and press what there's to press. Answers who did.
+    async fn look(&mut self) -> Result<Option<&'static str>> {
         let (channel, app) = (self.channel.to_string(), self.installed.to_string());
         let me = &self.people[0];
         let path = ["v1", "channels", &channel, "panels", &app, &self.panel];
         let PanelAnswer::Page { content, .. } = me.get(&path).await? else {
-            return Ok(());
+            return Ok(None);
         };
         let rows: Vec<PanelRow> = (content.into_iter())
             .filter_map(|block| match block {
@@ -420,7 +464,7 @@ impl Watched {
             since: self.changed.elapsed(),
         };
         let Some(press) = (self.habit.next)(&seen) else {
-            return Ok(());
+            return Ok(None);
         };
         let ask = InteractRequest::WidgetButton {
             installation_id: self.installed,
@@ -430,7 +474,8 @@ impl Watched {
         };
         let path = ["v1", "channels", &channel, "interactions"];
         let who = &self.people[press.by];
-        who.send(Method::POST, &path, Some(&ask)).await.map(drop)
+        who.send(Method::POST, &path, Some(&ask)).await?;
+        Ok(self.habit.people.get(press.by).copied())
     }
 }
 

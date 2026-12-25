@@ -1,7 +1,7 @@
 //! The list: what people need, who's on it, and how long the oldest has waited.
 
 use serde::{Deserialize, Serialize};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use yapp_bot::types::UserId;
 
 /// The most that can be open at once: more wouldn't fit on a page.
@@ -93,10 +93,9 @@ impl Desk {
         taken.filter_map(|r| r.taken.map(|who| (r, who)))
     }
 
-    /// How long the oldest has waited for somebody.
-    pub fn longest_wait(&self, now: OffsetDateTime) -> Option<Duration> {
-        let oldest = self.waiting().map(|r| r.at).min()?;
-        Some((now - oldest).max(Duration::ZERO))
+    /// Since when the oldest has waited for somebody.
+    pub fn oldest(&self) -> Option<OffsetDateTime> {
+        self.waiting().map(|r| r.at).min()
     }
 }
 
@@ -112,6 +111,7 @@ fn short(what: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use time::Duration;
     use time::macros::datetime;
 
     use super::*;
@@ -136,13 +136,12 @@ mod tests {
     fn only_those_nobody_took_still_wait() {
         let who = UserId::new();
         let mut desk = Desk::default();
-        assert_eq!(desk.longest_wait(NOON), None);
+        assert_eq!(desk.oldest(), None);
         desk.ask("Old", who, NOON);
         desk.ask("New", who, NOON + Duration::hours(2));
-        let later = NOON + Duration::hours(3);
-        assert_eq!(desk.longest_wait(later), Some(Duration::hours(3)));
+        assert_eq!(desk.oldest(), Some(NOON));
         desk.press("1", who);
-        assert_eq!(desk.longest_wait(later), Some(Duration::hours(1)));
+        assert_eq!(desk.oldest(), Some(NOON + Duration::hours(2)));
     }
 
     #[test]

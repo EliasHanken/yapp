@@ -7,6 +7,8 @@
 # Usage:
 #   scripts/showcase.sh                    up, then app
 #   scripts/showcase.sh up                 build and start all of it; the first time, seed
+#   scripts/showcase.sh build              only build all of it, the app too: with YAPP_BUILT=1
+#                                          the others then start without cargo
 #   scripts/showcase.sh app [person]       open the app as mira (who owns all three places) or
 #                                          someone else, for a second person in a call
 #   scripts/showcase.sh look <steps> <folder> [person]
@@ -27,6 +29,11 @@
 # Settings (environment):
 #   YAPP_SHOWCASE_GAMES  a folder with web games to play, each in a folder of its own with its
 #                        yapp-game.toml (docs/self-hosting.md). None is in this repository.
+#   YAPP_BUILT=1         use the programs that are built, and build only what's missing
+#   YAPP_SHOWCASE_COMMAND  what you type to start this script, for what it tells people to
+#                        type (default scripts/showcase.sh)
+#   YAPP_SHOWCASE_PEOPLE=always  the made-up people are there without an app open too, for
+#                        pictures; read when they start (up, people on)
 #   YAPP_SHOWCASE_PORT   its server's port (default 7305); the machine's greenhouse answers
 #                        on the next one, and calls use the three after that
 #   YAPP_SHOWCASE_DB     its database (default yapp_showcase)
@@ -37,6 +44,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 name=showcase
+command="${YAPP_SHOWCASE_COMMAND:-scripts/showcase.sh}"
 port="${YAPP_SHOWCASE_PORT:-7305}"
 db="${YAPP_SHOWCASE_DB:-yapp_showcase}"
 dir="target/$db"
@@ -108,6 +116,7 @@ start_media() {
   docker image inspect "$livekit" >/dev/null 2>&1 ||
     fail "there's no $livekit here: docker pull it first (docs/running.md)"
   stop_media
+  docker rm --force "$media" >/dev/null 2>&1 || true
   media_key="showcase-$(openssl rand -hex 4)"
   media_secret="$(openssl rand -hex 32)"
   mkdir -p "$dir/media"
@@ -140,7 +149,7 @@ add_game() {
 # are none but our own, and the tour doesn't speak of them.
 add_games() {
   local about game
-  cp scripts/showcase/tour.toml "$dir/tour.toml"
+  sed "s|{showcase}|$command|" scripts/showcase/tour.toml >"$dir/tour.toml"
   # The server makes it with its first file, and there's none yet.
   mkdir -p "$dir/server-data/objects"
   add_game examples/lantern
@@ -159,8 +168,8 @@ add_games() {
 build_games() {
   if [[ "$(uname)" == Darwin ]] && (($(sw_vers -productVersion | cut -d . -f 1) >= 15)); then
     # By itself, as in scripts/dev-app.sh.
-    cargo build -q -p yapp-game
-    cargo build -q -p yapp-play
+    build yapp-game
+    build yapp-play
   else
     echo "$name: games need macOS 15 or later, so they're left out here"
   fi
@@ -171,7 +180,9 @@ build_games() {
 start_people() {
   [[ ! -f "$dir/people-off" ]] || return 0
   stop "$dir/people.pid" yapp-lab
-  start people target/debug/yapp-lab --server "$server" people "$dir"
+  local always=()
+  [[ "${YAPP_SHOWCASE_PEOPLE:-}" != always ]] || always=(--always)
+  start people target/debug/yapp-lab --server "$server" people ${always[@]+"${always[@]}"} "$dir"
 }
 
 people() {
@@ -208,20 +219,36 @@ reset() {
   rm -rf "$dir"
 }
 
-up() {
-  cargo build -q -p yapp-server -p yapp-cli -p yapp-lab -p yapp-server-watch \
-    -p yapp-tour -p yapp-mission-control -p yapp-workshop -p yapp-build-line -p yapp-front-desk
+build_servers() {
+  build yapp-server yapp-cli yapp-lab yapp-server-watch \
+    yapp-tour yapp-mission-control yapp-workshop yapp-build-line yapp-front-desk
   build_games
-  # Seeded by halves is worse than not at all: start over.
-  if [[ ! -f "$dir/seeded" ]]; then
+}
+
+build_app() { build yapp-gpui yapp-term; }
+
+build_all() {
+  build_servers
+  build_app
+  app_binary >/dev/null
+  echo "$name: built"
+}
+
+up() {
+  start_postgres
+  build_servers
+  # Seeded by halves, or without its database, is worse than not at all: start over.
+  if [[ ! -f "$dir/seeded" ]] || ! has_database; then
     reset >/dev/null
     mkdir -p "$dir"
   fi
   make_database
+  doing "starting calls and the server"
   start_media
   YAPP_MEDIA_URL="ws://127.0.0.1:$media_port" YAPP_MEDIA_API_URL="http://127.0.0.1:$media_port" \
     YAPP_MEDIA_API_KEY="$media_key" YAPP_MEDIA_API_SECRET="$media_secret" \
     start_server --bots-key-file "$dir/bots.key"
+  doing "starting the bots and the game server they watch"
   start_bots
   start_machine
   add_games
@@ -229,10 +256,14 @@ up() {
     start_watch
     start_examples
   else
+    doing "making the three places and their people, a minute or two, only this once"
     create_owner
     seed club dev workplace
     lab bots
     lab add-panels --app yapp.game-night --channel mossgate
+    # They play for a while: meanwhile the rest goes on.
+    lab games --utc-offset "$(date +%z)" &
+    local games=$!
     install_watch
     start_watch
     put_up mossgate
@@ -240,16 +271,20 @@ up() {
     install_examples
     start_examples
     lab --story workplace requests
+    wait "$games"
     touch "$dir/seeded"
   fi
   start_people
   status
-  echo "$name: open it with scripts/showcase.sh app"
+  echo "$name: open it with $command app"
 }
 
+is_seeded() { [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: $command up"; }
+
 app() {
-  [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: scripts/showcase.sh up"
-  cargo build -q -p yapp-gpui -p yapp-term
+  is_seeded
+  build_app
+  doing "opening YAPP"
   local box="$PWD/target/debug/yapp-play"
   if [[ -f "$box" ]]; then export YAPP_PLAY_BOX="$box"; fi
   open_app "${1:-$(lab owner)}"
@@ -278,21 +313,22 @@ case "${1:-}" in
     app
     ;;
   up | down | status) "$1" ;;
+  build) build_all ;;
   reset)
     reset
     echo "showcase: database $db and $dir deleted"
     ;;
   break | mend)
-    machine_runs || fail "the machine isn't running: scripts/showcase.sh up"
+    machine_runs || fail "the machine isn't running: $command up"
     on_machine "$@"
     ;;
   app) app "${2:-}" ;;
   people)
-    [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: scripts/showcase.sh up"
+    is_seeded
     people "${2:-}"
     ;;
   look)
-    [[ -f "$dir/seeded" ]] || fail "nothing is seeded yet: scripts/showcase.sh up"
+    is_seeded
     look "${2:-}" "${3:-}" "${4:-$(lab owner)}"
     ;;
   *)

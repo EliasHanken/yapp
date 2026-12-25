@@ -13,6 +13,9 @@ internet.
 | `game.js`, `index.html`, `style.css` | What you see. |
 | `yapp-game.toml` | Its name, its maker and its licence, for whoever runs the server. |
 
+At the end of a day's word it gives you a line for your channel, such as `/daily Lantern 12 3/6`.
+YAPP's Game night bot takes it and keeps the score. The game itself can't write to anybody.
+
 Open `index.html` in a browser to try it. Whoever runs a server adds it with
 `yapp-server admin games add examples/lantern` ([how](../../docs/self-hosting.md)).
 

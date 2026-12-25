@@ -89,6 +89,8 @@ pub struct Reading {
     pub second_stage: u64,
     /// It runs too hot, and somebody should throttle down.
     pub hot: bool,
+    /// Nobody did, and the engine is off for good.
+    pub gave_up: bool,
 }
 
 /// Why a press did nothing.
@@ -255,7 +257,10 @@ impl Flight {
         let (last, ..) = end(course);
         let seconds = now.saturating_duration_since(since).as_secs().min(last);
         let (height, speed) = at(course, seconds);
-        let burnt = |from: u64, to: u64| 100 - (seconds.clamp(from, to) - from) * 100 / (to - from);
+        let gave_up = !cooled && seconds >= TOO_HOT;
+        // What's in the tank then stays there.
+        let burning = if gave_up { TOO_HOT } else { seconds };
+        let burnt = |from: u64, to: u64| 100 - (burning.clamp(from, to) - from) * 100 / (to - from);
         Some(Reading {
             seconds,
             height,
@@ -264,6 +269,7 @@ impl Flight {
             first_stage: (seconds < FIRST_STAGE).then(|| burnt(0, FIRST_STAGE)),
             second_stage: burnt(FIRST_STAGE, SECOND_STAGE),
             hot: !cooled && (HOT..TOO_HOT).contains(&seconds),
+            gave_up,
         })
     }
 
@@ -273,7 +279,7 @@ impl Flight {
         let seconds = match self.phase {
             Phase::Counting { .. } => 2,
             Phase::Flying { .. } => match self.reading(now) {
-                Some(reading) if reading.second_stage == 0 => 5,
+                Some(reading) if reading.seconds >= SECOND_STAGE => 5,
                 _ => 3,
             },
             Phase::Asking | Phase::Landed(_) => return None,
@@ -386,6 +392,13 @@ mod tests {
         let mut flight = counting(start);
         let up = after(start, COUNT.as_secs());
         flight.go_on(up);
+        assert!(!flight.reading(after(up, 17)).unwrap().gave_up);
+        // From then on, also while it still climbs a little.
+        let (climbing, falling) = (after(up, 21), after(up, 30));
+        let climbing = flight.reading(climbing).unwrap();
+        assert!(climbing.gave_up && !climbing.falling && climbing.second_stage > 0);
+        let falling = flight.reading(falling).unwrap();
+        assert!(falling.gave_up && falling.falling);
         assert_eq!(flight.throttle_down(after(up, 18)), Err(No::NotNow));
         assert_eq!(flight.clear(), Err(No::NotNow));
         flight.go_on(after(up, 60));
@@ -398,15 +411,19 @@ mod tests {
     #[test]
     fn a_flight_fits_in_a_minutes_pages() {
         let start = Instant::now();
-        let mut flight = counting(start);
-        let mut now = start;
-        let mut pages = 1;
-        while let Some(wait) = flight.next_page(now) {
-            now += wait;
-            flight.go_on(now);
-            let _ = flight.throttle_down(now);
-            pages += 1;
+        for throttled in [true, false] {
+            let mut flight = counting(start);
+            let mut now = start;
+            let mut pages = 1;
+            while let Some(wait) = flight.next_page(now) {
+                now += wait;
+                flight.go_on(now);
+                if throttled {
+                    let _ = flight.throttle_down(now);
+                }
+                pages += 1;
+            }
+            assert!(pages <= 18, "{pages} pages in {:?}", now - start);
         }
-        assert!(pages <= 18, "{pages} pages in {:?}", now - start);
     }
 }

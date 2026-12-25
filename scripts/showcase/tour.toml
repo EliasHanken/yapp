@@ -1,8 +1,8 @@
 # What's on the showcase's Start here tab (scripts/showcase.sh, examples/tour). showcase.sh
-# adds the games it was given.
+# adds the games it was given, and puts what you type for it in place of {showcase}.
 
 title = "Welcome to the tour"
-text = "Three places, all of it made up. Try these in any order. The first two tick themselves."
+text = "Three made-up places to try things in."
 # The made-up people write too, and theirs don't count.
 by = ["mira"]
 
@@ -25,7 +25,7 @@ note = "Scores tab in #mossgate, Start a quiz"
 [[things]]
 id = "talk"
 title = "Join Campfire and say something"
-note = "scripts/showcase.sh app tamsin opens a second person"
+note = "{showcase} app tamsin opens a second person"
 
 [[things]]
 id = "sound"
@@ -34,7 +34,7 @@ title = "Play a sound in the call"
 [[things]]
 id = "break"
 title = "Break the game server, then save it"
-note = "scripts/showcase.sh break crash, watch #control-room, then mend"
+note = "{showcase} break crash, watch #control-room, then mend"
 
 [[things]]
 id = "launch"
@@ -54,4 +54,4 @@ note = "Vane & Crane, #front-desk, Requests tab"
 [[things]]
 id = "word"
 title = "Find today's word in Lantern"
-note = "Command K, then Play a game. It works in a call too."
+note = "Command K, then Play a game. Write the line it gives you in #mossgate."
