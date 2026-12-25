@@ -13304,6 +13304,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "url",
+ "yapp-bot",
  "yapp-domain",
  "yapp-protocol",
  "yapp-server",

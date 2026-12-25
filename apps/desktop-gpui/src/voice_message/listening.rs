@@ -598,7 +598,7 @@ impl Shell {
         let Some(heard) = self.voice_messages.listener.heard().cloned() else {
             return;
         };
-        if self.channel != Some(heard.channel) || self.page_open() {
+        if self.channel != Some(heard.channel) || self.chat_put_away() {
             self.select_channel(heard.channel, cx);
         }
         self.show_target(heard.channel, heard.target(), window, cx);

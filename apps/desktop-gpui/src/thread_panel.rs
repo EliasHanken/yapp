@@ -172,6 +172,7 @@ impl Shell {
         let (Some(channel), Some(root_id)) = (self.channel, root.id) else {
             return;
         };
+        self.leave_panel(cx);
         if self
             .thread
             .as_ref()
