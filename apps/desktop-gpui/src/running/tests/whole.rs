@@ -14,6 +14,7 @@ use crate::shell_fixture::{Opened, open, workspace};
 
 mod half_made;
 mod inside;
+mod keys_in_lists;
 mod look;
 mod secrets;
 mod sound_form;
