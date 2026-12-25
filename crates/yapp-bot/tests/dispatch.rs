@@ -169,3 +169,32 @@ async fn a_replayed_webhook_runs_once_and_a_failed_one_runs_again() {
     };
     assert_eq!(bot.handle_webhook(&verifier, &forged).await, 401);
 }
+
+#[tokio::test]
+async fn buttons_nobody_named_have_a_handler_of_their_own() {
+    let log = Log::default();
+    let others = Arc::clone(&log);
+    let bot = recording_bot(&log).other_buttons(move |i| {
+        others
+            .lock()
+            .unwrap()
+            .push(format!("other {}", i.custom_data()));
+        async { Ok(()) }
+    });
+    for name in [
+        "event_interaction_button",
+        "event_interaction_widget_button",
+    ] {
+        for route in ["vote", "wave"] {
+            let mut event = serde_json::to_value(golden(name)).unwrap();
+            let custom_id = &mut event["data"]["custom_id"];
+            assert!(custom_id.is_string());
+            *custom_id = format!("{route}:1").into();
+            bot.dispatch(serde_json::from_value(event).unwrap())
+                .await
+                .unwrap();
+        }
+    }
+    let log = log.lock().unwrap();
+    assert_eq!(*log, ["button 1", "other 1", "button 1", "other 1"]);
+}
