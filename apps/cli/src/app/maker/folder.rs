@@ -1,0 +1,161 @@
+//! `panel.toml`, which the maker's AI writes beside its program: what starts it, and how
+//! often.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use toml::{Table, Value};
+
+pub const FILE: &str = "panel.toml";
+const EXAMPLE: &str = "run = [\"python3\", \"panel.py\"]\nevery = \"1m\"";
+const DAY: u64 = 24 * 60 * 60;
+
+/// What `panel.toml` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Panel {
+    /// The program and what it's started with. Never through a shell.
+    pub run: Vec<String>,
+    /// How often it's asked for a page, besides presses.
+    pub every: Option<Duration>,
+}
+
+impl Panel {
+    pub fn in_folder(folder: &Path) -> Result<Panel> {
+        let path = folder.join(FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+                "There's no {FILE} in {}. Start this in your program's folder, or make one:\n\n{EXAMPLE}",
+                folder.display()
+            ),
+            Err(e) => return Err(e).with_context(|| format!("Can't read {}", path.display())),
+        };
+        Panel::parse(&text).with_context(|| format!("{} needs a change", path.display()))
+    }
+
+    fn parse(text: &str) -> Result<Panel> {
+        let mut table: Table = text
+            .trim_start_matches('\u{feff}')
+            .parse()
+            .map_err(|e: toml::de::Error| anyhow!("{e}"))?;
+        let run = table.remove("run");
+        let run = run.ok_or_else(|| anyhow!("It doesn't say what to start. Add:\n\n{EXAMPLE}"))?;
+        let every = table
+            .remove("every")
+            .map(|every| often(&every))
+            .transpose()?;
+        if table.contains_key("stays") {
+            bail!("`stays` isn't there yet: the program is started anew each time. Use `every`.");
+        }
+        if let Some(key) = table.keys().next() {
+            bail!("`{key}` isn't known here. There are `run` and `every`.");
+        }
+        Ok(Panel {
+            run: program(run)?,
+            every,
+        })
+    }
+}
+
+fn program(run: Value) -> Result<Vec<String>> {
+    let parts = match run {
+        Value::Array(parts) => parts,
+        Value::String(line) => {
+            let parts: Vec<_> = line.split_whitespace().map(|p| format!("{p:?}")).collect();
+            bail!(
+                "`run` is a list, one part each: run = [{}]",
+                parts.join(", ")
+            );
+        }
+        _ => bail!("`run` is a list: run = [\"python3\", \"panel.py\"]"),
+    };
+    let parts: Option<Vec<String>> = parts
+        .into_iter()
+        .map(|part| part.as_str().map(str::to_owned))
+        .collect();
+    match parts {
+        Some(parts) if parts.first().is_some_and(|first| !first.trim().is_empty()) => Ok(parts),
+        _ => bail!("`run` is a list of texts: run = [\"python3\", \"panel.py\"]"),
+    }
+}
+
+/// `"90s"`, `"1m"`, `"2h"` or `"1d"`.
+fn often(every: &Value) -> Result<Duration> {
+    let how = "`every` is a time from \"10s\" to \"1d\": \"30s\", \"5m\" or \"2h\"";
+    let text = every.as_str().ok_or_else(|| anyhow!("{how}"))?.trim();
+    let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+    let unit = match text[digits.len()..].trim() {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => DAY,
+        _ => bail!("{how}"),
+    };
+    let seconds = digits.parse::<u64>().ok().and_then(|n| n.checked_mul(unit));
+    match seconds {
+        Some(seconds @ 10..=DAY) => Ok(Duration::from_secs(seconds)),
+        _ => bail!("{how}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrong(text: &str) -> String {
+        Panel::parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn it_says_what_to_start_and_how_often() {
+        let panel = Panel::parse(EXAMPLE).unwrap();
+        assert_eq!(panel.run, ["python3", "panel.py"]);
+        assert_eq!(panel.every, Some(Duration::from_secs(60)));
+        let panel = Panel::parse("run = ['C:\\My panels\\go.exe']").unwrap();
+        assert_eq!(
+            (panel.run[0].as_str(), panel.every),
+            ("C:\\My panels\\go.exe", None)
+        );
+        for (every, seconds) in [("10s", 10), ("90 s", 90), ("2h", 7_200), ("1d", 86_400)] {
+            let panel = Panel::parse(&format!("run = ['x']\nevery = '{every}'")).unwrap();
+            assert_eq!(panel.every, Some(Duration::from_secs(seconds)), "{every}");
+        }
+    }
+
+    #[test]
+    fn whats_wrong_is_said_with_how_its_meant() {
+        assert!(wrong("").contains("what to start"));
+        let line = wrong("run = \"python3 panel.py\"");
+        assert!(line.contains(r#"run = ["python3", "panel.py"]"#), "{line}");
+        for run in ["[]", "3", "[1]", "['']"] {
+            assert!(
+                wrong(&format!("run = {run}")).contains("is a list"),
+                "{run}"
+            );
+        }
+        for every in [
+            "'9s'",
+            "'2d'",
+            "'1'",
+            "'m'",
+            "''",
+            "60",
+            "'é'",
+            "'99999999999999999999d'",
+        ] {
+            let said = wrong(&format!("run = ['x']\nevery = {every}"));
+            assert!(said.contains("from \"10s\" to \"1d\""), "{every}: {said}");
+        }
+        assert!(wrong("run = ['x']\nstays = true").contains("isn't there yet"));
+        assert!(wrong("run = ['x']\nevry = '1m'").contains("`evry` isn't known"));
+        assert!(wrong("run = [").contains("line 1"));
+    }
+
+    #[test]
+    fn a_folder_without_one_says_how_to_make_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let said = Panel::in_folder(folder.path()).unwrap_err().to_string();
+        assert!(said.contains("There's no panel.toml") && said.contains("run = ["));
+    }
+}

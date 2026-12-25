@@ -21,7 +21,6 @@
 pub mod caught;
 pub mod forwarder;
 pub mod passthrough;
-mod process;
 mod recent;
 pub mod replay;
 pub mod route;
@@ -52,9 +51,9 @@ use yapp_protocol::interactions::InteractionAction;
 use self::caught::{Place, Replays};
 use self::forwarder::{Forwarder, Listener};
 use self::passthrough::{Gateway, NotConnected, PassThrough};
-use self::process::{BotProcess, Interrupts};
 use self::replay::Command;
 use self::template::{Template, WEBHOOK_SECRET_ENV, WEBHOOK_SECRET_FILE_ENV, Webhook};
+use super::process::{BotProcess, Interrupts};
 use super::{install::MANIFEST, secrets};
 
 /// Where `app dev`'s own lines go: the terminal, or a test's list.

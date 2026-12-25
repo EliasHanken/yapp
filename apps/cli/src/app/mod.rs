@@ -6,11 +6,15 @@
 //!   only you can read ([`install`]).
 //! - `app dev` runs it against the server, whatever its language, with a line for each
 //!   API call and a prompt to replay events ([`dev`]).
+//! - `app check` and `app run` are for a panel that someone made with their own AI
+//!   ([`maker`]).
 //!
 //! No command takes a token or secret as an argument, and none prints one.
 
 pub mod dev;
 pub mod install;
+pub mod maker;
+mod process;
 pub mod scaffold;
 pub mod secrets;
 
@@ -64,5 +68,15 @@ pub enum AppCmd {
         /// The bot project (default: this folder).
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+    },
+    /// Run the panel in this folder once, without a server, and say what's wrong with its
+    /// page and what to do. Presses no button.
+    Check {
+        /// The folder with panel.toml (default: this one).
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// The same as JSON, for an AI that runs commands.
+        #[arg(long)]
+        json: bool,
     },
 }

@@ -1,4 +1,4 @@
-//! The bot's process, and stopping all of it.
+//! The process of a bot or of a panel's program, and stopping all of it.
 //!
 //! `cargo run` starts the bot as a child of its own, so killing the process `app dev`
 //! started could leave the bot running with its token. On Unix the bot is started in
@@ -12,7 +12,7 @@
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 /// How long the bot has to finish after `SIGTERM`.
 pub const GRACE: Duration = Duration::from_secs(3);
@@ -33,6 +33,12 @@ impl BotProcess {
         let child = cmd.spawn()?;
         let id = child.id();
         Ok(BotProcess { child, id })
+    }
+
+    /// Its input, output and errors, those that `cmd` made pipes of. Once.
+    pub fn pipes(&mut self) -> (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>) {
+        let child = &mut self.child;
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
     }
 
     /// Until it stops by itself; then whatever it left behind in its group goes too.

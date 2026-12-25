@@ -16,6 +16,7 @@ path = "src/main.rs"
 yapp-client-core = { path = "../../crates/client-core" }
 yapp-domain = { path = "../../crates/domain" }
 yapp-fixtures = { path = "../../crates/fixtures" }
+yapp-app-content = { path = "../../crates/app-content" }
 yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-bot = { path = "../../crates/yapp-bot" }
 yapp-protocol = { path = "../../crates/protocol" }
@@ -31,6 +32,8 @@ rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", features = ["formatting"] }
+# `panel.toml`. In the tree already, through yapp-app-manifest.
+toml = "1"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 url = "2"

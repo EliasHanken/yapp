@@ -614,6 +614,9 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         app::AppCmd::Dev { dir } => {
             return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
         }
+        app::AppCmd::Check { folder, json } => {
+            return Ok(app::maker::check::run(folder, *json).await);
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
