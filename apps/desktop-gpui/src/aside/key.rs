@@ -14,6 +14,7 @@
 use gpui::{Context, KeyUpEvent, Keystroke, KeystrokeEvent, Subscription, Window};
 use yapp_client_core::VoiceInput;
 
+use crate::push_to_talk::key_label;
 use crate::shell::Shell;
 
 /// What's holding it now.
@@ -52,6 +53,16 @@ const NEEDED: &[&str] = &[
 /// GPUI's names for a modifier that was pressed and let go of.
 const MODIFIERS: &[&str] = &["shift", "control", "alt", "platform", "function"];
 
+/// Whether `key` is called the same with Shift: A to Z, and those with a name, such as Space
+/// and F8. Any other is called by what it writes, "å" and then "Å", so that its release could
+/// be taken for another key's.
+fn keeps_its_name(key: &str) -> bool {
+    match key.len() {
+        1 => key.bytes().all(|b| b.is_ascii_lowercase()),
+        _ => (key.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+    }
+}
+
 /// Whether `keystroke` is `key`, pressed on its own (with Shift at most): a shortcut that
 /// contains it stays a shortcut.
 fn is_alone(keystroke: &Keystroke, key: Option<&str>) -> bool {
@@ -75,6 +86,26 @@ pub(super) fn listen(window: &Window, cx: &mut Context<Shell>) -> Subscription {
 }
 
 impl Shell {
+    /// The key to hold, if one is set whose release is always seen.
+    pub(super) fn aside_key(&self) -> Option<String> {
+        self.client.aside_key().filter(|key| keeps_its_name(key))
+    }
+
+    /// A key kept from before this was looked at, and which isn't sure: it goes, and that's
+    /// said.
+    pub(super) fn drop_a_key_that_isnt_sure(&mut self, cx: &mut Context<Self>) {
+        let kept = self.client.aside_key();
+        if let Some(key) = kept.filter(|key| !keeps_its_name(key)) {
+            let went = format!(
+                "{} no longer works for talking aside. With Shift it's another key, so letting \
+                 go could be missed. Set an F-key, or a letter from A to Z.",
+                key_label(&key)
+            );
+            self.set_aside_key(None, cx);
+            self.show_toast(went, None, cx);
+        }
+    }
+
     /// Whether the key was for talking aside: the one that's being set, or the one to hold.
     fn aside_key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         if self.aside.setting_key {
@@ -86,7 +117,7 @@ impl Shell {
         let settings = self.settings_panel();
         if settings.is_some_and(|panel| panel.read(cx).waits_for_talk_key())
             || self.client.talking_aside().is_none() && self.aside_wanted().is_empty()
-            || !is_alone(keystroke, self.client.aside_key().as_deref())
+            || !is_alone(keystroke, self.aside_key().as_deref())
         {
             return false;
         }
@@ -179,6 +210,13 @@ impl Shell {
         } else if NEEDED.contains(&key) || !is_alone(keystroke, Some(key)) {
             self.show_toast(
                 "The app needs that key. Press another, by itself.",
+                None,
+                cx,
+            );
+        } else if !keeps_its_name(key) {
+            self.show_toast(
+                "With Shift that's another key, so letting go of it could be missed. Press an \
+                 F-key, or a letter from A to Z.",
                 None,
                 cx,
             );

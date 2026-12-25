@@ -51,6 +51,8 @@ pub enum AsideAction {
 
 /// What the app keeps of your talking aside between draws.
 pub(crate) struct Asides {
+    /// The call it's in, as last looked at.
+    call: Option<ChannelId>,
     /// Those you talk aside to, to tell who went by themselves.
     known: Vec<UserId>,
     /// Whom you asked for last, while that has no answer: the next change is to these.
@@ -69,6 +71,7 @@ pub(crate) struct Asides {
 impl Asides {
     pub(crate) fn new(window: &Window, cx: &mut Context<Shell>) -> Self {
         Asides {
+            call: None,
             known: Vec::new(),
             asked: None,
             change: 0,
@@ -129,6 +132,7 @@ impl Shell {
         user: UserId,
         cx: &mut Context<Self>,
     ) {
+        self.drop_a_key_that_isnt_sure(cx);
         let mut to = self.aside_wanted();
         match action {
             AsideAction::TalkTo | AsideAction::Add => to.push(user),
@@ -191,12 +195,24 @@ impl Shell {
         cx.notify();
     }
 
+    /// You may be in another call than before: whom you chose, and what the chip held, was for
+    /// that one.
+    pub(crate) fn follow_aside_call(&mut self, cx: &mut Context<Self>) {
+        let now = self.client.voice_here();
+        let before = std::mem::replace(&mut self.aside.call, now);
+        if before.is_some() && before != now {
+            self.forget_asides();
+            self.chip_gone(cx);
+        }
+    }
+
     /// Whom you talk aside to changed, or how it stands with that
     /// ([`yapp_client_core::ClientEvent::AsideChanged`]). Whoever went without your doing is
     /// named: they left, turned it off, or can't be reached for another reason, which the
     /// server doesn't say.
     pub(crate) fn aside_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        self.follow_aside_call(cx);
         if self.client.voice_here().is_none() {
             // Leaving it needs no word about them.
             self.forget_asides();
@@ -210,6 +226,10 @@ impl Shell {
         let gone: Vec<String> = left.map(|one| self.aside_name(*one)).collect();
         if to.is_empty() && self.aside.asked.as_ref().is_some_and(Vec::is_empty) {
             self.aside.asked = None;
+        }
+        if to.is_empty() && self.aside.asked.is_none() {
+            // The chip goes, and with it the key that was waited for.
+            self.aside.setting_key = false;
         }
         if !gone.is_empty() {
             let went = format!("{} can't be reached aside any more", words::listed(&gone));

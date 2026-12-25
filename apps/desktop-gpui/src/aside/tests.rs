@@ -69,6 +69,13 @@ impl Call<'_> {
         self.sits(room, seats);
     }
 
+    /// The client says that you're in another room.
+    fn moved(&mut self) {
+        let news = yapp_client_core::ClientEvent::VoiceChanged;
+        self.o.shell(|s, _, cx| s.on_event(Some(news), cx));
+        self.follows();
+    }
+
     fn sits(&mut self, room: ChannelId, mut seats: Vec<VoiceStateDto>) {
         self.o.shell(|s, _, cx| {
             seats.push(seat(s.client.user_id(), room));
@@ -509,6 +516,19 @@ fn a_key_is_set_by_pressing_it(cx: &mut TestAppContext) {
     };
     let key = |c: &mut Call<'_>| c.o.shell(|s, _, _| s.client.aside_key());
     asks(&mut c, "Set a key");
+    let sure = c
+        .says()
+        .iter()
+        .any(|line| line.contains("An F-key is the sure choice"));
+    assert!(sure, "an input method can take a letter");
+    // Whose names change with Shift: their release could be missed.
+    for renamed in ["å", "1", ";"] {
+        c.o.cx.simulate_keystrokes(renamed);
+        c.follows();
+        assert_eq!(key(&mut c), None, "{renamed}");
+        let said = c.toast().expect("says why not");
+        assert!(said.contains("With Shift"), "{renamed}: {said}");
+    }
     // Those the app can't be used without, by keyboard alone.
     for needed in ["enter", "tab", "up", "cmd-b"] {
         c.o.cx.simulate_keystrokes(needed);
@@ -532,6 +552,81 @@ fn a_key_is_set_by_pressing_it(cx: &mut TestAppContext) {
     c.o.cx.simulate_keystrokes("shift-f10");
     choose(&mut c.o, "Clear the key");
     assert!(c.o.until(|s| s.client.aside_key().is_none()));
+}
+
+/// With Shift "å" comes up as "Å", and "1" as another sign still: what's held by such a key
+/// could go on after you let go. One kept from before goes, and that's said.
+#[gpui::test]
+fn a_key_that_shift_renames_holds_nothing(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.sets_key(Some("å"));
+    c.picks("Bo", "Talk aside to Bo");
+    c.o.cx.simulate_keystrokes("å");
+    c.o.comes_up("Å");
+    assert!(!c.is_held(), "nothing goes on being held");
+    assert!(c.o.until(|s| s.client.aside_key().is_none()), "it goes");
+    let said = c.toast().expect("said");
+    assert!(
+        said.starts_with("Å ") && said.contains("With Shift"),
+        "{said}"
+    );
+}
+
+#[gpui::test]
+fn a_letter_holds_with_shift_down_and_lets_go_whatever_shift_does(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.with_key("a");
+    for (down, up) in [("shift-a", "a"), ("a", "shift-a"), ("shift-a", "shift-a")] {
+        c.o.cx.simulate_keystrokes(down);
+        assert!(c.is_held(), "{down}");
+        c.o.comes_up(up);
+        assert!(!c.is_held(), "{down}, then {up}");
+    }
+}
+
+/// The last one you chose goes by themselves while a key is waited for: the chip goes, and
+/// the next key is one like any other.
+#[gpui::test]
+fn no_key_is_waited_for_once_nobody_is_chosen(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    c.o.tab_to("Set a key");
+    c.o.press("enter");
+    c.o.shell(|s, _, _| s.client.pretend_talking_aside(None));
+    c.follows();
+    c.o.press("f7");
+    c.follows();
+    assert_eq!(c.o.shell(|s, _, _| s.client.aside_key()), None);
+}
+
+/// Straight from one room to another: what Enter or the mouse held in the first isn't held
+/// in the second, also with nobody left of those you chose.
+#[gpui::test]
+fn held_as_you_move_to_another_room_it_is_let_go_of(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    for (how, hold) in &WAYS[1..] {
+        for all_went in [false, true] {
+            c.join(c.rooms[0], &["Bo", "Eve"]);
+            c.moved();
+            c.picks("Bo", "Talk aside to Bo");
+            hold(&mut c);
+            assert!(c.is_held(), "{how}");
+            if all_went {
+                c.o.shell(|s, _, _| {
+                    let yours = s.client.talking_aside().expect("held");
+                    let to = Vec::new();
+                    let nobody = TalkingAside { to, ..yours };
+                    s.client.pretend_talking_aside(Some(nobody));
+                });
+                c.follows();
+            }
+            c.join(c.rooms[1], &["Bo", "Eve"]);
+            c.moved();
+            assert!(!c.call.holds_aside(), "{how}, all went {all_went}");
+            c.o.shell(|s, _, cx| s.end_aside(cx));
+            c.follows();
+        }
+    }
 }
 
 #[gpui::test]

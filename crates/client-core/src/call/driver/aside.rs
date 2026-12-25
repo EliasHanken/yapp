@@ -334,8 +334,9 @@ impl GoingAside {
                     self.to_end = self.chosen.is_none();
                     self.forgot();
                 }
-                self.not_those_you_took_off(&to);
-                self.replies.push((reply, Err(AsideError::of(e))));
+                let why = AsideError::of(e);
+                self.not_those_you_took_off(&to, &why);
+                self.replies.push((reply, Err(why)));
             }
             (Ask::Choose(to, None), Err(e)) => self.not_again(to, e, later.is_some()),
             // Never refused but for a reason to do without.
@@ -363,17 +364,20 @@ impl GoingAside {
         }
     }
 
-    /// You asked for `to` and got a no. Whom you had chosen before stands, but for those you
-    /// wanted off: the server still has them, and is asked again once that shows
-    /// ([`Self::seat_says`]).
-    fn not_those_you_took_off(&mut self, to: &BTreeSet<UserId>) {
+    /// You asked for `to` and got a no: `why`. Whom you had chosen before stands, but for
+    /// those you wanted off: the server still has them, and is asked again once that shows
+    /// ([`Self::seat_says`]). With nobody left it's over.
+    fn not_those_you_took_off(&mut self, to: &BTreeSet<UserId>, why: &AsideError) {
         let Some(chosen) = &mut self.chosen else {
             return;
         };
-        let stay: BTreeSet<UserId> = chosen.to.intersection(to).copied().collect();
-        // For others altogether, those from before are still the ones.
-        if !stay.is_empty() {
-            chosen.to = stay;
+        chosen.to.retain(|who| to.contains(who));
+        if chosen.to.is_empty() {
+            self.over();
+            self.to_end = true;
+            if self.held {
+                self.refused = Some(why.to_string());
+            }
         }
     }
 
@@ -757,6 +761,29 @@ mod tests {
             assert!(!aside.may_talk());
             aside.sits_with(&place("first"), &people(&[bo, eve]));
             assert!(matches!(aside.ask(), Some(Ask::Choose(to, None)) if to == people(&[eve])));
+        }
+    }
+
+    /// You added someone and took off whom you had: refused, there's nobody you want left.
+    #[tokio::test(start_paused = true)]
+    async fn with_nobody_left_that_you_want_a_no_ends_it() {
+        let (bo, eve) = (UserId::new(), UserId::new());
+        for no in [
+            no(409, ErrorCode::AsideUnreachable, Some(eve)),
+            no(500, ErrorCode::Internal, None),
+        ] {
+            let mut aside = GoingAside::new();
+            chosen(&mut aside, &[bo]);
+            aside.seat_says(Some(people(&[bo])));
+            aside.held = true;
+            let (reply, mut answer) = oneshot::channel();
+            aside.answered(Ask::Choose(people(&[eve]), Some(reply)), Err(no), None);
+            assert!(aside.chosen.is_none(), "bo was taken off");
+            assert!(aside.refused.is_some(), "and you see why nobody hears you");
+            aside.tell_who_asked();
+            assert!(matches!(answer.try_recv(), Ok(Err(_))));
+            aside.told = Some(false);
+            assert!(matches!(aside.ask(), Some(Ask::End)), "the server is told");
         }
     }
 

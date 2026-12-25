@@ -36,7 +36,8 @@ enum ChipAction {
 }
 
 /// While the next key pressed becomes the one to hold.
-const PRESS_A_KEY: &str = "Press a key… (Escape cancels)";
+const PRESS_A_KEY: &str = "Press a key… (Escape cancels). An F-key is the sure choice: \
+     an input method can take a letter while you write.";
 
 impl Shell {
     /// Before each draw: a closed menu gives the keys back.
@@ -115,7 +116,7 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let names: Vec<String> = yours.to.iter().map(|one| self.aside_name(*one)).collect();
-        let key = self.client.aside_key().map(|key| key_label(&key));
+        let key = self.aside_key().map(|key| key_label(&key));
         let holding = Holding {
             key: key.as_deref(),
             locked: self.aside.holds.is_locked(),

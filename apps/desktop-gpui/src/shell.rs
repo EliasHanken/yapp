@@ -1026,6 +1026,9 @@ impl Shell {
             return;
         }
         self.follow_connecting(cx);
+        if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
+            self.follow_aside_call(cx);
+        }
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
