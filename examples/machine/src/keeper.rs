@@ -12,6 +12,7 @@ use yapp_bot::types::UserId;
 use yapp_bot::{Bot, Client, Interaction, Message, Panel, PanelPage};
 
 use crate::action::{Action, Answer, BUTTON};
+use crate::log::Log;
 use crate::settings::Settings;
 use crate::state::{Doing, Id, State, What};
 use crate::watch::{News, Sign, Watch};
@@ -27,6 +28,9 @@ const FRESH: Duration = Duration::from_secs(5 * 60);
 const WHO: Duration = Duration::from_secs(10 * 60);
 /// How far back to read a log for why something went wrong.
 const LINES: u16 = 200;
+/// A log on the page is read again this often at most. The server takes 20 new pages a minute,
+/// and what somebody presses needs some of them.
+const FOLLOWS: Duration = Duration::from_secs(5);
 
 /// What's this bot's own.
 #[derive(Clone, Copy)]
@@ -35,6 +39,9 @@ pub struct About {
     pub panel: &'static str,
     /// What to look for in a log, the likeliest first.
     pub signs: &'static [Sign],
+    /// How many of the newest lines of each program's logs the page shows ([`View::logs`]):
+    /// 0 for a page without logs.
+    pub log_lines: u16,
     pub page: fn(&View) -> PanelPage,
 }
 
@@ -47,6 +54,8 @@ pub struct View {
     pub watch: Watch<UserId>,
     /// Those of [`Settings::admins`] who are here.
     pub admins: Vec<UserId>,
+    /// The end of each log the page shows ([`About::log_lines`]), as it was a moment ago.
+    pub logs: Vec<Log>,
 }
 
 struct Keeper {
@@ -54,11 +63,18 @@ struct Keeper {
     machine: Machine,
     about: About,
     now: Mutex<View>,
+    /// When the logs for the page were read last.
+    logs_read: Mutex<Option<Instant>>,
     /// Something was begun: look again right away.
     begun: Notify,
 }
 
 impl View {
+    /// The end of the log `id`, if the page shows it and it could be read.
+    pub fn log(&self, id: &Id) -> Option<&Log> {
+        self.logs.iter().find(|log| log.id == *id)
+    }
+
     /// Somebody had this begun.
     fn began(&mut self, program: &Id, who: UserId, doing: &Doing) {
         self.watch.did(program, who, doing);
@@ -82,7 +98,9 @@ pub async fn bot(client: Client, settings: Settings, about: About) -> Result<Bot
             state: None,
             watch,
             admins: Vec::new(),
+            logs: Vec::new(),
         }),
+        logs_read: Mutex::new(None),
         begun: Notify::new(),
     });
     keeper.find_admins().await?;
@@ -157,6 +175,13 @@ impl Keeper {
             explained |= self.explain(id).await;
         }
         changed |= explained;
+        // With what's new, so that the page that says it's down ends with why.
+        if self.logs_are_due(changed) {
+            let logs = self.logs().await;
+            let mut now = self.now();
+            changed |= now.logs != logs;
+            now.logs = logs;
+        }
         if explained || !news.is_empty() {
             // First, so that after a restart it isn't news again.
             self.remember().await;
@@ -167,6 +192,45 @@ impl Keeper {
         for new in &news {
             self.say(new).await;
         }
+    }
+
+    /// Whether to read the logs for the page now: there's something new to show with them, or
+    /// they were read long enough ago.
+    fn logs_are_due(&self, news: bool) -> bool {
+        if self.about.log_lines == 0 {
+            return false;
+        }
+        let mut read = self.logs_read.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = news || read.is_none_or(|read| read.elapsed() >= FOLLOWS);
+        if due {
+            *read = Some(Instant::now());
+        }
+        due
+    }
+
+    /// The end of each log of the programs this is about, for the page. One that can't be read
+    /// now stays as it was.
+    ///
+    /// THE LIVE LINES GO HERE. Once YAPP can follow lines while somebody looks, the page's
+    /// sheets say that they're live, [`Machine::follow`] feeds them, and this goes.
+    async fn logs(&self) -> Vec<Log> {
+        let ids: Vec<Id> = {
+            let now = self.now();
+            let programs = now.settings.programs.iter();
+            let programs = programs.filter_map(|id| now.state.as_ref()?.program(id));
+            programs.flat_map(|program| program.logs.clone()).collect()
+        };
+        let mut logs = Vec::with_capacity(ids.len());
+        for id in ids {
+            match self.machine.log(&id, self.about.log_lines).await {
+                Ok(lines) => logs.push(Log { id, lines }),
+                Err(e) => {
+                    tracing::warn!(log = %id, "couldn't read it for the page: {e:#}");
+                    logs.extend(self.now().log(&id).cloned());
+                }
+            }
+        }
+        logs
     }
 
     /// Whether its log says why it went wrong.
@@ -309,6 +373,7 @@ mod tests {
             state: Some(serde_json::from_value(state).unwrap()),
             watch: Watch::default(),
             admins: Vec::new(),
+            logs: Vec::new(),
         };
         let game: Id = "game".parse().unwrap();
         let doing = json!({"what": "restart", "since": "2026-12-25T12:00:01Z"});

@@ -1,16 +1,20 @@
-//! What the panel shows. Three places wait for parts that YAPP doesn't have yet, each marked:
-//! LINES GO HERE, THE CHART GOES HERE and THE MOVING BAR GOES HERE.
+//! What the panel shows. Two places wait for parts that YAPP doesn't have yet, each marked:
+//! THE CHART GOES HERE and THE MOVING BAR GOES HERE.
 
-use yapp_bot::types::{RowIcon, RowTone, UserId};
-use yapp_bot::{PanelPage, Row};
+use yapp_bot::types::{Ink, LineMark, RowIcon, RowTone, UserId};
+use yapp_bot::{PanelPage, Row, Sheet};
 use yapp_machine::Action;
 use yapp_machine::keeper::View;
+use yapp_machine::log::Log;
 use yapp_machine::parts::{self, percent, size};
 use yapp_machine::state::{Condition, Program, State, What};
 use yapp_machine::watch::Trouble;
 
 /// From here on it's nearly full.
 const NEARLY_FULL: u64 = 90;
+/// How many of each log's newest lines are on the page: as many as YAPP shows at once, so the
+/// newest is in sight without scrolling.
+pub const LOG_LINES: u16 = 14;
 
 pub fn page(view: &View) -> PanelPage {
     let Some(state) = &view.state else {
@@ -31,6 +35,7 @@ pub fn page(view: &View) -> PanelPage {
             page = whats_wrong(page, program, trouble);
         }
     }
+    page = page.lines(logs(view, &programs));
     for program in programs.iter().filter(|program| open(program).is_none()) {
         page = deploy(page, program);
     }
@@ -111,7 +116,7 @@ fn button(row: Row, program: &Program, trouble: Option<&Trouble<UserId>>) -> Row
 fn whats_wrong(page: PanelPage, program: &Program, trouble: &Trouble<UserId>) -> PanelPage {
     let page = page.heading(format!("What I found: {}", program.name));
     let page = page.text(&trouble.why);
-    // LINES GO HERE: the end of its log, with this line marked.
+    // Here too, and not only marked in its log: that may be on another tab.
     let page = match &trouble.line {
         Some(line) => page.text(line),
         None => page,
@@ -125,6 +130,67 @@ fn whats_wrong(page: PanelPage, program: &Program, trouble: &Trouble<UserId>) ->
         }
         (Some(_), _) => page.text("Starting it again usually helps."),
         (None, _) => page.text("Nothing I may do helps here. Somebody has to look at it."),
+    }
+}
+
+/// The end of each log, as the keeper read it a moment ago, on a tab of its own: the
+/// programs' own first, then what else there is to read, like how the deploys went.
+///
+/// THE LIVE LINES GO HERE: once YAPP follows lines while somebody looks, these are sheets
+/// that say so and hold none.
+fn logs(view: &View, programs: &[&Program]) -> Vec<Sheet> {
+    let trouble = |program: &Program| {
+        let trouble = view.watch.trouble(&program.id);
+        trouble.filter(|trouble| !trouble.over)
+    };
+    let own = programs.iter().filter_map(|program| {
+        let log = view.log(&program.id)?;
+        Some(sheet(log, &program.name, trouble(program)))
+    });
+    let own_log = |log: &&Log| programs.iter().any(|program| program.id == log.id);
+    let rest = view.logs.iter().filter(|log| !own_log(log));
+    let rest = rest.map(|log| sheet(log, &titled(log.id.as_str()), None));
+    own.chain(rest).collect()
+}
+
+/// "Deploy", for the log `deploy`.
+fn titled(id: &str) -> String {
+    let mut letters = id.chars();
+    let first = letters.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(letters).collect()
+}
+
+fn sheet(log: &Log, title: &str, trouble: Option<&Trouble<UserId>>) -> Sheet {
+    let lines = log.lines.iter().map(|written| {
+        let words = written.shown(parts::LOG_LINE);
+        let line = parts::inked(parts::clock(written), &words, ink_for(&words));
+        match trouble.is_some_and(|trouble| trouble.shown_by(written)) {
+            true => line.mark(LineMark::Bad),
+            false => line,
+        }
+    });
+    Sheet::new(log.id.as_str(), title).lines(lines)
+}
+
+/// The colours of a line's words: how bad it says it is, and for a request to the shop what
+/// was asked and how it went.
+fn ink_for(line: &str) -> impl Fn(&str) -> Option<Ink> {
+    let method = |word: &str| match word {
+        "GET" | "HEAD" => Some(Ink::Blue),
+        "POST" | "PUT" | "PATCH" | "DELETE" => Some(Ink::Purple),
+        _ => None,
+    };
+    let status = |word: &str| match word.as_bytes() {
+        [b'2', _, _] => Some(Ink::Green),
+        [b'3', _, _] => Some(Ink::Teal),
+        [b'4', _, _] => Some(Ink::Yellow),
+        [b'5', _, _] => Some(Ink::Red),
+        _ => None,
+    };
+    let asked = line.split(' ').next().is_some_and(|word| method(word).is_some());
+    move |word| match asked {
+        true => method(word).or_else(|| status(word).filter(|_| word.parse::<u16>().is_ok())),
+        false => parts::level(word),
     }
 }
 
@@ -142,7 +208,9 @@ fn deploy(page: PanelPage, program: &Program) -> PanelPage {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use serde_json::{Value, json};
-    use yapp_bot::types::WidgetNode;
+    use time::macros::datetime;
+    use yapp_bot::types::{LineMark, WidgetNode};
+    use yapp_machine::log::Log;
     use yapp_machine::settings::Settings;
     use yapp_machine::watch::Watch;
     use yapp_machine::{Id, Line};
@@ -156,6 +224,7 @@ mod tests {
             state: None,
             watch: Watch::default(),
             admins: vec![UserId::new()],
+            logs: Vec::new(),
         }
     }
 
@@ -271,6 +340,117 @@ mod tests {
         assert_eq!(labels(&page(&view)), ways_out);
         sees(&mut view, "shop", json!({}), "");
         assert_eq!(labels(&page(&view)), fine);
+    }
+
+    /// The keeper read the end of these logs.
+    fn reads(view: &mut View, logs: &[(&str, &[&str])]) {
+        let at = datetime!(2026-12-25 21:04:08 UTC);
+        let line = |raw: &&str| Line {
+            at: Some(at),
+            raw: (*raw).to_owned(),
+        };
+        let log = |(id, lines): &(&str, &[&str])| Log {
+            id: id.parse().unwrap(),
+            lines: lines.iter().map(line).collect(),
+        };
+        view.logs = logs.iter().map(log).collect();
+    }
+
+    /// The page's box of lines: each tab's name, and its lines' words with their marks.
+    fn tabs(page: &PanelPage) -> Vec<(String, Vec<(String, Option<LineMark>)>)> {
+        let content = page.clone().into_request().content.into_iter();
+        let mut boxes = content.filter_map(|block| match block {
+            WidgetNode::Lines { sheets } => Some(sheets),
+            _ => None,
+        });
+        let sheets = boxes.next().unwrap_or_default().into_iter();
+        assert_eq!(boxes.next(), None, "one box, with a tab for each");
+        sheets
+            .map(|sheet| {
+                let lines = sheet.lines.iter().map(|line| (line.words(), line.mark));
+                (sheet.title, lines.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_log_has_a_tab_and_the_line_that_broke_something_is_marked() {
+        let mut view = view();
+        sees(&mut view, "shop", json!({}), "");
+        assert_eq!(tabs(&page(&view)), [], "not read yet");
+
+        let asked = "GET  /mugs/green     \u{1b}[33m404\u{1b}[0m    6 ms";
+        let secret = "config: MAIL_USER=mugs MAIL_PASSWORD=made-up-7f3a";
+        reads(
+            &mut view,
+            &[
+                ("shop", &[asked, "POST /basket 200   31 ms"]),
+                ("deploy", &["1.8.1 is live"]),
+                ("letters", &[secret, "INFO letter 4071 is out"]),
+            ],
+        );
+        let well = page(&view);
+        let line = |words: &str| (words.to_owned(), None);
+        assert_eq!(
+            tabs(&well),
+            [
+                (
+                    "shop".to_owned(),
+                    vec![
+                        line("21:04:08 GET  /mugs/green     404    6 ms"),
+                        line("21:04:08 POST /basket 200   31 ms"),
+                    ]
+                ),
+                (
+                    "letters".to_owned(),
+                    vec![
+                        line("21:04:08 config: MAIL_USER=mugs MAIL_PASSWORD=hidden"),
+                        line("21:04:08 INFO letter 4071 is out"),
+                    ]
+                ),
+                ("Deploy".to_owned(), vec![line("21:04:08 1.8.1 is live")]),
+            ]
+        );
+        let shown = all(&well);
+        for ink in [
+            r#"["GET","blue"]"#,
+            r#"["POST","purple"]"#,
+            r#"["404","yellow"]"#,
+            r#"["200","green"]"#,
+            r#"["INFO","green"]"#,
+        ] {
+            assert!(shown.contains(ink), "{ink}: {shown}");
+        }
+        // Under the programs, and over the new version's button.
+        let places = ["nightly-backup", "21:04:08", "do:deploy"];
+        let places = places.map(|part| shown.find(part).unwrap());
+        assert!(places.is_sorted(), "{shown}");
+
+        let bad = json!({"state": "trouble", "version": "1.8.2", "previous": "1.8.1",
+            "why": "4 of 10 orders fail since version 1.8.2.",
+            "can": ["restart", "deploy", "back"]});
+        let failed = "POST /order           \u{1b}[31m500\u{1b}[0m    6 ms";
+        sees(&mut view, "shop", bad, failed);
+        reads(&mut view, &[("shop", &[asked, failed, failed])]);
+        let marks: Vec<_> = tabs(&page(&view))[0].1.iter().map(|line| line.1).collect();
+        assert_eq!(marks, [None, Some(LineMark::Bad), Some(LineMark::Bad)]);
+        assert!(all(&page(&view)).contains(r#"["500","red"]"#));
+    }
+
+    #[test]
+    fn a_page_full_of_long_lines_still_fits() {
+        let mut view = view();
+        let long = "POST /order body ".to_owned() + &"{\"id\":1,\"mug\":\"blue\"},".repeat(200);
+        let lines = vec![long.as_str(); usize::from(LOG_LINES)];
+        let ids = ["shop", "database", "letters", "nightly-backup"];
+        sees(&mut view, "shop", json!({}), "");
+        let logs: Vec<(&str, &[&str])> = (ids.iter().chain(&["deploy"]))
+            .map(|id| (*id, lines.as_slice()))
+            .collect();
+        reads(&mut view, &logs);
+        let page = page(&view);
+        assert_eq!(page.problems(), []);
+        assert_eq!(tabs(&page).len(), 5);
     }
 
     #[test]

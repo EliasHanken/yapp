@@ -50,6 +50,7 @@ pub async fn bot(client: Client, settings: Settings) -> anyhow::Result<Bot> {
     let about = About {
         panel: PANEL,
         signs: SIGNS,
+        log_lines: page::LOG_LINES,
         page: page::page,
     };
     keeper::bot(client, settings, about).await
