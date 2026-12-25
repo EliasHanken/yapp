@@ -71,6 +71,7 @@ fn app_of(bot: &UserDto, scopes: &[&str]) -> WorkspaceAppDto {
         commands: Vec::new(),
         scopes: scopes.iter().map(|s| s.to_string()).collect(),
         official: false,
+        made_by_you: false,
     }
 }
 

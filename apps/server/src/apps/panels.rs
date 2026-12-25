@@ -496,6 +496,18 @@ pub async fn add(
 ) -> Result<PanelDto, AppError> {
     let mut tx = state.pool.begin().await?;
     turn(&mut tx, actor, channel).await?;
+    let placed = put_in(&mut tx, actor, channel, &req).await?;
+    tx.commit().await?;
+    Ok(put(state, placed))
+}
+
+/// Put a panel in `channel` for `actor`, whose [`turn`] it is.
+pub(super) async fn put_in(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+    req: &AddPanelRequest,
+) -> Result<Placed, AppError> {
     let medium: String = sqlx::query_scalar("SELECT medium FROM channels WHERE id = $1")
         .bind(channel.as_uuid())
         .fetch_one(&mut *tx)
@@ -506,8 +518,8 @@ pub async fn add(
         ));
     }
     let (installation, panel) = (req.installation_id, req.panel_id.as_str());
-    outbox::hold_app(&mut tx, installation).await?;
-    let there = in_channel(&mut tx, channel).await?;
+    outbox::hold_app(tx, installation).await?;
+    let there = in_channel(tx, channel).await?;
     if (there.iter()).any(|p| p.to.installation == installation && p.panel_id == panel) {
         return Err(AppError::Conflict("this panel is in the channel already"));
     }
@@ -516,7 +528,7 @@ pub async fn add(
             "there are 5 panels in this channel, and that's the most: remove one first",
         ));
     }
-    let offers = offers(&mut tx, channel, Some(installation)).await?;
+    let offers = offers(tx, channel, Some(installation)).await?;
     let offer = (offers.iter())
         .find(|o| o.panel_id == panel)
         .ok_or(AppError::NotFound)?;
@@ -537,16 +549,18 @@ pub async fn add(
     .execute(&mut *tx)
     .await
     .map_err(db::not_found_if_gone)?;
-    let placed = Placed::one(&mut tx, channel, installation, panel).await?;
+    let placed = Placed::one(tx, channel, installation, panel).await?;
     let placed = placed.ok_or(AppError::NotFound)?;
-    placed
-        .record(&mut tx, actor, AuditAction::PanelAdded)
-        .await?;
-    outbox::panel(&mut tx, installation, channel, panel, Event::PanelAdded).await?;
-    tx.commit().await?;
+    placed.record(tx, actor, AuditAction::PanelAdded).await?;
+    outbox::panel(tx, installation, channel, panel, Event::PanelAdded).await?;
+    Ok(placed)
+}
+
+/// `placed` is saved: its bot and open apps are told.
+pub(super) fn put(state: &AppState, placed: Placed) -> PanelDto {
     state.events_queued();
     tell(state, std::slice::from_ref(&placed));
-    Ok(placed.dto())
+    placed.dto()
 }
 
 /// `PATCH /v1/channels/{id}/panels/{installation}/{panel_id}`: show the panel `actor` is
@@ -739,10 +753,14 @@ async fn managed(
 /// [`managed`], and nobody else changes the workspace's panels or who may do what until `tx`
 /// ends. Asked before and after waiting: only those who may hold others up, and what was
 /// taken from them meanwhile is gone.
-async fn turn(tx: &mut PgConnection, actor: UserId, channel: ChannelId) -> Result<(), AppError> {
+pub(super) async fn turn(
+    tx: &mut PgConnection,
+    actor: UserId,
+    channel: ChannelId,
+) -> Result<WorkspaceId, AppError> {
     let workspace = managed(tx, actor, channel).await?;
     lock_bans(tx, workspace, BanLock::Change).await?;
-    managed(tx, actor, channel).await.map(drop)
+    managed(tx, actor, channel).await
 }
 
 /// The panels of `installation`, to tell that they went with it ([`tell_gone`]).

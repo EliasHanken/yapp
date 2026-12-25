@@ -1423,6 +1423,8 @@ pub enum AuditAction {
     AppEnabled,
     /// The bot's token was replaced. The token itself is never recorded.
     AppTokenRotated,
+    /// The bot's maker linked a computer to it, which has a new token ([`crate::making`]).
+    AppLinked,
     AppUninstalled,
     /// An instance admin switched the app off everywhere.
     AppKilled,

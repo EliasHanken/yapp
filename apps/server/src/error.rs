@@ -40,6 +40,10 @@ pub enum AppError {
     InvalidRecovery,
     #[error("those recovery codes are no longer waiting to be saved")]
     RecoveryCodesExpired,
+    /// One answer for every link code that gives nothing: unknown, used, run out, or its maker
+    /// may not any more. Its page tells the maker which.
+    #[error("this code doesn't work. It works once, for 10 minutes: get a new one in YAPP")]
+    InvalidLinkCode,
     #[error("sign-up links aren't allowed in this workspace")]
     SignUpOff,
     #[error("username is taken")]
@@ -216,7 +220,7 @@ impl From<sqlx::Error> for AppError {
 impl AppError {
     pub fn code(&self) -> ErrorCode {
         match self {
-            AppError::NotFound => ErrorCode::NotFound,
+            AppError::NotFound | AppError::InvalidLinkCode => ErrorCode::NotFound,
             AppError::Unauthorized => ErrorCode::Unauthorized,
             AppError::InvalidRequest(_) => ErrorCode::InvalidRequest,
             AppError::PayloadTooLarge => ErrorCode::PayloadTooLarge,
@@ -269,7 +273,9 @@ impl AppError {
 
     fn status(&self) -> StatusCode {
         match self {
-            AppError::NotFound | AppError::FriendRequestRefused => StatusCode::NOT_FOUND,
+            AppError::NotFound | AppError::FriendRequestRefused | AppError::InvalidLinkCode => {
+                StatusCode::NOT_FOUND
+            }
             AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             AppError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,

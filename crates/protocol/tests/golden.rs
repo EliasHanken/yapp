@@ -518,7 +518,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::PANELS),
+        Some(&yapp_protocol::version::APPS_MAKE),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -545,6 +545,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::SOUNDBOARD, "soundboard.v1");
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
+    assert_eq!(yapp_protocol::version::APPS_MAKE, "apps.make.v1");
 }
 
 #[test]

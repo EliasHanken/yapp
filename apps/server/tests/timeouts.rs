@@ -546,6 +546,12 @@ async fn a_timed_out_admin_manages_nothing(pool: PgPool) {
         ("POST", app_at("/enable"), None),
         ("POST", app_at("/token"), None),
         ("POST", app_at("/test-event"), None),
+        ("POST", app_at("/writes"), None),
+        (
+            "POST",
+            channel("/panels/make"),
+            Json(json!({ "name": "Thursday" })),
+        ),
         ("DELETE", app_at(""), None),
         (
             "DELETE",

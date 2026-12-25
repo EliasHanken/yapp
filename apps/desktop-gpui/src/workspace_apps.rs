@@ -174,6 +174,7 @@ mod tests {
             commands: Vec::new(),
             scopes: Vec::new(),
             official,
+            made_by_you: false,
         }
     }
 

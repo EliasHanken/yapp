@@ -152,6 +152,9 @@ pub struct InstallationDto {
     /// to make for its bot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub official: bool,
+    /// The server made it for this person ([`crate::making`]): they link its computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<UserId>,
 }
 
 /// One try at sending a bot an event, by webhook or over its gateway.
@@ -215,6 +218,9 @@ pub struct WorkspaceAppDto {
     /// server's own program can say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub official: bool,
+    /// The server made it for whoever asks ([`crate::making`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub made_by_you: bool,
 }
 
 /// One of an app's slash commands, in [`WorkspaceAppDto`].

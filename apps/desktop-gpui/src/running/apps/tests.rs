@@ -46,6 +46,7 @@ pub(super) fn poll() -> InstallationDto {
         }),
         needs_newer_server: false,
         official: false,
+        made_by: None,
     }
 }
 

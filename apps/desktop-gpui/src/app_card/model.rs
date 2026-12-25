@@ -84,6 +84,7 @@ mod tests {
                 .collect(),
             scopes: vec![],
             official: false,
+            made_by_you: false,
         }
     }
 

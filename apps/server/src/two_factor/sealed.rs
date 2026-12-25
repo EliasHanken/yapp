@@ -8,6 +8,8 @@ use std::path::Path;
 use anyhow::Context as _;
 use chacha20poly1305::aead::{Aead as _, Payload};
 use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305, XNonce};
+use hmac::{Hmac, Mac as _};
+use sha2::Sha256;
 use yapp_domain::UserId;
 
 /// Bytes in the key.
@@ -71,6 +73,18 @@ impl Key {
             .encrypt(&XNonce::from(nonce), payload)
             .map_err(|_| anyhow::anyhow!("sealing a secret failed"))?;
         Ok(Sealed { ciphertext, nonce })
+    }
+
+    /// A fingerprint of a `secret` too short for a plain hash: without this key, a dump of the
+    /// database can't be tried against every one there is. `what` it is keeps one kind's
+    /// apart from another's.
+    pub fn fingerprint(&self, what: &str, secret: &[u8]) -> Vec<u8> {
+        #[allow(clippy::expect_used)] // HMAC takes a key of any length.
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("HMAC takes any key length");
+        for part in [what.as_bytes(), &[0], secret] {
+            mac.update(part);
+        }
+        mac.finalize().into_bytes().to_vec()
     }
 
     /// Open what [`Self::seal_for`] sealed for `aad`.

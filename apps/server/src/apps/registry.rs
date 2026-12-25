@@ -118,6 +118,31 @@ pub async fn register(
     }
     let manifest = parse(toml)?;
     developer.check_names(&manifest, true, official)?;
+    ensure_room(&mut tx, &developer).await?;
+    let (id, secret) = enroll(&mut tx, key, &developer, &manifest, Origin::Theirs)
+        .await?
+        .ok_or(AppError::AppIdTaken)?;
+    let app = own(&mut tx, developer.id, id).await?;
+    tx.commit().await?;
+    // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
+    tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
+    Ok((app, secret))
+}
+
+/// Who wrote an app's manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Its developer.
+    Theirs,
+    /// The server, for them ([`super::making`]).
+    Made,
+}
+
+/// `developer`, who is locked, may have one more app, today too.
+pub(crate) async fn ensure_room(
+    tx: &mut PgConnection,
+    developer: &Developer,
+) -> Result<(), AppError> {
     let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM apps WHERE developer_id = $1")
         .bind(developer.id.as_uuid())
         .fetch_one(&mut *tx)
@@ -129,13 +154,25 @@ pub async fn register(
         )));
     }
     if !developer.admin {
-        developers::within_limit(&mut tx, developer.id, Action::Register, None).await?;
+        developers::within_limit(tx, developer.id, Action::Register, None).await?;
     }
+    Ok(())
+}
+
+/// Store `developer`'s new app with `manifest` as its first version. Returns it and its
+/// webhook secret; `None` if another app has its manifest id.
+pub(crate) async fn enroll(
+    tx: &mut PgConnection,
+    key: &Key,
+    developer: &Developer,
+    manifest: &Manifest,
+    origin: Origin,
+) -> Result<Option<(AppId, String)>, AppError> {
     let id = AppId::new();
     let secret = secrets::fresh(key, id)?;
     let inserted = sqlx::query(
         "INSERT INTO apps (id, manifest_id, developer_id, webhook_secret_ct, \
-         webhook_secret_nonce) VALUES ($1, $2, $3, $4, $5) \
+         webhook_secret_nonce, made) VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (manifest_id) DO NOTHING",
     )
     .bind(id.as_uuid())
@@ -143,18 +180,15 @@ pub async fn register(
     .bind(developer.id.as_uuid())
     .bind(&secret.sealed.ciphertext)
     .bind(&secret.sealed.nonce[..])
+    .bind(origin == Origin::Made)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
-        return Err(AppError::AppIdTaken);
+        return Ok(None);
     }
-    insert_version(&mut tx, id, 1, &manifest).await?;
-    developers::record(&mut tx, developer.id, Action::Register, Some(id)).await?;
-    let app = own(&mut tx, developer.id, id).await?;
-    tx.commit().await?;
-    // Instance-level, so the server log rather than a workspace's audit log (ADR-0016).
-    tracing::info!(app = %id, manifest_id = %manifest.id(), developer = %developer.id, "app registered");
-    Ok((app, secret.secret))
+    insert_version(tx, id, 1, manifest).await?;
+    developers::record(tx, developer.id, Action::Register, Some(id)).await?;
+    Ok(Some((id, secret.secret)))
 }
 
 /// `NotFound` unless `developer` made `app`: what only an app's developer may see or do
