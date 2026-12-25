@@ -17,11 +17,11 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS,
-    FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
-    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
-    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
+    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION,
+    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
+    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE,
+    TWO_FACTOR, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -191,6 +191,8 @@ pub(crate) struct Shared {
     pub(crate) server_games: std::sync::atomic::AtomicBool,
     /// Whether it has panels (`panels.v1`).
     pub(crate) server_panels: std::sync::atomic::AtomicBool,
+    /// Whether it makes apps for people (`apps.make.v1`).
+    pub(crate) server_makes_apps: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -727,6 +729,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             sh.server_panels.store(
                 ready.features.iter().any(|f| f == PANELS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_makes_apps.store(
+                ready.features.iter().any(|f| f == APPS_MAKE),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);

@@ -9,48 +9,82 @@ use gpui::{
 };
 use yapp_protocol::apps::InstallationDto;
 
-use super::AppsPage;
 use super::handover::Handover;
+use super::making::WRITES;
 use super::review::{Review, Target};
 use super::status::{State, delivery_line};
+use super::{AppsPage, offers_making, writes};
 use crate::app_scopes::scope_meaning;
 use crate::icons::Icon;
 use crate::remote::Remote;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, ghost_button, primary_button, secondary_button};
+use crate::ui::check_box::check_row;
 use crate::ui::empty_state::empty_state;
 use crate::ui::pill;
 use crate::ui::problem::{outcome, problem};
 use crate::ui::property_row::{property_list, property_row};
 use crate::ui::section_label::section_label;
 
+/// What making your own is, wherever it's offered.
+pub(crate) const MAKE_YOUR_OWN: &str =
+    "A page beside a channel's chat. You say what it shows, and an AI you use writes it.";
+
 impl Render for AppsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hand_keys(window, cx);
         let t = self.theme;
         let c = t.colors;
-        let notice = self.notice.clone().map(|n| outcome(n, &t));
-        div()
+        let page = div()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .gap(Theme::space(5))
-            .text_size(px(t.size.small))
-            .child(div().text_color(c.muted).child(format!(
-                "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
+            .text_size(px(t.size.small));
+        if let Some((making, _)) = &self.making {
+            return page.child(making.clone());
+        }
+        let notice = self.notice.clone().map(|n| outcome(n, &t));
+        page.child(div().text_color(c.muted).child(format!(
+            "Apps add commands, buttons and panels to {}. Each runs as a bot that may \
                  only do what you approve here.",
-                self.workspace_name
-            )))
-            .children(self.render_from_yapp(cx))
-            .child(match &self.review {
-                Some(review) => self.render_review(review, cx).into_any_element(),
-                None => self.render_install(cx).into_any_element(),
-            })
-            .children(notice)
-            .children(self.render_handover(cx))
-            .child(self.render_installed(cx))
+            self.workspace_name
+        )))
+        .children(self.render_from_yapp(cx))
+        .children(self.may_make().then(|| self.render_make(cx)))
+        .child(match &self.review {
+            Some(review) => self.render_review(review, cx).into_any_element(),
+            None => self.render_install(cx).into_any_element(),
+        })
+        .children(notice)
+        .children(self.render_handover(cx))
+        .child(self.render_installed(cx))
     }
 }
 
 impl AppsPage {
+    fn render_make(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(section_label("A panel of your own", &t))
+            .child(
+                secondary_button("apps-make", "Make your own", &t)
+                    .debug_selector(|| "apps-make".into())
+                    .track_focus(&self.make_button)
+                    .on_click(cx.listener(|this, _, _, cx| this.make(None, cx))),
+            )
+            .child(
+                div()
+                    .text_size(px(t.size.caption))
+                    .text_color(t.colors.muted)
+                    .child(MAKE_YOUR_OWN),
+            )
+    }
+
     fn render_install(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         div()
@@ -174,6 +208,7 @@ impl AppsPage {
         let remove = if i.official { "Remove" } else { "Uninstall" };
         let id = i.id;
         let (upgrade, token, uninstall) = (i.clone(), i.clone(), i.clone());
+        let (yours, written) = (self.made_by_you(i), i.clone());
         // The app an app card asked about stands out.
         let pointed = self.pointed == Some(i.bot.id);
         card(&t)
@@ -211,8 +246,8 @@ impl AppsPage {
                         div()
                             .flex_none()
                             .text_color(match state {
-                                State::Running => c.success,
-                                State::Disabled => c.muted,
+                                State::On => c.success,
+                                State::Off => c.muted,
                                 State::SwitchedOff => c.danger,
                                 State::NeedsNewerServer => c.warning,
                             })
@@ -255,17 +290,32 @@ impl AppsPage {
                         &t,
                     )),
             )
+            .children(
+                (i.made_by.is_some() && offers_making(&self.client)).then(|| {
+                    check_row(("apps-writes", ix), WRITES, writes(i), &t)
+                        .on_click(cx.listener(move |this, _, _, cx| this.let_write(&written, cx)))
+                }),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(Theme::space(2))
                     .child(
                         secondary_button(("apps-enable", ix), enable_label, &t).on_click(
                             cx.listener(move |this, _, _, cx| this.set_enabled(id, enable, cx)),
                         ),
                     )
-                    // The server gives YAPP's own bots theirs.
-                    .when(!i.official, |d| {
+                    .children(yours.then(|| {
+                        let name = i.bot.display_name.clone();
+                        secondary_button(("apps-start", ix), "How to start it", &t)
+                            .when_some(self.start_buttons.get(&id), |d, keys| d.track_focus(keys))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.start(id, name.clone(), cx)),
+                            )
+                    }))
+                    // The server gives YAPP's own bots theirs, and a code gives yours its own.
+                    .when(!i.official && !yours, |d| {
                         d.child(
                             secondary_button(("apps-token", ix), "New token", &t).on_click(
                                 cx.listener(move |this, _, _, cx| {

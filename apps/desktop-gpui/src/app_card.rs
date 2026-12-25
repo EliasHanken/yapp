@@ -340,6 +340,7 @@ mod tests {
                 .collect(),
             scopes: vec!["commands".into(), "messages:write".into()],
             official: false,
+            made_by_you: false,
         }
     }
 

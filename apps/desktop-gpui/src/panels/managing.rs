@@ -4,11 +4,11 @@
 
 use std::time::Instant;
 
-use gpui::{AppContext as _, Context, FocusHandle, Window};
+use gpui::{AppContext as _, Context, Entity, FocusHandle, Window};
 use yapp_client_core::cards;
 use yapp_client_core::panels::PanelKey;
 use yapp_client_core::{ClientError, ClientHandle};
-use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Power, UserId};
+use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Power, UserId, WorkspaceId};
 use yapp_protocol::panels::{PanelDto, PanelGone, PanelState};
 
 use super::adding::{AddPanel, AddPanelEvent, Place, WayIn};
@@ -17,7 +17,8 @@ use crate::blocking::shown_name;
 use crate::confirm::Confirmation;
 use crate::confirm::asks::{self, BotInside, PanelGoes, SeenBy};
 use crate::errors;
-use crate::running::RunPage;
+use crate::running::apps::offers_making;
+use crate::running::{RunPage, RunPanel};
 use crate::shell::{ModalKind, Shell};
 
 /// What you last did to a channel's panels: what the server tells of them next is likely that.
@@ -202,6 +203,7 @@ impl Shell {
                 false => WayIn::Ask,
             },
             manages_apps: standing.may(Power::ManageApps),
+            makes_apps: standing.may(Power::ManageApps) && offers_making(&self.client),
         };
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
         let sheet = cx.new(|cx| AddPanel::new(rt, client, theme, place, window, cx));
@@ -221,14 +223,63 @@ impl Shell {
                     this.open_kept_out(channel, window, cx)
                 }),
                 AddPanelEvent::Apps => this.open_from_modal(window, cx, |this, window, cx| {
-                    let at = this.workspaces.iter().position(|w| w.id == workspace);
-                    if let Some(at) = at {
-                        this.open_run(at, RunPage::Apps, window, cx);
+                    this.open_apps_of(workspace, window, cx);
+                }),
+                AddPanelEvent::Make => this.open_from_modal(window, cx, |this, window, cx| {
+                    if let Some(run) = this.open_apps_of(workspace, window, cx) {
+                        run.update(cx, |run, cx| run.make_a_panel(channel, cx));
                     }
                 }),
             }
         });
         self.open_modal(ModalKind::AddPanel, sheet, sub, window, cx);
+    }
+
+    fn open_apps_of(
+        &mut self,
+        workspace: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<RunPanel>> {
+        let at = (self.workspaces.iter()).position(|w| w.id == workspace)?;
+        self.open_run(at, RunPage::Apps, window, cx)
+    }
+
+    /// Whether `panel` of `channel` is of an app you had the server make, so that its computer
+    /// is yours to link.
+    pub(super) fn starts_it(
+        &mut self,
+        channel: ChannelId,
+        panel: &PanelDto,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let standing = self.standing_in_workspace_of(channel);
+        let Some(workspace) = self.workspace_of(channel).filter(|_| {
+            offers_making(&self.client) && standing.is_some_and(|s| s.may(Power::ManageApps))
+        }) else {
+            return false;
+        };
+        let (client, rt) = (self.client.clone(), self.rt.clone());
+        self.workspace_apps
+            .get(workspace, &client, &rt, cx, |s| &mut s.workspace_apps);
+        (self.workspace_apps.of_bot(panel.bot.id)).is_some_and(|app| app.made_by_you)
+    }
+
+    /// How to start the app of `panel`, which is in `channel`.
+    pub(super) fn how_to_start(
+        &mut self,
+        channel: ChannelId,
+        panel: &PanelDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace_of(channel) else {
+            return;
+        };
+        let (installation, name) = (panel.installation_id, panel.bot.display_name.clone());
+        if let Some(run) = self.open_apps_of(workspace, window, cx) {
+            run.update(cx, |run, cx| run.start_an_app(installation, name, cx));
+        }
     }
 
     /// You added `panel` to `channel`: go to it.

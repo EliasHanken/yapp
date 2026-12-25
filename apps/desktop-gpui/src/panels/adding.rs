@@ -22,6 +22,7 @@ use crate::errors;
 use crate::form;
 use crate::icons::Icon;
 use crate::remote::Remote;
+use crate::running::apps::MAKE_YOUR_OWN;
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
 use crate::ui::icon_button::icon_button;
@@ -43,6 +44,8 @@ pub(super) enum AddPanelEvent {
     KeptOut,
     /// Go to the workspace's apps.
     Apps,
+    /// Make one of your own.
+    Make,
 }
 
 /// The channel, and what you may do about it.
@@ -53,6 +56,8 @@ pub(super) struct Place {
     pub workspace: WorkspaceId,
     pub way_in: WayIn,
     pub manages_apps: bool,
+    /// The server makes apps, and you may manage them: one can be made if you may register apps.
+    pub makes_apps: bool,
 }
 
 /// How a bot that can't see the channel gets to see it.
@@ -77,6 +82,8 @@ enum Doing {
 pub(super) struct Offered {
     pub available: AvailablePanelsResponse,
     pub apps: Vec<WorkspaceAppDto>,
+    /// You may have the server make one.
+    pub makes: bool,
 }
 
 pub(super) struct AddPanel {
@@ -148,14 +155,28 @@ impl AddPanel {
             self.place.channel,
             self.place.workspace,
         );
+        let makes = self.place.makes_apps;
         let job = self.rt.spawn(async move {
-            let (available, apps) = tokio::join!(
+            let registers = async {
+                let you = if makes {
+                    client.account().await.ok()
+                } else {
+                    None
+                };
+                you.is_some_and(|you| you.may_register_apps == Some(true))
+            };
+            let (available, apps, makes) = tokio::join!(
                 client.available_panels(channel),
-                client.workspace_apps(workspace)
+                client.workspace_apps(workspace),
+                registers
             );
             // Without it nobody is let in: it can't be said what they'd get.
             let apps = apps.map(|all| all.apps).unwrap_or_default();
-            available.map(|available| Offered { available, apps })
+            available.map(|available| Offered {
+                available,
+                apps,
+                makes,
+            })
         });
         self._asked = Some(cx.spawn(async move |this, cx| {
             let offered = Remote::from_result(job.await);
@@ -276,8 +297,11 @@ impl AddPanel {
     fn render_offered(&mut self, offered: &Offered, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let available = &offered.available;
         if available.panels.is_empty() && available.left > 0 {
-            return vec![self.render_none(cx).into_any_element()];
+            let none = self.render_none(cx).into_any_element();
+            let make = offered.makes.then(|| self.render_make(cx));
+            return std::iter::once(none).chain(make).collect();
         }
+        let make = (offered.makes && available.left > 0).then(|| self.render_make(cx));
         let full = (available.left == 0).then(|| {
             let line = format!(
                 "{} has as many panels as it can. Remove one to add another.",
@@ -311,7 +335,34 @@ impl AddPanel {
                 self.render_app(at, panels, app, full.is_some(), cx)
             })
             .collect();
-        full.into_iter().chain(unknown).chain(apps).collect()
+        (full.into_iter().chain(unknown).chain(apps).chain(make)).collect()
+    }
+
+    /// Under what there is to add: the way to one that isn't there yet.
+    fn render_make(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(Theme::space(2))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Want something else?"),
+            )
+            .child(div().text_color(t.colors.muted).child(MAKE_YOUR_OWN))
+            .child(
+                secondary_button("add-panel-make", "Make your own", &t)
+                    .debug_selector(|| "add-panel-make".into())
+                    .when(self.doing.is_some(), |d| d.opacity(0.6).cursor_default())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.doing.is_none() {
+                            cx.emit(AddPanelEvent::Make)
+                        }
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_retry(&self, cx: &mut Context<Self>) -> Stateful<Div> {

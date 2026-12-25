@@ -71,6 +71,7 @@ fn installation() -> InstallationDto {
         }),
         needs_newer_server: false,
         official: false,
+        made_by: None,
     }
 }
 
@@ -177,6 +178,7 @@ fn what_members_see_of_a_workspace_s_apps() {
                 }],
                 scopes: vec!["commands".into(), "messages:write".into()],
                 official: false,
+                made_by_you: false,
             }],
             official_bots: vec![UserId::from_uuid(uid(0x15))],
         },
@@ -191,6 +193,7 @@ fn what_members_see_of_a_workspace_s_apps() {
         commands: vec![],
         scopes: vec![],
         official: false,
+        made_by_you: false,
     })
     .unwrap();
     for absent in ["description", "added_by", "commands", "official"] {

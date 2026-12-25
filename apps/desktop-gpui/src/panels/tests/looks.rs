@@ -41,8 +41,7 @@ fn you_see_how_it_looks_and_nobody_is_asked(cx: &mut TestAppContext) {
     assert!(says(&mut o, "The mill"));
 
     looks(&mut o, Look::Empty);
-    let words = o.shell(|s, _, _| s.panel_words().map(|words| words.to_string()));
-    assert_eq!(words.as_deref(), Some("Nothing here right now."));
+    assert!(says(&mut o, "Nothing here right now."));
     assert!(!says(&mut o, "The mill"));
 
     looks(&mut o, Look::LongNames);

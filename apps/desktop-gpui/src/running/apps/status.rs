@@ -1,14 +1,14 @@
-//! How an installed app is doing, in words for the Apps page: running, disabled or
-//! switched off, an upgrade waiting, and how the last delivery went.
+//! How an installed app is doing, in words for the Apps page: on, off, or
+//! switched off by the server, and how the last delivery went.
 
 use yapp_protocol::apps::{DeliveryDto, InstallationDto};
 
-/// Whether its bot works.
+/// Whether its bot may work. If it does, the server can't tell: its program runs elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    Running,
+    On,
     /// A workspace admin disabled it.
-    Disabled,
+    Off,
     /// An instance admin switched the app off everywhere.
     SwitchedOff,
     /// Its version is a newer server's: it runs, but offers less or nothing here.
@@ -20,18 +20,18 @@ impl State {
         if installation.killed {
             State::SwitchedOff
         } else if !installation.enabled {
-            State::Disabled
+            State::Off
         } else if installation.needs_newer_server {
             State::NeedsNewerServer
         } else {
-            State::Running
+            State::On
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            State::Running => "Running",
-            State::Disabled => "Disabled",
+            State::On => "On",
+            State::Off => "Off",
             State::SwitchedOff => "Switched off by an instance admin",
             State::NeedsNewerServer => "Needs a newer server: it offers less here",
         }
@@ -69,7 +69,7 @@ mod tests {
             "Needs a newer server: it offers less here"
         );
         app.enabled = false;
-        assert_eq!(State::of(&app), State::Disabled, "off says off");
+        assert_eq!(State::of(&app), State::Off, "off says off");
     }
 
     #[test]

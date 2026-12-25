@@ -37,6 +37,7 @@ pub mod invite;
 mod kinds;
 pub mod link_cards;
 pub mod look;
+pub mod making;
 pub mod official;
 pub mod panels;
 pub mod passkeys;

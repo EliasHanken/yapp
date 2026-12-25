@@ -271,13 +271,22 @@ pub fn revoke_invite(place: Option<&str>, uses: u32, max_uses: u32) -> Ask {
     }
 }
 
-/// Uninstalling the app whose bot is `name` from `workspace`.
-pub fn uninstall_app(name: &str, workspace: &str) -> Ask {
+/// Uninstalling the app whose bot is `name` from `workspace`. `made` here, it goes with the last
+/// workspace that has it.
+pub fn uninstall_app(name: &str, workspace: &str, made: bool) -> Ask {
+    let detail = match made {
+        true => {
+            "Its bot leaves at once, and its computer can't send pages here any more. Its \
+             messages stay. If no other workspace has it, it's gone for good."
+        }
+        false => {
+            "Its bot leaves at once and its token stops working. Its messages stay. Installing \
+             it again makes a new bot, approved again."
+        }
+    };
     Ask {
         title: format!("Uninstall {name} from {workspace}?"),
-        detail: "Its bot leaves at once and its token stops working. Its messages stay. \
-                 Installing it again makes a new bot, approved again."
-            .into(),
+        detail: detail.into(),
         action: "Uninstall",
     }
 }
