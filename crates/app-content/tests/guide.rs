@@ -136,7 +136,9 @@ fn what_the_guide_shows_is_true() {
 fn the_guide_stays_short_and_plain() {
     let text = guide::text();
     let words = text.split_whitespace().count();
-    assert!(words < 3_500, "{words} words");
+    // Every block is told with its fields and one written out, so each new kind adds some hundred
+    // words. The rest of the text doesn't grow with them.
+    assert!(words < 3_700, "{words} words");
     assert!(
         text.is_ascii(),
         "it goes through any clipboard and terminal"
@@ -421,7 +423,22 @@ fn the_schema_takes_every_block_and_refuses_what_the_check_does() {
     let list = |inside: Value| json!({ "type": "list", "items": [inside] });
     let rows = |row: Value| json!({ "type": "rows", "rows": [row] });
     let sheet = |lines: Value| json!({ "type": "lines", "sheets": [{ "id": "a", "title": "Log", "lines": lines }] });
+    let chart = |every: u32, high: Value, values: Value| {
+        json!({
+            "type": "chart", "label": "Soil", "from": "2026-12-24T17:00:00Z",
+            "every_seconds": every, "high": high,
+            "series": [{ "name": "Bed 1", "values": values }],
+        })
+    };
+    let good = chart(60, json!(-0.5), json!([-3, null]));
+    assert_eq!(wrong(&json!({ "content": [good] })), None);
     for bad in [
+        chart(0, json!(100), json!([1, 2])),
+        chart(60, json!("100"), json!([1, 2])),
+        chart(60, json!(2e12), json!([1, 2])),
+        chart(60, json!(100), json!([1])),
+        chart(60, json!(100), json!([1, "2"])),
+        list(chart(60, json!(100), json!([1, 2]))),
         json!({ "type": "table", "rows": [] }),
         json!({ "type": "heading" }),
         json!({ "type": "heading", "text": 4 }),
@@ -484,17 +501,23 @@ fn against(all: &Value, schema: &Value, value: &Value, at: &str) -> Option<Strin
                     .iter()
                     .all(|name| !value[name.as_str().unwrap()].is_null())
             }),
-            "type" => match says.as_str().unwrap() {
-                "object" => value.is_object(),
-                "array" => value.is_array(),
-                "string" => value.is_string(),
-                "integer" => value.is_u64(),
-                other => panic!("{other}"),
-            },
+            "type" => {
+                let is = |kind: &Value| match kind.as_str().unwrap() {
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    "string" => value.is_string(),
+                    "integer" => value.is_u64(),
+                    "number" => value.is_number(),
+                    "null" => value.is_null(),
+                    other => panic!("{other}"),
+                };
+                says.as_array()
+                    .map_or_else(|| is(says), |any| any.iter().any(is))
+            }
             "const" => value == says,
             "enum" => says.as_array().unwrap().contains(value),
-            "minimum" => value.as_u64() >= says.as_u64(),
-            "maximum" => value.as_u64() <= says.as_u64(),
+            "minimum" => value.is_null() || value.as_f64() >= says.as_f64(),
+            "maximum" => value.as_f64() <= says.as_f64(),
             "minLength" => chars.is_some_and(|n| long(n, false)),
             "maxLength" => chars.is_some_and(|n| long(n, true)),
             "minItems" => items.is_some_and(|all| long(all.len(), false)),
