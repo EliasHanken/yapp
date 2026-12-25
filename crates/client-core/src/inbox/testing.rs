@@ -107,6 +107,14 @@ impl FakeServer {
     pub(crate) async fn start(
         answer: impl Fn(&Asked) -> (u16, String) + Send + Sync + 'static,
     ) -> FakeServer {
+        FakeServer::start_slow(std::time::Duration::ZERO, answer).await
+    }
+
+    /// One that answers only `wait` after it was asked.
+    pub(crate) async fn start_slow(
+        wait: std::time::Duration,
+        answer: impl Fn(&Asked) -> (u16, String) + Send + Sync + 'static,
+    ) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -128,6 +136,7 @@ impl FakeServer {
                 let Some(request) = request else { continue };
                 let (status, body) = answer(&request);
                 notes.lock().unwrap().push(request);
+                tokio::time::sleep(wait).await;
                 let text = format!(
                     "HTTP/1.1 {status} Told\r\ncontent-type: application/json\r\n\
                      content-length: {}\r\nconnection: close\r\n\r\n{body}",

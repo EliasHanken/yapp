@@ -33,7 +33,10 @@ const TOGETHER: &[&[&str]] = &[
 
 /// What an element must be to have a context whose keys act on what's lit in it.
 const IS: &[(&str, &[&str])] = &[
-    (crate::ui::grid::KEY_CONTEXT, &["Grid", "List"]),
+    (
+        crate::ui::grid::KEY_CONTEXT,
+        &["Grid", "List", "RadioGroup"],
+    ),
     (crate::ui::tabs::KEY_CONTEXT, &["RadioGroup", "TabList"]),
 ];
 

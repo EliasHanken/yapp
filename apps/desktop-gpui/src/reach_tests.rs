@@ -541,7 +541,7 @@ openings! {
     },
     StartTerminal => |s, window, cx| s.open_terminal_dialog("yapp-term".into(), window, cx),
     Games => |s, window, cx| {
-        crate::games::shell_tests::pretend_window(cx);
+        crate::games::pretend_window(cx);
         s.client
             .pretend_games(vec![crate::games::shell_tests::game("2048")]);
         s.open_games(window, cx)

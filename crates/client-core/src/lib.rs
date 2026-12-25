@@ -117,6 +117,7 @@ pub use client::{
 };
 pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
+pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{
     GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS, inside as game_inside, talk as game_talk,
 };

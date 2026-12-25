@@ -73,6 +73,8 @@ impl Sounds {
         Placed::Cleared
     }
 
+    /// Each goes out and comes back by what looks after it: the microphone's keeper is woken
+    /// for that ([`Microphone::announce_anew`]).
     pub(super) fn announce_anew(&self) {
         self.microphone.announce_anew();
         self.share.announce_anew(self.room.clone());
@@ -198,9 +200,9 @@ mod tests {
     use yapp_domain::ChannelId;
     use yapp_protocol::share::MediaSource;
 
-    use super::super::super::device_in_silence;
     use super::super::super::microphone::InSilence;
     use super::super::super::reconnect_tests::{livekit, pass, turn};
+    use super::super::super::{device_alone, device_in_silence};
     use super::*;
     use crate::gate::Gate;
 
@@ -211,7 +213,7 @@ mod tests {
         let room = Arc::new(connected.await.unwrap().0);
         let track = LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Device);
         let told = Arc::new(|_| {});
-        let microphone = Microphone::new(track, Gate::default(), false, told, in_silence);
+        let microphone = Microphone::new(track, Gate::default(), false, true, told, in_silence);
         let usual = LocalTrack::Audio(microphone.track());
         let me = room.local_participant();
         me.publish_track(usual, microphone_publish_options())
@@ -240,6 +242,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn muted_the_trial_needs_no_microphone() {
         let _turn = turn().await;
+        let _alone = device_alone().await;
         let runtime = LkRuntime::instance();
         let Some(placed) = placed_muted(Some(device_in_silence())).await else {
             return;
@@ -251,7 +254,11 @@ mod tests {
             0,
             "none was looked for"
         );
+        // It was the silence in the device's place: with the device open there's nothing to
+        // send, as none is there.
+        runtime.pc_factory().set_adm_recording_silent(false);
         let without = placed_muted(None).await;
+        runtime.pc_factory().set_adm_recording_silent(true);
         assert!(!matches!(without, Some(Placed::In(..))), "nothing was sent");
     }
 }
