@@ -370,7 +370,7 @@ fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &
         // included), and received: unwatched before, or a pause an earlier reader left,
         // it is paused on the media server.
         let mut repairs = Repairs::default();
-        publication.set_fec_protection(FecProtection::DISABLED);
+        repair(&publication, false, drawn.as_ref());
         receive(&publication, drawn.as_ref().map(Drawn::size));
         let mut check = tokio::time::interval(stall::CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -399,12 +399,11 @@ fn read(track: &RemoteVideoTrack, publication: &RemoteTrackPublication, watch: &
                     }
                     if let Some(on) = change {
                         tracing::debug!(on, "repairs for a watched share");
-                        let fec = if on { REPAIRS } else { FecProtection::DISABLED };
-                        publication.set_fec_protection(fec);
+                        repair(&publication, on, drawn.as_ref());
                     }
                     if stalled {
                         tracing::debug!("a watched share stalled: asking for a keyframe");
-                        ask_keyframe(&publication, &still_watched).await;
+                        ask_keyframe(&publication, &still_watched, drawn.as_ref()).await;
                     }
                 }
             }
@@ -427,11 +426,28 @@ async fn totals(track: &RemoteVideoTrack) -> Option<Totals> {
     })
 }
 
+/// Ask for repairs with `share`, or for none, `drawn` as it is.
+///
+/// The SDK sends the size it holds for the track along, and holds the one sent again as soon
+/// as the sender changes anything, a mute too. So the size it's drawn at is said first, or a
+/// small tile would get the largest layer.
+pub(crate) fn repair(share: &RemoteTrackPublication, on: bool, drawn: Option<&Drawn>) {
+    if let Some(drawn) = drawn {
+        share.update_video_dimensions(drawn.size());
+    }
+    let fec = if on { REPAIRS } else { FecProtection::DISABLED };
+    share.set_fec_protection(fec);
+}
+
 /// Pause and resume receiving `share`: the media server then asks its sharer for a
 /// keyframe. libwebrtc has no call to ask for one itself, and asks only after a stall of
 /// about 3 s. Not resumed if it is no longer `watched` meanwhile.
-async fn ask_keyframe(share: &RemoteTrackPublication, watched: &AtomicBool) {
-    let _paused = Paused::new(share, watched);
+pub(crate) async fn ask_keyframe(
+    share: &RemoteTrackPublication,
+    watched: &AtomicBool,
+    drawn: Option<&Drawn>,
+) {
+    let _paused = Paused::new(share, watched, drawn);
     tokio::time::sleep(PAUSE).await;
 }
 
@@ -452,30 +468,38 @@ fn receive(share: &RemoteTrackPublication, size: Option<TrackDimension>) {
 struct Paused<'a> {
     share: &'a RemoteTrackPublication,
     watched: &'a AtomicBool,
+    drawn: Option<&'a Drawn>,
 }
 
 impl<'a> Paused<'a> {
-    fn new(share: &'a RemoteTrackPublication, watched: &'a AtomicBool) -> Self {
+    fn new(
+        share: &'a RemoteTrackPublication,
+        watched: &'a AtomicBool,
+        drawn: Option<&'a Drawn>,
+    ) -> Self {
         receiving::set(share, false);
-        Paused { share, watched }
+        Paused {
+            share,
+            watched,
+            drawn,
+        }
     }
 }
 
 impl Drop for Paused<'_> {
     fn drop(&mut self) {
         if self.watched.load(Ordering::SeqCst) {
-            // The size last asked for: `update_video_dimensions` keeps it as the track's.
-            receive(self.share, None);
+            receive(self.share, self.drawn.map(Drawn::size));
         }
     }
 }
 
 /// How a watched camera is drawn; clones are the same one's.
 #[derive(Clone)]
-struct Drawn(Arc<Mutex<TrackDimension>>);
+pub(crate) struct Drawn(Arc<Mutex<TrackDimension>>);
 
 impl Drawn {
-    fn new(size: TrackDimension) -> Self {
+    pub(crate) fn new(size: TrackDimension) -> Self {
         Drawn(Arc::new(Mutex::new(size)))
     }
 
@@ -484,7 +508,7 @@ impl Drawn {
         *self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn resize(&self, size: TrackDimension) {
+    pub(crate) fn resize(&self, size: TrackDimension) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = size;
     }
 
