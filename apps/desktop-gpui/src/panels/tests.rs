@@ -44,7 +44,7 @@ fn panel(title: &str) -> PanelDto {
         rev: 1,
         added_by: None,
         quiet_since: None,
-        lines_for_everyone: false,
+        open_sheets: Vec::new(),
     }
 }
 

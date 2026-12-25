@@ -376,6 +376,10 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     .await;
     hub.unregister(conn);
     voice::device_gone(state, user, session.session_id);
+    if result == Err(close::SESSION_REVOKED) {
+        // Its time was up, or it was signed out as it connected.
+        crate::apps::panels::session_over(state, session.session_id);
+    }
     crate::games::seats::device_gone(state, user, session.session_id, session.expires_at);
     // If that was the last device, tell whoever shares something with them now (not at
     // connect time: someone removed meanwhile must not hear it). The hub records the

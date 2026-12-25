@@ -470,9 +470,13 @@ pub enum ServerFrame {
         run: u64,
         #[serde(flatten)]
         part: LinesPart,
+        /// Of the list of who looks, as in [`Self::PanelWatching`]. Higher than that of the list
+        /// the app has: it missed one, if that doesn't come right after, and asks again.
+        watching_rev: u64,
     },
     /// Who looks at a panel's live sheet changed (`lines.live.v1`). Sent to those who do; without
-    /// you in it, you don't look any more: ask again to hear why.
+    /// you in it, you don't look any more: ask again to hear why. Left out like lines for a device
+    /// that falls behind, but for the one that says you're out.
     #[serde(rename = "panel.watching")]
     PanelWatching {
         channel_id: ChannelId,
@@ -480,6 +484,9 @@ pub enum ServerFrame {
         panel_id: String,
         sheet: String,
         watching: Vec<UserId>,
+        /// The number of this list. They may come out of order, also with the answer to a question:
+        /// an app keeps the one with the highest number, and drops the others.
+        watching_rev: u64,
     },
     #[serde(rename = "channel.reset")]
     ChannelReset {

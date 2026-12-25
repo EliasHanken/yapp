@@ -287,10 +287,11 @@ pub struct PanelDto {
         skip_serializing_if = "Option::is_none"
     )]
     pub quiet_since: Option<OffsetDateTime>,
-    /// Everyone who reads the channel may look at its live lines, not only those who may manage
-    /// channels ([`crate::live_lines::OpenLinesRequest`]).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lines_for_everyone: bool,
+    /// The ids of its live sheets that everyone who reads the channel may look at, not only those
+    /// who may manage channels ([`crate::live_lines::OpenLinesRequest`]). One may be on its page
+    /// no more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_sheets: Vec<String>,
 }
 
 /// `GET /v1/channels/{id}/panels/available`: what someone who manages the channel may add.

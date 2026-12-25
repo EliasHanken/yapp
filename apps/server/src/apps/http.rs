@@ -842,13 +842,12 @@ pub async fn leave_panel_lines(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /v1/channels/{id}/panels/{installation}/{panel_id}/lines`: who may look at its live
-/// sheets.
+/// `PUT` there: who may look at it.
 pub async fn open_panel_lines(
     State(state): State<AppState>,
     session: AuthedSession,
     features: ClientFeatures,
-    Path((channel, installation, panel)): Path<(String, String, String)>,
+    Path((channel, installation, panel, sheet)): Path<(String, String, String, String)>,
     body: Result<Json<OpenLinesRequest>, JsonRejection>,
 ) -> Result<Json<PanelDto>, AppError> {
     speaks_live_lines(features)?;
@@ -856,7 +855,7 @@ pub async fn open_panel_lines(
     let Json(req) = body.map_err(json_error)?;
     let actor = session.user.id;
     state.limit_change(actor)?;
-    to_the_end(async move { panels::open_lines(&state, actor, place, req).await })
+    to_the_end(async move { panels::open_lines(&state, actor, place, &sheet, req).await })
         .await
         .map(Json)
 }

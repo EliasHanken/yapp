@@ -516,12 +516,13 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::PanelRemoved => {
             format!("{actor} removed {target}'s panel {}", entry.detail)
         }
+        // The detail: "\"Game log\" on Scores in #games".
         AuditAction::PanelLinesOpened => format!(
-            "{actor} let everyone follow the live lines of {target}'s panel {}",
+            "{actor} let everyone follow {}, a panel of {target}",
             entry.detail
         ),
         AuditAction::PanelLinesClosed => format!(
-            "{actor} closed the live lines of {target}'s panel {}",
+            "{actor} let only those who manage channels follow {}, a panel of {target}",
             entry.detail
         ),
         AuditAction::RoleChanged => {

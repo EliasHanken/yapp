@@ -70,6 +70,7 @@ impl Game {
                 run,
                 parts,
                 watching,
+                ..
             } => (run, parts, watching),
             other => panic!("{other:?}"),
         }
@@ -81,7 +82,12 @@ impl Game {
     }
 
     async fn opens_lines(&self, token: &str, everyone: bool) -> Response {
-        let ask = self.c.http.put(self.c.url(&self.path("/lines")));
+        self.opens(token, "log", everyone).await
+    }
+
+    async fn opens(&self, token: &str, sheet: &str, everyone: bool) -> Response {
+        let path = self.path(&format!("/lines/{sheet}"));
+        let ask = self.c.http.put(self.c.url(&path));
         let ask = ask.bearer_auth(token).header("yapp-features", LIVE);
         let ask = ask.json(&json!({ "everyone": everyone }));
         ask.send().await.unwrap()
@@ -132,6 +138,7 @@ impl Game {
                 panel_id,
                 sheet,
                 watching,
+                ..
             } => {
                 of_ours(channel_id, installation_id, &panel_id, &sheet);
                 Some(Heard::Watching(sorted(watching)))
@@ -139,6 +146,12 @@ impl Game {
             _ => None,
         })
         .await
+    }
+
+    /// `ws` hears that these look, and nobody else.
+    async fn hears_that_look(&self, ws: &mut Ws, people: Vec<UserId>) {
+        let people = Heard::Watching(sorted(people));
+        while self.hears(ws).await != people {}
     }
 
     /// The lines `ws` hears next, whoever came or went before them.
@@ -246,6 +259,53 @@ async fn lines_reach_those_who_look_and_the_next_one_gets_what_is_held(pool: PgP
     assert_eq!(r.status(), StatusCode::CONFLICT);
 }
 
+/// Lists come out of order, or not at all: their numbers tell which one is the newest, and
+/// whether one is missing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_later_list_of_who_looks_has_a_higher_number(pool: PgPool) {
+    let g = Game::with_log(pool).await;
+    let (ada, bob) = (g.c.s.alice, g.c.s.bob);
+    g.opens_lines(&g.alice, true).await;
+    let (mut hers, mut his) = (g.follows(&g.alice).await, g.follows(&g.bob).await);
+    let answered = async |token: &str| match g.looks(token, "").await {
+        LinesAnswer::Live {
+            watching,
+            watching_rev,
+            ..
+        } => (sorted(watching), watching_rev),
+        other => panic!("{other:?}"),
+    };
+    // The next list with these in it.
+    let listed = async |ws: &mut Ws, people: &[UserId]| {
+        let people = sorted(people.to_vec());
+        next_matching(ws, "a list of who looks", |f| match f {
+            ServerFrame::PanelWatching {
+                watching,
+                watching_rev,
+                ..
+            } => (sorted(watching) == people).then_some(watching_rev),
+            _ => None,
+        })
+        .await
+    };
+    let (_, first) = answered(&g.alice).await;
+    let (both, second) = answered(&g.bob).await;
+    assert_eq!(both, sorted(vec![ada, bob]));
+    assert!(second > first);
+    assert_eq!(answered(&g.alice).await.1, second, "nobody came or went");
+    assert_eq!(listed(&mut hers, &both).await, second);
+    g.posted(json!({ "lines": ["x"] })).await;
+    let with_lines = next_matching(&mut hers, "lines", |f| match f {
+        ServerFrame::PanelLines { watching_rev, .. } => Some(watching_rev),
+        _ => None,
+    });
+    assert_eq!(with_lines.await, second);
+    g.opens_lines(&g.alice, false).await;
+    let third = listed(&mut hers, &[ada]).await;
+    assert!(third > second);
+    assert_eq!(listed(&mut his, &[]).await, third);
+}
+
 /// It hears that somebody looks, never who or how many; and a new connection hears how it is.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_bot_hears_when_the_first_one_looks_and_the_last_one_leaves(pool: PgPool) {
@@ -272,7 +332,7 @@ async fn nobody_is_offered_them_yet(pool: PgPool) {
     assert_eq!(error_code(r).await, "unknown_endpoint");
     let body = json!({ "everyone": true });
     let r = g
-        .ask(&g.alice, Method::PUT, &g.path("/lines"), Some(body))
+        .ask(&g.alice, Method::PUT, &g.path("/lines/log"), Some(body))
         .await;
     assert_eq!(error_code(r).await, "unknown_endpoint");
     let me: BotSelfDto = g.c.bot_me(&g.app.token).await.json().await.unwrap();
@@ -333,16 +393,33 @@ async fn those_who_manage_channels_look_and_may_open_them_to_everyone(pool: PgPo
     for _ in 0..2 {
         let r = g.opens_lines(&g.alice, true).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert!(r.json::<PanelDto>().await.unwrap().lines_for_everyone);
+        assert_eq!(r.json::<PanelDto>().await.unwrap().open_sheets, ["log"]);
     }
-    let (_, parts, watching) = g.sees(&g.bob, "").await;
-    assert_eq!(words(&parts[0]), ["before"]);
+    // It starts empty for those it's opened to, and goes on for those who manage channels.
+    let (run, parts, watching) = g.sees(&g.bob, "").await;
     assert_eq!(watching.len(), 2);
+    let starts_at = LinesPart {
+        first: 2,
+        ..LinesPart::default()
+    };
+    assert_eq!(parts, [starts_at]);
+    let (_, parts, _) = g.sees(&g.bob, &format!("?run={run}&after=0")).await;
+    assert_eq!(words(&parts[0]), [] as [&str; 0]);
+    g.posted(json!({ "lines": ["after"] })).await;
+    let part = g.hears_lines(&mut bob).await;
+    assert_eq!((part.first, words(&part)), (2, vec!["after".into()]));
+    let (_, parts, _) = g.sees(&g.bob, "").await;
+    assert_eq!((parts.len(), words(&parts[0])), (1, vec!["after".into()]));
+    let (_, parts, _) = g.sees(&g.alice, "").await;
+    assert_eq!(words(&parts[0]), ["before", "after"]);
     let mut alice = g.follows(&g.alice).await;
 
     // Closed: he's out at once, before any line.
     let r = g.opens_lines(&g.alice, false).await;
-    assert!(!r.json::<PanelDto>().await.unwrap().lines_for_everyone);
+    assert_eq!(
+        r.json::<PanelDto>().await.unwrap().open_sheets,
+        [] as [&str; 0]
+    );
     let left = Heard::Watching(vec![g.c.s.alice]);
     assert_eq!(g.hears(&mut alice).await, left);
     let mut last = g.hears(&mut bob).await;
@@ -359,15 +436,145 @@ async fn those_who_manage_channels_look_and_may_open_them_to_everyone(pool: PgPo
     assert_eq!(lines(AuditAction::PanelLinesClosed), 1);
 }
 
+/// Each sheet on its own: one that the bot adds later isn't for everyone because another is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sheet_added_later_starts_closed(pool: PgPool) {
+    let g = Game::with_log(pool).await;
+    let not_there = g.opens(&g.alice, "errors", true).await;
+    assert_eq!(not_there.status(), StatusCode::NOT_FOUND);
+    let not_live = g.opens(&g.alice, "news", true).await;
+    assert_eq!(not_live.status(), StatusCode::NOT_FOUND);
+    assert_eq!(g.opens_lines(&g.alice, true).await.status(), StatusCode::OK);
+
+    let live = |id, title| json!({ "id": id, "title": title, "live": true });
+    let both = json!({ "content": [{ "type": "lines", "sheets": [
+        live("log", "Game log"), live("errors", "Errors")
+    ] }] });
+    g.sent(&both).await;
+    let answer = async |sheet: &str| {
+        let path = format!("/lines/{sheet}");
+        let r = g.asks(&g.bob, Method::GET, &path).await;
+        r.json::<LinesAnswer>().await.unwrap()
+    };
+    assert_eq!(answer("errors").await, LinesAnswer::NotForYou);
+    assert!(matches!(answer("log").await, LinesAnswer::Live { .. }));
+
+    // The page has only the other one now. This one can still be closed; and opening another
+    // closes those that are gone.
+    let other = json!({ "content": [{ "type": "lines", "sheets": [live("errors", "Errors")] }] });
+    g.sent(&other).await;
+    let r = g.opens(&g.alice, "errors", true).await;
+    assert_eq!(r.json::<PanelDto>().await.unwrap().open_sheets, ["errors"]);
+    g.sent(&log_page()).await;
+    assert_eq!(answer("log").await, LinesAnswer::NotForYou);
+    let r = g.opens(&g.alice, "errors", false).await;
+    assert_eq!(
+        r.json::<PanelDto>().await.unwrap().open_sheets,
+        [] as [&str; 0]
+    );
+
+    let told: Vec<String> = (g.c.audit(&g.alice, g.c.s.ws_a).await.into_iter())
+        .filter(|(action, _)| *action == AuditAction::PanelLinesOpened)
+        .map(|(_, detail)| detail)
+        .collect();
+    assert!(told[0].starts_with("\"Errors\" on Scores in #"), "{told:?}");
+    assert!(
+        told[1].starts_with("\"Game log\" on Scores in #"),
+        "{told:?}"
+    );
+}
+
+/// What was sent while one person tried it isn't for those it's shown to.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trial_thats_shown_begins_anew(pool: PgPool) {
+    let g = Game::new(pool).await;
+    g.role(g.c.s.bob, "admin").await;
+    g.added("trying").await;
+    g.sent(&log_page()).await;
+    g.sees(&g.alice, "").await;
+    g.posted(json!({ "lines": [SECRET] })).await;
+    assert_eq!(g.show(&g.alice).await.status(), StatusCode::OK);
+    assert_eq!(g.sees(&g.bob, "").await.1, []);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_panel_added_again_starts_closed(pool: PgPool) {
     let g = Game::with_log(pool).await;
     g.opens_lines(&g.alice, true).await;
     g.sees(&g.bob, "").await;
     g.remove(&g.alice).await;
-    assert!(!g.added("shown").await.lines_for_everyone);
+    assert_eq!(g.added("shown").await.open_sheets, [] as [&str; 0]);
     g.sent(&log_page()).await;
     assert_eq!(g.looks(&g.bob, "").await, LinesAnswer::NotForYou);
+}
+
+/// Taken out and added again, by somebody else and only to try: what one was sent there never
+/// reaches the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_panel_added_again_has_none_of_the_lines_before(pool: PgPool) {
+    let g = Game::new(pool).await;
+    g.role(g.c.s.bob, "admin").await;
+    g.added("trying").await;
+    g.sent(&log_page()).await;
+    let mut alice = g.follows(&g.alice).await;
+    g.sees(&g.alice, "").await;
+    g.posted(json!({ "lines": [SECRET] })).await;
+    assert_eq!(words(&g.hears_lines(&mut alice).await), [SECRET]);
+
+    assert_eq!(g.remove(&g.alice).await, StatusCode::NO_CONTENT);
+    assert_eq!(g.hears(&mut alice).await, Heard::Watching(vec![]));
+    let r = g.add_in(&g.bob, g.c.s.a_general, "scores", "trying").await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    g.sent(&log_page()).await;
+    let (_, parts, watching) = g.sees(&g.bob, "").await;
+    assert_eq!((parts, watching), (vec![], vec![g.c.s.bob]));
+}
+
+/// Nobody told us that they lost it: asking again tells, and they leave the list of who looks.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_hears_that_there_is_no_such_sheet_looks_no_more(pool: PgPool) {
+    let g = Game::with_log(pool).await;
+    g.role(g.c.s.bob, "admin").await;
+    g.sees(&g.bob, "").await;
+    let mut alice = g.follows(&g.alice).await;
+    let (_, _, watching) = g.sees(&g.alice, "").await;
+    assert_eq!(watching.len(), 2);
+    sqlx::query("DELETE FROM memberships WHERE user_id = $1")
+        .bind(g.c.s.bob.as_uuid())
+        .execute(&g.c.pool)
+        .await
+        .unwrap();
+    let r = g.asks(&g.bob, Method::GET, "/lines/log").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    g.hears_that_look(&mut alice, vec![g.c.s.alice]).await;
+}
+
+/// Not only once they'd have asked again: whether their app is connected or not.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_signs_out_or_whose_session_ends_looks_no_more(pool: PgPool) {
+    let g = Game::with_log(pool).await;
+    let (ada, bob) = (g.c.s.alice, g.c.s.bob);
+    g.role(bob, "admin").await;
+    let mut alice = g.follows(&g.alice).await;
+    g.sees(&g.alice, "").await;
+    g.sees(&g.bob, "").await;
+    g.hears_that_look(&mut alice, vec![ada, bob]).await;
+    let r = g
+        .ask(&g.bob, Method::DELETE, "/v1/sessions/current", None)
+        .await;
+    assert!(r.status().is_success());
+    g.hears_that_look(&mut alice, vec![ada]).await;
+
+    let again = g.c.login("bob").await;
+    sqlx::query("UPDATE sessions SET expires_at = now() + interval '2 seconds' WHERE user_id = $1")
+        .bind(bob.as_uuid())
+        .execute(&g.c.pool)
+        .await
+        .unwrap();
+    let _connected = g.follows(&again).await;
+    g.sees(&again, "").await;
+    g.hears_that_look(&mut alice, vec![ada, bob]).await;
+    g.hears_that_look(&mut alice, vec![ada]).await;
 }
 
 /// Someone else's trial: not even its lines are there for others who manage channels.
@@ -437,7 +644,7 @@ async fn who_may_look_is_asked_with_every_line(pool: PgPool) {
     let mut bob = g.follows(&g.bob).await;
     g.sees(&g.bob, "").await;
     g.sees(&g.alice, "").await;
-    sqlx::query("UPDATE app_panels SET lines_for_everyone = false")
+    sqlx::query("UPDATE app_panels SET open_sheets = '{}'")
         .execute(&g.c.pool)
         .await
         .unwrap();
@@ -450,6 +657,19 @@ async fn who_may_look_is_asked_with_every_line(pool: PgPool) {
         }
     }
     g.heard_no_more(&mut bob).await;
+}
+
+/// The panel was taken out and added again, and nobody told us: they look at one that's gone.
+#[sqlx::test(migrations = "./migrations")]
+async fn lines_never_go_to_who_looks_at_a_panel_thats_gone(pool: PgPool) {
+    let g = Game::with_log(pool).await;
+    g.sees(&g.alice, "").await;
+    sqlx::query("UPDATE app_panels SET placement = gen_random_uuid()")
+        .execute(&g.c.pool)
+        .await
+        .unwrap();
+    let r = g.posts(json!({ "lines": [SECRET] })).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
 }
 
 // ---- Limits ----
@@ -511,6 +731,23 @@ async fn a_bot_sends_so_often(pool: PgPool) {
     assert!(!limits[2].contains("one sheet"), "{limits:?}");
 }
 
+/// Whoever asks without end isn't answered, and looks as before.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_person_asks_so_often(pool: PgPool) {
+    let config = Config {
+        line_looks_per_user: (3, Duration::from_secs(60)),
+        ..quick()
+    };
+    let g = Game::with_log_and(pool, config).await;
+    for _ in 0..3 {
+        g.sees(&g.alice, "").await;
+    }
+    let r = g.asks(&g.alice, Method::GET, "/lines/log").await;
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers().contains_key("retry-after"));
+    g.posted(json!({ "lines": ["she still looks"] })).await;
+}
+
 // ---- Someone who falls behind ----
 
 /// Whoever can't keep up loses lines, never their connection, and hears everything else.
@@ -543,6 +780,7 @@ async fn a_slow_reader_loses_lines_and_keeps_the_chat() {
         sheet: "log".into(),
         run: 1,
         part: part(first),
+        watching_rev: 1,
     };
     for first in 0..1_000 {
         hub.publish_if_room(channel, &[device], &lines(first), Audience::LiveLines);

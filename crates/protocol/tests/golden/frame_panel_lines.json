@@ -13,7 +13,8 @@
     "panel_id": "minecraft",
     "run": 1766700000123,
     "sheet": "log",
-    "skipped": 40
+    "skipped": 40,
+    "watching_rev": 1766700000042
   },
   "t": "panel.lines"
 }

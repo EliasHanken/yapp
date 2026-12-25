@@ -18,7 +18,7 @@ use yapp_domain::{AppId, ChannelId, InstallationId, UserId};
 use yapp_protocol::gateway::ServerFrame;
 use yapp_protocol::panels::PanelGone;
 
-use super::live_lines::look_again;
+use super::live_lines::{self, look_again};
 use super::lookers::Place;
 use super::rounds::News;
 use super::{BY_KEEPER, OF_APP, OF_BOTS, OF_INSTALLATION, Placed, Row, placed};
@@ -116,6 +116,7 @@ fn tell_everyone(state: &AppState, channel: ChannelId, news: News) {
 /// [`tell`] of `panels` that are gone, for this reason.
 pub fn tell_gone(state: &AppState, mut panels: Vec<Placed>, why: PanelGone) {
     for panel in &mut panels {
+        live_lines::gone(state, panel);
         panel.why = Some(why);
     }
     tell(state, &panels);

@@ -57,6 +57,7 @@ fn golden_what_apps_ask_and_hear() {
         run: 1_766_700_000_123,
         parts: vec![part()],
         watching: watching.clone(),
+        watching_rev: 1_766_700_000_042,
     };
     check("live_lines_answer", &answer);
     check("live_lines_not_for_you", &LinesAnswer::NotForYou);
@@ -76,6 +77,7 @@ fn golden_what_apps_ask_and_hear() {
         sheet: "log".into(),
         run: 1_766_700_000_123,
         part: part(),
+        watching_rev: 1_766_700_000_042,
     };
     let watching = ServerFrame::PanelWatching {
         channel_id,
@@ -83,6 +85,7 @@ fn golden_what_apps_ask_and_hear() {
         panel_id: "minecraft".into(),
         sheet: "log".into(),
         watching,
+        watching_rev: 1_766_700_000_042,
     };
     for (name, frame) in [
         ("frame_panel_lines", lines),

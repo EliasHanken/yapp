@@ -63,7 +63,7 @@ use crate::standing;
 pub(super) use live_lines::looked_at;
 pub use live_lines::{
     Has, Sent, leave as leave_lines, look as look_at_lines, open_lines, recheck as recheck_lines,
-    send as send_lines, spawn_sweeper as spawn_lines_sweeper,
+    send as send_lines, session_over, spawn_sweeper as spawn_lines_sweeper,
 };
 pub use lookers::{Lookers, Place};
 pub use rounds::Rounds;
@@ -71,6 +71,7 @@ pub use telling::{Whose, spawn_listener, tell_gone, tell_of};
 pub use watched::Watched;
 
 use telling::{page_changed, tell};
+use watched::{LiveSheet, SheetAt};
 
 /// How often at most those who look at a panel are told that it has a new page.
 pub const TOLD_EVERY: Duration = Duration::from_secs(3);
@@ -106,7 +107,7 @@ macro_rules! placed {
             "SELECT p.panel_id, p.channel_id, p.added_by, p.trying, p.rev, \
              i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, v.id AS version, \
              p.sent_at, p.fresh_for_s, p.content IS NOT NULL AS filled, \
-             p.lines_for_everyone, i.heard_at, \
+             p.open_sheets, p.placement, i.heard_at, \
              a.webhook_url IS NOT NULL AS webhook, i.last_delivery_error IS NOT NULL AS failing, \
              now() AS now, ",
             runs!(),
@@ -152,7 +153,8 @@ struct Row {
     sent_at: Option<OffsetDateTime>,
     fresh_for_s: Option<i32>,
     filled: bool,
-    lines_for_everyone: bool,
+    open_sheets: Vec<String>,
+    placement: Uuid,
     heard_at: Option<OffsetDateTime>,
     webhook: bool,
     failing: bool,
@@ -180,8 +182,11 @@ pub struct Placed {
     heard: quiet::Bot,
     /// Since when it's quiet, if it runs and has a page.
     quiet_since: Option<OffsetDateTime>,
-    /// Its live lines are for whoever sees it, not only for those who may manage channels.
-    lines_for_everyone: bool,
+    /// Its live sheets that are for whoever sees it, not only for those who may manage channels.
+    open_sheets: Vec<String>,
+    /// Another one each time it's added, and once it's shown: what was sent live before isn't
+    /// there after.
+    placement: Uuid,
 }
 
 impl Placed {
@@ -219,7 +224,8 @@ impl Placed {
             ),
             added_by: row.added_by.map(UserId::from_uuid),
             trying: row.trying,
-            lines_for_everyone: row.lines_for_everyone,
+            open_sheets: row.open_sheets,
+            placement: row.placement,
             rev: unsigned(row.rev),
             why,
         }
@@ -269,6 +275,15 @@ impl Placed {
         }
     }
 
+    /// Its sheet of this name.
+    fn sheet(&self, sheet: &str) -> LiveSheet {
+        let (place, sheet) = (self.place(), sheet.to_owned());
+        LiveSheet {
+            at: SheetAt { place, sheet },
+            placement: self.placement,
+        }
+    }
+
     fn tried_by(&self, person: UserId) -> bool {
         self.trying && self.added_by == Some(person)
     }
@@ -302,7 +317,7 @@ impl Placed {
             rev: self.rev,
             added_by: self.added_by,
             quiet_since: self.quiet_since,
-            lines_for_everyone: self.lines_for_everyone,
+            open_sheets: self.open_sheets,
         }
     }
 
@@ -314,10 +329,22 @@ impl Placed {
         actor: UserId,
         action: AuditAction,
     ) -> Result<(), AppError> {
+        self.record_of(conn, actor, action, None).await
+    }
+
+    /// [`Self::record`], of its sheet with this title: `"Game log" on Scores in #games`.
+    async fn record_of(
+        &self,
+        conn: &mut PgConnection,
+        actor: UserId,
+        action: AuditAction,
+        sheet: Option<&str>,
+    ) -> Result<(), AppError> {
         let channel = moderation::name_in_log(conn, self.channel).await?;
+        let sheet = sheet.map_or_else(String::new, |title| format!("\"{title}\" on "));
         let detail = match (action, self.trying) {
             (AuditAction::PanelAdded, true) => format!("{} in {channel}, to try", self.title),
-            _ => format!("{} in {channel}", self.title),
+            _ => format!("{sheet}{} in {channel}", self.title),
         };
         let bot = Some(self.bot.id);
         moderation::record_in_channel(
@@ -637,7 +664,7 @@ pub async fn change(
         return Err(AppError::Forbidden);
     }
     sqlx::query(
-        "UPDATE app_panels SET trying = false \
+        "UPDATE app_panels SET trying = false, placement = gen_random_uuid() \
          WHERE channel_id = $1 AND installation_id = $2 AND panel_id = $3",
     )
     .bind(channel.as_uuid())

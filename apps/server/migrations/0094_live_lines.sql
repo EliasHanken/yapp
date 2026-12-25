@@ -1,8 +1,14 @@
 -- Lines that come live on a panel (docs/plans/2026-12-25-lines-and-charts.md, section 3). The
--- lines are only ever in the server's memory; this is who may look at them: those who may manage
--- channels, or, once one of them opened a panel's lines, everyone who sees its page. It goes with
--- the panel when that's taken out of the channel.
-ALTER TABLE app_panels ADD COLUMN lines_for_everyone boolean NOT NULL DEFAULT false;
+-- lines are only ever in the server's memory; this is who may look at them. Both go with the
+-- panel when that's taken out of the channel.
+ALTER TABLE app_panels
+    -- The live sheets, by their ids, that someone who may manage channels opened to everyone who
+    -- sees the panel's page. The others are for those who may manage channels.
+    ADD COLUMN open_sheets text[] NOT NULL DEFAULT '{}'
+        CONSTRAINT app_panels_open_sheets CHECK (cardinality(open_sheets) <= 20),
+    -- Another one each time a panel is added, and once a trial is shown to everyone: lines are
+    -- held by it, so that those sent before never reach whoever looks after.
+    ADD COLUMN placement uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE;
 
 -- Opening and closing them is audited: the list from 0093_games_together.sql, plus two.
 ALTER TABLE audit_log DROP CONSTRAINT audit_log_action_check;

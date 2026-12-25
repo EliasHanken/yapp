@@ -58,6 +58,9 @@ pub struct Config {
     /// pinning, reminders, invite links, new channels and workspaces, who is in a private
     /// channel. Far more than anyone does by hand.
     pub changes: (usize, Duration),
+    /// How often one person may ask for the lines of panels' live sheets, on all their devices:
+    /// eight sheets once a minute, and those of them that fell behind again and again.
+    pub line_looks_per_user: (usize, Duration),
     /// Gateway connections one account may have at once, across its devices: a new one
     /// past that is refused, and those open stay. Closing the oldest instead would have
     /// it reconnect and close the next, without end.
@@ -254,6 +257,7 @@ impl Default for Config {
             new_conversations_per_user: (20, Duration::from_secs(60 * 60)),
             gateway_queue: GATEWAY_QUEUE,
             changes: (60, Duration::from_secs(60)),
+            line_looks_per_user: (120, Duration::from_secs(60)),
             gateways_per_account: 20,
             // Everyone behind one address may reconnect at once after a restart; each
             // waits only a moment.
@@ -376,6 +380,7 @@ pub struct AppState {
     pub wave_limiter: Arc<LoginLimiter>,
     /// Small changes per account ([`Config::changes`]).
     pub change_limiter: Arc<LoginLimiter>,
+    pub line_look_limiter: Arc<LoginLimiter>,
     pub voice_host_limiter: Arc<LoginLimiter>,
     /// Times each person was moved between voice rooms by members.
     pub voice_moved_limiter: Arc<LoginLimiter>,
@@ -528,6 +533,10 @@ impl AppState {
                 config.reports_per_user.1,
             )),
             change_limiter: Arc::new(LoginLimiter::new(config.changes.0, config.changes.1)),
+            line_look_limiter: Arc::new(LoginLimiter::new(
+                config.line_looks_per_user.0,
+                config.line_looks_per_user.1,
+            )),
             friend_request_limiter: Arc::new(LoginLimiter::new(
                 config.friend_requests_per_user.0,
                 config.friend_requests_per_user.1,
@@ -644,6 +653,13 @@ impl AppState {
         self.recheck_seats(users).await;
     }
 
+    /// `session` was signed out: its connections close, and it leaves calls, games and panels'
+    /// live lines now.
+    pub fn revoke_session(&self, session: yapp_domain::SessionId) {
+        self.hub.revoke_session(session);
+        crate::apps::panels::session_over(self, session);
+    }
+
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
     /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), and before a
     /// panel's live lines ([`crate::apps::panels::recheck_lines`]).
@@ -700,12 +716,12 @@ impl AppState {
 
     /// Count one small change by `user` ([`Config::changes`]), or refuse it.
     pub fn limit_change(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
-        self.change_limiter.check(&user.to_string()).map_err(|r| {
-            crate::error::AppError::RateLimited {
-                retry_after_s: r.0,
-                limit: None,
-            }
-        })
+        limit_unnamed(&self.change_limiter, user)
+    }
+
+    /// Count that `user` asked for live lines ([`Config::line_looks_per_user`]), or refuse it.
+    pub fn limit_looks(&self, user: yapp_domain::UserId) -> Result<(), crate::error::AppError> {
+        limit_unnamed(&self.line_look_limiter, user)
     }
 
     /// Take back the `kind` of action `user` was counted for `at` ([`Self::limit_at`]),
@@ -767,6 +783,17 @@ impl AppState {
         self.gateway_tasks
             .load(std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// Count one thing `user` did, or refuse it.
+fn limit_unnamed(
+    limiter: &LoginLimiter,
+    user: yapp_domain::UserId,
+) -> Result<(), crate::error::AppError> {
+    (limiter.check(&user.to_string())).map_err(|r| crate::error::AppError::RateLimited {
+        retry_after_s: r.0,
+        limit: None,
+    })
 }
 
 /// The HTTP router.
@@ -1147,12 +1174,10 @@ pub fn router(state: AppState) -> Router {
                 .delete(apps::remove_panel),
         )
         .route(
-            "/v1/channels/{id}/panels/{installation}/{panel_id}/lines",
-            put(apps::open_panel_lines),
-        )
-        .route(
             "/v1/channels/{id}/panels/{installation}/{panel_id}/lines/{sheet}",
-            get(apps::panel_lines).delete(apps::leave_panel_lines),
+            get(apps::panel_lines)
+                .put(apps::open_panel_lines)
+                .delete(apps::leave_panel_lines),
         )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))

@@ -14,14 +14,19 @@
 //!   first, from the last few it has. `409` says that nobody looks (any more): it stops until
 //!   it hears again.
 //! - **Who may look**: those who may manage channels, and everyone who reads the channel once
-//!   one of them opened the panel's lines to them (`PUT …/{panel_id}/lines`,
-//!   [`OpenLinesRequest`]).
+//!   one of them opened that sheet to them (`PUT` there, [`OpenLinesRequest`]). Those who look
+//!   see each other, blocked or invisible ones too: the app says so before somebody looks.
 //!
 //! # Numbers
 //!
 //! A bot's lines are numbered from 1 in each `run`, those it skipped too. A [`LinesPart`] tells of
 //! the numbers from `first - skipped` on. If that's not the one after the last an app has, it
-//! missed something: it asks again with the `run` and the number it has (`after`).
+//! missed something: it asks again with the `run` and the number it has (`after`). In an
+//! answer it missed nothing: what comes before wasn't for them, as it was sent before the sheet
+//! was opened.
+//!
+//! Lists of who looks are numbered too (`watching_rev`), and the highest is the newest. An app
+//! that asks too often gets `429`, and stays among those who look until it may again.
 
 use serde::{Deserialize, Serialize};
 use yapp_domain::UserId;
@@ -63,10 +68,14 @@ pub enum LinesAnswer {
         parts: Vec<LinesPart>,
         /// Who looks at it now, you too.
         watching: Vec<UserId>,
+        /// The number of that list, as in
+        /// [`PanelWatching`](crate::gateway::ServerFrame::PanelWatching).
+        watching_rev: u64,
     },
     /// Only those who may manage channels see it.
     NotForYou,
-    /// As many as may look at once do: at this sheet, on this server, or on your devices.
+    /// As many as may look at once do: at this sheet, in this community, on this server, or on
+    /// your devices.
     Full,
     /// An answer a newer server gives: the app says that this sheet needs a newer YAPP.
     #[serde(other)]
@@ -92,8 +101,9 @@ fn is_none_skipped(n: &u32) -> bool {
     *n == 0
 }
 
-/// `PUT /v1/channels/{id}/panels/{installation}/{panel_id}/lines`: who may look at the panel's
-/// live lines.
+/// `PUT /v1/channels/{id}/panels/{installation}/{panel_id}/lines/{sheet}`: who may look at that
+/// live sheet. Each one starts closed, also one that the bot adds later. Those it's opened to get
+/// what the bot sends from then on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenLinesRequest {
