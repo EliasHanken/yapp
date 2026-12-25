@@ -229,7 +229,7 @@ impl PanelPage {
                 sheets.retain(|sheet| !sheet.live || can(LINES_LIVE));
                 can(LINES) && !sheets.is_empty()
             }
-            _ => true,
+            block => needs(block).all(can),
         });
         self
     }
