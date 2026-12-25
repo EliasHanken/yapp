@@ -11,6 +11,7 @@ use axum::routing::{delete, get, patch, post, put};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use yapp_protocol::live_lines::LINES_SENT_BYTES;
 
 use crate::apps::http as apps;
 use crate::apps::making::http as making;
@@ -403,6 +404,8 @@ pub struct AppState {
     pub panel_lookers: Arc<crate::apps::panels::Lookers>,
     /// The channels whose people are being told of its panels.
     pub panel_rounds: Arc<crate::apps::panels::Rounds>,
+    /// Who looks at which live sheet, and its newest lines.
+    pub watched: Arc<crate::apps::panels::Watched>,
     /// The process that runs YAPP's own bots, if this start let one in.
     pub bots_process: Arc<crate::apps::official::BotsProcess>,
     /// Who hit a per-user limit lately, for instance admins.
@@ -613,6 +616,7 @@ impl AppState {
             bot_gateways: Arc::default(),
             panel_lookers: Arc::default(),
             panel_rounds: Arc::default(),
+            watched: Arc::default(),
             bots_process: Arc::default(),
             rate_limit_hits: Arc::default(),
             objects: Arc::new(ObjectStore::local(config.objects_dir.clone())),
@@ -641,11 +645,13 @@ impl AppState {
     }
 
     /// What `users` can read, or may do, changed: hold them to it where they sit, in a call
-    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]).
+    /// ([`crate::voice::recheck`]) and at a game ([`crate::games::seats::recheck`]), and before a
+    /// panel's live lines ([`crate::apps::panels::recheck_lines`]).
     pub async fn recheck_seats(&self, users: &[yapp_domain::UserId]) {
         // The call first: a crowd at games must not keep a raider talking for longer.
         crate::voice::recheck(self, users).await;
         crate::games::seats::recheck(self, users).await;
+        crate::apps::panels::recheck_lines(self, users).await;
     }
 
     /// What `users` can read only grew, by `gained`, or only their role changed, as of
@@ -1140,6 +1146,14 @@ pub fn router(state: AppState) -> Router {
                 .patch(apps::change_panel)
                 .delete(apps::remove_panel),
         )
+        .route(
+            "/v1/channels/{id}/panels/{installation}/{panel_id}/lines",
+            put(apps::open_panel_lines),
+        )
+        .route(
+            "/v1/channels/{id}/panels/{installation}/{panel_id}/lines/{sheet}",
+            get(apps::panel_lines).delete(apps::leave_panel_lines),
+        )
         .route("/v1/channels/{id}/commands", get(apps::channel_commands))
         .route("/v1/channels/{id}/interactions", post(apps::interact))
         .route(
@@ -1543,6 +1557,10 @@ fn bot_api(state: &AppState) -> Router<AppState> {
             put(apps::bot_set_panel).delete(apps::bot_clear_panel),
         )
         .route(
+            "/v1/bot/channels/{id}/panels/{panel_id}/lines/{sheet}",
+            post(apps::bot_send_lines).layer(DefaultBodyLimit::max(LINES_SENT_BYTES)),
+        )
+        .route(
             "/v1/bot/storage/{key}",
             get(apps::bot_stored)
                 .put(apps::bot_store)
@@ -1719,6 +1737,7 @@ async fn spawn_inner(
     crate::apps::delivery::spawn(state.clone());
     crate::apps::app_log::spawn_sweeper(state.clone());
     crate::apps::panels::spawn_listener(state.clone());
+    crate::apps::panels::spawn_lines_sweeper(state.clone());
     crate::scheduled::spawn_sender(state.clone());
     crate::account::deletion::spawn_job(state.clone());
     crate::account::export::spawn_job(state.clone());

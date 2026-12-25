@@ -45,6 +45,7 @@ impl BotPrincipal {
             workspace_id: self.workspace,
             version: self.version.clone(),
             scopes: rules::scope_names(&self.scopes),
+            // `LINES_LIVE` comes with them once an app can follow such lines.
             features: [MESSAGE_CARDS, PANELS, ANSWER_LATER, LINES]
                 .map(str::to_owned)
                 .to_vec(),

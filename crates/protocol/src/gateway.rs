@@ -13,6 +13,7 @@ use crate::channel_events::EventChange;
 use crate::http::{MessageDto, ReactionDto, ThreadDto, ThreadStateDto, UserDto, VoiceStateDto};
 use crate::interactions::EphemeralMessage;
 use crate::link_cards::LinkCardsChange;
+use crate::live_lines::LinesPart;
 use crate::panels::PanelWent;
 use crate::polls::PollChange;
 use crate::profile::StatusTextDto;
@@ -457,6 +458,29 @@ pub enum ServerFrame {
         panel_id: String,
         rev: u64,
     },
+    /// New lines on a panel's live sheet (`lines.live.v1`, [`crate::live_lines`]). Sent only to
+    /// devices that look at it, and left out rather than queued for one that falls behind: it
+    /// sees that by the numbers, and asks for what it missed.
+    #[serde(rename = "panel.lines")]
+    PanelLines {
+        channel_id: ChannelId,
+        installation_id: InstallationId,
+        panel_id: String,
+        sheet: String,
+        run: u64,
+        #[serde(flatten)]
+        part: LinesPart,
+    },
+    /// Who looks at a panel's live sheet changed (`lines.live.v1`). Sent to those who do; without
+    /// you in it, you don't look any more: ask again to hear why.
+    #[serde(rename = "panel.watching")]
+    PanelWatching {
+        channel_id: ChannelId,
+        installation_id: InstallationId,
+        panel_id: String,
+        sheet: String,
+        watching: Vec<UserId>,
+    },
     #[serde(rename = "channel.reset")]
     ChannelReset {
         channel_id: ChannelId,
@@ -620,6 +644,8 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "widgets.changed",
     "panels.changed",
     "panel.changed",
+    "panel.lines",
+    "panel.watching",
     "channel.reset",
     "channel.unavailable",
     "resync_required",

@@ -44,9 +44,16 @@ const SHEET: &[Field] = &[
         "From the top, the newest last in a log.",
     )
     .also(&["content", "text", "code", "body"]),
+    // Said once the app can follow them (`lines.live.v1`).
+    Field::optional(
+        "live",
+        Holds::YesOrNo,
+        "Its lines come live, while somebody looks, and none are here.",
+    )
+    .unsaid(),
 ];
 
-const LINE: &[Field] = &[
+pub(crate) const LINE: &[Field] = &[
     Field::needed("text", Holds::Runs, "The words. Spaces before them stay.")
         .also(&["content", "line", "code"]),
     Field::optional(

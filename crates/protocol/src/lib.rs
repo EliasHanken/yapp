@@ -38,6 +38,7 @@ pub mod invite;
 mod kinds;
 pub mod lines;
 pub mod link_cards;
+pub mod live_lines;
 pub mod look;
 pub mod making;
 pub mod official;

@@ -95,7 +95,7 @@ fn rules(kind: &str) -> Option<String> {
 }
 
 fn list(out: &mut String, fields: &[Field], depth: usize) {
-    for field in fields {
+    for field in fields.iter().filter(|field| !field.unsaid) {
         let set_in = "  ".repeat(depth);
         let _ = write!(out, "{set_in}- `{}`: ", field.name);
         if field.required {
@@ -136,6 +136,7 @@ fn holds(holds: &Holds) -> String {
                 thousands(*most as usize)
             )
         }
+        Holds::YesOrNo => "`true` or `false`".to_owned(),
         Holds::Time => "a moment with its zone, like `2026-12-24T18:00:00+01:00`".to_owned(),
         Holds::Person => "a person's id".to_owned(),
         Holds::People => "a list of people's ids, each once".to_owned(),

@@ -234,6 +234,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_panels: false,
             wants_later: false,
             wants_games_together: false,
+            wants_live_lines: false,
         });
         rx
     };

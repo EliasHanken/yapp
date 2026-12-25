@@ -10,18 +10,21 @@
 //! - **Who may send a page**: the bot, where a person added the panel and its bot reads the
 //!   channel. It needn't be allowed to post there: a panel says nothing to anyone.
 //!
+//! - **Lines that come live** are apart from the page, and never stored: [`live_lines`].
 //! - **What open apps are told**: [`telling`]; to whom, of a new page: [`lookers`]; a crowd a
 //!   few at a time: [`rounds`]; and since when one is quiet: [`quiet`].
 //!
 //! A page's `rev` is the time it changed, or one more than before ([`next_rev`]), so none comes
 //! back, also when a page is cleared or its panel is added again.
 
+mod live_lines;
 mod lookers;
 mod quiet;
 mod rounds;
 mod telling;
+mod watched;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -29,7 +32,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use yapp_app_content::page;
+use yapp_app_content::page::{self, Live};
 use yapp_app_content::tree::{has_button, has_row_button};
 use yapp_app_manifest::{Manifest, Scope, WidgetSlot};
 use yapp_domain::{AppId, ChannelId, InstallationId, Power, SessionId, UserId, WorkspaceId};
@@ -57,11 +60,16 @@ use crate::moderation::{self, BanLock, lock_bans};
 use crate::profiles::user_dto;
 use crate::standing;
 
-pub use lookers::Lookers;
+pub(super) use live_lines::looked_at;
+pub use live_lines::{
+    Has, Sent, leave as leave_lines, look as look_at_lines, open_lines, recheck as recheck_lines,
+    send as send_lines, spawn_sweeper as spawn_lines_sweeper,
+};
+pub use lookers::{Lookers, Place};
 pub use rounds::Rounds;
 pub use telling::{Whose, spawn_listener, tell_gone, tell_of};
+pub use watched::Watched;
 
-use lookers::Place;
 use telling::{page_changed, tell};
 
 /// How often at most those who look at a panel are told that it has a new page.
@@ -70,6 +78,10 @@ pub const TOLD_EVERY: Duration = Duration::from_secs(3);
 const MOST: i64 = 5;
 /// The same page again is noted this often, in seconds.
 const NOTED_EVERY_S: f64 = 10.0;
+
+/// Why some bots can have no live lines.
+const NOT_CONNECTED: &str = "This bot is called at a web address, and lines can only come live \
+                             from one that stays connected.";
 
 /// Whether installation `i` of app `a`, on version `v`, runs and may show things.
 macro_rules! runs {
@@ -93,7 +105,8 @@ macro_rules! placed {
         concat!(
             "SELECT p.panel_id, p.channel_id, p.added_by, p.trying, p.rev, \
              i.id AS installation, i.app_id AS app, i.workspace_id AS workspace, v.id AS version, \
-             p.sent_at, p.fresh_for_s, p.content IS NOT NULL AS filled, i.heard_at, \
+             p.sent_at, p.fresh_for_s, p.content IS NOT NULL AS filled, \
+             p.lines_for_everyone, i.heard_at, \
              a.webhook_url IS NOT NULL AS webhook, i.last_delivery_error IS NOT NULL AS failing, \
              now() AS now, ",
             runs!(),
@@ -119,6 +132,10 @@ const BY_KEEPER: &str = placed!(
     "i.bot_id IN (SELECT k.bot_id FROM bot_keepers k WHERE k.user_id = $1) \
      AND ($2::uuid IS NULL OR p.channel_id = $2)"
 );
+const THESE: &str = placed!(
+    "(p.channel_id, p.installation_id, p.panel_id) IN \
+     (SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[]))"
+);
 const ONE: &str = placed!("p.channel_id = $1 AND p.installation_id = $2 AND p.panel_id = $3");
 
 #[derive(FromRow)]
@@ -135,6 +152,7 @@ struct Row {
     sent_at: Option<OffsetDateTime>,
     fresh_for_s: Option<i32>,
     filled: bool,
+    lines_for_everyone: bool,
     heard_at: Option<OffsetDateTime>,
     webhook: bool,
     failing: bool,
@@ -162,6 +180,8 @@ pub struct Placed {
     heard: quiet::Bot,
     /// Since when it's quiet, if it runs and has a page.
     quiet_since: Option<OffsetDateTime>,
+    /// Its live lines are for whoever sees it, not only for those who may manage channels.
+    lines_for_everyone: bool,
 }
 
 impl Placed {
@@ -199,6 +219,7 @@ impl Placed {
             ),
             added_by: row.added_by.map(UserId::from_uuid),
             trying: row.trying,
+            lines_for_everyone: row.lines_for_everyone,
             rev: unsigned(row.rev),
             why,
         }
@@ -221,6 +242,31 @@ impl Placed {
             .fetch_all(&mut *conn)
             .await?;
         Ok(placed(conn, rows).await?.pop())
+    }
+
+    /// Those of `places` that are there.
+    async fn each(
+        conn: &mut PgConnection,
+        places: HashSet<&Place>,
+    ) -> Result<HashMap<Place, Placed>, AppError> {
+        let ids = |of: fn(&Place) -> Uuid| places.iter().map(|at| of(at)).collect::<Vec<Uuid>>();
+        let names: Vec<&str> = places.iter().map(|at| at.panel.as_str()).collect();
+        let rows: Vec<Row> = sqlx::query_as(THESE)
+            .bind(ids(|at| at.channel.as_uuid()))
+            .bind(ids(|at| at.installation.as_uuid()))
+            .bind(names)
+            .fetch_all(&mut *conn)
+            .await?;
+        let panels = placed(conn, rows).await?.into_iter();
+        Ok(panels.map(|panel| (panel.place(), panel)).collect())
+    }
+
+    fn place(&self) -> Place {
+        Place {
+            channel: self.channel,
+            installation: self.to.installation,
+            panel: self.panel_id.clone(),
+        }
     }
 
     fn tried_by(&self, person: UserId) -> bool {
@@ -256,6 +302,7 @@ impl Placed {
             rev: self.rev,
             added_by: self.added_by,
             quiet_since: self.quiet_since,
+            lines_for_everyone: self.lines_for_everyone,
         }
     }
 
@@ -809,20 +856,20 @@ struct Kept {
 }
 
 impl Kept {
-    /// The bot's own panel in `channel`, if it may fill it.
+    /// The bot's own panel in `channel`, if it may fill it, and what's kept of its page.
     async fn hold(
         state: &AppState,
         tx: &mut PgConnection,
         bot: &BotPrincipal,
         channel: ChannelId,
         panel: &str,
-    ) -> Result<Kept, AppError> {
-        Placed::one(tx, channel, bot.installation, panel)
+    ) -> Result<(Placed, Kept), AppError> {
+        let placed = Placed::one(tx, channel, bot.installation, panel)
             .await?
             .filter(|placed| placed.why.is_none())
             .ok_or(AppError::NotFound)?;
         let every = state.config.bot_limits.panel_change_every;
-        sqlx::query_as(
+        let kept: Option<Kept> = sqlx::query_as(
             "SELECT rev, content_hash, fresh_for_s, \
              extract(epoch FROM changed_at + make_interval(secs => $4) - now())::float8 AS wait, \
              coalesce(sent_at > now() - make_interval(secs => $5), false) AS noted \
@@ -835,8 +882,8 @@ impl Kept {
         .bind(every.as_secs_f64())
         .bind(NOTED_EVERY_S)
         .fetch_optional(tx)
-        .await?
-        .ok_or(AppError::NotFound)
+        .await?;
+        Ok((placed, kept.ok_or(AppError::NotFound)?))
     }
 
     /// Whether it may change now, to a page of `bytes`; counted if so.
@@ -868,8 +915,12 @@ pub async fn set(
 ) -> Result<SetPanelResponse, AppError> {
     require(bot, Scope::Widgets)?;
     let mut tx = state.pool.begin().await?;
-    let kept = Kept::hold(state, &mut tx, bot, channel, panel).await?;
-    let page = page::read(body).map_err(AppError::InvalidPage)?;
+    let (placed, kept) = Kept::hold(state, &mut tx, bot, channel, panel).await?;
+    let live = match placed.heard.webhook {
+        false => Live::Can,
+        true => Live::Cant(NOT_CONNECTED),
+    };
+    let page = page::read_with(body, live).map_err(AppError::InvalidPage)?;
     let content = serde_json::to_string(&page.content).map_err(anyhow::Error::from)?;
     let hash = Sha256::digest(content.as_bytes()).to_vec();
     let fresh_for = page.fresh_for.and_then(|s| i32::try_from(s).ok());
@@ -932,7 +983,7 @@ pub async fn clear(
 ) -> Result<ClearPanelResponse, AppError> {
     require(bot, Scope::Widgets)?;
     let mut tx = state.pool.begin().await?;
-    let kept = Kept::hold(state, &mut tx, bot, channel, panel).await?;
+    let (_, kept) = Kept::hold(state, &mut tx, bot, channel, panel).await?;
     if kept.content_hash.is_none() {
         return Ok(ClearPanelResponse {
             rev: unsigned(kept.rev),

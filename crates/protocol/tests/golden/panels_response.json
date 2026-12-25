@@ -9,6 +9,7 @@
         "username": "thursday"
       },
       "installation_id": "01900000-0000-7000-8000-000000000014",
+      "lines_for_everyone": true,
       "panel_id": "thursday",
       "rev": 42,
       "state": "shown",
