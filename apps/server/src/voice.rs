@@ -27,6 +27,7 @@ use crate::direct_calls;
 use crate::error::AppError;
 use crate::features::ClientFeatures;
 use crate::hub::{Arrival, CameraRefused, JoinRefused, PingReported, VoiceUpdated};
+use crate::media::Occupant;
 
 /// How long a seat is held after its device's last connection drops.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30);
@@ -78,6 +79,7 @@ pub async fn join(
                 .map_err(refused)?;
         }
     }
+    let from = passes_from(state, user, channel).await;
     // Access, or what they may send, may have changed between the check and taking the
     // seat, with the recheck that follows a change running before the seat existed.
     // Looking again closes that gap, and says what the pass may send.
@@ -89,13 +91,12 @@ pub async fn join(
         looked => looked?,
     };
     let states = state.hub.voice_states(&[channel]);
-    let now = OffsetDateTime::now_utc();
     // No pass for a seat that's elsewhere already (taken from another device meanwhile).
     let media = state
         .media
         .as_ref()
         .zip(rights)
-        .map(|(m, rights)| crate::media::grant(m.as_ref(), user, channel, rights, now));
+        .map(|(m, rights)| crate::media::grant(m.as_ref(), user, channel, rights, from));
     // Last, with the seat standing: an offer is only ever made between two seats.
     let direct = if conversation && features.direct_calls {
         direct_calls::offer(state, user, session, channel).await
@@ -140,15 +141,24 @@ pub async fn media_grant(
         .hub
         .voice_seat_here(user, session)
         .ok_or(AppError::NotFound)?;
+    let from = passes_from(state, user, channel).await;
     let rights = rights::seated(state, user, channel).await?;
-    let now = OffsetDateTime::now_utc();
     Ok(crate::media::grant(
         media.as_ref(),
         user,
         channel,
         rights,
-        now,
+        from,
     ))
+}
+
+/// From when on a pass for the seat `user` has in `channel` is good ([`crate::media::grant`]).
+/// With the seat taken: from then on nobody is taken out for the one they had before.
+async fn passes_from(state: &AppState, user: UserId, channel: ChannelId) -> OffsetDateTime {
+    match &state.media {
+        Some(media) => media.passes_from(&Occupant::of(user, channel)).await,
+        None => OffsetDateTime::now_utc(),
+    }
 }
 
 /// `session`'s device started sharing (M2b), or switched what it shares: others in its
