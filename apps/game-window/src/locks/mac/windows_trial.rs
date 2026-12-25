@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::time::Duration;
 
-use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, msg_send};
+use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSString};
 
 use crate::trial::line;
@@ -73,6 +74,13 @@ fn list(windows: &BTreeMap<i64, String>) -> String {
 
 pub fn on_screen() -> String {
     list(&now())
+}
+
+/// How tall a window can be where new ones open, in points: the display without the menu bar
+/// and the Dock. macOS cuts a taller one short. 0 if nobody can tell.
+pub fn room() -> f64 {
+    let screen = MainThreadMarker::new().and_then(NSScreen::mainScreen);
+    screen.map_or(0.0, |screen| screen.visibleFrame().size.height)
 }
 
 /// From here on no other one may show, not for a moment. One that does is said, and ends the
