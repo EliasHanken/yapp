@@ -186,6 +186,7 @@ fn golden_workspaces() {
                 everyone_starts_rooms: false,
                 everyone_makes_events: false,
                 link_cards_off: false,
+                games_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
@@ -547,6 +548,7 @@ fn negotiation() {
     assert_eq!(yapp_protocol::version::GAMES, "games.v1");
     assert_eq!(yapp_protocol::version::PANELS, "panels.v1");
     assert_eq!(yapp_protocol::version::APPS_MAKE, "apps.make.v1");
+    assert_eq!(yapp_protocol::version::GAMES_TOGETHER, "games.together.v1");
     assert_eq!(yapp_protocol::version::LINES, "lines.v1");
 }
 
@@ -854,6 +856,7 @@ fn workspace_management_types() {
                 everyone_starts_rooms: false,
                 everyone_makes_events: false,
                 link_cards_off: false,
+                games_off: false,
                 kept_out: Vec::new(),
                 tone: Default::default(),
                 soundboard: false,
@@ -881,6 +884,7 @@ fn workspace_management_types() {
             everyone_starts_rooms: false,
             everyone_makes_events: false,
             link_cards_off: false,
+            games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             soundboard: false,
@@ -3110,6 +3114,7 @@ fn keep_the_peace_types() {
             everyone_starts_rooms: false,
             everyone_makes_events: false,
             link_cards_off: false,
+            games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             soundboard: false,
@@ -3352,6 +3357,7 @@ fn golden_welcome() {
             everyone_starts_rooms: false,
             everyone_makes_events: false,
             link_cards_off: false,
+            games_off: false,
             kept_out: Vec::new(),
             tone: Default::default(),
             soundboard: false,
@@ -4044,9 +4050,12 @@ fn a_signal_is_never_printed() {
 #[test]
 fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
-        CALLS_DIRECT, FEATURES, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
+        CALLS_DIRECT, FEATURES, GAMES_TOGETHER, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT, VOICE_ASIDE]);
+    assert_eq!(
+        SERVER_ONLY_FEATURES,
+        [CALLS_DIRECT, VOICE_ASIDE, GAMES_TOGETHER]
+    );
     let named = app_features();
     assert!(!named.contains(&CALLS_DIRECT), "switched off for now");
     assert!(SERVER_ONLY_FEATURES.iter().all(|f| !named.contains(f)));

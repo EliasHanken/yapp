@@ -39,6 +39,21 @@ fn no_stats_is_an_empty_report() {
     assert!(parse_report("").unwrap().is_empty());
 }
 
+/// By the names libwebrtc gives them, which aren't the ones their fields would have.
+#[test]
+fn how_long_a_picture_froze_and_paused_is_read() {
+    let stats = parse_report(
+        r#"[{"type":"inbound-rtp","id":"IT1","timestamp":1,"kind":"video",
+            "freezeCount":2,"totalFreezesDuration":1.5,"pauseCount":1,"totalPausesDuration":6.0}]"#,
+    )
+    .unwrap();
+    let [RtcStats::InboundRtp(video)] = &stats[..] else {
+        panic!("{stats:?}");
+    };
+    assert_eq!(video.inbound.total_freeze_duration, 1.5);
+    assert_eq!(video.inbound.total_pause_duration, 6.0);
+}
+
 #[tokio::test]
 async fn a_real_connections_stats_are_read() {
     let connection = PeerConnectionFactory::default()
