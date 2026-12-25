@@ -58,6 +58,8 @@ case "$db" in yapp_sandbox | yapp_lab) echo "showcase: $db isn't the showcase's"
 source scripts/lib/throwaway.sh
 # shellcheck source=scripts/lib/community.sh
 source scripts/lib/community.sh
+# shellcheck source=scripts/lib/media.sh
+source scripts/lib/media.sh
 
 # ---- the bots of examples/ --------------------------------------------------------------
 
@@ -97,45 +99,6 @@ stop_examples() {
   while read -r -u 3 bot _; do
     [[ -z "$bot" ]] || stop "$dir/$bot.pid"
   done 3<<<"$bots"
-}
-
-# ---- calls ------------------------------------------------------------------------------
-
-stop_media() {
-  if docker container inspect "$media" >/dev/null 2>&1; then
-    docker stop --time 2 "$media" >/dev/null
-    echo "$name: stopped $media"
-  fi
-}
-
-# A LiveKit of its own, set up as for the tests but with keys made just now. Sets $media_key
-# and $media_secret for the server.
-start_media() {
-  local livekit=livekit/livekit-server:v1.14.0
-  local tcp=$((media_port + 1)) udp=$((media_port + 2))
-  docker image inspect "$livekit" >/dev/null 2>&1 ||
-    fail "there's no $livekit here: docker pull it first (docs/running.md)"
-  stop_media
-  docker rm --force "$media" >/dev/null 2>&1 || true
-  media_key="showcase-$(openssl rand -hex 4)"
-  media_secret="$(openssl rand -hex 32)"
-  mkdir -p "$dir/media"
-  (
-    umask 077
-    sed -e "s/tcp_port: .*/tcp_port: $tcp/" -e "s/udp_port: .*/udp_port: $udp/" \
-      crates/media-livekit/tests/livekit.yaml >"$dir/media/livekit.yaml"
-    printf 'keys:\n  %s: %s\n' "$media_key" "$media_secret" >>"$dir/media/livekit.yaml"
-  )
-  docker run --detach --rm --pull never --name "$media" --memory 512m \
-    --publish "127.0.0.1:$media_port:7880/tcp" \
-    --publish "127.0.0.1:$tcp:$tcp/tcp" --publish "127.0.0.1:$udp:$udp/udp" \
-    --volume "$PWD/$dir/media/livekit.yaml:/livekit.yaml:ro" \
-    "$livekit" --config /livekit.yaml --node-ip 127.0.0.1 >/dev/null
-  for _ in $(seq 60); do
-    curl -fs "http://127.0.0.1:$media_port" >/dev/null 2>&1 && return
-    sleep 0.25
-  done
-  fail "calls didn't start (docker logs $media)"
 }
 
 # ---- games ------------------------------------------------------------------------------
@@ -248,9 +211,7 @@ up() {
   make_database
   doing "starting calls and the server"
   start_media
-  YAPP_MEDIA_URL="ws://127.0.0.1:$media_port" YAPP_MEDIA_API_URL="http://127.0.0.1:$media_port" \
-    YAPP_MEDIA_API_KEY="$media_key" YAPP_MEDIA_API_SECRET="$media_secret" \
-    start_server --bots-key-file "$dir/bots.key"
+  with_media start_server --bots-key-file "$dir/bots.key"
   doing "starting the bots and the game server they watch"
   start_bots
   start_machine

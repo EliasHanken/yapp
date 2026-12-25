@@ -172,6 +172,15 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   A second copy of the repository leaves the first one's alone: give it a `YAPP_SHOWCASE_PORT`
   and a `YAPP_SHOWCASE_DB` of its own.
 
+## A server update under a call
+
+`scripts/lab/update.sh` practises a server update before a release does it: made-up people, some
+on the released app and some on this checkout's, talk in a room while the released server is backed
+up, stopped and replaced by this checkout's; then once more from new to new; then it goes back. It
+prints who lost the server, the call or a voice and for how long, and ends with an error if someone
+lost what a release must keep. It takes about four minutes once both releases are built, uses no
+microphone or speakers, and deletes its database afterwards.
+
 ## Without a window
 
 `look` runs the real app against the sandbox's server, with no window and nothing on

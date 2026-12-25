@@ -83,9 +83,14 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `crates/app-manifest` | Apache-2.0 OR MIT | Reads and checks an app's `yapp-app.toml` | domain |
 | `crates/app-content` | AGPL-3.0-only | Checks what bots show: the blocks of widgets, cards and panels | domain, protocol |
 | `crates/yapp-bot` | Apache-2.0 OR MIT | The kit for bots in Rust | domain, protocol |
-| `crates/lab` | the repository's | Seeds the test lab (`scripts/lab.sh`) through the public API | domain, protocol |
+| `crates/lab` | the repository's | Seeds the test lab and the showcase (`scripts/lab.sh`, `scripts/showcase.sh`) through the public API, and is their made-up people | domain, protocol |
 | `examples/demo-bot` | Apache-2.0 OR MIT | A bot to copy from | yapp-bot |
 | `examples/server-watch` | Apache-2.0 OR MIT | A bot to copy from: one message that shows how a server is | yapp-bot |
+| `examples/tour` | Apache-2.0 OR MIT | A bot with a panel to copy from: a list of things to try, ticked when done | yapp-bot |
+| `examples/mission-control` | Apache-2.0 OR MIT | A bot with a panel to copy from: a crew launches a pretend rocket | yapp-bot |
+| `examples/workshop` | Apache-2.0 OR MIT | A bot with a panel to copy from: a pretend printer, lamps, a door and a heater | yapp-bot |
+| `examples/build-line` | Apache-2.0 OR MIT | A bot with a panel to copy from: pretend builds, what's red and who fixes it | yapp-bot |
+| `examples/front-desk` | Apache-2.0 OR MIT | A bot with a panel to copy from: what people need, and who's on it | yapp-bot |
 | `crates/fixtures`, `crates/marks` | Apache-2.0 OR MIT | Made-up data and time marks for benchmarks | fixtures: client-core, domain, protocol |
 | `crates/official-bots` | AGPL-3.0-only | YAPP's own bots, run beside the server ([ADR-0016](adr/0016-extensions.md)) | yapp-bot, domain, protocol |
 | `crates/crash` | AGPL-3.0-only | Crash reports, cleaned of anything personal | protocol |
