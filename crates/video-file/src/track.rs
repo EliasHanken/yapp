@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::Error;
-use crate::about::{Cut, Turn};
+use crate::about::{Cut, LONGEST, MOST_A_SECOND, Turn, most_in};
 use crate::entry::{self, Entries, Picture};
 use crate::movie::UPRIGHT;
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
@@ -17,6 +17,10 @@ pub(crate) enum Role {
 
 /// The most stretches a track can be cut into. Phones and encoders write one or two.
 const MAX_EDITS: usize = 1024;
+
+/// How many pictures of what was cut off may have to be decoded before the first that shows:
+/// ten seconds of them. Cameras and encoders start afresh every few seconds.
+const MOST_BEFORE: usize = 10 * MOST_A_SECOND as usize;
 
 /// A track that's kept, as far as it goes into the new file.
 pub(crate) struct Track<'a> {
@@ -263,6 +267,36 @@ impl Track<'_> {
     pub(crate) fn has_own_speed(&self) -> bool {
         let edits = self.edits.unwrap_or_default();
         stretches(edits).all(|one| one.speed == [0, 1, 0, 0])
+    }
+
+    /// How many of its samples don't show, being from before it was cut without encoding it
+    /// again, in a movie that counts `movie` to a second. 0 unless the time each takes bears
+    /// them out, and few have to be decoded to get to the first that shows.
+    pub(crate) fn left_over(&self, movie: u32) -> u32 {
+        let mut kept = stretches(self.edits.unwrap_or_default())
+            .filter_map(|one| Some((one.begins?, one.length)));
+        let (Some((begins, length)), None) = (kept.next(), kept.next()) else {
+            return 0;
+        };
+        let samples = self.samples();
+        // First, so that no more than so many are looked at.
+        let most = most_in(time(self.tables.length, self.timescale).min(LONGEST));
+        if u64::from(samples) > most || !self.tables.are_apart(self.timescale) {
+            return 0;
+        }
+        let length = u128::from(length) * u128::from(self.timescale) / u128::from(movie.max(1));
+        let begins = i128::from(begins);
+        let ends = begins.saturating_add_unsigned(length);
+        let mut shown = (self.tables.due().enumerate())
+            .filter(|(_, at)| (begins..ends).contains(at))
+            .map(|(n, _)| n);
+        // If none is, then it's not what it says.
+        match shown.next() {
+            Some(first) if self.tables.needed_before(first) <= MOST_BEFORE => {
+                samples.saturating_sub(1 + shown.count() as u32)
+            }
+            _ => 0,
+        }
     }
 
     pub(crate) fn samples(&self) -> u32 {
