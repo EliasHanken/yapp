@@ -138,6 +138,7 @@ impl Making {
         });
         let name = "Which computer keeps it going?";
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(Theme::space(1))
@@ -174,7 +175,7 @@ impl Making {
         }
         let code = start.code_now();
         let linked = matches!(code, Code::Linked(_) | Code::Used(_));
-        let runs = start.runs_on().is_some();
+        let came = start.came_from().is_some();
         let away = (start.asked == Asked::NoAnswer).then(|| {
             let line = "Can't reach the server now. This goes on once it's back.".to_owned();
             status("making-away", line)
@@ -188,7 +189,7 @@ impl Making {
         let steps = [
             (1, "Have your AI write it".to_owned(), linked, tell),
             (2, "Start it".to_owned(), linked, self.render_line(code, cx)),
-            (3, self.see_it(start), runs, self.render_running(start, cx)),
+            (3, self.see_it(start), came, self.render_running(start, cx)),
         ];
         let steps = steps.map(|(n, title, done, body)| {
             in_view(("making-step", n), step(n, title, done, body, &t)).into_any_element()
@@ -291,12 +292,12 @@ impl Making {
 
     fn render_running(&self, start: &Start, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let line = match start.runs_on() {
-            Some(computer) => format!("It's running on {}.", computer.name),
+        let line = match start.came_from() {
+            Some(computer) => format!("{} has sent its page.", computer.name),
             None => "Waiting for it to start…".to_owned(),
         };
         let there = start.link.as_ref().is_some_and(|link| link.panel.is_some());
-        let open = (there && start.runs_on().is_some()).then(|| {
+        let open = (there && start.came_from().is_some()).then(|| {
             primary_button("making-open", "Open it", true, &t)
                 .debug_selector(|| "making-open".into())
                 .on_click(cx.listener(|this, _, _, cx| this.open(cx)))

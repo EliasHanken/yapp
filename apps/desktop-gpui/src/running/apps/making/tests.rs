@@ -245,7 +245,7 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
     assert!(o.says("Step 2, done"));
     assert!(o.says("Waiting for it to start") && !o.says("Open it"));
     *o.server.link.lock().unwrap() = used(true);
-    o.comes_to_say("It's running on ADA-LAPTOP.");
+    o.comes_to_say("ADA-LAPTOP has sent its page.");
     assert!(o.says("Step 3, done"));
 
     let opened = Arc::new(Mutex::new(Vec::new()));
@@ -263,10 +263,7 @@ fn made_and_started_by_keyboard_each_step_ticks_itself_off(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_no_is_said_and_what_was_typed_stays(cx: &mut TestAppContext) {
-    let refuses = Some((
-        403,
-        r#"{"code":"forbidden","message":"you have 5 apps, which is all there can be"}"#,
-    ));
+    let refuses = Some((403, r#"{"error":{"code":"forbidden","message":"-"}}"#));
     let mut o = to_make(
         cx,
         Server {
@@ -290,7 +287,7 @@ fn opened_again_it_says_which_computer_and_makes_a_code_when_asked(cx: &mut Test
     let mut o = open(cx, server, |here, cx| {
         Making::made(here, (InstallationId::new(), "Thursday".into()), cx)
     });
-    o.comes_to_say("It's running on ADA-LAPTOP.");
+    o.comes_to_say("ADA-LAPTOP has sent its page.");
     assert!(o.says("yapp-cli app run") && !o.says("--link"));
     assert!(o.server.asked("POST", "/link").is_empty());
 

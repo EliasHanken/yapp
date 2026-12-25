@@ -499,8 +499,8 @@ impl Start {
         }
     }
 
-    /// The computer that runs it, once its first page came.
-    fn runs_on(&self) -> Option<&LinkedComputerDto> {
+    /// The computer its page came from, once one did. Whether it runs now, the panel says.
+    fn came_from(&self) -> Option<&LinkedComputerDto> {
         let computer = self.link.as_ref()?.computer.as_ref();
         computer.filter(|computer| computer.sent_a_page)
     }
