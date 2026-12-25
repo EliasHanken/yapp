@@ -112,7 +112,8 @@ fn slow_speakers_get_to_the_end_of_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn speakers_that_fail_say_so_and_the_call_hears_you(cx: &mut TestAppContext) {
-    let mut p = talking(cx, 5_000);
+    // Short: making a long one is seconds of work for a slow machine.
+    let mut p = talking(cx, 500);
     // Without any it's said at once, and not that they took nothing.
     for (broken, why) in [
         (Pretend::None, "there are no speakers"),
