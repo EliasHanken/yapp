@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use yapp_client_core::call::{
-    CallState, CallStats, PersonStats, Picture, Reception, ShareFrame, ShareStarted, ShareTarget,
-    YourCamera,
+    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ShareFrame, ShareStarted,
+    ShareTarget, TalkingAside, YourCamera,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
@@ -33,6 +33,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     let others: Vec<UserDto> = (1..call.people).map(other).collect();
     let last = others.last().map(|person| person.id);
     let first = others.first().map(|person| person.id);
+    let chosen: Vec<UserId> = others.iter().take(2).map(|person| person.id).collect();
     // Whom the last one talks aside to: the one before, or you.
     let aside = call.aside.then(|| {
         let before = others.iter().rev().nth(1).map(|person| person.id);
@@ -107,6 +108,18 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             cx.notify();
             Some(())
         })
+    })?;
+    in_shell(hands, move |shell, cx| {
+        let yours = call.chip.then(|| TalkingAside {
+            to: chosen,
+            held: false,
+            way: AsideWay::Ready,
+            refused: None,
+        });
+        shell.client.pretend_server_has_asides(true);
+        shell.client.pretend_talking_aside(yours);
+        cx.notify();
+        Some(())
     })?;
     if let Some(user) = first.filter(|_| call.out) {
         in_shell(hands, move |shell, cx| {

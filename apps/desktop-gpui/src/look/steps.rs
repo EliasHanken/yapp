@@ -17,7 +17,8 @@ pub(super) enum Step {
     /// `call 9`, `call 4 cameras share weak`: a made-up call in the open voice room or
     /// conversation, of that many people with you; with every other camera on, with a
     /// share of your own, with some whose connection isn't good, with the last of them
-    /// talking aside to the one before, with the first one's tile popped out, and folded.
+    /// talking aside to the one before, with the first one's tile popped out, folded,
+    /// and with you about to talk aside to the first two.
     Call(MadeUpCall),
     /// `click`, `right-click` or `double-click`, then `x y` or `@selector`.
     Click(Press, At),
@@ -62,6 +63,7 @@ pub(super) struct MadeUpCall {
     pub aside: bool,
     pub out: bool,
     pub folded: bool,
+    pub chip: bool,
 }
 
 /// More than a call holds.
@@ -158,7 +160,7 @@ fn step(line: &str) -> Result<Step, String> {
 fn call(text: &str) -> Result<MadeUpCall, String> {
     let how = || {
         format!(
-            "call is `call 9`, and any of cameras, share, weak, aside, out, folded: 1 to {MOST_PEOPLE}"
+            "call is `call 9`, and any of cameras, share, weak, aside, out, folded, chip: 1 to {MOST_PEOPLE}"
         )
     };
     let mut words = text.split_whitespace();
@@ -172,6 +174,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
         aside: false,
         out: false,
         folded: false,
+        chip: false,
     };
     for word in words {
         match word {
@@ -181,6 +184,7 @@ fn call(text: &str) -> Result<MadeUpCall, String> {
             "aside" => call.aside = true,
             "out" => call.out = true,
             "folded" => call.folded = true,
+            "chip" => call.chip = true,
             _ => return Err(how()),
         }
     }
