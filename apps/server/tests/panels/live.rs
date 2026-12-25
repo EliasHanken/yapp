@@ -569,6 +569,8 @@ async fn without_that_its_quiet_an_hour_after_its_bot_was_heard(pool: PgPool) {
     assert!(g.quiet().await.is_some());
     assert_eq!(g.quiet().await, g.heard().await);
 
+    // What waits for the bot would be tried at the address, and fail at any moment.
+    g.sql("DELETE FROM app_events").await;
     // A webhook bot has no reason to call: only if it didn't answer either.
     g.sql("UPDATE apps SET webhook_url = 'https://example.com/hook'")
         .await;
