@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>silent</title>
+<p>This game goes silent when it's told to: by the trial, or by a press, to see what YAPP asks then.</p>
+<p><button id="while">Silent for 20 seconds</button> <button id="good">Silent for good</button> <span id="ticks"></span></p>
+<script>
+let ticks = 0;
+setInterval(() => { document.getElementById("ticks").textContent = ++ticks; }, 100);
+// As an engine that builds its world: nothing else of the page runs meanwhile.
+function silent(ms) {
+  setTimeout(() => { for (const end = Date.now() + ms; Date.now() < end;); }, 50);
+  return "ok";
+}
+document.getElementById("while").onclick = () => silent(20000);
+document.getElementById("good").onclick = () => silent(3600000);
+</script>

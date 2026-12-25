@@ -146,6 +146,11 @@ impl Inside {
         frame.set_decorations(true);
         let screens = MainThreadMarker::new().map(NSScreen::screens);
         let screens: Vec<_> = screens.iter().flatten().map(|s| s.visibleFrame()).collect();
+        // The trial's windows stay on the display it was given.
+        #[cfg(feature = "trial")]
+        let home = MainThreadMarker::new().and_then(super::windows_trial::home);
+        #[cfg(feature = "trial")]
+        let screens = home.map_or(screens, |home| vec![home]);
         let (width, height) = crate::window::OWN_SIZE;
         let usual = NSRect::new(NSPoint::ZERO, NSSize::new(width, height));
         let usual = window.frameRectForContentRect(usual).size;
