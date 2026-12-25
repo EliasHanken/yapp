@@ -1225,9 +1225,26 @@ mod voices_tests;
 
 /// A test's turn with the device module's switch, which all calls in a process share.
 #[cfg(test)]
-pub(crate) async fn device_alone() -> tokio::sync::MutexGuard<'static, ()> {
+pub(crate) async fn device_alone() -> Alone {
     static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    ALONE.lock().await
+    Alone {
+        _turn: ALONE.lock().await,
+    }
+}
+
+/// The turn of [`device_alone`]. After it the device is open to whatever records, as a factory
+/// begins with it: left closed, the made-up device of every later test in the process records.
+#[cfg(test)]
+pub(crate) struct Alone {
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let runtime = LkRuntime::instance();
+        runtime.pc_factory().set_adm_recording_silent(false);
+    }
 }
 
 #[cfg(test)]
@@ -1252,6 +1269,18 @@ mod tests {
         assert!(!is_closed(), "the other call still has one open");
         another(true);
         assert!(is_closed());
+    }
+
+    /// With the switch left on, the made-up device of every later test in the process records.
+    #[tokio::test]
+    async fn a_tests_turn_leaves_the_device_as_a_factory_begins_with_it() {
+        let runtime = LkRuntime::instance();
+        {
+            let _alone = device_alone().await;
+            runtime.pc_factory().set_adm_recording_silent(true);
+        }
+        let _alone = device_alone().await;
+        assert!(!runtime.pc_factory().adm_recording_silent());
     }
 
     #[test]
