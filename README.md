@@ -49,6 +49,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 - **Activity:** one list of what needs you, and Catch up to go through the rest.
 - **Voice:** rooms you drop into and calls in direct messages, with noise suppression,
   push-to-talk, a volume for each person and a soundboard.
+  Talk aside to a few people in it while the rest don't hear you.
   Share a screen, a camera or a terminal.
   A call goes on while the server restarts.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
@@ -73,6 +74,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
 | Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
+| Talking aside in a call | Built, not tried with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
 | Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
 | Making your own panel | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Not yet; you see who plays | Not yet; you see who plays |
