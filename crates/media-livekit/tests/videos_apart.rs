@@ -59,10 +59,15 @@ fn tests() {
         #[cfg(windows)]
         ("windows_survives_damage", windows::it_survives_damage),
     ];
-    for (name, test) in all {
-        test();
-        println!("test {name} ... ok");
-    }
+    // All of them, whatever becomes of one: on Windows nobody can try again at once.
+    let failed: Vec<&str> = (all.iter())
+        .filter_map(|(name, test)| {
+            let passed = std::panic::catch_unwind(test).is_ok();
+            println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+            (!passed).then_some(*name)
+        })
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
 /// This program, as `what`.
@@ -265,7 +270,19 @@ mod windows {
 
     /// When the tone begins, counted from the beginning of the video.
     fn tone(decoder: &mut dyn Decoder) -> f64 {
-        let all: Vec<Sound> = std::iter::from_fn(|| decoder.sound().expect("sound")).collect();
+        let mut all: Vec<Sound> = Vec::new();
+        let end = loop {
+            match decoder.sound() {
+                Ok(Some(sound)) => all.push(sound),
+                Ok(None) => break Ok(()),
+                Err(refused) => break Err(refused),
+            }
+        };
+        let first: Vec<_> = (all.iter().take(10))
+            .map(|s| (s.at, s.samples.len() / 2))
+            .collect();
+        assert_eq!(end, Ok(()), "after {}, the first {first:?}", all.len());
+        println!("{} stretches of sound, the first {first:?}", all.len());
         let from = all.first().expect("some sound").at;
         let left = all.iter().flat_map(|s| s.samples.iter().step_by(2));
         let begins = left.into_iter().position(|s| s.abs() > 0.02);
@@ -300,11 +317,17 @@ mod windows {
     /// others do. Counted in, the sound would come late by as much.
     pub(super) fn it_leaves_out_the_lead_in() {
         let video = prepared("lead-in.mov");
-        for from in [Duration::ZERO, MS(300)] {
+        let tones = [Duration::ZERO, MS(300)].map(|from| {
             let mut decoder = video.open(from, Some(RATE)).expect("open");
-            let first = all(&mut *decoder).first().expect("a picture").0;
+            let frames = all(&mut *decoder);
+            let blue = |(_, picture): &&(_, Vec<u8>)| colour(picture, (192, 128), (2, 2)) == BLUE;
+            let blue = frames.iter().find(blue).expect("blue").0;
             let tone = tone(&mut *decoder);
-            println!("from {from:?}: first picture {first:?}, tone {tone}");
+            println!("from {from:?}: blue at {blue:?}, tone at {tone}");
+            (blue, tone)
+        });
+        for (blue, tone) in tones {
+            assert!(blue.abs_diff(HALF) < MS(20), "it turns blue at {blue:?}");
             assert!((tone - 0.5).abs() < 0.02, "the tone begins at {tone}");
         }
     }

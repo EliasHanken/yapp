@@ -43,8 +43,10 @@ is mostly BT.709:** red 200,40,40 came out as 185,21,41. Asked for BT.601, the r
 
 **Windows** draws through `img`, so we ask for BGRA at the size shown, 960 pixels along the longer side at
 most; its cost is **to verify**. GitHub's Windows machines decode H.264 and AAC, so the tests play videos there.
-No real PC has yet: until one did, videos stay files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`.
-HEVC, which iPhones record by default, needs an add-on many PCs lack: the card says so and offers Save….
+Whether every version of Windows follows a file's edit list, which keeps sound and pictures in step, is
+**to verify**: others found that newer ones don't. No real PC has played a video yet: until one did, videos stay
+files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`. HEVC, which iPhones record by default, needs an
+add-on many PCs lack: the card says so and offers Save….
 **Linux** has nothing to count on: picture, length and Save….
 
 ## 2. Safety

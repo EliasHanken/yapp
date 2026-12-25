@@ -26,7 +26,7 @@ use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::core::{GUID, HRESULT, Interface as _, Result, s, w};
 use yapp_client_core::call::{Picture, ShareFrame};
 
-use super::apart::shape::{PIXEL, TICK, heard, pixel_shape, since_start, top_down};
+use super::apart::shape::{Count, PIXEL, TICK, pixel_shape, since_start, top_down};
 use super::{Decoder, Frame, Refused, Sound, Wanted};
 use crate::capture::win_camera::media_foundation::{MediaFoundation, created, function, library};
 
@@ -44,11 +44,16 @@ struct Reader {
     /// Let go of before Media Foundation is.
     reader: IMFSourceReader,
     wanted: Wanted,
+    sound: Count,
     _media_foundation: MediaFoundation,
 }
 
 /// Opens the video that is `file`, all of it.
 pub(super) fn open(file: &[u8], wanted: Wanted) -> std::result::Result<Box<dyn Decoder>, Refused> {
+    Ok(Box::new(read(file, wanted)?))
+}
+
+fn read(file: &[u8], wanted: Wanted) -> std::result::Result<Reader, Refused> {
     let here = |what: &str, e: &dyn std::fmt::Display| Refused::Here(format!("{what}: {e}"));
     let media_foundation = MediaFoundation::start().map_err(|e| Refused::Here(e.to_string()))?;
     let reader =
@@ -68,13 +73,14 @@ pub(super) fn open(file: &[u8], wanted: Wanted) -> std::result::Result<Box<dyn D
     let reader = Reader {
         reader,
         wanted,
+        sound: Count::new(wanted.from, wanted.rate.unwrap_or(1)),
         _media_foundation: media_foundation,
     };
     reader
         .check()
         .and_then(|()| reader.go_to(wanted.from))
         .map_err(damaged)?;
-    Ok(Box::new(reader))
+    Ok(reader)
 }
 
 fn damaged(e: windows::core::Error) -> Refused {
@@ -290,6 +296,13 @@ fn bytes_of<T>(buffer: &IMFMediaBuffer, read: impl FnOnce(&[u8]) -> T) -> Result
     }
 }
 
+/// Left and right in turn, as many as are whole.
+fn samples(bytes: &[u8]) -> Vec<f32> {
+    let whole = bytes.len() / SOUND_FRAME * SOUND_FRAME;
+    let (samples, _) = bytes[..whole].as_chunks::<4>();
+    samples.iter().map(|s| f32::from_le_bytes(*s)).collect()
+}
+
 impl Decoder for Reader {
     fn frame(&mut self) -> std::result::Result<Option<Frame>, Refused> {
         loop {
@@ -318,20 +331,15 @@ impl Decoder for Reader {
     }
 
     fn sound(&mut self) -> std::result::Result<Option<Sound>, Refused> {
-        let Some(rate) = self.wanted.rate else {
+        if self.wanted.rate.is_none() {
             return Ok(None);
-        };
+        }
         loop {
             let Some((ticks, buffer)) = self.next(SOUND).map_err(damaged)? else {
                 return Ok(None);
             };
-            let samples: Vec<f32> = bytes_of(&buffer, |bytes| {
-                let whole = bytes.len() / SOUND_FRAME * SOUND_FRAME;
-                let (samples, _) = bytes[..whole].as_chunks::<4>();
-                samples.iter().map(|s| f32::from_le_bytes(*s)).collect()
-            })
-            .map_err(damaged)?;
-            if let Some(sound) = heard(ticks, samples, self.wanted.from, rate) {
+            let samples = bytes_of(&buffer, samples).map_err(damaged)?;
+            if let Some(sound) = self.sound.heard(ticks, samples) {
                 return Ok(Some(sound));
             }
         }
@@ -339,5 +347,80 @@ impl Decoder for Reader {
 
     fn goes_on(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::path::Path;
+
+    use super::*;
+    use crate::videos::Prepared;
+
+    const RATE: u32 = 44_100;
+
+    /// The times Windows gives, as they are. Microsoft doesn't say whether they follow a
+    /// file's edit list, and versions of Windows differ in it. So the next to look into that
+    /// finds them in the log, passed or not.
+    #[test]
+    fn what_windows_says_of_times() {
+        for name in ["halves.mp4", "lead-in.mov"] {
+            let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/videos");
+            let video = Prepared::new(&fixtures.join(name)).expect("prepared");
+            let plain = std::fs::read(&video.file).expect("read");
+            let mut without = plain.clone();
+            let mut later = plain.clone();
+            for at in 0..plain.len() - 24 {
+                match &plain[at..at + 4] {
+                    // A part nobody reads.
+                    b"edts" => without[at..at + 4].copy_from_slice(b"free"),
+                    // It begins 0x1000 further in: 0.27 s for pictures, less for sound.
+                    b"elst" => later[at + 18] += 0x10,
+                    _ => {}
+                }
+            }
+            for (what, file) in [("", plain), (", no edits", without), (", cut", later)] {
+                for from in [0, 300] {
+                    let said = says(&file, Duration::from_millis(from));
+                    // Not `println`, which is kept back when a test passes.
+                    let _ = writeln!(std::io::stderr(), "{name}{what}, from {from} ms: {said}");
+                }
+            }
+        }
+    }
+
+    /// When its first pictures and stretches of sound are due, in ticks, each stretch with
+    /// its samples; and at which sample the tone begins.
+    fn says(file: &[u8], from: Duration) -> String {
+        let wanted = Wanted {
+            from,
+            width: 192,
+            height: 128,
+            rate: Some(RATE),
+        };
+        let reader = match read(file, wanted) {
+            Ok(reader) => reader,
+            Err(refused) => return refused.to_string(),
+        };
+        let mut pictures = Vec::new();
+        while let Ok(Some((ticks, _))) = reader.next(PICTURES) {
+            pictures.push(ticks);
+        }
+        let (mut stretches, mut before, mut tone) = (Vec::new(), 0, None);
+        while let Ok(Some((ticks, buffer))) = reader.next(SOUND) {
+            let samples = bytes_of(&buffer, samples).expect("sound");
+            let loud = samples.iter().position(|s| s.abs() > 0.02);
+            tone = tone.or(loud.map(|at| before + at / 2));
+            before += samples.len() / 2;
+            stretches.push((ticks, samples.len() / 2));
+        }
+        format!(
+            "{} pictures {:?}, {} stretches {:?}, {before} samples, tone at {tone:?}",
+            pictures.len(),
+            &pictures[..pictures.len().min(6)],
+            stretches.len(),
+            &stretches[..stretches.len().min(10)],
+        )
     }
 }
