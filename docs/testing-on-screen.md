@@ -27,14 +27,10 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
   `panels-with-lines` has a change with its files and what broke, and a log.
-<<<<<<< ours
+  `panels-live` has a log that comes as it's written, while someone watches it.
   In `panels-that-move` something goes on: Printers counts down by itself from one page, and
   Greenhouse has charts (a line near its limit, a climb into it, a gap, bars, three at once,
   long numbers).
-=======
-  `panels-live` has a log that comes as it's written, while someone watches it.
-  In `panels-that-move` something goes on by itself, from one page: Printers counts down.
->>>>>>> theirs
   `panels-to-add` is private and no bot is in it yet: add a panel there, or to any other
   channel, from its Details. Game night's bot fills one within a few seconds.
 - It's isolated: database `yapp_sandbox`, port 7292, data in `target/sandbox/`, sessions in
