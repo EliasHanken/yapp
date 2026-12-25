@@ -237,6 +237,188 @@ async fn the_workshop_switches_and_the_build_line_ships(pool: PgPool) {
     tokio::time::timeout(SOON, tested).await.unwrap();
 }
 
+/// Northside's pretend machine, twenty times as fast and without Docker.
+#[cfg(unix)]
+struct Northside {
+    first: std::process::Child,
+    command: Vec<String>,
+    _folder: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl Northside {
+    async fn start() -> Northside {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| {
+            let path = folder.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            path.display().to_string()
+        };
+        let program = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/showcase/machine/northside"
+        );
+        let command = vec![
+            "env".to_owned(),
+            format!("NORTHSIDE_HOME={}", at("home")),
+            format!("NORTHSIDE_RUN={}", at("run")),
+            "NORTHSIDE_TICK=0.05".to_owned(),
+            program.to_owned(),
+        ];
+        let first = std::process::Command::new("env")
+            .args(&command[1..])
+            .arg("keep")
+            .spawn()
+            .unwrap();
+        let northside = Northside {
+            first,
+            command,
+            _folder: folder,
+        };
+        let machine = yapp_machine::Machine::new(&northside.command).unwrap();
+        let runs = async {
+            while machine.state().await.is_err() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(SOON, runs).await.unwrap();
+        northside
+    }
+
+    /// `break memory`, say, until it's broken.
+    async fn does(&self, words: &[&str]) {
+        let mut ask = tokio::process::Command::new("env");
+        let said = ask.args(&self.command[1..]).args(words).output().await;
+        let said = said.unwrap();
+        let why = String::from_utf8_lossy(&said.stderr);
+        assert!(said.status.success(), "{words:?}: {why}");
+    }
+
+    /// As in a bot's own settings file, but for this machine and quicker.
+    fn settings(&self, file: &str) -> yapp_machine::settings::Settings {
+        let mut settings = yapp_machine::settings::Settings::from_toml(file).unwrap();
+        settings.command.clone_from(&self.command);
+        settings.every = 1;
+        settings
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Northside {
+    fn drop(&mut self) {
+        // It ends its programs when it's asked to, and not when it's killed.
+        let pid = self.first.id().to_string();
+        let _ = std::process::Command::new("kill").arg(pid).status();
+        let _ = self.first.wait();
+    }
+}
+
+#[cfg(unix)]
+impl Shown<'_> {
+    /// Wait until `what` is on the page.
+    async fn has(&self, me: &Session, what: &str) {
+        let app = self.app.to_string();
+        let path = ["v1", "channels", &self.channel, "panels", &app, self.panel];
+        let mut page = serde_json::Value::Null;
+        let wait = async {
+            loop {
+                page = me.get(&path).await.unwrap();
+                if page.to_string().contains(what) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let came = tokio::time::timeout(SOON, wait).await;
+        assert!(came.is_ok(), "never {what:?}: {page:#}");
+    }
+
+    /// What the bot said in the chat so far, the oldest first.
+    async fn said(&self, me: &Session) -> Vec<String> {
+        let path = ["v1", "channels", &self.channel, "messages"];
+        let page: yapp_protocol::http::HistoryResponse = me.get(&path).await.unwrap();
+        let of_bot = page.messages.into_iter().filter(|m| m.author.bot);
+        of_bot.map(|m| m.body).collect()
+    }
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPool) {
+    let place = place(&pool, "northside").await;
+    let northside = Northside::start().await;
+    let manifest = include_str!("../../../examples/minecraft/yapp-app.toml");
+    let (id, client) = place.install(manifest).await;
+    let settings = northside.settings(include_str!("../../../examples/minecraft/minecraft.toml"));
+    let bot = yapp_minecraft::bot(client, settings).await.unwrap();
+    let app = "dev.yapp.minecraft";
+    let game = place.run(id, app, bot, "server-room", "server").await;
+    let (ada, bo) = (place.person("ada").await, place.person("bo").await);
+
+    game.says(&ada, "game", "Running").await;
+    northside.does(&["break", "memory"]).await;
+    game.says(&ada, "game", "Down").await;
+    game.has(&ada, "It used up its memory and stopped.").await;
+    game.has(&ada, "Out of memory: it has 4096 MB").await;
+
+    // Bo sees the button too, and nothing happens when Bo presses it.
+    let more = "do:memory:minecraft:6";
+    game.press(&bo, more, None).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    game.says(&bo, "game", "Down").await;
+    // Neither does a button that was never on the page.
+    let _ = game.try_press(&ada, "do:memory:minecraft:2", None).await;
+    game.says(&ada, "game", "Down").await;
+
+    game.press_twice(&ada, more, None).await;
+    game.says(&ada, "game", "Running").await;
+    game.has(&ada, "Well again").await;
+    game.has(&ada, "Gave it 6 GB").await;
+    let helped = game.rows(&ada).await;
+    assert!(helped.iter().any(|row| row.person == Some(ada.user)));
+    // Twice, in few words, and it called those who can do something.
+    let said = async {
+        while game.said(&ada).await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::time::timeout(SOON, said).await.unwrap();
+    let said = game.said(&ada).await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0], "**Minecraft** is down. @ada @mira");
+    assert!(
+        said[1].starts_with("**Minecraft** is back after "),
+        "{said:?}"
+    );
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_bad_version_goes_live_and_an_admin_goes_back(pool: PgPool) {
+    let place = place(&pool, "northside").await;
+    let northside = Northside::start().await;
+    let manifest = include_str!("../../../examples/harbor/yapp-app.toml");
+    let (id, client) = place.install(manifest).await;
+    let settings = northside.settings(include_str!("../../../examples/harbor/harbor.toml"));
+    let bot = yapp_harbor::bot(client, settings).await.unwrap();
+    let app = "dev.yapp.harbor";
+    let harbor = place.run(id, app, bot, "harbor", "machine").await;
+    let (ada, tove) = (place.person("ada").await, place.person("tove").await);
+
+    harbor.says(&ada, "shop", "Running").await;
+    northside.does(&["break", "deploy"]).await;
+    harbor.says(&ada, "shop", "Not well").await;
+    harbor.has(&ada, "4 of 10 orders fail since version").await;
+    harbor.has(&ada, "Go back to 1.8.1").await;
+    harbor.press(&tove, "do:back:shop", Some("shop")).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    harbor.says(&tove, "shop", "Not well").await;
+    harbor.press_twice(&ada, "do:back:shop", Some("shop")).await;
+    harbor.says(&ada, "shop", "Running").await;
+    harbor.has(&ada, "Went back to 1.8.1").await;
+    harbor.has(&ada, "Well again").await;
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_front_desk_keeps_what_people_need(pool: PgPool) {
     let place = place(&pool, "workplace").await;

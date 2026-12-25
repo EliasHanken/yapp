@@ -104,6 +104,16 @@ fn content() -> Vec<WidgetNode> {
                     button: Some(RowButton::new("ask", "Ask")),
                     ..PanelRow::new("pitch")
                 },
+                PanelRow {
+                    title: Some("Dragon, left wing".into()),
+                    tone: Some(RowTone::Busy),
+                    bar: Some(50),
+                    runs: Some(Runs {
+                        from: datetime!(2026-12-24 18:00 UTC),
+                        until: datetime!(2026-12-24 22:30 UTC),
+                    }),
+                    ..PanelRow::new("print")
+                },
             ],
         },
     ]
@@ -222,6 +232,7 @@ fn golden_what_people_see() {
             changed_at: datetime!(2026-12-24 20:40 UTC),
             sent_at: datetime!(2026-12-24 20:41 UTC),
             quiet_since: Some(datetime!(2026-12-24 20:44 UTC)),
+            now: Some(datetime!(2026-12-24 20:45 UTC)),
         },
     );
     check(
@@ -352,6 +363,24 @@ fn golden_panel_frames() {
     }
 }
 
+/// An app from before `runs` knows only the bar, and a server from before says no `now`.
+#[test]
+fn what_runs_is_a_still_bar_to_an_older_app() {
+    #[derive(serde::Deserialize)]
+    struct Before {
+        title: String,
+        bar: u8,
+    }
+    let page = serde_json::to_value(content()).unwrap();
+    let print: Before = serde_json::from_value(page[1]["rows"][3].clone()).unwrap();
+    assert_eq!((&*print.title, print.bar), ("Dragon, left wing", 50));
+
+    let mut answer: Value = serde_json::from_str(include_str!("golden/panel_page.json")).unwrap();
+    assert!(answer.as_object_mut().unwrap().remove("now").is_some());
+    let answer = serde_json::from_value(answer).unwrap();
+    assert!(matches!(answer, PanelAnswer::Page { now: None, .. }));
+}
+
 /// Lists that will grow: a word this app doesn't know never costs it the page.
 #[test]
 fn a_newer_servers_words_dont_close_the_page() {
@@ -361,6 +390,7 @@ fn a_newer_servers_words_dont_close_the_page() {
         changed_at: datetime!(2026-12-24 20:40 UTC),
         sent_at: datetime!(2026-12-24 20:41 UTC),
         quiet_since: None,
+        now: None,
     })
     .unwrap();
     let row = page.pointer_mut("/content/1/rows/0").unwrap();

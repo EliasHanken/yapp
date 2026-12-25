@@ -454,6 +454,7 @@ pub async fn page(
             changed_at,
             sent_at,
             quiet_since,
+            now: Some(OffsetDateTime::now_utc()),
         },
     })
 }

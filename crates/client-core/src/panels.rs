@@ -50,6 +50,8 @@ pub struct PanelPage {
     pub changed_at: OffsetDateTime,
     /// Since when nothing was heard of its bot, if that's too long.
     pub quiet_since: Option<OffsetDateTime>,
+    /// How far the server's clock was ahead of this one's when the page came.
+    pub ahead: time::Duration,
 }
 
 /// What a panel has to show.
@@ -64,8 +66,12 @@ pub enum PanelShows {
 
 impl PanelShows {
     /// What it shows after `answer`, having shown `before`. Nothing: the server says it's as
-    /// it was, but it isn't here, so ask for all of it.
-    pub fn after(answer: PanelAnswer, before: Option<PanelShows>) -> Option<PanelShows> {
+    /// it was, but it isn't here, so ask for all of it. It's `here` on this clock.
+    pub fn after(
+        answer: PanelAnswer,
+        before: Option<PanelShows>,
+        here: OffsetDateTime,
+    ) -> Option<PanelShows> {
         match answer {
             PanelAnswer::Page {
                 rev,
@@ -73,11 +79,13 @@ impl PanelShows {
                 changed_at,
                 sent_at: _,
                 quiet_since,
+                now,
             } => Some(PanelShows::Page(PanelPage {
                 rev,
                 content,
                 changed_at,
                 quiet_since,
+                ahead: now.map_or(time::Duration::ZERO, |now| now - here),
             })),
             PanelAnswer::Unchanged {
                 rev, quiet_since, ..
@@ -178,7 +186,12 @@ mod tests {
             changed_at: THEN,
             sent_at: THEN,
             quiet_since: None,
+            now: Some(THEN + time::Duration::minutes(2)),
         }
+    }
+
+    fn after(answer: PanelAnswer, before: Option<PanelShows>) -> Option<PanelShows> {
+        PanelShows::after(answer, before, THEN)
     }
 
     fn unchanged(rev: u64, quiet_since: Option<OffsetDateTime>) -> PanelAnswer {
@@ -191,30 +204,31 @@ mod tests {
 
     #[test]
     fn the_same_page_stays_and_may_have_gone_quiet() {
-        let page = PanelShows::after(sent(7), None);
+        let page = after(sent(7), None);
         let content = page.as_ref().unwrap().page().unwrap().content.clone();
-        let quiet = PanelShows::after(unchanged(7, Some(THEN)), page).unwrap();
+        let quiet = after(unchanged(7, Some(THEN)), page).unwrap();
         let quiet = quiet.page().unwrap();
         assert_eq!((quiet.rev, quiet.quiet_since), (7, Some(THEN)));
         assert_eq!(quiet.content, content);
-        let heard = PanelShows::after(unchanged(7, None), Some(PanelShows::Page(quiet.clone())));
+        assert_eq!(quiet.ahead, time::Duration::minutes(2), "as when it came");
+        let heard = after(unchanged(7, None), Some(PanelShows::Page(quiet.clone())));
         assert_eq!(heard.unwrap().page().unwrap().quiet_since, None);
     }
 
     /// The answer was to a page we no longer hold.
     #[test]
     fn unchanged_from_another_page_asks_for_all_of_it() {
-        assert_eq!(PanelShows::after(unchanged(7, None), None), None);
-        let other = PanelShows::after(sent(8), None);
-        assert_eq!(PanelShows::after(unchanged(7, None), other), None);
+        assert_eq!(after(unchanged(7, None), None), None);
+        let other = after(sent(8), None);
+        assert_eq!(after(unchanged(7, None), other), None);
     }
 
     #[test]
     fn a_page_taken_back_and_an_answer_from_a_newer_server_leave_nothing_old() {
-        let page = PanelShows::after(sent(7), None);
-        let nothing = PanelShows::after(PanelAnswer::Nothing { rev: 8 }, page.clone());
+        let page = after(sent(7), None);
+        let nothing = after(PanelAnswer::Nothing { rev: 8 }, page.clone());
         assert_eq!(nothing, Some(PanelShows::Nothing));
-        let newer = PanelShows::after(PanelAnswer::Unknown, page);
+        let newer = after(PanelAnswer::Unknown, page);
         assert_eq!(newer, Some(PanelShows::NeedsNewer));
     }
 }

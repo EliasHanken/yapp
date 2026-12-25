@@ -522,6 +522,27 @@
                 "format": "uuid",
                 "type": "string"
               },
+              "runs": {
+                "additionalProperties": false,
+                "description": "For something with a known end: the bar moves and the time left counts down by themselves, from one page. Send `bar` too, for an older YAPP.",
+                "properties": {
+                  "from": {
+                    "description": "When it began.",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "until": {
+                    "description": "When it ends, within a year. Then it says \"any moment now\" until you send a new page.",
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "from",
+                  "until"
+                ],
+                "type": "object"
+              },
               "title": {
                 "description": "What the row is about. A row needs this or a person.",
                 "maxLength": 80,

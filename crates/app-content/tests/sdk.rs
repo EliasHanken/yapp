@@ -44,7 +44,7 @@ enum Part {
     People(String, usize),
     Channel,
     Divider,
-    Row(MadeRow),
+    Row(Box<MadeRow>),
     Button(String, String),
 }
 
@@ -58,6 +58,7 @@ struct MadeRow {
     value_note: Option<String>,
     at: Option<OffsetDateTime>,
     bar: Option<u64>,
+    runs: Option<(OffsetDateTime, OffsetDateTime)>,
     person: bool,
     /// Its name, its label, and for how many it's on.
     button: Option<(String, String, usize)>,
@@ -86,6 +87,9 @@ impl MadeRow {
         }
         if let Some(bar) = self.bar {
             row = row.bar(bar, 100);
+        }
+        if let Some((from, until)) = self.runs {
+            row = row.runs(from, until);
         }
         if self.person {
             row = row.person(UserId::new());
@@ -149,6 +153,13 @@ fn moment() -> impl Strategy<Value = OffsetDateTime> {
     .prop_map(|at| OffsetDateTime::from_unix_timestamp(at).unwrap())
 }
 
+/// From when to when something goes on: often near a year, or not after it began.
+fn runs() -> impl Strategy<Value = (OffsetDateTime, OffsetDateTime)> {
+    const YEAR: i64 = 31_536_000;
+    let long = prop_oneof![4 => 1..YEAR, 1 => -2..3_i64, 1 => YEAR - 2..YEAR + 3];
+    (moment(), long).prop_map(|(from, long)| (from, from + time::Duration::seconds(long)))
+}
+
 fn row() -> impl Strategy<Value = MadeRow> {
     let texts = (
         option::of(words()),
@@ -161,10 +172,11 @@ fn row() -> impl Strategy<Value = MadeRow> {
     let rest = (
         option::of(moment()),
         option::of(0..200_u64),
+        option::of(runs()),
         any::<bool>(),
         button,
     );
-    (name(), texts, rest).prop_map(|(id, texts, (at, bar, person, button))| {
+    (name(), texts, rest).prop_map(|(id, texts, (at, bar, runs, person, button))| {
         let (lead, title, note, value, value_note) = texts;
         MadeRow {
             id,
@@ -175,6 +187,7 @@ fn row() -> impl Strategy<Value = MadeRow> {
             value_note,
             at,
             bar,
+            runs,
             person,
             button,
         }
@@ -193,7 +206,7 @@ fn part() -> impl Strategy<Value = Part> {
         1 => (words(), 0..60_usize).prop_map(|(l, n)| Part::People(l, n)),
         1 => Just(Part::Channel),
         1 => Just(Part::Divider),
-        6 => row().prop_map(Part::Row),
+        6 => row().prop_map(|row| Part::Row(Box::new(row))),
         2 => (name(), words()).prop_map(|(id, l)| Part::Button(id, l)),
     ]
 }
@@ -269,6 +282,10 @@ fn a_good_page_of_the_sdk_is_taken_as_it_is() {
                 .at(OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap())
                 .tone(RowTone::Good)
                 .bar(3, 4)
+                .runs(
+                    OffsetDateTime::from_unix_timestamp(1_799_990_000).unwrap(),
+                    OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+                )
                 .toggle("in", "Ride along", [ada]),
         )
         .primary("in", "I'm in")

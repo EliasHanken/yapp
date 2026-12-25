@@ -8,6 +8,7 @@ mod buttons;
 mod drawing;
 mod looks;
 mod managing;
+mod moving;
 mod presses;
 mod rows;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, FocusHandle, Pixels, ScrollHandle, Task, Window, actions};
+use time::OffsetDateTime;
 use yapp_client_core::panels::{PanelKey, PanelShows, a_moment};
 use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
@@ -28,6 +30,7 @@ use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelW
 use self::buttons::Buttons;
 use self::looks::Look;
 use self::managing::Act;
+use self::moving::Tick;
 use self::presses::{Going, Press, Pressing};
 pub(crate) use self::rows::BUTTON_CONTEXT;
 use self::rows::RowList;
@@ -109,6 +112,8 @@ struct OpenPanel {
     going: Option<Going>,
     /// How it's looked at while you try it.
     look: Look,
+    /// When it's drawn again for what moves by itself.
+    tick: Option<Tick>,
 }
 
 impl Panels {
@@ -400,6 +405,7 @@ impl Shell {
             pressed: None,
             going: None,
             look: Look::default(),
+            tick: None,
         });
         self.ask_for_page(false, cx);
         cx.notify();
@@ -604,7 +610,7 @@ impl Shell {
                 open.failed = None;
                 let before = self.panels.held.remove(&open.key);
                 let had_one = before.is_some();
-                match PanelShows::after(answer, before) {
+                match PanelShows::after(answer, before, OffsetDateTime::now_utc()) {
                     Some(shows) => {
                         self.panels.held.insert(open.key.clone(), shows);
                     }

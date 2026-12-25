@@ -4,6 +4,7 @@
 
 mod adding;
 mod looks;
+mod moving;
 mod rows;
 
 use gpui::{Focusable as _, TestAppContext, px, size};
@@ -105,6 +106,7 @@ fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
         changed_at: now,
         sent_at: now,
         quiet_since: None,
+        now: Some(now),
     }
 }
 

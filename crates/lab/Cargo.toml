@@ -41,6 +41,9 @@ url = "2"
 # The showcase's bots (tests/examples.rs).
 yapp-build-line = { path = "../../examples/build-line" }
 yapp-front-desk = { path = "../../examples/front-desk" }
+yapp-harbor = { path = "../../examples/harbor" }
+yapp-machine = { path = "../../examples/machine" }
+yapp-minecraft = { path = "../../examples/minecraft" }
 yapp-mission-control = { path = "../../examples/mission-control" }
 yapp-tour = { path = "../../examples/tour" }
 yapp-workshop = { path = "../../examples/workshop" }

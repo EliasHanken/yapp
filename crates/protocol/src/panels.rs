@@ -59,6 +59,10 @@ pub struct PanelRow {
     /// How full, from 0 to 100. The bot decides what full means.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bar: Option<u8>,
+    /// It has a beginning and an end: the app moves the bar and counts down by itself. An app
+    /// from before this shows `bar`, standing still, so a bot sends that too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Runs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub button: Option<RowButton>,
 }
@@ -71,6 +75,16 @@ impl PanelRow {
             ..PanelRow::default()
         }
     }
+}
+
+/// From when to when something goes on: a print, a break, a countdown. What comes after only
+/// the bot knows, so an app never says that it's done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runs {
+    #[serde(with = "time::serde::rfc3339")]
+    pub from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub until: OffsetDateTime,
 }
 
 /// A row's button. A press names the row, so the same `custom_id` may be on every row.
@@ -319,6 +333,14 @@ pub enum PanelAnswer {
             skip_serializing_if = "Option::is_none"
         )]
         quiet_since: Option<OffsetDateTime>,
+        /// What time it is on the server's clock, for [`PanelRow::runs`]: a reader's own may
+        /// be wrong. Servers from before don't say.
+        #[serde(
+            default,
+            with = "time::serde::rfc3339::option",
+            skip_serializing_if = "Option::is_none"
+        )]
+        now: Option<OffsetDateTime>,
     },
     /// The page is still the one of the `rev` asked with.
     Unchanged {

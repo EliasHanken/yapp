@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Env, PW, eventually, http};
+use time::OffsetDateTime;
 use yapp_client_core::error::ClientError;
 use yapp_client_core::interactions::{InteractionState, InteractionTarget, WidgetButton};
 use yapp_client_core::panels::{PanelKey, PanelShows};
@@ -93,7 +94,11 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
     assert_eq!(listed[0].title, "Scores");
     let key = PanelKey::from(&listed[0]);
     let read = async |rev| bob.panel(ch, &key, rev).await;
-    let nothing = PanelShows::after(read(None).await.unwrap(), None);
+    // On a computer whose clock is an hour slow.
+    let hour = time::Duration::hours(1);
+    let after =
+        |answer, before| PanelShows::after(answer, before, OffsetDateTime::now_utc() - hour);
+    let nothing = after(read(None).await.unwrap(), None);
     assert_eq!(nothing, Some(PanelShows::Nothing));
 
     let page = json!({ "content": [{ "type": "rows", "rows": [
@@ -101,9 +106,11 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
           "button": { "custom_id": "cheer", "label": "Cheer" } } ] }] });
     let set = format!("/v1/bot/channels/{ch}/panels/scores");
     ask(&env, &bot, (Method::PUT, set), page).await;
-    let shown = PanelShows::after(read(None).await.unwrap(), nothing).unwrap();
+    let shown = after(read(None).await.unwrap(), nothing).unwrap();
     let rev = shown.page().unwrap().rev;
-    let again = PanelShows::after(read(Some(rev)).await.unwrap(), Some(shown.clone()));
+    let off = shown.page().unwrap().ahead - hour;
+    assert!(off.abs() < time::Duration::minutes(1), "{off}");
+    let again = after(read(Some(rev)).await.unwrap(), Some(shown.clone()));
     assert_eq!(
         again,
         Some(shown),

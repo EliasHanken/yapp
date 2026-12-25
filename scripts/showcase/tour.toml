@@ -2,7 +2,7 @@
 # adds the games it was given, and puts what you type for it in place of {showcase}.
 
 title = "Welcome to the tour"
-text = "Three made-up places to try things in."
+text = "Four made-up places to try things in."
 # The made-up people write too, and theirs don't count.
 by = ["mira"]
 
@@ -35,6 +35,16 @@ title = "Play a sound in the call"
 id = "break"
 title = "Break the game server, then save it"
 note = "{showcase} break crash, watch #control-room, then mend"
+
+[[things]]
+id = "memory"
+title = "Bring the game back when its memory runs out"
+note = "{showcase} break northside memory, then Northside, #server-room, Server tab"
+
+[[things]]
+id = "version"
+title = "Go back from a bad version"
+note = "{showcase} break northside deploy, then Northside, #harbor, Machine tab"
 
 [[things]]
 id = "launch"
