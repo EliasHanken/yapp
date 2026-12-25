@@ -16,7 +16,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ClassType as _, MainThreadMarker, class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSWindow,
     NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
 };
 use objc2_foundation::{NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSSize, NSString};
@@ -26,7 +26,7 @@ use yapp_web_game::link::inside::{
     Act, At, Button, Held, Key, Mouse, PictureId, Place, Press, Scroll,
 };
 
-use super::Locks;
+use super::{Locks, alone};
 use crate::hands::Give;
 use crate::window::{Fault, Limits};
 
@@ -67,7 +67,8 @@ pub fn fits_inside(limits: Limits) -> Result<(), String> {
     ];
     let all = there(c"WKWebView", &view)
         && there(c"CALayer", &[sel!(context)])
-        && there(c"CAContext", &[sel!(contextId)]);
+        && there(c"CAContext", &[sel!(contextId)])
+        && alone::can_be();
     match all && limits.fault != Some(Fault::Calls) {
         true => Ok(()),
         false => Err("this macOS lacks a call it takes".into()),
@@ -104,6 +105,10 @@ impl Inside {
         // First of all: nothing of what follows shows.
         window.setAlphaValue(0.0);
         window.setIgnoresMouseEvents(true);
+        if let Err(why) = alone::begin(window, &locks.tell) {
+            this.leave(frame);
+            return Err(why);
+        }
         frame.set_decorations(false);
         window.setFrameOrigin(AWAY);
         window.setExcludedFromWindowsMenu(true);
@@ -127,8 +132,9 @@ impl Inside {
     }
 
     /// Gives the window its frame and its place on the screen back. Its page stays as it is.
+    /// It isn't in front of what somebody works in, and has no keys.
     pub fn leave(self, frame: &Window) {
-        self.shown(true);
+        alone::end(&self.window);
         KEYS.store(AS_USUAL, Ordering::Relaxed);
         // The trial's window is behind all others, and its page goes on.
         self.watch_for_covering(!self.limits.quiet);
@@ -138,14 +144,12 @@ impl Inside {
         window.setCollectionBehavior(NSWindowCollectionBehavior::Default);
         window.setExcludedFromWindowsMenu(false);
         frame.set_decorations(true);
-        match self.before {
-            Some(before) => window.setFrame_display(before, false),
-            None => {
-                let (width, height) = crate::window::OWN_SIZE;
-                window.setContentSize(NSSize::new(width, height));
-                window.center();
-            }
-        }
+        let screens = MainThreadMarker::new().map(NSScreen::screens);
+        let screens: Vec<_> = screens.iter().flatten().map(|s| s.visibleFrame()).collect();
+        let (width, height) = crate::window::OWN_SIZE;
+        let usual = NSRect::new(NSPoint::ZERO, NSSize::new(width, height));
+        let usual = window.frameRectForContentRect(usual).size;
+        window.setFrame_display(own_frame(self.before, usual, &screens), false);
         window.setIgnoresMouseEvents(false);
         window.setAlphaValue(1.0);
         window.orderFront(None);
@@ -166,15 +170,15 @@ impl Inside {
     }
 
     pub fn place(&self, place: Place) {
-        let size = NSSize::new(place.width, place.height);
+        let size = NSSize::new(place.width(), place.height());
         // Safety: plain class methods, on the main thread: the size changes in one go.
         unsafe {
             let _: () = msg_send![class!(CATransaction), begin];
             let _: () = msg_send![class!(CATransaction), setDisableActions: true];
         }
-        self.sharpness(place.scale);
+        self.sharpness(place.scale());
         self.window.setContentSize(size);
-        self.view.setFrameSize(size);
+        self.view.setFrame(NSRect::new(NSPoint::ZERO, size));
         // Safety: as above.
         unsafe {
             let _: () = msg_send![class!(CATransaction), commit];
@@ -184,6 +188,7 @@ impl Inside {
     /// Whether anybody sees it. Put away, the page knows it's hidden and draws nothing, and the
     /// app keeps showing its last picture.
     pub fn shown(&self, shown: bool) {
+        alone::put_away_the_rest(&self.window);
         match shown {
             true => self.window.orderBack(None),
             false => self.window.orderOut(None),
@@ -319,6 +324,38 @@ impl Inside {
     }
 }
 
+/// Where a window of its own stands: where it was `before`, if somebody can still take hold of
+/// it there. Else in the middle of the first of the `screens`: the one it was on may be gone.
+fn own_frame(before: Option<NSRect>, usual: NSSize, screens: &[NSRect]) -> NSRect {
+    /// So much of its title bar has to be on a screen, across and down.
+    const BAR: (f64, f64) = (80.0, 20.0);
+    let shared = |from: f64, length: f64, other: f64, others: f64| {
+        (from + length).min(other + others) - from.max(other)
+    };
+    let in_reach = |frame: &NSRect| {
+        let top = frame.origin.y + frame.size.height - BAR.1;
+        screens.iter().any(|on| {
+            let across = shared(frame.origin.x, frame.size.width, on.origin.x, on.size.width);
+            let down = shared(top, BAR.1, on.origin.y, on.size.height);
+            across >= BAR.0 && down >= BAR.1
+        })
+    };
+    if let Some(before) = before.filter(in_reach) {
+        return before;
+    }
+    let size = before.map_or(usual, |before| before.size);
+    let Some(first) = screens.first() else {
+        return NSRect::new(NSPoint::ZERO, size);
+    };
+    let width = size.width.min(first.size.width);
+    let height = size.height.min(first.size.height);
+    let middle = NSPoint::new(
+        first.origin.x + ((first.size.width - width) / 2.0).round(),
+        first.origin.y + ((first.size.height - height) / 2.0).round(),
+    );
+    NSRect::new(middle, NSSize::new(width, height))
+}
+
 /// Shift, Control, Option and Caps Lock, left and right.
 fn is_modifier(code: u16) -> bool {
     (56..=62).contains(&code)
@@ -413,7 +450,7 @@ mod events {
 
     const NO_SOURCE: *const c_void = std::ptr::null();
 
-    /// `right` and `down` in points.
+    /// `right` and `down` in points, whole ones: it takes no others.
     pub fn wheel(
         right: f64,
         down: f64,
@@ -422,7 +459,7 @@ mod events {
     ) -> Option<Retained<NSEvent>> {
         const IN_POINTS: u32 = 0;
         const WHEELS: u32 = 2;
-        let (right, down) = (right.round() as i32, down.round() as i32);
+        let (right, down) = (right as i32, down as i32);
         // Safety: it needs nothing without a source, and `finished` releases it.
         unsafe {
             let made = CGEventCreateScrollWheelEvent2(NO_SOURCE, IN_POINTS, WHEELS, down, right, 0);
@@ -473,5 +510,48 @@ mod events {
             CFRelease(made.cast());
             event
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+    }
+
+    const USUAL: NSSize = NSSize::new(900.0, 728.0);
+
+    #[test]
+    fn a_window_goes_back_to_where_it_was_if_that_is_still_there() {
+        let first = rect(0.0, 80.0, 1500.0, 850.0);
+        let second = rect(1500.0, 0.0, 1920.0, 1080.0);
+        let on_the_second = rect(1700.0, 200.0, 600.0, 500.0);
+        let go = |before, screens: &[NSRect]| own_frame(before, USUAL, screens);
+        assert_eq!(go(Some(on_the_second), &[first, second]), on_the_second);
+        // The second screen is unplugged: the middle of the first, as large as it was.
+        let middle = rect(450.0, 255.0, 600.0, 500.0);
+        assert_eq!(go(Some(on_the_second), &[first]), middle);
+        // Half off the screen it stays, as long as its bar can be reached.
+        let half_off = rect(-400.0, 100.0, 600.0, 500.0);
+        assert_eq!(go(Some(half_off), &[first]), half_off);
+        for lost in [
+            rect(-560.0, 100.0, 600.0, 500.0),
+            rect(100.0, 500.0, 600.0, 500.0),
+            rect(100.0, -480.0, 600.0, 500.0),
+        ] {
+            assert_eq!(go(Some(lost), &[first]), middle, "{lost:?}");
+        }
+    }
+
+    #[test]
+    fn one_that_was_nowhere_stands_in_the_middle_and_fits() {
+        let own = |screens: &[NSRect]| own_frame(None, USUAL, screens);
+        let large = rect(-1920.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(own(&[large]), rect(-1410.0, 176.0, 900.0, 728.0));
+        let small = rect(0.0, 0.0, 800.0, 600.0);
+        assert_eq!(own(&[small]), small);
+        assert_eq!(own(&[]), rect(0.0, 0.0, 900.0, 728.0));
     }
 }

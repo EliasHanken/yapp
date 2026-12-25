@@ -3,6 +3,7 @@
 use std::io::Write as _;
 use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
@@ -46,6 +47,7 @@ pub fn limits() -> Limits {
         walls: set("TRIAL_WALLS", ours.walls),
         policy: set("TRIAL_POLICY", ours.policy),
         patience: set("TRIAL_PATIENCE", ours.patience),
+        to_load: Duration::from_millis(set("TRIAL_TO_LOAD", ours.to_load.as_millis() as u64)),
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
         quiet: true,
@@ -64,7 +66,7 @@ pub fn limits() -> Limits {
 }
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
-/// `button` (the window's own, to close it) or `quit` (as the system's menu does).
+/// `windows`, `watch`, `silent`, `button` (the window's own, to close it) or `quit` (as the system's menu does).
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
     match word {
@@ -86,6 +88,15 @@ pub fn asked(text: &str, locks: &Locks) {
         "selection" => locks.selection(),
         #[cfg(target_os = "macos")]
         "clipboard" => line(&format!("trial clipboard {}", locks::clipboard::text())),
+        #[cfg(target_os = "macos")]
+        "windows" => line(&format!(
+            "trial windows {}",
+            locks::windows_trial::on_screen()
+        )),
+        #[cfg(target_os = "macos")]
+        "silent" => line(&format!("trial silent {}", locks.is_silent())),
+        #[cfg(target_os = "macos")]
+        "watch" => locks::windows_trial::watch(),
         "size" => {
             let pages = locks.pages().into_iter();
             let page: u64 = pages.filter_map(locks::footprint).sum();

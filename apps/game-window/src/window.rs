@@ -18,6 +18,7 @@ use wry::{
     WebViewBuilder,
 };
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
+use yapp_web_game::link::later::Later;
 use yapp_web_game::link::{Ask, End, LONGEST_ASK, Play, StoreId, TO_LEAVE, Tell};
 use yapp_web_game::package::{Error, Package};
 use yapp_web_game::page::RULES;
@@ -41,9 +42,16 @@ const MAX_MEMORY: u64 = 1024 * 1024 * 1024;
 const TO_SAVE: Duration = Duration::from_secs(2);
 const _: () = assert!(TO_SAVE.as_millis() < TO_LEAVE.as_millis());
 
+/// How long a page may take to load. It can put that off for ever, and a game is used by then:
+/// one inside the app, which shows nothing yet, gets a window of its own.
+const TO_LOAD: Duration = Duration::from_secs(10);
+/// One that loads may be busy with that alone, so it may leave more looks without an answer.
+const LOADS_FOR: u32 = 4;
 /// How long after it has loaded a page may take to draw its first picture for the app. Then
 /// the game gets a window of its own.
 const TO_DRAW: Duration = Duration::from_secs(2);
+/// How long the system may take to bring a window back from the full screen.
+const TO_SHRINK: Duration = Duration::from_secs(5);
 
 /// The size of a window of its own, in points.
 pub const OWN_SIZE: (f64, f64) = (900.0, 700.0);
@@ -55,6 +63,7 @@ pub struct Limits {
     /// The page's policy, which is one of the walls.
     pub policy: bool,
     pub patience: u32,
+    pub to_load: Duration,
     pub max_memory: u64,
     /// The most the store's folder takes ([`kept`]).
     pub max_kept: u64,
@@ -90,6 +99,7 @@ impl Limits {
             walls: true,
             policy: true,
             patience: PATIENCE,
+            to_load: TO_LOAD,
             max_memory: MAX_MEMORY,
             max_kept: kept::MOST_ON_DISK,
             quiet: false,
@@ -109,6 +119,9 @@ pub enum Event {
     Loaded,
     /// The page can be seen.
     Drawn,
+    /// The window doesn't fill the screen any more.
+    #[cfg_attr(windows, expect(dead_code, reason = "no game goes into the app there"))]
+    WindowAgain,
     /// Something the page wanted and didn't get: what, and a detail.
     Refused(&'static str, String),
     /// The page's process is gone.
@@ -145,14 +158,15 @@ pub fn play(play: Play, from: impl BufRead) {
     if let Some(why) = store.folder.full(limits.max_kept) {
         return ended(End::TooFull, &why);
     }
-    let inside = play.inside.filter(|_| match locks::fits_inside(limits) {
-        Ok(()) => true,
-        Err(why) => {
+    let opens = match play.inside.map(|place| (place, locks::fits_inside(limits))) {
+        None => Opens::Window,
+        Some((place, Ok(()))) => Opens::Inside(place),
+        Some((_, Err(why))) => {
             not_inside(&why);
-            false
+            Opens::Unasked
         }
-    });
-    let events = locks::event_loop(limits, inside.is_some());
+    };
+    let events = locks::event_loop(limits, opens != Opens::Window);
     let to_loop = events.create_proxy();
     let full = to_loop.clone();
     (store.folder.clone()).watch(limits.max_kept, move |why| {
@@ -165,7 +179,7 @@ pub fn play(play: Play, from: impl BufRead) {
         store,
         package: Arc::new(package),
         to_loop,
-        starts_inside: inside,
+        opens,
         page: None,
         ended: false,
     };
@@ -242,7 +256,12 @@ struct Page {
     window: Window,
     view: Rc<WebView>,
     locks: Locks,
+    /// Since when the game is waited for: to load, then to draw. Nobody waits for one that's put
+    /// away, so it counts anew once that is over. `None` before the page may load.
+    waits: Option<Instant>,
     loaded: bool,
+    /// The app heard that the game is there.
+    opened: bool,
     /// Looks since the page was asked something it hasn't answered.
     unanswered: Rc<Cell<Option<u32>>>,
     next_look: Instant,
@@ -251,19 +270,18 @@ struct Page {
     hands: Hands,
     /// The picture the app shows.
     picture: Option<PictureId>,
-    /// Since when the page is waited for to draw. `None` once the app heard it's there.
-    draws_since: Option<Instant>,
-    opened: bool,
-    /// Where it goes as soon as its window isn't the whole screen any more.
-    goes_in: Option<Place>,
+    /// On its way out of the full screen, to go into the app: since when, and what the app says
+    /// meanwhile.
+    shrinks: Option<(Instant, Later)>,
     // Windows: must outlive the web view.
     _context: Option<Box<WebContext>>,
 }
 
 impl Page {
     /// Something for the page of a game inside the app.
-    fn hear(&mut self, said: ToPage, quiet: bool) {
+    fn hear(&mut self, said: ToPage) {
         let Some(inside) = &self.inside else { return };
+        let was_shown = self.hands.shown();
         for give in self.hands.take(said.clone()) {
             inside.give(&give);
         }
@@ -271,11 +289,24 @@ impl Page {
             ToPage::Place(place) => inside.place(place),
             ToPage::Shown(shown) => {
                 inside.shown(shown);
-                self.locks.mute(quiet || !shown);
+                if shown && !was_shown && self.waits.is_some() {
+                    self.waits = Some(Instant::now());
+                }
+                self.sound();
             }
             ToPage::Keys(has) => inside.keys(has),
             ToPage::Key(_) | ToPage::Mouse(_) | ToPage::Scroll(_) => {}
         }
+    }
+
+    /// A game inside the app is silent while nobody can see it: put away, or not drawn yet.
+    fn sound(&self) {
+        let seen = self.opened && self.hands.shown();
+        self.locks.mute(self.inside.is_some() && !seen);
+    }
+
+    fn put_away(&self) -> bool {
+        self.inside.is_some() && !self.hands.shown()
     }
 
     fn fill(&self, window: PhysicalSize<u32>) {
@@ -288,14 +319,25 @@ impl Page {
     }
 }
 
+/// How the game's window opens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Opens {
+    /// In front, with the keys: somebody asked for it.
+    Window,
+    /// In this place in the app.
+    Inside(Place),
+    /// It can't be inside the app, where it was asked to be. Whoever asked may be busy there:
+    /// the window leaves them the keys, and the app may bring it to the front.
+    Unasked,
+}
+
 struct Shown {
     limits: Limits,
     name: String,
     store: Store,
     package: Arc<Package>,
     to_loop: EventLoopProxy<Event>,
-    /// The place in the app it opens in, if it does.
-    starts_inside: Option<Place>,
+    opens: Opens,
     page: Option<Page>,
     ended: bool,
 }
@@ -307,11 +349,9 @@ impl Shown {
             .with_title(&self.name)
             .with_inner_size(LogicalSize::new(OWN_SIZE.0, OWN_SIZE.1))
             .with_min_inner_size(LogicalSize::new(320, 240))
-            .with_active(!quiet);
-        if self.starts_inside.is_some() {
-            // Nothing of it ever shows on the screen.
-            look = look.with_visible(false).with_active(false);
-        }
+            .with_active(!quiet && self.opens == Opens::Window)
+            // Of one inside the app nothing ever shows on the screen.
+            .with_visible(!matches!(self.opens, Opens::Inside(_)));
         if quiet {
             look = look.with_window_level(WindowLevel::AlwaysOnBottom);
         }
@@ -330,21 +370,23 @@ impl Shown {
             window,
             view,
             locks,
+            waits: None,
             loaded: false,
+            opened: false,
             unanswered: Rc::default(),
             next_look: Instant::now(),
             inside: None,
             hands: Hands::default(),
             picture: None,
-            draws_since: None,
-            opened: false,
-            goes_in: None,
+            shrinks: None,
             _context: context,
         };
         page.fill(page.window.inner_size());
         self.page = Some(page);
-        if let Some(place) = self.starts_inside {
-            self.go_in(place);
+        match self.opens {
+            Opens::Inside(place) => self.go_in(place),
+            Opens::Unasked if !quiet => locks::in_dock(true),
+            Opens::Unasked | Opens::Window => {}
         }
         Ok(())
     }
@@ -387,7 +429,7 @@ impl Shown {
         let policy = self.limits.walls && self.limits.policy;
         builder
             // Else it would bring its whole program to the front.
-            .with_focused(!self.limits.quiet && self.starts_inside.is_none())
+            .with_focused(!self.limits.quiet && self.opens == Opens::Window)
             .with_devtools(false)
             .with_general_autofill_enabled(false)
             .with_new_window_req_handler(move |url, _| {
@@ -436,7 +478,7 @@ impl Shown {
     /// Take the window away at once, but keep the page until what it saved is written. This
     /// waits right here, as when the system quits the program there's no later.
     fn let_it_save(&self, page: &Page) {
-        if !page.loaded {
+        if !page.loaded && !page.opened {
             return;
         }
         // The trial's window is never in front. One that is loses the keys as it hides, and winit
@@ -466,18 +508,34 @@ impl Shown {
     fn asked(&mut self, events: &ActiveEventLoop, text: &str) {
         match (text.parse(), &mut self.page) {
             (Ok(Ask::Leave), _) => self.close(events, End::Closed, "asked"),
-            // Inside the app there's no window to show.
-            (Ok(Ask::Show), Some(page)) if page.inside.is_none() => {
-                page.window.set_minimized(false);
-                page.window.focus_window();
-            }
-            (Ok(Ask::Out), _) => self.go_out(None),
-            (Ok(Ask::In(place)), _) => self.go_in(place),
-            (Ok(Ask::Page(said)), Some(page)) => page.hear(said, self.limits.quiet),
-            (Ok(Ask::Show | Ask::Page(_)), _) => {}
+            (Ok(ask), _) => self.go(ask),
             #[cfg(feature = "trial")]
             (Err(()), Some(page)) => crate::trial::asked(text, &page.locks),
             (Err(()), _) => eprintln!("yapp-game: the app asked something unknown"),
+        }
+    }
+
+    fn go(&mut self, ask: Ask) {
+        let Some(page) = &mut self.page else { return };
+        if let Some((_, later)) = &mut page.shrinks {
+            return later.keep(ask);
+        }
+        match ask {
+            // Inside the app there's no window to show.
+            Ask::Show if page.inside.is_none() => {
+                page.window.set_minimized(false);
+                page.window.focus_window();
+            }
+            Ask::Out => self.go_out(None),
+            Ask::In(place) => self.go_in(place),
+            Ask::Page(said) => {
+                let was_away = page.put_away();
+                page.hear(said);
+                if was_away && !page.put_away() && page.loaded && !page.opened {
+                    self.wait_for_it_to_draw();
+                }
+            }
+            Ask::Show | Ask::Leave => {}
         }
     }
 
@@ -486,25 +544,30 @@ impl Shown {
     fn go_in(&mut self, place: Place) {
         let limits = self.limits;
         let Some(page) = &mut self.page else { return };
-        page.goes_in = None;
         if page.inside.is_some() {
-            page.hear(ToPage::Place(place), limits.quiet);
+            page.hear(ToPage::Place(place));
             page.picture = None;
             return self.look_at_the_picture();
         }
-        if page.window.fullscreen().is_some() {
+        // It was on the screen, unless it's only just opening.
+        let seen = page.waits.is_some() || !matches!(self.opens, Opens::Inside(_));
+        if let Err(why) = locks::fits_inside(limits) {
+            return not_inside(&why);
+        }
+        if page.locks.fills_the_screen() {
             page.window.set_fullscreen(None);
-            page.goes_in = Some(place);
+            let mut later = Later::default();
+            later.keep(Ask::In(place));
+            page.shrinks = Some((Instant::now(), later));
             return;
         }
         page.window.set_minimized(false);
-        let seen = self.starts_inside.take().is_none();
-        let entered = locks::fits_inside(limits)
-            .and_then(|()| Inside::enter(&page.locks, &page.window, place, seen, limits));
-        match entered {
+        match Inside::enter(&page.locks, &page.window, place, seen, limits) {
             Ok(inside) => {
                 page.inside = Some(inside);
                 page.picture = None;
+                page.waits = page.waits.map(|_| Instant::now());
+                page.sound();
                 self.look_at_the_picture();
             }
             Err(why) if seen => not_inside(&why),
@@ -512,51 +575,56 @@ impl Shown {
         }
     }
 
-    /// Into a window of its own, with the page as it is; `why` if nobody asked for that.
-    fn go_out(&mut self, why: Option<&str>) {
-        let quiet = self.limits.quiet;
-        let Some(page) = &mut self.page else { return };
-        page.goes_in = None;
-        if let Some(inside) = page.inside.take() {
-            page.hands
-                .let_go()
-                .iter()
-                .for_each(|give| inside.give(give));
-            inside.leave(&page.window);
-        }
-        page.window.set_visible(true);
-        if !quiet {
-            page.locks.mute(false);
-            locks::in_dock(true);
-            page.window.focus_window();
-        }
-        page.picture = None;
-        match why {
-            Some(why) => not_inside(why),
-            None => say(Tell::OwnWindow),
+    /// The window is as large as before again: now it can go where the app wants it.
+    fn shrunk(&mut self) {
+        let later = self.page.as_mut().and_then(|page| page.shrinks.take());
+        for ask in later.into_iter().flat_map(|(_, later)| later) {
+            self.go(ask);
         }
     }
 
+    /// Into a window of its own, with the page as it is; `why` if nobody asked for that. Then
+    /// it leaves the keys and the front to whatever has them.
+    fn go_out(&mut self, why: Option<&str>) {
+        let quiet = self.limits.quiet;
+        let Some(page) = &mut self.page else { return };
+        if let Some(inside) = page.inside.take() {
+            page.hands.leave().iter().for_each(|give| inside.give(give));
+            inside.leave(&page.window);
+        }
+        page.sound();
+        page.picture = None;
+        if !quiet {
+            locks::in_dock(true);
+        }
+        page.locks.show_unasked();
+        let Some(why) = why else {
+            if !quiet {
+                page.window.focus_window();
+            }
+            #[cfg(feature = "trial")]
+            crate::trial::line("trial to-the-front");
+            return say(Tell::OwnWindow);
+        };
+        not_inside(why);
+    }
+
     /// Tell the app the number of the game's picture, now and when it changes; and give up on
-    /// one that doesn't come.
+    /// one that doesn't come. One that's put away has time: it's looked at once it's shown.
     fn look_at_the_picture(&mut self) {
         let Some(page) = &mut self.page else { return };
-        if let Some(place) = page.goes_in
-            && page.window.fullscreen().is_none()
-        {
-            return self.go_in(place);
+        if (page.shrinks.as_ref()).is_some_and(|(since, _)| since.elapsed() > TO_SHRINK) {
+            page.shrinks = None;
+            page.locks.forget_the_screen();
+            return not_inside("its window stays as large as the screen");
         }
-        let Some(inside) = &page.inside else { return };
-        if !page.opened {
-            if page
-                .draws_since
-                .is_some_and(|since| since.elapsed() > TO_DRAW)
-            {
-                self.go_out(Some("the page drew no picture"));
-                self.opened();
-            }
+        if page.put_away() {
             return;
         }
+        if !page.opened {
+            return self.look_at_the_wait();
+        }
+        let Some(inside) = &page.inside else { return };
         match inside.picture() {
             None => self.go_out(Some("its picture has no number")),
             now if now == page.picture => {}
@@ -567,10 +635,39 @@ impl Shown {
         }
     }
 
+    /// Give up on a page that doesn't load, or inside the app doesn't draw.
+    fn look_at_the_wait(&mut self) {
+        let Some(page) = &self.page else { return };
+        let (most, why) = match page.loaded {
+            // The system draws no window that's covered, so that says nothing there.
+            true if page.inside.is_none() => return,
+            true => (TO_DRAW, "the page drew no picture"),
+            false => (self.limits.to_load, "the page doesn't finish loading"),
+        };
+        if page.waits.is_none_or(|since| since.elapsed() <= most) {
+            return;
+        }
+        if page.inside.is_some() {
+            self.go_out(Some(why));
+        }
+        self.opened();
+    }
+
+    /// Have the page say when it can be seen.
+    fn wait_for_it_to_draw(&self) {
+        let Some(page) = &self.page else { return };
+        let to_loop = self.to_loop.clone();
+        if self.limits.fault != Some(Fault::Drawn) {
+            page.locks
+                .when_drawn(move || drop(to_loop.send_event(Event::Drawn)));
+        }
+    }
+
     /// The page can be seen.
     fn opened(&mut self) {
         let Some(page) = &mut self.page else { return };
         if !std::mem::replace(&mut page.opened, true) {
+            page.sound();
             self.look_at_the_picture();
             say(Tell::Opened);
         }
@@ -581,15 +678,19 @@ impl Shown {
     fn look(&mut self, events: &ActiveEventLoop) {
         let limits = self.limits;
         let Some(page) = &mut self.page else { return };
-        if !page.loaded || Instant::now() < page.next_look {
+        if page.waits.is_none() || Instant::now() < page.next_look {
             return;
         }
         page.next_look = Instant::now() + LOOK;
         let size = locks::size(&page.locks);
         let looks = page.unanswered.get();
+        let patience = match page.loaded {
+            true => limits.patience,
+            false => limits.patience * LOADS_FOR,
+        };
         let end = if size > limits.max_memory {
             End::TooBig
-        } else if looks.is_some_and(|looks| looks >= limits.patience) {
+        } else if looks.is_some_and(|looks| looks >= patience) {
             End::Stuck
         } else {
             page.unanswered
@@ -632,25 +733,29 @@ impl ApplicationHandler<Event> for Shown {
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
             Event::Locked => {
-                let Some(page) = &self.page else { return };
+                let Some(page) = &mut self.page else { return };
+                page.waits = Some(Instant::now());
                 if let Err(e) = page.view.load_url(page::START) {
                     self.close(events, End::Failed, &e.to_string());
                 }
             }
             Event::Failed(why) => self.close(events, End::Failed, &why),
             Event::Loaded => {
-                let to_loop = self.to_loop.clone();
                 if let Some(page) = &mut self.page
                     && !std::mem::replace(&mut page.loaded, true)
                 {
-                    page.draws_since = Some(Instant::now());
-                    let drawn = move || drop(to_loop.send_event(Event::Drawn));
-                    if self.limits.fault != Some(Fault::Drawn) {
-                        page.locks.when_drawn(drawn);
-                    }
+                    page.unanswered.set(None);
+                    page.waits = Some(Instant::now());
+                    self.wait_for_it_to_draw();
                 }
             }
-            Event::Drawn => self.opened(),
+            Event::Drawn => {
+                // One that was put away meanwhile says so again once it's shown.
+                if self.page.as_ref().is_some_and(|page| !page.put_away()) {
+                    self.opened();
+                }
+            }
+            Event::WindowAgain => self.shrunk(),
             Event::Refused(what, detail) => {
                 let plain = detail.chars().filter(|c| !c.is_control());
                 let _detail: String = plain.take(200).collect();
@@ -672,7 +777,10 @@ impl ApplicationHandler<Event> for Shown {
         match event {
             WindowEvent::CloseRequested => self.close(events, End::Closed, "closed"),
             WindowEvent::Resized(size) => {
-                if let Some(page) = &self.page {
+                // Inside the app the place counts, to the part of a point.
+                if let Some(page) = &self.page
+                    && page.inside.is_none()
+                {
                     page.fill(size);
                 }
             }

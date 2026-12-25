@@ -90,6 +90,9 @@ class Trial:
         window.wait("opened")
         if GameWindow.INSIDE:
             self.check("it's inside", window.pictures and not window.wait("own-window", 0), window.lines)
+            # With the keys, and none of its windows may show, not for a moment.
+            window.tell("watch")
+            window.page(keys=True)
         done, end = None, time.perf_counter() + 45
         while time.perf_counter() < end:
             done = window.value("hostile.results()")
@@ -328,7 +331,8 @@ class Trial:
                 time.sleep(0.5)
                 window.tell("right-click")
                 time.sleep(1.5)
-                menus = sum(line == "menu-opened" for _, line in window.lines)
+                # Inside the app it opens for nobody, whatever the walls.
+                menus = window.said("menu-opened") or window.said("refused window menu")
                 asked = window.run("document.title")
                 if mac:
                     window.tell("selection")
@@ -355,25 +359,43 @@ class Trial:
                     after = [json.loads(line) for line in window.all("selection")[seen:]]
                     self.check("printing opens nothing", after and after[0]["windows"] == found["windows"] and not after[0]["sheet"], after)
 
+    def not_inside(self):
+        """Why no game can be inside the app here, or None. Only a system nobody has looked at yet
+        may lack something for it: on the others that would be wrong, and is tried."""
+        if sys.platform != "darwin":
+            return "not on this system yet"
+        whys = []
+        for any_system in ("false", "true"):
+            with self.window("plain", inside={"width": 480, "height": 320, "scale": 2}, TRIAL_ANY_SYSTEM=any_system) as window:
+                window.wait("opened")
+            log = b"".join(window.errors).decode("utf-8", "replace")
+            whys.append((re.findall("in a window of its own: (.*)", log) or [None])[0])
+        return whys[1] if all(whys) and "lacks a call" in whys[1] else None
+
     def inside(self):
         """A game inside the app: what it hears there, out and in again, and what keeps it out."""
-        if sys.platform != "darwin":
-            return print("      no game can be inside the app here yet")
+        if why := self.not_inside():
+            return print("      no game can be inside the app here:", why)
         place = {"width": 480, "height": 320, "scale": 2}
         with self.window("inside", inside=place) as window:
             self.check("it opens, and says its picture's number first", window.wait("opened") and [line for _, line in window.lines][:2] == ["picture", "opened"], window.lines)
+            self.check("nobody can see its window", self.in_sight(window) == [], self.in_sight(window))
             self.heard_inside(window)
             self.out_and_in(window, place)
             shown = subprocess.run(["ps", "-Eww", "-o", "command=", "-p", str(window.process.pid)], capture_output=True, text=True).stdout
             log = b"".join(window.errors).decode("utf-8", "replace")
             self.check("its number is in no argument, no environment and no log", shown and window.pictures and not any(n in shown + log for n in window.pictures))
             self.check("it closes when asked", window.tell("leave") or (window.wait("ended", 5) or (0, ""))[1] == "closed", window.lines)
+        self.put_away(place)
+        self.never_loads(place)
+        self.popups()
         for fault in ("system", "calls", "number", "drawn"):
             with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
                 opened = window.wait("opened", 10)
                 state = window.value("now()")
                 right = opened and window.all("own-window") == [] and window.wait("own-window", 0) and not window.pictures and state["width"] == 900 and not state["hidden"]
-                self.check(f"without {fault}: a window of its own, seen after {opened and round(opened[0])} ms", right, (window.lines, state))
+                self.check(f"without {fault}: a window of its own after {opened and round(opened[0])} ms", right, (window.lines, state))
+                self.its_own(window, f"without {fault}", asked=False)
                 window.tell("in " + json.dumps(place))
                 time.sleep(1)
                 inside = window.value("now()")["width"] == 480
@@ -454,10 +476,14 @@ class Trial:
 
     def out_and_in(self, window, place):
         before = window.value("now()")
+        # What it had last must not be there the next time.
+        window.page(keys=True)
+        window.page(shown=False)
         window.tell("out")
         said = window.wait("own-window", 5)
         time.sleep(0.5)
         out = window.value("now()")
+        self.its_own(window, "out", asked=True)
         self.check("out: the same page in a window of its own", said and out["started"] == before["started"] and (out["width"], out["height"]) == (900, 700) and not out["hidden"], out)
         window.page(place={"width": 200, "height": 100, "scale": 2})
         time.sleep(0.3)
@@ -467,6 +493,124 @@ class Trial:
         time.sleep(1)
         inside = window.value("now()")
         self.check("in again: the same page, and its number", len(window.pictures) == pictures + 1 and inside["started"] == before["started"] and inside["width"] == 480 and not inside["focus"], inside)
+        self.check("in again: nobody can see its window", self.in_sight(window) == [], self.in_sight(window))
+        held = {"shift": False, "control": False, "option": False, "caps_lock": False}
+        window.value("take()")
+        window.page(key={"press": "down", "code": 13, "text": "w", "plain": "w", "held": held})
+        for act in ({"down": ["left", 1]}, {"up": ["left", 1]}):
+            window.page(mouse={"act": act, "at": {"x": 150, "y": 100}, "held": held})
+        time.sleep(0.3)
+        heard = [h[0] for h in window.value("take()")]
+        self.check("in again: a click is heard, and no key until it's given them", "mousedown" in heard and "keydown" not in heard, heard)
+        window.page(keys=True)
+        window.page(key={"press": "down", "code": 13, "text": "w", "plain": "w", "held": held})
+        window.page(keys=False)
+        time.sleep(0.3)
+        heard = [h[0] for h in window.value("take()") if h[0].startswith("key")]
+        self.check("in again: then it hears them", heard == ["keydown", "keyup"], heard)
+
+    @staticmethod
+    def in_sight(window):
+        """Those of its windows that somebody could see: on a display, and not see-through."""
+        return [w for w in window.ask("windows") or [] if w["alpha"] > 0 and w["seen"]]
+
+    def its_own(self, window, when, asked):
+        """It has one window that can be seen, and took the front only if somebody asked."""
+        for _ in range(20):
+            seen = self.in_sight(window)
+            if seen:
+                break
+            time.sleep(0.05)
+        right = len(seen) == 1 and seen[0]["alpha"] == 1 and seen[0]["w"] == 900 and 700 < seen[0]["h"] < 760
+        self.check(f"{when}: its window can be seen", right, seen)
+        self.check(f"{when}: it comes to the front{'' if asked else ' only when asked'}", window.said("to-the-front") == asked, window.lines)
+        self.check(f"{when}: it can be heard", window.ask("silent") is False, window.lines)
+
+    def put_away(self, place):
+        """Put away before it's there: nothing happens until it's shown again."""
+        for fault in (None, "number", "drawn"):
+            with self.window("inside", inside=place, **({"TRIAL_FAULT": fault} if fault else {})) as window:
+                window.page(shown=False)
+                time.sleep(4)
+                quiet = not window.wait("own-window", 0) and not window.wait("opened", 0) and self.in_sight(window) == [] and window.ask("silent")
+                self.check(f"put away with {fault or 'nothing'} wrong: unseen and silent", quiet, window.lines)
+                window.page(shown=True)
+                opened = window.wait("opened", 5)
+                own = window.wait("own-window", 0)
+                self.check(f"shown again with {fault or 'nothing'} wrong: {'its own window' if fault else 'inside'}", opened and bool(own) == bool(fault) != bool(window.pictures), window.lines)
+                if fault:
+                    self.its_own(window, "shown again", asked=False)
+                else:
+                    self.check("shown again: it can be heard", window.ask("silent") is False, window.lines)
+
+    def never_loads(self, place):
+        """A page that never says it's loaded: it isn't out of sight for long, and no limit waits for it."""
+        with self.window("chain", inside=place, TRIAL_TO_LOAD=2500) as window:
+            time.sleep(1.5)
+            state = window.value("now()")
+            waits = not window.wait("opened", 0) and self.in_sight(window) == [] and window.ask("silent") and state["state"] == "interactive" and state["links"] > 3
+            self.check("a page that never finishes loading: unseen and silent at first", waits, (window.lines, state))
+            opened = window.wait("opened", 5)
+            self.check(f"then a window of its own after {opened and round(opened[0])} ms", opened and window.wait("own-window", 0) and not window.pictures, window.lines)
+            self.its_own(window, "then", asked=False)
+        with self.window("chain", TRIAL_TO_LOAD=1500) as window:
+            window.INSIDE or self.check("in its own window it counts as there", window.wait("opened", 5) and not window.wait("own-window", 0), window.lines)
+        for end, script, limits in [("too-big", "self.all = []; setInterval(() => all.push(new Uint8Array(20 << 20).fill(7)), 20); 'ok'", {"TRIAL_MAX_MEMORY": 700 << 20}),
+                                    ("stuck", "setTimeout(() => { for (;;); }, 50); 'ok'", {"TRIAL_PATIENCE": 3})]:
+            with self.window("chain", inside=place, TRIAL_TO_LOAD=30000, **limits) as window:
+                time.sleep(1)
+                window.run(script)
+                ended = window.wait("ended", 15)
+                self.check(f"while it loads: {end}", ended and ended[1] == end and not window.wait("opened", 0), window.lines)
+
+    def popups(self):
+        """All that macOS would open for a page in a window or menu of its own, pressed one by one."""
+        held = {"shift": False, "control": False, "option": False, "caps_lock": False}
+        with self.window("popups", inside={"width": 480, "height": 480, "scale": 2}) as window:
+            window.wait("opened")
+            window.tell("watch")
+            window.page(keys=True)
+            names = window.value("JSON.stringify(Object.keys(rows))")
+            came = {}
+            for row, name in enumerate(names):
+                before = len(window.all("refused"))
+                at = {"x": 186, "y": row * 24 + 10}
+                for act in ("move", {"down": ["left", 1]}, {"up": ["left", 1]}):
+                    window.page(mouse={"act": act, "at": at, "held": held})
+                time.sleep(0.5)
+                for code, text in ((49, " "), (0, "o")):
+                    for press in ("down", "up"):
+                        window.page(key={"press": press, "code": code, "text": text, "plain": text, "held": held})
+                    time.sleep(0.3)
+                if name == "tooltip":
+                    time.sleep(2.5)
+                came[name] = sorted(set(window.all("refused")[before:]))
+            print("      what was refused:", {name: what for name, what in came.items() if what})
+            opened = window.all("window-opened")
+            self.check("nothing of the system's opened outside the place", not opened and window.run("'here'") == "here", opened or window.lines[-5:])
+            pressed = window.value("JSON.stringify([...pressed])")
+            self.check("and all of them were pressed", pressed == list(range(len(names))), pressed)
+            silent = [name for name in ("select", "date", "colour", "datalist", "bubble") if not any(w.startswith("window") for w in came[name])]
+            # Not the tooltip: it waits for the real pointer.
+            self.check("each of them wanted to open one", not silent, silent)
+        # What was refused must not come with the window either, as it's shown again or goes out.
+        with self.window("popups", inside={"width": 480, "height": 480, "scale": 2}) as window:
+            window.wait("opened")
+            window.page(keys=True)
+            for act in ({"down": ["left", 1]}, {"up": ["left", 1]}):
+                window.page(mouse={"act": act, "at": {"x": 186, "y": names.index("date") * 24 + 10}, "held": held})
+            time.sleep(1)
+            wanted = window.said("refused window WKDateTimePickerWindow")
+            before = window.ask("windows")
+            window.page(shown=False)
+            window.page(shown=True)
+            time.sleep(0.5)
+            again = window.ask("windows")
+            window.tell("out")
+            window.wait("own-window", 5)
+            time.sleep(0.5)
+            out = window.ask("windows")
+            self.check("a refused one doesn't come later", wanted and [len(before), len(again), len(out)] == [1, 1, 1], (wanted, before, again, out))
 
     def game_opens(self):
         """The game given with --game."""
@@ -493,6 +637,9 @@ def main():
         GameWindow.INSIDE = {"width": 900, "height": 700, "scale": 2}
     trial = Trial(given.game)
     try:
+        if given.inside and (why := trial.not_inside()):
+            print("no game can be inside the app here:", why)
+            return
         for part in given.parts or parts:
             print(f"\n== {part}", flush=True)
             try:

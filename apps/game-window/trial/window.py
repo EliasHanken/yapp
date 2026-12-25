@@ -149,6 +149,21 @@ class GameWindow:
         except (TypeError, ValueError):
             return text
 
+    def ask(self, word):
+        """What the window's program says to one word, once it does."""
+        said = len(self.all(word))
+        self.tell(word)
+        end = time.perf_counter() + 5
+        while time.perf_counter() < end:
+            if len(self.all(word)) > said:
+                return json.loads(self.all(word)[-1])
+            time.sleep(0.02)
+
+    def said(self, word):
+        """How often it said just this."""
+        with self._new:
+            return sum(line == word for _, line in self.lines)
+
     def size(self):
         """The bytes of the window's own process, and of the page's."""
         self.tell("size")

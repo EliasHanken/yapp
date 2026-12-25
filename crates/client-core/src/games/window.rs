@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 use yapp_web_game::link::inside::PictureId;
+use yapp_web_game::link::later::Later;
 use yapp_web_game::link::{Ask, End, LONGEST_TELL, Start, TO_LEAVE, Tell};
 
 /// How long forgetting one store may take.
@@ -60,16 +61,41 @@ impl GameWindow {
 /// What is asked of one window, in order.
 #[derive(Clone)]
 pub(super) struct Asks {
-    to: mpsc::UnboundedSender<Ask>,
+    to: mpsc::UnboundedSender<Waits>,
     waiting: Arc<AtomicUsize>,
 }
 
 /// Where the window's end of [`Asks`] reads them.
 pub(super) struct Asked {
-    from: mpsc::UnboundedReceiver<Ask>,
-    /// How many aren't written to the window yet.
+    from: mpsc::UnboundedReceiver<Waits>,
+    waiting: Arc<AtomicUsize>,
+    /// Said before there was a window, and heard before the rest.
+    before: Later,
+}
+
+/// One that isn't written to the window yet. It's counted until it's dropped, wherever that is.
+struct Waits {
+    ask: Ask,
     waiting: Arc<AtomicUsize>,
 }
+
+impl Waits {
+    fn new(ask: Ask, waiting: &Arc<AtomicUsize>) -> Waits {
+        waiting.fetch_add(1, Ordering::Relaxed);
+        let waiting = waiting.clone();
+        Waits { ask, waiting }
+    }
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The most a window says in a second. A game inside the app answers each new place, and a
+/// screen draws at most 240 times a second.
+const LOUDEST: u32 = 500;
 
 /// With so many waiting the window doesn't keep up. A hand on the mouse moves it a hundred
 /// times a second: what the next one makes up for is dropped then, and a press never is.
@@ -82,7 +108,12 @@ pub(super) fn asks() -> (Asks, Asked) {
         to,
         waiting: waiting.clone(),
     };
-    (asks, Asked { from, waiting })
+    let asked = Asked {
+        from,
+        waiting,
+        before: Later::default(),
+    };
+    (asks, asked)
 }
 
 impl Asks {
@@ -92,14 +123,27 @@ impl Asks {
         if may_be_lost && self.waiting.load(Ordering::Relaxed) >= BEHIND {
             return;
         }
-        self.waiting.fetch_add(1, Ordering::Relaxed);
-        let _ = self.to.send(ask);
+        let _ = self.to.send(Waits::new(ask, &self.waiting));
     }
 }
 
 impl Asked {
-    pub(super) async fn next(&mut self) -> Option<Ask> {
-        self.from.recv().await
+    async fn next(&mut self) -> Option<Waits> {
+        match self.before.next() {
+            Some(first) => Some(Waits::new(first, &self.waiting)),
+            None => self.from.recv().await,
+        }
+    }
+
+    /// Returns once somebody asks it to leave, while there is no window yet. What else is said
+    /// and still counts later is kept for it.
+    pub(super) async fn leaves(&mut self) {
+        while let Some(waits) = self.from.recv().await {
+            if waits.ask == Ask::Leave {
+                return;
+            }
+            self.before.keep(waits.ask.clone());
+        }
     }
 }
 
@@ -148,16 +192,14 @@ async fn tell(
     mut to: ChildStdin,
     start: String,
     package: Option<File>,
-    mut asks: mpsc::UnboundedReceiver<Ask>,
-    waiting: &AtomicUsize,
+    mut asks: mpsc::UnboundedReceiver<Waits>,
 ) -> io::Result<()> {
     to.write_all(start.as_bytes()).await?;
     if let Some(mut package) = package {
         tokio::io::copy(&mut package, &mut to).await?;
     }
-    while let Some(ask) = asks.recv().await {
-        to.write_all(format!("{ask}\n").as_bytes()).await?;
-        waiting.fetch_sub(1, Ordering::Relaxed);
+    while let Some(waits) = asks.recv().await {
+        to.write_all(format!("{}\n", waits.ask).as_bytes()).await?;
     }
     Ok(())
 }
@@ -168,18 +210,34 @@ pub(super) async fn run(
     program: &Path,
     start: &Start,
     package: Option<File>,
-    mut asks: Asked,
+    asks: Asked,
     news: impl Fn(News),
 ) -> io::Result<End> {
     let line = start.to_line()?;
-    let (child, to, mut said) = started(program, false)?;
+    let (mut child, to, said) = started(program, false)?;
+    match hear(to, said, line, package, asks, news).await {
+        Ok(end) => finish(child).await.map(|()| end),
+        // It says what no window of ours does: it may not end by itself either.
+        Err(e) => child.kill().await.and(Err(e)),
+    }
+}
+
+/// Hear a window that has just started until it says that it ends, and tell it the rest.
+async fn hear(
+    to: ChildStdin,
+    mut said: Said,
+    start: String,
+    package: Option<File>,
+    mut asks: Asked,
+    news: impl Fn(News),
+) -> io::Result<End> {
     let (ask, asked) = mpsc::unbounded_channel();
     // On its way while the window is heard: it may end before it has read everything.
-    let waiting = asks.waiting.clone();
-    let mut telling = Box::pin(tell(to, line, package, asked, &waiting));
+    let mut telling = Box::pin(tell(to, start, package, asked));
     let mut told = false;
     let mut leaves_by: Option<Instant> = None;
-    let end = loop {
+    let (mut second, mut words) = (Instant::now(), 0);
+    loop {
         let overdue = async {
             match leaves_by {
                 Some(at) => sleep_until(at).await,
@@ -187,31 +245,37 @@ pub(super) async fn run(
             }
         };
         tokio::select! {
-            line = next(&mut said) => match line?.as_deref().map(str::parse) {
-                Some(Ok(Tell::Opened)) => news(News::Opened),
-                Some(Ok(Tell::Picture(picture))) => news(News::Inside(picture)),
-                Some(Ok(Tell::OwnWindow)) => news(News::Outside),
-                Some(Ok(Tell::Ended(end))) => break end,
-                // Not what it said: a picture's number could be in it.
-                Some(_) => tracing::debug!("the game window said something unknown"),
-                // Its end without a word.
-                None if leaves_by.is_some() => break End::Closed,
-                None => break End::Crashed,
-            },
+            line = next(&mut said) => {
+                if second.elapsed() >= Duration::from_secs(1) {
+                    (second, words) = (Instant::now(), 0);
+                }
+                words += 1;
+                if words > LOUDEST {
+                    return Err(io::Error::other("it says far too much"));
+                }
+                match line?.as_deref().map(str::parse) {
+                    Some(Ok(Tell::Opened)) => news(News::Opened),
+                    Some(Ok(Tell::Picture(picture))) => news(News::Inside(picture)),
+                    Some(Ok(Tell::OwnWindow)) => news(News::Outside),
+                    Some(Ok(Tell::Ended(end))) => return Ok(end),
+                    // Not what it said: a picture's number could be in it.
+                    Some(_) => tracing::debug!("the game window said something unknown"),
+                    // Its end without a word.
+                    None if leaves_by.is_some() => return Ok(End::Closed),
+                    None => return Ok(End::Crashed),
+                }
+            }
             _ = &mut telling, if !told => told = true,
             Some(asked) = asks.next() => {
-                if asked == Ask::Leave {
+                if asked.ask == Ask::Leave {
                     leaves_by.get_or_insert(Instant::now() + TO_LEAVE);
                 }
                 // One that's closing doesn't listen any more: its end is heard above.
                 let _ = ask.send(asked);
             }
-            () = overdue => break End::Closed,
+            () = overdue => return Ok(End::Closed),
         }
-    };
-    drop(telling);
-    finish(child).await?;
-    Ok(end)
+    }
 }
 
 /// Whether `program` deleted what `start` names.
@@ -360,11 +424,42 @@ mod tests {
         assert_eq!(saved.unwrap(), "all\n");
     }
 
-    const PLACE: Place = Place {
-        width: 520.0,
-        height: 300.0,
-        scale: 2.0,
-    };
+    /// Whether the script of `program`, which wrote its number beside it, still runs.
+    async fn still_runs(program: &Path) -> bool {
+        let id = std::fs::read_to_string(program.with_extension("id")).unwrap();
+        let mut asks = Command::new("kill");
+        asks.args(["-0", id.trim()]).stderr(Stdio::null());
+        asks.status().await.unwrap().success()
+    }
+
+    #[tokio::test]
+    async fn one_that_says_too_much_is_ended_and_not_only_left() {
+        // One that broke out ends neither by itself nor with its pipe.
+        let begins = "trap '' PIPE; echo $$ >\"$0.id\"; read -r start";
+        for goes_on in [
+            "while :; do echo opened; done",
+            "printf %0200d 1; while :; do sleep 0.1; done",
+        ] {
+            let (_dir, program) = program(&format!("{begins}; {goes_on}"));
+            let (_ask, asked) = asks();
+            let start = start();
+            let running = run(&program, &start, None, asked, |_| ());
+            let end = timeout(Duration::from_secs(20), running).await;
+            assert!(end.expect("ended").is_err(), "{goes_on}");
+            assert!(!still_runs(&program).await, "{goes_on}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_answers_every_place_of_a_drag_isnt_too_loud() {
+        let said = "for i in 1 2 3; do printf 'picture 7\\n%.0s' $(seq 60); sleep 1.1; done";
+        let end = ends(&format!("{said}; echo ended stuck"), &[]).await;
+        assert_eq!(end.0, End::Stuck);
+    }
+
+    fn place() -> Place {
+        Place::new(520.0, 300.0, 2.0).unwrap()
+    }
 
     fn moved(x: f64) -> Ask {
         Ask::Page(ToPage::Mouse(Mouse {
@@ -381,7 +476,7 @@ mod tests {
              [ \"$out\" = out ] && echo ended stuck";
         let (_dir, program) = program(script);
         let (ask, asked) = asks();
-        ask.send(Ask::In(PLACE));
+        ask.send(Ask::In(place()));
         ask.send(Ask::Out);
         let heard = RefCell::new(Vec::new());
         let news = |news| heard.borrow_mut().push(news);
@@ -441,16 +536,47 @@ mod tests {
         ask.send(Ask::Page(ToPage::Keys(false)));
         ask.send(Ask::Leave);
         let mut all = Vec::new();
-        while let Ok(ask) = asked.from.try_recv() {
-            all.push(ask);
+        while let Ok(waits) = asked.from.try_recv() {
+            all.push(waits.ask.clone());
         }
         assert_eq!(all.len(), BEHIND + 2);
         assert_eq!(all[BEHIND..], [Ask::Page(ToPage::Keys(false)), Ask::Leave]);
     }
 
     #[tokio::test]
+    async fn what_is_said_before_the_window_is_there_isnt_lost() {
+        let (ask, mut asked) = asks();
+        let hidden = Ask::Page(ToPage::Shown(false));
+        let last = [hidden, Ask::Out];
+        // While the package is fetched: far more moves than may wait.
+        (0..100).for_each(|x| ask.send(moved(f64::from(x))));
+        last.iter().for_each(|said| ask.send(said.clone()));
+        let fetching = timeout(Duration::from_millis(50), asked.leaves());
+        assert!(fetching.await.is_err(), "nobody asked it to leave");
+        // Then as it opens, and once it listens.
+        (0..100).for_each(|x| ask.send(moved(f64::from(x))));
+        let mut heard = Vec::new();
+        while let Ok(Some(waits)) = timeout(Duration::from_millis(50), asked.next()).await {
+            heard.push(waits.ask.clone());
+        }
+        assert_eq!(heard[..2], last);
+        assert_eq!(heard.len(), 2 + BEHIND, "none waits for ever");
+        assert_eq!(heard[2], moved(0.0));
+        assert_eq!(asked.waiting.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn it_leaves_before_it_was_there() {
+        let (ask, mut asked) = asks();
+        ask.send(Ask::Out);
+        ask.send(Ask::Leave);
+        let left = timeout(Duration::from_secs(5), asked.leaves()).await;
+        assert!(left.is_ok());
+    }
+
+    #[tokio::test]
     async fn one_that_keeps_up_hears_every_move() {
-        // It answers each hundred it has read, and only then the next hundred comes.
+        // It answers each fifty it has read, and only then the next fifty come.
         let script = "read -r start; while :; do i=0; while [ $i -lt 50 ]; do read -r ask || exit; \
              [ \"$ask\" = leave ] && { echo ended stuck; exit; }; i=$((i+1)); done; echo opened; done";
         let (_dir, program) = program(script);

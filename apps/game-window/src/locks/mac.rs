@@ -6,6 +6,7 @@
 
 #![allow(unsafe_code)] // Calls into macOS; each block says why it is sound.
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::{c_char, c_void};
 use std::hash::{Hash, Hasher};
@@ -176,12 +177,16 @@ const NO_WRITING_TOOLS: isize = -1;
 
 pub struct Locks {
     view: Retained<WKWebView>,
+    tell: TellWindow,
+    /// It makes no sound whatever it's told: the trial's.
+    quiet: bool,
+    silent: Cell<bool>,
+    /// From the moment its window goes to fill the screen until it's back.
+    fills_the_screen: Rc<Cell<bool>>,
     // The web view only borrows its delegate.
     _warden: Retained<Warden>,
     // Listens for as long as it's held.
     _keys: Option<Retained<AnyObject>>,
-    #[cfg(feature = "trial")]
-    _menus: Retained<AnyObject>,
 }
 
 impl Locks {
@@ -221,12 +226,17 @@ impl Locks {
                 tell(Event::Locked);
             }
         }
+        #[cfg(feature = "trial")]
+        selection_trial::no_menus();
+        let fills_the_screen = watch_full_screen(&wk, &tell);
         Ok(Self {
             view: wk,
+            tell: tell.clone(),
+            quiet: limits.quiet,
+            silent: Cell::new(false),
+            fills_the_screen,
             _warden: warden,
             _keys: leave_by_keys(tell),
-            #[cfg(feature = "trial")]
-            _menus: selection_trial::no_menus(),
         })
     }
 
@@ -255,11 +265,37 @@ impl Locks {
 
     /// Whether it makes a sound from here on.
     pub fn mute(&self, silent: bool) {
+        if self.silent.replace(silent) == silent {
+            return;
+        }
         // Safety: checked for first; a private setter that takes a set of flags: 1 is sound.
         unsafe {
             if self.view.respondsToSelector(sel!(_setPageMuted:)) {
-                let _: () = msg_send![&self.view, _setPageMuted: usize::from(silent)];
+                let _: () = msg_send![&self.view, _setPageMuted: usize::from(silent || self.quiet)];
             }
+        }
+    }
+
+    /// Whether it would make none in a release.
+    #[cfg(feature = "trial")]
+    pub fn is_silent(&self) -> bool {
+        self.silent.get()
+    }
+
+    /// Also while it's on its way there or back. [`Event::WindowAgain`] says it's over.
+    pub fn fills_the_screen(&self) -> bool {
+        self.fills_the_screen.get()
+    }
+
+    /// Given up on: the system never said that it's over.
+    pub fn forget_the_screen(&self) {
+        self.fills_the_screen.set(false);
+    }
+
+    /// Show the window where it is, behind the one somebody works in, and leave them the keys.
+    pub fn show_unasked(&self) {
+        if let Some(window) = self.view.window() {
+            window.orderFront(None);
         }
     }
 
@@ -343,6 +379,44 @@ impl Locks {
             }
             let _: () = msg_send![&self.view, _doAfterNextPresentationUpdate: &*done];
         }
+    }
+}
+
+/// winit takes a window for back to its size before macOS has begun to shrink it.
+fn watch_full_screen(view: &WKWebView, tell: &TellWindow) -> Rc<Cell<bool>> {
+    let fills = Rc::new(Cell::new(false));
+    let window = view.window();
+    let window: Option<&AnyObject> = window.as_deref().map(|window| &****window);
+    let there = fills.clone();
+    listen(
+        "NSWindowWillEnterFullScreenNotification",
+        window,
+        move |_| {
+            there.set(true);
+        },
+    );
+    let (there, tell) = (fills.clone(), tell.clone());
+    listen("NSWindowDidExitFullScreenNotification", window, move |_| {
+        there.set(false);
+        tell(Event::WindowAgain);
+    });
+    fills
+}
+
+/// Calls `then` for each piece of news with this name, about `from` or anything, with what it's
+/// about. For as long as the program runs.
+fn listen(name: &str, from: Option<&AnyObject>, then: impl Fn(Option<&AnyObject>) + 'static) {
+    let heard = RcBlock::new(move |news: NonNull<AnyObject>| {
+        // Safety: the system passes a note, which names what it's about.
+        let about: Option<Retained<AnyObject>> = unsafe { msg_send![news.as_ref(), object] };
+        then(about.as_deref());
+    });
+    let none: Option<&AnyObject> = None;
+    // Safety: plain calls on the main thread; the centre copies the block and keeps it.
+    unsafe {
+        let centre: Retained<AnyObject> = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let _: Retained<AnyObject> = msg_send![&centre, addObserverForName: &*NSString::from_str(name),
+            object: from, queue: none, usingBlock: &*heard];
     }
 }
 
@@ -745,6 +819,7 @@ impl Warden {
     }
 }
 
+mod alone;
 #[cfg(feature = "trial")]
 pub mod clipboard;
 mod inside;
@@ -754,6 +829,8 @@ mod selection_trial;
 #[cfg(feature = "trial")]
 pub use selection_trial::quit;
 mod store;
+#[cfg(feature = "trial")]
+pub mod windows_trial;
 
 pub use inside::{Inside, fits_inside};
 pub use store::Store;

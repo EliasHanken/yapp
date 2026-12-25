@@ -107,10 +107,18 @@ impl From<Vec<GameDto>> for Listed {
 
 struct Playing {
     now: GameNow,
-    /// Its picture, while it's inside the app.
+    /// Whether it was last asked to be inside the app, and its picture while it is.
+    wanted_inside: bool,
     picture: Option<PictureId>,
     asks: Asks,
     task: Option<JoinHandle<()>>,
+}
+
+impl Playing {
+    /// The picture to show. One that comes when nobody wants the game inside any more isn't.
+    fn shown(&self) -> Option<PictureId> {
+        self.picture.filter(|_| self.wanted_inside)
+    }
 }
 
 impl Games {
@@ -183,10 +191,18 @@ fn heard(sh: &Shared, game: GameId, news: News) {
 }
 
 fn change(sh: &Shared, game: GameId, to: impl FnOnce(&mut Playing)) {
-    if let Some(playing) = sh.games.lock().plays.get_mut(&game) {
+    let changed = {
+        let mut held = sh.games.lock();
+        let Some(playing) = held.plays.get_mut(&game) else {
+            return;
+        };
+        let before = (playing.now, playing.shown());
         to(playing);
+        before != (playing.now, playing.shown())
+    };
+    if changed {
+        let _ = sh.events.send(ClientEvent::GameNowChanged { game });
     }
-    let _ = sh.events.send(ClientEvent::GameNowChanged { game });
 }
 
 /// The package of `game`, fetched if it isn't here yet.
@@ -220,7 +236,7 @@ async fn play(
     let dir = games_dir(&sh.cache_path, sh.user.id);
     let package = tokio::select! {
         package = package_of(sh, &dir, game) => package,
-        () = asked_to_leave(&mut asks) => return GameNow::Closed,
+        () = asks.leaves() => return GameNow::Closed,
     };
     let package = match package {
         Ok(package) => package,
@@ -278,10 +294,6 @@ async fn play(
     GameNow::Stopped(stop)
 }
 
-async fn asked_to_leave(asks: &mut Asked) {
-    while !matches!(asks.next().await, Some(Ask::Leave) | None) {}
-}
-
 impl ClientHandle {
     /// Whether the server has games: offer them only then, and with one on the list.
     pub fn server_has_games(&self) -> bool {
@@ -313,16 +325,18 @@ impl ClientHandle {
     /// [`ClientEvent::GameNowChanged`] says when that changes.
     pub fn game_picture(&self, game: GameId) -> Option<PictureId> {
         let held = self.shared.games.lock();
-        held.plays.get(&game).and_then(|p| p.picture)
+        held.plays.get(&game).and_then(Playing::shown)
     }
 
-    /// Play `game` in a window of its own, or show it if it's open.
+    /// Play `game` in a window of its own, or show it if it's open. One that is inside the app
+    /// stays there: [`Self::take_game_out`] gives it a window.
     pub async fn play_game(&self, game: GameId, window: GameWindow) -> Result<()> {
         self.play(game, window, None)
     }
 
     /// Play `game` in `place` inside the app, or move it there with its page as it is. Where
     /// that can't be, it has a window of its own: once it's open, [`Self::game_picture`] tells.
+    /// That window doesn't come to the front by itself: [`Self::show_game`] brings it.
     pub fn play_game_inside(&self, game: GameId, window: GameWindow, place: Place) -> Result<()> {
         self.play(game, window, Some(place))
     }
@@ -332,6 +346,9 @@ impl ClientHandle {
         let mut held = self.shared.games.lock();
         if held.plays.get(&game).is_some_and(|p| p.now.is_on()) {
             drop(held);
+            if inside.is_some() {
+                change(&sh, game, |playing| playing.wanted_inside = true);
+            }
             self.ask_game(game, inside.map_or(Ask::Show, Ask::In));
             return Ok(());
         }
@@ -353,6 +370,7 @@ impl ClientHandle {
             id,
             Playing {
                 now: GameNow::Fetching,
+                wanted_inside: inside.is_some(),
                 picture: None,
                 asks,
                 task: Some(task),
@@ -370,6 +388,10 @@ impl ClientHandle {
 
     /// Give `game` a window of its own, with its page as it is.
     pub fn take_game_out(&self, game: GameId) {
+        change(&self.shared, game, |playing| {
+            playing.wanted_inside = false;
+            playing.picture = None;
+        });
         self.ask_game(game, Ask::Out);
     }
 
@@ -432,6 +454,7 @@ impl ClientHandle {
         let (asks, _) = window::asks();
         let playing = Playing {
             now,
+            wanted_inside: false,
             picture: None,
             asks,
             task: None,

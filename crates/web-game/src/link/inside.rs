@@ -32,13 +32,22 @@ impl fmt::Debug for PictureId {
 }
 
 /// The place a game gets in the app's window: its size in points, and how many pixels the
-/// screen under it has for each.
+/// screen under it has for each. There is none that no screen could have.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Sizes")]
 pub struct Place {
-    pub width: f64,
-    pub height: f64,
-    pub scale: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+}
+
+/// A [`Place`] as it's read, before anybody looked at the numbers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sizes {
+    width: f64,
+    height: f64,
+    scale: f64,
 }
 
 /// What the app says to the page of a game inside it.
@@ -136,15 +145,43 @@ const WIDEST: f64 = 8192.0;
 const SHARPEST: f64 = 4.0;
 /// No point and no scroll is further away than this.
 const FURTHEST: f64 = 65_536.0;
+/// The last number a key has, and those of both ⌘ keys, which are the app's.
+const LAST_KEY: u16 = 127;
+const COMMAND: [u16; 2] = [54, 55];
 /// The longest text one key types, in bytes.
 const LONGEST_TEXT: usize = 32;
 
 impl Place {
-    pub fn is_sound(&self) -> bool {
+    /// `None` for one with nothing to see in it, or larger or sharper than any screen.
+    pub fn new(width: f64, height: f64, scale: f64) -> Option<Place> {
         let sizes = 1.0..=WIDEST;
-        sizes.contains(&self.width)
-            && sizes.contains(&self.height)
-            && (1.0..=SHARPEST).contains(&self.scale)
+        let sound =
+            sizes.contains(&width) && sizes.contains(&height) && (1.0..=SHARPEST).contains(&scale);
+        sound.then_some(Place {
+            width,
+            height,
+            scale,
+        })
+    }
+
+    pub fn width(&self) -> f64 {
+        self.width
+    }
+
+    pub fn height(&self) -> f64 {
+        self.height
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+}
+
+impl TryFrom<Sizes> for Place {
+    type Error = &'static str;
+
+    fn try_from(read: Sizes) -> Result<Place, Self::Error> {
+        Place::new(read.width, read.height, read.scale).ok_or("no place has these sizes")
     }
 }
 
@@ -162,9 +199,12 @@ impl ToPage {
     /// Whether every number and text in it is one the window takes.
     pub fn is_sound(&self) -> bool {
         match self {
-            ToPage::Place(place) => place.is_sound(),
-            ToPage::Shown(_) | ToPage::Keys(_) => true,
-            ToPage::Key(key) => key.text.len().max(key.plain.len()) <= LONGEST_TEXT,
+            ToPage::Place(_) | ToPage::Shown(_) | ToPage::Keys(_) => true,
+            ToPage::Key(key) => {
+                key.code <= LAST_KEY
+                    && !COMMAND.contains(&key.code)
+                    && key.text.len().max(key.plain.len()) <= LONGEST_TEXT
+            }
             ToPage::Mouse(mouse) => mouse.at.is_sound(),
             ToPage::Scroll(scroll) => {
                 scroll.at.is_sound() && near(scroll.right) && near(scroll.down)
@@ -266,14 +306,22 @@ mod tests {
             (f64::NAN, 300.0, 2.0),
             (f64::INFINITY, 300.0, 2.0),
         ] {
-            let place = Place {
-                width,
-                height,
-                scale,
-            };
-            assert!(!sound(ToPage::Place(place)), "{place:?}");
-            assert!(Ask::In(place).to_string().parse::<Ask>().is_err());
+            let sizes = format!("{width} {height} {scale}");
+            assert_eq!(Place::new(width, height, scale), None, "{sizes}");
+            let place = format!(r#"{{"width":{width},"height":{height},"scale":{scale}}}"#);
+            assert!(format!("in {place}").parse::<Ask>().is_err(), "{sizes}");
+            let line = format!(r#"page {{"place":{place}}}"#);
+            assert!(line.parse::<Ask>().is_err(), "{sizes}");
         }
+        for code in [54, 55, 128, u16::MAX] {
+            let key = Key { code, ..key("") };
+            assert!(!sound(ToPage::Key(key)), "{code}");
+        }
+        let last = Key {
+            code: 127,
+            ..key("")
+        };
+        assert!(sound(ToPage::Key(last)));
         assert!(sound(ToPage::Key(key(&"e".repeat(32)))));
         assert!(!sound(ToPage::Key(key(&"e".repeat(33)))));
         assert!(!sound(mouse(Act::Move, At { x: 1e6, y: 0.0 })));

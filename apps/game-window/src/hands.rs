@@ -22,6 +22,8 @@ pub struct Hands {
     keys: Vec<Key>,
     buttons: Vec<Button>,
     at: At,
+    /// What is left of the scrolls so far: right and down, less than a point each.
+    rest: (f64, f64),
 }
 
 impl Default for Hands {
@@ -32,11 +34,17 @@ impl Default for Hands {
             keys: Vec::new(),
             buttons: Vec::new(),
             at: At { x: 0.0, y: 0.0 },
+            rest: (0.0, 0.0),
         }
     }
 }
 
 impl Hands {
+    /// Whether anybody sees the game.
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
     /// What the page hears of `said`. One that nobody sees, or that hasn't the keys, hears of
     /// no press, and nobody hears the end of a press they heard nothing of.
     pub fn take(&mut self, said: ToPage) -> Vec<Give> {
@@ -58,13 +66,19 @@ impl Hands {
             }
             ToPage::Key(key) => self.key(key).map(Give::Key).into_iter().collect(),
             ToPage::Mouse(mouse) => self.mouse(mouse).into_iter().collect(),
-            ToPage::Scroll(scroll) if self.shown => vec![Give::Scroll(scroll)],
-            ToPage::Scroll(_) => Vec::new(),
+            ToPage::Scroll(scroll) => self.scroll(scroll).into_iter().collect(),
         }
     }
 
+    /// The game leaves the place: everything is released, and the next time starts anew.
+    pub fn leave(&mut self) -> Vec<Give> {
+        let gone = self.let_go();
+        *self = Hands::default();
+        gone
+    }
+
     /// Everything is released.
-    pub fn let_go(&mut self) -> Vec<Give> {
+    fn let_go(&mut self) -> Vec<Give> {
         let mut gone = self.let_go_of_keys();
         for button in std::mem::take(&mut self.buttons) {
             let mouse = Mouse {
@@ -97,6 +111,22 @@ impl Hands {
             _ => return None,
         }
         Some(key)
+    }
+
+    /// Whole points alone can be given, and a slow hand scrolls less than one at a time.
+    fn scroll(&mut self, scroll: Scroll) -> Option<Give> {
+        if !self.shown {
+            return None;
+        }
+        let far = (self.rest.0 + scroll.right, self.rest.1 + scroll.down);
+        let (right, down) = (far.0.trunc(), far.1.trunc());
+        self.rest = (far.0 - right, far.1 - down);
+        let moves = right != 0.0 || down != 0.0;
+        moves.then_some(Give::Scroll(Scroll {
+            right,
+            down,
+            ..scroll
+        }))
     }
 
     fn mouse(&mut self, mouse: Mouse) -> Option<Give> {
@@ -184,7 +214,7 @@ mod tests {
             mouse(Act::Down(Button::Right, 1), 1.0),
             mouse(Act::Move, 7.0),
         ]);
-        let released = hands.let_go();
+        let released = hands.leave();
         assert_eq!(keys_of(&released[..1]), [(Press::Up, W)]);
         let ToPage::Mouse(up) = mouse(Act::Up(Button::Right, 1), 7.0) else {
             unreachable!()
@@ -194,7 +224,49 @@ mod tests {
             drags: None,
         };
         assert_eq!(released[1..], [up]);
-        assert_eq!(hands.let_go(), []);
+        assert_eq!(hands.leave(), []);
+    }
+
+    #[test]
+    fn back_in_the_place_it_starts_anew() {
+        let press = || ToPage::Key(key(Press::Down, W));
+        let click = || mouse(Act::Down(Button::Left, 1), 1.0);
+        // It had the keys: it hasn't any more.
+        let mut hands = after([]);
+        hands.leave();
+        assert_eq!(hands.take(press()), []);
+        // It was put away: now it's seen.
+        let mut hands = after([ToPage::Shown(false)]);
+        hands.leave();
+        assert!(hands.shown());
+        assert_eq!(hands.take(click()).len(), 1);
+        hands.take(ToPage::Keys(true));
+        assert_eq!(hands.take(press()).len(), 1);
+    }
+
+    #[test]
+    fn slow_scrolls_add_up() {
+        let mut hands = Hands::default();
+        let mut far = |right, down| {
+            let scroll = Scroll {
+                at: At { x: 1.0, y: 1.0 },
+                right,
+                down,
+                held: Held::default(),
+            };
+            match hands.take(ToPage::Scroll(scroll)).pop() {
+                Some(Give::Scroll(scroll)) => (scroll.right, scroll.down),
+                None => (0.0, 0.0),
+                other => panic!("{other:?}"),
+            }
+        };
+        let given = [
+            far(0.0, 0.5),
+            far(0.25, 0.75),
+            far(0.75, 1.75),
+            far(0.0, -3.25),
+        ];
+        assert_eq!(given, [(0.0, 0.0), (0.0, 1.0), (1.0, 2.0), (0.0, -3.0)]);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub mod inside;
+pub mod later;
 
 use inside::{PictureId, Place, ToPage};
 
@@ -108,11 +109,7 @@ impl Start {
     }
 
     pub fn from_line(line: &str) -> Option<Start> {
-        let start: Start = serde_json::from_str(line).ok()?;
-        match &start {
-            Start::Play(play) if !play.inside.is_none_or(|place| place.is_sound()) => None,
-            _ => Some(start),
-        }
+        serde_json::from_str(line).ok()
     }
 }
 
@@ -215,11 +212,7 @@ impl FromStr for Ask {
             None if s == "show" => Ok(Ask::Show),
             None if s == "leave" => Ok(Ask::Leave),
             None if s == "out" => Ok(Ask::Out),
-            Some(("in", place)) => serde_json::from_str(place)
-                .ok()
-                .filter(Place::is_sound)
-                .map(Ask::In)
-                .ok_or(()),
+            Some(("in", place)) => serde_json::from_str(place).ok().map(Ask::In).ok_or(()),
             Some(("page", said)) => serde_json::from_str(said)
                 .ok()
                 .filter(ToPage::is_sound)
@@ -296,11 +289,7 @@ mod tests {
         let Start::Play(mut game) = play("2048") else {
             unreachable!()
         };
-        game.inside = Some(Place {
-            width,
-            height: 300.0,
-            scale: 2.0,
-        });
+        game.inside = Place::new(width, 300.0, 2.0);
         Start::Play(game)
     }
 
@@ -326,7 +315,8 @@ mod tests {
         for odd in ["", "{}", "play", &line[..line.len() - 3]] {
             assert_eq!(Start::from_line(odd), None, "{odd}");
         }
-        assert_eq!(Start::from_line(&inside(0.0).to_line().unwrap()), None);
+        let nothing_to_see = inside(520.0).to_line().unwrap().replace("520.0", "0.0");
+        assert_eq!(Start::from_line(&nothing_to_see), None);
         let other = line.replace("0707", "07.7");
         assert_eq!(Start::from_line(&other), None);
     }

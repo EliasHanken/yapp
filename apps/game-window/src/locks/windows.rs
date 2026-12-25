@@ -266,6 +266,15 @@ impl Locks {
         };
     }
 
+    pub fn fills_the_screen(&self) -> bool {
+        false
+    }
+
+    pub fn forget_the_screen(&self) {}
+
+    /// The window is there as it opened: none was ever out of sight, inside the app.
+    pub fn show_unasked(&self) {}
+
     /// Calls back once all the page saved is with the browser. That writes it before it goes:
     /// it isn't ended with this program, but closes by itself, and keeps the folder until then.
     pub fn save(&self, then: impl Fn() + 'static) {
