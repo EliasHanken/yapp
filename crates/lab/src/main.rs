@@ -15,7 +15,7 @@ struct Cli {
     /// The lab's server, on this machine.
     #[arg(long, env = "YAPP_SERVER")]
     server: String,
-    /// Whose place: club, workplace or dev.
+    /// Whose place: club, workplace, dev or northside.
     #[arg(long, default_value = "club")]
     story: String,
     #[command(subcommand)]
@@ -167,10 +167,10 @@ async fn main() -> Result<()> {
                 .context("the sandbox's database")?;
             let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
             let how = if made { "" } else { " already" };
-            let (good, lines) = (panels::GOOD, panels::LINES);
+            let (good, lines, moving) = (panels::GOOD, panels::LINES, panels::MOVING);
             let (states, private) = (panels::STATES, panels::PRIVATE);
             println!(
-                "panels: in #{good}, #{lines} and #{states}, and some to add in {private}{how}"
+                "panels: in #{good}, #{lines}, #{moving} and #{states}, and some to add in {private}{how}"
             );
         }
         Cmd::PanelsBot { at } => {

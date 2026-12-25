@@ -1,0 +1,15 @@
+# Harbor's manifest. Install it with `yapp-cli app install "<workspace>"` from this folder; see
+# README.md.
+manifest = 1
+id = "dev.yapp.harbor"
+name = "Harbor"
+version = "0.1.0"
+description = "A rented server on a tab: what runs on it, restarts and new versions. Made for a pretend one."
+host_api = "^1"
+scopes = ["commands", "members:read", "messages:write", "widgets"]
+events = []
+
+[[widgets]]
+id = "machine"
+slot = "channel.panel"
+title = "Machine"

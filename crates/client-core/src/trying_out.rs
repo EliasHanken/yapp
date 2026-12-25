@@ -94,11 +94,16 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         (Method::PUT, "/v1/account/activity"),
         (Method::PUT, "/v1/voice/ping"),
         (Method::POST, "/v1/voice/media-token"),
+        // Asked again for those chosen before, and that you talk to them; choosing itself
+        // is refused before it comes here (`call::aside`).
+        (Method::PUT, "/v1/voice/aside"),
+        (Method::PUT, "/v1/voice/aside/talking"),
     ];
     let your_own = [
         (Method::PATCH, "/v1/voice"),
         (Method::DELETE, "/v1/voice"),
         (Method::DELETE, "/v1/voice/share"),
+        (Method::DELETE, "/v1/voice/aside"),
         (Method::DELETE, "/v1/voice/camera"),
         (Method::DELETE, "/v1/voice/terminal"),
         (Method::DELETE, "/v1/sessions/current"),

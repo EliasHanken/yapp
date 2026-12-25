@@ -1,0 +1,19 @@
+# Which game server, and who may press. Copy this file, change it, and name it in
+# MINECRAFT_CONFIG.
+
+# What people call it.
+name = "Minecraft on Bo's machine"
+
+# A program that knows the machine: machine/README.md says what it answers. It runs beside this
+# bot, without a shell.
+command = ["/opt/watch/mine"]
+
+# Look this often, in seconds.
+every = 5
+
+# The game, as the machine calls it.
+programs = ["minecraft"]
+
+# Who may press the buttons, by username, and who's called when it's down. A bot can't see who is
+# an admin, so say it here.
+admins = ["ada", "mira"]

@@ -5,6 +5,7 @@
 
 pub mod bot;
 mod lines;
+mod moving;
 
 use anyhow::{Context as _, Result, ensure};
 use reqwest::Method;
@@ -35,6 +36,8 @@ pub use lines::LINES;
 pub const GOOD: &str = "panels";
 /// The channel whose panels have none.
 pub const STATES: &str = "panels-without-a-page";
+/// The channel with pages where something goes on by itself.
+pub const MOVING: &str = "panels-that-move";
 /// The private channel no bot is in.
 pub const PRIVATE: &str = "panels-to-add";
 
@@ -49,7 +52,7 @@ const GAME: [Panel; 3] = [
 const GAME_ID: &str = "game-night";
 /// What else Game night's manifest has: a command.
 const GAME_ASK: &str = "[[commands]]\nname = \"referee\"\ndescription = \"Ask the referee\"\n";
-const MILL: [Panel; 1] = [("machines", "Machines")];
+const MILL: [Panel; 2] = [("machines", "Machines"), ("printers", "Printers")];
 const EMPTY: [Panel; 4] = [
     ("nothing", "Nothing sent"),
     ("empty", "Empty"),
@@ -142,6 +145,9 @@ impl Fill {
         self.add(channel, &mill, "machines", Some(machines(now)))
             .await?;
         self.add(channel, &game, "ladder", Some(Ladder::new(&people).page()))
+            .await?;
+        let moving = self.channel(MOVING, ChannelKind::Public).await?;
+        self.add(moving, &mill, "printers", Some(moving::printers(now)))
             .await
     }
 

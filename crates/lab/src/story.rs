@@ -14,10 +14,11 @@ use yapp_domain::{
 /// The story as it's shipped.
 pub const STORY: &str = include_str!("../story.toml");
 /// All of them, by the name `yapp-lab --story` takes. One person owns every place.
-pub const STORIES: [(&str, &str); 3] = [
+pub const STORIES: [(&str, &str); 4] = [
     ("club", STORY),
     ("workplace", include_str!("../stories/workplace.toml")),
     ("dev", include_str!("../stories/dev.toml")),
+    ("northside", include_str!("../stories/northside.toml")),
 ];
 
 /// The sounds in `stories/sounds/`, made for this from sine waves and noise: a kettle that
@@ -28,6 +29,19 @@ const SOUNDS: [(&str, &[u8]); 3] = [
     (
         "liftoff.ogg",
         include_bytes!("../stories/sounds/liftoff.ogg"),
+    ),
+];
+
+/// The pictures in `stories/pictures/`, each made from the drawing beside it at the size the app
+/// keeps: `sips -s format png`, then `cwebp -lossless`.
+const PICTURES: [(&str, &[u8]); 2] = [
+    (
+        "northside-sign.webp",
+        include_bytes!("../stories/pictures/northside-sign.webp"),
+    ),
+    (
+        "northside-banner.webp",
+        include_bytes!("../stories/pictures/northside-banner.webp"),
     ),
 ];
 
@@ -59,15 +73,62 @@ pub struct Community {
     pub welcome: Welcome,
 }
 
-/// Its icon and banner.
+/// Its icon and banner. Anyone who may change a place's look can make the same.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Look {
     pub colour: ProfileColour,
     pub shape: IconShape,
-    pub emoji: String,
-    /// Whether it has the banner drawn from the colour and shape.
-    pub banner: bool,
+    pub sign: Sign,
+    pub banner: Banner,
+}
+
+/// What's in one of [`PICTURES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Picture(pub &'static [u8]);
+
+/// What's on its icon: one emoji, or one of [`PICTURES`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Sign {
+    Emoji(String),
+    Picture(Picture),
+}
+
+/// What's under its name: `"drawn"` from its colour and shape, or one of [`PICTURES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Banner {
+    Drawn,
+    Picture(Picture),
+}
+
+impl TryFrom<String> for Sign {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Sign, String> {
+        match text.ends_with(".webp") {
+            true => picture(&text).map(Sign::Picture),
+            false => Ok(Sign::Emoji(text)),
+        }
+    }
+}
+
+impl TryFrom<String> for Banner {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Banner, String> {
+        match text.as_str() {
+            "drawn" => Ok(Banner::Drawn),
+            file => picture(file).map(Banner::Picture),
+        }
+    }
+}
+
+fn picture(file: &str) -> Result<Picture, String> {
+    let found = PICTURES.iter().find(|(name, _)| *name == file);
+    let (_, bytes) = found.ok_or_else(|| format!("no picture {file:?}"))?;
+    Ok(Picture(bytes))
 }
 
 /// Its welcome page.
@@ -470,7 +531,7 @@ mod tests {
         for person in people.filter(|p| p.role != Role::Owner) {
             assert!(names.insert(&person.name), "{} is in two", person.name);
         }
-        let looks: HashSet<_> = all.iter().map(|s| &s.community.look.emoji).collect();
+        let looks: HashSet<_> = all.iter().map(|s| &s.community.look.sign).collect();
         assert_eq!(looks.len(), all.len());
         assert!(Story::called("moon").is_err());
     }

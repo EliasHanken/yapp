@@ -79,6 +79,7 @@ mod check;
 pub(crate) mod keeper;
 mod lines;
 mod page;
+mod runs;
 #[cfg(test)]
 mod tests;
 

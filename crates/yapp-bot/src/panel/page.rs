@@ -6,10 +6,13 @@ use std::time::Duration;
 use time::{OffsetDateTime, UtcOffset};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::interactions::ButtonStyle;
-use yapp_protocol::panels::{PageProblem, PanelRow, RowButton, RowIcon, RowTone, SetPanelRequest};
+use yapp_protocol::panels::{
+    PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
+};
 use yapp_protocol::version::LINES;
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use super::runs::still_bar;
 use super::{Sheet, check};
 
 /// A panel's page, built block by block. The app draws it in its own style.
@@ -298,6 +301,23 @@ impl Row {
     pub fn bar(mut self, value: u64, full: u64) -> Row {
         let hundredths = u128::from(value) * 100 / u128::from(full.max(1));
         self.0.bar = Some(u8::try_from(hundredths.min(100)).unwrap_or(100));
+        self
+    }
+
+    /// It goes on from `from` until `until`, a year at most: the app moves the bar and counts
+    /// down by itself, all of it from this one page. After `until` it says "any moment now",
+    /// and what comes then is yours to send.
+    ///
+    /// The time left is the [`value`](Self::value) if there's none. An app from before this
+    /// shows a [`bar`](Self::bar) that stands still: how far it is now, unless you gave one.
+    pub fn runs(mut self, from: OffsetDateTime, until: OffsetDateTime) -> Row {
+        let runs = Runs {
+            from: in_utc(from),
+            until: in_utc(until),
+        };
+        let still = still_bar(&runs, OffsetDateTime::now_utc());
+        self.0.bar.get_or_insert(still);
+        self.0.runs = Some(runs);
         self
     }
 
