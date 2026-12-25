@@ -330,7 +330,7 @@ fn only_copies_nobody_uses_are_swept_up() {
         std::fs::write(at(name), b"left").expect("written");
     }
     std::fs::create_dir(at("yapp-video-folder.mp4")).expect("made");
-    let used = copy_in(dir.path(), ".mov").expect("made");
+    let used = copy_in::<std::io::Error>(dir.path(), ".mov", |_| Ok(())).expect("made");
     sweep_in(dir.path()).expect("swept");
     assert!(used.path().exists(), "it's in use");
     assert!(!at("yapp-video-a1B2c3.mp4").exists());

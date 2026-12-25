@@ -89,17 +89,23 @@ pub struct Prepared {
 const COPY: &str = "yapp-video-";
 const LETTERS: usize = 6;
 
-/// A new file in `folder` for a copy, marked as in use.
-fn copy_in(folder: &Path, ending: &str) -> io::Result<NamedTempFile> {
+/// A new file in `folder` for a copy, filled by `fill` and then marked as in use: once it's
+/// marked, Windows lets nobody write to it, not even us.
+fn copy_in<E: From<io::Error>>(
+    folder: &Path,
+    ending: &str,
+    mut fill: impl FnMut(&mut NamedTempFile) -> Result<(), E>,
+) -> Result<NamedTempFile, E> {
     loop {
-        let copy = tempfile::Builder::new()
+        let mut copy = tempfile::Builder::new()
             .prefix(COPY)
             .rand_bytes(LETTERS)
             // What the system's reader goes by.
             .suffix(ending)
             .tempfile_in(folder)?;
+        fill(&mut copy)?;
         copy.as_file().lock_shared()?;
-        // Another YAPP may have swept it up in the moment before it was marked.
+        // Another YAPP that just started may have swept it up before it was marked.
         if copy.path().exists() {
             return Ok(copy);
         }
@@ -162,8 +168,9 @@ impl Prepared {
                 "it's longer or larger than it said".into(),
             ));
         }
-        let mut written = copy_in(&std::env::temp_dir(), video.ending()).map_err(here)?;
-        video.write(&mut file, &mut written).map_err(refused)?;
+        let folder = std::env::temp_dir();
+        let written = copy_in(&folder, video.ending(), |copy| video.write(&mut file, copy))
+            .map_err(refused)?;
         let (in_use, file) = written.into_parts();
         Ok(Prepared {
             _in_use: in_use,
