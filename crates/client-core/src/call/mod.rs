@@ -87,7 +87,7 @@ pub use devices::{
     DeviceConnection, DeviceKind, DeviceSelection, DulledHeadset, find_device,
 };
 pub use direct::{DirectNews, DirectTry, DirectWay};
-pub(crate) use direct::{DirectWord, known as direct_calls_known, signal::Signal};
+pub(crate) use direct::{DirectWord, SeatAsked, known as direct_calls_known, signal::Signal};
 pub(crate) use driver::{deafened, run};
 pub use effects::{
     BACKGROUND_SIZE, BackgroundPicture, BlurStrength, BuiltinBackground, CameraEffect,
@@ -915,23 +915,30 @@ impl Calls {
     }
 
     /// The server answered with a seat in `room`, and `direct`: who else is in it is known
-    /// now, and whether the call may be direct. `offers` had come by the gateway when it was
-    /// asked ([`Self::direct_offers`]).
+    /// now, and whether the call may be direct. It was `asked` for then
+    /// ([`Self::seat_asked`]).
     pub(crate) fn direct_with_seat(
         &self,
         room: ChannelId,
         direct: Option<DirectOffer>,
-        offers: u64,
+        asked: SeatAsked,
     ) {
         let now = self.lock_offers();
-        if let Some(direct) = direct::said_by_answer(direct, *now != offers) {
-            self.direct_word(DirectWord::Said(room, direct));
+        match direct::said_by_answer(direct, *now != asked.offers) {
+            Some(DirectOffer::Offered) => {
+                self.direct_word(DirectWord::OfferedWithSeat(room, asked.at));
+            }
+            Some(direct) => self.direct_word(DirectWord::Said(room, direct)),
+            None => {}
         }
     }
 
-    /// How many offers came by the gateway so far.
-    pub(crate) fn direct_offers(&self) -> u64 {
-        *self.lock_offers()
+    /// A seat is about to be asked for: what its answer is judged by.
+    pub(crate) fn seat_asked(&self) -> SeatAsked {
+        SeatAsked {
+            at: tokio::time::Instant::now(),
+            offers: *self.lock_offers(),
+        }
     }
 
     fn lock_offers(&self) -> MutexGuard<'_, u64> {
@@ -1422,7 +1429,7 @@ mod tests {
             let calls = Calls::default();
             let (tx, mut heard) = mpsc::unbounded_channel();
             calls.commands.set(tx).unwrap();
-            let asked = calls.direct_offers();
+            let asked = calls.seat_asked();
             // Woken at the same time isn't close enough.
             let there = std::sync::atomic::AtomicU8::new(0);
             let both = || {

@@ -103,8 +103,8 @@ pub(crate) struct Course {
     early: Option<(Pair, Signal)>,
     /// Which of their offers were taken, newest last.
     taken: VecDeque<SignalId>,
-    /// The next one is taken then at the earliest.
-    takes_from: Option<Instant>,
+    /// When the last one was. The next waits a while ([`BETWEEN_OFFERS`]).
+    last_taken: Option<Instant>,
     tries: u64,
     now: Stage,
     /// Setbacks since it last held.
@@ -145,7 +145,7 @@ impl Course {
             unsure: false,
             early: None,
             taken: VecDeque::new(),
-            takes_from: None,
+            last_taken: None,
             tries: 0,
             now: Stage::Relay,
             setbacks: 0,
@@ -160,6 +160,22 @@ impl Course {
         self.setbacks = 0;
         acts.extend(self.begin(now));
         acts
+    }
+
+    /// The answer with this device's seat, asked for at `asked`, says the same. The other
+    /// person was told too, and their offer may have come before the answer did: they make
+    /// no other, so what was begun with it goes on.
+    pub(crate) fn offered_with_seat(
+        &mut self,
+        room: ChannelId,
+        asked: Instant,
+        now: Instant,
+    ) -> Vec<Do> {
+        let begun = self.last_taken.is_some_and(|at| at >= asked);
+        match begun && self.offered == Some(room) {
+            true => Vec::new(),
+            false => self.offered(room, now),
+        }
     }
 
     /// The server says it still may, as this device connects again: from the start if it
@@ -333,7 +349,7 @@ impl Course {
     /// When the offer that waits for its turn is to be taken, if nothing else is in its way.
     fn offer_due(&self) -> Option<Instant> {
         let (pair, _) = self.early.as_ref()?;
-        self.takes_from.filter(|_| self.takes_of(*pair))
+        (self.last_taken.map(|at| at + BETWEEN_OFFERS)).filter(|_| self.takes_of(*pair))
     }
 
     fn stage_due(&self) -> Option<Instant> {
@@ -412,7 +428,7 @@ impl Course {
     /// there is, since they made a new one. While the room is away it waits: nothing could
     /// take the place of what there is. So it does if one was taken just now.
     fn take_offer(&mut self, now: Instant) -> Vec<Do> {
-        let waits = self.takes_from.is_some_and(|at| now < at);
+        let waits = (self.last_taken).is_some_and(|at| now < at + BETWEEN_OFFERS);
         let ready = |(pair, _): &(Pair, Signal)| !waits && self.takes_of(*pair);
         if !self.early.as_ref().is_some_and(ready) {
             return Vec::new();
@@ -420,7 +436,7 @@ impl Course {
         let Some((pair, signal)) = self.early.take() else {
             return Vec::new();
         };
-        self.takes_from = Some(now + BETWEEN_OFFERS);
+        self.last_taken = Some(now);
         self.taken.push_back(signal.id);
         if self.taken.len() > REMEMBERED {
             self.taken.pop_front();

@@ -729,7 +729,7 @@ impl Microphone {
 
     /// Have a new track of the same sound take the place of the one so far, which is closed
     /// for good. It sends only if the one before did, and is processed the same.
-    fn renew(&self) -> LocalAudioTrack {
+    pub(super) fn renew(&self) -> LocalAudioTrack {
         let mut now = self.lock();
         close(&now.track);
         let (name, source) = (now.track.name(), now.track.rtc_source());

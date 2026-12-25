@@ -285,7 +285,7 @@ impl ClientHandle {
         // Joining again is also how you ask a call that couldn't open the microphone to
         // try again.
         self.shared.calls.want_retry();
-        let offers = self.shared.calls.direct_offers();
+        let asked = self.shared.calls.seat_asked();
         ready::seat_asked(&self.shared, channel);
         let joined = match self.shared.api.join_voice(channel, &req).await {
             Ok(joined) => joined,
@@ -311,7 +311,7 @@ impl ClientHandle {
         );
         expire_echoes_later(&self.shared);
         self.voice_changed();
-        (self.shared.calls).direct_with_seat(channel, joined.direct, offers);
+        (self.shared.calls).direct_with_seat(channel, joined.direct, asked);
         Ok(())
     }
 

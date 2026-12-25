@@ -3,7 +3,6 @@
 //! skipped unless one is running (tests/calls.rs's header says how).
 
 use std::collections::HashSet;
-use std::pin::pin;
 use std::time::Duration;
 
 use livekit::SimulateScenario;
@@ -368,28 +367,40 @@ async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
 /// While publishing, the SDK holds reconnects off until the server answered, and lets them
 /// go first then. So a reconnect asked for meanwhile always comes in between. From when that
 /// begins, the publishing waits for `first`.
+///
+/// It's a new track, as the app makes one each time: LiveKit (1.14) doesn't answer whoever
+/// publishes the same one again before it heard that the one before is gone. That word can
+/// wait for the reconnect, which waits for the answer.
 async fn publish_across_a_reconnect(
     you: &Placed,
     first: impl Future<Output = ()>,
 ) -> LocalTrackPublication {
     let me = you.call.room.local_participant();
-    for sid in you.sids(TrackSource::Microphone) {
-        take_out(&me, &sid).await;
-    }
-    let track = LocalTrack::Audio(you.call.microphone.track());
-    let mut publishing = pin!(me.publish_track(track, microphone_publish_options()));
-    tokio::select! {
-        biased;
-        _ = &mut publishing => panic!("published before the server answered"),
-        () = std::future::ready(()) => {}
-    }
+    let mut publishing = loop {
+        for sid in you.sids(TrackSource::Microphone) {
+            take_out(&me, &sid).await;
+        }
+        let track = LocalTrack::Audio(you.call.microphone.renew());
+        let publish = me.publish_track(track, microphone_publish_options());
+        let mut publishing = Box::pin(publish);
+        tokio::select! {
+            biased;
+            // On a busy machine the answer can be here before this looks once.
+            done = &mut publishing => {
+                done.expect("published");
+            }
+            () = std::future::ready(()) => break publishing,
+        }
+    };
     let session = me.sid();
     you.reconnect_in_full().await;
     a_reconnect_is_in_line(&me).await;
     tokio::select! {
         biased;
         () = you.wait(|_| me.sid() != session) => {}
-        _ = &mut publishing => panic!("published before the reconnect"),
+        done = &mut publishing => {
+            panic!("over before the reconnect: {:?}", done.map(|p| p.sid()));
+        }
     }
     first.await;
     let publication = publishing.await.unwrap();
