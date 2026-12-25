@@ -2377,6 +2377,51 @@ async fn a_calls_stats_are_announced_at_most_once_a_second(pool: PgPool) {
     }
 }
 
+/// The connection is gone and nothing says so: the engine finds out after some ten seconds. What
+/// comes over it tells sooner, both that it's gone and that it's back.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_call_nothing_comes_from_any_more_shows_at_once_and_so_does_its_return(pool: PgPool) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    *engine.stats.now.lock().unwrap() = going_well(env.s.bob);
+    let comes = Arc::new(AtomicBool::new(true));
+    let (stats, coming) = (engine.stats.clone(), comes.clone());
+    let line = tokio::spawn(async move {
+        loop {
+            if coming.load(Ordering::SeqCst) {
+                *stats.now.lock().unwrap().arrived.get_or_insert(0) += 1;
+            }
+            tokio::time::sleep(ms(100)).await;
+        }
+    });
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(measured(&alice).await);
+    alice.set_self_mute(true).await.unwrap();
+    let muted = || async { engine.call(0).is_some_and(|(_, c, _)| c == MUTED) };
+    assert!(eventually(T, muted).await);
+
+    comes.store(false, Ordering::SeqCst);
+    let since = tokio::time::Instant::now();
+    assert!(state_becomes(&alice, CallState::Reconnecting).await);
+    let took = since.elapsed();
+    assert!(took > ms(1_900) && took < ms(5_000), "said after {took:?}");
+    let quality = alice.call_stats().unwrap().quality();
+    assert_eq!(quality, Some(CallQuality::Poor));
+
+    // The engine is on it by now, and isn't sure yet when sound is back.
+    engine.report(0, CallEvent::Reconnecting);
+    comes.store(true, Ordering::SeqCst);
+    let since = tokio::time::Instant::now();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(since.elapsed() < ms(2_500), "{:?}", since.elapsed());
+    assert!(muted().await, "still muted");
+    assert_eq!(engine.placed(), 1, "the same call");
+    line.abort();
+}
+
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn sampling_stops_when_the_call_ends(pool: PgPool) {
     let (env, _) = env_with_media(pool).await;

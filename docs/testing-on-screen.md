@@ -181,6 +181,15 @@ prints who lost the server, the call or a voice and for how long, and ends with 
 lost what a release must keep. It takes about four minutes once both releases are built, uses no
 microphone or speakers, and deletes its database afterwards.
 
+## Bad internet
+
+`scripts/lab/internet.sh` puts four made-up people in one call, two of them behind an internet that
+loses packets, is slow, or goes away for 2, 10 and 40 seconds; then the server is behind it. It
+prints what each person heard and what their app showed, and ends with an error if somebody muted
+was heard or a microphone opened by itself. It takes eleven minutes and installs nothing: what
+makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
+put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
+
 ## Without a window
 
 `look` runs the real app against the sandbox's server, with no window and nothing on

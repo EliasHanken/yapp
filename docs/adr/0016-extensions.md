@@ -735,3 +735,7 @@ for what section 8 describes: a page on a tab of its own in a channel.
   sees it, but an answer for the channel needs that the one who pressed may use commands there. A button on a message
   stays as it was: reading is enough, since the message put it before everyone. `private_only` in the event says that they may not, and
   is the error an answer for the channel then gets.
+- **A bot can be a program that knows nothing of YAPP.** `yapp-cli app run` holds the connection and the token, and starts
+  the maker's program for each page and each press, one at a time: a line of JSON in, one out. It's an ordinary bot to the
+  server. `app check` runs the program once and says what's wrong with its page, with the server's own checker
+  (`crates/app-content`) and without a server.
