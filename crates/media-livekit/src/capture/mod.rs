@@ -49,7 +49,7 @@ pub mod still;
 pub(crate) mod test_screens;
 // Its plain-data parts are tested on every platform.
 #[cfg(any(target_os = "windows", test))]
-mod win_camera;
+pub(crate) mod win_camera;
 
 use std::fmt;
 use std::sync::Arc;

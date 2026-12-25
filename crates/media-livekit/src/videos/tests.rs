@@ -81,6 +81,10 @@ impl Decoder for Pretend {
             samples: (0..count).flat_map(|n| [time(n), -time(n)]).collect(),
         }))
     }
+
+    fn goes_on(&self) -> bool {
+        false
+    }
 }
 
 /// 10 ms from `speakers`.
@@ -282,11 +286,12 @@ fn muted_it_goes_on_and_stopped_it_doesnt() {
 
 #[test]
 fn a_picture_is_decoded_at_1080p_at_most_and_even() {
-    assert_eq!(drawn_at(640, 360), (640, 360));
-    assert_eq!(drawn_at(3840, 2160), (1920, 1080));
-    assert_eq!(drawn_at(2160, 3840), (1080, 1920));
-    assert_eq!(drawn_at(641, 359), (642, 360));
-    assert_eq!(drawn_at(4096, 1), (1920, 2));
+    assert_eq!(drawn_at(640, 360, LONG_SIDE), (640, 360));
+    assert_eq!(drawn_at(3840, 2160, LONG_SIDE), (1920, 1080));
+    assert_eq!(drawn_at(2160, 3840, LONG_SIDE), (1080, 1920));
+    assert_eq!(drawn_at(641, 359, LONG_SIDE), (642, 360));
+    assert_eq!(drawn_at(4096, 1, LONG_SIDE), (1920, 2));
+    assert_eq!(drawn_at(1920, 1080, LONG_SIDE_APART), (960, 540));
 }
 
 /// What doesn't pass our own reader never gets to the system's.
@@ -298,7 +303,7 @@ fn a_file_that_isnt_a_video_is_refused_before_the_system_sees_it() {
     let refused = Prepared::new(&path).expect_err("refused");
     assert!(matches!(refused, Refused::Damaged(_)), "{refused:?}");
     let gone = Prepared::new(&dir.path().join("none")).expect_err("no file");
-    assert!(matches!(gone, Refused::Here(_)), "{gone:?}");
+    assert!(matches!(gone, Refused::Failed(_)), "{gone:?}");
 }
 
 /// Also one that was kept for something else, where there's no such limit.

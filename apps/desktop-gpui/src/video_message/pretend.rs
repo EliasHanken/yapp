@@ -17,6 +17,8 @@ pub(super) enum Trouble {
     Damaged,
     /// Nothing here decodes it.
     NotHere,
+    /// Something is wrong here just now.
+    Fails,
     /// Its pictures stop making sense this far in.
     BreaksOffAt(Duration),
     /// Its last picture is due an hour after its end.
@@ -84,6 +86,9 @@ impl Film {
     ) -> Result<Box<dyn Decoder>, Refused> {
         if self.trouble == Some(Trouble::NotHere) {
             return Err(Refused::Here("asked for".into()));
+        }
+        if self.trouble == Some(Trouble::Fails) {
+            return Err(Refused::Failed("asked for"));
         }
         if let Some(counted) = self.counted {
             counted.opened();
@@ -155,5 +160,9 @@ impl Decoder for Reel {
             at,
             samples: vec![loud; samples],
         }))
+    }
+
+    fn goes_on(&self) -> bool {
+        false
     }
 }

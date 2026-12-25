@@ -111,6 +111,73 @@ fn a_jump_lands_in_step() {
     assert!((tone - 0.5).abs() < 0.025, "the tone begins at {tone}");
 }
 
+/// Apple's encoder puts 48 ms of silence before the sound, and the file says so: twice what
+/// others do.
+#[test]
+fn an_encoders_lead_in_isnt_heard() {
+    let video = prepared("lead-in.mov");
+    for from in [Duration::ZERO, Duration::from_millis(300)] {
+        let mut decoder = video.open(from, Some(RATE)).expect("open");
+        let tone = tone_at(sound(&mut *decoder));
+        assert!((tone - 0.5).abs() < 0.02, "the tone begins at {tone}");
+    }
+}
+
+/// Where a file says what's to be left out, the system does that itself on a Mac. What we do for
+/// Windows (`apart/cutting.rs`) has to come to the same.
+#[test]
+fn what_is_cut_by_us_is_as_the_system_cuts_it() {
+    // At which sample the tone begins in all of the sound, as Windows decoded it. Not as a Mac
+    // does: that leaves out 2,112 samples of its own accord where a file says nothing.
+    let files = [
+        ("halves.mp4", Some(23_519)),
+        ("lead-in.mov", Some(24_163)),
+        ("turned.mov", None),
+        ("corners.mov", None),
+    ];
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/videos");
+    for (name, tone) in files {
+        let good = std::fs::read(folder.join(name)).expect("read");
+        // As it is; beginning 0x0F00 further in, which is 0.25 s for pictures and less for
+        // sound; and ending after half its length then.
+        let (mut later, mut less) = (good.clone(), good.clone());
+        for at in 0..good.len() - 20 {
+            if &good[at..at + 4] == b"elst" {
+                later[at + 18] += 0x0F;
+                less[at + 18] += 0x0F;
+                let plays = &mut less[at + 12..at + 16];
+                let length = u32::from_be_bytes(plays.try_into().expect("four bytes"));
+                plays.copy_from_slice(&(length / 2).to_be_bytes());
+            }
+        }
+        for (what, bytes) in [("", &good), (", cut", &later), (", less", &less)] {
+            let file = tempfile::NamedTempFile::new().expect("a file");
+            std::fs::write(file.path(), bytes).expect("written");
+            for from in [Duration::ZERO, Duration::from_millis(210)] {
+                let case = format!("{name}{what}, from {from:?}");
+                let rate = tone.map(|_| RATE);
+                let theirs = Prepared::new(file.path()).expect("prepared");
+                let mut theirs = theirs.open(from, rate).expect("open");
+                let (mut ours, cuts, _file) = apart::tests::cut_here(file.path(), from, None);
+                let due = |decoder: &mut dyn Decoder| -> Vec<Duration> {
+                    frames(decoder).iter().map(|frame| frame.at).collect()
+                };
+                let (these, those) = (due(&mut *ours), due(&mut *theirs));
+                assert_eq!(these.len(), those.len(), "{case}: {these:?}, {those:?}");
+                for (this, that) in these.iter().zip(&those) {
+                    let off = this.abs_diff(*that);
+                    assert!(off < Duration::from_millis(2), "{case}: {this:?}, {that:?}");
+                }
+                if let Some(tone) = tone {
+                    let ours = f64::from(tone) / f64::from(RATE) - cuts.sound.begins.as_secs_f64();
+                    let theirs = tone_at(sound(&mut *theirs));
+                    assert!((ours - theirs).abs() < 0.001, "{case}: {ours}, {theirs}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_turned_video_comes_out_upright() {
     let video = prepared("turned.mov");

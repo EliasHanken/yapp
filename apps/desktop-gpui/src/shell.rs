@@ -946,7 +946,7 @@ impl Shell {
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
         self.video_player.end(cx);
-        crate::video_message::sweep();
+        crate::video_message::decoder::sweep();
         self.voice_messages.drop_it();
         let client = self.client.clone();
         let username = client.user().username.clone();
