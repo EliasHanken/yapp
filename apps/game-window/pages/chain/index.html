@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>chain</title>
+<p>This page never says that it's loaded.</p>
+<script>
+  // While one script is on its way the page isn't loaded, and each asks for the next. Two take
+  // turns, so there's always one.
+  let links = 0;
+  const next = () => {
+    const link = document.createElement("script");
+    link.onload = () => { next(); link.remove(); };
+    link.src = `link.js?${links++}`;
+    document.body.append(link);
+  };
+  next(), next();
+  const now = () => JSON.stringify({ state: document.readyState, links, hidden: document.hidden, width: innerWidth });
+</script>
