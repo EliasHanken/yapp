@@ -227,6 +227,7 @@ impl LiveKitCall {
                 track.clone(),
                 gate,
                 controls.send,
+                pass.microphone,
                 in_the_room,
                 devices.is_some().then(device_in_silence),
             ))
@@ -462,9 +463,9 @@ impl Call for LiveKitCall {
 
     /// The switch runs on a blocking thread and may finish after client-core stopped
     /// waiting. Two things keep a late finish from undoing what happened meanwhile:
-    /// - The SDK's switch restarts capture if it was running. So once it's done, if the
-    ///   microphone is muted by then, capture is stopped again (libwebrtc would have
-    ///   stopped it on mute, but the restart came after). Unmuting starts it again.
+    /// - The SDK's switch restarts capture if it was running. If the microphone is muted by
+    ///   then, what it restarts is the made-up silence, and the new device stays closed
+    ///   ([`device_in_silence`]). Unmuting opens it.
     /// - After a hang-up, the switch's own handle on the device module is the last one;
     ///   dropping it when done releases the module, which stops capture and playout.
     ///
@@ -475,7 +476,6 @@ impl Call for LiveKitCall {
         device: Option<ChosenDevice>,
     ) -> BoxFuture<'static, Result<(), CallError>> {
         let platform = self.devices.clone();
-        let microphone = self.microphone.0.clone();
         Box::pin(async move {
             // Headless: there are none to switch.
             let Some(platform) = platform else {
@@ -483,15 +483,7 @@ impl Call for LiveKitCall {
             };
             // Restarting the sound card blocks.
             tokio::task::spawn_blocking(move || {
-                let switched = devices::select(&platform, kind, device.as_ref(), IfGone::Fail);
-                if kind == DeviceKind::Input {
-                    microphone.with_sending(|sending| {
-                        if !sending && platform.is_recording_initialized() {
-                            let _ = platform.stop_recording();
-                        }
-                    });
-                }
-                switched
+                devices::select(&platform, kind, device.as_ref(), IfGone::Fail)
             })
             .await
             .map_err(|e| CallError::Devices(format!("switching stopped: {e}")))?
@@ -1094,10 +1086,27 @@ fn set_chain(track: &LocalAudioTrack, chain: Chain) {
     }
 }
 
-/// Keeps the microphone's device closed while silence is sent in its place.
+/// How many calls have a microphone track open for what you say. Held while the device
+/// module is told, so the last word it gets is the one that holds.
+static OPEN_MICROPHONES: Mutex<usize> = Mutex::new(0);
+
+/// Keeps the microphone's device closed unless a call has a track open for what you say:
+/// whatever else the engine records for meanwhile gets silence in its place. Closed from
+/// here on, before a call's first track, as a factory begins with it open. Each call says
+/// when it opens and closes its own, in turn.
 fn device_in_silence() -> InSilence {
     let runtime = LkRuntime::instance();
-    Arc::new(move |silent| runtime.pc_factory().set_adm_recording_silent(silent))
+    let tell = move |open: usize| runtime.pc_factory().set_adm_recording_silent(open == 0);
+    let lock = || OPEN_MICROPHONES.lock().unwrap_or_else(|p| p.into_inner());
+    tell(*lock());
+    Arc::new(move |silent| {
+        let mut open = lock();
+        *open = match silent {
+            true => open.saturating_sub(1),
+            false => *open + 1,
+        };
+        tell(*open);
+    })
 }
 
 /// Our processor in the capture hook of the audio processing every device call's
@@ -1214,9 +1223,36 @@ mod sounds_tests;
 #[cfg(test)]
 mod voices_tests;
 
+/// A test's turn with the device module's switch, which all calls in a process share.
+#[cfg(test)]
+pub(crate) async fn device_alone() -> tokio::sync::MutexGuard<'static, ()> {
+    static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    ALONE.lock().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A factory begins with the device open to whatever records. No test has a microphone:
+    /// this goes by what the device module is asked for.
+    #[tokio::test]
+    async fn the_device_is_closed_unless_a_call_has_a_microphone_open() {
+        let _alone = device_alone().await;
+        let runtime = LkRuntime::instance();
+        let is_closed = || runtime.pc_factory().adm_recording_silent();
+        runtime.pc_factory().set_adm_recording_silent(false);
+        let one = device_in_silence();
+        assert!(is_closed(), "from before a call's first track");
+        let another = device_in_silence();
+        one(false);
+        assert!(!is_closed());
+        another(false);
+        one(true);
+        assert!(!is_closed(), "the other call still has one open");
+        another(true);
+        assert!(is_closed());
+    }
 
     #[test]
     fn errors_never_quote_the_pass() {
