@@ -54,7 +54,7 @@ fn frames(
         .open_window(size(px(480.0), px(320.0)), |_, cx| {
             cx.new(|cx| {
                 let mut lines = LinesBox::new(cx);
-                lines.set(&[sheet]);
+                lines.set(&[sheet], None);
                 lines
             })
         })
