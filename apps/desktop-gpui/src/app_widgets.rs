@@ -184,6 +184,8 @@ impl Shell {
             .when_some(mark, |d, mark| d.relative().child(mark))
             .when(on, |d| {
                 d.aria_toggled(true.into())
+                    // Its ground lets a shadow through.
+                    .shadow_none()
                     .bg(c.accent_pill)
                     .border_color(c.accent)
                     .child(icon(Icon::Check, 12.0, c.accent_text))

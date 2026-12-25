@@ -15,6 +15,7 @@ use yapp_client_core::interactions::{InteractionState, InteractionTarget, Widget
 use yapp_client_core::panels::{PanelKey, PanelShows};
 use yapp_client_core::{ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::UserId;
+use yapp_protocol::panels::PanelState;
 
 const T: Duration = Duration::from_secs(5);
 
@@ -65,10 +66,28 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
     let ch = env.s.a_general;
     assert!(bob.panels(ch).await.unwrap().is_empty());
 
-    let add = json!({ "installation_id": installed["installation"]["id"], "panel_id": "scores",
-                      "state": "shown" });
-    let panels = format!("/v1/channels/{ch}/panels");
-    ask(&env, &alice, post(&panels), add).await;
+    // Whoever manages the channel tries it first, then shows it to everyone.
+    let owner = env.client("alice").await;
+    online(&owner).await;
+    let could = owner.available_panels(ch).await.unwrap();
+    assert_eq!((could.panels.len(), could.left), (1, 5));
+    assert!(could.panels[0].bot_reads);
+    let scores = PanelKey {
+        installation: could.panels[0].installation_id,
+        panel: could.panels[0].panel_id.clone(),
+    };
+    let mine = owner.try_panel(ch, &scores).await.unwrap();
+    assert_eq!(mine.state, PanelState::Trying);
+    assert!(bob.panels(ch).await.unwrap().is_empty(), "not for others");
+    let again = owner.try_panel(ch, &scores).await;
+    let Err(ClientError::Refused(why)) = again else {
+        panic!("{again:?}")
+    };
+    assert_eq!(why, "this panel is in the channel already");
+    assert!(bob.available_panels(ch).await.is_err());
+    assert!(bob.show_panel(ch, &scores).await.is_err());
+    let now = owner.show_panel(ch, &scores).await.unwrap();
+    assert_eq!(now.state, PanelState::Shown);
     let listed = bob.panels(ch).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].title, "Scores");
@@ -135,8 +154,8 @@ async fn a_panel_is_listed_read_pressed_and_gone(pool: PgPool) {
     assert_eq!(panel, key);
     assert_eq!(Some(message.as_str()), posted["message"]["id"].as_str());
 
-    let gone = format!("{panels}/{}/scores", key.installation);
-    ask(&env, &alice, (Method::DELETE, gone), Value::Null).await;
+    assert!(bob.remove_panel(ch, &key).await.is_err());
+    owner.remove_panel(ch, &key).await.unwrap();
     assert!(matches!(read(Some(rev)).await, Err(ClientError::NotFound)));
     assert!(bob.panels(ch).await.unwrap().is_empty());
 }

@@ -17,7 +17,7 @@ use crate::shell::Shell;
 
 /// For how long after a press a changed page is taken to be its doing: then it's fetched at
 /// once.
-const A_PRESS_COUNTS: Duration = Duration::from_secs(10);
+pub(super) const A_PRESS_COUNTS: Duration = Duration::from_secs(10);
 /// How long someone waits on the panel for the message that answers them.
 const COMES_WITHIN: Duration = Duration::from_secs(10);
 

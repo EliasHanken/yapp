@@ -122,7 +122,8 @@ async fn main() -> Result<()> {
                 .context("the sandbox's database")?;
             let made = panels::seed(&cli.server, &db, &at.owner, &at.workspace).await?;
             let how = if made { "" } else { " already" };
-            println!("panels: in #{} and #{}{how}", panels::GOOD, panels::STATES);
+            let (good, states, private) = (panels::GOOD, panels::STATES, panels::PRIVATE);
+            println!("panels: in #{good} and #{states}, and some to add in {private}{how}");
         }
         Cmd::PanelsBot { at } => {
             panels::bot::run(&cli.server, &at.owner, &at.workspace).await?;

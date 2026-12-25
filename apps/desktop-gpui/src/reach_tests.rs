@@ -529,6 +529,12 @@ openings! {
         let channel = s.channel.expect("open");
         s.open_kept_out(channel, window, cx)
     },
+    // With a panel to try, and one whose bot has to be let in.
+    AddPanel => |s, window, cx| {
+        s.client.pretend_server_has_panels(true);
+        s.add_panel_here(window, cx);
+        s.pretend_addable(cx)
+    },
     SectionName => |s, window, cx| {
         let home = s.workspaces[0].id;
         s.name_a_new_section(home, window, cx)

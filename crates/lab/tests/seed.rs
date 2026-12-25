@@ -284,6 +284,29 @@ async fn the_sandbox_gets_panels_to_look_at(pool: PgPool) {
         })
     };
     assert_eq!(everyone().await, Some(true));
+    // One that's added while it runs is filled, once its bot was let in.
+    let quiet = channel(panels::PRIVATE);
+    let add = yapp_protocol::panels::AddPanelRequest {
+        installation_id: thursday.installation_id,
+        panel_id: thursday.panel_id.clone(),
+        state: yapp_protocol::panels::PanelState::Trying,
+    };
+    let path = ["v1", "channels", quiet.as_str(), "panels"];
+    let refused = alice.post::<yapp_protocol::panels::PanelDto>(&path, &add);
+    assert!(refused.await.is_err(), "it can't see the channel");
+    let member = thursday.bot.id.to_string();
+    let members = ["v1", "channels", quiet.as_str(), "members", &member];
+    alice.set(&members).await.unwrap();
+    let _: yapp_protocol::panels::PanelDto = alice.post(&path, &add).await.unwrap();
+    let mut there = Vec::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        there = shown(&quiet).await;
+        if there[0].1 != "nothing" {
+            break;
+        }
+    }
+    is(there, &[("Thursday", "5")]);
     let press_path = ["v1", "channels", good.as_str(), "interactions"];
     let mut left = false;
     for _ in 0..10 {
