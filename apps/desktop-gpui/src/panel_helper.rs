@@ -24,7 +24,7 @@ pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
         Ok(app) => app,
         Err(e) => return log::warn!("there's no helper for panels: {e}"),
     };
-    let helper = PanelHelper { app, data_dir };
+    let helper = PanelHelper::of(app, data_dir);
     let copied = helper.clone();
     cx.background_executor()
         .spawn(async move {
@@ -37,8 +37,26 @@ pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
 }
 
 impl PanelHelper {
+    /// `data_dir` in full: people paste the line in a folder of their own.
+    fn of(app: PathBuf, data_dir: PathBuf) -> PanelHelper {
+        let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
+        PanelHelper { app, data_dir }
+    }
+
     /// The copy, there and up to date. It reads and may write some megabytes.
     pub(crate) fn ready(&self) -> Result<PathBuf, NoHelper> {
         copy::ready(&self.app, &self.data_dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_data_folder_named_from_here_is_named_in_full() {
+        let helper = PanelHelper::of("YAPP".into(), "target/data".into());
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(helper.data_dir, here.join("target/data"));
     }
 }
