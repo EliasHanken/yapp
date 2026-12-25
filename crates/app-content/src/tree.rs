@@ -7,6 +7,8 @@
 //! the bot gave them, never with a name, and a refusal here would tell a bot which ids
 //! exist. Each reader's app names only those its own lists hold, which the server decides.
 
+mod lines;
+
 use std::collections::HashSet;
 
 use time::UtcOffset;
@@ -133,8 +135,11 @@ pub fn card_ok(content: &[WidgetNode], at: &str) -> Result<(), String> {
 
 /// All that's wrong with a panel's page, in reading order, [`MAX_PROBLEMS`] at most. Kinds
 /// it doesn't know only count: [`crate::page`] has refused them by then.
-pub(crate) fn page_problems(content: &[WidgetNode]) -> Vec<PageProblem> {
-    let mut check = Check::new(&PAGE);
+pub(crate) fn page_problems(content: &[WidgetNode], live: Live) -> Vec<PageProblem> {
+    let mut check = Check {
+        live,
+        ..Check::new(&PAGE)
+    };
     check.nodes(content, 1, "content");
     let told = check.problems.into_iter();
     told.map(|Problem { at, wrong }| PageProblem {
@@ -207,6 +212,7 @@ pub fn words(content: &[WidgetNode]) -> Vec<String> {
                 out.extend(label.clone());
             }
             WidgetNode::Rows { rows } => out.extend(rows.iter().map(row_words)),
+            WidgetNode::Lines { sheets } => lines::words(sheets, &mut out),
             WidgetNode::Divider | WidgetNode::Channel { .. } | WidgetNode::Unknown(_) => {}
         }
     }
@@ -247,6 +253,15 @@ pub fn has_row_button(content: &[WidgetNode], row: &str, custom_id: &str) -> boo
     })
 }
 
+/// Whether the lines on a page's sheets may come live ([`yapp_protocol::live_lines`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Live {
+    /// Its bot can hear that somebody looks.
+    Can,
+    /// They can't, and this is why.
+    Cant(&'static str),
+}
+
 /// Something wrong, and where.
 struct Problem {
     at: String,
@@ -271,6 +286,7 @@ enum Total {
     Lines,
     People,
     Buttons,
+    InSheets,
 }
 
 struct Check<'a> {
@@ -282,6 +298,10 @@ struct Check<'a> {
     /// The names of the buttons outside rows.
     buttons: HashSet<&'a str>,
     rows: HashSet<&'a str>,
+    /// The ids of the sheets, and their lines together.
+    sheets: HashSet<&'a str>,
+    in_sheets: usize,
+    live: Live,
     /// The totals already told of.
     over: HashSet<Total>,
     problems: Vec<Problem>,
@@ -297,6 +317,9 @@ impl<'a> Check<'a> {
             people: 0,
             buttons: HashSet::new(),
             rows: HashSet::new(),
+            sheets: HashSet::new(),
+            in_sheets: 0,
+            live: Live::Cant("Only a panel has live lines."),
             over: HashSet::new(),
             problems: Vec::new(),
         }
@@ -324,6 +347,7 @@ impl<'a> Check<'a> {
                 Total::Lines => "Use fewer line breaks.",
                 Total::People => "Show fewer people, or only say how many.",
                 Total::Buttons => "Take some out, or put them on rows.",
+                Total::InSheets => "Show the last ones, or the part that matters.",
             };
             let what = format!("From here on it's too much: {rule}.");
             self.wrong(at, Wrong::new(rule, what, fix));
@@ -340,18 +364,21 @@ impl<'a> Check<'a> {
     }
 
     fn text(&mut self, text: &str, at: &str) {
-        self.chars += text.chars().count();
+        self.chars(text.chars().count(), at);
         self.lines += text.split('\n').count();
-        let Limits {
-            what, chars, lines, ..
-        } = self.limits;
-        if self.chars > *chars {
-            let rule = format!("{what} holds at most {chars} characters of text");
-            self.total(Total::Chars, at, rule);
-        }
+        let Limits { what, lines, .. } = self.limits;
         if self.lines > *lines {
             let rule = format!("{what} holds at most {lines} lines of text");
             self.total(Total::Lines, at, rule);
+        }
+    }
+
+    fn chars(&mut self, more: usize, at: &str) {
+        self.chars += more;
+        let Limits { what, chars, .. } = self.limits;
+        if self.chars > *chars {
+            let rule = format!("{what} holds at most {chars} characters of text");
+            self.total(Total::Chars, at, rule);
         }
     }
 
@@ -484,9 +511,10 @@ impl<'a> Check<'a> {
                 }
                 self.rows(rows, at);
             }
+            WidgetNode::Lines { sheets } if self.limits.rows => self.sheets(sheets, depth, at),
             // The front said so (`page_problems`).
             WidgetNode::Unknown(_) if self.limits.rows => {}
-            WidgetNode::Rows { .. } | WidgetNode::Unknown(_) => {
+            WidgetNode::Rows { .. } | WidgetNode::Lines { .. } | WidgetNode::Unknown(_) => {
                 let rule = "heading, text, list, key_value, progress, button, divider, time, \
                             people or channel";
                 let wrong = Wrong::new(rule, "This can't stand here.", format!("Use {rule}."));

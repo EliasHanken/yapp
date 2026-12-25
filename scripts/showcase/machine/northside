@@ -12,7 +12,8 @@
 #                                     its processor, memory and players over time, as JSON;
 #                                     of all of it together for the id "machine"
 #   northside log <id> [lines]        the end of a log
-#   northside follow <id> [lines]     the same, then each new line, until its input closes
+#   northside follow <id> [lines]     an empty line once it listens, then the same, and each new
+#                                     line, until its input closes
 #   northside do restart|backup|deploy|back <id>
 #   northside do memory <id> <GB>     whether that began, as JSON. One thing at a time for each
 #   northside break memory|crash|hang|disk|deploy|letters
@@ -796,18 +797,20 @@ sub follow {
     my $so_far = '';
     while ( sysread $file, $so_far, 65536, length $so_far ) { }
     my $rest = $so_far =~ s/([^\n]+)\z// ? $1 : '';
+    print "\n";
     print last_of( ( read_file("$log.old") // '' ) . $so_far, whole( $lines // 20 ) );
     while (1) {
+        # Asked before the last of the old one is read, or what came between would be lost.
+        my $now     = ( stat $log )[1];
+        my $another = $now && $now != ( stat $file )[1];
         while ( sysread $file, my $new, 65536 ) {
             $rest .= $new;
             print $1 if $rest =~ s/\A(.*\n)//s;
         }
         # A new log began: go on there, from its start.
-        if ( ( stat $log )[1] // 0 ) {
-            if ( ( stat _ )[1] != ( stat $file )[1] ) {
-                open $file, '<', $log or die "the log is gone\n";
-                next;
-            }
+        if ($another) {
+            open $file, '<', $log or die "the log is gone\n";
+            next;
         }
         my $input = '';
         vec( $input, fileno(STDIN), 1 ) = 1;

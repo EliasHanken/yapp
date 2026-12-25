@@ -194,6 +194,7 @@ fn golden_what_people_see() {
                     rev: 42,
                     added_by: Some(person(1)),
                     quiet_since: None,
+                    open_sheets: vec!["log".into()],
                 },
                 PanelDto {
                     installation_id: installation(),
@@ -205,6 +206,7 @@ fn golden_what_people_see() {
                     rev: 7,
                     added_by: None,
                     quiet_since: Some(datetime!(2026-12-24 20:41 UTC)),
+                    open_sheets: Vec::new(),
                 },
             ],
         },
@@ -535,6 +537,8 @@ fn golden_audit_actions() {
             AuditAction::PanelAdded,
             AuditAction::PanelShown,
             AuditAction::PanelRemoved,
+            AuditAction::PanelLinesOpened,
+            AuditAction::PanelLinesClosed,
         ],
     );
 }

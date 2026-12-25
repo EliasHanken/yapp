@@ -307,7 +307,7 @@ async fn a_bad_version_goes_back_and_is_not_brought_out_again() {
     let before = northside.machine.state().await.unwrap();
     let logs = &before.program(&shop).unwrap().logs;
     assert_eq!(logs, &[shop.clone(), named("deploy")]);
-    let mut log = northside.machine.follow(&logs[1], 0).unwrap();
+    let mut log = northside.machine.follow(&logs[1], 0).await.unwrap();
     northside.begins(Action::Deploy(shop.clone())).await;
     let mut lines = Vec::new();
     while !lines
@@ -357,6 +357,19 @@ async fn a_container_that_keeps_ending_waits_longer_each_time() {
     assert_eq!(state.program(&letters.id).unwrap().tries, 0);
 }
 
+/// Starting to follow takes a while, more so through Docker on a busy computer.
+#[tokio::test]
+async fn no_line_is_lost_while_following_begins() {
+    let northside = Northside::new().await;
+    let slow = r#"for word; do [ "$word" != follow ] || sleep 0.5; done; exec "$@""#;
+    let slow = ["sh", "-c", slow, "sh"].map(str::to_owned);
+    let slow = Machine::new(slow.iter().chain(&northside.command)).unwrap();
+    let mut log = slow.follow(&named("deploy"), 0).await.unwrap();
+    northside.begins(Action::Deploy(named("shop"))).await;
+    let first = tokio::time::timeout(PATIENCE, log.next()).await.unwrap();
+    assert_eq!(first.unwrap().unwrap().plain(), "1.8.1 -> 1.8.2");
+}
+
 /// What the pretend logs have in them on purpose, for whoever shows a log.
 #[tokio::test]
 async fn nasty_lines_come_untouched_and_can_be_shown() {
@@ -401,8 +414,13 @@ async fn a_machine_that_is_gone_or_talks_nonsense_is_an_error() {
     // Whether it began isn't known, and that's said.
     let act = says("exit 1").act(&Action::Restart(named("shop"))).await;
     assert!(act.unwrap_err().to_string().contains("isn't known"));
-    let mut log = says("printf 'one\\ntwo'")
-        .follow(&named("shop"), 5)
+    let shop = named("shop");
+    let why = says("echo no log yet >&2; exit 1").follow(&shop, 5).await;
+    assert!(format!("{:#}", why.err().unwrap()).contains("no log yet"));
+    assert!(says("echo one").follow(&shop, 5).await.is_err());
+    let mut log = says("printf '\\none\\ntwo'")
+        .follow(&shop, 5)
+        .await
         .unwrap();
     let mut lines = Vec::new();
     while let Some(line) = log.next().await.unwrap() {

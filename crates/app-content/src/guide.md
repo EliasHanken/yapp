@@ -88,7 +88,7 @@ Good to know:
 If the person asks for one of these, say so and offer what comes closest:
 
 - **No typing.** There is no text field, only buttons. So offer choices: a row for each thing, with a button on it.
-- **No links, pictures, formatting or colours of your own.** Text is shown as it is: `**` stays `**`.
+- **No links, pictures, formatting or colours of your own.** Text is shown as it is: `**` stays `**`. Only words in `lines` can have one of its colours.
 - **You only know people who pressed.** Their id comes in `by`. The program can't list who is in the channel, read the chat, or notify anyone.
 - **Everyone sees the same page and may press every button.** Only `on` differs: those people see the button pressed in. So a button is for what anyone may do. If only some people may, the program itself compares `by.id` with `maker`, or with ids it has written down, does nothing for anyone else, and tells them so in `say`. That goes for a restart too: the button is there for everyone, but it only works for them.
 

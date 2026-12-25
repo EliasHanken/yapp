@@ -212,7 +212,7 @@ impl Shell {
                 AddPanelEvent::Adding => this.panels.act = Some(Act::on(channel)),
                 AddPanelEvent::Added(panel) => {
                     this.close_modal(window, cx);
-                    this.panel_added(channel, panel.clone(), window, cx);
+                    this.panel_added(channel, PanelDto::clone(panel), window, cx);
                 }
                 AddPanelEvent::LetIn(installation) => {
                     this.panels.let_in.insert((channel, *installation));

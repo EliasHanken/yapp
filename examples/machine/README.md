@@ -65,7 +65,7 @@ Write a small program that answers these words, in any language, and give it to 
 | `state` | How everything is, as JSON ([`state.rs`](src/state.rs)) |
 | `numbers <id> <minutes> <points>` | What it used over time, as JSON (`Numbers` in the same file). `machine` is all of it together |
 | `log <id> <lines>` | The end of its log. Each line is a time like `2026-12-25T20:41:07Z`, a space, and what was written |
-| `follow <id> <lines>` | The same, then each new line. It should end when its input closes |
+| `follow <id> <lines>` | An empty line once it listens, so that nothing written after that is missed. Then the same, and each new line. It should end when its input closes |
 | `do restart <id>`, and `backup`, `deploy`, `back`, `memory <id> <GB>` | `{"began":…}`, `{"busy":…}` or `{"no":"Why not."}` |
 
 Three things that program has to see to itself, as nobody else can:
