@@ -75,10 +75,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         cx.notify();
         Some(with_camera)
     })
-    // Once their tiles are there, and have said how big they are: the app's own call, which
-    // isn't in this one, takes the cameras for unwanted when it hears that.
+    // Once their tiles are there and have said how big they are, which waits until that
+    // size has rested: the app's own call, which isn't in this one, takes the cameras for
+    // unwanted when it hears that.
     .and_then(|with_camera| {
-        hands.live(super::SETTLE);
+        hands.live(2 * super::SETTLE);
         in_shell(hands, move |shell, cx| {
             let client = shell.client.clone();
             client.pretend_cameras_received(with_camera.iter().copied());

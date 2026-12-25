@@ -252,6 +252,21 @@ fn the_stage_takes_its_share_of_the_window_and_the_chat_keeps_its_floor(cx: &mut
     );
 }
 
+/// In a call the room under the stage is low, and new rooms have nothing written in them.
+#[gpui::test]
+fn an_empty_chat_under_the_stage_keeps_clear_of_the_composer(cx: &mut TestAppContext) {
+    let (mut o, _, _) = in_a_call_of(cx, 4);
+    resize(&mut o, [1200.0, 760.0]);
+    let hello = bounds(&mut o, "move-Say hello");
+    let chat = bounds(&mut o, "no-messages");
+    assert!(hello.bottom() <= chat.bottom(), "{hello:?} in {chat:?}");
+    // The smallest window: what doesn't fit is scrolled to, not under the composer.
+    resize(&mut o, [560.0, 400.0]);
+    let (chat, send) = (bounds(&mut o, "no-messages"), bounds(&mut o, "send"));
+    assert!(chat.bottom() <= send.top(), "{chat:?}, {send:?}");
+    assert!(chat.top() >= bounds(&mut o, "stage").bottom());
+}
+
 #[gpui::test]
 fn a_height_someone_chose_stays_as_a_share_of_the_window(cx: &mut TestAppContext) {
     let (mut o, people) = in_the_lounge(cx, 3, true);
