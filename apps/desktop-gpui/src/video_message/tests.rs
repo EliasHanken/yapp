@@ -441,6 +441,38 @@ fn out_of_sight_it_pauses(cx: &mut TestAppContext) {
     assert_eq!(standing(&mut o, 0), Standing::Paused);
 }
 
+/// What's deleted, or by someone you blocked meanwhile, is gone at once, with its picture.
+#[gpui::test]
+fn deleted_or_blocked_it_stops(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    join(&mut o);
+    let gone = |o: &mut Opened<'_>| {
+        o.update(|s, _, cx| s.mind_what_is_heard(cx));
+        o.update(|s, _, _| {
+            assert!(s.video_player.on.is_none() && !s.video_player.sounds());
+            assert_eq!(s.video_player.stills.count(), 0);
+        });
+        o.cx.executor().advance_clock(LAST_SOUND);
+        o.cx.run_until_parked();
+        assert_eq!(o.client.call_quiet(), None);
+    };
+    play(&mut o, 0);
+    let deleted = MessageDto {
+        id: video(&mut o, 0).id.expect("sent"),
+        deleted: true,
+        rev: 1,
+        ..message(o.channel, 1, &person("Kim"), "")
+    };
+    let cache = o.client.cache_for_tests();
+    (o.rt.block_on(cache.apply_messages(vec![deleted]))).expect("kept");
+    gone(&mut o);
+
+    play(&mut o, 1);
+    let kim = o.update(|s, _, _| row(s, 1).author.id);
+    o.client.pretend_blocked(kim);
+    gone(&mut o);
+}
+
 #[gpui::test]
 fn a_damaged_one_says_so_and_can_be_saved(cx: &mut TestAppContext) {
     Film::in_this_test(|film| film.trouble = Some(Trouble::Damaged));
