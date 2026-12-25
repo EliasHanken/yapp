@@ -35,12 +35,14 @@ pub(super) fn page() -> Vec<WidgetNode> {
 
 pub(super) fn log() -> LiveLines {
     LiveLines::new(PANEL, LOG).while_watched(|to| async move {
-        for i in 0.. {
+        let mut i = 0;
+        loop {
             to.write(line(i));
             if i >= BEFORE {
                 let pause = if i % 40 < 12 { 60 } else { 900 };
                 tokio::time::sleep(Duration::from_millis(pause)).await;
             }
+            i += 1;
         }
     })
 }
@@ -56,7 +58,7 @@ fn line(i: u32) -> Line {
         _ if i % 11 == 6 => {
             begun("WARN ", Ink::Yellow).text(format!(" Can't keep up, {} ticks behind", i % 90))
         }
-        _ if i % 7 == 2 => info(format!(" Mira found {} diamonds", i % 5 + 1)),
+        _ if i % 7 == 2 => info(format!(" Mira found {} diamonds", i % 5 + 2)),
         _ => info(format!(
             " Tick {} took {} ms",
             18_000 + i * 20,

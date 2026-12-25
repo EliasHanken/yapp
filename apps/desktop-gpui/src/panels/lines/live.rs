@@ -30,6 +30,7 @@ use crate::blocking::shown_name;
 use crate::confirm::{Confirmation, asks};
 use crate::icons::{Icon, icon};
 use crate::job::Jobs;
+use crate::keys;
 use crate::shell::Shell;
 use crate::terminal_screen::skipped;
 use crate::theme::Theme;
@@ -346,7 +347,7 @@ impl LinesBox {
         }
     }
 
-    fn to_the_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_to_the_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheets.get_mut(self.on) else {
             return;
         };
@@ -461,7 +462,7 @@ impl LinesBox {
             .rounded_full()
             .py(px(3.0))
             .text_size(px(t.size.small))
-            .on_click(cx.listener(|this, _, window, cx| this.to_the_end(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.go_to_the_newest(window, cx)));
         Some(
             div()
                 .absolute()
@@ -544,7 +545,7 @@ impl LinesBox {
             .item(
                 MenuItem::new(LinesAction::Copy, copy)
                     .icon(Icon::Copy)
-                    .shortcut("mod-c")
+                    .shortcut(keys::COPY_LINES.shown())
                     .enabled(some),
             )
             .item(MenuItem::new(LinesAction::CopyAll, "Copy all lines").enabled(some));
@@ -554,7 +555,7 @@ impl LinesBox {
                 menu = menu.item(
                     MenuItem::new(LinesAction::Newest, "Go to the newest")
                         .icon(Icon::Unfold)
-                        .shortcut("end"),
+                        .shortcut(keys::LAST_LINE.shown()),
                 );
             }
             menu = menu.separator().item(match follow {
@@ -601,7 +602,7 @@ impl LinesBox {
         match action {
             LinesAction::Copy => self.copy(cx),
             LinesAction::CopyAll => self.copy_all(cx),
-            LinesAction::Newest => self.to_the_end(window, cx),
+            LinesAction::Newest => self.go_to_the_newest(window, cx),
             LinesAction::Watch(on) => self.watch(on, window, cx),
             LinesAction::LetWatch(everyone) => {
                 if let Some(sheet) = self.sheets.get(self.on) {
@@ -780,7 +781,27 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::looks::Looks;
     use super::*;
+    use crate::theme::Theme;
+
+    #[gpui::test]
+    fn the_first_line_with_a_mark_moves_none(cx: &mut TestAppContext) {
+        let t = Theme::load(true);
+        let cx = cx.add_empty_window();
+        let plain = vec![Line::plain("ready")];
+        let mut marked = plain.clone();
+        marked.push(Line {
+            mark: Some(LineMark::Bad),
+            ..Line::plain("full")
+        });
+        cx.update(|window, _| {
+            let wide = |lines: &[Line]| Looks::of(lines, &t, window).that_grow().width;
+            assert_eq!(wide(&plain), wide(&marked));
+        });
+    }
 
     #[test]
     fn everyone_who_watches_is_named() {

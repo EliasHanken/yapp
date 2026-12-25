@@ -418,7 +418,11 @@ impl LinesBox {
     ) -> AnyElement {
         let c = t.colors;
         let count = sheet.lines.len();
-        let looks = Rc::new(Looks::of(&sheet.lines, t, window));
+        let looks = Looks::of(&sheet.lines, t, window);
+        let looks = Rc::new(match sheet.follow {
+            Some(_) => looks.that_grow(),
+            None => looks,
+        });
         let has_keys = self.focus.is_focused(window);
         let (lines, at, marked) = (sheet.lines.clone(), sheet.at, sheet.marked());
         let this = cx.entity().downgrade();

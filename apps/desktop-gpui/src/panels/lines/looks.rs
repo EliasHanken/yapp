@@ -139,6 +139,13 @@ impl Looks {
         }
     }
 
+    /// With room for signs already: the first line with a mark moves none of those before it.
+    pub(super) fn that_grow(mut self) -> Self {
+        self.width += px(SIGN) - self.signs;
+        self.signs = px(SIGN);
+        self
+    }
+
     fn ink(&self, ink: Option<Ink>) -> Hsla {
         let at = ink.and_then(|ink| INKS.iter().position(|one| *one == ink));
         at.map_or(self.theme.colors.text, |at| self.inks[at])

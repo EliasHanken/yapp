@@ -376,8 +376,10 @@ impl Followed {
                 let _running = running;
                 to.write(format!("old {n}"));
                 to.write(format!("older {n}"));
-                for tick in 1.. {
+                let mut tick = 0;
+                loop {
                     sleep(SECOND).await;
+                    tick += 1;
                     to.write(format!("tick {tick}"));
                 }
             }
