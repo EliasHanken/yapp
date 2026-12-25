@@ -67,7 +67,7 @@ crate's `tests/` folder ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 | `apps/desktop` | AGPL-3.0-only | The same app as a release builds it: `yapp-gpui` for size, the rest for speed | desktop-gpui |
 | `apps/cli` | AGPL-3.0-only | A client without a window: scripts, tests, MCP | client-core, protocol, domain, app-manifest, fixtures, yapp-bot, panel |
 | `apps/term` | AGPL-3.0-only | `yapp-term`: runs a person's shell and hands its screen to the app. No network, no token | terminal |
-| `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet ([ADR-0021](adr/0021-web-games.md)) | web-game |
+| `apps/game-window` | AGPL-3.0-only | `yapp-game`: shows one approved web game in the system's web view, without internet, in a window of its own or as a picture for the app ([ADR-0021](adr/0021-web-games.md)) | web-game |
 | `apps/panel` | AGPL-3.0-only | `yapp-panel`: keeps a panel going on its maker's computer (docs/plans/2026-12-23-app-panels.md) | yapp-bot, app-content, domain, protocol, server-address |
 | `apps/play` | AGPL-3.0-only | `yapp-play`, the Play box: runs a game behind two walls ([ADR-0019](adr/0019-play-runtime.md)). No network, no files, no token | box-game |
 | `crates/domain` | Apache-2.0 OR MIT | IDs, types and rules. No input or output | none |

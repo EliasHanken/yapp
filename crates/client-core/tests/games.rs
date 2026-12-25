@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::{Env, eventually, server_config};
+use yapp_client_core::game_inside::{PictureId, Place, ToPage};
 use yapp_client_core::{ClientError, ClientHandle, GameNow, GameStop, GameWindow};
 use yapp_domain::GameId;
 use yapp_protocol::games::GameKind;
@@ -124,6 +125,62 @@ async fn a_game_is_played_and_closed(pool: PgPool) {
     assert!(seen.len() == 1 && seen[0].ends_with("<p>snake"), "{seen:?}");
     alice.stop_game(game);
     becomes(&alice, game, GameNow::Closed).await;
+}
+
+/// As [`WINDOW`], but it can be inside the app: it says a new number each time it's asked in.
+const INSIDE: &str = r#"#!/bin/sh
+read -r start
+size=$(printf %s "$start" | sed 's/.*"size":\([0-9]*\).*/\1/')
+head -c "$size" >/dev/null
+number=6
+case "$start" in *'"inside":{"width":520.0'*) number=7; echo picture 7;; esac
+echo opened
+while read -r ask; do case "$ask" in
+  leave) echo ended closed; exit;;
+  out) echo own-window;;
+  'in {'*) number=$((number + 1)); echo picture $number;;
+  'page {"keys":true}') echo picture 99;;
+esac; done
+"#;
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_game_is_played_inside_the_app_and_out_of_it(pool: PgPool) {
+    let here = Here::new(pool, INSIDE).await;
+    here.add("Snake", "<p>snake").await;
+    let alice = here.env.client("alice").await;
+    let game = the_game(&alice).await;
+    let place = Place {
+        width: 520.0,
+        height: 300.0,
+        scale: 2.0,
+    };
+    let shows = |number| {
+        let picture = PictureId::new(number);
+        let alice = &alice;
+        async move {
+            let there = eventually(T, || async { alice.game_picture(game) == picture }).await;
+            assert!(there, "not number {number}");
+        }
+    };
+    let play_inside = || alice.play_game_inside(game, here.window.clone(), place);
+
+    play_inside().unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    shows(7).await;
+    alice.take_game_out(game);
+    shows(0).await;
+    assert_eq!(alice.game_now(game), GameNow::Open, "it goes on");
+    play_inside().unwrap();
+    shows(8).await;
+    alice.tell_game(game, ToPage::Keys(true));
+    shows(99).await;
+    alice.stop_game(game);
+    becomes(&alice, game, GameNow::Closed).await;
+    assert_eq!(alice.game_picture(game), None);
+
+    alice.play_game(game, here.window.clone()).await.unwrap();
+    becomes(&alice, game, GameNow::Open).await;
+    assert_eq!(alice.game_picture(game), None, "nobody asked for a place");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

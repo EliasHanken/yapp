@@ -60,8 +60,15 @@ def dialogs():
 
 
 class GameWindow:
-    def __init__(self, package, digest, store, stores, name="Trial", size=None, **limits):
-        self.lines, self._new, self._asked = [], threading.Condition(), 0
+    # The place in the app its games open in, for run.py --inside; else each has its own window.
+    INSIDE = None
+
+    def __init__(self, package, digest, store, stores, name="Trial", size=None, inside=None, **limits):
+        inside = inside or self.INSIDE
+        if inside:
+            # Also where nobody has looked yet: the walls are tried there before anybody does.
+            limits.setdefault("TRIAL_ANY_SYSTEM", "true")
+        self.lines, self.pictures, self._new, self._asked = [], [], threading.Condition(), 0
         self.began = time.perf_counter()
         self.process = subprocess.Popen([str(PROGRAM)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, env=environment(**limits))
@@ -69,7 +76,8 @@ class GameWindow:
         threading.Thread(target=self._read, daemon=True).start()
         self._logged = threading.Thread(target=lambda: self.errors.extend(self.process.stderr), daemon=True)
         self._logged.start()
-        start = {"play": {"size": size or len(package), "digest": digest, "name": name, "store": store, "stores": str(stores)}}
+        play = {"size": size or len(package), "digest": digest, "name": name, "store": store, "stores": str(stores)}
+        start = {"play": {**play, "inside": inside} if inside else play}
         self._send(json.dumps(start).encode() + b"\n" + package)
 
     def __enter__(self):
@@ -83,6 +91,10 @@ class GameWindow:
             at = (time.perf_counter() - self.began) * 1000
             with self._new:
                 text = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if text.startswith("picture "):
+                    # Whoever knows it can show the picture: it's in no log, not in this one either.
+                    text, number = text.split(" ", 1)
+                    self.pictures.append(number)
                 self.lines.append((at, text.removeprefix("trial ")))
                 self._new.notify_all()
         with self._new:
@@ -110,6 +122,10 @@ class GameWindow:
                 if any(line == "gone" for _, line in self.lines) or time.perf_counter() > end:
                     return None
                 self._new.wait(0.2)
+
+    def page(self, **said):
+        """What the app says to a page inside it."""
+        self.tell("page " + json.dumps(said))
 
     def all(self, start):
         with self._new:

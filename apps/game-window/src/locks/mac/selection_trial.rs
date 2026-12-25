@@ -12,7 +12,7 @@ use objc2_foundation::{NSPoint, NSRect, NSString};
 
 use super::Locks;
 use super::selection::OUTSIDE;
-use crate::line;
+use crate::trial::line;
 
 /// Close every menu the moment it opens, and say that it did.
 pub fn no_menus() -> Retained<AnyObject> {

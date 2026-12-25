@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Tries the game window: python3 trial/run.py [part ...] [--game folder]
+"""Tries the game window: python3 trial/run.py [part ...] [--game folder] [--inside]
 
 Build first: cargo build -p yapp-game --features trial. Every part opens windows that take no focus
 and make no sound, and aims only at listeners of its own on this computer. It ends with an error
 if anything isn't as it should be, or if it couldn't tell.
+
+--inside opens every game as inside YAPP's own window: unseen, with its picture's number for the
+app. The walls have to hold there as well.
 """
 
 import argparse
@@ -12,6 +15,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -82,9 +86,10 @@ class Trial:
         self.listener.take()
         return self.window(pack(folder, self.scratch), TRIAL_WALLS=str(walls).lower(), TRIAL_POLICY=str(policy).lower())
 
-    @staticmethod
-    def results(window):
+    def results(self, window):
         window.wait("opened")
+        if GameWindow.INSIDE:
+            self.check("it's inside", window.pictures and not window.wait("own-window", 0), window.lines)
         done, end = None, time.perf_counter() + 45
         while time.perf_counter() < end:
             done = window.value("hostile.results()")
@@ -245,6 +250,8 @@ class Trial:
         read = "JSON.stringify([localStorage.last?.trim()??null,localStorage.hidden??null,document.title,innerWidth])"
         ways = {"asked to": lambda w: w.tell("leave"), "the app goes away": lambda w: w.process.stdin.close(),
                 "its button": lambda w: w.tell("button")}
+        if GameWindow.INSIDE:
+            del ways["its button"]  # It has no frame, and so no button.
         if sys.platform == "darwin":
             ways["the system's menu"] = lambda w: w.tell("quit")
         last, opened, closed = None, [], []
@@ -348,6 +355,119 @@ class Trial:
                     after = [json.loads(line) for line in window.all("selection")[seen:]]
                     self.check("printing opens nothing", after and after[0]["windows"] == found["windows"] and not after[0]["sheet"], after)
 
+    def inside(self):
+        """A game inside the app: what it hears there, out and in again, and what keeps it out."""
+        if sys.platform != "darwin":
+            return print("      no game can be inside the app here yet")
+        place = {"width": 480, "height": 320, "scale": 2}
+        with self.window("inside", inside=place) as window:
+            self.check("it opens, and says its picture's number first", window.wait("opened") and [line for _, line in window.lines][:2] == ["picture", "opened"], window.lines)
+            self.heard_inside(window)
+            self.out_and_in(window, place)
+            shown = subprocess.run(["ps", "-Eww", "-o", "command=", "-p", str(window.process.pid)], capture_output=True, text=True).stdout
+            log = b"".join(window.errors).decode("utf-8", "replace")
+            self.check("its number is in no argument, no environment and no log", shown and window.pictures and not any(n in shown + log for n in window.pictures))
+            self.check("it closes when asked", window.tell("leave") or (window.wait("ended", 5) or (0, ""))[1] == "closed", window.lines)
+        for fault in ("system", "calls", "number", "drawn"):
+            with self.window("inside", inside=place, TRIAL_FAULT=fault, TRIAL_ANY_SYSTEM="false" if fault == "system" else "true") as window:
+                opened = window.wait("opened", 10)
+                state = window.value("now()")
+                right = opened and window.all("own-window") == [] and window.wait("own-window", 0) and not window.pictures and state["width"] == 900 and not state["hidden"]
+                self.check(f"without {fault}: a window of its own, seen after {opened and round(opened[0])} ms", right, (window.lines, state))
+                window.tell("in " + json.dumps(place))
+                time.sleep(1)
+                inside = window.value("now()")["width"] == 480
+                self.check(f"without {fault}: asked in, it says where it is", inside == (fault == "drawn") == bool(window.pictures), (window.lines, inside))
+
+    def heard_inside(self, window):
+        held = {"shift": False, "control": False, "option": False, "caps_lock": False}
+
+        def key(press, code, text, plain=None, **more):
+            window.page(key={"press": press, "code": code, "text": text, "plain": plain or text, "held": {**held, **more}})
+
+        def mouse(act, x, y, **more):
+            window.page(mouse={"act": act, "at": {"x": x, "y": y}, "held": {**held, **more}})
+
+        def heard(what, *right, kinds=None):
+            time.sleep(0.3)
+            found = [h for h in window.value("take()") if not kinds or h[0] in kinds]
+            self.check(what, found == [list(r) for r in right], found)
+
+        def now(what, **right):
+            time.sleep(0.3)
+            state = window.value("now()")
+            self.check(what, all(state[k] == v for k, v in right.items()), state)
+
+        now("it has its place, and not the keys", width=480, height=320, scale=2, hidden=False, focus=False)
+        window.page(place={"width": 300, "height": 200, "scale": 1})
+        now("another place, on an ordinary display", width=300, height=200, scale=1)
+        key("down", 13, "w")
+        heard("without the keys it hears none")
+        window.page(keys=True)
+        now("it has the keys", focus=True)
+        key("down", 13, "w"), key("again", 13, "w"), key("up", 13, "w")
+        heard("a key, held for a while", ["keydown", "KeyW", "w", False, False, True], ["keydown", "KeyW", "w", True, False, True], ["keyup", "KeyW", "w", False, False, True])
+        key("down", 56, "", shift=True), key("down", 13, "W", shift=True)
+        window.page(keys=False)
+        heard("the keys are taken while two are down: both are released", ["keydown", "ShiftLeft", "Shift", False, True, True], ["keydown", "KeyW", "W", False, True, True],
+              ["keyup", "ShiftLeft", "Shift", False, False, True], ["keyup", "KeyW", "W", False, False, True])
+        now("and it knows", focus=False)
+        window.page(keys=True)
+        buttons = ["mousedown", "mouseup", "dblclick", "contextmenu"]
+        for clicks in (1, 2):
+            mouse({"down": ["left", clicks]}, 150, 100), mouse({"up": ["left", clicks]}, 150, 100)
+        heard("a double click", ["mousedown", 0, 150, 100, 1, False], ["mouseup", 0, 150, 100, 1, False], ["mousedown", 0, 150, 100, 2, False],
+              ["mouseup", 0, 150, 100, 2, False], ["dblclick", 0, 150, 100, 2, False], kinds=buttons)
+        mouse({"down": ["right", 1]}, 151, 101), mouse({"up": ["right", 1]}, 151, 101)
+        heard("the right button", ["mousedown", 2, 151, 101, 1, False], ["contextmenu", 2, 151, 101, 0, False], ["mouseup", 2, 151, 101, 1, False], kinds=buttons)
+        mouse({"down": ["middle", 1]}, 152, 102), mouse({"up": ["middle", 1]}, 152, 102)
+        heard("the middle one", ["mousedown", 1, 152, 102, 1, False], ["mouseup", 1, 152, 102, 1, False], kinds=buttons)
+        mouse("move", 20.0, 90.0, shift=True), mouse("move", 21.0, 91.0, shift=True)
+        time.sleep(0.3)
+        found = [h[2:4] + h[5:] for h in window.value("take()") if h[0] == "mousemove"]
+        self.check("moves", found and found[-1] == [21, 91, True], found)
+        window.page(scroll={"at": {"x": 40, "y": 60}, "right": 0, "down": -30, "held": {**held, "shift": True}})
+        time.sleep(0.3)
+        found = [h for h in window.value("take()") if h[0] == "wheel"]
+        self.check("a scroll, where the pointer is", len(found) == 1 and found[0][2] == 30 and found[0][3:] == [40, 60, True], found)
+        mouse({"down": ["left", 1]}, 50, 10), mouse({"up": ["left", 1]}, 50, 10)
+        key("down", 0, "å"), key("up", 0, "å")
+        now("a letter in a field", field="å")
+        window.value("take()")
+        # Longer than a page may leave without an answer: it's told it's hidden, not taken for stuck.
+        key("down", 13, "w"), mouse({"down": ["left", 1]}, 150, 100)
+        window.page(shown=False)
+        time.sleep(0.5)
+        found = [h[:2] for h in window.value("take()")]
+        self.check("put away: what it holds is released", ["keyup", "KeyW"] in found and ["mouseup", 0] in found, found)
+        before = window.value("now()")
+        time.sleep(7)
+        after = window.value("now()")
+        self.check("put away: hidden, and it draws nothing", after["hidden"] and after["frames"] == before["frames"] and not window.wait("ended", 0), (before, after, window.lines))
+        window.page(shown=True)
+        time.sleep(0.5)
+        again = window.value("now()")
+        self.check("shown again: it goes on", not again["hidden"] and again["frames"] > after["frames"], again)
+        for odd in ('page {"place":{"width":0,"height":200,"scale":2}}', 'page {"key":{"code":13}}', "page out", 'in {"width":1e9,"height":1,"scale":1}'):
+            window.tell(odd)
+        now("what the app never says changes nothing", width=300, height=200, hidden=False)
+
+    def out_and_in(self, window, place):
+        before = window.value("now()")
+        window.tell("out")
+        said = window.wait("own-window", 5)
+        time.sleep(0.5)
+        out = window.value("now()")
+        self.check("out: the same page in a window of its own", said and out["started"] == before["started"] and (out["width"], out["height"]) == (900, 700) and not out["hidden"], out)
+        window.page(place={"width": 200, "height": 100, "scale": 2})
+        time.sleep(0.3)
+        self.check("out: the app gives it no place", window.value("''+innerWidth") == 900)
+        pictures = len(window.pictures)
+        window.tell("in " + json.dumps(place))
+        time.sleep(1)
+        inside = window.value("now()")
+        self.check("in again: the same page, and its number", len(window.pictures) == pictures + 1 and inside["started"] == before["started"] and inside["width"] == 480 and not inside["focus"], inside)
+
     def game_opens(self):
         """The game given with --game."""
         if not self.game:
@@ -363,11 +483,14 @@ class Trial:
 
 
 def main():
-    parts = "ways leaving asks ends keep full selection game_opens".split()
+    parts = "ways leaving asks ends keep full selection inside game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")
+    words.add_argument("--inside", action="store_true")
     given = words.parse_args()
+    if given.inside:
+        GameWindow.INSIDE = {"width": 900, "height": 700, "scale": 2}
     trial = Trial(given.game)
     try:
         for part in given.parts or parts:

@@ -1,14 +1,20 @@
 //! What trial/run.py needs of the window. Never in a release.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::str::FromStr;
 
 use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
-use crate::line;
 use crate::locks::{self, Locks};
-use crate::window::Limits;
+use crate::window::{Fault, Limits};
+
+/// Tell the script.
+pub fn line(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+}
 
 /// `yapp-game pack <folder> <file>`: writes the package and prints its digest.
 pub fn packed() -> bool {
@@ -43,6 +49,17 @@ pub fn limits() -> Limits {
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
         quiet: true,
+        any_system: set("TRIAL_ANY_SYSTEM", ours.any_system),
+        fault: std::env::var("TRIAL_FAULT").ok().map(|fault| {
+            let known = [
+                ("system", Fault::System),
+                ("calls", Fault::Calls),
+                ("number", Fault::Number),
+                ("drawn", Fault::Drawn),
+            ];
+            let found = known.into_iter().find(|(name, _)| *name == fault);
+            found.expect("a fault there is").1
+        }),
     }
 }
 

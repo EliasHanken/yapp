@@ -18,7 +18,10 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSModalPanelRunLoopMode};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSModalPanelRunLoopMode,
+};
 use objc2_foundation::{
     NSArray, NSDate, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSOperatingSystemVersion,
     NSProcessInfo, NSRunLoop, NSString, NSURL,
@@ -123,15 +126,27 @@ pub fn prepare(_limits: Limits) {
     }
 }
 
-pub fn event_loop(limits: Limits) -> EventLoop<Event> {
+/// `inside`: the game opens inside the app.
+pub fn event_loop(limits: Limits, inside: bool) -> EventLoop<Event> {
     let mut builder = EventLoop::with_user_event();
-    if limits.quiet {
+    if limits.quiet || inside {
         // Not in the Dock, and nobody's window loses the keys.
         builder
             .with_activation_policy(ActivationPolicy::Accessory)
             .with_activate_ignoring_other_apps(false);
     }
     builder.build().expect("an event loop")
+}
+
+/// Whether the program is in the Dock and in ⌘-Tab, as a game with a window of its own is.
+pub fn in_dock(shown: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    NSApplication::sharedApplication(mtm).setActivationPolicy(match shown {
+        true => NSApplicationActivationPolicy::Regular,
+        false => NSApplicationActivationPolicy::Accessory,
+    });
 }
 
 pub fn dress<'a>(
@@ -238,12 +253,12 @@ impl Locks {
         }
     }
 
-    /// No sound from here on.
-    pub fn mute(&self) {
+    /// Whether it makes a sound from here on.
+    pub fn mute(&self, silent: bool) {
         // Safety: checked for first; a private setter that takes a set of flags: 1 is sound.
         unsafe {
             if self.view.respondsToSelector(sel!(_setPageMuted:)) {
-                let _: () = msg_send![&self.view, _setPageMuted: 1usize];
+                let _: () = msg_send![&self.view, _setPageMuted: usize::from(silent)];
             }
         }
     }
@@ -308,7 +323,7 @@ impl Locks {
         unsafe {
             let store = self.view.configuration().websiteDataStore();
             if !store.respondsToSelector(sel!(_prefetchedDNSHostnameCountForTesting:)) {
-                return crate::line("trial early-lookups unknown");
+                return crate::trial::line("trial early-lookups unknown");
             }
             let done = RcBlock::new(then);
             let _: () = msg_send![&store, _prefetchedDNSHostnameCountForTesting: &*done];
@@ -732,6 +747,7 @@ impl Warden {
 
 #[cfg(feature = "trial")]
 pub mod clipboard;
+mod inside;
 mod selection;
 #[cfg(feature = "trial")]
 mod selection_trial;
@@ -739,6 +755,7 @@ mod selection_trial;
 pub use selection_trial::quit;
 mod store;
 
+pub use inside::{Inside, fits_inside};
 pub use store::Store;
 
 /// Deletes everything the game with this store kept.
