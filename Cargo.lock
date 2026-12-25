@@ -13389,6 +13389,7 @@ dependencies = [
  "hound",
  "livekit",
  "livekit-net",
+ "livekit-signaling",
  "ndarray",
  "nnnoiseless",
  "objc2 0.6.5",

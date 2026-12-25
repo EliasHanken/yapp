@@ -162,6 +162,8 @@ enum NoCall {
     Joining,
     /// The microphone or speakers wouldn't open: waits for you to act.
     NoDevices,
+    /// The media server didn't take the pass, such as one it voided as we were taken out.
+    PassRefused,
     /// Worth trying again soon.
     Failed,
 }
@@ -329,6 +331,10 @@ impl Driver {
                         Err(NoCall::NoDevices) => {
                             set_state(sh, CallState::NoDevices);
                             self.retry.hold();
+                        }
+                        Err(NoCall::PassRefused) => {
+                            set_state(sh, CallState::Reconnecting);
+                            self.retry.with_another_pass();
                         }
                         Err(NoCall::Failed) => {
                             set_state(sh, CallState::Reconnecting);
@@ -1014,6 +1020,10 @@ async fn connect(sh: &Shared, engine: &dyn CallEngine, room: ChannelId) -> Resul
             tracing::warn!(error = %e, "couldn't open the microphone or speakers");
             Err(NoCall::NoDevices)
         }
+        Ok(Err(e @ CallError::PassRefused(_))) => {
+            tracing::warn!(error = %e, "couldn't connect the call");
+            Err(NoCall::PassRefused)
+        }
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "couldn't connect the call");
             Err(NoCall::Failed)
@@ -1311,6 +1321,8 @@ struct Retry {
     attempts: u32,
     /// Not until asked (a new room, or [`crate::ClientHandle::retry_call`]).
     held: bool,
+    /// A refused pass was replaced at once already.
+    replaced: bool,
 }
 
 impl Retry {
@@ -1335,6 +1347,16 @@ impl Retry {
         let jitter = wait.mul_f64(fastrand::f64() / 4.0);
         self.attempts += 1;
         self.at = Some(Instant::now() + wait + jitter);
+    }
+
+    /// The media server is there, so another pass is asked for at once; but one that
+    /// refuses each isn't asked over and over.
+    fn with_another_pass(&mut self) {
+        if std::mem::replace(&mut self.replaced, true) {
+            self.back_off();
+        } else {
+            self.wait(Duration::ZERO);
+        }
     }
 
     fn wait(&mut self, wait: Duration) {
@@ -1376,6 +1398,22 @@ mod tests {
         assert!(!retry.due());
         retry.reset();
         assert!(retry.due());
+    }
+
+    #[test]
+    fn a_refused_pass_is_replaced_at_once_but_only_once() {
+        let mut retry = Retry::default();
+        // As when the call that ended was taken out of the room.
+        retry.back_off();
+        retry.with_another_pass();
+        assert!(retry.due(), "the media server is there");
+        for _ in 0..2 {
+            retry.with_another_pass();
+            assert!(!retry.due(), "it refuses whatever we bring");
+        }
+        retry.reset();
+        retry.with_another_pass();
+        assert!(retry.due(), "another call");
     }
 
     #[test]
