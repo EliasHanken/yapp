@@ -4,7 +4,8 @@
 //! package right after that line. The window ends when its input does, so it never outlives
 //! the app.
 //!
-//! The window is told nothing about the person, and the page in it can say nothing here.
+//! The window is told nothing about the person. Of what the page in it says, only what it says
+//! through `yapp` comes here, read word by word in the window first ([`talk`]).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -15,8 +16,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod inside;
 pub mod later;
+pub mod talk;
 
 use inside::{PictureId, Place, ToPage};
+use talk::{Heard, LONGEST_HEARD_LINE, LONGEST_SAID, Said};
 
 /// Where a game keeps its things: a store of its own for each server, account and game, by a
 /// name that tells none of them.
@@ -97,10 +100,12 @@ pub const LONGEST_START: u64 = 64 * 1024;
 /// How long a window may take to close once it's asked to, or once the app is gone, before it's
 /// ended.
 pub const TO_LEAVE: Duration = Duration::from_secs(3);
-/// The longest line the window reads after its start: every [`Ask`] is shorter.
-pub const LONGEST_ASK: usize = 1024;
-/// The longest line the app reads: every [`Tell`] is far shorter.
-pub const LONGEST_TELL: usize = 64;
+/// The longest line the window reads after its start: every [`Ask`] is shorter. Only what a
+/// page hears is anywhere near as long.
+pub const LONGEST_ASK: usize = LONGEST_HEARD_LINE + 16;
+/// The longest line the app reads: every [`Tell`] is shorter. Only what a page said is
+/// anywhere near as long.
+pub const LONGEST_TELL: usize = LONGEST_SAID + 16;
 
 impl Start {
     /// The line that says it. An error if a folder's name isn't text.
@@ -126,6 +131,8 @@ pub enum Ask {
     In(Place),
     /// Something for the page, inside the app. In a window of its own it changes nothing.
     Page(ToPage),
+    /// Something the page hears through `yapp`.
+    Hear(Heard),
 }
 
 /// Why a game's window closed, or never opened.
@@ -153,7 +160,7 @@ pub enum End {
 }
 
 /// What the window tells the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Tell {
     /// The game is there to be seen.
     Opened,
@@ -161,6 +168,11 @@ pub enum Tell {
     Picture(PictureId),
     /// The game is in a window of its own: it was asked out, or it can't be inside here.
     OwnWindow,
+    /// The page hasn't answered for a while, and somebody is asked whether to wait or to close
+    /// it; or it answers again. One that never does is [`End::Stuck`] in the end.
+    Busy(bool),
+    /// The page said this through `yapp`.
+    Talk(Said),
     Ended(End),
     /// What a game kept is deleted.
     Forgotten,
@@ -200,6 +212,7 @@ impl fmt::Display for Ask {
             Ask::Out => f.write_str("out"),
             Ask::In(place) => json(f, "in", serde_json::to_string(place)),
             Ask::Page(said) => json(f, "page", serde_json::to_string(said)),
+            Ask::Hear(heard) => write!(f, "hear {}", heard.to_line()),
         }
     }
 }
@@ -218,6 +231,7 @@ impl FromStr for Ask {
                 .filter(ToPage::is_sound)
                 .map(Ask::Page)
                 .ok_or(()),
+            Some(("hear", heard)) => Heard::read(heard).map(Ask::Hear).ok_or(()),
             _ => Err(()),
         }
     }
@@ -235,14 +249,26 @@ words!(End {
     End::Failed => "failed",
 });
 
+/// The word before what a page said.
+const TALK: &str = "talk";
+
 impl Tell {
+    /// What a page said, if `line` is one that passes that on: not read yet. The app reads it
+    /// through a [`talk::Door`] of its own, which also counts it.
+    pub fn said_in(line: &str) -> Option<&str> {
+        line.strip_prefix(TALK)?.strip_prefix(' ')
+    }
+
     /// The line that says it, for the pipe alone: a picture's number is in it. That's why
     /// there's no `Display`, which a log would take.
-    pub fn to_line(self) -> String {
+    pub fn to_line(&self) -> String {
         match self {
             Tell::Opened => "opened\n".into(),
             Tell::Picture(id) => format!("picture {}\n", id.expose()),
             Tell::OwnWindow => "own-window\n".into(),
+            Tell::Busy(true) => "busy\n".into(),
+            Tell::Busy(false) => "answers\n".into(),
+            Tell::Talk(said) => format!("{TALK} {}\n", said.to_line()),
             Tell::Ended(end) => format!("ended {end}\n"),
             Tell::Forgotten => "forgotten\n".into(),
         }
@@ -256,6 +282,12 @@ impl FromStr for Tell {
         match s.split_once(' ') {
             None if s == "opened" => Ok(Tell::Opened),
             None if s == "own-window" => Ok(Tell::OwnWindow),
+            None if s == "busy" => Ok(Tell::Busy(true)),
+            None if s == "answers" => Ok(Tell::Busy(false)),
+            _ if Tell::said_in(s).is_some() => {
+                let said = Tell::said_in(s).map(Said::read);
+                said.and_then(Result::ok).map(Tell::Talk).ok_or(())
+            }
             None if s == "forgotten" => Ok(Tell::Forgotten),
             Some(("picture", id)) if id.bytes().all(|b| b.is_ascii_digit()) => id
                 .parse()
@@ -346,10 +378,11 @@ mod tests {
         }
         let ends = End::ALL.iter().map(|end| Tell::Ended(*end));
         let picture = PictureId::new(u32::MAX).map(Tell::Picture);
+        let busy = [Tell::Busy(true), Tell::Busy(false)];
         let others = [Tell::Opened, Tell::OwnWindow, Tell::Forgotten];
-        for tell in ends.chain(others).chain(picture) {
+        for tell in ends.chain(others).chain(busy).chain(picture) {
             let line = tell.to_line();
-            assert!(line.len() < LONGEST_TELL);
+            assert!(line.len() < 64);
             let said = line.strip_suffix('\n').unwrap();
             assert_eq!(said.parse(), Ok(tell));
         }
@@ -365,8 +398,61 @@ mod tests {
             "picture -1",
             "picture +1",
             "picture 4294967296",
+            "busy now",
+            "Busy",
+            "answers ",
         ] {
             assert_eq!(odd.parse::<Tell>(), Err(()), "{odd}");
         }
+    }
+
+    fn message(size: usize) -> talk::Message {
+        talk::Message::new(&format!("\"{}\"", "x".repeat(size - 2))).unwrap()
+    }
+
+    #[test]
+    fn what_a_page_says_and_hears_fits_a_line_of_the_pipe() {
+        let said = Said::Say {
+            to: talk::To::Seat(255),
+            m: message(talk::LONGEST_SAY),
+        };
+        let tell = Tell::Talk(said);
+        let line = tell.to_line();
+        assert_eq!(line.find('\n'), Some(line.len() - 1));
+        assert!(line.len() <= LONGEST_TELL, "{}", line.len());
+        assert_eq!(line.trim_end().parse(), Ok(tell));
+        let heard = Heard::Now {
+            from: talk::Who::Seat(255),
+            m: message(talk::LONGEST_HEARD),
+        };
+        let ask = Ask::Hear(heard);
+        let line = ask.to_string();
+        assert!(
+            !line.contains('\n') && line.len() < LONGEST_ASK,
+            "{}",
+            line.len()
+        );
+        assert_eq!(line.parse(), Ok(ask));
+    }
+
+    #[test]
+    fn a_page_cant_write_a_word_of_the_windows() {
+        // Whatever a page says stands behind "talk", on one line, or isn't said at all.
+        for odd in [
+            "talk",
+            "talk ",
+            "talk ended closed",
+            "talk {}",
+            r#"talk "listens""#,
+            r#"talk {"say":{"to":"all","m":1}} "#,
+            r#"talk  {"say":{"to":"all","m":1}}"#,
+            r#"hear {"say":{"to":"all","m":1}}"#,
+        ] {
+            assert_eq!(odd.parse::<Tell>(), Err(()), "{odd}");
+        }
+        for odd in ["hear", "hear {}", r#"hear "afresh""#, r#"hear  "missed""#] {
+            assert_eq!(odd.parse::<Ask>(), Err(()), "{odd}");
+        }
+        assert_eq!(r#"hear "missed""#.parse(), Ok(Ask::Hear(Heard::Missed)));
     }
 }

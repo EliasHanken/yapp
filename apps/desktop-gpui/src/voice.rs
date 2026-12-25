@@ -400,7 +400,12 @@ impl Shell {
         let face = self.lit_faces.note(Face::InRoom(state.user_id), face);
         // Room for the ring outside the picture, so a lit ring keeps to its own row.
         let picture = div().m(px(3.0)).child(face);
+        let plays = self.played_by(state.user_id);
         let label = self.describe_in_voice(&person.display_name, state, speaking);
+        let label = match &plays {
+            Some(plays) => format!("{label}, {plays}"),
+            None => label,
+        };
         let marker = mute_mark(state);
         let marker_color = match state.muted_by_staff {
             true => c.warning,
@@ -468,6 +473,7 @@ impl Shell {
                 d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
+            .children(plays.map(|_| crate::games::signs::sign(13.0, &t)))
             .children(self.played_sign("list", person.id))
             .children(self.volume_sign("list", person.id, 13.0))
             .children(marker.map(|m| icon(m, 13.0, marker_color)))

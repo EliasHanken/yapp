@@ -26,7 +26,9 @@ def pack(folder, scratch):
 
 
 def environment(**more):
-    return {**{k: os.environ[k] for k in KEEP if k in os.environ}, **{k: str(v) for k, v in more.items()}}
+    # YAPP_DISPLAY=<n>, as for the app: every window of the trial opens on that display, or not at all.
+    display = {"TRIAL_DISPLAY": os.environ["YAPP_DISPLAY"]} if os.environ.get("YAPP_DISPLAY") else {}
+    return {**{k: os.environ[k] for k in KEEP if k in os.environ}, **display, **{k: str(v) for k, v in more.items()}}
 
 
 def forget(store, stores):

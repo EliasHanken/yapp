@@ -57,6 +57,9 @@ impl Shell {
         if let Some(now) = self.presence_choice.ask(presence) {
             self.send_presence(now, cx);
         }
+        if presence == Presence::Invisible {
+            self.say_if_seen_playing(cx);
+        }
         cx.notify();
     }
 

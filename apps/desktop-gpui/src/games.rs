@@ -1,26 +1,24 @@
-//! "Play a game" (`games.v1`, ADR-0021): the server's games, and Play, Show and Stop for each.
+//! Games (`games.v1`, ADR-0021): "Play a game" with the server's list ([`dialog`]), and
+//! playing together (`games.together.v1`): the row over the chat that says who plays what
+//! there ([`row`]), and its small signs elsewhere ([`signs`]).
 //! A game opens in a window of a program of its own, `yapp-game`; YAPP never shows its page.
 
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
-    px,
-};
-use yapp_client_core::{ClientError, ClientHandle, GameNow, GameStop, GameWindow, OLDEST_MACOS};
-use yapp_domain::GameId;
+use gpui::{App, AppContext as _, Context, Global, Window};
+use yapp_client_core::{ClientHandle, GameNow, GameStop, GameWindow, OLDEST_MACOS};
+use yapp_domain::{ChannelId, GameId};
 use yapp_protocol::games::GameDto;
 
-use crate::errors;
-use crate::form;
-use crate::icons::Icon;
 use crate::shell::{ModalKind, Shell};
-use crate::theme::Theme;
-use crate::ui::button::{primary_button, secondary_button};
-use crate::ui::icon_button::icon_button;
-use crate::ui::problem::problem;
+use dialog::{Dismiss, GamesDialog};
+use showing::Showing;
+
+mod dialog;
+pub(crate) mod row;
+mod showing;
+pub(crate) mod signs;
+mod words;
 
 /// What the action is called in the palettes and in the call's More.
 pub(crate) const LABEL: &str = "Play a game";
@@ -36,6 +34,35 @@ const PROGRAM: &str = if cfg!(windows) {
 struct Games(GameWindow);
 
 impl Global for Games {}
+
+/// Why this app can't play games. Who plays what is shown all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoGames {
+    /// The walls don't hold on this system yet, or there are none.
+    System,
+    /// This macOS is older than those they held on.
+    OldMacos,
+}
+
+impl Global for NoGames {}
+
+impl NoGames {
+    fn words(self) -> String {
+        match self {
+            NoGames::System => "Games run on Macs for now".to_owned(),
+            NoGames::OldMacos => format!("Games need macOS {OLDEST_MACOS} or newer"),
+        }
+    }
+}
+
+/// Why no game can be played in this app, if that's so.
+fn cant_play(cx: &App) -> Option<String> {
+    if cx.has_global::<Games>() {
+        return None;
+    }
+    let why = cx.try_global::<NoGames>().map(|why| why.words());
+    Some(why.unwrap_or_else(|| "This YAPP came without its games window".to_owned()))
+}
 
 /// Whether the walls round a game were attacked on this system and held
 /// (apps/game-window/trial).
@@ -54,6 +81,10 @@ fn walls_hold() -> bool {
 /// Offer games from now on, if the game window came with this app.
 pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
     if !walls_hold() {
+        cx.set_global(match cfg!(target_os = "macos") {
+            true => NoGames::OldMacos,
+            false => NoGames::System,
+        });
         return;
     }
     let app = std::env::current_exe().ok();
@@ -62,6 +93,29 @@ pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
         return;
     };
     cx.set_global(Games(GameWindow { program, data_dir }));
+}
+
+/// This app has a game window, one that's never there to be started.
+#[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
+pub(crate) fn pretend_window(cx: &mut App) {
+    if !cx.has_global::<Games>() {
+        stand_in("/nowhere/yapp-game".into(), "/nowhere".into(), cx);
+    }
+}
+
+/// Games are played by `program`, which does what their window says it does.
+#[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
+pub(crate) fn stand_in(program: PathBuf, data_dir: PathBuf, cx: &mut App) {
+    cx.set_global(Games(GameWindow { program, data_dir }));
+}
+
+/// This system can't play games.
+#[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
+pub(crate) fn pretend_none(cx: &mut App) {
+    if cx.has_global::<Games>() {
+        cx.remove_global::<Games>();
+    }
+    cx.set_global(NoGames::System);
 }
 
 /// Whether there's a game to play.
@@ -104,6 +158,15 @@ fn why(stop: GameStop) -> String {
     why.to_owned()
 }
 
+/// That `game` ended without anybody closing it, and why.
+fn ended(game: &str, stop: GameStop) -> String {
+    let why = why(stop);
+    match why.strip_prefix("Stopped") {
+        Some(how) => format!("{game} stopped{how}"),
+        None => format!("{game}: {why}"),
+    }
+}
+
 /// Under a game's name: how it goes, or else who made it and what it is.
 fn about(game: &GameDto, now: GameNow) -> String {
     match now {
@@ -126,14 +189,40 @@ fn about(game: &GameDto, now: GameNow) -> String {
 }
 
 impl Shell {
+    /// The list of games, to play where you are.
     pub(crate) fn open_games(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.channel.filter(|_| !self.page_open());
+        self.open_games_for(here, window, cx);
+    }
+
+    /// The list of games, to play in `channel` or by yourself.
+    pub(crate) fn open_games_for(
+        &mut self,
+        channel: Option<ChannelId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_games_on(None, channel, window, cx);
+    }
+
+    /// The same with `game` chosen.
+    fn open_games_on(
+        &mut self,
+        game: Option<GameId>,
+        channel: Option<ChannelId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !offered(&self.client, cx) {
             return;
         }
+        let showing = channel.map_or(Showing::Unknown, |channel| self.showing_in(channel));
+        let shown = (self.client.shown_game()).and_then(|place| self.spot(place.channel));
         let Games(games) = cx.global::<Games>();
         let games = games.clone();
         let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
-        let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, cx));
+        let places = (showing, shown);
+        let dialog = cx.new(|cx| GamesDialog::new(rt, client, theme, games, places, game, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, _: &Dismiss, window, cx| {
             this.close_modal(window, cx)
         });
@@ -159,221 +248,29 @@ impl Shell {
     pub(crate) fn game_now_changed(&mut self, game: GameId, cx: &mut Context<Self>) {
         let dialog = self.modal_view::<GamesDialog>(ModalKind::Games);
         match (self.client.game_now(game), dialog) {
-            (GameNow::Open, Some(dialog)) => dialog.update(cx, |dialog, cx| {
-                if dialog.pressed == Some(game) {
-                    cx.emit(Dismiss);
-                }
-            }),
-            (GameNow::Stopped(stop), None) => {
-                let games = self.client.games();
-                if let Some(game) = games.iter().find(|g| g.id == game) {
-                    self.show_toast(format!("{}: {}", game.name, why(stop)), None, cx);
+            (GameNow::Open, Some(dialog)) => {
+                dialog.update(cx, |dialog, cx| dialog.opened(game, cx))
+            }
+            (GameNow::Stopped(stop), None) if !self.row_says_it_stopped(game, cx) => {
+                if let Some(name) = self.game_name(game) {
+                    self.show_toast(ended(&name, stop), None, cx);
                 }
             }
             _ => {}
         }
         self.redraw_modal(cx);
     }
-}
 
-struct Dismiss;
-
-/// The server's games.
-struct GamesDialog {
-    theme: Theme,
-    rt: crate::job::Jobs,
-    client: ClientHandle,
-    window: GameWindow,
-    /// The game Play was pressed for here: once it's open the list has done its work.
-    pressed: Option<GameId>,
-    error: Option<String>,
-    focus: FocusHandle,
-    _look: Task<()>,
-}
-
-impl EventEmitter<Dismiss> for GamesDialog {}
-
-impl GamesDialog {
-    fn new(
-        rt: crate::job::Jobs,
-        client: ClientHandle,
-        theme: Theme,
-        window: GameWindow,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let asked = client.clone();
-        // What's known is shown meanwhile, and stays if this fails.
-        let job = rt.spawn(async move { asked.fetch_games().await });
-        let look = cx.spawn(async move |_, _| {
-            if let Ok(Err(e)) = job.await {
-                log::debug!("couldn't look for new games: {e}");
-            }
-        });
-        GamesDialog {
-            theme,
-            rt,
-            client,
-            window,
-            pressed: None,
-            error: None,
-            focus: cx.focus_handle(),
-            _look: look,
-        }
-    }
-
-    /// The game's first button: Play, or Show while it's open.
-    fn play(&mut self, game: GameId, cx: &mut Context<Self>) {
-        self.pressed = Some(game);
-        let (client, window) = (self.client.clone(), self.window.clone());
-        self.run(async move { client.play_game(game, window).await }, cx);
-    }
-
-    /// Do `job`, and say it here if it fails.
-    fn run(
-        &mut self,
-        job: impl Future<Output = Result<(), ClientError>> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.error = None;
-        let job = self.rt.spawn(job);
-        cx.spawn(async move |this, cx| {
-            let failed = match job.await {
-                Ok(Ok(())) => return,
-                Ok(Err(e)) => errors::user_message(&e, "the server"),
-                Err(e) => e.to_string(),
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.error = Some(errors::sentence(&failed));
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// The way out for a game that saved too much: it would only stop again.
-    fn forget_saves(&mut self, game: GameId, cx: &mut Context<Self>) {
-        let (client, window) = (self.client.clone(), self.window.clone());
-        self.run(async move { client.forget_saves(game, &window).await }, cx);
-    }
-
-    fn render_game(&self, ix: usize, game: &GameDto, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let now = self.client.game_now(game.id);
-        let (id, name) = (game.id, &game.name);
-        let press = match now {
-            GameNow::Closed => "Play",
-            GameNow::Stopped(_) => "Play again",
-            GameNow::Fetching | GameNow::Opening | GameNow::Open => "Show",
-        };
-        let about = about(game, now);
-        div()
-            .flex()
-            .items_center()
-            .gap(Theme::space(3))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(name.to_string()),
-                    )
-                    .child(
-                        div()
-                            .id(("game-about", ix))
-                            .role(Role::Status)
-                            .aria_label(format!("{name}: {about}"))
-                            .text_color(t.colors.muted)
-                            .child(about),
-                    ),
-            )
-            .when(now.is_on(), |row| {
-                row.child(
-                    secondary_button(("game-stop", ix), "Stop", &t)
-                        .aria_label(format!("Stop {name}"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.client.stop_game(id);
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(now == GameNow::Stopped(GameStop::TooFull), |row| {
-                row.child(
-                    secondary_button(("game-forget", ix), "Delete saves", &t)
-                        .aria_label(format!("Delete what {name} saved"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.forget_saves(id, cx))),
-                )
-            })
-            .child(
-                primary_button(("game-play", ix), press, true, &t)
-                    .aria_label(format!("{press} {name}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.play(id, cx))),
-            )
-            .into_any_element()
-    }
-}
-
-impl Focusable for GamesDialog {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for GamesDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let c = t.colors;
+    /// The name of `game`, while the server has it.
+    fn game_name(&self, game: GameId) -> Option<String> {
         let games = self.client.games();
-        let rows: Vec<_> = (games.iter().enumerate())
-            .map(|(ix, game)| self.render_game(ix, game, cx))
-            .collect();
-        form::trap_focus(div().id("games"), &self.focus)
-            .role(Role::Dialog)
-            .aria_label(LABEL)
-            .w(px(440.0))
-            .p(Theme::space(5))
-            .flex()
-            .flex_col()
-            .gap(Theme::space(4))
-            .rounded(px(t.radius.md))
-            .border_1()
-            .border_color(c.line)
-            .bg(c.bg)
-            .text_color(c.text)
-            .text_size(px(t.size.small))
-            .child(form::dialog_header(
-                LABEL,
-                Some(
-                    "It opens in its own window, without internet. What it saves stays on this \
-                     computer."
-                        .into(),
-                ),
-                icon_button("games-close", Icon::Close, "Close (Esc)", &t)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
-                &t,
-            ))
-            .when_some(self.error.clone(), |d, e| d.child(problem(e, &t)))
-            .when(rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_color(c.muted)
-                        .child("There are no games here any more."),
-                )
-            })
-            .child(
-                div()
-                    .id("games-list")
-                    .flex()
-                    .flex_col()
-                    .gap(Theme::space(3))
-                    .max_h(px(360.0))
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+        let found = games.iter().find(|g| g.id == game)?;
+        Some(found.name.to_string())
     }
 }
 
 #[cfg(test)]
 pub(crate) mod shell_tests;
+
+#[cfg(test)]
+mod together_tests;

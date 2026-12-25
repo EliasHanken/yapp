@@ -14,6 +14,7 @@ pub(super) const WORD_FILTER: &str = "Word filter";
 pub(super) const VOICE: &str = "Moving people";
 pub(super) const VOICE_ROOMS: &str = "Voice rooms";
 pub(super) const EVENTS: &str = "Events";
+pub(super) const GAMES: &str = "Games";
 pub(super) const WELCOME_PAGE: &str = "Welcome page";
 pub(super) const TONE: &str = "Tone here";
 pub(super) const LOOK_ICON: &str = "Icon";
@@ -85,7 +86,8 @@ impl RunPage {
                     || settings
                         && (client.server_has_voice_host()
                             || client.server_has_rooms()
-                            || client.server_has_events())
+                            || client.server_has_events()
+                            || client.server_has_games_together())
             }
             RunPage::Invites => me.may(Power::ManageInvites),
             RunPage::Apps => me.may(Power::ManageApps),
@@ -115,6 +117,7 @@ impl RunPage {
             VOICE => me.may(Power::ManageSettings) && client.server_has_voice_host(),
             VOICE_ROOMS => me.may(Power::ManageSettings) && client.server_has_rooms(),
             EVENTS => me.may(Power::ManageSettings) && client.server_has_events(),
+            GAMES => me.may(Power::ManageSettings) && client.server_has_games_together(),
             WELCOME_PAGE => me.may(Power::ManageSettings) && client.server_has_welcome(),
             TONE => me.may(Power::ManageSettings) && client.server_has_tones(),
             LOOK_ICON | LOOK_COLOUR | LOOK_BANNER => me.may(Power::ChangeLook),
@@ -234,6 +237,7 @@ impl Tab for RunPage {
                     "temporary room who can start make how many open",
                 ),
                 (EVENTS, "event who can make plan calendar"),
+                (GAMES, "turn on off play together who plays"),
             ],
             RunPage::Look => &[
                 (

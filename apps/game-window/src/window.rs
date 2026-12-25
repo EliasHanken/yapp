@@ -1,6 +1,6 @@
 //! The window itself, and what ends it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Read as _};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -19,22 +19,16 @@ use wry::{
 };
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
 use yapp_web_game::link::later::Later;
+use yapp_web_game::link::talk::{Door, Posted, Refused};
 use yapp_web_game::link::{Ask, End, LONGEST_ASK, Play, StoreId, TO_LEAVE, Tell};
 use yapp_web_game::package::{Error, Package};
 use yapp_web_game::page::RULES;
 
+use crate::busy::{GIVES_UP, LOOK, PATIENCE, Silence, Verdict};
 use crate::hands::Hands;
 use crate::locks::{self, Inside, Locks, Store};
-use crate::{ended, kept, nowhere, page, say};
-
-/// How often the window looks at its page: does it answer, and how big is it?
-const LOOK: Duration = Duration::from_millis(250);
-/// How many looks in a row the page may leave without an answer: 5 seconds. Looks and not a
-/// clock, as a clock may go on while the computer sleeps.
-const PATIENCE: u32 = 20;
-/// How much memory the game may take: the page, what the web view keeps for it in processes of
-/// its own (a page's Blobs aren't in the page's), and this window.
-const MAX_MEMORY: u64 = 1024 * 1024 * 1024;
+use crate::talk::{self, Road};
+use crate::{ended, kept, memory, nowhere, page, say};
 
 /// How long a page may stay, unseen, until what it saved is written. WebKit writes by itself
 /// half a second after a save, so this is enough even where asking it to fails. A page that
@@ -45,7 +39,8 @@ const _: () = assert!(TO_SAVE.as_millis() < TO_LEAVE.as_millis());
 /// How long a page may take to load. It can put that off for ever, and a game is used by then:
 /// one inside the app, which shows nothing yet, gets a window of its own.
 const TO_LOAD: Duration = Duration::from_secs(10);
-/// One that loads may be busy with that alone, so it may leave more looks without an answer.
+/// One that loads may be busy with that alone, so it may leave more looks without an answer
+/// before anybody is asked about it.
 const LOADS_FOR: u32 = 4;
 /// How long after it has loaded a page may take to draw its first picture for the app. Then
 /// the game gets a window of its own.
@@ -62,8 +57,12 @@ pub struct Limits {
     pub walls: bool,
     /// The page's policy, which is one of the walls.
     pub policy: bool,
+    /// How many looks a page may leave without an answer before somebody is asked about it,
+    /// and how many before it's ended ([`crate::busy`]).
     pub patience: u32,
+    pub gives_up: u32,
     pub to_load: Duration,
+    /// How much memory the game may take ([`memory`]).
     pub max_memory: u64,
     /// The most the store's folder takes ([`kept`]).
     pub max_kept: u64,
@@ -94,13 +93,14 @@ pub enum Fault {
 }
 
 impl Limits {
-    pub const fn ours() -> Limits {
+    pub fn ours() -> Limits {
         Limits {
             walls: true,
             policy: true,
             patience: PATIENCE,
+            gives_up: GIVES_UP,
             to_load: TO_LOAD,
-            max_memory: MAX_MEMORY,
+            max_memory: memory::limit(locks::memory_here()),
             max_kept: kept::MOST_ON_DISK,
             quiet: false,
             any_system: false,
@@ -128,8 +128,19 @@ pub enum Event {
     PageEnded,
     /// The game kept too much: what of.
     TooFull(String),
-    /// The keys that close a window were pressed.
+    /// The keys that close a window were pressed, or Close where somebody was asked about a
+    /// page that doesn't answer.
     Leave,
+    /// Wait, where somebody was asked about a page that doesn't answer.
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "nobody is asked in the window there yet")
+    )]
+    Wait,
+    /// The page said something through `yapp`, and it passed the door.
+    Posted(Posted),
+    /// The page took so many bytes of what it was handed to hear.
+    Taken(usize),
     Asked(String),
     /// The app closed the pipe.
     AppGone,
@@ -264,7 +275,14 @@ struct Page {
     opened: bool,
     /// Looks since the page was asked something it hasn't answered.
     unanswered: Rc<Cell<Option<u32>>>,
+    silence: Silence,
     next_look: Instant,
+    /// What the page says goes through it.
+    door: Rc<RefCell<Door>>,
+    /// What the page hears, on its way to it.
+    road: Road,
+    /// Its window is on the screen: not inside the app, and not still hidden as it opens there.
+    on_screen: bool,
     /// While the game is inside the app.
     inside: Option<Inside>,
     hands: Hands,
@@ -318,6 +336,22 @@ impl Page {
         self.inside.is_some() && !self.hands.shown()
     }
 
+    /// Hand the page these lines of what it hears. It says when it has taken each.
+    fn hand(&self, lines: Vec<String>, to_loop: &EventLoopProxy<Event>) {
+        for line in lines {
+            let (size, to_loop) = (line.len(), to_loop.clone());
+            let taken = move |_| drop(to_loop.send_event(Event::Taken(size)));
+            self.locks.run(&talk::hand(&line), taken);
+        }
+    }
+
+    /// The keys go to the game, not to the frame round it; or to the question about it.
+    fn give_keys(&self) {
+        if !self.locks.keys_to_the_question() {
+            let _ = self.view.focus();
+        }
+    }
+
     fn fill(&self, window: PhysicalSize<u32>) {
         let size = window.to_logical::<u32>(self.window.scale_factor());
         // Only fails for a view that is already gone.
@@ -364,7 +398,32 @@ impl Shown {
         if quiet {
             look = look.with_window_level(WindowLevel::AlwaysOnBottom);
         }
+        // The trial's windows go to the display it was given, or nowhere: somebody may be
+        // working on another. macOS opens a window on the main one whatever it's told, so it's
+        // moved before it shows.
+        #[cfg(all(feature = "trial", target_os = "macos"))]
+        let home = match crate::trial::display()? {
+            Some(number) => {
+                let home = events.available_monitors().nth(number);
+                look = look.with_visible(false);
+                Some(home.ok_or("the display the trial was given isn't there")?)
+            }
+            None => None,
+        };
         let window = events.create_window(look).map_err(|e| e.to_string())?;
+        #[cfg(all(feature = "trial", target_os = "macos"))]
+        if let Some(home) = &home {
+            use winit::platform::macos::MonitorHandleExtMacOS as _;
+            let scale = home.scale_factor();
+            let (at, room) = (
+                home.position().to_logical::<f64>(scale),
+                home.size().to_logical::<f64>(scale),
+            );
+            let x = at.x + ((room.width - OWN_SIZE.0) / 2.0).max(0.0);
+            let y = at.y + ((room.height - OWN_SIZE.1) / 2.0).max(0.0);
+            window.set_outer_position(LogicalPosition::new(x, y));
+            locks::windows_trial::stay_on(home.native_id());
+        }
         let nowhere = match self.limits.walls {
             true => Some(nowhere::open().map_err(|e| format!("no proxy: {e}"))?),
             false => None,
@@ -373,8 +432,10 @@ impl Shown {
         let (view, context) = locks::patiently(locks::CLOSING, || self.view(&window, nowhere))?;
         let view = Rc::new(view);
         let to_loop = self.to_loop.clone();
-        let tell = Rc::new(move |event| drop(to_loop.send_event(event)));
-        let locks = Locks::new(&view, self.limits, tell)?;
+        let tell: locks::TellWindow = Rc::new(move |event| drop(to_loop.send_event(event)));
+        let door = Rc::new(RefCell::new(Door::of_the_window()));
+        let posted = posted_through(door.clone(), tell.clone());
+        let locks = Locks::new(&view, self.limits, tell, posted)?;
         let page = Page {
             window,
             view,
@@ -383,7 +444,11 @@ impl Shown {
             loaded: false,
             opened: false,
             unanswered: Rc::default(),
+            silence: Silence::default(),
             next_look: Instant::now(),
+            door,
+            road: Road::default(),
+            on_screen: !matches!(self.opens, Opens::Inside(_)),
             inside: None,
             hands: Hands::default(),
             picture: None,
@@ -391,6 +456,10 @@ impl Shown {
             _context: context,
         };
         page.fill(page.window.inner_size());
+        #[cfg(all(feature = "trial", target_os = "macos"))]
+        if home.is_some() && page.on_screen {
+            page.locks.show_unasked();
+        }
         self.page = Some(page);
         match self.opens {
             Opens::Inside(place) => self.go_in(place),
@@ -474,10 +543,19 @@ impl Shown {
     /// End with `end`; only the first counts. Said once the page is gone and, if somebody
     /// closed it, all it saved is written: the app may open the game again right then.
     fn end(&mut self, end: End, why: &str) {
-        if let Some(page) = self.page.take()
-            && end == End::Closed
-        {
-            self.let_it_save(&page);
+        if let Some(page) = self.page.take() {
+            // How much, never what: a game's words are in no log.
+            let said = page.door.borrow().counts();
+            let (_, _, let_go) = page.road.counts();
+            if said.refused() > 0 || let_go > 0 {
+                eprintln!(
+                    "yapp-game: of what the page said, {} went on; refused: {} too long, {} too many, {} not a word of ours; of what it was to hear, {let_go} were let go",
+                    said.passed, said.too_long, said.too_many, said.unknown
+                );
+            }
+            if end == End::Closed {
+                self.let_it_save(&page);
+            }
         }
         if !std::mem::replace(&mut self.ended, true) {
             ended(end, why);
@@ -519,6 +597,10 @@ impl Shown {
             (Ok(Ask::Leave), _) => self.close(events, End::Closed, "asked"),
             (Ok(ask), _) => self.go(ask),
             #[cfg(feature = "trial")]
+            (Err(()), Some(page)) if text == "talked" => {
+                crate::trial::talked(page.door.borrow().counts(), page.road.counts());
+            }
+            #[cfg(feature = "trial")]
             (Err(()), Some(page)) => crate::trial::asked(text, &page.locks),
             (Err(()), _) => eprintln!("yapp-game: the app asked something unknown"),
         }
@@ -526,6 +608,14 @@ impl Shown {
 
     fn go(&mut self, ask: Ask) {
         let Some(page) = &mut self.page else { return };
+        // What the page hears waits for nothing of the window's.
+        let ask = match ask {
+            Ask::Hear(heard) => {
+                let lines = page.road.hear(heard);
+                return page.hand(lines, &self.to_loop);
+            }
+            ask => ask,
+        };
         if let Some((_, later)) = &mut page.shrinks {
             return later.keep(ask);
         }
@@ -544,7 +634,7 @@ impl Shown {
                     self.wait_for_it_to_draw();
                 }
             }
-            Ask::Show | Ask::Leave => {}
+            Ask::Show | Ask::Leave | Ask::Hear(_) => {}
         }
     }
 
@@ -558,8 +648,9 @@ impl Shown {
             page.picture = None;
             return self.look_at_the_picture();
         }
-        // It was on the screen, unless it's only just opening.
-        let seen = page.waits.is_some() || !matches!(self.opens, Opens::Inside(_));
+        // Not guessed from how far its page has come: one asked out and in again before it
+        // may load was on the screen, with the keys.
+        let seen = page.on_screen;
         if let Err(why) = locks::fits_inside(limits) {
             return not_inside(&why);
         }
@@ -573,7 +664,12 @@ impl Shown {
         page.window.set_minimized(false);
         match Inside::enter(&page.locks, &page.window, place, seen, limits) {
             Ok(inside) => {
+                #[cfg(feature = "trial")]
+                crate::trial::line(&format!("trial went-in {seen}"));
                 page.inside = Some(inside);
+                page.on_screen = false;
+                // Inside, the app asks about a page that doesn't answer.
+                page.locks.ask_busy(false);
                 page.picture = None;
                 page.waits = page.waits.map(|_| Instant::now());
                 page.sound();
@@ -607,6 +703,9 @@ impl Shown {
             locks::in_dock(true);
         }
         page.locks.show_unasked();
+        page.on_screen = true;
+        // Somebody was asked about it in the app, and nobody has answered: here it's ours to ask.
+        page.locks.ask_busy(page.silence.is_busy());
         match why {
             Some(why) => not_inside(why),
             None => {
@@ -621,6 +720,8 @@ impl Shown {
     fn look_at_the_picture(&mut self) {
         let Some(page) = &mut self.page else { return };
         if (page.shrinks.as_ref()).is_some_and(|(since, _)| since.elapsed() > TO_SHRINK) {
+            // Nobody waits for the system's word any more. The window itself is still asked:
+            // one that fills the screen yet is never hidden as it is.
             page.shrinks = None;
             page.locks.forget_the_screen();
             return not_inside("its window stays as large as the screen");
@@ -680,8 +781,40 @@ impl Shown {
         }
     }
 
-    /// End a page that hangs or grows too big. It has a process of its own, so this window and
-    /// the app never wait for it.
+    /// Somebody is asked about a page that doesn't answer, or isn't any more: the app hears
+    /// it, and a game with a window of its own asks there. Inside the app it's the app's to ask.
+    fn busy(&mut self, busy: bool) {
+        let Some(page) = &self.page else { return };
+        say(Tell::Busy(busy));
+        if page.inside.is_none() {
+            page.locks.ask_busy(busy);
+            page.give_keys();
+        }
+    }
+
+    /// Wait, said in this window: the question goes, and the page has until it's given up on.
+    fn wait(&self) {
+        let Some(page) = &self.page else { return };
+        page.locks.ask_busy(false);
+        page.give_keys();
+    }
+
+    /// The page said something through `yapp`.
+    fn posted(&mut self, posted: Posted) {
+        let Some(page) = &mut self.page else { return };
+        let lines = match posted {
+            Posted::Begins => {
+                page.road.begins();
+                return;
+            }
+            Posted::Listens => page.road.listens(),
+            Posted::Said(said) => return say(Tell::Talk(said)),
+        };
+        page.hand(lines, &self.to_loop);
+    }
+
+    /// Ask about a page that doesn't answer, and end one that never does or grows too big. It
+    /// has a process of its own, so this window and the app never wait for it.
     fn look(&mut self, events: &ActiveEventLoop) {
         let limits = self.limits;
         let Some(page) = &mut self.page else { return };
@@ -695,9 +828,10 @@ impl Shown {
             true => limits.patience,
             false => limits.patience * LOADS_FOR,
         };
+        let verdict = page.silence.look(looks, patience, limits.gives_up);
         let end = if size > limits.max_memory {
             End::TooBig
-        } else if looks.is_some_and(|looks| looks >= patience) {
+        } else if verdict == Verdict::Stuck {
             End::Stuck
         } else {
             page.unanswered
@@ -706,6 +840,11 @@ impl Shown {
                 let answered = Answered(page.unanswered.clone());
                 page.locks.run("'here'", move |_| answered.now());
             }
+            match verdict {
+                Verdict::Busy => self.busy(true),
+                Verdict::Answers => self.busy(false),
+                Verdict::AsBefore | Verdict::Stuck => {}
+            }
             return;
         };
         for id in page.locks.pages() {
@@ -713,6 +852,23 @@ impl Shown {
         }
         self.close(events, end, &format!("{} MB", size >> 20));
     }
+}
+
+/// What the web view calls with what a page posted through `yapp`: text, or why it's none.
+/// Read at the door right here, so a page that floods fills no queue of ours: only what
+/// passed goes on, and that is no more than a page may say.
+fn posted_through(door: Rc<RefCell<Door>>, tell: locks::TellWindow) -> locks::Posts {
+    Rc::new(move |text: Result<String, Refused>| {
+        let mut door = door.borrow_mut();
+        match text {
+            Ok(text) => {
+                if let Some(posted) = door.posted(&text, Instant::now()) {
+                    tell(Event::Posted(posted));
+                }
+            }
+            Err(why) => door.refuse(why),
+        }
+    })
 }
 
 /// wry wants callbacks that could move to another thread, though it calls them on this one.
@@ -740,6 +896,10 @@ impl ApplicationHandler<Event> for Shown {
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
         match event {
             Event::Locked => {
+                #[cfg(feature = "trial")]
+                if crate::trial::locks_later(&self.to_loop) {
+                    return;
+                }
                 let Some(page) = &mut self.page else { return };
                 page.waits = Some(Instant::now());
                 if let Err(e) = page.view.load_url(page::START) {
@@ -775,6 +935,14 @@ impl ApplicationHandler<Event> for Shown {
             Event::TooFull(why) => self.close(events, End::TooFull, &why),
             Event::PageEnded => self.close(events, End::Crashed, "the page's process is gone"),
             Event::Leave => self.close(events, End::Closed, "keys"),
+            Event::Wait => self.wait(),
+            Event::Posted(posted) => self.posted(posted),
+            Event::Taken(bytes) => {
+                if let Some(page) = &mut self.page {
+                    let lines = page.road.taken(bytes);
+                    page.hand(lines, &self.to_loop);
+                }
+            }
             Event::Asked(text) => self.asked(events, &text),
             Event::AppGone => self.close(events, End::Closed, "the app is gone"),
         }
@@ -791,10 +959,9 @@ impl ApplicationHandler<Event> for Shown {
                     page.fill(size);
                 }
             }
-            // The keys go to the game, not to the frame round it.
             WindowEvent::Focused(true) => {
                 if let Some(page) = &self.page {
-                    let _ = page.view.focus();
+                    page.give_keys();
                 }
             }
             _ => {}
