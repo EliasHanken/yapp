@@ -43,6 +43,7 @@ pub(crate) fn action_name(action: AuditAction) -> &'static str {
         AuditAction::AppDisabled => "app_disabled",
         AuditAction::AppEnabled => "app_enabled",
         AuditAction::AppTokenRotated => "app_token_rotated",
+        AuditAction::AppLinked => "app_linked",
         AuditAction::AppUninstalled => "app_uninstalled",
         AuditAction::AppKilled => "app_killed",
         AuditAction::AppUnkilled => "app_unkilled",

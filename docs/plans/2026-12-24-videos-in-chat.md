@@ -18,8 +18,8 @@ video, which also takes the hidden notes out. Windows decodes in a second proces
 
 **New features, nothing new in `Cargo.lock`** (Zlib, Apache-2.0 or MIT, as now):
 - `objc2-av-foundation`: `AVAsset`, `AVAssetReader`, `AVAssetReaderOutput`, `AVAssetTrack`,
-  `AVVideoComposition`, `AVVideoSettings`, `objc2-core-foundation`. `objc2-core-media`: `CMTimeRange`.
-  `objc2-avf-audio`, now named directly: `AVAudioSettings`.
+  `AVVideoSettings`, `objc2-core-foundation`. `objc2-core-media`: `CMTimeRange`.
+  `objc2-avf-audio`, now named directly: `AVAudioSettings`. `objc2-core-video`: `CVPixelBufferPool`.
 - `windows` 0.62: `Win32_System_Com_StructuredStorage`, `Win32_System_Variant` (to jump),
   `Win32_System_JobObjects`, `Win32_Security` (the process). Looked up when needed, as for the camera, so
   Windows N still starts.
@@ -30,13 +30,26 @@ video, which also takes the hidden notes out. Windows decodes in a second proces
 | 4K30 HEVC handed over at 1080p, no sound | 2.2 % | 2 % |
 | 1080p30 HEVC in HDR, turned upright | 7.5 %, 146 MB | 2 % |
 
+Since then every video takes the plain way: we turn pictures ourselves (`turned.rs`), for every system the
+same, and the system brings HDR down to BT.709 because we ask for that. Both used to go through an
+`AVVideoComposition`; all pixels of 1,300 HDR pictures (HLG and PQ) came out the same without. Decoded as fast
+as it goes, a turned 1080p picture takes 2.0 ms and 34 MB (1.8 ms and 145 MB before), of which 2.1 ms rather
+than 1.2 of our own processor time; a 4K one 2.1 ms rather than 5.2. A jump to just before the next key picture,
+ten seconds after the last, takes 0.23 s at 1080p and 0.55 s in 4K.
+
 Every frame was the `420f` buffer GPUI's `surface` draws without a copy. The first came after 0.13 to 0.32 s
 (2.2 s the very first time); a jump took 40 to 50 ms, 190 at worst. **GPUI's shader reads BT.601, and HD video
 is mostly BT.709:** red 200,40,40 came out as 185,21,41. Asked for BT.601, the reader gave 199,38,39.
 
-**Windows** draws through `img`, so we ask for BGRA at the size shown; its cost is **to verify**. HEVC, which
-iPhones record by default, needs an add-on many PCs lack: the card says so and offers Save…. **Linux** has
-nothing to count on: picture, length and Save….
+**Windows** draws through `img`, so we ask for BGRA at the size shown, 960 pixels along the longer side at
+most; its cost is **to verify**. GitHub's Windows machines decode H.264 and AAC, so the tests play videos there.
+A file's edit list says which part of it plays, and keeps sound and pictures in step. GitHub's Windows follows it
+but gives the first sound several times over; newer versions, others found, ignore it. So Windows gets a copy
+without one, and we cut what it decodes ourselves (`apart/cutting.rs`). A video whose list joins several parts
+with something left out between them doesn't play there. No real PC has played a video yet: until one did, videos
+stay files to save, unless YAPP is started with `YAPP_TRY_VIDEOS=1`. HEVC, which iPhones record by default, needs
+an add-on many PCs lack: the card says so and offers Save….
+**Linux** has nothing to count on: picture, length and Save….
 
 ## 2. Safety
 
@@ -44,8 +57,10 @@ nothing to count on: picture, length and Save….
    writes a new one with only what it knows: one picture track (H.264, HEVC), one sound track (AAC), and their
    samples. The receiver does it again, whatever the server said, so no crafted container reaches the system's
    parser, where Media Foundation has had [a hole][talos]. (Signal's `mp4san` refuses MOV, and is a new crate.)
-2. **Limits:** 25 MB, 10 minutes, 4096 by 2304 pixels, 60 frames a second, four frames waiting. A frame of another
-   size than stated, or none for 5 seconds, ends it: "This video is damaged".
+2. **Limits:** 25 MB, 10 minutes, 4096 by 2304 pixels, 60 frames a second, four frames waiting. None
+   for 5 seconds ends it. Sound is AAC-LC or HE-AAC, 1 to 8 channels, 8 to 96 kHz. Files that leave their size to
+   their pictures (`avc3`, `hev1`) stay files; in the others the system deals with a size that changes all the same.
+   Files with a stretch at another speed than it was recorded at stay files too.
 3. **A process of its own.** Apple's Video Toolbox [decodes in a sandboxed one][apple], and we saw it work. We
    know of no such promise on Windows, so there YAPP starts itself again as a decoder: no window, pipes, a cap on
    memory, gone when YAPP is. No size, no crate. Measured on macOS at 1080p30: at the chat's size **5.1 % of a
@@ -108,7 +123,7 @@ the index last. 25 MB takes 4 s at 50 Mbit/s.
 | 3 | The still, in composer and message | Server tests as for pictures; old and new apps |
 | 4 | Bigger videos (decision 1) | Length and size, before and after |
 | 5 | The call's mixer, volume, full window | `PlayoutMix`, without a device |
-| 6 | The Windows process without rights. **A condition for public servers** | It tries to open a file and a connection, and can't |
+| 6 | The Windows process without rights, and with a list of the handles it gets (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), now every one that can be passed on. **A condition for public servers** | It tries to open a file and a connection, and can't |
 
 In 2 the Mac half can merge first, with Save… on Windows meanwhile. Each slice updates the threat model.
 

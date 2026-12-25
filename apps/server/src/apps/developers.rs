@@ -39,6 +39,8 @@ pub const REGISTRATIONS_PER_DAY: i64 = 10;
 /// Versions a developer who isn't an instance admin may upload in a rolling day, across
 /// their apps.
 pub const UPLOADS_PER_DAY: i64 = 30;
+/// Codes to link a computer ([`super::making`]) someone may make in a rolling day.
+pub const LINK_CODES_PER_DAY: i64 = 30;
 /// Versions an app of a developer who isn't an instance admin keeps at most: each is
 /// kept forever, up to 64 KiB.
 pub const MAX_VERSIONS: i64 = 100;
@@ -61,6 +63,8 @@ pub(crate) enum Action {
     Upload,
     /// Pausing or resuming one app.
     Pause,
+    /// Making a code that links a computer.
+    LinkCode,
 }
 
 impl Action {
@@ -69,6 +73,7 @@ impl Action {
             Action::Register => "register",
             Action::Upload => "upload",
             Action::Pause => "pause",
+            Action::LinkCode => "link_code",
         }
     }
 
@@ -78,15 +83,42 @@ impl Action {
             Action::Register => (REGISTRATIONS_PER_DAY, DAY_SECS),
             Action::Upload => (UPLOADS_PER_DAY, DAY_SECS),
             Action::Pause => (PAUSE_CHANGES_PER_HOUR, HOUR_SECS),
+            Action::LinkCode => (LINK_CODES_PER_DAY, DAY_SECS),
         }
     }
+}
+
+/// Why a developer who isn't an instance admin can't give an app this name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NameProblem {
+    /// It has a letter the lookalike fold can't judge.
+    Letters,
+    /// It holds this reserved word.
+    Word(&'static str),
+    /// It reads like this bot's, one of YAPP's own.
+    Taken(String),
+}
+
+impl NameProblem {
+    /// For the field `name` of a manifest.
+    fn in_a_manifest(&self) -> String {
+        match self {
+            NameProblem::Letters => NAME_LETTERS.to_owned(),
+            NameProblem::Word(word) => format!("can't hold the word `{word}`"),
+            NameProblem::Taken(name) => reads_like(name),
+        }
+    }
+}
+
+fn reads_like(name: &str) -> String {
+    format!("reads like {name}, a bot that comes with YAPP")
 }
 
 /// Someone registering or changing their apps, as the rules see them.
 #[derive(Debug, Clone)]
 pub(crate) struct Developer {
     pub id: UserId,
-    username: String,
+    pub username: String,
     /// An instance admin: trusted with any id and name, and the higher limits.
     pub admin: bool,
     /// Barred by the operator (`yapp-server admin bar-developer`).
@@ -95,7 +127,9 @@ pub(crate) struct Developer {
 
 impl Developer {
     /// `id`, locked until the transaction ends: one change to a developer's apps at a
-    /// time, so the counts below hold. Take it before any of their apps' rows.
+    /// time, so the counts below hold. Take it before any of their apps' rows. Rows that
+    /// name them, like an audit entry's, don't wait for it: whoever writes one may hold
+    /// the app that this waits for.
     pub(crate) async fn lock(db: &mut PgConnection, id: UserId) -> Result<Self, AppError> {
         Self::read(db, id, true).await
     }
@@ -103,7 +137,7 @@ impl Developer {
     async fn read(db: &mut PgConnection, id: UserId, lock: bool) -> Result<Self, AppError> {
         let sql = if lock {
             "SELECT username, instance_admin, apps_barred_at IS NOT NULL FROM users \
-             WHERE id = $1 FOR UPDATE"
+             WHERE id = $1 FOR NO KEY UPDATE"
         } else {
             "SELECT username, instance_admin, apps_barred_at IS NOT NULL FROM users \
              WHERE id = $1"
@@ -159,7 +193,6 @@ impl Developer {
         if self.admin {
             return Ok(());
         }
-        let taken = |name: &str| format!("reads like {name}, a bot that comes with YAPP");
         if new {
             let id = manifest.id().as_str();
             let prefix = id_prefix(&self.username).map_err(|e| refused("id", e.to_string()))?;
@@ -173,17 +206,11 @@ impl Developer {
                 return Err(refused("id", format!("can't hold the word `{word}`")));
             }
             if let Some(name) = official.named_in(id) {
-                return Err(refused("id", taken(name)));
+                return Err(refused("id", reads_like(name)));
             }
         }
-        if unsupported_letter(manifest.name()).is_some() {
-            return Err(refused("name", NAME_LETTERS.to_owned()));
-        }
-        if let Some(word) = reserved_word_in(manifest.name()) {
-            return Err(refused("name", format!("can't hold the word `{word}`")));
-        }
-        if let Some(name) = official.named_in(manifest.name()) {
-            return Err(refused("name", taken(name)));
+        if let Some(problem) = self.name_problem(manifest.name(), official) {
+            return Err(refused("name", problem.in_a_manifest()));
         }
         for panel in manifest.widgets_in(WidgetSlot::ChannelPanel) {
             if let Some(word) = reserved_word_in(&panel.title) {
@@ -192,6 +219,18 @@ impl Developer {
             }
         }
         Ok(())
+    }
+
+    /// Why they can't give an app this `name`, if they can't.
+    pub(crate) fn name_problem(&self, name: &str, official: &OfficialBots) -> Option<NameProblem> {
+        if self.admin {
+            return None;
+        }
+        if unsupported_letter(name).is_some() {
+            return Some(NameProblem::Letters);
+        }
+        let word = reserved_word_in(name).map(NameProblem::Word);
+        word.or_else(|| Some(NameProblem::Taken(official.named_in(name)?.to_owned())))
     }
 }
 

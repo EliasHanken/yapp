@@ -32,10 +32,12 @@ struct Row {
     adder_avatar: Option<Uuid>,
     adder_bot: Option<bool>,
     official: bool,
+    made_by_you: bool,
 }
 
 const WORKING_APPS: &str = concat!(
     "SELECT v.manifest, v.scopes, i.created_at AS added_at, a.official, \
+           coalesce(a.made AND a.developer_id = $2, false) AS made_by_you, \
            b.id AS bot_id, b.username AS bot_username, b.display_name AS bot_display_name, \
            b.avatar_id AS bot_avatar, \
            p.id AS adder_id, p.username AS adder_username, \
@@ -70,6 +72,7 @@ pub async fn for_members(
     }
     let rows: Vec<Row> = sqlx::query_as(WORKING_APPS)
         .bind(workspace.as_uuid())
+        .bind(viewer.as_uuid())
         .fetch_all(&mut *conn)
         .await?;
     // Ids are made in order, so these are the newest.
@@ -131,6 +134,7 @@ impl Row {
             commands,
             scopes: self.scopes,
             official: self.official,
+            made_by_you: self.made_by_you,
         })
     }
 }

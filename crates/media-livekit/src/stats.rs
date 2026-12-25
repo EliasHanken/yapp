@@ -8,6 +8,7 @@
 //!   bitrate and the jitter buffer's delay (`jitterBufferDelay` over
 //!   `jitterBufferEmittedCount`) from how the totals moved since the last sample.
 //! - The path: the media server's, or a direct connection's beside it: [`direct`].
+//! - Whether the connection is alive: all that came over it, sound or not ([`Arrived`]).
 //! - What you send: the `outbound-rtp` audio streams' bytes, and their codec.
 //! - Screen shares' video, sent and received: [`share`].
 //!
@@ -33,6 +34,7 @@ pub(crate) struct Totals {
     sent: Option<u64>,
     /// Each audio stream heard, by SSRC.
     heard: HashMap<u32, Heard>,
+    arrived: Arrived,
     video: share::VideoTotals,
     /// Others' cameras received.
     cameras: share::VideoTotals,
@@ -116,6 +118,7 @@ pub(crate) fn measure(
         .filter(|e| !e.is_zero());
     let mut totals = Totals {
         at: Some(now),
+        arrived: Arrived::since(&before.arrived, lists),
         ..Totals::default()
     };
 
@@ -166,6 +169,7 @@ pub(crate) fn measure(
         round_trip: to_server,
         server_round_trip: to_server,
         path: Some(CallPath::Relay),
+        arrived: totals.arrived.known(),
         sent_bitrate,
         received: everyone.reception(),
         codec: lists.iter().find_map(|list| codec(list)),
@@ -266,6 +270,45 @@ fn bitrate(bytes: u64, elapsed: Duration) -> u32 {
 
 fn seconds(s: f64) -> Option<Duration> {
     Duration::try_from_secs_f64(s).ok()
+}
+
+/// What came over the connections, by every pair of addresses they tried.
+#[derive(Debug, Clone, Default)]
+struct Arrived {
+    /// All of it so far. A pair that is given up takes its own count along, so the sum over
+    /// the pairs there are can fall while plenty comes.
+    all: u64,
+    /// Each pair's count, by its connection's place among the lists and its id.
+    pairs: HashMap<(usize, String), u64>,
+}
+
+impl Arrived {
+    /// Packets, whatever is in them, the answers to our checks, and the other end's checks.
+    fn since(before: &Arrived, lists: &[&[RtcStats]]) -> Arrived {
+        let mut now = Arrived {
+            all: before.all,
+            pairs: HashMap::new(),
+        };
+        for (place, list) in lists.iter().enumerate() {
+            for stats in list.iter() {
+                let RtcStats::CandidatePair(pair) = stats else {
+                    continue;
+                };
+                let of = &pair.candidate_pair;
+                let count = of.packets_received + of.responses_received + of.requests_received;
+                let id = (place, pair.rtc.id.clone());
+                let was = before.pairs.get(&id).copied().unwrap_or(0);
+                now.all += count.saturating_sub(was);
+                now.pairs.insert(id, count);
+            }
+        }
+        now
+    }
+
+    /// `None` while there's no connection to count for.
+    fn known(&self) -> Option<u64> {
+        (!self.pairs.is_empty()).then_some(self.all)
+    }
 }
 
 /// To the media server and back: the candidate pair in use, once a consent check was
@@ -424,6 +467,32 @@ mod tests {
                 },
             }),
         ]
+    }
+
+    #[test]
+    fn whatever_comes_over_a_connection_counts_as_arrived() {
+        let pair = |id: &str, packets, answers, checks| {
+            RtcStats::CandidatePair(CandidatePairStats {
+                rtc: rtc(id),
+                candidate_pair: d::CandidatePairStats {
+                    packets_received: packets,
+                    responses_received: answers,
+                    requests_received: checks,
+                    ..Default::default()
+                },
+            })
+        };
+        let mut totals = Totals::default();
+        let mut after = |lists: &[&[RtcStats]]| {
+            let (stats, now) = measure(lists, &HashMap::new(), &totals, Instant::now());
+            totals = now;
+            stats.arrived
+        };
+        assert_eq!(after(&[&[]]), None, "no connection yet");
+        let (sent, heard) = (pair("CP1", 0, 2, 0), pair("CP1", 200, 3, 4));
+        assert_eq!(after(&[std::slice::from_ref(&sent), &[heard]]), Some(209));
+        let given_up = [pair("CP2", 5, 0, 0)];
+        assert_eq!(after(&[&[sent], &given_up]), Some(214), "never less");
     }
 
     fn rtcp_round_trip(round_trip: f64, measurements: u64) -> RtcStats {

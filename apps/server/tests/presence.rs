@@ -232,6 +232,7 @@ fn an_older_status_never_replaces_a_newer_one() {
             wants_passkeys: false,
             wants_events: false,
             wants_panels: false,
+            wants_later: false,
         });
         rx
     };

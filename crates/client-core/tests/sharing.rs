@@ -859,13 +859,21 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     assert!(eventually(T, || async { on_bob.watches(0, a) }).await);
 
     let away = || async { alice.connection() != ConnectionState::Online && !bob.voice_known() };
+    let as_seen = || {
+        let (known, seats) = (bob.voice_known(), bob.voice_in(lounge));
+        let alice = alice.voice_debug();
+        format!(
+            "bob is {:?}, knows the seats: {known}, {seats:?}; alice: {alice}",
+            bob.connection()
+        )
+    };
     // Bob's app shows the old seats until it's told the new ones.
     let back =
         || async { alice.voice_known() && bob.voice_known() && since(&bob, lounge, a).is_some() };
     env.stop_server().await;
     assert!(eventually(T, away).await);
     env.start_server_with(config(&media)).await;
-    assert!(eventually(BACK, back).await, "{}", alice.voice_debug());
+    assert!(eventually(BACK, back).await, "{}", as_seen());
     assert_eq!(since(&bob, lounge, a), began, "the same share");
     assert!(on_bob.watches(0, a));
     assert!(on_bob.comes_to_play(a, 70).await, "heard again");
@@ -876,7 +884,7 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     alice.stop_screen_share().await;
     alice.share_screen(WINDOW).await.unwrap();
     env.start_server_with(config(&media)).await;
-    assert!(eventually(BACK, back).await, "{}", alice.voice_debug());
+    assert!(eventually(BACK, back).await, "{}", as_seen());
     assert!(since(&bob, lounge, a) > began, "another one");
     let closed = || async { !on_bob.watches(0, a) && bob.watched_shares().is_empty() };
     assert!(eventually(T, closed).await, "it waits to be opened");
@@ -887,8 +895,56 @@ async fn a_share_goes_on_through_a_restart_of_the_server(pool: PgPool) {
     env.start_server_with(config(&media)).await;
     let seated =
         || async { bob.voice_known() && bob.voice_in(lounge).iter().any(|seat| seat.user_id == a) };
-    assert!(eventually(BACK, seated).await, "{}", alice.voice_debug());
+    assert!(eventually(BACK, seated).await, "{}", as_seen());
     assert!(since(&bob, lounge, a).is_none(), "back without a share");
+    env.stop_server().await;
+}
+
+/// The same, with Bob back a moment before Alice, and the answer that gives him his seat only
+/// after the gateway told him of hers: she's in the call, and so is her share.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn whoever_comes_back_while_you_are_answered_isnt_missing(pool: PgPool) {
+    let media = Arc::default();
+    let mut env = Env::with_config(pool, config(&media)).await;
+    let (hers, his) = (
+        FaultProxy::start(env.addr).await,
+        FaultProxy::start(env.addr).await,
+    );
+    let through = |proxy: &FaultProxy| Url::parse(&format!("http://{}", proxy.addr())).unwrap();
+    let engine = || Arc::new(FakeEngine::default());
+    let alice = device(&env, through(&hers), "alice", "alice", &engine()).await;
+    let bob = device(&env, through(&his), "bob", "bob", &engine()).await;
+    let (a, b) = (env.s.alice, env.s.bob);
+    let lounge = voice_channel(&env, &alice).await;
+    join(&alice, lounge).await;
+    join(&bob, lounge).await;
+    alice.share_screen(WINDOW).await.unwrap();
+    assert!(shows(&bob, lounge, a, Some(ShareKind::Window)).await);
+
+    env.stop_server().await;
+    support::gone_offline(&[&alice, &bob]).await;
+    hers.set_accepting(false);
+    his.hold_answers(Some(&format!("PUT /v1/channels/{lounge}/voice/reclaim")));
+    env.start_server_with(config(&media)).await;
+    let seated = || async {
+        let seats = env.hub.voice_states(&[lounge]);
+        seats.iter().any(|seat| seat.user_id == b)
+    };
+    assert!(eventually(BACK, seated).await, "{}", bob.voice_debug());
+    hers.set_accepting(true);
+    let told = || async { since(&bob, lounge, a).is_some() };
+    assert!(eventually(BACK, told).await, "{}", alice.voice_debug());
+    // Told to the server only once the answer was taken in.
+    bob.set_self_mute(true).await.unwrap();
+    let muted = || async {
+        let seats = env.hub.voice_states(&[lounge]);
+        seats.iter().any(|seat| seat.user_id == b && seat.self_mute)
+    };
+    assert!(!muted().await, "his answer is still on its way");
+
+    his.hold_answers(None);
+    assert!(eventually(T, muted).await, "{}", bob.voice_debug());
+    assert!(told().await, "{:?}", bob.voice_in(lounge));
     env.stop_server().await;
 }
 

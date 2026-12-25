@@ -15,18 +15,18 @@ use gpui::{
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::YourTerminal;
+use yapp_helper_program::line;
 
 use crate::call_button;
 use crate::form;
 use crate::icons::Icon;
 use crate::rich_text::MONO;
 use crate::shell::{ModalKind, Shell};
+
 use crate::theme::Theme;
 use crate::ui::button::primary_button;
 use crate::ui::icon_button::icon_button;
 use crate::ui::in_view::in_view;
-
-mod line;
 
 /// What the button and the action in the palette are called.
 pub(crate) const LABEL: &str = "Share a terminal";

@@ -44,6 +44,9 @@ pub const TOKEN_FILE_ENV: &str = "YAPP_BOT_TOKEN_FILE";
 
 /// How long one request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most an answer may be. The members of a large workspace come in one, and so do a hundred
+/// long messages.
+const ANSWER_BYTES: usize = 8 * 1024 * 1024;
 
 /// A client for the bot API, cheap to clone and share between handlers.
 #[derive(Clone)]
@@ -421,6 +424,21 @@ impl Client {
         }
     }
 
+    /// Say that the answer to interaction `id` takes longer than three seconds, before they're
+    /// over: when it's due then, two minutes after the use. Said again, it's the same time.
+    /// A server without `answer.later.v1` refuses this, and the interaction stays as it was.
+    /// [`crate::Bot`] does this for you.
+    pub async fn later(&self, id: InteractionId) -> Result<OffsetDateTime> {
+        let url = self.url(&["interactions", &id.to_string(), "answer"]);
+        let later = BotAnswerRequest {
+            later: true,
+            ..BotAnswerRequest::default()
+        };
+        let sent = self.send(Method::POST, url, Some(&later)).await?;
+        let answer: BotAnswerResponse = decode(sent).await?;
+        (answer.expires_at).ok_or_else(|| Error::Decode("no time to answer by".into()))
+    }
+
     /// `message` as this server takes it: a server from before cards refuses a message
     /// with one, so it gets the text and the buttons. If it can't be asked right now, the
     /// message goes as it is.
@@ -534,12 +552,14 @@ async fn check(resp: Response) -> Result<Response> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok())
         .map(Duration::from_secs);
-    let (code, message) = match resp.json::<ErrorBody>().await {
-        Ok(body) if !body.error.problems.is_empty() => {
+    let said = body(resp).await.ok();
+    let said = said.and_then(|said| serde_json::from_slice::<ErrorBody>(&said).ok());
+    let (code, message) = match said {
+        Some(body) if !body.error.problems.is_empty() => {
             return Err(Error::Page(body.error.problems));
         }
-        Ok(body) => (body.error.code, body.error.message),
-        Err(_) => (
+        Some(body) => (body.error.code, body.error.message),
+        None => (
             ErrorCode::Unknown,
             status.canonical_reason().unwrap_or("error").to_owned(),
         ),
@@ -553,7 +573,20 @@ async fn check(resp: Response) -> Result<Response> {
 }
 
 async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T> {
-    resp.json().await.map_err(|e| Error::Decode(e.to_string()))
+    serde_json::from_slice(&body(resp).await?).map_err(|e| Error::Decode(e.to_string()))
+}
+
+/// All of an answer, up to [`ANSWER_BYTES`]: a bot doesn't run out of memory over a server that
+/// never stops.
+async fn body(mut resp: Response) -> Result<Vec<u8>> {
+    let mut all = Vec::new();
+    while let Some(part) = resp.chunk().await.map_err(network)? {
+        if all.len() + part.len() > ANSWER_BYTES {
+            return Err(Error::Decode("an answer without an end".into()));
+        }
+        all.extend_from_slice(&part);
+    }
+    Ok(all)
 }
 
 /// A transport error, without the URL (it holds ids, not secrets, but stays short).
@@ -620,5 +653,34 @@ mod tests {
             .answer(InteractionId::new(), past, &BotAnswerRequest::default())
             .await;
         assert!(matches!(r, Err(Error::Expired)), "{r:?}");
+    }
+
+    /// A server that answers one request with this many bytes of JSON.
+    async fn answers(status: &'static str, bytes: usize) -> Client {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut to, _) = listener.accept().await.unwrap();
+            let _ = to.read(&mut [0; 4096]).await;
+            let head = format!("HTTP/1.1 {status}\r\nconnection: close\r\n\r\n");
+            let _ = to.write_all(head.as_bytes()).await;
+            let json = format!("{{\"members\": []{}}}", " ".repeat(bytes));
+            let _ = to.write_all(json.as_bytes()).await;
+        });
+        client(&server)
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_an_end_isnt_kept() {
+        let members = answers("200 OK", 1024).await.members().await;
+        assert!(members.unwrap().is_empty());
+        let members = answers("200 OK", ANSWER_BYTES).await.members().await;
+        assert!(matches!(members, Err(Error::Decode(_))), "{members:?}");
+        let members = answers("503 Busy", ANSWER_BYTES).await.members().await;
+        assert!(
+            matches!(members, Err(Error::Api { status: 503, .. })),
+            "{members:?}"
+        );
     }
 }

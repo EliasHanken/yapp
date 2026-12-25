@@ -1,7 +1,7 @@
 //! Typed HTTP calls to a YAPP server.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::error::{ClientError, UploadKind};
@@ -196,6 +196,34 @@ pub(crate) struct Http {
     pub(crate) tls: Arc<rustls::ClientConfig>,
     /// What this app tells the server it speaks.
     features: Arc<[&'static str]>,
+    settings: Settings,
+}
+
+/// What every client of ours is made with.
+#[derive(Clone)]
+struct Settings {
+    timeout: Duration,
+    user_agent: String,
+    headers: reqwest::header::HeaderMap,
+    tls: Arc<rustls::ClientConfig>,
+}
+
+impl Settings {
+    fn client(&self) -> Result<reqwest::Client, ClientError> {
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(rustls::ClientConfig::clone(&self.tls))
+            .user_agent(self.user_agent.as_str())
+            .default_headers(self.headers.clone())
+            .timeout(self.timeout)
+            .connect_timeout(self.timeout)
+            // Never route bearer tokens through an environment proxy or follow redirects.
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            // Never fall back to a default client: it would drop the TLS configuration and
+            // the no-proxy and no-redirect guarantees above.
+            .map_err(|e| ClientError::Tls(e.to_string()))
+    }
 }
 
 pub(crate) fn http_client(
@@ -212,23 +240,17 @@ pub(crate) fn http_client(
     if let Ok(named) = reqwest::header::HeaderValue::from_str(&features.join(", ")) {
         headers.insert(FEATURES_HEADER, named);
     }
-    let client = reqwest::Client::builder()
-        .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls))
-        .user_agent(user_agent)
-        .default_headers(headers)
-        .timeout(timeout)
-        .connect_timeout(timeout)
-        // Never route bearer tokens through an environment proxy or follow redirects.
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        // Never fall back to a default client: it would drop the TLS configuration and
-        // the no-proxy and no-redirect guarantees above.
-        .map_err(|e| ClientError::Tls(e.to_string()))?;
+    let settings = Settings {
+        timeout,
+        user_agent: user_agent.to_owned(),
+        headers,
+        tls: tls.clone(),
+    };
     Ok(Http {
-        client,
+        client: settings.client()?,
         tls,
         features: features.into(),
+        settings,
     })
 }
 
@@ -408,20 +430,39 @@ fn join(base: &Url, path: &str) -> Url {
 /// [`Door::change`], which is shut while someone tries out a role
 /// ([`crate::trying_out`]). So a request added later can't get past it.
 struct Door {
-    client: reqwest::Client,
+    client: RwLock<reqwest::Client>,
+    settings: Settings,
     trying_out: Arc<TryingOut>,
 }
 
 impl Door {
+    fn client(&self) -> reqwest::Client {
+        self.client
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Requests from here on open connections of their own. Those under way go on over
+    /// theirs, which close once they're done.
+    fn leave_the_kept(&self) {
+        match self.settings.client() {
+            Ok(client) => {
+                *self.client.write().unwrap_or_else(PoisonError::into_inner) = client;
+            }
+            Err(e) => tracing::warn!(error = %e, "going on with the connections there are"),
+        }
+    }
+
     fn get(&self, url: Url) -> RequestBuilder {
-        self.client.get(url)
+        self.client().get(url)
     }
 
     fn change(&self, method: Method, url: Url) -> Result<RequestBuilder, ApiError> {
         if self.trying_out.is_on() && !trying_out::goes_anyway(&method, url.path()) {
             return Err(ApiError::TryingOut);
         }
-        Ok(self.client.request(method, url))
+        Ok(self.client().request(method, url))
     }
 
     /// Say that something of yours in a call goes on. It's captured and sent already, and
@@ -429,7 +470,7 @@ impl Door {
     /// wouldn't see that it's on, and the server takes out whoever sends a camera it
     /// doesn't know of.
     fn say_on(&self, url: Url) -> RequestBuilder {
-        self.client.put(url)
+        self.client().put(url)
     }
 }
 
@@ -446,7 +487,8 @@ impl Api {
     pub(crate) fn new(http: Http, base: Url, token: Token) -> Self {
         Self {
             http: Door {
-                client: http.client,
+                client: RwLock::new(http.client),
+                settings: http.settings,
                 trying_out: Arc::default(),
             },
             tls: http.tls,
@@ -468,6 +510,12 @@ impl Api {
     /// The role you're trying out, if you are.
     pub(crate) fn trying_out(&self) -> &TryingOut {
         &self.http.trying_out
+    }
+
+    /// The way to the server was lost, and the connections kept for requests may have gone the
+    /// same way without a word: each would hold up a request until its time is up.
+    pub(crate) fn way_was_lost(&self) {
+        self.http.leave_the_kept();
     }
 
     /// For the gateway's WebSocket: the same trust as requests.
@@ -2085,6 +2133,8 @@ impl Api {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use super::*;
 
     #[tokio::test]
@@ -2098,5 +2148,58 @@ mod tests {
             panic!("not a transport error")
         };
         assert!(why.contains("refused"), "{why}");
+    }
+
+    /// Answers each request with the number of its connection, those that ask for `/slow` once
+    /// `slow` is said.
+    async fn numbered(slow: Arc<tokio::sync::Notify>) -> Url {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut number = 0;
+            loop {
+                number += 1;
+                let (mut connection, _) = listener.accept().await.unwrap();
+                let slow = slow.clone();
+                tokio::spawn(async move {
+                    let mut asked = [0; 4096];
+                    while let Ok(1..) = connection.read(&mut asked).await {
+                        if asked.starts_with(b"POST /slow") {
+                            slow.notified().await;
+                        }
+                        let answer =
+                            format!("HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\n{number}");
+                        connection.write_all(answer.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        Url::parse(&url).unwrap()
+    }
+
+    #[tokio::test]
+    async fn once_the_way_was_lost_requests_go_anew_and_one_under_way_goes_on() {
+        let slow = Arc::new(tokio::sync::Notify::new());
+        let server = numbered(slow.clone()).await;
+        let http = http_client(Duration::from_secs(5), "YAPP test", &[], &[]).unwrap();
+        let api = Api::new(http, server.clone(), Token::new("token".into()));
+        let get = async || {
+            let answer = api.http.get(join(&server, "/")).send().await.unwrap();
+            answer.text().await.unwrap()
+        };
+        assert_eq!([get().await, get().await], ["1", "1"], "kept for the next");
+
+        let upload = api.http.change(Method::POST, join(&server, "/slow"));
+        let upload = tokio::spawn(upload.unwrap().body("a file").send());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        api.way_was_lost();
+        assert_eq!(
+            [get().await, get().await],
+            ["2", "2"],
+            "a new one, and kept"
+        );
+        slow.notify_one();
+        let answer = upload.await.unwrap().unwrap().text().await.unwrap();
+        assert_eq!(answer, "1", "sent once, where it began");
     }
 }

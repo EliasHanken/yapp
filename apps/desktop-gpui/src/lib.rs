@@ -146,6 +146,7 @@ mod offline_banner;
 mod one_at_a_time;
 mod paged;
 mod palette;
+mod panel_helper;
 mod panels;
 mod passkey_added;
 mod peace;
@@ -236,6 +237,7 @@ mod unsent;
 mod update_notice;
 mod updates;
 mod user_card;
+mod video_message;
 mod views;
 mod voice;
 mod voice_host;
@@ -265,6 +267,10 @@ pub(crate) const HAS_DEVICES: bool = !cfg!(any(test, feature = "drawing-bench"))
 
 /// The app, from its start to its end.
 pub fn run() {
+    // Before anything a second YAPP could disturb: the log, crash reports, the one that runs.
+    if video_message::decoder::decoded() {
+        return;
+    }
     logs::start("warn");
     // First, so a crash anywhere after is reported (beta slice 8).
     let _crash_handler = crash::start();
@@ -282,6 +288,7 @@ pub fn run() {
     // Before signing in fills the data folder: is this a first install?
     if let bridge::Source::Live { servers } = &source {
         whats_new::at_launch(servers.data_dir());
+        video_message::decoder::sweep();
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -353,6 +360,7 @@ pub fn run() {
         play::install(cx);
         if let bridge::Source::Live { servers } = &source {
             games::install(servers.data_dir().to_owned(), cx);
+            panel_helper::install(servers.data_dir().to_owned(), cx);
         }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
         let opening = cx.open_window(

@@ -13,7 +13,7 @@
 mod capture;
 mod choices;
 #[cfg(target_os = "windows")]
-mod media_foundation;
+pub(crate) mod media_foundation;
 mod pictures;
 
 #[cfg(target_os = "windows")]

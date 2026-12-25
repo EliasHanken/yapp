@@ -1,0 +1,517 @@
+{
+  "$defs": {
+    "block": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/heading"
+        },
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "$ref": "#/$defs/rows"
+        },
+        {
+          "$ref": "#/$defs/list"
+        },
+        {
+          "$ref": "#/$defs/key_value"
+        },
+        {
+          "$ref": "#/$defs/progress"
+        },
+        {
+          "$ref": "#/$defs/time"
+        },
+        {
+          "$ref": "#/$defs/people"
+        },
+        {
+          "$ref": "#/$defs/channel"
+        },
+        {
+          "$ref": "#/$defs/button"
+        },
+        {
+          "$ref": "#/$defs/divider"
+        }
+      ]
+    },
+    "block_in_list": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/heading"
+        },
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "$ref": "#/$defs/list"
+        },
+        {
+          "$ref": "#/$defs/key_value"
+        },
+        {
+          "$ref": "#/$defs/progress"
+        },
+        {
+          "$ref": "#/$defs/time"
+        },
+        {
+          "$ref": "#/$defs/people"
+        },
+        {
+          "$ref": "#/$defs/channel"
+        },
+        {
+          "$ref": "#/$defs/button"
+        },
+        {
+          "$ref": "#/$defs/divider"
+        }
+      ]
+    },
+    "button": {
+      "additionalProperties": false,
+      "description": "A button. You're told who pressed it.",
+      "properties": {
+        "custom_id": {
+          "description": "Your own name for the button. You get it back when someone presses.",
+          "pattern": "^[!-~]{1,100}$",
+          "type": "string"
+        },
+        "label": {
+          "description": "What it says.",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "style": {
+          "description": "How it looks. Primary stands out, danger is for what can't be undone.",
+          "enum": [
+            "primary",
+            "secondary",
+            "danger"
+          ]
+        },
+        "type": {
+          "const": "button"
+        }
+      },
+      "required": [
+        "type",
+        "custom_id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "channel": {
+      "additionalProperties": false,
+      "description": "A way into a channel, for those who can see it.",
+      "properties": {
+        "id": {
+          "description": "Where it goes.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "type": {
+          "const": "channel"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "type": "object"
+    },
+    "divider": {
+      "additionalProperties": false,
+      "description": "A line between parts.",
+      "properties": {
+        "type": {
+          "const": "divider"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "heading": {
+      "additionalProperties": false,
+      "description": "A short title for what follows.",
+      "properties": {
+        "text": {
+          "description": "The title.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "heading"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "type": "object"
+    },
+    "key_value": {
+      "additionalProperties": false,
+      "description": "Names and their values, two columns.",
+      "properties": {
+        "rows": {
+          "description": "The names and values, from the top.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "description": "What it is.",
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {
+                "description": "What it's like now.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "key_value"
+        }
+      },
+      "required": [
+        "type",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "list": {
+      "additionalProperties": false,
+      "description": "Blocks one under another, further in. A list may hold one more list.",
+      "properties": {
+        "items": {
+          "description": "The blocks in it.",
+          "items": {
+            "$ref": "#/$defs/block_in_list"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "list"
+        }
+      },
+      "required": [
+        "type",
+        "items"
+      ],
+      "type": "object"
+    },
+    "people": {
+      "additionalProperties": false,
+      "description": "Pictures and names. Nobody is notified.",
+      "properties": {
+        "ids": {
+          "description": "Their ids, in the order to show them.",
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "label": {
+          "description": "Who they are.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "people"
+        }
+      },
+      "required": [
+        "type",
+        "ids"
+      ],
+      "type": "object"
+    },
+    "progress": {
+      "additionalProperties": false,
+      "description": "How far along something is.",
+      "properties": {
+        "label": {
+          "description": "What it counts.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "max": {
+          "description": "How far it goes.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress"
+        },
+        "value": {
+          "description": "How far it is, not over max.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "value",
+        "max"
+      ],
+      "type": "object"
+    },
+    "rows": {
+      "additionalProperties": false,
+      "description": "People, things or tasks one under another, in columns that line up.",
+      "properties": {
+        "rows": {
+          "description": "The rows, from the top.",
+          "items": {
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "required": [
+                  "title"
+                ]
+              },
+              {
+                "required": [
+                  "person"
+                ]
+              }
+            ],
+            "properties": {
+              "at": {
+                "description": "A moment, told in each reader's own zone. The value if there's none, else under it.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "bar": {
+                "description": "How full it is. You decide what full means.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "button": {
+                "additionalProperties": false,
+                "description": "One button, at the row's end.",
+                "properties": {
+                  "custom_id": {
+                    "description": "Your own name for the button. You get it back when someone presses.",
+                    "pattern": "^[!-~]{1,100}$",
+                    "type": "string"
+                  },
+                  "label": {
+                    "description": "What it says.",
+                    "maxLength": 40,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "on": {
+                    "description": "The people it's on for: they see it pressed in.",
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "style": {
+                    "description": "How it looks. Primary stands out, danger is for what can't be undone.",
+                    "enum": [
+                      "primary",
+                      "secondary",
+                      "danger"
+                    ]
+                  }
+                },
+                "required": [
+                  "custom_id",
+                  "label"
+                ],
+                "type": "object"
+              },
+              "icon": {
+                "description": "A small picture.",
+                "enum": [
+                  "person",
+                  "people",
+                  "clock",
+                  "calendar",
+                  "place",
+                  "home",
+                  "car",
+                  "food",
+                  "game",
+                  "trophy",
+                  "music",
+                  "book",
+                  "computer",
+                  "tool",
+                  "money",
+                  "star"
+                ]
+              },
+              "id": {
+                "description": "Your own name for the row, used once on the page. A press says which row it was.",
+                "pattern": "^[!-~]{1,100}$",
+                "type": "string"
+              },
+              "lead": {
+                "description": "A place or a day, before everything: 1, Fri.",
+                "maxLength": 4,
+                "minLength": 1,
+                "type": "string"
+              },
+              "note": {
+                "description": "Smaller, under the title.",
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "person": {
+                "description": "Their picture, and their name if there's no title.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": {
+                "description": "What the row is about. A row needs this or a person.",
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "tone": {
+                "description": "How it's doing: a shape and a colour. Unsure is for when you don't know.",
+                "enum": [
+                  "good",
+                  "busy",
+                  "warning",
+                  "bad",
+                  "off",
+                  "unsure"
+                ]
+              },
+              "value": {
+                "description": "On the right: 14, Down.",
+                "maxLength": 24,
+                "minLength": 1,
+                "type": "string"
+              },
+              "value_note": {
+                "description": "Smaller, under the value.",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "rows"
+        }
+      },
+      "required": [
+        "type",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "text": {
+      "additionalProperties": false,
+      "description": "A paragraph. It may have line breaks.",
+      "properties": {
+        "text": {
+          "description": "The words.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "text"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "type": "object"
+    },
+    "time": {
+      "additionalProperties": false,
+      "description": "A moment, told in each reader's own zone, and how far off it is.",
+      "properties": {
+        "at": {
+          "description": "The moment.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "label": {
+          "description": "What happens then.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "time"
+        }
+      },
+      "required": [
+        "type",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "content": {
+      "description": "The page's blocks, from the top.",
+      "items": {
+        "$ref": "#/$defs/block"
+      },
+      "type": "array"
+    },
+    "fresh_for": {
+      "description": "For how many seconds this page holds. After that it's shown as quiet.",
+      "maximum": 604800,
+      "minimum": 60,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "content"
+  ],
+  "title": "A panel's page in YAPP",
+  "type": "object"
+}

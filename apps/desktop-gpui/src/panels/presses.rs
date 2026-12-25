@@ -15,7 +15,7 @@ use crate::app_widgets::BotPress;
 use crate::escape::{Layer, topmost};
 use crate::shell::Shell;
 
-/// For how long after a press a changed page is taken to be its doing: then it's fetched at
+/// For how long after a press, and after its answer, a changed page is taken to be its doing: then it's fetched at
 /// once.
 pub(super) const A_PRESS_COUNTS: Duration = Duration::from_secs(10);
 /// How long someone waits on the panel for the message that answers them.
@@ -32,6 +32,7 @@ pub(super) struct Pressing {
 /// Your last press on the open panel.
 pub(super) struct Press {
     button: WidgetButton,
+    /// Since when; once it's answered, since then.
     at: Instant,
     answered: bool,
 }
@@ -131,10 +132,10 @@ impl Shell {
             at: Instant::now(),
             answered: false,
         });
-        self.redraw_when_interactions_change(cx);
         cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or(Err(ClientError::Closed));
             let _ = this.update(cx, |this, cx| {
+                this.redraw_when_interactions_change(cx);
                 if let Err(e) = result {
                     this.press_refused(&e, cx);
                 }
@@ -170,7 +171,7 @@ impl Shell {
             && !press.answered
             && self.client.interaction(&target).is_none()
         {
-            press.answered = true;
+            (press.answered, press.at) = (true, Instant::now());
             self.ask_for_page(false, cx);
         }
     }

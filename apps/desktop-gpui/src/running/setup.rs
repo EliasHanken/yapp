@@ -4,7 +4,7 @@
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
 
 use yapp_client_core::role_rules;
-use yapp_domain::Power;
+use yapp_domain::{ChannelId, InstallationId, Power};
 use yapp_protocol::http::MemberDto;
 
 use super::apps::{AppsEvent, AppsPage};
@@ -70,10 +70,17 @@ impl RunPanel {
             page
         });
         keep(&mut self.setup.apps, is_yours(RunPage::Apps), || {
-            let page = cx.new(|_| AppsPage::new(rt.clone(), client.clone(), theme, ws.clone()));
-            cx.subscribe(&page, |_, _, event, cx| match event {
+            let page =
+                cx.new(|cx| AppsPage::new(rt.clone(), client.clone(), theme, ws.clone(), cx));
+            // The header follows the page open inside it.
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&page, |this, _, event, cx| match event {
                 AppsEvent::Confirm(c) => cx.emit(RunEvent::Confirm(c.clone())),
                 AppsEvent::Changed => cx.emit(RunEvent::AppsChanged),
+                AppsEvent::Opened => this.frame.inner.opened(),
+                AppsEvent::OpenPanel(channel, key) => {
+                    cx.emit(RunEvent::OpenPanel(*channel, key.clone()))
+                }
             })
             .detach();
             page
@@ -191,7 +198,7 @@ impl RunPanel {
         }
         // A secret made there isn't kept behind another page.
         if left == RunPage::Apps && page != left {
-            (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.forget_handover(cx)));
+            (setup.apps.iter()).for_each(|p| p.update(cx, |p, cx| p.left(cx)));
         }
         if left == RunPage::Webhooks && page != left {
             (setup.webhooks.iter()).for_each(|p| p.update(cx, |p, cx| p.forget_shown(cx)));
@@ -224,6 +231,34 @@ impl RunPanel {
         };
         apps.update(cx, |a, cx| a.point_at(bot, cx));
         crate::paged::Paged::select_tab(self, RunPage::Apps, cx);
+    }
+
+    /// The Apps page, on making a panel of your own for `channel`.
+    pub(crate) fn make_a_panel(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.in_apps(cx, |apps, cx| apps.make(Some(channel), cx));
+    }
+
+    /// The Apps page, on how to start the app you made, called `name`.
+    pub(crate) fn start_an_app(
+        &mut self,
+        installation: InstallationId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_apps(cx, |apps, cx| apps.start(installation, name, cx));
+    }
+
+    /// Nothing changes for someone who doesn't manage apps here.
+    fn in_apps(
+        &mut self,
+        cx: &mut Context<Self>,
+        show: impl FnOnce(&mut AppsPage, &mut Context<AppsPage>),
+    ) {
+        let Some(apps) = self.setup.apps.clone() else {
+            return;
+        };
+        crate::paged::Paged::select_tab(self, RunPage::Apps, cx);
+        apps.update(cx, show);
     }
 
     /// The view that is all of `page`, if one is.

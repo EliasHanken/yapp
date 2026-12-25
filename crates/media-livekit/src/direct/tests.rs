@@ -26,8 +26,9 @@ use crate::gate::Gated;
 use crate::headless::{self, Headless, Pace, SAMPLE_RATE};
 use wire::Wire;
 
-/// How long anything may take on a busy machine.
-const T: Duration = Duration::from_secs(20);
+/// How long anything may take. A change of ways waits for a steady connection, and beside
+/// tests that keep every core busy (the noise models') there may be none until they're done.
+const T: Duration = Duration::from_secs(90);
 /// Louder than this is the tone, which is at 8000: not noise, nor the start of a fade.
 const LOUD: u16 = 1_000;
 const TRY: DirectTry = DirectTry(1);
@@ -716,22 +717,25 @@ async fn the_voice_goes_out_as_it_does_through_the_media_server() {
     let path = call.ada.lock().current.as_ref().unwrap().path.clone();
     let sent = || async {
         let stats = path.stats().await;
-        let bytes = stats.iter().find_map(|s| match s {
-            RtcStats::OutboundRtp(out) => Some(out.sent.bytes_sent),
+        let sent = stats.iter().find_map(|s| match s {
+            RtcStats::OutboundRtp(out) => Some((out.sent.bytes_sent, out.sent.packets_sent)),
             _ => None,
         });
-        bytes.unwrap()
+        sent.unwrap()
     };
     let kilobits = |bytes: u64, over: Duration| bytes as f64 * 8.0 / 1_000.0 / over.as_secs_f64();
     let before = sent().await;
-    let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let talking = kilobits(sent().await - before, from.elapsed());
+    let after = sent().await;
+    // For each second of sound, not of the clock: on a busy machine she says less in two.
+    let packets = u32::try_from(after.1 - before.1).unwrap();
+    assert!(packets > 10, "{packets}");
+    let talking = kilobits(after.0 - before.0, Duration::from_millis(20) * packets);
     call.ada.send(false);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (before, from) = (sent().await, Instant::now());
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let muted = kilobits(sent().await - before, from.elapsed());
+    let muted = kilobits(sent().await.0 - before.0, from.elapsed());
     eprintln!("direct: {talking:.0} kbit/s talking, {muted:.0} muted");
     // Each packet twice (RED: the stats only name the Opus inside it), at 64 at most.
     assert!((100.0..=140.0).contains(&talking), "{talking}");

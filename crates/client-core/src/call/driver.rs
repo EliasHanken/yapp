@@ -29,12 +29,12 @@ use super::camera::{RecentSpeakers, TileSize};
 use super::person_volume::PersonVolumes;
 use super::speaking::Speaking;
 use super::{
-    BoxFuture, Call, CallCommand, CallControls, CallEngine, CallError, CallEvent, CallEvents,
-    CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection, HeardSpeaker, MediaPass,
-    MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize, ScreenShare, SelfView,
-    ShareAsk, ShareError, ShareFrames, ShareSoundState, ShareStarted, ShareStop, ShareTarget,
-    ShareVolume, SoundRoute, SoundToPlay, Speaker, delay, devices, effects, even_voices,
-    microphone, noise, person_volume, share, share_volume, stats, terminals,
+    BoxFuture, Call, CallCommand, CallContact, CallControls, CallEngine, CallError, CallEvent,
+    CallEvents, CallPath, CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection,
+    HeardSpeaker, MediaPass, MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize,
+    ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareSoundState, ShareStarted,
+    ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker, delay, devices, effects,
+    even_voices, microphone, noise, person_volume, share, share_volume, stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -92,6 +92,8 @@ struct Live {
     switching: Option<Switching>,
     /// Samples how the call is doing; goes with it.
     sampler: stats::Sampler,
+    /// The engine says it's connecting again.
+    reconnecting: bool,
     /// Reports your round trip to the server; goes with it.
     reporter: delay::Reporter,
     /// The others speaking in it, as the engine last said: it says so only as that changes.
@@ -431,8 +433,9 @@ impl Driver {
                             continue;
                         }
                         FromCall::Sample(stats::Sampling::Done(sample)) => {
-                            stats::sampled(&self.sh, *sample);
                             if let Some(live) = self.live.as_mut() {
+                                stats::sampled(&self.sh, &mut live.sampler, *sample);
+                                show_line(&self.sh, live);
                                 delay::sampled(&self.sh, &mut live.reporter);
                             }
                             continue;
@@ -514,13 +517,18 @@ impl Driver {
                         }
                         Some(CallEvent::Reconnecting) => {
                             terminals::line_is(&self.sh, None);
-                            set_state(&self.sh, CallState::Reconnecting);
+                            if let Some(live) = self.live.as_mut() {
+                                live.reconnecting = true;
+                                show_line(&self.sh, live);
+                            }
                         }
                         Some(CallEvent::Reconnected) => {
-                            if let Some(live) = &self.live {
+                            if let Some(live) = self.live.as_mut() {
                                 terminals::line_is(&self.sh, live.call.packets());
+                                live.reconnecting = false;
+                                live.sampler.connected_anew();
+                                show_line(&self.sh, live);
                             }
-                            set_state(&self.sh, CallState::Connected);
                         }
                         Some(CallEvent::Packet { from, packet }) => {
                             terminals::received(&self.sh, &from, &packet);
@@ -1025,6 +1033,7 @@ async fn connect(
                 asked: devices,
                 switching: None,
                 sampler: stats::Sampler::new(),
+                reconnecting: false,
                 reporter: delay::Reporter::new(),
                 heard: Vec::new(),
                 speaking: Speaking::default(),
@@ -1229,6 +1238,27 @@ fn controls(sh: &Shared) -> CallControls {
         noise_suppression: noise::chosen(sh),
         even_voices: even_voices::chosen(sh),
     }
+}
+
+/// Says whether the call that's up is connected. What comes over it knows first: the engine
+/// notices that nothing does after some ten seconds, and is sure that it's all back three
+/// seconds after everyone is heard again. The microphone doesn't go by this.
+fn show_line(sh: &Shared, live: &Live) {
+    // A voice that comes straight from the other person says nothing of the way to the server.
+    let direct = || {
+        let path = sh.calls.stats().and_then(|stats| stats.path);
+        matches!(path, Some(CallPath::Direct { .. }))
+    };
+    let connected = match live.sampler.contact() {
+        CallContact::Alive => !(live.reconnecting && direct()),
+        CallContact::Dead => false,
+        CallContact::Unknown => !live.reconnecting,
+    };
+    let state = match connected {
+        true => CallState::Connected,
+        false => CallState::Reconnecting,
+    };
+    set_state(sh, state);
 }
 
 fn set_state(sh: &Shared, state: CallState) {

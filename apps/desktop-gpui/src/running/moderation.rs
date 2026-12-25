@@ -558,6 +558,7 @@ pub fn describe(entry: &AuditEntryDto) -> String {
         AuditAction::AppDisabled => format!("{actor} disabled {target}"),
         AuditAction::AppEnabled => format!("{actor} enabled {target}"),
         AuditAction::AppTokenRotated => format!("{actor} gave {target} a new token"),
+        AuditAction::AppLinked => format!("{actor} linked {target} to a computer"),
         AuditAction::AppUninstalled => format!("{actor} uninstalled {target}"),
         AuditAction::AppKilled => format!("{actor} switched {target} off on this server"),
         AuditAction::AppUnkilled => format!("{actor} let {target} run on this server again"),
@@ -741,6 +742,10 @@ mod tests {
             (
                 entry(AppTokenRotated, Some("Poll"), "Poll"),
                 "Alice gave Poll a new token",
+            ),
+            (
+                entry(AppLinked, Some("Poll"), "Poll"),
+                "Alice linked Poll to a computer",
             ),
             (
                 entry(AppKilled, Some("Poll"), "com.example.poll"),

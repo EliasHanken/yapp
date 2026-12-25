@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::apps::http as apps;
+use crate::apps::making::http as making;
 use crate::apps::official;
 use crate::auth::{LoginBackoff, LoginLimiter};
 use crate::client_addr::ClientKey;
@@ -219,6 +220,8 @@ pub struct Config {
     pub mcp_calls_per_person: (usize, Duration),
     /// The daily caps, counted from the activity table so a restart doesn't reset them.
     pub mcp_daily: crate::mcp::DailyCaps,
+    /// Link codes tried from one address, right or wrong ([`crate::apps::making`]).
+    pub link_codes_per_ip: (usize, Duration),
     /// Test events (`app.ping`) one person may send one app (Connect slice 2).
     pub test_events_per_caller: (usize, Duration),
     /// YAPP's own bots: whether they're on, and where their process finds its key.
@@ -319,6 +322,7 @@ impl Default for Config {
             mcp_calls_per_token: (30, Duration::from_secs(60)),
             mcp_calls_per_person: (60, Duration::from_secs(60)),
             mcp_daily: crate::mcp::DailyCaps::default(),
+            link_codes_per_ip: (10, Duration::from_secs(10 * 60)),
             test_events_per_caller: (10, Duration::from_secs(60)),
             official_bots: Default::default(),
             app_log_api_errors: (30, Duration::from_secs(60)),
@@ -431,6 +435,8 @@ pub struct AppState {
     /// Requests to `/v1/mcp`, per token and per person.
     pub mcp_token_limiter: Arc<LoginLimiter>,
     pub mcp_person_limiter: Arc<LoginLimiter>,
+    /// Link codes tried ([`Config::link_codes_per_ip`]).
+    pub link_code_limiter: Arc<LoginLimiter>,
     /// Test events per app and caller ([`Config::test_events_per_caller`]).
     pub test_event_limiter: Arc<LoginLimiter>,
     /// Bot API refusals logged per installation ([`Config::app_log_api_errors`]).
@@ -577,6 +583,10 @@ impl AppState {
             mcp_person_limiter: Arc::new(LoginLimiter::new(
                 config.mcp_calls_per_person.0,
                 config.mcp_calls_per_person.1,
+            )),
+            link_code_limiter: Arc::new(LoginLimiter::new(
+                config.link_codes_per_ip.0,
+                config.link_codes_per_ip.1,
             )),
             test_event_limiter: Arc::new(LoginLimiter::new(
                 config.test_events_per_caller.0,
@@ -1082,6 +1092,13 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/installations/{id}/enable", post(apps::enable))
         .route("/v1/installations/{id}/token", post(apps::rotate_token))
         .route("/v1/installations/{id}/test-event", post(apps::test_event))
+        .route(
+            "/v1/installations/{id}/link",
+            get(making::link).post(making::new_code),
+        )
+        .route("/v1/installations/{id}/writes", post(making::let_write))
+        .route("/v1/channels/{id}/panels/make", post(making::make))
+        .route("/v1/app-links", post(making::trade))
         .route("/v1/channels/{id}/widgets", get(apps::channel_widgets))
         .route(
             "/v1/channels/{id}/panels",

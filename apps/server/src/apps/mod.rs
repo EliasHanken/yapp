@@ -22,6 +22,7 @@ pub mod installs;
 pub mod interactions;
 pub mod limits;
 pub mod live;
+pub mod making;
 pub mod official;
 pub mod outbox;
 pub mod panels;

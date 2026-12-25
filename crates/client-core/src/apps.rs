@@ -194,7 +194,7 @@ fn path_segment(s: &str) -> String {
         .collect()
 }
 
-async fn decode<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
+pub(crate) async fn decode<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
     Ok(resp
         .json()
         .await

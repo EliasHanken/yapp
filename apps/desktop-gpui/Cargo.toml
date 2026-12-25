@@ -30,6 +30,8 @@ required-features = ["drawing-bench"]
 # docs/benchmarks/notes/gpui.md for the provenance check; gpui-pre was rejected).
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+# The guide that people give their own AI.
+yapp-app-content = { path = "../../crates/app-content" }
 # Reads a manifest an admin picks or pastes on the Apps settings page, to review it.
 yapp-app-manifest = { path = "../../crates/app-manifest" }
 yapp-box-game = { path = "../../crates/box-game" }
@@ -38,6 +40,7 @@ yapp-crash = { path = "../../crates/crash", features = ["native"] }
 yapp-domain = { path = "../../crates/domain" }
 # The quick capture shortcut, which works in any app.
 yapp-global-keys = { path = "../../crates/global-keys" }
+yapp-helper-program = { path = "../../crates/helper-program" }
 yapp-marks = { path = "../../crates/marks" }
 yapp-media-livekit = { path = "../../crates/media-livekit" }
 yapp-picture-size = { path = "../../crates/picture-size" }

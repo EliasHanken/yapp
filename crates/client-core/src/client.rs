@@ -1039,6 +1039,7 @@ impl ClientHandle {
             server_soundboard: Default::default(),
             server_games: Default::default(),
             server_panels: Default::default(),
+            server_makes_apps: Default::default(),
             dm_requests: Default::default(),
             server_friends: Default::default(),
             server_direct_calls: Default::default(),
@@ -1445,6 +1446,17 @@ impl ClientHandle {
     pub async fn attachment_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
         let what = UploadKind::File;
         self.attachment_file_within(file, what, None).await
+    }
+
+    /// [`Self::attachment_file`] for a video that's to be played. No server that checked it
+    /// says so of a larger one: that isn't worth downloading, and one that turns out to be
+    /// is given up on the way.
+    pub async fn video_file(&self, file: &AttachmentDto) -> Result<PathBuf> {
+        let (what, max_bytes) = (UploadKind::File, Some(yapp_protocol::videos::MAX_BYTES));
+        if max_bytes.is_some_and(|max| file.size > max) {
+            return Err(ClientError::FileTooLarge { what, max_bytes });
+        }
+        self.attachment_file_within(file, what, max_bytes).await
     }
 
     /// [`Self::attachment_file`], refused as too large a `what` if it's longer than

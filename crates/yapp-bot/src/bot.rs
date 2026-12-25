@@ -20,7 +20,9 @@
 //!
 //! Events arrive at least once, so [`Bot::dispatch`] runs each `delivery_id` once
 //! (remembered for ten minutes) and forgets it again if its handler fails, so the
-//! server's retry runs it. An interaction nothing handles is answered privately with a
+//! server's retry runs it. A handler that takes more than two seconds to answer an
+//! interaction goes on by itself, with two minutes from the use: see [`crate::interaction`].
+//! An interaction nothing handles is answered privately with a
 //! short notice, so the person isn't left waiting for nothing.
 
 use std::collections::HashMap;
@@ -43,7 +45,7 @@ use crate::panel::keeper::{Keeper, NOT_KEPT};
 use crate::panel::{Bell, Panel};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
-type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type InteractionHandler = Arc<dyn Fn(Interaction) -> BoxFuture + Send + Sync>;
 type EventHandler = Arc<dyn Fn(Client, EventEnvelope) -> BoxFuture + Send + Sync>;
 
@@ -55,6 +57,7 @@ pub struct Bot {
     client: Client,
     commands: HashMap<String, InteractionHandler>,
     buttons: HashMap<String, InteractionHandler>,
+    other_buttons: Option<InteractionHandler>,
     selects: HashMap<String, InteractionHandler>,
     events: Option<EventHandler>,
     panels: Vec<Panel>,
@@ -82,6 +85,7 @@ impl Bot {
             client,
             commands: HashMap::new(),
             buttons: HashMap::new(),
+            other_buttons: None,
             selects: HashMap::new(),
             events: None,
             panels: Vec::new(),
@@ -109,6 +113,17 @@ impl Bot {
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
         self.buttons.insert(route.to_owned(), boxed(handler));
+        self
+    }
+
+    /// Handle every button no [`Self::button`] takes: for a bot that only learns what buttons
+    /// there are while it runs.
+    pub fn other_buttons<F, Fut>(mut self, handler: F) -> Bot
+    where
+        F: Fn(Interaction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.other_buttons = Some(boxed(handler));
         self
     }
 
@@ -228,7 +243,8 @@ impl Bot {
             InteractionAction::Command { name, .. } => self.commands.get(name),
             InteractionAction::Button { custom_id, .. }
             | InteractionAction::WidgetButton { custom_id, .. } => {
-                self.buttons.get(split_custom_id(custom_id).0)
+                let known = self.buttons.get(split_custom_id(custom_id).0);
+                known.or(self.other_buttons.as_ref())
             }
             InteractionAction::Select { custom_id, .. } => {
                 self.selects.get(split_custom_id(custom_id).0)
@@ -241,7 +257,9 @@ impl Bot {
                 let Event::Interaction(data) = event.event else {
                     unreachable!("matched above")
                 };
-                handler(Interaction::new(data, self.client.clone())).await?;
+                let handler = Arc::clone(handler);
+                let i = Interaction::new(data, self.client.clone());
+                crate::later::run(move |i| handler(i), i).await?;
                 Ok(Dispatched::Handled)
             }
             None if self.events.is_some() => self.fallback(event).await,

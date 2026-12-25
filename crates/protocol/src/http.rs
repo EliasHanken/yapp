@@ -868,6 +868,10 @@ pub struct AttachmentDto {
     /// which the server checked: played in place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::voice_messages::VoiceDto>,
+    /// Present only on a video that plays in the message (`videos.v1`, [`crate::videos`]),
+    /// as the server read it from the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<crate::videos::VideoDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1381,8 +1385,9 @@ pub enum ErrorCode {
     /// A bot's page for its panel can't be shown (`panels.v1`): `problems` says where, what
     /// and what to change. `400`.
     InvalidPage,
-    /// A bot's answer for the channel to a press on its widget or panel, by someone who may
-    /// look there but not use commands. Answer them alone (`ephemeral`). `403`.
+    /// A bot's answer for the channel to someone who may not start things there: a press on
+    /// its widget or panel by someone who may look but not use commands, or whoever used it
+    /// was timed out or left since. Answer them alone (`ephemeral`). `403`.
     PrivateOnly,
     /// Forward compatibility: codes added by newer servers.
     #[serde(other)]
@@ -1426,6 +1431,8 @@ pub enum AuditAction {
     AppEnabled,
     /// The bot's token was replaced. The token itself is never recorded.
     AppTokenRotated,
+    /// The bot's maker linked a computer to it, which has a new token ([`crate::making`]).
+    AppLinked,
     AppUninstalled,
     /// An instance admin switched the app off everywhere.
     AppKilled,

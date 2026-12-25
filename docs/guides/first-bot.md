@@ -350,6 +350,37 @@ the app's webhook at an HTTPS address the server can reach ([below](#webhooks-in
 `http.server` is fine for a hobby bot, and anything bigger belongs behind a real web
 server.
 
+## When an answer takes longer
+
+An answer is due within three seconds of the use, and that's soon over when the bot asks
+another service first.
+
+**In Rust there's nothing to do.** After two seconds `yapp-bot` tells the server that it
+takes longer (`later`), the person reads "Hello is working on it…", and your handler has
+two minutes from the use. If it fails after that, or panics, the person is told that it went
+wrong. Know from the start that it's slow? `i.later().await?` says so at once, and
+`i.expires_at()` is how long you have.
+
+**In TypeScript or Python** say it yourself, and go on after the webhook is answered:
+
+```ts
+await answer(i, { later: true });
+void slow(i)                                   // not awaited: the webhook is done
+  .then((body) => answer(i, { body, ephemeral: true }))
+  .catch((e) => console.warn(`slow: ${e}`));
+```
+
+```python
+answer({"later": True})  # and `import threading` at the top
+threading.Thread(target=lambda: answer({"body": slow(i), "ephemeral": True})).start()
+```
+
+`later` works once, before the three seconds are over. The two minutes count from the use,
+and an answer after them is refused. A server from before this refuses `later`
+(`GET /v1/bot/me` lists `answer.later.v1` in `features` when it knows it); then there are
+three seconds, as ever. An app from before it says "didn't answer" after four seconds, and
+still shows the answer when it comes.
+
 ## Webhooks instead of the gateway
 
 A bot on a server with a public address can take its events as signed webhooks
@@ -391,11 +422,11 @@ with `--dev-webhooks`.
 | `no webhook secret` from `app dev` | A TypeScript or Python bot needs `.yapp/webhook-secret`, which `app install` writes when it registers the app. |
 | A TypeScript or Python bot gets no events under `app dev` | The app has a webhook address: clear it (`PUT /v1/apps/{id}/webhook` with `{"url": null}`). |
 | `replay needs you logged in` | Run step 2 against the same server, as a member of the bot's workspace. |
-| `caught: … came too late` | The bot took more than 3 seconds to answer; the server would have refused it. |
+| `caught: … came too late` | The bot took more than 3 seconds to answer, or more than 2 minutes after `later`; the server would have refused it. |
 | `refused a webhook` from a TypeScript or Python bot | Its webhook secret isn't the app's (`.yapp/webhook-secret` from `app install`), or its clock is more than five minutes off. |
 | `forbidden` on `app install` | Registering apps is for instance admins; installing for the workspace's owner and admins. Use alice on the demo seed. |
 | `no bot token` from `app dev` | Run `yapp-cli app install` in the project first. |
 | `… can be read by others` | `chmod 600 .yapp/bot-token`. |
 | `the bot token was refused` | The app was disabled or uninstalled, or its token rotated. Delete `.yapp/bot-token` and install again. |
 | `/hello` isn't suggested | The bot must be installed in that workspace and able to read the channel (private channels need it added). |
-| The app says the bot didn't answer | Is `app dev` running? An answer must arrive within 3 seconds of the use. |
+| The app says the bot didn't answer | Is `app dev` running? An answer must arrive within 3 seconds of the use, or within 2 minutes if the bot [says `later`](#when-an-answer-takes-longer). |

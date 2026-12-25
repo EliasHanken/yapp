@@ -47,6 +47,7 @@ fn picture(name: &str) -> AttachmentDto {
         }),
         sticker: false,
         voice: None,
+        video: None,
     }
 }
 

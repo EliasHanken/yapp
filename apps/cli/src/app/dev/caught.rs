@@ -9,13 +9,18 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use panel_helper::{Output, terminal_safe};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, InteractionId, MessageId, UserId};
 use yapp_protocol::bot::{BotAuthorDto, BotEditRequest, BotMessageDto};
-use yapp_protocol::interactions::{BotAnswerRequest, BotAnswerResponse, ComponentDto};
+use yapp_protocol::interactions::{
+    BotAnswerRequest, BotAnswerResponse, ComponentDto, LATER_SECONDS,
+};
 
-use super::Output;
 use super::recent::Recent;
+
+/// What `later` adds to the three seconds a replay gives.
+const LONGER: time::Duration = time::Duration::seconds(LATER_SECONDS as i64 - 3);
 
 /// What a caught request is answered with: a status and a JSON body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +46,8 @@ struct Replayed {
     what: String,
     /// The answer's deadline, as the server would hold the bot to it.
     expires_at: OffsetDateTime,
+    /// The bot said that it needs longer: then the deadline is a later one.
+    later: bool,
     answered: bool,
 }
 
@@ -85,6 +92,7 @@ impl Replays {
                 channel_name: at.name.to_owned(),
                 what: what.to_owned(),
                 expires_at,
+                later: false,
                 answered: false,
             },
         );
@@ -123,7 +131,7 @@ impl Replays {
     }
 
     fn answer(&self, id: InteractionId, replayed: Replayed, body: &[u8]) -> Caught {
-        let what = crate::terminal_safe(&replayed.what);
+        let what = terminal_safe(&replayed.what);
         // As the server would: an interaction is answered once, in time.
         if replayed.answered {
             self.say(&format!(
@@ -133,7 +141,8 @@ impl Replays {
         }
         if OffsetDateTime::now_utc() > replayed.expires_at {
             self.say(&format!(
-                "caught: the answer to {what} came too late (after 3 s); the server would refuse it"
+                "caught: the answer to {what} came too late (after {}); the server would refuse it",
+                if replayed.later { "2 minutes" } else { "3 s" }
             ));
             return error(410, "interaction_expired");
         }
@@ -143,6 +152,9 @@ impl Replays {
             ));
             return error(400, "invalid_request");
         };
+        if answer.later {
+            return self.later(id, &replayed, &answer);
+        }
         if let Some(r) = self.state().interactions.get_mut(&id) {
             r.answered = true;
         }
@@ -156,21 +168,55 @@ impl Replays {
             (Some(text), true) => {
                 self.say(&format!(
                     "caught: to {what}, the bot would show only to you: {}",
-                    crate::terminal_safe(text)
+                    terminal_safe(text)
                 ));
                 None
             }
             (Some(text), false) => {
                 self.say(&format!(
                     "caught: to {what}, the bot would post in {}: {}{}",
-                    crate::terminal_safe(&replayed.channel_name),
-                    crate::terminal_safe(text),
+                    terminal_safe(&replayed.channel_name),
+                    terminal_safe(text),
                     buttons(&answer.components)
                 ));
                 Some(self.stand_in(replayed.channel, text, answer.components))
             }
         };
-        json(200, &BotAnswerResponse { message })
+        let answered = BotAnswerResponse {
+            message,
+            expires_at: None,
+        };
+        json(200, &answered)
+    }
+
+    /// The bot needs longer: two minutes from the use, once, as the server gives it.
+    fn later(&self, id: InteractionId, replayed: &Replayed, answer: &BotAnswerRequest) -> Caught {
+        let what = terminal_safe(&replayed.what);
+        let alone = BotAnswerRequest {
+            later: true,
+            ..BotAnswerRequest::default()
+        };
+        if *answer != alone {
+            self.say(&format!(
+                "caught: `later` with something else for {what}; the server would refuse it"
+            ));
+            return error(400, "invalid_request");
+        }
+        let mut until = replayed.expires_at;
+        if !replayed.later {
+            until += LONGER;
+            if let Some(r) = self.state().interactions.get_mut(&id) {
+                (r.later, r.expires_at) = (true, until);
+            }
+            self.say(&format!("caught: the bot needs longer for {what}"));
+        }
+        json(
+            200,
+            &BotAnswerResponse {
+                message: None,
+                expires_at: Some(until),
+            },
+        )
     }
 
     fn edit(&self, id: MessageId, channel: ChannelId, body: &[u8]) -> Caught {
@@ -180,7 +226,7 @@ impl Replays {
         };
         self.say(&format!(
             "caught: the bot would change its answer to: {}{}",
-            crate::terminal_safe(&edit.body),
+            terminal_safe(&edit.body),
             buttons(edit.components.as_deref().unwrap_or_default())
         ));
         let mut message =
@@ -248,13 +294,11 @@ fn buttons(components: &[ComponentDto]) -> String {
         .filter_map(|c| match c {
             ComponentDto::Button(b) => Some(format!(
                 "{}: {}",
-                crate::terminal_safe(&b.label),
-                crate::terminal_safe(&b.custom_id)
+                terminal_safe(&b.label),
+                terminal_safe(&b.custom_id)
             )),
-            ComponentDto::Select(s) => {
-                Some(format!("a select: {}", crate::terminal_safe(&s.custom_id)))
-            }
-            ComponentDto::Note(n) => Some(format!("note: {}", crate::terminal_safe(&n.text))),
+            ComponentDto::Select(s) => Some(format!("a select: {}", terminal_safe(&s.custom_id))),
+            ComponentDto::Note(n) => Some(format!("note: {}", terminal_safe(&n.text))),
             ComponentDto::Card(card) => Some(match card.content.len() {
                 1 => "a card: 1 node".to_owned(),
                 n => format!("a card: {n} nodes"),
@@ -398,6 +442,26 @@ mod tests {
             .unwrap();
         assert_eq!(caught.status, 410);
         assert!(lines.lock().unwrap().join("").contains("too late"));
+    }
+
+    #[test]
+    fn a_bot_that_needs_longer_gets_the_time_the_server_would_give() {
+        let (r, lines) = replays();
+        let id = InteractionId::new();
+        let used = OffsetDateTime::now_utc();
+        r.replayed(id, at(ChannelId::new()), "/slow", soon());
+        let path = format!("/v1/bot/interactions/{id}/answer");
+        for _ in 0..2 {
+            let caught = r.catch("POST", &path, br#"{"later":true}"#).unwrap();
+            assert_eq!(caught.status, 200);
+            let answer: BotAnswerResponse = serde_json::from_slice(&caught.body).unwrap();
+            let given = answer.expires_at.expect("a new time") - used;
+            assert!((120..=121).contains(&given.whole_seconds()), "{given}");
+        }
+        let caught = r.catch("POST", &path, br#"{"body":"Done"}"#).unwrap();
+        assert_eq!(caught.status, 200, "it isn't answered yet");
+        let said = lines.lock().unwrap().join("\n");
+        assert_eq!(said.matches("the bot needs longer for /slow").count(), 1);
     }
 
     #[test]

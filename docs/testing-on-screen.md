@@ -136,6 +136,60 @@ anyone writing UI:
   account at a time, or capture a window by its process id (the pid files in
   `target/sandbox/`).
 
+## The showcase
+
+Three made-up places to walk through, with bots in them that really do something: to see what
+YAPP can do, and to show it to somebody.
+
+```sh
+scripts/showcase.sh                    # up, then app
+scripts/showcase.sh app tamsin         # a second person, to be in a call with
+scripts/showcase.sh break crash        # as the lab's: the game server dies (mend: well again)
+scripts/showcase.sh people off         # the made-up people stop talking (on: they go on)
+scripts/showcase.sh status             # what's running
+scripts/showcase.sh build              # only build; YAPP_BUILT=1 up then starts without cargo
+scripts/showcase.sh down               # stop; the next up goes on from there
+scripts/showcase.sh reset              # stop, and delete its database and files
+```
+
+- **Where to begin:** the **Start here** tab in the Tin Kettle Club's #general. It ticks itself or
+  has a button.
+- **The places.** The Tin Kettle Club is the lab's. Vane & Crane makes umbrellas: a private
+  channel, a decision that's being discussed, and a front desk. Up We Go builds a rocket:
+  mission control, a workshop and a build line. mira owns all three.
+- **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
+  little machine in Docker; the others pretend, and say so in their descriptions.
+- **The people** are there while an app is open, about half of each place. They talk now and
+  then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the
+  crew takes the other stations once you took one, and Hana prints something every 20 minutes.
+  For pictures without a window: `YAPP_SHOWCASE_PEOPLE=always scripts/showcase.sh people on`.
+- **Calls** go over a LiveKit of its own on this machine, with new keys each time. Use
+  headphones: two windows on one computer hear each other.
+- **Games.** Lantern is ours. Others aren't in this repository: put each in a folder with its
+  `yapp-game.toml` ([self-hosting.md](self-hosting.md)) and name the folder around them:
+  `YAPP_SHOWCASE_GAMES=~/games scripts/showcase.sh up`. They need macOS 15 or later.
+- Port 7305 and the four after it, database `yapp_showcase`, files in `target/yapp_showcase/`.
+  A second copy of the repository leaves the first one's alone: give it a `YAPP_SHOWCASE_PORT`
+  and a `YAPP_SHOWCASE_DB` of its own.
+
+## A server update under a call
+
+`scripts/lab/update.sh` practises a server update before a release does it: made-up people, some
+on the released app and some on this checkout's, talk in a room while the released server is backed
+up, stopped and replaced by this checkout's; then once more from new to new; then it goes back. It
+prints who lost the server, the call or a voice and for how long, and ends with an error if someone
+lost what a release must keep. It takes about four minutes once both releases are built, uses no
+microphone or speakers, and deletes its database afterwards.
+
+## Bad internet
+
+`scripts/lab/internet.sh` puts four made-up people in one call, two of them behind an internet that
+loses packets, is slow, or goes away for 2, 10 and 40 seconds; then the server is behind it. It
+prints what each person heard and what their app showed, and ends with an error if somebody muted
+was heard or a microphone opened by itself. It takes eleven minutes and installs nothing: what
+makes the internet bad is `scripts/lab/relay.py`, which any app and server on this machine can be
+put on the two sides of. It can't take the network interface away, as real Wi-Fi does.
+
 ## Without a window
 
 `look` runs the real app against the sandbox's server, with no window and nothing on
@@ -144,7 +198,7 @@ locked or someone is using the computer, and it can do what the tools can't from
 background: hover, right-click, type, and press keys with any modifiers.
 
 ```sh
-scripts/sandbox.sh serve                                  # or up, or scripts/lab.sh up
+scripts/sandbox.sh serve                                  # or lab.sh up, or showcase.sh up
 scripts/sandbox.sh look /tmp/menu.txt /tmp/menu bob       # alice, unless you say who
 ```
 

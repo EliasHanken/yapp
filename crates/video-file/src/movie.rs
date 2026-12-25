@@ -4,6 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crate::Error;
+use crate::about::{About, Cut, Cuts, Sound, Turn};
 use crate::parts::{Fields, Name, Put, find, is_long, need, part, parts};
 use crate::tables::Places;
 use crate::track::{Role, Seen, Track};
@@ -24,19 +25,59 @@ pub struct Video {
     /// What follows from the old file, in this order.
     samples: Vec<Range<u64>>,
     length: u64,
+    about: About,
+    mov: bool,
 }
 
 impl Video {
     /// Looks through `file`, whose pictures and sound stay where they are. It stays the same
     /// until [`Self::write`] is done.
     pub fn read(file: &mut (impl Read + Seek)) -> Result<Video, Error> {
+        Video::read_as(file, |_| ())
+    }
+
+    /// As [`Self::read`], but the new file has its pictures as they're encoded, and doesn't
+    /// say how they're to be turned: that's handed back. Some players turn them and others
+    /// don't.
+    pub fn read_unturned(file: &mut (impl Read + Seek)) -> Result<(Video, Turn), Error> {
+        let mut turn = Turn::default();
+        let video = Video::read_as(file, |movie| turn = movie.unturn())?;
+        Ok((video, turn))
+    }
+
+    /// As [`Self::read_unturned`], and the new file plays all of its pictures and sound from
+    /// where they begin: what's to be left out is handed back too. Some players go by what a
+    /// file says of that and others don't. `None` if it's put together from several stretches.
+    pub fn read_plain(file: &mut (impl Read + Seek)) -> Result<(Video, Turn, Option<Cuts>), Error> {
+        let mut plain = (Turn::default(), None);
+        let video = Video::read_as(file, |movie| plain = (movie.unturn(), movie.uncut()))?;
+        Ok((video, plain.0, plain.1))
+    }
+
+    fn read_as(
+        file: &mut (impl Read + Seek),
+        change: impl FnOnce(&mut Movie),
+    ) -> Result<Video, Error> {
         let end = file.seek(SeekFrom::End(0))?;
         let outside = Outside::read(file, end)?;
-        let movie = Movie::read(&outside.index).map_err(|e| match e {
+        let mut movie = Movie::read(&outside.index).map_err(|e| match e {
             Error::NotAVideo if outside.notes => Error::OtherKind,
             e => e,
         })?;
+        change(&mut movie);
         movie.arrange(&outside.data, outside.mov)
+    }
+
+    /// What a name of the new file ends in, with its dot.
+    pub fn ending(&self) -> &'static str {
+        match self.mov {
+            true => ".mov",
+            false => ".mp4",
+        }
+    }
+
+    pub fn about(&self) -> About {
+        self.about
     }
 
     /// How long the new file is, in bytes.
@@ -145,6 +186,10 @@ fn part_at(file: &mut (impl Read + Seek), at: u64, end: u64) -> Result<(Name, Ra
     }
 }
 
+/// The matrix that leaves everything as it is.
+pub(crate) const UPRIGHT: [u8; 36] =
+    *b"\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x40\0\0\0";
+
 /// What's kept of the index.
 struct Movie<'a> {
     timescale: u32,
@@ -153,6 +198,7 @@ struct Movie<'a> {
     matrix: [u8; 36],
     /// The picture, then the sound if there is one.
     tracks: Vec<Track<'a>>,
+    about: About,
 }
 
 impl<'a> Movie<'a> {
@@ -188,11 +234,51 @@ impl<'a> Movie<'a> {
             return Err(without_pictures(moov, &seen));
         };
         let sound = choose(&seen, Role::Sound)?;
+        let (pictures, (width, height)) = picture.picture().ok_or(Error::NotAVideo)?;
+        let upright = matrix == UPRIGHT;
+        let lengths = [Some(&picture), sound.as_ref()].into_iter().flatten();
+        let about = About {
+            length: (lengths.map(|t| t.plays_for(timescale)).max()).unwrap_or_default(),
+            width,
+            height,
+            // Nobody turns the whole film as well.
+            coded: pictures.coded.filter(|_| upright),
+            codec: pictures.codec,
+            pictures: picture.samples(),
+            sound: match &sound {
+                None => Sound::None,
+                Some(sound) if sound.sounds_plain() => Sound::Plain,
+                Some(_) => Sound::Other,
+            },
+            own_speed: picture.has_own_speed()
+                && sound.as_ref().is_none_or(|sound| sound.has_own_speed()),
+        };
         Ok(Movie {
+            about,
             timescale,
             playing,
             matrix,
             tracks: [Some(picture), sound].into_iter().flatten().collect(),
+        })
+    }
+
+    fn unturn(&mut self) -> Turn {
+        // The picture is first.
+        self.tracks
+            .first_mut()
+            .map(Track::unturn)
+            .unwrap_or_default()
+    }
+
+    fn uncut(&mut self) -> Option<Cuts> {
+        let mut cuts = (self.tracks.iter_mut())
+            .map(|track| track.uncut(self.timescale))
+            // Each track's list goes, whatever another's says.
+            .collect::<Vec<_>>()
+            .into_iter();
+        Some(Cuts {
+            pictures: cuts.next().flatten()?,
+            sound: cuts.next().unwrap_or(Some(Cut::default()))?,
         })
     }
 
@@ -255,6 +341,8 @@ impl<'a> Movie<'a> {
             head: self.head(&places, long, mov),
             samples,
             length: from + long,
+            about: self.about,
+            mov,
         })
     }
 

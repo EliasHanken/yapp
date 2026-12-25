@@ -695,6 +695,39 @@ async fn a_page_the_server_fails_at_holds_up_nobody_for_long() {
     }
 }
 
+/// The server tripped over a page once, and the bot is busy ever since with pages that stay
+/// as they are: it still gets its turn.
+#[tokio::test(start_paused = true)]
+async fn a_page_the_server_failed_at_once_gets_its_turn_from_a_busy_bot() {
+    let mut channels: Vec<ChannelId> = (0..16).map(|_| ChannelId::new()).collect();
+    channels.sort_unstable();
+    let tripped = channels[0];
+    let server = Fake::new(&channels);
+    let now = Arc::new(AtomicU32::new(0));
+    let version = Arc::clone(&now);
+    let panel = Panel::new("scores", move |_, channel| {
+        let page = match channel == tripped {
+            true => says(&version.load(Ordering::Relaxed).to_string()),
+            false => says("As ever"),
+        };
+        async move {
+            sleep(2 * SECOND).await;
+            Ok(page)
+        }
+    });
+    let panel = panel.every(5 * SECOND);
+    let (_bell, task) = run(&server, &panel);
+    sleep(MINUTE).await;
+    assert_eq!(server.shows(tripped), Some(says("0")));
+    now.store(1, Ordering::Relaxed);
+    server.state().trips_over = Some(tripped);
+    sleep(20 * SECOND).await;
+    server.state().trips_over = None;
+    sleep(MINUTE + 10 * SECOND).await;
+    assert_eq!(server.shows(tripped), Some(says("1")));
+    task.abort();
+}
+
 /// Pages up for renewal that are other ones by now need a turn among the new ones, and
 /// have the one they had.
 #[tokio::test(start_paused = true)]

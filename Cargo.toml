@@ -6,6 +6,7 @@ members = [
     "apps/desktop",
     "apps/desktop-gpui",
     "apps/game-window",
+    "apps/panel",
     "apps/play",
     "apps/play/tests/hostile",
     "apps/server",
@@ -21,6 +22,7 @@ members = [
     "crates/fixtures",
     "crates/game-package",
     "crates/global-keys",
+    "crates/helper-program",
     "crates/lab",
     "crates/marks",
     "crates/media-livekit",
@@ -31,6 +33,7 @@ members = [
     "crates/play-pack",
     "crates/protocol",
     "crates/rendition",
+    "crates/server-address",
     "crates/single-instance",
     "crates/terminal",
     "crates/update-tool",
@@ -38,8 +41,13 @@ members = [
     "crates/video-file",
     "crates/web-game",
     "crates/yapp-bot",
+    "examples/build-line",
     "examples/demo-bot",
+    "examples/front-desk",
+    "examples/mission-control",
     "examples/server-watch",
+    "examples/tour",
+    "examples/workshop",
     "games/pong",
 ]
 # Others' crates we carry a copy of (each has a README saying why); not ours to lint.
@@ -283,6 +291,13 @@ opt-level = "s"
 inherits = "dist"
 opt-level = "z"
 panic = "abort"
+
+# What keeps a panel going waits nearly all of its time, so it's for size too, and built by
+# itself. If it breaks, it still ends the program it runs, and one press that breaks something
+# gets an answer.
+[profile.dist-panel]
+inherits = "dist-game"
+panic = "unwind"
 
 # A Play box game (crates/play-pack): small, as it's fetched and compiled before it's played.
 [profile.game]

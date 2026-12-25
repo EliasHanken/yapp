@@ -7,8 +7,8 @@
 //! - [`Bot`]: handlers for commands, buttons, selects and other events, and
 //!   [`Bot::run`] to run them on the gateway ([`gateway`]: resumes after a drop and
 //!   reconnects with backoff) or [`Bot::handle_webhook`] behind any HTTP server.
-//! - [`Interaction`]: someone used the bot; answer once, within three seconds, in the
-//!   channel or only to them.
+//! - [`Interaction`]: someone used the bot; answer once, in the channel or only to them. A
+//!   handler that takes longer than three seconds gets two minutes by itself.
 //! - [`Message`] and [`Card`]: what the bot says, with buttons, and a card that can show
 //!   a time, a progress bar or who's in.
 //! - [`Panel`], [`PanelPage`] and [`Row`]: a page the bot keeps on a tab beside a channel's
@@ -37,6 +37,7 @@ pub mod dedup;
 pub mod error;
 pub mod gateway;
 pub mod interaction;
+mod later;
 pub mod message;
 pub mod panel;
 pub mod secret;
@@ -48,6 +49,7 @@ pub use bot::{Bot, Dispatched};
 pub use card::Card;
 pub use error::{Error, Result};
 pub use interaction::Interaction;
+pub use later::WENT_WRONG;
 pub use message::Message;
 pub use panel::{Panel, PanelPage, Row};
 pub use secret::{BotToken, WebhookSecret};

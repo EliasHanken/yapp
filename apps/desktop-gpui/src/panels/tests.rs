@@ -22,6 +22,7 @@ use yapp_protocol::widgets::WidgetNode;
 use crate::a11y_tree;
 use crate::app_widgets::BotPress;
 use crate::search::Target;
+use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 use crate::theme::Theme;
 
@@ -211,25 +212,20 @@ fn each_thing_there_is_to_say_when_there_is_no_page(cx: &mut TestAppContext) {
     assert!(says(&mut o, "Can't reach the server"));
     assert!(says(&mut o, "Try again"));
 
-    let words = |o: &mut Opened<'_>, words: &'static str| {
-        let shell = o.shell.clone();
-        o.cx.update(|_, cx| shell.read_with(cx, |s, _| s.panel_words()))
-            .is_some_and(|said| said.contains(words))
-    };
     answers(&mut o, Ok(PanelAnswer::Nothing { rev: 2 }));
-    assert!(words(&mut o, "Game night hasn't put anything here yet."));
-    assert!(!words(&mut o, "Is its program running?"));
+    assert!(says(&mut o, "Game night hasn't put anything here yet."));
+    assert!(!says(&mut o, "Is its program running?"));
     o.shell(|s, _, cx| {
         let mut mine = s.panels_here()[0].clone();
         mine.added_by = Some(s.client.user_id());
         s.panels_listed(channel, vec![mine], cx);
     });
-    assert!(words(&mut o, "Is its program running?"), "who added it");
+    assert!(says(&mut o, "Is its program running?"), "who added it");
 
     answers(&mut o, Ok(page(3, vec![])));
-    assert!(words(&mut o, "Nothing here right now."));
+    assert!(says(&mut o, "Nothing here right now."));
     answers(&mut o, Ok(PanelAnswer::Unknown));
-    assert!(words(&mut o, "This part needs a newer YAPP"));
+    assert!(says(&mut o, "This part needs a newer YAPP"));
 }
 
 /// Someone who may take it out sees its tab, but not what it showed.
@@ -252,11 +248,8 @@ fn a_stopped_panel_and_anothers_trial_say_why_there_is_no_page(cx: &mut TestAppC
             s.panels_listed(channel, vec![other], cx);
             // One that stopped while it's open goes back to the chat; it can be opened again.
             s.show_panel(key.clone(), cx);
-            assert!(
-                s.panel_words().is_some_and(|w| w.contains(says_so)),
-                "{says_so}"
-            );
         });
+        assert!(says(&mut o, says_so), "{says_so}");
     }
 }
 
@@ -708,19 +701,24 @@ fn press(at: WidgetButton) -> BotPress {
     }
 }
 
+/// The button `a` of the open panel.
+fn the_button(s: &Shell) -> WidgetButton {
+    let key = s.panels.open.as_ref().expect("a panel").key.clone();
+    WidgetButton {
+        channel: s.channel.expect("a channel"),
+        installation: key.installation,
+        widget: key.panel,
+        custom_id: "a".into(),
+        row: None,
+    }
+}
+
 /// "Press a" on the open panel is pressed, and maybe answered with words only for you.
 fn pressed(o: &mut Opened<'_>, answer: Option<&str>) -> ChannelId {
     let answer = answer.map(str::to_owned);
     o.shell(|s, _, cx| {
-        let channel = s.channel.expect("a channel");
-        let key = s.panels.open.as_ref().expect("a panel").key.clone();
-        let button = WidgetButton {
-            channel,
-            installation: key.installation,
-            widget: key.panel,
-            custom_id: "a".into(),
-            row: None,
-        };
+        let button = the_button(s);
+        let channel = button.channel;
         let answer = answer.map(|body| message(channel, 1, &person("Game night"), &body));
         s.client.pretend_pressed(button, "Game night", answer);
         cx.notify();
@@ -964,6 +962,31 @@ fn an_answer_to_a_command_or_a_widget_shows_on_the_open_panel(cx: &mut TestAppCo
     o.tab_to("Dismiss");
     o.press("enter");
     assert!(says(&mut o, "Rolled a 6."), "then the one before");
+}
+
+#[gpui::test]
+fn a_bot_that_needs_longer_says_so_on_the_panel_until_it_answers(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![button("a")])));
+    pressed(&mut o, None);
+    assert!(!says(&mut o, "is working on it"));
+    let line = "Game night is working on it…";
+    o.shell(|s, _, cx| {
+        let button = the_button(s);
+        s.client.pretend_at_work(button, "Game night");
+        cx.notify();
+    });
+    let tree = a11y_tree::tree(o.cx);
+    let said = tree
+        .nodes
+        .iter()
+        .filter(|n| n.label.as_deref() == Some(line));
+    let roles: Vec<_> = said.map(|n| n.role.as_str()).collect();
+    assert_eq!(roles, ["Status"], "said once, by itself");
+    pressed(&mut o, Some("First to 11."));
+    assert!(!says(&mut o, line));
+    assert!(says(&mut o, "First to 11."));
 }
 
 /// While you try a panel out, an answer meant for everyone comes only to you.

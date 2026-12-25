@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use panel_helper::{shown, terminal_safe};
 use serde::Serialize;
 use tokio::sync::broadcast::error::RecvError;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -157,12 +158,6 @@ fn config(cli: &Cli) -> Result<ClientConfig> {
     Ok(c)
 }
 
-/// `server` for people and logs: without a name, password or anything after its path.
-fn shown(server: &Url) -> String {
-    let path = server.path().trim_end_matches('/');
-    server.origin().ascii_serialization() + path
-}
-
 /// Until the first login on this server, if a sign-in is saved for it in the app's folder:
 /// that may be this program's from before, or the app's own. So it's left alone.
 fn say_if_moved(cli: &Cli) {
@@ -266,29 +261,6 @@ fn resolve(c: &ClientHandle, path: &str) -> Result<ChannelId> {
 fn all_rows(c: &ClientHandle, channel: ChannelId) -> Result<Vec<MessageView>> {
     let v = c.open_channel(channel)?;
     Ok(v.rows(0..v.len())?)
-}
-
-/// Make server-supplied text safe to print to a terminal: control characters and bidi
-/// overrides are shown escaped, and continuation lines are indented so a message body
-/// cannot forge another row.
-fn terminal_safe(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\n' => out.push_str("\n    "),
-            '\t' => out.push('\t'),
-            '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{61c}' => {
-                out.push_str(&c.escape_unicode().to_string());
-            }
-            c if c.is_control() => out.push_str(&c.escape_unicode().to_string()),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// Rows (in seq order) whose seq has not been printed yet; marks them printed.
@@ -615,6 +587,14 @@ async fn run_app(cli: &Cli, cmd: &app::AppCmd, wait: Duration) -> Result<ExitCod
         app::AppCmd::Dev { dir } => {
             return app::dev::run(dir, &cli.server, replay_directory(cli, wait)).await;
         }
+        app::AppCmd::Check { folder, json } => {
+            return panel_helper::check::run(folder, *json).await;
+        }
+        app::AppCmd::Run { folder, at, link } => {
+            let server = at.as_ref().unwrap_or(&cli.server);
+            let link = link.as_deref().map(|code| (server, code));
+            return panel_helper::run::run(folder, link).await;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -784,7 +764,8 @@ async fn main() -> ExitCode {
     match run(Cli::parse()).await {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            // It can hold words of a server or of a file.
+            eprintln!("error: {}", terminal_safe(&format!("{e:#}")));
             ExitCode::FAILURE
         }
     }
@@ -798,7 +779,7 @@ mod tests {
     use yapp_domain::{Seq, UserId};
     use yapp_protocol::http::UserDto;
 
-    use super::{terminal_safe, unprinted};
+    use super::unprinted;
 
     fn row(seq: i64) -> MessageView {
         MessageView {
@@ -851,23 +832,5 @@ mod tests {
             "backfill + new"
         );
         assert!(unprinted(&[row(2), row(5), row(6), row(7)], &mut printed).is_empty());
-    }
-
-    #[test]
-    fn terminal_safe_neutralises_controls_and_forged_rows() {
-        // OSC 52 clipboard write, CSI colour, bell, bidi override, forged next row.
-        let hostile = "hi\u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[31mred\u{202e}txt.exe\n21 alice: forged";
-        let out = terminal_safe(hostile);
-        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
-        assert!(!out.contains('\u{202e}'));
-        assert!(out.contains("\\u{1b}]52"), "escapes stay visible: {out:?}");
-        assert!(
-            out.contains("\n    21 alice: forged"),
-            "continuation lines are indented: {out:?}"
-        );
-        assert_eq!(
-            terminal_safe("héllo 👋🏽 世界 مرحبا\ttab"),
-            "héllo 👋🏽 世界 مرحبا\ttab"
-        );
     }
 }

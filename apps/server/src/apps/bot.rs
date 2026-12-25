@@ -9,7 +9,7 @@ use yapp_app_manifest::Scope;
 use yapp_domain::{AppId, InstallationId, WorkspaceId};
 use yapp_protocol::apps::BotSelfDto;
 use yapp_protocol::http::UserDto;
-use yapp_protocol::version::{MESSAGE_CARDS, PANELS};
+use yapp_protocol::version::{ANSWER_LATER, MESSAGE_CARDS, PANELS};
 
 use crate::apps::limits::Asked;
 use crate::apps::live::installation_live;
@@ -45,7 +45,9 @@ impl BotPrincipal {
             workspace_id: self.workspace,
             version: self.version.clone(),
             scopes: rules::scope_names(&self.scopes),
-            features: [MESSAGE_CARDS, PANELS].map(str::to_owned).to_vec(),
+            features: [MESSAGE_CARDS, PANELS, ANSWER_LATER]
+                .map(str::to_owned)
+                .to_vec(),
         }
     }
 }

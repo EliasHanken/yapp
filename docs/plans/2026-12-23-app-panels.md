@@ -162,7 +162,7 @@ interaction.answered    today's, and "take_there": the id of the message to open
 - **A press** is today's `widget_button`, both ways, with the panel's id as `widget_id` and a new `row` when the button is
   in one. No new kind, so today's SDKs understand it.
 - **An answer** (`POST /v1/bot/interactions/{id}/answer`) may say `take_there: true` with a message in the channel: the
-  one who pressed goes to it, if still on the panel. `later: true` comes in step 2.
+  one who pressed goes to it, if still on the panel. `later: true` asks for more time first ([ADR-0016](../adr/0016-extensions.md), section 7).
   The server keeps with each press whether it was on a panel (`app_interactions.from_panel`), and refuses `take_there` for
   any other. **In a trial every answer comes to the one who pressed alone** (`from_trial`), as private answers do: its
   words, without buttons, not kept, and `take_there` goes nowhere. The bot's `message` is left out of what it gets back.
@@ -327,9 +327,9 @@ a delivered webhook, at most one write a minute.
 **Private answers** ("You owe 200 kr") show on the panel under our line, "Only you see this", with a ×, by today's rules
 (60 seconds, never stored, `client-core/src/interactions.rs`). The newest shows, and the one before once it's closed. So
 do answers to a command or a widget, whose place is out of sight. If the reader has gone to Chat they show above the
-composer. The app gives up after 4 seconds today (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes with a new
-frame, `interaction.waiting`. An older app says "didn't answer", and should still show the answer when it comes: a test
-for it.
+composer. The app gives up after 4 seconds (`WAIT_FOR_ANSWER`); `later: true` moves that to 2 minutes from the press with
+a new frame, `interaction.waiting`, and says "Scores is working on it…" in the same place. An older app says "didn't
+answer", and still shows the answer when it comes.
 
 ## 6. Keyboard and screen readers
 
@@ -354,16 +354,25 @@ for it.
 
 Written for Ada, who can't code and has an AI. Ada needs the right to manage apps in the workspace.
 
-1. **Settings › Apps › Make your own.** A name, a channel, and where it will run. The server makes the app itself, with
-   one panel, the scopes `widgets` and `messages:write`, the id `ada.thursday`, and Ada as its developer. So **the AI
-   writes no manifest,** and Ada approves what's on that page. It counts as one of Ada's 5 apps (`developers.rs`).
-2. **Copy for your AI.** One text, in English: the rules below, every block, the limits, two whole examples, and Ada's
-   system. It comes from the server (`GET /v1/apps/panel-guide?system=linux`), so it matches that server. No secrets, no
-   names. It ends: "Now ask what the panel should show."
+1. **Settings › Apps › Make your own,** and under the list in *Add a panel*. A name, a channel, and which kind of computer
+   keeps it going. The server makes the app itself, all of it or nothing: one panel that Ada tries, the scope `widgets`
+   (and `messages:write` if Ada ticks the box for it), the id `ada.thursday`, and Ada as its developer. So **the AI writes
+   no manifest,** and Ada approves what's on that page. It counts as one of Ada's 5 apps (`developers.rs`). A username that
+   can't start an id gives `made-7f3a9c1e.thursday`: only for apps the server makes, and never shown.
+2. **Copy for your AI.** One text, in English: the rules below, every block, the limits, and one whole example, Thursday.
+   It's made from the table the check goes by, so the two agree. **The app brings it, and never takes it from the
+   server** (changed 2026-12-25, before any release: it was `GET /v1/apps/panel-guide`). People paste it unread into an
+   AI that may run commands, so whoever runs the server could have told that AI what to run. The helper checks with the
+   app's own table anyway. The price: a server that's newer or older than the app may know a block that the text doesn't,
+   or the other way round, and then its refusal says so. The app adds the panel's name and its channel, in quotes and 80
+   characters at most, Ada's system and the line that checks it, on Ada's computer. That line and the one below have
+   `$HOME` or `$env:APPDATA` for Ada's own folder, so Ada's user name isn't in them. If YAPP's data is elsewhere, the
+   whole path is, and the page says that. The text ends: "Now ask what the panel should show, unless the person has said
+   so already."
 3. **The AI makes a folder:** a program and a `panel.toml`.
-4. **One line to run it:** `yapp-cli app run --server https://… --link K7QM-4M2B`, copied from the page with the address
-   in it. The code works once, for 10 minutes, and gives the helper this bot's token. `--link` again on another computer
-   moves it there. **It's `rotate_token` by another door, so it runs the same checks for Ada again when it's used:** still
+4. **One line to run it:** `…/yapp-panel run --server https://… --link K7QM-4M2B`, copied from the page with the address
+   in it, and the path of the helper on this computer. The code gives the helper this bot's token, once (*The link*, below). `--link` again on another computer moves
+   it there. **It's `rotate_token` by another door, so it runs the same checks for Ada again when it's used:** still
    managing apps, not an official bot, and reading every channel the bot reads. Then Ada is the token's holder, and it's
    in the audit log.
 5. **Try it in private.** The panel is in the channel, but only Ada sees it (`trying`), with "Only you see this. **Show to
@@ -378,28 +387,40 @@ Written for Ada, who can't code and has an AI. Ada needs the right to manage app
 
 ```toml
 run = ["python3", "panel.py"]     # never through a shell
-every = "1m"                      # 10 s to 1 day. Or stays = true: started once, a line for each thing
+every = "1m"                      # 10 s to 1 day. Without it: at the start, when it's added, and for each press
 ```
 
 ```json
-{"why": "press", "button": "in", "row": "lift-2", "by": {"id": "0193…", "name": "Mira"}, "pressed_at": "2026-12-24T18:02:11Z"}
+{"why": "press", "channel": "0193…", "maker": "0193…", "button": "in", "row": "lift-2", "by": {"id": "0193…", "name": "Mira"}, "pressed_at": "2026-12-24T18:02:11Z"}
 {"page": {"content": [], "fresh_for": 180}, "say": "See you Thursday!", "post": "Mira is in: 8 of 10."}
 ```
 
-- `why` is `time`, `press` or `added`. Each part of the answer may be left out. `say` is for the one who pressed, `post`
-  is a message in the channel; with both, `say` wins the answer and `post` is an ordinary message. A panel never pings, so
-  what people must hear about is a new `post`, each time: a second outage is news again. The page goes first, so chat
-  never says more than the panel. `page` is exactly what the bot API takes: there's one format, not two.
+- `why` is `time`, `press` or `added`: the first page in a channel it came to while the helper ran. A channel it's in
+  when the helper starts gets `time`, so a restart greets nobody. `channel` and `maker` are in every line, and in a
+  check `"check": true`. The line is plain ASCII with `\u` escapes, so no system's encoding spoils a name. `stays =
+  true`, a program that's started once and gets a line for each thing, isn't built: the helper says so. Each part of the
+  answer may be left out. `say` is for the one who pressed, `post` is a message in the channel; with both, `say` wins
+  the answer and `post` is an ordinary message. A panel never pings, so what people must hear about is a new `post`,
+  each time: a second outage is news again. The page goes first, so chat never says more than the panel. While only the
+  maker sees the panel, a `post` isn't posted: after a press the maker reads it alone, marked. Without the right to
+  write in the chat the page still goes, and the helper's window says which box to tick. If it was the maker who
+  pressed, YAPP says so to them too. `page` is exactly what the bot API takes: there's one format, not two.
 - **The helper does the rest:** token, connection, retries, `later` when a press takes more than 2 seconds, and sending
-  only changed pages. It runs **one at a time** for each folder, so a program may keep its notes in a plain file. 30
-  seconds for `time`, 2 minutes for a press, 64 KB of answer. A program that fails three times waits longer and longer.
+  only changed pages. It runs **one at a time** for each folder, `app check` included, so a program may keep its notes
+  in a plain file. 30 seconds for `time`. A press waits up to 90 seconds for its turn, and the program has to be done
+  105 seconds after it; whoever waited too long is told, and it isn't run. 64 KB of answer. A program that fails three
+  times waits longer and longer, an hour at most.
+- **A program that's stopped has 3 seconds to finish its notes,** after too long and on Ctrl-C: on Mac and Linux it's
+  told (`SIGTERM`), on Windows it isn't. Then it goes with all it started. What it started and left behind when it ended
+  by itself goes on, as a game server must; its output has to go to a file or nowhere.
 - The program never sees the token: it isn't in its environment, and the file is only for the helper's user (as
   `yapp-cli app install` keeps it today). A program of the same user could still read that file. We say so.
 
-**`yapp-cli app check`** runs the program once with `time` and prints every problem with its fix, `--json` for an AI that
-runs commands. It never presses a button, since that may do something. It warns about what looks like a key in the folder.
+**`yapp-panel check`** runs the program once with `time` and prints every problem with its fix, `--json` for an AI
+that runs commands. It never presses a button, since that may do something. It ends with 0 for a good page, 1 for one
+that can't be shown and 2 if there was none.
 
-**`yapp-cli app keep`** starts it with the computer: a systemd user unit, a launchd agent, Windows Task Scheduler. *Not
+**`yapp-panel keep`** starts it with the computer: a systemd user unit, a launchd agent, Windows Task Scheduler. *Not
 checked* on any of the three.
 
 **The program must run somewhere.** We don't host people's code. On a laptop it sleeps with the laptop, and the page goes
@@ -414,7 +435,8 @@ ask.
 - An older app says "didn't answer", though the press is saved.
 
 **Examples to copy**, in `examples/panels/`, each checked in CI by the same checker: **Thursday** (first: who's coming,
-free seats; no server needed) and **My server** (who plays, memory). Each in Python on its standard library.
+free seats; no server needed) and **My server** (who plays, memory). Each in Python on its standard library. The page's JSON Schema, from the same table, is
+`crates/app-content/panel-page.schema.json`.
 
 **When a panel goes quiet, YAPP can say so in the chat.** Off until whoever adds it picks a time, 5 minutes to a day. One
 message for each silence, changed in place when it's back: "Server watch was quiet from 20:41 to 22:10." It pings nobody.
@@ -422,11 +444,78 @@ YAPP writes no such line today, so it's a message by the bot's user with a new f
 set. New apps draw it as "From YAPP", older ones as the bot's words, which are written to be true either way. The bot
 can't edit or delete it. After a server start nobody counts as quiet until their time has passed again.
 
-**What step 2 stores:** `app_link_codes` (only a hash, its maker, until when), `app_kept_presses`, `messages.notice`, and
+**What step 2 stores:** `app_link_codes` (only a keyed hash and until when), `app_linked_computers` (its name, since
+when), `app_kept_presses`, `messages.notice`, and
 on `app_panels` the latest problem, how long until quiet is said, and the message that said it. All go with the app.
 
-**New routes:** make an app and a link code (`Power::ManageApps`), trade a code for a token (limited by address, as
-signing in is), the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the helper.
+**New routes:** `POST /v1/channels/{id}/panels/make` (the right to channels and to apps), `GET` and `POST
+/v1/installations/{id}/link` for the maker (how the linking goes, and a new code), `POST /v1/installations/{id}/writes` for
+whoever may approve apps, `POST /v1/app-links`, the guide, and `PUT /v1/bot/channels/{id}/panels/{panel_id}/problem` for the
+helper.
+
+### The link, and what the helper does with it
+
+The contract between the server, the page and the helper (`yapp-panel run`), agreed on 25 December 2026.
+
+**Least rights.** The app starts with `widgets` alone: it can show panels, get presses and answer the one who pressed. One
+box adds `messages:write`, "**Write messages in the chat**", on the page or later on the app's page, for whoever may
+approve apps. A `say` needs no more than `widgets`; a `post` without the box is refused with `missing_scope`, and the
+helper says it in a sentence that names the box by those words. If other workspaces have the app too, only its maker may
+tick the box, and each of them approves for itself.
+
+**Uninstalled.** An app made here goes with the last workspace that has it, so its maker has room for another.
+
+**The code.** 8 characters out of 30 that can't be mixed up (no I, L, O, U, 0 or 1), shown as `K7QM-4M2B`. It lives 10
+minutes and works once. One for each app: a new one ends the last. 30 made a day for each person; 10 tries in 10 minutes
+from each address, right or wrong. The server keeps a keyed hash.
+
+**The trade.** `POST /v1/app-links`, without signing in:
+
+```json
+{"code": "K7QM-4M2B", "computer": "ADA-LAPTOP"}
+{"token": "yapp_b_…", "installation_id": "0193…", "name": "Thursday", "maker": "0193…"}
+```
+
+- Small letters, spaces and dashes in the code don't matter. `computer` is the computer's own name, 1 to 40 characters
+  without control characters. It often holds a person's name, so only the maker sees it: it isn't in the audit log, and
+  admins don't get it.
+- `404` with one sentence for every code that gives nothing: unknown, used, run out, or its maker may not any more. So a
+  guess learns nothing. The maker's page says which it was. `429` has Retry-After.
+- The checks of `rotate_token` run again for the maker, at that moment. The token before it ends at once, and an answer
+  that got lost costs a new code.
+- `maker` is the id of whoever made the panel. The program gets it in each line, to compare with who pressed: a restart
+  can be for the maker alone, and nobody has to press first to be known.
+- Where its panel is, the helper asks as ever: `GET /v1/bot/panels`. It doesn't guess the panel's id.
+
+**The helper:**
+
+- **It comes with the app:** `yapp-panel`, a small program beside it in every package. `yapp-cli app run` and `app check`
+  are the same code. The app keeps a copy in its data folder and the line names that one, since the app's own folder
+  moves (an AppImage) or gets in the way of an update (Windows). The copy is made when the line is shown, and renewed
+  when a newer app starts. A running one goes on, and says in its window that there's a newer one. Nobody else may write
+  where it is, or there's no line. For another kind of computer the page says to open it there.
+- `yapp-panel run --server <address> --link <code> [folder]`. It takes `https`, or `http` to this computer only, and
+  follows no redirect with the code.
+- **Everything local comes before the trade,** so a mistake doesn't cost the code: `panel.toml` is there and reads, the
+  folder's `.yapp/` takes a file and gives it back, and the program runs once without a server and its page passes.
+- That run has `"check": true` beside `why`, so a program can leave out what it does to the world. It must answer with
+  the same page as a real run. `yapp-panel check` does the same.
+- It keeps `.yapp/bot-token`, for this user only, and `.yapp/link.toml`: server, installation, name, maker, this
+  computer's name, and a random number it has for itself. Never the code. `.yapp` has a `.gitignore` of its own, so git
+  leaves it alone. After that `yapp-panel run` is enough. `--link` in a folder linked to another app asks first, and so
+  does a folder that was linked on another computer. Where there's nobody to ask it refuses.
+- It warns in one sentence when the folder looks synced or shared, and goes on. The guide says: send `panel.toml` and your
+  program to a friend, not `.yapp`.
+- A refused token can mean several things, so it says only what's sure, and doesn't try again: "This computer isn't
+  linked to Thursday any more. Someone linked another one, or removed the app. Get a new code in YAPP." An app that's
+  switched off isn't that: the helper says so, asks every minute, and goes on once it's on again.
+- After the computer slept, every page is due at once.
+- It prints the server's sentences as they are.
+
+**The line on the page is made in one place,** with the whole path of the helper's copy, quoted for the shell: `sh` and its
+like, or PowerShell, which the page tells people to open on Windows. A path without anything to quote works in `cmd` too.
+An app that updated itself on Windows from a version that didn't know the helper has none until the next one: the page
+says so, with the way to the download.
 
 ## 8. Step 3, one level less deep: a bot's promise
 
@@ -549,10 +638,10 @@ We watch, and fix the guide where they get stuck. No lab can answer that.
 | **2a** | `later`: an answer may take 2 minutes | Slow bots work, everywhere | S | A bot that answers after 1, 20 and 130 seconds |
 | **2b** | App: trying in private (the server knows it since 1b-1), and looking at it as quiet, empty, long, narrow | Any maker can test on a real server | S to M | Two seeded people side by side: one sees it, one doesn't |
 | **2c** | Make your own: the page in Settings, the app made by the server, link codes with their threat row | Hidden until 2e | M | A code used twice, late, from another machine, and by an admin who lost the role or can't read one of the bot's channels |
-| **2d** | The helper: `app run`, `app check`, the contract | Works for those with the CLI | L | On the pretend machine: it shows the game, and the game is broken on command |
+| **2d** | The helper: `run`, `check`, the contract, and its place beside the app (built; not walked on Windows or Linux yet) | Works from the line in YAPP | L | On the pretend machine: it shows the game, and the game is broken on command |
 | **2e** | The guide for AIs from the table, JSON Schema, Copy for your AI, Problems, the two examples | **Ada makes one** | M | Both examples run there. Whether an AI gets it right: by hand, then two people |
 | **2f** | A press can wait (`keep`) | Thursday works with a sleeping laptop | M | The machine is stopped, presses come, one person is removed from the channel, it starts again |
-| **2g** | `app keep` on three systems, from the `yapp-cli` download (step 0) | It survives a restart | M | No: section 11 says where |
+| **2g** | `yapp-panel keep` on three systems | It survives a restart | M | No: section 11 says where |
 | **2h** | Quiet, said in the chat | A dead machine is noticed | M | The machine is stopped for longer than its time, and started. The server is restarted meanwhile |
 | **2i** | `link` | Maps and documents | S | A seeded page with a link that says one host and goes to another |
 | | *Go on when two people made one without us. If not, stop here* | | | |
@@ -571,8 +660,8 @@ night can't use `crates/app-content` (section 3). The SDK checks a page itself, 
 seconds. 1b-2 goes beside it. 2a, 2b and 2i wait for nothing but step 1.
 
 **Step 0** is being built with the lab: its bot, Server watch from today's parts, watches the pretend machine. `yapp-cli`
-as a download is the other half of step 0, and 2g needs it. Our releases have none today. On Windows an unsigned program
-gets a warning. *Not checked.*
+as a download was the other half of step 0. The helper comes with the app instead (section 7), so nobody needs it for a
+panel.
 
 ## 13. What I cut, and why
 

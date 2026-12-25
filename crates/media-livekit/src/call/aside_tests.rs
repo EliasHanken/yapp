@@ -988,7 +988,7 @@ async fn who_is_kept_from_hearing_you_is_told_so() {
         CallEvent::Unheard(who) => Some(who),
         _ => None,
     };
-    assert_eq!(cem.hears(unheard).await, [me.clone()]);
+    assert_eq!(cem.hears(unheard).await, [me.as_str()]);
     (you.set_track_subscription_permissions(true, Vec::new())
         .await)
         .unwrap();

@@ -17,11 +17,12 @@ use yapp_protocol::http::{
     ListWorkspacesResponse, PostMessageRequest, SetActivityRequest, UserDto,
 };
 use yapp_protocol::version::{
-    APPS_DEV, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS, FILES_AND_LINKS,
-    FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION, MUTE_TIMED,
-    OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD, REMINDERS,
-    ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE, TWO_FACTOR,
-    VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME, WELCOME_TO_DO,
+    APPS_DEV, APPS_MAKE, CALLS_DIRECT, CHANNEL_BANS, CRASH_REPORTS, DM_REQUESTS, EVENTS,
+    FILES_AND_LINKS, FORUM, FORWARD, FRIENDS, GAMES, INBOX, LINK_CARDS, LOOK, MCP, MODERATION,
+    MUTE_TIMED, OFFICIAL_APPS, PANELS, PASSKEYS, PROFILE_EXTRAS, PROTOCOL_VERSION, READ_UNREAD,
+    REMINDERS, ROLES, ROOMS, SOUNDBOARD, TERMINAL, THREADS, THREADS_ALSO, THREADS_FOLLOW, TONE,
+    TWO_FACTOR, VOICE_ASIDE, VOICE_HOST, VOICE_MESSAGES, VOICE_PING, WAVES, WEBHOOKS, WELCOME,
+    WELCOME_TO_DO,
 };
 
 use crate::api::{Api, ApiError, Page};
@@ -191,6 +192,8 @@ pub(crate) struct Shared {
     pub(crate) server_games: std::sync::atomic::AtomicBool,
     /// Whether it has panels (`panels.v1`).
     pub(crate) server_panels: std::sync::atomic::AtomicBool,
+    /// Whether it makes apps for people (`apps.make.v1`).
+    pub(crate) server_makes_apps: std::sync::atomic::AtomicBool,
     /// Your message requests, as the server last said.
     pub(crate) dm_requests: crate::dm_requests::DmRequests,
     /// Whether it has friends (`friends.v1`).
@@ -414,6 +417,7 @@ pub(crate) async fn gateway_loop(sh: Arc<Shared>) {
                 return;
             }
             Outcome::Retry => {
+                sh.api.way_was_lost();
                 attempt = attempt.saturating_add(1);
                 attempt - 1
             }
@@ -615,6 +619,9 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             // First, so that a join begun from now on knows which seat snapshot is older.
             sh.voice.connected();
             crate::voice::ready(sh, ready.run.as_deref());
+            for channel in sh.interactions.reconnected() {
+                crate::interactions::changed(&sh.events, channel);
+            }
             sh.server_threads.store(
                 ready.features.iter().any(|f| f == THREADS),
                 std::sync::atomic::Ordering::Relaxed,
@@ -724,6 +731,10 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             }
             sh.server_panels.store(
                 ready.features.iter().any(|f| f == PANELS),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            sh.server_makes_apps.store(
+                ready.features.iter().any(|f| f == APPS_MAKE),
                 std::sync::atomic::Ordering::Relaxed,
             );
             let reminders = ready.features.iter().any(|f| f == REMINDERS);
@@ -1022,6 +1033,15 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
                         message,
                     });
                 }
+            }
+        }
+        ServerFrame::InteractionWaiting {
+            interaction_id,
+            seconds,
+        } => {
+            let now = std::time::Instant::now();
+            if let Some(channel) = sh.interactions.at_work(interaction_id, seconds, now) {
+                crate::interactions::changed(&sh.events, channel);
             }
         }
         ServerFrame::WidgetsChanged { channel_id } => {

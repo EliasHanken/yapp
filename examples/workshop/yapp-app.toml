@@ -1,0 +1,15 @@
+# Workshop's manifest. Install it with `yapp-cli app install "<workspace>"` from this
+# folder; see README.md.
+manifest = 1
+id = "dev.yapp.workshop"
+name = "Workshop"
+version = "0.1.0"
+description = "A 3D printer, lamps, a door and a heater to press on. All of it is pretend."
+host_api = "^1"
+scopes = ["commands", "messages:write", "widgets"]
+events = []
+
+[[widgets]]
+id = "workshop"
+slot = "channel.panel"
+title = "Workshop"
