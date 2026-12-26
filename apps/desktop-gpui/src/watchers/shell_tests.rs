@@ -155,6 +155,16 @@ fn you_read_that_your_name_shows_before_you_watch(cx: &mut TestAppContext) {
     );
     assert!(call.o.cx.debug_bounds("your-name-shows").is_some(), "seen");
     assert!(call.hovered("share-tile"), "and under the pointer");
+    // Too small for its buttons, as with a few more in the call.
+    let small = (24..36).rev().find_map(|high| {
+        let high = px(20.0 * high as f32);
+        call.o.cx.simulate_resize(gpui::size(px(1100.0), high));
+        let tile = call.o.cx.debug_bounds("share-tile").expect("a tile").size;
+        (tile.width < px(205.0)).then_some(tile)
+    });
+    let small = small.expect("a window that makes it small");
+    assert!(small.width > px(165.0), "{small:?}");
+    assert!(call.o.cx.debug_bounds("your-name-shows").is_some(), "seen");
 
     // Opened, it says who does, you first.
     let me = call.me;

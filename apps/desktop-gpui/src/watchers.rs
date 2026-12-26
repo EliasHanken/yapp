@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::UserId;
 
@@ -121,14 +121,22 @@ pub(crate) fn render_beside(
     let sign = div()
         .id("watched-by")
         .debug_selector(|| "watched-by".into())
-        .min_w_0()
+        // How many is a figure: whole, and the name gives way.
+        .map(|d| match detail {
+            Detail::Label => d.flex_none(),
+            _ => d.min_w_0(),
+        })
         .flex()
         .items_center()
         .gap(Theme::space(1))
         .font_weight(gpui::FontWeight::NORMAL)
         .text_color(muted)
         .child(icon(Icon::Show, 12.0, muted))
-        .child(div().min_w_0().truncate().child(watchers.beside(detail)?))
+        .child(
+            div()
+                .when(detail != Detail::Label, |d| d.min_w_0().truncate())
+                .child(watchers.beside(detail)?),
+        )
         .tooltip(Tooltip::builder(watchers.words(None), *t));
     Some(sign.into_any_element())
 }

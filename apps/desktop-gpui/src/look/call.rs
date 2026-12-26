@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ShareFrame, ShareSoundState,
-    ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
+    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ScreenShare, ShareFrame,
+    ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
@@ -107,6 +107,9 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 (shell.client).pretend_share_sound_is(ShareSoundState::On);
             }
             shell.your_share_changed();
+        }
+        if call.theirs && !call.share {
+            shell.client.pretend_share(ScreenShare::Off);
         }
         if call.terminal {
             let watchers = chosen_too;

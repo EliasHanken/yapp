@@ -306,7 +306,7 @@ impl Shell {
                     .text_color(t.colors.text)
                     .child(words)
             }))
-            .children(hint.filter(|_| size.roomy()).map(|hint| {
+            .children(hint.filter(|_| size.has_a_line()).map(|hint| {
                 div()
                     .debug_selector(|| "your-name-shows".into())
                     .text_size(px(t.size.caption))

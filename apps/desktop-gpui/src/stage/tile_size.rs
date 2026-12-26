@@ -80,6 +80,11 @@ impl TileSize {
         self.detail() == Detail::All
     }
 
+    /// Whether a short line fits under a small sign, clear of the label.
+    pub(crate) fn has_a_line(self) -> bool {
+        self.width >= 160.0 && self.height >= 84.0
+    }
+
     /// How big a face is in it: most of a tile that shows nothing else, less beside a label.
     pub(crate) fn face(self) -> f32 {
         let share = match self.detail() {
