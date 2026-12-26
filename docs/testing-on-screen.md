@@ -17,7 +17,7 @@ scripts/sandbox.sh app bob       # a second window, signed in as bob (alice, bob
 scripts/sandbox.sh app           # after a code change: rebuild and reopen alice's app
 scripts/sandbox.sh serve         # all of `up` but the app: nothing opens on screen
 scripts/sandbox.sh look a.txt b  # do the steps in a.txt without a window, pictures in b/
-scripts/sandbox.sh panels        # made-up panels and their bot, in five channels of their own
+scripts/sandbox.sh panels        # made-up panels and their bot, in six channels of their own
 scripts/sandbox.sh panel-goes    # take one out while the app shows it
 scripts/sandbox.sh offline       # stop the server under the open app (online: start it)
 scripts/sandbox.sh down          # stop the sandbox's apps and server
@@ -27,6 +27,7 @@ scripts/sandbox.sh reset         # stop, and delete its database and data
 - `panels`: Scores, Thursday and Machines are what a page may look like; Ladder is fifty rows with
   long names that change places (Mix them, Up one, and Play for a minute by itself).
   `panels-with-lines` has a change with its files and what broke, and a log.
+  `panels-live` has a log that comes as it's written, while someone watches it.
   In `panels-that-move` something goes on: Printers counts down by itself from one page, and
   Greenhouse has charts (a line near its limit, a climb into it, a gap, bars, three at once,
   long numbers).
@@ -191,8 +192,10 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   server in #server-room and a rented box in #harbor, both private, and what else they do: printers,
   a football team, a band. mira owns all four.
 - **A newer YAPP with a new place** adds it with the next `up`, as Northside for a showcase from
-  before it, and so with new rooms in Northside. What's there keeps its messages, pages, names
-  and what's unread. A room of your own that has the name of a new one stays yours.
+  before it, and so with new rooms in Northside, and with a new panel for a room that's there.
+  What's there keeps its messages, pages, names and what's unread. A room of your own that has
+  the name of a new one stays yours; a new panel for a room of that name goes on a tab there.
+  A panel that couldn't be added is tried again by the next `up`.
 - **The bots** are in `examples/`, to copy. Only Server watch looks at something that exists, the
   first little machine in Docker; the others pretend, and say so in their descriptions or on their panels.
 - **Northside's machine** is a second small container, `yapp-showcase-northside-7305`: a pretend
@@ -203,8 +206,11 @@ scripts/showcase.sh reset              # stop, and delete its database and files
   `scripts/showcase.sh break northside memory` (or `crash`, `hang`, `disk`, `deploy`, `letters`), and
   `mend northside`, or bring it back on the page. `scripts/check-northside.sh` checks all of that in a
   minute or two, in a machine of its own.
-- **Small panels** in Python: Saturday in #football and Printers in #printers, from
-  [`examples/panels`](../examples/panels). They were made as anyone makes one, so mira has them under
+- **Northside's logs come live**, in #server-room and #harbor. Everyone in the room can follow them, and
+  whoever does sees who else is. Press **Watch** first, once on this computer. The showcase opens them
+  to the room once, so one you close again stays closed.
+- **Small panels** in Python in the other rooms, from [`examples/panels`](../examples/panels):
+  Saturday in #football, Printers in #printers, Stock in #shop and so on. They were made as anyone makes one, so mira has them under
   her own bots, and `yapp-panel` runs them.
 - **The people** are there while an app is open, about half of each place. They talk now and
   then, silently: every line once, so after about half an hour it's quiet. They use the panels too: the

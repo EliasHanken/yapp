@@ -108,6 +108,9 @@ pub enum RunEvent {
     Confirm(Confirmation),
     /// Show this one-to-one conversation (Message, from a person's menu).
     OpenDirect(ChannelId),
+    /// Open their profile card in this workspace, at this point in the window (from a
+    /// person's menu).
+    ViewProfile(WorkspaceId, UserDto, gpui::Point<gpui::Pixels>),
     /// Open the report sheet for this (Report…, from a person's menu).
     Report(crate::report_sheet::ReportSubject),
     /// Show this workspace's welcome page (beta slice 6).

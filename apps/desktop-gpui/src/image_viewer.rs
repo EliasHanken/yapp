@@ -2,9 +2,11 @@
 //! dark backdrop, fitted to the window. ← and → step through the images of the channel
 //! or thread it's in, Esc or a click on the backdrop closes (see `escape.rs`), and its
 //! toolbar saves, copies, shows the file in its folder or opens it in the system's
-//! viewer; a right-click does the same in words, and more (`image_viewer/menu.rs`). The wheel, a pinch or + and − zoom in and out at the pointer, a drag pans, and a double-click,
-//! 1 and 0 switch between pixel for pixel and fitted. What it steps through is
-//! `gallery.rs`, with more found by `image_viewer/beyond.rs`; the zoom is `image_zoom.rs`.
+//! viewer; a right-click does the same in words, and more (`image_viewer/menu.rs`). The
+//! wheel or a pinch zooms at the pointer, + and − and their buttons at the centre. A drag
+//! pans, and a double-click, 1 and 0 switch between pixel for pixel and fitted. What it
+//! steps through is `gallery.rs`, with more found by `image_viewer/beyond.rs`; the zoom is
+//! `image_zoom.rs`.
 
 mod beyond;
 pub(crate) mod menu;
@@ -85,6 +87,11 @@ fn stage_point(at: Point<Pixels>) -> (f32, f32) {
     (at.x.as_f32() - SIDE_ROOM, at.y.as_f32() - TOP_ROOM)
 }
 
+/// `at` (in the window) from the centre of `frame`'s stage; the centre itself without one.
+fn from_centre(at: Option<Point<Pixels>>, frame: &Frame) -> (f32, f32) {
+    at.map_or((0.0, 0.0), |at| frame.centred(stage_point(at)))
+}
+
 /// The 1:1 / fit button of an image in `frame`, its label and key: offered while there's
 /// something to switch to.
 fn zoom_switch(frame: Option<Frame>, zoom: Zoom) -> Option<(Icon, &'static str, &'static str)> {
@@ -95,6 +102,37 @@ fn zoom_switch(frame: Option<Frame>, zoom: Zoom) -> Option<(Icon, &'static str, 
         (Some(_), false) => Some((Icon::Shrink, "Fit to window", keys::PICTURE_FITTED.shown())),
         _ => None,
     }
+}
+
+/// The buttons to zoom out and in, for an image in `frame`. At an end one stays where it
+/// is, dimmed, so nothing slides under the next press.
+fn zoom_buttons(frame: Frame, zoom: Zoom) -> [(IconButton, f32); 2] {
+    let button = |id: &'static str, glyph, label: &'static str, keys, end: Option<&'static str>| {
+        let button = IconButton::new(id, glyph, label).shortcut(keys);
+        match end {
+            Some(why) => button.hint(why).not_yet(),
+            None => button,
+        }
+    };
+    let smallest = (!zoom.can_shrink()).then_some("It's at its smallest");
+    let largest = (!zoom.can_grow(&frame)).then_some("It's at its largest");
+    let (smaller, larger) = (keys::PICTURE_SMALLER.shown(), keys::PICTURE_LARGER.shown());
+    [
+        (
+            button(
+                "viewer-smaller",
+                Icon::ZoomOut,
+                "Zoom out",
+                smaller,
+                smallest,
+            ),
+            1.0 / KEY_STEP,
+        ),
+        (
+            button("viewer-larger", Icon::ZoomIn, "Zoom in", larger, largest),
+            KEY_STEP,
+        ),
+    ]
 }
 
 impl Shell {
@@ -206,15 +244,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.zoom_image(window, cx, |z, f| {
-            let at = at.map_or((0.0, 0.0), |at| f.centred(stage_point(at)));
-            z.toggle_actual(at, f)
-        });
+        self.zoom_image(window, cx, |z, f| z.toggle_actual(from_centre(at, f), f));
         let frame = self.viewer_frame(window);
         let zoom = self.image_viewer.as_ref().map(|v| v.zoom);
         if zoom.and_then(|zoom| zoom_switch(frame, zoom)).is_none() {
             self.keys_to_viewer(window, cx);
         }
+    }
+
+    /// Zoom by `factor` at `at` in the window, or in the middle.
+    fn step_zoom(
+        &mut self,
+        factor: f32,
+        at: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.zoom_image(window, cx, |z, f| z.zoom_by(factor, from_centre(at, f), f))
     }
 
     fn image_viewer_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -230,11 +276,9 @@ impl Shell {
             key if keys::PICTURE_AFTER.is(key) => {
                 self.step_image(Toward::Newer, ev.is_held, window, cx)
             }
-            key if keys::PICTURE_LARGER.is(key) => {
-                self.zoom_image(window, cx, |z, f| z.zoom_by(KEY_STEP, centre, f))
-            }
+            key if keys::PICTURE_LARGER.is(key) => self.step_zoom(KEY_STEP, None, window, cx),
             key if keys::PICTURE_SMALLER.is(key) => {
-                self.zoom_image(window, cx, |z, f| z.zoom_by(1.0 / KEY_STEP, centre, f))
+                self.step_zoom(1.0 / KEY_STEP, None, window, cx)
             }
             key if keys::PICTURE_FITTED.is(key) => self.zoom_image(window, cx, |z, _| {
                 std::mem::replace(z, Zoom::FIT) != Zoom::FIT
@@ -461,6 +505,15 @@ impl Shell {
                         ),
                 )
             })
+            .children((frame.into_iter()).flat_map(|f| zoom_buttons(f, zoom)).map(
+                |(button, by)| {
+                    button.build(&t).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.step_zoom(by, None, window, cx)
+                        }),
+                    )
+                },
+            ))
             // The same as in the picture's menu, but for the one that's drawn in its place.
             .children(
                 (file_menu::rows(self.picture_thing(&file)).into_iter())

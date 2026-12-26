@@ -48,13 +48,16 @@ This is what's on `main`. Some of it is newer than the latest download:
   voice messages. It works offline and sends when you're back.
 - **Activity:** one list of what needs you, and Catch up to go through the rest.
 - **Voice:** rooms you drop into and calls in direct messages, with noise suppression,
-  push-to-talk and a volume for each person. Share a screen, a camera or a terminal.
+  push-to-talk, a volume for each person and a soundboard. Share a screen, a camera or a
+  terminal. A call goes on while the server restarts.
+- **Panels:** live pages beside a channel's chat, kept by a bot. You can make your
+  own with the AI you use, and run it from your computer.
 - **People:** friends, message requests, profiles and statuses, blocking. Passkeys, two-step
   sign-in and recovery codes. Export your data or delete your account.
-- **Running a place:** invites, roles of your own, a welcome page with rules, reports, word
-  filter, slow mode, time-outs, bans and an audit log.
+- **Running a place:** invites, roles of your own, its own icon, colour and banner, a welcome
+  page with rules, reports, word filter, slow mode, time-outs, bans and an audit log.
 - **Building on it:** bots in Rust, TypeScript or Python ([make your first](docs/guides/first-bot.md)),
-  webhooks, cards for GitHub links, and an MCP server so
+  [examples to copy](examples/README.md), webhooks, cards for GitHub links, and an MCP server so
   [your own AI tools](docs/guides/ai-tools.md) can read what you allow.
 
 ## What works where
@@ -65,7 +68,11 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Tried by people | Every day | Yes, chat and calls, less than on macOS | **Not on a real desktop yet**; CI opens its window on X11 and Wayland |
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
-| Sharing a terminal | Yes | Not yet; you can watch | Built, not tried on a real desktop |
+| Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
+| Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
+| Making your own panel | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
+| Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Not yet | Not yet |
+| Staying on after you close the window | Yes | Not yet; closing it quits YAPP | Not yet; closing it quits YAPP |
 | Quick capture (a part of your screen into a message) | Yes | Not yet | Not yet |
 
 The server runs on Linux; [self-hosting.md](docs/self-hosting.md) says how. **If you have a
@@ -92,9 +99,9 @@ The app opens, signed in as a demo person. On Windows, use Git Bash.
 
 | Path | What |
 |---|---|
-| [`apps/`](apps) | The server, the desktop app, `yapp-cli`, `yapp-term` and the window of web games |
+| [`apps/`](apps) | The server, the desktop app, `yapp-cli`, the helpers for shared terminals and panels, and the window of web games |
 | [`crates/`](crates) | What they share: the protocol, the client core, calls, the bot kit |
-| [`examples/`](examples) | A bot to copy from |
+| [`examples/`](examples) | Bots and a web game to copy from |
 | [`scripts/`](scripts), [`packaging/`](packaging), [`deployment/`](deployment) | Checks and the sandbox, installers, servers |
 | [`benchmarks/`](benchmarks) | How fast it is, measured |
 | [`docs/`](docs) | Everything written down |

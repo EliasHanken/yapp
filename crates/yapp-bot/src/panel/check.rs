@@ -217,7 +217,7 @@ impl<'a> Check<'a> {
     fn block(&mut self, block: &'a WidgetNode, at: &str) {
         match block {
             WidgetNode::Heading { text } => self.text(text, at),
-            WidgetNode::Text { text } => {
+            WidgetNode::Text { text, .. } => {
                 self.needed(text, TEXT_CHARS, format!("{at}.text"));
                 self.text(text, at);
             }
@@ -371,7 +371,7 @@ fn mended(content: &[WidgetNode]) -> Vec<WidgetNode> {
 fn mend(block: &mut WidgetNode) {
     match block {
         WidgetNode::Heading { text } => *text = or_dash(line(text, SHORT_CHARS)),
-        WidgetNode::Text { text } => *text = paragraph(text),
+        WidgetNode::Text { text, .. } => *text = paragraph(text),
         WidgetNode::List { items } => items.iter_mut().for_each(mend),
         WidgetNode::KeyValue { rows } => {
             for row in rows {

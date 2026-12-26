@@ -13,6 +13,10 @@ every = 5
 # What runs on it, as the machine calls it, in the order you want to see it.
 programs = ["shop", "database", "letters", "nightly-backup"]
 
+# Its logs that people can follow on the panel while they look, as the machine calls them. A log
+# has things in it that aren't for everybody. Leave this out for a page without any.
+logs = ["shop", "database", "letters", "nightly-backup", "deploy"]
+
 # Who may press the buttons, by username, and who's called when something's wrong. A bot can't
 # see who is an admin, so say it here.
 admins = ["ada", "mira"]

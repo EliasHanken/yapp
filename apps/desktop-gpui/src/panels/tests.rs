@@ -5,6 +5,7 @@
 mod adding;
 mod chart;
 mod lines;
+mod live_lines;
 mod looks;
 mod moving;
 mod rows;
@@ -113,7 +114,7 @@ fn page(rev: u64, content: Vec<WidgetNode>) -> PanelAnswer {
 }
 
 fn text(text: &str) -> WidgetNode {
-    WidgetNode::Text { text: text.into() }
+    WidgetNode::text(text)
 }
 
 fn button(custom_id: &str) -> WidgetNode {
