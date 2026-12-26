@@ -19,5 +19,11 @@ for unit in yapp-games-word.service yapp-games-word.timer; do
 done
 systemctl daemon-reload
 systemctl enable --now yapp-games-word.timer
+# The unit runs the current release's program: a new machine has no release until its first
+# deploy, and an older release hasn't got the program.
+if [ ! -x "${YAPP_CURRENT:-/opt/yapp/current}/deployment/hetzner/box/games-word.py" ]; then
+    echo "No release here that can make the word about web games: it comes within about an hour after the first deploy of one that can."
+    exit 0
+fi
 systemctl start yapp-games-word.service
 "$here/box/games-word.py" show
