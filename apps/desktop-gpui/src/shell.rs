@@ -191,7 +191,7 @@ pub struct Shell {
     load_error: Option<String>,
     pub(crate) client: ClientHandle,
     pub(crate) fixture: bool,
-    signing_out: bool,
+    pub(crate) signing_out: bool,
     /// Asking to delete the account (`leaving`).
     pub(crate) leaving: crate::leaving::Leaving,
     /// Redraws the user bar when your status sentence ends.
@@ -490,6 +490,8 @@ pub struct Shell {
     pub(crate) ended_unseen: crate::ended_unseen::EndedUnseen,
     /// The newest picture of each camera drawn in your call (see `camera_view.rs`).
     pub(crate) camera_videos: crate::share_video::Videos,
+    /// The tiles of your call that are out in windows of their own (`pop_out`).
+    pub(crate) pop_outs: crate::pop_out::PopOuts,
     /// Whose camera you enlarged to fill the main area; one thing fills it at a time.
     pub(crate) enlarged_camera: Option<UserId>,
     /// Terminals shared in your call, yours among them (see `terminals.rs`).
@@ -825,6 +827,7 @@ impl Shell {
             your_camera: Default::default(),
             ended_unseen: Default::default(),
             camera_videos: Default::default(),
+            pop_outs: crate::pop_out::PopOuts::new(cx),
             enlarged_camera: None,
             terminals: Default::default(),
             keys_before_enlarged: None,
@@ -955,6 +958,8 @@ impl Shell {
         self.signing_out = true;
         // Before the server is asked: from here on no picture is taken or sent.
         crate::quick_capture::end(cx);
+        // Nor does anyone's face or screen stay over other apps meanwhile.
+        self.put_tiles_back(cx);
         self.video_player.end(cx);
         crate::video_message::decoder::sweep();
         self.voice_messages.drop_it();
@@ -1008,6 +1013,10 @@ impl Shell {
 
     /// `None`: events were dropped; refresh everything.
     pub(crate) fn on_event(&mut self, ev: Option<ClientEvent>, cx: &mut Context<Self>) {
+        // A picture for a tile that is out is drawn there, and nowhere here.
+        if self.pop_outs_heard(&ev, cx) {
+            return;
+        }
         self.follow_connecting(cx);
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
@@ -2553,6 +2562,9 @@ impl Shell {
             Command::StopTerminal => self.client.stop_terminal(),
             Command::StopEverything => self.stop_everything(cx),
             Command::FoldCall => self.fold_or_show_call(cx),
+            Command::PopOut => self.pop_out_next(cx),
+            Command::PutBack => self.put_tiles_back(cx),
+            Command::GoToTile => self.go_to_a_tile(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),

@@ -419,6 +419,12 @@ pub const SOUNDS: Key = Key::new(
 )
 .on_sheet(Sheet::Call, 7);
 
+/// A tile popped out of your call, once a click or the search gave it the keyboard
+/// (`pop_out/tile.rs`).
+pub const TILE_BACK: Key = Key::heard(&["escape"], "A popped-out tile back into the call");
+pub const TILE_LARGER: Key = Key::heard(&["+", "="], "A popped-out tile larger");
+pub const TILE_SMALLER: Key = Key::heard(&["-"], "A popped-out tile smaller");
+
 const IN_A_CALL: &[Key] = &[
     MUTE,
     DEAFEN,
@@ -427,6 +433,9 @@ const IN_A_CALL: &[Key] = &[
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,
+    TILE_BACK,
+    TILE_LARGER,
+    TILE_SMALLER,
     Key::new(
         &["down"],
         "The choices of a button, in a call's bar",
