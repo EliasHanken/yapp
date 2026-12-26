@@ -152,7 +152,9 @@ pub(super) fn item<A>(
                 .map(|keys| SharedString::from(shortcut::label(keys))))
             .or(item.hint)
             .map(|hint| {
+                let shown = hint.clone();
                 div()
+                    .debug_selector(move || format!("hint: {shown}"))
                     .flex_none()
                     .text_size(px(t.size.caption))
                     .text_color(c.muted)
