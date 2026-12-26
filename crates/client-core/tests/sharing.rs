@@ -24,11 +24,12 @@ use support::{Env, back_online, cut_off, eventually};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
-    AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
-    CallEvents, CallState, CaptureEnd, ChatPlace, Connected, DeviceKind, DeviceSelection,
-    MeasuredStats, MediaPass, OwnShareSound, PersonVolumes, Picture, PreviewSize, ScreenShare,
-    ShareError, ShareFrame, ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted,
-    ShareStop, ShareSupport, ShareTarget, ShareVolume, SoundOf,
+    ArrangedRooms, ArrangedTile, AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd,
+    CallEngine, CallError, CallEvent, CallEvents, CallState, CaptureEnd, ChatPlace, Connected,
+    DeviceKind, DeviceSelection, MeasuredStats, MediaPass, OwnShareSound, PersonVolumes, Picture,
+    PreviewSize, ScreenShare, ShareError, ShareFrame, ShareFrames, SharePicking, ShareSoundState,
+    ShareSource, ShareStarted, ShareStop, ShareSupport, ShareTarget, ShareVolume, SoundOf,
+    TileKind,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -1383,6 +1384,29 @@ async fn where_the_chat_of_your_call_goes_is_remembered_on_this_device(pool: PgP
         assert_eq!(alice.chat_place(), Some(place), "another run");
         alice.shutdown().await;
     }
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn how_you_arranged_a_room_s_tiles_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    let mut rooms = alice.arranged_rooms();
+    assert_eq!(rooms, ArrangedRooms::default());
+    let (lounge, user) = (ChannelId::new(), UserId::new());
+    let tile = |kind, bigger| ArrangedTile { kind, user, bigger };
+    let tiles = vec![tile(TileKind::Share, true), tile(TileKind::Person, false)];
+    rooms.keep(lounge, Some(tiles.clone()));
+    alice.keep_arranged_rooms(&rooms);
+    alice.shutdown().await;
+
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert_eq!(alice.arranged_rooms().of(lounge), Some(&tiles[..]));
+    alice.shutdown().await;
 }
 
 /// As when the screen locks just after the press: neither is awaited before the other.

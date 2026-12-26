@@ -5,6 +5,8 @@
 
 use gpui::{Pixels, Size};
 
+use super::arrange::Spot;
+
 /// A cell is never wider for its height than a camera's picture, and never higher than 4:3.
 const WIDEST: f32 = 16.0 / 9.0;
 const HIGHEST: f32 = 4.0 / 3.0;
@@ -97,9 +99,9 @@ impl TileSize {
 }
 
 /// Where each of a number of tiles stands in the room there is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Grid {
-    count: usize,
+    places: Places,
     columns: usize,
     cell: TileSize,
     gap: f32,
@@ -109,15 +111,85 @@ pub(crate) struct Grid {
     fits: bool,
 }
 
+/// Which cells the tiles take: one each, or two by two for a bigger one. Each takes the
+/// first place it has room in, so what comes after a bigger one closes the gap beside it.
+#[derive(Clone, Debug, PartialEq)]
+struct Places {
+    /// The row and column each begins in, and how many it takes both ways.
+    at: Vec<(usize, usize, usize)>,
+    /// How many cells of each row are taken, and whether a bigger one is among them.
+    rows: Vec<(usize, bool)>,
+}
+
+/// All of them bigger is no different from none.
+fn all_the_same(bigger: &[bool]) -> bool {
+    let mut others = bigger.iter();
+    let first = others.next();
+    others.all(|bigger| Some(bigger) == first)
+}
+
+impl Places {
+    fn of(bigger: &[bool], columns: usize) -> Places {
+        // In one column there's no room for two.
+        let same = columns < 2 || all_the_same(bigger);
+        let mut taken: Vec<Vec<bool>> = Vec::new();
+        let mut rows: Vec<(usize, bool)> = Vec::new();
+        // The rows before this one are full.
+        let mut from = 0;
+        let mut at = Vec::with_capacity(bigger.len());
+        for bigger in bigger {
+            let span = if *bigger && !same { 2 } else { 1 };
+            let free = |row: usize, column: usize| {
+                (row..row + span).all(|row| {
+                    let row = taken.get(row);
+                    row.is_none_or(|row| !row[column..column + span].contains(&true))
+                })
+            };
+            let (row, column) = (from..)
+                .find_map(|row| {
+                    let mut columns = 0..=columns - span;
+                    columns.find(|column| free(row, *column)).map(|c| (row, c))
+                })
+                .expect("a row under all others is free");
+            if taken.len() < row + span {
+                taken.resize(row + span, vec![false; columns]);
+                rows.resize(row + span, (0, false));
+            }
+            for row in row..row + span {
+                taken[row][column..column + span].fill(true);
+                rows[row].0 += span;
+                rows[row].1 |= span > 1;
+            }
+            while rows.get(from).is_some_and(|(taken, _)| *taken == columns) {
+                from += 1;
+            }
+            at.push((row, column, span));
+        }
+        Places { at, rows }
+    }
+}
+
 impl Grid {
-    /// `count` tiles in `room`, as large as they all fit. `was` is how many columns they
-    /// stood in last, which stay unless others are clearly better.
-    pub(crate) fn fitting(room: Size<Pixels>, count: usize, was: Option<usize>) -> Grid {
+    /// A tile for each of `bigger`, which says if it's bigger than the others, in `room`, as
+    /// large as they all fit. `was` is how many columns they stood in last, which stay
+    /// unless others are clearly better.
+    pub(crate) fn fitting(room: Size<Pixels>, bigger: &[bool], was: Option<usize>) -> Grid {
         let (wide, high) = (f32::from(room.width), f32::from(room.height));
         let gap = gap_in(wide, high);
-        let best = (1..=count.max(1))
+        // A bigger one takes four cells, two of them side by side.
+        let same = all_the_same(bigger);
+        let larger = bigger.iter().filter(|bigger| **bigger && !same).count();
+        let (most, cells) = (bigger.len() + larger, bigger.len() + 3 * larger);
+        let least = if same { 1 } else { 2 };
+        let best = (least..=most.max(1))
             .filter_map(|columns| {
-                let cell = cell_in(wide, high, gap, count, columns)?;
+                // As few rows as there can be: where that doesn't fit, nothing does.
+                let rows = cells.max(1).div_ceil(columns);
+                let mut cell = cell_in(wide, high, gap, rows, columns)?;
+                if !same {
+                    let rows = Places::of(bigger, columns).rows.len();
+                    cell = cell_in(wide, high, gap, rows, columns)?;
+                }
                 let staying = match was == Some(columns) {
                     true => STAYING,
                     false => 1.0,
@@ -134,11 +206,12 @@ impl Grid {
             );
         match best {
             Some((_, columns, cell)) => {
-                let rows = rows_of(count, columns) as f32;
+                let places = Places::of(bigger, columns);
+                let rows = places.rows.len().max(1) as f32;
                 let across = columns as f32 * cell.width + (columns as f32 - 1.0) * gap;
                 let down = rows * cell.height + (rows - 1.0) * gap;
                 Grid {
-                    count,
+                    places,
                     columns,
                     cell,
                     gap,
@@ -146,17 +219,17 @@ impl Grid {
                     fits: true,
                 }
             }
-            None => Grid::scrolling(wide, gap, count),
+            None => Grid::scrolling(wide, gap, bigger),
         }
     }
 
     /// A crowd in cells of the smallest size, from the top: centred, its first row would
     /// be out of reach.
-    fn scrolling(wide: f32, gap: f32, count: usize) -> Grid {
+    fn scrolling(wide: f32, gap: f32, bigger: &[bool]) -> Grid {
         let columns = (((wide + gap) / (SMALLEST.0 + gap)).floor() as usize).max(1);
         let width = ((wide - (columns as f32 - 1.0) * gap) / columns as f32).max(SMALLEST.0);
         Grid {
-            count,
+            places: Places::of(bigger, columns),
             columns,
             cell: TileSize {
                 width,
@@ -172,8 +245,33 @@ impl Grid {
         self.columns
     }
 
+    /// One cell: a tile that isn't bigger.
     pub(crate) fn cell(&self) -> TileSize {
         self.cell
+    }
+
+    /// How large a bigger one is.
+    pub(crate) fn two_by_two(&self) -> TileSize {
+        self.spanning(2)
+    }
+
+    fn spanning(&self, cells: usize) -> TileSize {
+        let cells = cells as f32;
+        TileSize {
+            width: cells * self.cell.width + (cells - 1.0) * self.gap,
+            height: cells * self.cell.height + (cells - 1.0) * self.gap,
+        }
+    }
+
+    /// Where the `nth` tile stands, and how large it is.
+    pub(crate) fn spot(&self, nth: usize) -> Spot {
+        let (left, top) = self.place(nth);
+        let size = self.size(nth);
+        Spot { left, top, size }
+    }
+
+    pub(crate) fn size(&self, nth: usize) -> TileSize {
+        self.spanning(self.places.at[nth].2)
     }
 
     pub(crate) fn fits(&self) -> bool {
@@ -182,29 +280,24 @@ impl Grid {
 
     /// How high all its rows are together.
     pub(crate) fn height(&self) -> f32 {
-        let rows = rows_of(self.count, self.columns) as f32;
+        let rows = self.places.rows.len().max(1) as f32;
         rows * self.cell.height + (rows - 1.0) * self.gap
     }
 
-    /// The left and top of the `nth` tile. The last row stands in the middle.
+    /// The left and top of the `nth` tile. A row that isn't full stands in the middle, as
+    /// the last, unless a bigger one is in it.
     pub(crate) fn place(&self, nth: usize) -> (f32, f32) {
-        let (row, column) = (nth / self.columns, nth % self.columns);
-        let rows = rows_of(self.count, self.columns);
-        let in_last = self.count - (rows - 1) * self.columns;
+        let (row, column, _) = self.places.at[nth];
         let step = self.cell.width + self.gap;
-        let pushed = match row + 1 == rows {
-            true => (self.columns - in_last) as f32 * step / 2.0,
-            false => 0.0,
+        let pushed = match self.places.rows[row] {
+            (_, true) => 0.0,
+            (taken, false) => (self.columns - taken) as f32 * step / 2.0,
         };
         (
             self.origin.0 + column as f32 * step + pushed,
             self.origin.1 + row as f32 * (self.cell.height + self.gap),
         )
     }
-}
-
-fn rows_of(count: usize, columns: usize) -> usize {
-    count.max(1).div_ceil(columns)
 }
 
 fn gap_in(wide: f32, high: f32) -> f32 {
@@ -214,11 +307,10 @@ fn gap_in(wide: f32, high: f32) -> f32 {
     }
 }
 
-/// A cell of `count` tiles in `columns`: as wide and high as fits, its shape kept between
+/// A cell of `rows` and `columns`: as wide and high as fits, its shape kept between
 /// 4:3 and 16:9. None where it would be too small to show anyone.
-fn cell_in(wide: f32, high: f32, gap: f32, count: usize, columns: usize) -> Option<TileSize> {
-    let rows = rows_of(count, columns) as f32;
-    let columns = columns as f32;
+fn cell_in(wide: f32, high: f32, gap: f32, rows: usize, columns: usize) -> Option<TileSize> {
+    let (rows, columns) = (rows as f32, columns as f32);
     let mut width = (wide - (columns - 1.0) * gap) / columns;
     let mut height = (high - (rows - 1.0) * gap) / rows;
     // Before its shape is looked at: with too many rows there's no height left at all.
@@ -246,7 +338,7 @@ mod tests {
     use super::*;
 
     fn grid(wide: f32, high: f32, count: usize) -> Grid {
-        Grid::fitting(size(px(wide), px(high)), count, None)
+        Grid::fitting(size(px(wide), px(high)), &vec![false; count], None)
     }
 
     fn cell(wide: f32, high: f32, count: usize) -> (f32, f32) {
@@ -299,11 +391,75 @@ mod tests {
         assert!(fourth.1 > first.1);
     }
 
+    /// Every way to have some of `count` bigger.
+    fn some_bigger(count: usize) -> impl Iterator<Item = Vec<bool>> {
+        (0..1_u32 << count).map(move |bits| (0..count).map(|nth| bits & (1 << nth) != 0).collect())
+    }
+
+    #[test]
+    fn a_bigger_one_takes_two_by_two_and_the_others_close_up_round_it() {
+        let grid = Grid::fitting(
+            size(px(900.0), px(400.0)),
+            &[false, true, false, false],
+            None,
+        );
+        let (small, big) = (grid.size(0), grid.size(1));
+        assert_eq!(small, grid.cell());
+        assert_eq!(big.width, 2.0 * small.width + GAP);
+        assert_eq!(big.height, 2.0 * small.height + GAP);
+        // It stands beside the first, and the last goes under the first.
+        assert_eq!(grid.place(0).1, grid.place(1).1);
+        assert!(grid.place(1).0 > grid.place(0).0);
+        assert_eq!(grid.place(3).0, grid.place(0).0);
+        assert!(grid.place(3).1 > grid.place(0).1);
+    }
+
+    #[test]
+    fn with_bigger_ones_all_are_in_the_room_and_nobody_on_anybody() {
+        for (wide, high) in [(252.0, 146.0), (876.0, 360.0), (500.0, 900.0)] {
+            for count in 1..=6 {
+                for bigger in some_bigger(count) {
+                    let grid = Grid::fitting(size(px(wide), px(high)), &bigger, None);
+                    let tiles: Vec<_> = (0..count)
+                        .map(|nth| (grid.place(nth), grid.size(nth)))
+                        .collect();
+                    for (nth, ((x, y), is)) in tiles.iter().enumerate() {
+                        let at = format!("{nth} of {bigger:?} in {wide} × {high}");
+                        assert!(*x >= -0.01 && x + is.width <= wide + 0.01, "{at}");
+                        assert!(*y >= -0.01 && y + is.height <= high + 0.01, "{at}");
+                        for ((ox, oy), other) in &tiles[nth + 1..] {
+                            let apart = x + is.width <= *ox
+                                || ox + other.width <= *x
+                                || y + is.height <= *oy
+                                || oy + other.height <= *y;
+                            assert!(apart, "{at}");
+                        }
+                    }
+                    let one = |want| (0..count).find(|nth| bigger[*nth] == want);
+                    if let (Some(big), Some(small)) = (one(true), one(false)) {
+                        assert!(grid.size(big).width > 2.0 * grid.size(small).width);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_of_them_bigger_is_all_the_same() {
+        let room = size(px(876.0), px(360.0));
+        for count in [1, 2, 5] {
+            let bigger = Grid::fitting(room, &vec![true; count], None);
+            let same = Grid::fitting(room, &vec![false; count], None);
+            assert_eq!(bigger.cell(), same.cell());
+            assert_eq!(bigger.size(0), same.size(0));
+        }
+    }
+
     #[test]
     fn the_columns_stay_unless_others_are_clearly_better() {
         // Between two and three columns for six: a little wider, and three win.
         let room = |wide| size(px(wide), px(400.0));
-        let columns = |wide, was| Grid::fitting(room(wide), 6, was).columns();
+        let columns = |wide, was| Grid::fitting(room(wide), &[false; 6], was).columns();
         let turns = (400..900)
             .map(|wide| wide as f32)
             .find(|wide| columns(*wide, None) == 3)

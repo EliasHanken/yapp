@@ -8,7 +8,8 @@ use gpui::{
     ParentElement as _, Stateful, Styled as _, Window, div, px,
 };
 
-use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
+use super::arrange::Way;
+use super::kinds::{Brings, Kind, Moves, Shown, TileAction, TileId};
 use crate::icons::Icon;
 use crate::keys;
 use crate::person_menu::MenuPlace;
@@ -44,6 +45,15 @@ pub(crate) type TileMenu = ContextMenu<MenuOf>;
 /// Under the bar of what fills the main area, where its menu hangs.
 const UNDER_THE_BAR: f32 = 40.0;
 
+fn way_named(way: Way) -> (Icon, &'static str, &'static str) {
+    match way {
+        Way::Left => (Icon::Previous, "Left", "shift-left"),
+        Way::Right => (Icon::Disclose, "Right", "shift-right"),
+        Way::Up => (Icon::Fold, "Up", "shift-up"),
+        Way::Down => (Icon::Unfold, "Down", "shift-down"),
+    }
+}
+
 /// What `action` is called, on a button and in a menu alike.
 pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
     match action {
@@ -52,6 +62,14 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Large => (Icon::Enlarge, "Enlarge"),
         TileAction::Back => (Icon::Shrink, "Back to the call"),
         TileAction::PopOut => (Icon::OpenExternally, "Pop out"),
+        TileAction::Bigger(true) => (Icon::ZoomIn, "Bigger"),
+        TileAction::Bigger(false) => (Icon::ZoomOut, "As the others"),
+        TileAction::Moves(_) => (Icon::Move, "Move"),
+        TileAction::Move(way) => {
+            let (glyph, label, _) = way_named(way);
+            (glyph, label)
+        }
+        TileAction::Tidy => (Icon::Tidy, "Tidy"),
         TileAction::OnlyThis => (Icon::FullScreen, "Only the picture"),
         TileAction::TheRestToo => (Icon::LeaveFullScreen, "Show everything"),
         TileAction::Hide => (Icon::Hide, "Hide for me"),
@@ -65,15 +83,36 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
     }
 }
 
-/// `action`'s row in a menu; `chosen` is what the menu then hears.
-pub(crate) fn item<A>(action: TileAction, chosen: A) -> MenuItem<A> {
+/// `action`'s row in a menu, which then hears what `chosen` makes of it.
+pub(crate) fn item<A: Clone + PartialEq + 'static>(
+    action: TileAction,
+    chosen: fn(TileAction) -> A,
+) -> MenuItem<A> {
     let (glyph, label) = named(action);
-    let row = MenuItem::new(chosen, label).icon(glyph);
+    let row = MenuItem::new(chosen(action), label).icon(glyph);
     match action {
+        TileAction::Bigger(true) => row.shortcut(keys::STAGE_BIGGER.shown()),
+        TileAction::Bigger(false) => row.shortcut(keys::STAGE_AS_OTHERS.shown()),
+        TileAction::Moves(moves) => row.submenu(where_to(moves, chosen)),
+        TileAction::Move(way) => row.shortcut(way_named(way).2),
+        TileAction::Tidy => row.shortcut(keys::STAGE_TIDY.shown()),
         TileAction::Back => row.shortcut(keys::CLOSE.shown()),
         TileAction::OnlyThis | TileAction::TheRestToo => row.shortcut(keys::ONLY_PICTURE.shown()),
         TileAction::StopSharing => row.danger(),
         _ => row,
+    }
+}
+
+/// Where a tile can go, and all of them back.
+fn where_to<A: Clone + PartialEq + 'static>(moves: Moves, chosen: fn(TileAction) -> A) -> Menu<A> {
+    let ways = Way::ALL.into_iter().zip(moves.ways);
+    let ways = ways.filter(|(_, there)| *there).map(|(way, _)| way);
+    let menu = ways.fold(Menu::new("move-tile", "Move"), |menu, way| {
+        menu.item(item(TileAction::Move(way), chosen))
+    });
+    match moves.tidy {
+        true => menu.separator().item(item(TileAction::Tidy, chosen)),
+        false => menu,
     }
 }
 
@@ -95,7 +134,7 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
             let (glyph, label) = named(action);
             MenuItem::new(action, label).icon(glyph)
         }
-        _ => item(action, action),
+        _ => item(action, |action| action),
     }
 }
 
@@ -205,6 +244,10 @@ impl Shell {
             |this: &mut Self| &mut this.tile_menu,
             move |this, event, window, cx| {
                 cx.notify();
+                // Where it can go opened beside it, or was only passed.
+                if let MenuEvent::Opened(_) | MenuEvent::Chose(TileAction::Moves(_)) = event {
+                    return;
+                }
                 // Set in place: the menu stays, to go on until it sounds right.
                 if let MenuEvent::Chose(action @ TileAction::Volume(_)) = event {
                     return this.tile_does(id, action, window, cx);
@@ -237,6 +280,9 @@ impl Shell {
     ) {
         let user = id.whose();
         match (action, id) {
+            (TileAction::Bigger(bigger), _) => self.make_tile_bigger(id, bigger, cx),
+            (TileAction::Move(way), _) => self.move_tile(id, way, cx),
+            (TileAction::Tidy, _) => self.tidy_tiles(cx),
             (TileAction::Watch, TileId::Share(_)) => self.open_share(user, cx),
             (TileAction::Watch | TileAction::Large, TileId::Terminal(_)) => {
                 self.open_terminal(user, window, cx)
@@ -269,7 +315,7 @@ impl Shell {
                 cx.notify();
             }
             // The menu opens the card where it was, and a person's tile has their menu.
-            (TileAction::ViewProfile, _)
+            (TileAction::ViewProfile | TileAction::Moves(_), _)
             | (_, TileId::Person(_))
             | (TileAction::PopOut, TileId::Terminal(_)) => {}
         }

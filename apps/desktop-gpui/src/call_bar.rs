@@ -68,6 +68,8 @@ pub(crate) struct Has {
     pub folds: bool,
     /// The chat can go under the call, beside it or away.
     pub chat: bool,
+    /// You arranged the tiles, so they can be put back.
+    pub arranged: bool,
 }
 
 /// What waits in More.
@@ -80,6 +82,7 @@ pub(crate) enum Waiting {
     Terminal,
     StopEverything,
     Fold,
+    Tidy,
     /// Where the chat goes.
     ChatPlaces,
     /// The choices of a button, beside its name.
@@ -106,6 +109,8 @@ pub(crate) struct Layout {
     /// Where the chat is, and fold, at the far right.
     pub chat: bool,
     pub fold: bool,
+    /// And before those, once there's something to tidy.
+    pub tidy: bool,
 }
 
 impl Layout {
@@ -126,6 +131,7 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
         (has.terminal == Terminal::AtRest, Waiting::Terminal),
         (has.several, Waiting::StopEverything),
         (has.folds && crowded, Waiting::Fold),
+        (has.arranged && room != Room::Words, Waiting::Tidy),
         (has.chat && room == Room::Narrow, Waiting::ChatPlaces),
         (has.devices, Waiting::Microphones),
         (has.devices, Waiting::Speakers),
@@ -152,6 +158,7 @@ pub(crate) fn layout(has: Has, room: Room) -> Layout {
         more,
         chat: has.chat && room != Room::Narrow,
         fold: has.folds && !crowded,
+        tidy: has.arranged && room == Room::Words,
     }
 }
 
@@ -165,7 +172,7 @@ mod tests {
     fn all() -> impl Iterator<Item = Has> {
         let terminals = [Terminal::NotHere, Terminal::AtRest, Terminal::Runs];
         terminals.into_iter().flat_map(|terminal| {
-            (0..1024).map(move |bits| Has {
+            (0..2048).map(move |bits| Has {
                 deafened: bits & 1 != 0,
                 camera: bits & 2 != 0,
                 screen: bits & 4 != 0,
@@ -176,6 +183,7 @@ mod tests {
                 sounds: bits & 128 != 0,
                 games: bits & 256 != 0,
                 chat: bits & 512 != 0,
+                arranged: bits & 1024 != 0,
                 terminal,
             })
         })
@@ -239,6 +247,7 @@ mod tests {
                     bar.chat != bar.more.contains(&Waiting::ChatPlaces),
                     has.chat
                 );
+                assert_eq!(bar.tidy != bar.more.contains(&Waiting::Tidy), has.arranged);
                 // In one place, whatever it is.
                 let twice = bar.more.contains(&Waiting::Headphones)
                     == bar.middle.contains(&Button::Headphones);

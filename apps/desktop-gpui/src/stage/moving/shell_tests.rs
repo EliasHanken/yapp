@@ -1,0 +1,430 @@
+//! Moving the tiles in the shell: with the keys, by dragging and from the menu, and that
+//! it's kept for the room and can be undone.
+
+use std::time::Duration;
+
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
+use yapp_domain::{ChannelId, UserId};
+
+use crate::a11y_tree::tree;
+use crate::shell_fixture::Opened;
+use crate::stage::TileId;
+use crate::stage::shell_tests::{bounds, in_a_call_of, resize, seat, standing};
+use crate::watch_and_talk::tests::{press, seat as sharing, watching};
+
+/// You and three others in a call, two over two.
+fn four(cx: &mut TestAppContext) -> (Opened<'_>, Vec<UserId>, ChannelId) {
+    let (mut o, people, lounge) = in_a_call_of(cx, 4);
+    resize(&mut o, [1200.0, 1000.0]);
+    let people = standing(&mut o, &people);
+    (o, people, lounge)
+}
+
+/// The tile the keys are on.
+fn on(o: &mut Opened<'_>) -> Option<TileId> {
+    o.shell(|s, window, cx| {
+        let keys = window.focused(cx)?;
+        s.stage_look.tile_with(&keys)
+    })
+}
+
+/// Tab until the keys are on a tile.
+fn tab_to_the_stage(o: &mut Opened<'_>) -> TileId {
+    for _ in 0..80 {
+        o.press("tab");
+        if let Some(tile) = on(o) {
+            return tile;
+        }
+    }
+    panic!("Tab never reached a tile");
+}
+
+/// Until the tiles have glided to their places.
+fn glided(o: &mut Opened<'_>) {
+    o.cx.executor().advance_clock(Duration::from_millis(400));
+    o.shell(|_, _, cx| cx.notify());
+}
+
+fn order(o: &mut Opened<'_>, people: &[UserId]) -> Vec<UserId> {
+    glided(o);
+    standing(o, people)
+}
+
+fn tile(o: &mut Opened<'_>, user: UserId) -> Bounds<Pixels> {
+    bounds(o, &format!("tile-{user}"))
+}
+
+fn said(o: &mut Opened<'_>, what: &str) -> bool {
+    let tree = tree(o.cx);
+    let mut said = tree.with_role("Status").into_iter();
+    said.any(|node| node.label.as_deref().is_some_and(|l| l.contains(what)))
+}
+
+fn mouse_down(o: &mut Opened<'_>, at: Point<Pixels>, button: MouseButton) {
+    o.cx.simulate_mouse_down(at, button, Modifiers::none());
+    o.cx.run_until_parked();
+}
+
+fn mouse_to(o: &mut Opened<'_>, at: Point<Pixels>) {
+    o.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    o.cx.run_until_parked();
+}
+
+fn let_go(o: &mut Opened<'_>, at: Point<Pixels>) {
+    o.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    o.cx.run_until_parked();
+}
+
+/// Pick up what's at `from` and carry it to `to`, without letting go.
+fn carry(o: &mut Opened<'_>, from: Point<Pixels>, to: Point<Pixels>) {
+    mouse_down(o, from, MouseButton::Left);
+    mouse_to(o, from + point(px(4.0), px(0.0)));
+    mouse_to(o, from + point(px(12.0), px(0.0)));
+    mouse_to(o, to);
+}
+
+#[gpui::test]
+fn the_stage_is_one_stop_and_the_arrows_go_from_tile_to_tile(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    let person = |user| Some(TileId::Person(user));
+    assert_eq!(tab_to_the_stage(&mut o), TileId::Person(a));
+    o.press("tab");
+    assert_eq!(on(&mut o), None, "one stop");
+    o.press("shift-tab");
+    assert_eq!(on(&mut o), person(a));
+    for (key, to) in [
+        ("right", b),
+        ("down", d),
+        ("left", c),
+        ("up", a),
+        ("up", a),
+        ("end", d),
+        ("home", a),
+    ] {
+        o.press(key);
+        assert_eq!(on(&mut o), person(to), "{key}");
+    }
+    // Away and back again, it's where the keys were.
+    o.press("down");
+    o.press("tab");
+    o.press("shift-tab");
+    assert_eq!(on(&mut o), person(c));
+    assert_eq!(order(&mut o, &people), people, "nobody moved");
+}
+
+#[gpui::test]
+fn shift_and_an_arrow_moves_it_and_says_where_it_is(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    let tile = tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    assert_eq!(order(&mut o, &people), [b, a, c, d]);
+    assert_eq!(on(&mut o), Some(tile), "the keys go with it");
+    assert!(said(&mut o, "place 2 of 4, next to"));
+    o.press("shift-down");
+    assert_eq!(order(&mut o, &people), [b, d, c, a]);
+    assert!(said(&mut o, "place 4 of 4"));
+    o.press("shift-right");
+    assert_eq!(order(&mut o, &people), [b, d, c, a], "no further");
+    // What has other keys held is somebody else's.
+    o.press("alt-left");
+    assert_eq!(order(&mut o, &people), [b, d, c, a]);
+}
+
+#[gpui::test]
+fn plus_makes_it_bigger_and_minus_as_the_others(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let before = tile(&mut o, people[1]).size.width;
+    tab_to_the_stage(&mut o);
+    o.press("+");
+    glided(&mut o);
+    let (big, other) = (tile(&mut o, people[0]), tile(&mut o, people[1]));
+    assert!(big.size.width > other.size.width * 2.0, "{big:?} {other:?}");
+    assert!(said(&mut o, "place 1 of 4, bigger, next to"));
+    let room = bounds(&mut o, "stage-tiles");
+    for user in &people {
+        let is = tile(&mut o, *user);
+        assert!(is.right() <= room.right() + px(0.5) && is.bottom() <= room.bottom() + px(0.5));
+    }
+    o.press("-");
+    glided(&mut o);
+    assert_eq!(tile(&mut o, people[0]).size.width, before);
+}
+
+#[gpui::test]
+fn dragged_onto_another_they_change_places(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    let (from, to) = (tile(&mut o, a).center(), tile(&mut o, d).center());
+    carry(&mut o, from, to);
+    assert_eq!(order(&mut o, &people), [d, b, c, a], "as it would be");
+    assert!(o.cx.debug_bounds("dragged-tile").is_some());
+    let_go(&mut o, to);
+    assert_eq!(order(&mut o, &people), [d, b, c, a]);
+    assert!(o.cx.debug_bounds("dragged-tile").is_none());
+
+    // Back over where it stood, or outside: nothing happens.
+    let from = tile(&mut o, a).center();
+    let other = tile(&mut o, b).center();
+    carry(&mut o, from, other);
+    mouse_to(&mut o, point(px(20.0), px(20.0)));
+    assert_eq!(order(&mut o, &people), [d, b, c, a]);
+    let_go(&mut o, point(px(20.0), px(20.0)));
+    assert_eq!(order(&mut o, &people), [d, b, c, a]);
+}
+
+#[gpui::test]
+fn escape_during_a_drag_puts_everything_back(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let (from, to) = (
+        tile(&mut o, people[0]).center(),
+        tile(&mut o, people[3]).center(),
+    );
+    carry(&mut o, from, to);
+    assert_ne!(order(&mut o, &people), people);
+    o.press("escape");
+    assert_eq!(order(&mut o, &people), people);
+    let_go(&mut o, to);
+    assert_eq!(order(&mut o, &people), people);
+    assert!(!o.shell(|s, _, _| s.stage_look.is_arranged()));
+}
+
+/// Ada's screen and Bo's, on the stage.
+fn two_shares(cx: &mut TestAppContext) -> (Opened<'_>, UserId) {
+    let mut o = watching(cx, 1200.0);
+    let bo = o.shell(|s, _, cx| {
+        let (lounge, bo) = (s.channel.expect("open"), UserId::new());
+        s.client.pretend_voice_joined(sharing(lounge, bo, true));
+        s.client.watch_share(bo);
+        s.enlarge_share(None, cx);
+        bo
+    });
+    o.cx.run_until_parked();
+    (o, bo)
+}
+
+#[gpui::test]
+fn a_press_that_slips_is_still_a_press(cx: &mut TestAppContext) {
+    let (mut o, _) = two_shares(cx);
+    // The last share drawn.
+    let at = bounds(&mut o, "share-tile").center();
+    mouse_down(&mut o, at, MouseButton::Left);
+    mouse_to(&mut o, at + point(px(4.0), px(0.0)));
+    let_go(&mut o, at + point(px(4.0), px(0.0)));
+    assert!(o.shell(|s, _, _| s.large_tile()).is_some(), "it's large");
+    assert!(!o.shell(|s, _, _| s.stage_look.is_arranged()));
+}
+
+/// The buttons on a tile are pressed, never dragged, and only the tile with the keys has
+/// its own among the stops.
+#[gpui::test]
+fn a_tile_s_buttons_are_its_own(cx: &mut TestAppContext) {
+    let (mut o, bo) = two_shares(cx);
+    tab_to_the_stage(&mut o);
+    let mut stops = 0;
+    for _ in 0..12 {
+        o.press("tab");
+        let tree = tree(o.cx);
+        let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
+        let label = on.next().and_then(|n| n.label.clone());
+        stops += usize::from(label.as_deref() == Some("Stop watching"));
+    }
+    assert_eq!(stops, 1);
+    let id = TileId::Share(bo);
+    let stop = bounds(&mut o, &id.part("Stop watching"));
+    mouse_down(&mut o, stop.center(), MouseButton::Left);
+    mouse_to(&mut o, stop.center() + point(px(4.0), px(0.0)));
+    mouse_to(&mut o, stop.center() + point(px(60.0), px(60.0)));
+    assert!(o.cx.debug_bounds("dragged-tile").is_none());
+    let_go(&mut o, stop.center());
+    assert!(o.shell(|s, _, _| s.large_tile()).is_none());
+}
+
+#[gpui::test]
+fn its_corner_makes_it_bigger_dragged_or_pressed(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let bigger = |o: &mut Opened<'_>| {
+        glided(o);
+        let (one, other) = (tile(o, people[0]), tile(o, people[1]));
+        one.size.width > other.size.width * 2.0
+    };
+    let corner = TileId::Person(people[0]).part("corner");
+    let at = bounds(&mut o, &corner).center();
+    mouse_to(&mut o, at);
+    press(&mut o, at, 1);
+    assert!(bigger(&mut o));
+    let at = bounds(&mut o, &corner).center();
+    press(&mut o, at, 1);
+    assert!(!bigger(&mut o));
+
+    let is = tile(&mut o, people[0]);
+    let at = bounds(&mut o, &corner).center();
+    carry(
+        &mut o,
+        at,
+        at + point(is.size.width * 0.8, is.size.height * 0.8),
+    );
+    assert!(bigger(&mut o), "as it would be");
+    o.press("escape");
+    assert!(!bigger(&mut o));
+    let_go(&mut o, at);
+    let to = at + point(is.size.width * 0.8, is.size.height * 0.8);
+    carry(&mut o, at, to);
+    let_go(&mut o, to);
+    assert!(bigger(&mut o));
+}
+
+#[gpui::test]
+fn every_tile_s_menu_moves_it_and_makes_it_bigger(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    let at = tile(&mut o, a).center();
+    mouse_down(&mut o, at, MouseButton::Right);
+    let rows = tree(o.cx);
+    assert!(rows.has("MenuItem", "Bigger"), "a face too");
+    assert!(rows.has("MenuItem", "Move"));
+    o.press("escape");
+    // By keyboard, of the tile it's opened from.
+    tab_to_the_stage(&mut o);
+    o.press("shift-f10");
+    for _ in 0..3 {
+        let rows = tree(o.cx);
+        let mut on = (rows.nodes.iter()).filter(|n| Some(&n.key) == rows.focus.as_ref());
+        if on.any(|n| n.label.as_deref() == Some("Move")) {
+            break;
+        }
+        o.press("down");
+    }
+    o.press("right");
+    let rows = tree(o.cx);
+    assert!(rows.has("MenuItem", "Right") && rows.has("MenuItem", "Down"));
+    assert!(!rows.has("MenuItem", "Left"), "nobody's there");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert_eq!(order(&mut o, &people), [b, a, c, d]);
+    assert_eq!(on(&mut o), Some(TileId::Person(a)), "the keys are back");
+}
+
+#[gpui::test]
+fn whoever_comes_stands_last_and_whoever_is_back_where_they_were(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    let new = UserId::new();
+    let now = |o: &mut Opened<'_>, there: &[UserId]| {
+        let seats = there.iter().map(|user| seat(lounge, *user)).collect();
+        o.shell(|s, _, cx| {
+            s.client.pretend_in_voice(lounge, seats);
+            cx.notify();
+        });
+        order(o, there)
+    };
+    assert_eq!(now(&mut o, &[new, a, b, c, d]), [b, a, c, d, new]);
+    assert_eq!(now(&mut o, &[new, a, c, d]), [a, c, d, new], "no hole");
+    assert_eq!(now(&mut o, &[new, a, b, c, d]), [b, a, c, d, new]);
+}
+
+#[gpui::test]
+fn the_room_looks_the_same_next_time(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    o.press("+");
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let others: Vec<UserId> = people.iter().copied().filter(|user| *user != me).collect();
+    // You leave, and come back.
+    for there in [others, vec![d, c, b, a]] {
+        let seats = there.iter().map(|user| seat(lounge, *user)).collect();
+        o.shell(|s, _, cx| {
+            s.client.pretend_in_voice(lounge, seats);
+            cx.notify();
+        });
+    }
+    glided(&mut o);
+    let (one, other) = (tile(&mut o, a), tile(&mut o, b));
+    assert!(one.size.width > other.size.width * 2.0, "still bigger");
+    assert!((other.top(), other.left()) < (one.top(), one.left()));
+    // It's written down for the next start too.
+    let kept = o.until(|s| s.client.arranged_rooms().of(lounge).is_some());
+    assert!(kept);
+}
+
+#[gpui::test]
+fn tidy_puts_all_back_and_undo_your_arrangement(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    let button = |o: &mut Opened<'_>| o.cx.debug_bounds("tidy");
+    assert!(button(&mut o).is_none(), "nothing to tidy");
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    assert!(button(&mut o).is_some());
+    o.press("0");
+    assert_eq!(order(&mut o, &people), people);
+    assert!(button(&mut o).is_none());
+    o.cx.simulate_keystrokes("cmd-z");
+    o.cx.run_until_parked();
+    assert_eq!(order(&mut o, &people), [b, a, c, d]);
+    // By its button, and from the empty stage's menu.
+    let at = button(&mut o).expect("arranged again").center();
+    press(&mut o, at, 1);
+    assert_eq!(order(&mut o, &people), people);
+    o.cx.simulate_keystrokes("cmd-z");
+    let stage = bounds(&mut o, "stage");
+    let empty = stage.origin + point(px(4.0), px(4.0));
+    mouse_down(&mut o, empty, MouseButton::Right);
+    assert!(tree(o.cx).has("MenuItem", "Tidy"));
+    o.press("down");
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert_eq!(order(&mut o, &people), people);
+}
+
+#[gpui::test]
+fn h_hides_yours_and_shows_it_again(cx: &mut TestAppContext) {
+    let (mut o, bo) = two_shares(cx);
+    let watched = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo));
+    while tab_to_the_stage(&mut o) != TileId::Share(bo) {
+        for _ in 0..4 {
+            if on(&mut o) == Some(TileId::Share(bo)) {
+                break;
+            }
+            o.press("right");
+        }
+        if on(&mut o) == Some(TileId::Share(bo)) {
+            break;
+        }
+    }
+    assert!(watched(&mut o));
+    o.press("h");
+    assert!(!watched(&mut o));
+    o.press("h");
+    assert!(watched(&mut o));
+}
+
+/// Along something large they're one row, of one size.
+#[gpui::test]
+fn they_move_along_something_large_too(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let first = tab_to_the_stage(&mut o);
+    let at = |o: &mut Opened<'_>| {
+        glided(o);
+        tile(o, me)
+    };
+    let before = at(&mut o);
+    assert!(o.cx.debug_bounds("large-strip").is_some());
+    let sideways = {
+        let strip = bounds(&mut o, "large-strip").size;
+        strip.width > strip.height
+    };
+    o.press(if sideways { "right" } else { "down" });
+    assert_ne!(on(&mut o), Some(first));
+    o.press(if sideways { "shift-left" } else { "shift-up" });
+    let after = at(&mut o);
+    assert_ne!(before.origin, after.origin);
+    o.press("+");
+    assert_eq!(at(&mut o).size, before.size, "all of one size there");
+}

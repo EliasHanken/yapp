@@ -48,10 +48,10 @@ use crate::icons::{Icon, icon};
 use crate::person_menu::PersonAction;
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{Detail, LABEL_ROOM, TileSize};
+use crate::stage::{Detail, LABEL_ROOM, TileId, TileSize};
 use crate::theme::Theme;
 use crate::ui::button::secondary_button;
-use crate::ui::focus::reachable;
+use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::menu::ContextMenu;
 
 /// How long a tile's size rests before its camera is asked for at that size: a corner
@@ -794,6 +794,10 @@ impl Shell {
             Target::Person(user) => format!("popped-out-{user}"),
             Target::Share(user) => format!("popped-out-share-{user}"),
         };
+        let tile = match target {
+            Target::Person(user) => TileId::Person(user),
+            Target::Share(user) => TileId::Share(user),
+        };
         let put_back = cx.listener(move |shell, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             shell.put_tile_back(target, cx)
@@ -813,9 +817,12 @@ impl Shell {
             .rounded(px(t.radius.md))
             .bg(c.rail)
             .border_1()
-            .border_color(c.line);
+            .border_color(c.line)
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .map(|place| self.stage_look.with_keys(place, tile));
+        let button = button.tab_stop(self.stage_look.is_stop(tile));
         let group = |place: Stateful<Div>| {
-            place
+            keeps_focus(place)
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{named}, popped out")))
                 // Clear of the label.

@@ -57,6 +57,7 @@ enum Act {
     ShareTerminal,
     StopEverything,
     Fold,
+    Tidy,
     Chat(ChatPlace),
     VoiceSettings,
     CameraPreview,
@@ -254,6 +255,7 @@ impl Shell {
                 )
                 .shortcut(crate::keys::STOP_EVERYTHING.shown()),
                 Waiting::Fold => act(Act::Fold, Icon::FoldCall, "Fold the call away"),
+                Waiting::Tidy => act(Act::Tidy, Icon::Tidy, "Tidy the tiles"),
                 Waiting::ChatPlaces => {
                     let rows = |place| Choice::Do(Act::Chat(place));
                     let unread = self.unread_while_away();
@@ -390,6 +392,7 @@ impl Shell {
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),
+            Some(Act::Tidy) => self.tidy_tiles(cx),
             Some(Act::Chat(place)) => self.place_chat(place, window, cx),
             Some(Act::VoiceSettings) => self.open_voice_settings(window, cx),
             Some(Act::CameraPreview) => self.open_camera_dialog(window, cx),

@@ -409,6 +409,7 @@ impl Shell {
             games: crate::games::offered(&self.client, cx),
             folds: !empty,
             chat: true,
+            arranged: self.stage_look.is_arranged(),
         };
         let layout = layout(has, room);
         self.call_bar.menu.fits(&layout.buttons());
@@ -467,6 +468,13 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap(px(close))
+                            .children(layout.tidy.then(|| {
+                                IconButton::new("tidy", Icon::Tidy, "Tidy the tiles")
+                                    .ring_outside()
+                                    .build(&t)
+                                    .debug_selector(|| "tidy".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.tidy_tiles(cx)))
+                            }))
                             .children(layout.chat.then(|| self.render_chat_place(cx)))
                             .children(layout.fold.then(|| self.render_fold(channel, cx))),
                     ),

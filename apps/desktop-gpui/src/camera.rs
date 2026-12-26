@@ -256,25 +256,28 @@ pub(crate) fn draws_camera(
 
 /// How the app draws others' cameras now, for client-core: `enlarged` (who, and the area it
 /// fills in points), the others in tiles of the size your call shows them at (`tile`, in
-/// points; none while there are none on screen), both, or hidden. `scale` is the
+/// points; none while there are none on screen; `larger` has whose is larger), both, or hidden. `scale` is the
 /// screen's pixels a point.
 pub(crate) fn camera_view(
     tile: Option<(f32, f32)>,
+    larger: &[(UserId, (f32, f32))],
     enlarged: Option<(UserId, f32, f32)>,
     scale: f32,
 ) -> CameraView {
+    let tiles = |(wide, high): (f32, f32)| {
+        let usual = TileSizes::all(pixels(wide, high, scale));
+        larger.iter().fold(usual, |tiles, (user, (wide, high))| {
+            tiles.with(*user, pixels(*wide, *high, scale))
+        })
+    };
     match (enlarged, tile) {
-        (Some((user, width, height)), Some((wide, high))) => CameraView::EnlargedBeside(
-            user,
-            pixels(width, height, scale),
-            TileSizes::all(pixels(wide, high, scale)),
-        ),
+        (Some((user, width, height)), Some(tile)) => {
+            CameraView::EnlargedBeside(user, pixels(width, height, scale), tiles(tile))
+        }
         (Some((user, width, height)), None) => {
             CameraView::Enlarged(user, pixels(width, height, scale))
         }
-        (None, Some((width, height))) => {
-            CameraView::Tiles(TileSizes::all(pixels(width, height, scale)))
-        }
+        (None, Some(tile)) => CameraView::Tiles(tiles(tile)),
         (None, None) => CameraView::Hidden,
     }
 }
@@ -534,9 +537,9 @@ mod tests {
 
     #[test]
     fn cameras_are_received_at_the_size_they_are_drawn_and_not_off_screen() {
-        assert_eq!(camera_view(None, None, 2.0), CameraView::Hidden);
+        assert_eq!(camera_view(None, &[], None, 2.0), CameraView::Hidden);
         assert_eq!(
-            camera_view(Some((311.0, 175.0)), None, 2.0),
+            camera_view(Some((311.0, 175.0)), &[], None, 2.0),
             CameraView::Tiles(TileSizes::all(TileSize {
                 width: 622,
                 height: 350,
@@ -545,7 +548,7 @@ mod tests {
         );
         let ada = UserId::new();
         assert_eq!(
-            camera_view(None, Some((ada, 1200.0, 700.0)), 1.5),
+            camera_view(None, &[], Some((ada, 1200.0, 700.0)), 1.5),
             CameraView::Enlarged(
                 ada,
                 TileSize {
@@ -556,7 +559,7 @@ mod tests {
             "enlarged, it fills the main area"
         );
         assert_eq!(
-            camera_view(Some((160.0, 90.0)), Some((ada, 1200.0, 700.0)), 1.0),
+            camera_view(Some((160.0, 90.0)), &[], Some((ada, 1200.0, 700.0)), 1.0),
             CameraView::EnlargedBeside(
                 ada,
                 TileSize {

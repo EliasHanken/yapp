@@ -126,10 +126,11 @@ impl Shell {
         let enlarged = self.enlarged_camera_here();
         // The size its tiles said, once they've been drawn.
         let tile = (self.stage_look.shown.told()).filter(|_| self.call_tiles_in_view());
+        let larger = self.stage_look.shown.larger();
         let others = enlarged
             .filter(|user| *user != me)
             .map(|user| (user, area.0, area.1));
-        let view = match camera_view(tile, others, scale) {
+        let view = match camera_view(tile, &larger, others, scale) {
             CameraView::EnlargedBeside(user, size, tiles) => {
                 CameraView::EnlargedBeside(user, size, self.those_in_sight(tiles))
             }
@@ -141,6 +142,12 @@ impl Shell {
             Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
             Some(_) | None => tile
                 .filter(|_| self.your_camera_on())
+                .map(|usual| {
+                    self.stage_look
+                        .shown
+                        .of(TileId::Person(me))
+                        .unwrap_or(usual)
+                })
                 .map(|(width, height)| Drawn::Tile(width, height)),
         };
         self.client
@@ -409,7 +416,7 @@ impl Shell {
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
-            .map(|tile| (self.stage_look).with_keys(tile, TileId::Person(user), true))
+            .map(|tile| (self.stage_look).with_keys(tile, TileId::Person(user)))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label}, enlarge")))
             .map(reachable)

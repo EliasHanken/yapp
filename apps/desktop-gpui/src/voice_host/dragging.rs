@@ -157,6 +157,7 @@ impl Shell {
     pub(crate) fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.person_dragging = None;
         self.put_back_in_list();
+        self.stage_look.put_tile_back();
         cx.stop_active_drag(window);
         cx.notify();
     }
