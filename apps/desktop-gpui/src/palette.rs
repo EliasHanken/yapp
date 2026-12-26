@@ -378,7 +378,7 @@ impl Command {
             Command::ShareTerminal => Icon::Terminal,
             Command::Games => Icon::Play,
             Command::StopSharing => Icon::StopSharing,
-            Command::OnlyPicture => Icon::Enlarge,
+            Command::OnlyPicture => Icon::FullScreen,
             Command::CaptureScreen => crate::quick_capture::ICON,
             Command::Camera | Command::TurnCameraOn => Icon::Camera,
             Command::TurnCameraOff => Icon::CameraOn,

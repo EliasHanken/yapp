@@ -142,6 +142,11 @@ seconds of good (guesses, to be tried).
 
 ## 5. One sign that you're sharing
 
+> **Built otherwise in 0.0.9 (#735):** the fallback named below, a line on top of the page, not a sign on the call's
+> card. In the side bar it's easily overlooked, and it must not be; one calm line takes the place of the two bars, for
+> all that's shared, also on the call itself. Its menu has the notes and a Stop for each. Only the picture: as below, a
+> chip in the corner, and one bar at the bottom.
+
 | You look at | You see |
 |---|---|
 | The call | No sign. **Stop sharing stands on your own tiles all the time**, not only on hover. If a tile is too small for the button (under 96 x 54), or the stage is folded, the sign stays |

@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Div, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{CameraError, CameraView, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
@@ -21,16 +21,15 @@ use crate::camera::{
 };
 use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::ended_unseen::Shown;
-use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::person_menu::MenuPlace;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::{TileId, TileSize, under_the_bar};
+use crate::stage::{TileAction, TileId, TileSize, under_the_bar};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
 use crate::ui::menu::ShowMenu;
+use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 use crate::watching::{Drawn, your_preview};
 
 #[cfg(test)]
@@ -443,17 +442,20 @@ impl Shell {
                 .child(format!("Connecting to {title}…"))
                 .into_any_element(),
         };
-        // The size it arrives at, so a blurry picture can be told from a small one. Not
-        // for your own: it is drawn at the size shown here.
-        let size = (self.camera_videos.size(user, cx))
-            .filter(|_| !yours)
-            .map(|(width, height)| {
-                div()
-                    .flex_none()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(format!("{width} × {height}"))
-            });
+        let alone = self.picture_alone();
+        let on_it = (!alone).then(|| {
+            let id = TileId::Person(user);
+            self.render_on_large(OnLarge {
+                name: title.clone(),
+                // Not of your own: it is drawn at the size shown here.
+                size: (self.camera_videos.size(user, cx)).filter(|_| !yours),
+                buttons: vec![
+                    self.render_large_button("only-picture", id, TileAction::OnlyThis, cx),
+                    self.render_large_button("camera-shrink", id, TileAction::Back, cx),
+                ],
+                ends: None,
+            })
+        });
         let place = MenuPlace::Stage(user);
         let menu = self.render_person_menu(place, cx);
         div()
@@ -479,33 +481,6 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .children((!self.picture_alone()).then(|| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .px(Theme::space(4))
-                    .py(Theme::space(2))
-                    .border_b_1()
-                    .border_color(c.line)
-                    .child(icon(Icon::Camera, 16.0, c.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .children(size)
-                    .child(self.render_only_picture_button(cx))
-                    .child(
-                        icon_button("camera-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.enlarge_camera(None, cx))),
-                    )
-            }))
             .child(
                 div()
                     .id("large-picture")
@@ -513,14 +488,17 @@ impl Shell {
                     .debug_selector(|| "large-picture".into())
                     .flex_1()
                     .min_h_0()
-                    .p(Theme::space(3))
+                    .when(!alone, |d| d.p(Theme::space(3)))
                     .child(
                         div()
+                            .relative()
+                            .group(LARGE)
                             .size_full()
-                            .rounded(px(t.radius.md))
+                            .when(!alone, |d| d.rounded(px(t.radius.md)))
                             .overflow_hidden()
                             .bg(c.rail)
-                            .child(video),
+                            .child(video)
+                            .children(on_it.into_iter().flatten()),
                     ),
             )
             .into_any_element()

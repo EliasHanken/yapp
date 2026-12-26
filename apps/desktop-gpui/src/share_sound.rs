@@ -1,19 +1,18 @@
-//! The sound of your share, in the "You're sharing" bar: whose sound it is, whether it goes
+//! The sound of your share, in the line that says you share (`one_sign.rs`): whether it goes
 //! along, and one press to start or stop just that. Every share starts without it, unless
 //! you turned the same switch on in the app's own picker, for that share alone. A window
 //! whose sound can't be shared says so in its place. Nothing shows where no share can have
 //! any: on Linux, and on a Windows too old ([`no_sound_here`]).
 
-use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
-};
+use std::time::Duration;
+
+use gpui::{Context, Div, Role, Stateful, StatefulInteractiveElement as _};
 use yapp_client_core::call::{OwnShareSound, ScreenShare, ShareSoundState, ShareTarget, SoundOf};
 
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::shell::Shell;
-use crate::theme::Theme;
-use crate::ui::focus::reachable;
+use crate::ui::icon_button::IconButton;
+use crate::ui::look::Look;
 
 /// The switch, and what there is to know about the sound now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,11 +23,26 @@ pub(crate) struct SoundSwitch {
     pub on: bool,
     /// How it stands, in a word.
     pub state: &'static str,
-    /// Under the bar.
+    /// What others hear with it on, or why they hear nothing.
     pub note: Option<String>,
 }
 
 impl SoundSwitch {
+    /// Beside its icon: only when it's not simply on or off, which the icon says.
+    fn words(&self) -> Option<&'static str> {
+        (!matches!(self.state, "on" | "off")).then_some(self.state)
+    }
+
+    /// While the pointer rests on it. On, it's short; else a press may send more than you
+    /// think, or something is wrong.
+    fn hint(&self) -> String {
+        let state = format!("{}: {}", self.what, self.state.trim_end_matches('…'));
+        match &self.note {
+            Some(note) if self.state != "on" => format!("{state}. {note}"),
+            _ => state,
+        }
+    }
+
     /// Its row in a menu, where a tick is what you chose: how it stands, too, when it's on
     /// and nothing is sent.
     pub(crate) fn in_menu(&self) -> String {
@@ -59,8 +73,7 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
                 ShareSoundState::On => "on",
                 _ => "starting…",
             };
-            let does = format!("Everything {}", goes_along(&sound.of, std::env::consts::OS));
-            (true, state, Some(does))
+            (true, state, Some(once_on(&sound.of)))
         }
         ShareSoundState::NotAllowed => (
             true,
@@ -72,7 +85,7 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
         ),
         ShareSoundState::Failed(why) => (
             false,
-            "off",
+            "failed",
             Some(format!("Couldn't share the sound: {why}")),
         ),
     };
@@ -131,6 +144,11 @@ pub(crate) fn without_sound(
     (possible && on && sound.is_none()).then_some(WITHOUT)
 }
 
+/// Said once it's on.
+fn once_on(of: &SoundOf) -> String {
+    format!("Everything {}", goes_along(of, std::env::consts::OS))
+}
+
 /// What others hear with it on, which may be more than you think: "Everything …".
 fn goes_along(of: &SoundOf, os: &str) -> String {
     let all = match of {
@@ -144,82 +162,47 @@ fn goes_along(of: &SoundOf, os: &str) -> String {
 }
 
 impl Shell {
-    /// The switch was pressed: `on` from now on, or off.
+    /// The switch was pressed: `on` from now on, or off. The first time a share gets its sound
+    /// you're told all that goes along; after that it's behind the sign's info button.
     pub(crate) fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
         self.client.send_share_sound(on);
+        if on && !std::mem::replace(&mut self.your_share.told_of_sound, true) {
+            let sound = self.client.your_share_sound();
+            if let Some(sound) = sound {
+                self.show_toast_for(once_on(&sound.of), None, Some(READ_IT), cx);
+            }
+        }
         cx.notify();
     }
 
-    /// The switch in the bar.
+    /// The switch, as an icon: a speaker with its waves, or crossed out.
     pub(crate) fn render_sound_switch(
         &self,
+        id: &'static str,
         switch: &SoundSwitch,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = self.theme;
-        let c = t.colors;
+    ) -> Stateful<Div> {
         let on = switch.on;
-        let (picture, colour) = match on {
-            true => (Icon::Voice, c.accent),
-            false => (Icon::Silent, c.muted),
+        let (glyph, look) = match (on, switch.words()) {
+            (true, None) => (Icon::Voice, Look::Sending),
+            (true, Some(_)) => (Icon::Voice, Look::OnItsWay { on }),
+            (false, _) => (Icon::Silent, Look::Rest),
         };
-        div()
-            .id("sharing-sound")
-            .debug_selector(|| "sharing-sound".into())
-            .role(Role::CheckBox)
-            .aria_label(switch.what.clone())
-            .when_some(switch.note.clone(), |s, note| s.aria_description(note))
-            .aria_toggled(match on {
-                true => gpui::Toggled::True,
-                false => gpui::Toggled::False,
-            })
-            .map(reachable)
-            // Gives way to a long name before the button that stops the share does.
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(Theme::space(1))
-            .px(Theme::space(2))
-            .py(px(3.0))
-            .rounded(px(t.radius.sm))
-            .border_1()
-            .border_color(c.line)
-            .hover(|s| s.bg(c.hover))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.turn_share_sound(!on, cx)))
-            .child(icon(picture, 14.0, colour))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("{}: {}", switch.what, switch.state)),
-            )
-    }
-
-    /// That there is no switch, and why.
-    pub(crate) fn render_without_sound(&self, why: &'static str) -> impl IntoElement + use<> {
-        div()
-            .id("sharing-without-sound")
-            .role(Role::Label)
-            .aria_label(why)
-            .min_w_0()
-            .truncate()
-            .text_color(self.theme.colors.muted)
-            .child(why)
-    }
-
-    /// What there is to know about the sound, under the bar's line.
-    pub(crate) fn render_sound_note(&self, note: String) -> impl IntoElement + use<> {
-        div()
-            .id("sharing-sound-note")
-            .role(Role::Status)
-            .aria_label(note.clone())
-            .text_size(px(self.theme.size.caption))
-            .text_color(self.theme.colors.muted)
-            .child(note)
+        let button = IconButton::new(id, glyph, switch.what.clone())
+            .hint(switch.hint())
+            .look(look);
+        match switch.words() {
+            Some(words) => button.words(words),
+            None => button,
+        }
+        .build(&self.theme)
+        .role(Role::CheckBox)
+        .on_click(cx.listener(move |this, _, _, cx| this.turn_share_sound(!on, cx)))
     }
 }
+
+/// Long enough to read all that goes along with a sound.
+const READ_IT: Duration = Duration::from_secs(9);
 
 #[cfg(test)]
 mod shell_tests;
@@ -314,7 +297,7 @@ mod tests {
         assert_eq!((muted.on, muted.state), (true, "waiting"));
         assert!(muted.note.unwrap().contains("can't speak here"));
         let failed = switch(films(), ShareSoundState::Failed("it's gone".into()));
-        assert_eq!((failed.on, failed.state), (false, "off"));
+        assert_eq!((failed.on, failed.state), (false, "failed"));
         let why = failed.note.unwrap();
         assert_eq!(why, "Couldn't share the sound: it's gone");
     }
