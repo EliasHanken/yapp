@@ -423,23 +423,23 @@ class Trial:
             ("a package that says it is too large", "wrong-package", (package, digest), {"size": 1 << 40}),
             *([("a web view the walls haven't held in", "untried", (package, digest), {"web_views": [1]}),
                ("no word of any web view", "untried", (package, digest), {"web_views": []})] if sys.platform == "win32" else []),
-            ("a page that never answers", "stuck", "silent", {"TRIAL_PATIENCE": 6, "TRIAL_GIVES_UP": 80}),
             ("a page that takes all memory", "too-big", "memory", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps Blobs elsewhere", blobs, "blobs", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps too much", "too-full", "full", {"TRIAL_MAX_KEPT": 20 << 20}),
         ]:
             with self.window(page, **limits) as window:
-                if page == "silent":
-                    # Told to only once it's open: on a slow computer a page that begins by
-                    # itself can be silent before the window has said so.
-                    window.wait("opened")
-                    window.run("silent(600000)")
-                elif isinstance(page, str):
+                if isinstance(page, str):
                     # The time a slow computer takes to open a page isn't the page's to fill it.
                     self.soon(lambda: window.wait("opened", 0) or window.wait("ended", 0), 60)
                 end_, opened = ended(window), window.wait("opened", 0)
-                title = None if end_ or page == "silent" else window.run("document.title", 3)
+                title = None if end_ else window.run("document.title", 3)
             self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, title, window.lines))
+        # Told to only once it's open: on a slow computer a page that begins by itself can be silent before the window has said so.
+        what = "a page that never answers"
+        with self.told_to_be_silent(what, 600000, TRIAL_GIVES_UP=100) as (window, _):
+            if window:
+                end = ended(window)
+                self.check(f"{what}: stuck", end == "stuck" and window.wait("opened", 0), (end, window.lines))
         for what, go in [("leave", lambda w: w.tell("leave")), ("the app goes away", lambda w: w.process.stdin.close())]:
             with self.window((package, digest)) as window:
                 window.wait("opened")
@@ -993,15 +993,17 @@ class Trial:
                     right = self.soon(lambda: window.ask("question") is wanted)
                     self.check(f"silent for good, {what}: {'still asked' if wanted else 'nothing is asked'}", right, window.lines)
                 ended, after = window.wait("ended", 60), time.perf_counter() - began
-                in_time = after < 20 if end == "closed" else 17 < after < 60
+                # 100 looks are 25 seconds, and a slow computer only takes longer for them.
+                in_time = after < 20 if end == "closed" else 23 < after < 60
                 right = busy and ended and ended[1] == end and in_time and len(window.all("ended")) == 1 and not window.said("answers")
                 self.check(f"silent for good, {what}: {end} after {after:.1f} s", right, window.lines)
 
     @contextlib.contextmanager
     def told_to_be_silent(self, what, milliseconds, **limits):
-        """The window of a page that was told to be silent, and since when. A page needs up to 15 seconds to be there on GitHub's
+        """The window of a page that was told to be silent, and since when. A page needed up to 14 seconds to be there on GitHub's
         Windows, and once it wasn't after 20: that one was told nothing, so what's asked here can't be asked of it, and another one is
-        opened. But somebody has to be asked about it too before it's ended."""
+        opened. But somebody has to be asked about it too, and then it goes on, or is given up on where the trial has that come early.
+        One that ends in any other way is wrong, however well the next one does."""
         for _ in range(3):
             with self.window("silent", **limits) as window:
                 there = window.wait("opened")
@@ -1011,8 +1013,9 @@ class Trial:
                     yield window, began
                     return
                 print(f"      {what}: the page {f'was there after {there[0] / 1000:.1f} s' if there else 'never was there'}, and was told nothing")
-                busy, ended = window.wait("busy", 0), window.wait("ended", 0)
-                self.check(f"{what}: somebody is asked about a page that isn't there, before it's ended", busy and (not ended or busy[0] < ended[0]), window.lines)
+                busy, ended, gone = window.wait("busy", 0), window.wait("ended", 0), window.said("gone")
+                given_up_on = "TRIAL_GIVES_UP" in limits and ended and ended[1] == "stuck" and busy and busy[0] < ended[0]
+                self.check(f"{what}: somebody is asked about a page that isn't there, and it's only ended as stuck", busy and (given_up_on or not ended and not gone), window.lines)
         self.not_known(what, "the page wasn't there in time, three times")
         yield None, 0
 

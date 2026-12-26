@@ -60,10 +60,11 @@ What `wry` leaves open, and step 1 closes:
 
 26 December 2026, job 160709435625, WebView2 161.0.4465.0 (Dev), the first of two rounds: "silent for good, no answer", 2 wrong. **It was
 the trial's.** That page was never there: for 20 seconds from its start it answered nothing. Pages needed up to 14 seconds before,
-with 158, 159 and 161. While a page loads, somebody is asked about it after 20 seconds instead of 5, and the trial had it given up on
+with 158, 159 and 162. While a page loads, somebody is asked about it after 20 seconds instead of 5, and the trial had it given up on
 after just as long. So it ended unasked, which can't happen in the app: there it's asked about after 20 seconds and ended after 180.
 The trial then measured its own waiting for a window that was gone. Now it gives such a page 25 seconds, looks that somebody is
-asked before it ends, and tries what it came for with another page. Why the web view took so long isn't known.
+asked before it ends and that it ends as one given up on, and tries what it came for with another page. One that crashes meanwhile
+stays wrong. After three such pages it's "not known", which isn't clean either. Why the web view took so long isn't known.
 
 ## Steps
 
