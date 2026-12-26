@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::link::End;
 
@@ -48,7 +48,7 @@ pub enum System {
 }
 
 /// The word, as our server says it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Word {
     v: u32,
     /// Seconds since 1970.
@@ -63,6 +63,13 @@ impl Word {
     pub fn read(text: &[u8]) -> Option<Word> {
         let word: Word = serde_json::from_slice(text).ok()?;
         (word.v == 1).then_some(word)
+    }
+
+    /// What's left of this word after an answer nobody could read: what it turned off stays off,
+    /// and no web view holds any more.
+    pub fn only_off(mut self) -> Word {
+        self.windows.clear();
+        self
     }
 
     /// Whether `system` is turned off by hand. That counts however old the word is.

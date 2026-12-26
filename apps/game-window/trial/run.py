@@ -2,8 +2,9 @@
 """Tries the game window: python3 trial/run.py [part ...] [--game folder] [--inside]
 
 Build first: cargo build -p yapp-game --features trial. Every part opens windows that take no focus
-and make no sound, and aims only at listeners of its own on this computer. It ends with an error
-if anything isn't as it should be, or if it couldn't tell.
+and make no sound, and aims only at listeners of its own on this computer. One part presses real
+keys and so takes them, on GitHub's Windows alone. It ends with an error if anything isn't as it
+should be, or if it couldn't tell.
 
 On a Mac, YAPP_DISPLAY=2 puts every window on the second display, numbered as for the app, and
 opens none if that display isn't there: somebody may be working on the other.
@@ -28,9 +29,11 @@ import uuid
 
 from listener import Listener, config_js
 from lookups import Lookups
-from window import HERE, GameWindow, dialogs, forget, pack
+from window import HERE, GameWindow, dialogs, forget, pack, strike
 
 PAGES = HERE / "pages"
+# Asks for the whole screen, and tells whether that counted as pressed.
+FILL = "window.pressed = navigator.userActivation.isActive; document.documentElement.requestFullscreen()"
 WAYS = """fetch fetch-keepalive xhr beacon event-source web-socket image script script-module style style-import
 style-picture font sound film subtitles frame frame-text frame-blank frame-script-address object embed form link-ping
 preload prefetch preconnect module-preload icon manifest svg-picture svg-use svg-filter worker worker-import
@@ -801,32 +804,95 @@ class Trial:
                 right = busy and ended and ended[1] == end and in_time and len(window.all("ended")) == 1 and not window.said("answers")
                 self.check(f"silent for good, {what}: {end} after {after:.1f} s", right, window.lines)
 
+    def soon(self, question, seconds=5):
+        """Whether the answer is yes before long."""
+        end = time.perf_counter() + seconds
+        while not (yes := question()) and time.perf_counter() < end:
+            time.sleep(0.1)
+        return bool(yes)
+
+    def struck(self):
+        """The window's own keys on Windows, really pressed, and the bar as it's seen. Only on
+        GitHub: this takes the keys from whoever is at the computer."""
+        if sys.platform != "win32" or GameWindow.INSIDE:
+            return
+        if not os.environ.get("GITHUB_ACTIONS"):
+            print("      left out: it would take your keys")
+            return
+        control, w, f11, escape = 0x11, 0x57, 0x7A, 0x1B
+
+        def has(window, wanted):
+            return self.soon(lambda: window.ask("screen") is wanted)
+
+        def seen(window):
+            def look():
+                bar = window.bar()
+                # Its own colour at both ends, and letters on it.
+                return bar and all(at == bar[0] for at in bar[2]) and bar[0] in bar[1] and len(set(bar[1])) > 1
+            return self.soon(look)
+
+        with self.window("plain", TRIAL_QUIET="false") as window:
+            window.wait("opened")
+            self.check("no bar over a page that answers", not window.bar(), window.bar())
+            strike(f11)
+            self.check("F11 fills the screen", has(window, True), window.lines)
+            self.check("and the bar says how to leave", seen(window), window.bar())
+            self.check("the bar goes by itself", self.soon(lambda: not window.bar(), 8), window.bar())
+            strike(escape)
+            self.check("Esc leaves it", has(window, False), window.lines)
+            strike(control, w)
+            ended = window.wait("ended", 10)
+            self.check("Ctrl+W closes it", ended and ended[1] == "closed", window.lines)
+        with self.window("silent", TRIAL_QUIET="false") as window:
+            window.wait("opened")
+            strike(f11)
+            has(window, True)
+            window.run("silent(600000)")
+            time.sleep(1)
+            strike(escape)
+            self.check("Esc leaves the full screen of a page that hangs", has(window, False), window.lines)
+            self.check("then the question is there, to be read", window.wait("busy", 12) and seen(window), (window.bar(), window.lines))
+            strike(f11)
+            self.check("F11 works while it has the keys", has(window, True), window.lines)
+            strike(escape)
+            waits = has(window, False) and self.soon(lambda: window.ask("question") is False)
+            self.check("Esc leaves that, and waits", waits, window.lines)
+        with self.window("silent", TRIAL_QUIET="false") as window:
+            window.wait("opened")
+            window.run("silent(600000)")
+            window.wait("busy", 12)
+            strike(control, w)
+            ended = window.wait("ended", 10)
+            self.check("Ctrl+W closes it while the question has the keys", ended and ended[1] == "closed", window.lines)
+
     def screen(self):
-        """The full screen on Windows: the page's own and F11's, and out of it whatever the page does."""
+        """The full screen on Windows is the window's, for a person's key. A page never gets it."""
         if sys.platform != "win32":
             return
+
         def has(window, wanted, seconds=5):
-            end = time.perf_counter() + seconds
-            while window.ask("screen") is not wanted and time.perf_counter() < end:
-                time.sleep(0.1)
-            return window.ask("screen") is wanted
-        fill = "document.documentElement.requestFullscreen()"
+            return self.soon(lambda: window.ask("screen") is wanted, seconds)
+
         with self.window("plain") as window:
             window.wait("opened")
             self.check("the window begins as a window", has(window, False), window.lines)
-            window.run(fill)
-            self.check("a page that nobody pressed doesn't get the screen", not has(window, True, 2), window.lines)
-            window.tell(f"pressed {fill}")
-            self.check("one that was pressed does", has(window, True), window.lines)
-            window.run("document.exitFullscreen()")
+            window.tell(f"pressed {FILL}")
+            pressed = self.soon(lambda: window.value("String(window.pressed)") is True)
+            self.check("a page that somebody pressed asks for the screen", pressed, window.lines)
+            self.check("and doesn't get it", not has(window, True, 2), window.lines)
+            window.tell("fill")
+            self.check("the window gets it", has(window, True), window.lines)
+            window.tell("fill")
             self.check("and gives it back", has(window, False), window.lines)
         with self.window("silent") as window:
             window.wait("opened")
-            window.tell(f"pressed {fill}")
+            window.tell("fill")
             has(window, True)
             window.run("silent(600000)")
             busy = window.wait("busy", 12)
             self.check("one that hangs with the screen: the question lies over it", busy and window.ask("question"), window.lines)
+            window.tell("fill")
+            self.check("and the screen comes back all the same", has(window, False), window.lines)
             window.tell("answer close")
             ended = window.wait("ended", 10)
             self.check("and Close closes it", ended and ended[1] == "closed", window.lines)
@@ -906,7 +972,7 @@ def too_old():
 
 
 def main():
-    parts = "web_view ways leaving asks ends keep full selection inside talk busy screen game_opens".split()
+    parts = "web_view ways leaving asks ends keep full selection inside talk busy screen struck game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")

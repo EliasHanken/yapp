@@ -77,13 +77,41 @@ async fn off_is_heard_over_what_was_kept() {
 }
 
 #[tokio::test]
-async fn an_answer_that_is_no_word_takes_the_last_one_away() {
+async fn an_answer_that_is_no_word_leaves_only_what_is_off() {
+    for odd in [
+        "<html>We'll be back soon</html>",
+        "",
+        r#"{"v":2,"made":1,"off":[],"windows":{}}"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = says(&word(r#""macos""#));
+        let mut heard = open(&first, &dir).await.unwrap();
+        assert!(heard.ask().await);
+        assert_eq!(heard.word().unwrap().held(now()), [159]);
+        let odd = says(odd);
+        let mut heard = open(&odd, &dir).await.unwrap();
+        assert!(heard.ask().await);
+        // And the next time the app starts.
+        let later = open(&odd, &dir).await.unwrap();
+        for word in [heard.word(), later.word()] {
+            assert!(word.unwrap().held(now()).is_empty(), "nothing holds");
+            assert!(word.unwrap().is_off(System::Macos), "off stays off");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_word_is_kept_whole_or_not_at_all() {
     let dir = tempfile::tempdir().unwrap();
     let on = says(&word(""));
     assert!(open(&on, &dir).await.unwrap().ask().await);
-    let odd = says("<html>We'll be back soon</html>");
-    let mut heard = open(&odd, &dir).await.unwrap();
+    let kept = std::fs::read(dir.path().join("games-word.json")).unwrap();
+    // A folder in the way of the new file: it can't be written, and the last one stays.
+    std::fs::create_dir(dir.path().join("games-word.json.tmp")).unwrap();
+    let off = says(&word(r#""windows""#));
+    let mut heard = open(&off, &dir).await.unwrap();
     assert!(heard.ask().await);
-    assert_eq!(heard.word(), None);
-    assert_eq!(open(&odd, &dir).await.unwrap().word(), None, "kept neither");
+    assert!(heard.word().unwrap().is_off(System::Windows));
+    let still = std::fs::read(dir.path().join("games-word.json")).unwrap();
+    assert_eq!(still, kept);
 }

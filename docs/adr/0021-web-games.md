@@ -86,13 +86,14 @@ they start and every three hours. GitHub knows nothing of our server and holds n
 
 | Where the result could lie | Who could forge it | |
 |---|---|---|
-| **The name of the run's own artifact** | Whoever gets code into `main`, takes over an action the run uses, or GitHub. Only runs by the clock on `main` count, and nobody can start one of those. The job may write nothing in the repository | **Taken** |
+| **The name of the run's own artifact** | Whoever gets code into `main`, takes over an action the run uses, or GitHub. Only runs by the clock count, always with a commit that is on `main`. Whoever may push can start one again: that adds a result and takes none away. The job may write nothing in the repository | **Taken** |
 | A file on a branch | The same, and everybody who may push to the repository, and every other workflow that may write. The job itself would need that right | |
 | A file at a release | The same as a branch, and it can be exchanged without a trace | |
 
 Whoever forged it could let games run in a web view that nobody attacked. The walls would still stand there, and nothing would be
-on that the app hasn't built in. A job that breaks before the attack counts for nothing; one that breaks during it isn't
-clean. If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
+on that the app hasn't built in. Every run has to leave a result for each web view that counts. One that is missing, or a whole run
+that is, counts as not clean, for every version. If GitHub itself broke it off, we say so by hand with its number.
+If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
 of its own for the last word it heard, so in the worst case it takes two weeks.
 
 **Off by hand wins.** One command on our server turns games off for a system, whatever the runs say
@@ -114,7 +115,8 @@ change without anybody having thought of it.
 - An app that has just heard the word keeps games for up to a week if it can't reach us after. A game that is open when the word
   changes stays open.
 - "Off" reaches an app that runs within three hours, not at once.
-- Whoever takes over our update host could leave on what we had turned off. They couldn't turn on more than the app allows.
+- Whoever holds our update host can say of any WebView2 from the oldest on that the walls held, and leave on what we had
+  turned off. The walls stand there all the same, and no system gets games that the app hasn't built in.
 
 ## Alternatives considered
 

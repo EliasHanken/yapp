@@ -63,6 +63,15 @@ def dialogs():
     return found
 
 
+def strike(*keys):
+    """Presses these keys together, as a person does: whatever window is in front gets them."""
+    import ctypes
+
+    for up, those in ((0, keys), (2, reversed(keys))):
+        for key in those:
+            ctypes.windll.user32.keybd_event(key, 0, up, 0)
+
+
 class GameWindow:
     # The place in the app its games open in, for run.py --inside; else each has its own window.
     INSIDE = None
@@ -175,6 +184,44 @@ class GameWindow:
         self.tell("size")
         answer = self.wait("size", 5)
         return answer and list(map(int, answer[1].split()))
+
+    def bar(self):
+        """Our bar over the page as it is on the screen: its own colour, those along the first
+        letters and those at both ends. None if there is no bar to be seen."""
+        import ctypes
+        from ctypes import wintypes
+
+        user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+        user.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user.FindWindowExW.restype = user.GetDC.restype = wintypes.HWND
+        user.GetDC.argtypes = user.IsWindowVisible.argtypes = [wintypes.HWND]
+        user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        gdi.GetPixel.argtypes, gdi.GetPixel.restype = [wintypes.HDC, ctypes.c_int, ctypes.c_int], wintypes.DWORD
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(window, _):
+            its = wintypes.DWORD()
+            user.GetWindowThreadProcessId(window, ctypes.byref(its))
+            bar = its.value == self.process.pid and user.FindWindowExW(window, None, "YappGameBar", None)
+            if bar and user.IsWindowVisible(bar):
+                found.append(bar)
+            return True
+
+        user.EnumWindows(look, 0)
+        if not found:
+            return None
+        at = wintypes.RECT()
+        user.GetWindowRect(found[0], ctypes.byref(at))
+        middle, screen = (at.top + at.bottom) // 2, user.GetDC(None)
+        try:
+            letters = [gdi.GetPixel(screen, at.left + x, middle) for x in range(16, 136, 2)]
+            ends = [gdi.GetPixel(screen, x, middle) for x in (at.left + 4, at.right - 4)]
+        finally:
+            user.ReleaseDC(None, screen)
+        return user.GetSysColor(15), letters, ends
 
     def ending(self):
         """How its program ended, and what it wrote to its log."""

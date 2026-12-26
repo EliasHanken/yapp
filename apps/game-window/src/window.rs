@@ -135,7 +135,7 @@ pub enum Event {
     Wait,
     /// The window is to fill the screen, or not any more.
     #[cfg_attr(
-        not(windows),
+        not(any(windows, test)),
         expect(dead_code, reason = "the system does it on a Mac")
     )]
     FullScreen(bool),

@@ -4,10 +4,12 @@
 //! the page gets none.
 //!
 //! By keyboard as on the Mac: the arrows or Tab choose, Return presses what's chosen, Escape
-//! waits. Space does nothing, and a held key neither: whoever was playing a moment ago has a
+//! waits, and leaves the full screen if there is one. The window's own keys go on: Ctrl+W closes
+//! it, F11 fills the screen or not. Space does nothing, and a held key neither: whoever was playing a moment ago has a
 //! thumb on it, and must not close the game by that.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -18,14 +20,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, SetFocus, VIRTUAL_KEY, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{PCWSTR, w};
 
 use super::TellWindow;
 use crate::locks::Answer;
+use crate::locks::keys::{self, Pressed};
 use crate::window::Event;
 
 /// Sizes at 100 %.
@@ -49,6 +50,8 @@ pub enum Says {
 
 struct Inner {
     tell: TellWindow,
+    /// The window fills the screen.
+    fills: Rc<Cell<bool>>,
     words: HWND,
     /// Wait and Close, for a question.
     buttons: Option<[HWND; 2]>,
@@ -65,7 +68,12 @@ pub struct Bar {
 
 impl Bar {
     /// Puts the bar over the top of the page in `frame`, the game's window.
-    pub fn over(frame: HWND, says: Says, tell: TellWindow) -> windows_core::Result<Bar> {
+    pub fn over(
+        frame: HWND,
+        says: Says,
+        tell: TellWindow,
+        fills: Rc<Cell<bool>>,
+    ) -> windows_core::Result<Bar> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(hears),
             lpszClassName: w!("YappGameBar"),
@@ -120,6 +128,7 @@ impl Bar {
         };
         let inner = Box::new(Inner {
             tell,
+            fills,
             words: label,
             buttons,
             chosen: Cell::new(Answer::Wait),
@@ -219,19 +228,35 @@ impl Bar {
         }
     }
 
-    /// Whether somebody sees it: nothing lies over its middle, the page neither.
+    /// Whether it lies over the page: nothing in the game's window or of its browser's covers its
+    /// middle. Another program's window may, as over anything, and is only named.
     #[cfg(feature = "trial")]
-    pub fn on_top(&self) -> bool {
+    pub fn is_seen(&self) -> bool {
         let mut at = RECT::default();
-        // Safety: questions about this thread's own window.
+        let mut kind = [0; 64];
+        // Safety: questions about windows, with places of ours to write to.
         unsafe {
+            let shown = IsWindowVisible(self.window).as_bool();
             let _ = GetWindowRect(self.window, &mut at);
             let middle = windows::Win32::Foundation::POINT {
                 x: (at.left + at.right) / 2,
                 y: (at.top + at.bottom) / 2,
             };
             let there = WindowFromPoint(middle);
-            there == self.window || GetParent(there).is_ok_and(|over| over == self.window)
+            if there == self.window || GetParent(there).is_ok_and(|over| over == self.window) {
+                return shown;
+            }
+            let length = GetClassNameW(there, &mut kind);
+            let kind = String::from_utf16_lossy(&kind[..length as usize]);
+            let inside = GetAncestor(there, GA_ROOT) == GetAncestor(self.window, GA_ROOT);
+            // The browser's own windows, a menu or a question of the page's too.
+            let browsers = kind.starts_with("Chrome_");
+            crate::trial::line(&format!(
+                "trial over-the-bar {kind:?} inside {inside}, the bar shown {shown}, {}x{}",
+                at.right - at.left,
+                at.bottom - at.top
+            ));
+            shown && !inside && !browsers
         }
     }
 
@@ -290,13 +315,18 @@ impl Inner {
         });
     }
 
-    /// Every key ends here while the bar has them.
-    fn key(&self, key: VIRTUAL_KEY) {
-        match key {
-            VK_TAB | VK_LEFT | VK_RIGHT => self.choose(self.chosen.get().other()),
-            VK_RETURN => self.answer(self.chosen.get()),
-            VK_ESCAPE => self.answer(Answer::Wait),
-            _ => {}
+    /// Every key ends here while the bar has them. The window's own keys do what they always do.
+    fn key(&self, key: u16) {
+        // Safety: a plain question about the keyboard.
+        let control = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        if let Some(event) = keys::of_the_window(key, control, self.fills.get()) {
+            (self.tell)(event);
+        }
+        match keys::of_the_question(key) {
+            Some(Pressed::Other) => self.choose(self.chosen.get().other()),
+            Some(Pressed::Chosen) => self.answer(self.chosen.get()),
+            Some(Pressed::Is(answer)) => self.answer(answer),
+            None => {}
         }
     }
 }
@@ -323,7 +353,7 @@ unsafe extern "system" fn hears(window: HWND, message: u32, w: WPARAM, l: LPARAM
         (WM_KEYDOWN, Some(inner)) => {
             // Bit 30: it was down already.
             if l.0 & (1 << 30) == 0 {
-                inner.key(VIRTUAL_KEY(w.0 as u16));
+                inner.key(w.0 as u16);
             }
             LRESULT(0)
         }

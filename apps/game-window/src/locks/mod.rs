@@ -18,6 +18,9 @@ pub use mac::*;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(any(windows, test))]
+mod keys;
+
 pub type TellWindow = Rc<dyn Fn(Event)>;
 
 /// What somebody can answer about a page that doesn't.

@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use yapp_web_game::held::Word;
 
 use crate::error::ClientError;
+use crate::session::save_file;
 use crate::updater::{UpdateCheck, UpdateCheckConfig};
 
 /// How often a word is asked for: what's turned off reaches every app that runs within this.
@@ -37,7 +38,7 @@ impl GamesWord {
     }
 
     /// Asks for a new word. False if nobody answered: then the last one still counts, for as
-    /// long as it does. An answer that is no word takes the last one away.
+    /// long as it does. Of an answer that is no word only what's turned off outlives.
     pub async fn ask(&mut self) -> bool {
         let said = match self.host.games_word().await {
             Ok(said) => said,
@@ -46,16 +47,12 @@ impl GamesWord {
                 return false;
             }
         };
-        self.word = Word::read(&said);
-        let kept = match self.word {
-            Some(_) => tokio::fs::write(&self.file, &said).await,
-            None => {
-                tracing::warn!("what was said about games is no word");
-                tokio::fs::remove_file(&self.file).await
-            }
-        };
-        if let Err(e) = kept
-            && e.kind() != std::io::ErrorKind::NotFound
+        self.word = Word::read(&said).or_else(|| {
+            tracing::warn!("what was said about games is no word");
+            self.word.take().map(Word::only_off)
+        });
+        if let Some(word) = &self.word
+            && let Err(e) = keep(self.file.clone(), word).await
         {
             tracing::warn!(error = %e, "the word about games isn't kept");
         }
@@ -80,4 +77,11 @@ impl GamesWord {
             }
         }
     }
+}
+
+/// Whole or not at all: half a word would be none.
+async fn keep(file: PathBuf, word: &Word) -> Result<(), String> {
+    let text = serde_json::to_vec(word).map_err(|e| e.to_string())?;
+    let kept = tokio::task::spawn_blocking(move || save_file(&file, &text)).await;
+    kept.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }

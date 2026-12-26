@@ -12,8 +12,8 @@ use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
-    ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
+    LaunchingExternalUriSchemeEventHandler, ProcessFailedEventHandler,
+    ScreenCaptureStartingEventHandler,
 };
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Foundation::HWND;
@@ -25,9 +25,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
     TerminateProcess,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F11, VK_W,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GA_ROOT, GetAncestor, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, TranslateMessage,
@@ -47,7 +45,7 @@ use yapp_web_game::link::{End, StoreId};
 
 use bar::{Bar, Says};
 
-use super::{CLOSING, Posts, TellWindow, patiently, settings};
+use super::{CLOSING, Posts, TellWindow, keys, patiently, settings};
 use crate::hands::Give;
 use crate::kept::Folder;
 use crate::window::{Event, Limits};
@@ -266,20 +264,11 @@ impl Locks {
                 })),
                 &mut token,
             )?;
-            // The page may fill its window by itself. For the screen the window has to.
-            let tell = window.clone();
-            web.add_ContainsFullScreenElementChanged(
-                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |web, _| {
-                    tell(Event::FullScreen(web.is_some_and(|web| page_fills(&web))));
-                    Ok(())
-                })),
-                &mut token,
-            )?;
             // Ctrl+W closes a window anywhere, and F11 fills the screen with it or not: the page
             // never gets them. Escape always ends that. It's heard here and not from the page,
             // so one that hangs can't keep the screen.
             let tell = window.clone();
-            let (fills, page) = (self.fills.clone(), web.clone());
+            let fills = self.fills.clone();
             self.view.controller().add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
@@ -290,18 +279,11 @@ impl Locks {
                         return Ok(());
                     }
                     let control = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
-                    match VIRTUAL_KEY(key as u16) {
-                        VK_W if control => tell(Event::Leave),
-                        VK_F11 => tell(Event::FullScreen(!fills.get())),
-                        VK_ESCAPE if fills.get() => {
-                            tell(Event::FullScreen(false));
-                            if page_fills(&page) {
-                                // The browser's own Escape ends the page's part of it.
-                                return Ok(());
-                            }
-                        }
-                        _ => return Ok(()),
-                    }
+                    let key = key as u16;
+                    let Some(event) = keys::of_the_window(key, control, fills.get()) else {
+                        return Ok(());
+                    };
+                    tell(event);
                     args.SetHandled(true)
                 })),
                 &mut token,
@@ -338,10 +320,6 @@ impl Locks {
         }
     }
 
-    fn page_fills(&self) -> bool {
-        page_fills(&self.view.webview())
-    }
-
     pub fn run(&self, script: &str, then: impl Fn(String) + Send + 'static) {
         // An error here means the view is gone, and then nobody waits for the answer.
         let _ = self.view.evaluate_script_with_callback(script, then);
@@ -365,13 +343,11 @@ impl Locks {
     }
 
     /// The window fills the screen from now on, or doesn't any more. Whoever sees it is told
-    /// how to leave, as a page that fills the screen can look like anything.
+    /// how to leave, as a page that fills the screen can look like anything. Only a person's key
+    /// does this: a page's own full screen goes no further than its window.
     pub fn filled(&self, fills: bool) {
         if self.fills.replace(fills) == fills {
             return;
-        }
-        if !fills && self.page_fills() {
-            self.run("document.exitFullscreen()", |_| {});
         }
         let asks = self.asks();
         if !asks {
@@ -400,7 +376,7 @@ impl Locks {
         let Some(says) = says else { return };
         let bar = self
             .frame()
-            .and_then(|frame| Bar::over(frame, says, self.tell.clone()));
+            .and_then(|frame| Bar::over(frame, says, self.tell.clone(), self.fills.clone()));
         match bar {
             Ok(bar) => *self.bar.borrow_mut() = Some(bar),
             // The app says it too, and the keys that close a window work as always.
@@ -424,13 +400,13 @@ impl Locks {
     }
 
     /// Whether the question is there and nothing lies over it, for the trial; one of its
-    /// buttons, pressed; whether the window has the whole screen; and a script run as if
+    /// buttons, pressed; what F11 does; whether the window has the whole screen; and a script run as if
     /// somebody had just pressed something, without which no page may fill the screen.
     #[cfg(feature = "trial")]
     pub fn asks_busy(&self) -> bool {
         let bar = self.bar.borrow();
         bar.as_ref()
-            .is_some_and(|bar| bar.says == Says::Busy && bar.on_top())
+            .is_some_and(|bar| bar.says == Says::Busy && bar.is_seen())
     }
 
     #[cfg(feature = "trial")]
@@ -438,6 +414,11 @@ impl Locks {
         if let Some(bar) = self.bar.borrow().as_ref() {
             bar.press(answer);
         }
+    }
+
+    #[cfg(feature = "trial")]
+    pub fn fill_or_not(&self) {
+        (self.tell)(Event::FullScreen(!self.fills.get()));
     }
 
     #[cfg(feature = "trial")]
@@ -574,13 +555,6 @@ impl Locks {
         // The end of loading stands in for it here.
         then();
     }
-}
-
-fn page_fills(web: &ICoreWebView2) -> bool {
-    let mut fills = windows_core::BOOL::default();
-    // Safety: a COM call on the thread that made the web view, with a place of ours.
-    let asked = unsafe { web.ContainsFullScreenElement(&mut fills) };
-    asked.is_ok() && fills.as_bool()
 }
 
 /// Lets the system's own events go on for a moment.
