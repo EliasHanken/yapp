@@ -55,6 +55,7 @@ This is what's on `main`. Some of it is newer than the latest download:
   A call goes on while the server restarts.
   On a Mac, a tile of it can float over your other apps.
   Put the tiles where you want them, or make one large with the others in a strip beside it.
+  Share only the sound of a program from a Mac, and whoever presses Listen hears it.
   What someone shares gets quieter while people talk.
   Everyone in the call sees who watches a screen.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
@@ -78,6 +79,7 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Tried by people | Every day | Yes, chat and calls, less than on macOS | **Not on a real desktop yet**; CI opens its window on X11 and Wayland |
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | The sound of what you share | Built, not heard on a real Mac yet; a window's needs macOS 15.2 | Built, not heard on a real PC yet; needs Windows 10 version 2004 or later | Not yet |
+| Sharing only the sound of a program | Built, not tried in a real call yet; needs macOS 14.4, and not from Safari | Not yet; you can listen | Not yet; you can listen |
 | Arranging a call's tiles, and shares that get quieter while people talk | Built, not tried in a real call yet | Built, not tried in a real call yet | Built, not tried in a real call yet |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
 | A tile of your call over other apps | Yes; not tried yet while you share the whole screen | Not yet | Not yet |
