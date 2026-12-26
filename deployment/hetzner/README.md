@@ -1,8 +1,9 @@
 # The public server on Hetzner: playbook
 
 Beta slice 1 (ADR-0017, threat model T46–T56). A server set up from these files
-has been running since 2026-12-21. Restoring from its off-site backups hasn't been rehearsed
-yet, and some of the text below still speaks of the time before the server existed.
+has been running since 2026-12-21. Restoring has been practised with made-up data and a
+pretend Storage Box (section 8), not yet from its real off-site backups, and some of the text
+below still speaks of the time before the server existed.
 
 Every fact about a vendor (Hetzner, Tailscale, Caddy, LiveKit, Borg, Ubuntu) is either
 linked to the vendor's docs or marked *to verify*. The list of what to verify is at the
@@ -224,6 +225,14 @@ database. The team's data must go in **before** that, while the database is stil
    every app's secret**: until then those apps get no events (each fails as `no_secret`
    and is a dead letter after a day), and the server's start log warns with how many
    apps (T74).
+6. **[Founder] What else the backups don't have**, now and whenever you change it. They hold
+   the database and the uploads, nothing from `/etc/yapp`. Keep in the password manager:
+   - The settings, without LiveKit's key and secret, which a new server makes for itself.
+     They can hold a GIF key, and `YAPP_PASSKEY_DOMAIN`, without which nobody's passkey
+     works: `ssh ops@yapp-1 'sudo grep -v YAPP_MEDIA_API_ /etc/yapp/yapp.env' | pbcopy`,
+     paste, then clear the clipboard.
+   - `site.conf` from step 5, and any changes made with `systemctl edit`.
+   - Which systems have games turned off by hand (section 10). A new server doesn't know.
 
 ## 7. Backups (Borg, append-only)
 
@@ -323,6 +332,19 @@ database. The team's data must go in **before** that, while the database is stil
 
 ## 8. Restore rehearsal (before strangers arrive, then monthly)
 
+**Practised so far:** on 2026-12-25 with made-up data (200,241 messages, a 125 MB database,
+about 114 MB of files), server 0.0.8 and a pretend Storage Box on the same machine. `setup.sh`
+took 25 s and `restore-backup.sh` 12 s; from an empty machine to an answering server, with the
+key and the deploy, 64 s. Every table and file was identical. That leaves out ordering the
+machine, DNS, certificates, a real network and typing.
+
+On 2026-12-26 "The server is gone" (section 9, steps 3 to 6 and 8) was followed with less data: a
+backup made under 0.0.8 went onto a new machine that got 0.0.9. Every table and file was
+identical, and the nightly backup ran again.
+
+**The real off-site backup hasn't been restored yet**: write its time, and what was missing,
+here.
+
 1. **[Founder]** says yes to a throwaway server, and makes a fresh one-off Tailscale key
    (step 2).
 2. **[Lead]** Create `yapp-restore` as in step 3, with its own rendered user-data, and run
@@ -336,17 +358,34 @@ database. The team's data must go in **before** that, while the database is stil
    scp -P 23 -i ~/.ssh/yapp-borg-admin authorized_keys u12345-sub1@u12345.your-storagebox.de:.ssh/authorized_keys
    pbpaste | ssh ops@yapp-restore 'sudo install -o yapp-backup -g yapp-backup -m 600 /dev/stdin /etc/yapp/backup/borg-passphrase'
    ```
-4. **[Lead]** On `yapp-restore`, write `backup.env` as in 7.6 (no timer), then:
+4. **[Lead]** On `yapp-restore`, write `backup.env` with the first two lines of 7.6. Leave
+   the timer off: a rehearsal must not add archives to the real repository. Then:
 
    ```sh
    sudo -u yapp-backup /opt/yapp-setup/deployment/hetzner/box/borg.sh list --last 3
    sudo /opt/yapp-setup/deployment/hetzner/box/restore-backup.sh yapp-YYYY-MM-DDTHHMM
    # The two-step key from the password manager (6.5), pasted, before the server starts:
    base64 -d | sudo install -o yapp -g yapp -m 600 /dev/stdin /var/lib/yapp/two-factor.key
-   sudo /opt/yapp-setup/deployment/hetzner/box/deploy.sh <the tag yapp-1 runs> <its sha256>
+   sudo /opt/yapp-setup/deployment/hetzner/box/deploy.sh <tag> <its sha256>
    curl -s http://127.0.0.1:7171/healthz
    sudo -u yapp psql -d yapp -tAc 'SELECT count(*) FROM users; SELECT count(*) FROM messages'
    ```
+
+   - **The tag** is the one `yapp-1` runs (`readlink /opt/yapp/current` there) or a newer
+     one, which migrates the database. An older one refuses it. The archive doesn't say which
+     release it was made under, so if you can't ask `yapp-1`, take the newest.
+   - **The key goes in before the deploy.** Without it the server makes a new one, and signing
+     in with a two-step code answers "internal error". If that happened, put the right key
+     back with the same command and `sudo systemctl restart yapp-server`.
+   - **If `restore-backup.sh` stops half-way,** it refuses the next try, because the database
+     already has tables or the data directory isn't empty. Only on a server you're restoring
+     onto, empty both, then run it again:
+
+     ```sh
+     sudo systemctl stop yapp-server
+     sudo -u postgres dropdb yapp && sudo -u postgres createdb --owner yapp yapp
+     sudo find /var/lib/yapp/data -mindepth 1 -delete
+     ```
 
    Compare the counts with `yapp-1`'s.
 5. **[Lead]** `hcloud --context yapp server delete yapp-restore`. **[Founder]** Upload
@@ -373,9 +412,41 @@ database. The team's data must go in **before** that, while the database is stil
   only); the newest and the previous release's are kept, and a re-deploy of the current
   release keeps them as they are. The rollback refuses while anyone but the server or the
   backup is connected to the database, and pauses the nightly backup while it runs.
-- **The server is gone:** create a new one (steps 3–5), give it a backup key added
-  append-only (8.3, with the new server's key in place of `yapp-restore`'s), and restore
-  last night's archive (8.4). Up to a day of messages is lost (T49).
+- **The server is gone:** see below.
+
+### The server is gone
+
+Up to a day of messages is lost (T49). In this order:
+
+1. **[Founder]** A new one-off Tailscale key (step 2), and a yes to the new server. Remove the
+   old `yapp-1` from the tailnet, so that the new one gets its name (*to verify*).
+2. **[Lead]** Create the server (step 3, only the `render-user-data.sh` and `server create`
+   commands: the SSH key and the firewall are still in the project). **[Founder]** Point DNS at
+   its new addresses (step 4).
+3. **[Lead]** Set it up (step 5) with the `site.conf` you kept, and make its backup key (7.3).
+4. **[Founder]** Add that key and give the server the passphrase (8.3). Leave out the lost
+   server's key: `authorized_keys` then holds the admin key and the new one.
+5. **[Lead]** Put your own lines back in `/etc/yapp/yapp.env` with `sudoedit`: those in the copy
+   from 6.6 that the new file doesn't have. Don't replace the whole file, because LiveKit has a
+   new key and secret there. Do the same for changes made with `systemctl edit`.
+6. **[Lead]** Restore the newest archive, put the two-step key back and deploy (8.4).
+7. **[Lead]** If games were turned off by hand for a system, turn them off again (section 10).
+   Until then the new server doesn't tell apps that they're off.
+8. **[Lead] Turn the nightly backup on.** `setup.sh` left it off, because `backup.env` wasn't
+   there yet, and nothing says so later:
+
+   ```sh
+   sudo systemctl enable --now yapp-backup.timer
+   sudo systemctl start yapp-backup && journalctl -u yapp-backup -n 30
+   systemctl list-timers yapp-backup.timer
+   sudo -u yapp-backup /opt/yapp/current/deployment/hetzner/box/borg.sh list --last 3
+   ```
+
+   The timer must have a next run, and the list a new archive from today.
+9. **[Founder]** Publish the app updates again from the Mac: `/srv/yapp-updates` isn't in the
+   backup (`docs/ops/releasing.md`).
+10. Check from outside (6.4), sign in, and open an old picture. If the lost server may have been
+    broken into, don't prune (7.7).
 
 ## 10. Routine
 
@@ -521,7 +592,8 @@ Each of these is an assumption in the files above, not a checked fact:
    that `borg-1.2` is the remote Borg's name and `--restrict-to-repository yapp-borg`
    (relative to the sub-account's home) works; the host-key fingerprints; whether `.ssh`
    exists for a new sub-account. Borg 1.2: `extract --stdout` and `export-tar
-   --strip-components 4` as `box/restore-backup.sh` uses them (the rehearsal tests it).
+   --strip-components 4` as `box/restore-backup.sh` uses them worked with Borg 1.2.8 against
+   a pretend Storage Box (section 8); not tried against the real one.
 3. Tailscale: the access-policy syntax for the tag; that a stateful firewall dropping
    unsolicited inbound UDP still lets it connect (directly or through its relays).
 4. Ubuntu 24.04: Postgres 16 with `conf.d` included and local peer authentication by
