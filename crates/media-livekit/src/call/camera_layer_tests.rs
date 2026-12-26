@@ -158,6 +158,7 @@ impl Small {
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
+            quieter_shares: false,
         });
         let as_sent = TrackDimension(BIG.width, BIG.height);
         you.wait(|_| camera.dimension() == as_sent).await;

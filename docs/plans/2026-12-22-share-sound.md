@@ -228,7 +228,8 @@ Slices 1–4 give clips and game share what they wait for.
    now; they can still watch and hear others' shares.
 
 **Decided here:** stereo at 128 kbit/s; 70 % to begin with; no sound rather than too much sound; no
-driver to install; nothing turned down automatically.
+driver to install; nothing turned down automatically (since 26 December it gets quieter while people
+talk: [Listen together](2026-12-26-listen-together.md), section 3).
 
 [w155]: https://developer.apple.com/videos/play/wwdc2022/10155/
 [excl]: https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/excludescurrentprocessaudio

@@ -159,6 +159,7 @@ impl LiveKitCall {
             share_witness,
         } = engine;
         voices.set_on(controls.even_voices);
+        voices.quieter().set_on(controls.quieter_shares);
         // For the log line once connected: where a join's time goes on this device.
         let started = Instant::now();
         let gate = Gate::default();
@@ -276,9 +277,10 @@ impl LiveKitCall {
 
         let room = Arc::new(room);
         voices.enter(&room.name());
+        voices.quieter().start_afresh();
         hear_everyone(&room);
         let watchers = Arc::new(Watchers::default());
-        let share_sounds = ShareSounds::new(controls.deafened, share_ear);
+        let share_sounds = ShareSounds::new(controls.deafened, voices.quieter().clone(), share_ear);
         #[cfg(test)]
         let share_sounds = share_sounds.witnessed_by(share_witness);
         let share_sounds = Arc::new(share_sounds);
@@ -440,6 +442,7 @@ impl Call for LiveKitCall {
         self.direct.send(controls.send);
         self.noise.apply(controls.noise_suppression);
         self.voices.set_on(controls.even_voices);
+        self.voices.quieter().set_on(controls.quieter_shares);
         self.own_volumes.deafen(&self.room, controls.deafened);
         self.direct.deafen(controls.deafened);
         self.share_sounds.deafen(&self.room, controls.deafened);

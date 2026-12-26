@@ -1214,12 +1214,13 @@ impl Shell {
             }
             // Signs beside people in voice and their menu read it while rendering.
             Some(ClientEvent::PersonVolumesChanged) => {}
-            // Settings' Voice page reads the devices, noise suppression and whether voices
-            // are evened out while rendering: redraw it if open.
+            // Settings' Voice page reads the devices, noise suppression, and whether voices
+            // are evened out and shares get quieter, while rendering: redraw it if open.
             Some(
                 ClientEvent::AudioDevicesChanged
                 | ClientEvent::NoiseSuppressionChanged
-                | ClientEvent::EvenVoicesChanged,
+                | ClientEvent::EvenVoicesChanged
+                | ClientEvent::QuieterSharesChanged,
             ) => self.redraw_modal(cx),
             // The room's row reads it while rendering; Settings lists them.
             Some(ClientEvent::RoomBellsChanged) => {

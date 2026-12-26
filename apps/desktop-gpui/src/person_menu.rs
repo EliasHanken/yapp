@@ -84,6 +84,8 @@ pub enum PersonAction {
     MuteForMe(bool),
     /// How loud the sound of their share is for you, likewise on a slider of its own.
     ShareVolume(ShareVolume),
+    /// Have the sound of every share get quieter while people talk, or (`false`) not.
+    QuieterShares(bool),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
     /// Their tile of your call into a small window over other apps, or back.
@@ -320,6 +322,7 @@ fn group(action: PersonAction) -> Group {
         PersonAction::Volume(_)
         | PersonAction::MuteForMe(_)
         | PersonAction::ShareVolume(_)
+        | PersonAction::QuieterShares(_)
         | PersonAction::MuteSounds
         | PersonAction::UnmuteSounds => Group::Hearing,
         PersonAction::Message
@@ -388,6 +391,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
         PersonAction::ShareVolume(_) => (Icon::Voice, "Their share's sound"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
+        PersonAction::QuieterShares(on) => return share_volume::quieter_item(on),
         PersonAction::Voice(action) => {
             return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);
         }
