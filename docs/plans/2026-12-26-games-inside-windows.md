@@ -1,7 +1,8 @@
 # Games inside the app on Windows, and Linux on paper
 
-**Status: a trial is built, and hasn't run yet. Nothing here is decided, and games stay off on Windows.** Issues #709 and
-#792. The rule it has to keep: [ADR-0021](../adr/0021-web-games.md). What the trial showed goes into this file.
+**Status: the trial ran once, on 26 December 2026, and the way works in the main. Three points failed and are being looked
+at ([below](#the-trial)). Games stay off on Windows.** Issues #709 and #792. The rule it has to keep:
+[ADR-0021](../adr/0021-web-games.md).
 
 ## What there is on Windows today
 
@@ -50,6 +51,15 @@ of another program.
 would, reads the screen, and says what held: a click and a key arrive and when they're seen, pictures a second, every pixel
 sharp at 100, 125 and 150 %, a menu over the game, put away, full screen, its own window and back, a page that keeps the
 pointer, a list, and its program ending.
+
+**The first run** (GitHub's Windows, no graphics card, WebView2 158.0.4370.61):
+
+| Held | Didn't, or isn't known |
+|---|---|
+| The page's picture in the other program's window; 60 handed on a second, 0.15 ms of work each | At 125 and 150 % the test for sharpness failed. It allowed no shade of difference, so it may be the test |
+| 20 of 20 clicks, at their pixel, and 20 of 20 keys; seen after 63 ms, of which the looking takes about 30 | After its own window and back inside, the picture didn't come |
+| Our menu over the game, and a click on it ours alone; Esc gives the keys back | One window of WebView2's counted as visible. Whether anybody could see it wasn't asked |
+| Another size after 106 ms; put away it draws nothing; full screen; its own window with the page as it was | The pointer kept, and the last picture after its program ended: asked when the picture was gone already, so the answers mean nothing |
 
 **GitHub's machine can't show** how fast it is with a graphics card, two cards in one laptop, a screen faster than 60, two
 screens of other sharpness, a trackpad, how it feels, or Windows 10. It runs without a card and is a server.

@@ -17,7 +17,7 @@ Press L for a game that keeps the pointer (Esc gives it back): <b id="lock">free
 const known = 0xA53C, rows = new Uint16Array(12);
 const [FRAME, CLICKS, KEYS, WHEEL, SCALE, X, Y, FLAGS, MOVED, LETTER, KNOWN] = rows.keys();
 const c = document.getElementById('c'), g = c.getContext('2d', {alpha: false});
-let locked = 0, refused = 0, right = 0;
+let locked = 0, refused = 0, right = 0, why = '';
 rows[KNOWN] = known;
 const here = (e) => { rows[X] = Math.round(e.clientX * devicePixelRatio); rows[Y] = Math.round(e.clientY * devicePixelRatio); };
 addEventListener('mousedown', (e) => { rows[CLICKS]++; here(e); });
@@ -27,7 +27,7 @@ addEventListener('contextmenu', () => right = 1);
 addEventListener('keydown', (e) => {
   rows[KEYS]++; rows[LETTER] = e.key.length == 1 ? e.key.charCodeAt(0) : 0;
   if (e.key.length == 1) typed.textContent = (typed.textContent + e.key).slice(-24);
-  if (e.code == 'KeyL') c.requestPointerLock({unadjustedMovement: true}).catch(() => c.requestPointerLock()).catch(() => refused = 1);
+  if (e.code == 'KeyL') c.requestPointerLock({unadjustedMovement: true}).catch(() => c.requestPointerLock()).catch((e) => { refused = 1; why = `${e.name}: ${e.message}`; });
 });
 document.addEventListener('pointerlockchange', () => { locked = +!!document.pointerLockElement; lock.textContent = locked ? 'kept' : 'free'; });
 function draw() {
@@ -47,4 +47,7 @@ function draw() {
   requestAnimationFrame(draw);
 }
 draw();
+// For whoever wants to know what the page itself believes.
+const state = () => ({scale: devicePixelRatio, inner: [innerWidth, innerHeight], canvas: [c.width, c.height, c.getBoundingClientRect().width],
+  seen: document.visibilityState, focus: document.hasFocus(), frame: rows[FRAME], why});
 </script>

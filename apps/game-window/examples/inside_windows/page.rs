@@ -14,8 +14,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2CompositionControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    ProcessFailedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
+    NavigationCompletedEventHandler, ProcessFailedEventHandler,
 };
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
@@ -34,7 +34,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT
 use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT, DXGI_SWAP_CHAIN_FLAG, IDXGIDevice, IDXGIFactoryMedia, IDXGISwapChain1,
 };
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -132,7 +132,10 @@ struct Picture {
 }
 
 struct Page {
-    window: HWND,
+    /// WebView2 wants a window. This one never shows.
+    hidden: HWND,
+    /// The game's own window, for when it's out.
+    frame: HWND,
     web: ICoreWebView2,
     control: ICoreWebView2Controller,
     pointer: ICoreWebView2CompositionController,
@@ -141,19 +144,30 @@ struct Page {
     root: ContainerVisual,
     own: RefCell<Option<DesktopWindowTarget>>,
     picture: Rc<RefCell<Picture>>,
+    capture: RefCell<Capture>,
+}
+
+struct Capture {
     pool: Direct3D11CaptureFramePool,
-    _session: GraphicsCaptureSession,
+    session: GraphicsCaptureSession,
+}
+
+thread_local! {
+    /// What the game's own window hands the mouse and the keys to.
+    static HANDS: RefCell<Option<(ICoreWebView2CompositionController, ICoreWebView2Controller)>> =
+        const { RefCell::new(None) };
 }
 
 impl Page {
     fn open() -> Result<Page, Failure> {
-        let window = hidden_window()?;
+        let hidden = window_of_ours()?;
+        let frame = window_of_ours()?;
         let environment = environment()?;
         let mut version = windows_core::PWSTR::null();
         // Safety: COM calls on this thread; the text is copied before anything else.
         unsafe { environment.BrowserVersionString(&mut version)? };
         say(&format!("webview {}", webview2_com::take_pwstr(version)));
-        let pointer = controller(&environment, window)?;
+        let pointer = controller(&environment, hidden)?;
         let control: ICoreWebView2Controller = pointer.cast()?;
 
         let compositor = Compositor::new()?;
@@ -215,12 +229,14 @@ impl Page {
         )?;
         let (picture, handle) = Picture::new(size)?;
         let picture = Rc::new(RefCell::new(picture));
-        let (pool, session) = capture(&root, &picture)?;
+        let capture = RefCell::new(capture(&root, &picture)?);
         // Safety: the text outlives the call.
         unsafe { web.NavigateToString(&HSTRING::from(include_str!("page.html")))? };
         say(&format!("surface {}", handle.0 as usize));
+        HANDS.with(|hands| *hands.borrow_mut() = Some((pointer.clone(), control.clone())));
         Ok(Page {
-            window,
+            hidden,
+            frame,
             web,
             control,
             pointer,
@@ -228,8 +244,7 @@ impl Page {
             root,
             own: RefCell::default(),
             picture,
-            pool,
-            _session: session,
+            capture,
         })
     }
 
@@ -259,13 +274,11 @@ impl Page {
                 unsafe { self.control.SetIsVisible(number(0)? != 0)? };
                 Ok(())
             }
-            "out" => self.out(),
-            "in" => {
-                self.own.take();
-                // Safety: this program's own window.
-                let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
-                Ok(())
-            }
+            // 1: in the window WebView2 was made with, as the first trial had it.
+            "out" => self.out(number(0)? != 0),
+            "in" => self.back(number(0)? != 0),
+            "again" => self.capture_again(),
+            "state" => self.state(),
             "count" => {
                 let picture = self.picture.borrow();
                 let worked = picture.worked.as_micros();
@@ -309,7 +322,7 @@ impl Page {
             )?;
         }
         picture.size = size;
-        self.pool.Recreate(
+        self.capture.borrow().pool.Recreate(
             &picture.winrt,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             2,
@@ -333,8 +346,9 @@ impl Page {
     }
 
     /// The same page, in a window of this program's own.
-    fn out(&self) -> Result<(), Failure> {
+    fn out(&self, same: bool) -> Result<(), Failure> {
         let size = self.picture.borrow().size;
+        let window = if same { self.hidden } else { self.frame };
         let mut frame = RECT {
             left: 0,
             top: 0,
@@ -342,27 +356,74 @@ impl Page {
             bottom: size.Height,
         };
         let mut at = POINT::default();
-        // Safety: this program's own window, on its own thread.
+        // Safety: this program's own windows, on their own thread.
         unsafe {
             AdjustWindowRectEx(&mut frame, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0))?;
             let target = self
                 .compositor
                 .cast::<ICompositorDesktopInterop>()?
-                .CreateDesktopWindowTarget(self.window, false)?;
+                .CreateDesktopWindowTarget(window, false)?;
             target.SetRoot(&self.root)?;
             *self.own.borrow_mut() = Some(target);
+            self.control.SetParentWindow(window)?;
             SetWindowPos(
-                self.window,
+                window,
                 Some(HWND_TOPMOST),
                 60,
                 40,
                 frame.right - frame.left,
                 frame.bottom - frame.top,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_SHOWWINDOW,
             )?;
-            let _ = ClientToScreen(self.window, &mut at);
+            let _ = ClientToScreen(window, &mut at);
         }
         say(&format!("own {} {}", at.x, at.y));
+        Ok(())
+    }
+
+    /// Out of its window again. The visual is let go of before its window goes.
+    fn back(&self, same: bool) -> Result<(), Failure> {
+        let target = self.own.take();
+        if !same && let Some(target) = &target {
+            target.SetRoot(None)?;
+        }
+        drop(target);
+        let window = if same { self.hidden } else { self.frame };
+        // Safety: this program's own windows, and a COM call on this thread.
+        unsafe {
+            self.control.SetParentWindow(self.hidden)?;
+            let _ = ShowWindow(window, SW_HIDE);
+        }
+        Ok(())
+    }
+
+    fn capture_again(&self) -> Result<(), Failure> {
+        let mut now = self.capture.borrow_mut();
+        now.session.Close()?;
+        now.pool.Close()?;
+        *now = capture(&self.root, &self.picture)?;
+        Ok(())
+    }
+
+    /// What the page itself believes, and what WebView2 was told.
+    fn state(&self) -> Result<(), Failure> {
+        let (mut scale, mut visible) = (0.0, windows_core::BOOL(0));
+        let answered = ExecuteScriptCompletedHandler::create(Box::new(|_, answer| {
+            say(&format!("state {answer}"));
+            Ok(())
+        }));
+        // Safety: COM calls on this thread, with places of ours to write to.
+        unsafe {
+            let three = self.control.cast::<ICoreWebView2Controller3>()?;
+            three.RasterizationScale(&mut scale)?;
+            self.control.IsVisible(&mut visible)?;
+            say(&format!(
+                "told scale {scale}, visible {}",
+                visible.as_bool()
+            ));
+            self.web
+                .ExecuteScript(windows_core::w!("state()"), &answered)?;
+        }
         Ok(())
     }
 }
@@ -473,10 +534,7 @@ impl Here {
     }
 }
 
-fn capture(
-    root: &ContainerVisual,
-    picture: &Rc<RefCell<Picture>>,
-) -> Result<(Direct3D11CaptureFramePool, GraphicsCaptureSession), Failure> {
+fn capture(root: &ContainerVisual, picture: &Rc<RefCell<Picture>>) -> Result<Capture, Failure> {
     let (winrt, size) = {
         let picture = picture.borrow();
         (picture.winrt.clone(), picture.size)
@@ -503,7 +561,7 @@ fn capture(
     let faster = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000 });
     say(&format!("faster-than-60 {}", faster.is_ok()));
     session.StartCapture()?;
-    Ok((pool, session))
+    Ok(Capture { pool, session })
 }
 
 /// What the browser of this page's program keeps, for as long as it runs.
@@ -559,9 +617,23 @@ fn controller(
     Ok(made.recv()?.ok_or("no page")?)
 }
 
-/// WebView2 wants a window. This one shows only when the game is asked out.
-fn hidden_window() -> windows_core::Result<HWND> {
+/// A window that doesn't show yet.
+fn window_of_ours() -> windows_core::Result<HWND> {
     unsafe extern "system" fn hears(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match message {
+            WM_MOUSEFIRST..=WM_MOUSELAST | WM_SETFOCUS => {
+                // Out of the way first: WebView2 may call back in here.
+                let hands = HANDS.with(|hands| hands.try_borrow().ok()?.clone());
+                if let Some((pointer, control)) = hands {
+                    hand_on(window, &pointer, &control, message, w, l);
+                }
+                if message != WM_SETFOCUS {
+                    return LRESULT(0);
+                }
+            }
+            WM_CLOSE => return LRESULT(0),
+            _ => {}
+        }
         // Safety: what Windows gave, handed on.
         unsafe { DefWindowProcW(window, message, w, l) }
     }
@@ -572,11 +644,11 @@ fn hidden_window() -> windows_core::Result<HWND> {
         hInstance: unsafe { GetModuleHandleW(None)? }.into(),
         ..Default::default()
     };
-    // Safety: the class lives as long as the program.
+    // Safety: the class lives as long as the program. The second time it's there already.
     unsafe {
         RegisterClassW(&class);
         CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
+            WS_EX_NOREDIRECTIONBITMAP,
             class.lpszClassName,
             w!("The game's own window"),
             WS_OVERLAPPEDWINDOW,
@@ -589,5 +661,40 @@ fn hidden_window() -> windows_core::Result<HWND> {
             Some(class.hInstance),
             None,
         )
+    }
+}
+
+/// In its own window the page has Windows' keys by itself. The mouse is still handed to it.
+fn hand_on(
+    window: HWND,
+    pointer: &ICoreWebView2CompositionController,
+    control: &ICoreWebView2Controller,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+) {
+    let mut at = POINT {
+        x: i32::from(l.0 as i16),
+        y: i32::from((l.0 >> 16) as i16),
+    };
+    let wheel = matches!(message, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
+    let turned = if wheel { (w.0 >> 16) as u16 } else { 0 };
+    // Safety: a window of ours, and COM calls on this thread.
+    let done = unsafe {
+        if wheel {
+            let _ = ScreenToClient(window, &mut at);
+        }
+        match message {
+            WM_SETFOCUS => control.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC),
+            _ => pointer.SendMouseInput(
+                COREWEBVIEW2_MOUSE_EVENT_KIND(message as i32),
+                COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS((w.0 & 0xffff) as i32),
+                i32::from(turned as i16) as u32,
+                at,
+            ),
+        }
+    };
+    if let Err(why) = done {
+        say(&format!("odd own {message:#x}: {why}"));
     }
 }

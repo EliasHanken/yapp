@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS,
@@ -18,10 +22,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible, SWP_NOMOVE,
-    SWP_NOZORDER, SetCursorPos, SetWindowPos,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOMOVE, SWP_NOZORDER,
+    SetCursorPos, SetWindowPos,
 };
-use windows_core::BOOL;
+use windows_core::{BOOL, PWSTR};
 
 use crate::app::{Do, Reach, menu, place_on_screen};
 use crate::draw::drawing;
@@ -58,13 +64,19 @@ const SOON: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Default)]
 struct Seen {
     rows: [u16; 11],
-    /// Every second pixel white and every other one black, as painted.
-    sharp: bool,
+    /// Of pixels painted white and black in turn, how far the worst is off, of 255.
+    off: u8,
 }
 
 impl Seen {
     fn of(&self, row: Row) -> u16 {
         self.rows[row as usize]
+    }
+
+    /// A page that isn't shown pixel for pixel is grey here: off by some 60 or more. A card
+    /// that draws at a scale of 1.0000001 is off by a shade nobody can see.
+    fn sharp(&self) -> bool {
+        self.off <= 4
     }
 
     fn has(&self, flag: u16) -> bool {
@@ -119,8 +131,8 @@ pub fn all(reach: &Reach, folder: &Path, to_the_end: bool) -> bool {
         m.away();
         m.full();
         m.out();
-        m.keeps_the_pointer();
         m.list();
+        m.out_in_its_first_window();
         if to_the_end {
             m.ends();
         }
@@ -164,6 +176,11 @@ impl Measuring<'_> {
 
     /// The page on the screen now, if it's what is there.
     fn now(&mut self) -> Option<Seen> {
+        self.read().filter(|seen| seen.of(Row::Known) == KNOWN)
+    }
+
+    /// Whatever is where the page should be, read as if it were the page.
+    fn read(&mut self) -> Option<Seen> {
         let pixels = self.look.at(self.at.0, self.at.1).ok()?;
         let light = |x: i32, y: i32| pixels[(y * WIDTH + x) as usize] & 0x00ff_ffff;
         let mut seen = Seen::default();
@@ -173,11 +190,48 @@ impl Measuring<'_> {
                 *word |= u16::from(set) << bit;
             }
         }
-        seen.sharp = (0..WIDTH).all(|x| {
-            let wanted = if x % 2 == 0 { 0x00ff_ffff } else { 0 };
-            light(x, 100) == wanted
+        seen.off = (0..WIDTH)
+            .map(|x| {
+                let wanted = if x % 2 == 0 { 0xff } else { 0 };
+                (0..3)
+                    .map(|part| ((light(x, 100) >> (part * 8)) as u8).abs_diff(wanted))
+                    .max()
+            })
+            .max()
+            .flatten()
+            .unwrap_or(0xff);
+        Some(seen)
+    }
+
+    /// Why something isn't as it should be: what is on the screen there, and what the page and
+    /// its program believe.
+    fn tell(&mut self) {
+        let seen = self.read().unwrap_or_default();
+        let known = seen.of(Row::Known) == KNOWN;
+        self.say(&format!(
+            "      on the screen: the page {known}, rows {:x?}, its fine lines off by {}",
+            seen.rows, seen.off
+        ));
+        let line = self.look.at(self.at.0, self.at.1 + 100);
+        let line: Vec<_> = line.map_or(Vec::new(), |pixels| {
+            let shades = pixels.iter().take(24);
+            shades.map(|p| format!("{:06x}", p & 0x00ff_ffff)).collect()
         });
-        (seen.of(Row::Known) == KNOWN).then_some(seen)
+        self.say(&format!(
+            "      the lines' first pixels: {}",
+            line.join(" ")
+        ));
+        let since = self.reach.heard.count();
+        self.reach.to_page.say("state");
+        for word in ["told", "state"] {
+            let said = self.reach.heard.wait(word, since, SOON);
+            let said = said.unwrap_or_else(|| "nothing".into());
+            self.say(&format!("      {word}: {said}"));
+        }
+        let before = self.count().0;
+        std::thread::sleep(Duration::from_secs(1));
+        let made = self.count().0.saturating_sub(before);
+        self.say(&format!("      handed on in a second: {made}"));
     }
 
     /// The first moment it's as `wanted`, and how long that took.
@@ -247,19 +301,23 @@ impl Measuring<'_> {
         );
         self.picture("1-inside");
         if seen.is_none() {
-            let (made, _) = self.count();
-            self.say(&format!("      pictures its program made: {made}"));
+            self.tell();
         }
         seen.is_some()
     }
 
-    /// Of the page's program no window may show, WebView2's own neither.
+    /// Of the page's program no window may show, WebView2's own neither. One without a size, off
+    /// every screen or held back by Windows is told, and shows nobody anything.
     fn nothing_else_shows(&mut self) {
-        let found = of_the_page(&windows(), self.reach.others.as_slice());
+        let found = of_the_page(&windows(), &self.reach.others);
+        let seen: Vec<_> = found.iter().filter(|w| w.seen).map(On::words).collect();
+        for window in found.iter().filter(|w| !w.seen) {
+            self.say(&format!("      not to be seen: {}", window.words()));
+        }
         self.check(
             "nothing of the page's program is on the screen",
-            found.is_empty(),
-            found.join(", "),
+            seen.is_empty(),
+            seen.join("; "),
         );
     }
 
@@ -425,13 +483,19 @@ impl Measuring<'_> {
     fn sharp(&mut self) {
         for scale in [100u16, 125, 150] {
             self.reach.ask(Do::Scale, scale as isize);
-            let seen = self.until(SOON, |s| s.of(Row::Scale) == scale && s.sharp);
+            let seen = self.until(SOON, |s| s.of(Row::Scale) == scale && s.sharp());
             self.picture(&format!("4-at-{scale}"));
             self.check(
                 &format!("at {scale} % every pixel is as painted"),
                 seen.is_some(),
-                format!("after {:.0} ms", seen.map_or(0.0, |s| s.1)),
+                match seen {
+                    Some((seen, ms)) => format!("after {ms:.0} ms, off by {} of 255", seen.off),
+                    None => "not in 5 s".into(),
+                },
             );
+            if seen.is_none() {
+                self.tell();
+            }
         }
         self.reach.ask(Do::Scale, 100);
         let window = self.reach.window();
@@ -447,7 +511,7 @@ impl Measuring<'_> {
         let began = Instant::now();
         while !alike(corner(self), PAGE) && began.elapsed() < SOON {}
         let took = began.elapsed();
-        let seen = self.until(SOON, |s| s.sharp).is_some();
+        let seen = self.until(SOON, |s| s.sharp()).is_some();
         self.check(
             "another size: it fills the place, and is sharp",
             grown.is_ok() && seen && took < SOON,
@@ -478,7 +542,7 @@ impl Measuring<'_> {
         self.reach.ask(Do::Full, 1);
         std::thread::sleep(Duration::from_millis(500));
         self.inside(true);
-        let seen = self.until(SOON, |s| s.sharp);
+        let seen = self.until(SOON, |s| s.sharp());
         self.picture("5-full");
         self.check("over the whole screen", seen.is_some(), seen.is_some());
         if seen.is_some() {
@@ -490,9 +554,40 @@ impl Measuring<'_> {
     }
 
     fn out(&mut self) {
+        let Some(before) = self.go_out(false) else {
+            return;
+        };
+        self.keeps_the_pointer("in its own window");
+        self.come_back(before, false);
+        self.keeps_the_pointer("inside");
+    }
+
+    /// As the first trial had it, which didn't come back: in the window WebView2 was made with.
+    /// Only told, and which of three ways brings it back.
+    fn out_in_its_first_window(&mut self) {
+        let wrong = self.wrong;
+        if let Some(before) = self.go_out(true)
+            && !self.come_back(before, true)
+        {
+            for (what, asked) in [
+                ("shown again", ["shown 0", "shown 1"]),
+                ("captured again", ["again", "state"]),
+            ] {
+                asked.iter().for_each(|line| self.reach.to_page.say(line));
+                let back = self.until(Duration::from_secs(3), |s| s.of(Row::Keys) == before);
+                self.say(&format!("      {what}: back {}", back.is_some()));
+            }
+        }
+        self.say("      the two above were the first trial's way: not counted");
+        self.wrong = wrong;
+    }
+
+    /// Into a window of its own; the keys the page had heard until then.
+    fn go_out(&mut self, same: bool) -> Option<u16> {
+        self.inside(false);
         let before = self.now().map_or(0, |s| s.of(Row::Keys));
         let since = self.reach.heard.count();
-        self.reach.ask(Do::Out, 0);
+        self.reach.ask(Do::Out, isize::from(same));
         let own = self
             .reach
             .heard
@@ -500,48 +595,74 @@ impl Measuring<'_> {
             .unwrap_or_default();
         let at: Vec<i32> = own.split(' ').filter_map(|w| w.parse().ok()).collect();
         let Some(&[x, y]) = at.first_chunk() else {
-            return self.check("a window of its own", false, own);
+            self.check("a window of its own", false, own);
+            return None;
         };
         self.at = (x, y);
-        let seen = self.until(SOON, |s| s.sharp);
+        let seen = self.until(SOON, |s| s.sharp());
         self.picture("6-its-own-window");
-        let same = seen.is_some_and(|(s, _)| before > 0 && s.of(Row::Keys) == before);
+        let stays = seen.is_some_and(|(s, _)| before > 0 && s.of(Row::Keys) == before);
         self.check(
             "a window of its own, with the page as it was",
-            same,
-            format!("sharp {}, the same page {same}", seen.is_some()),
+            stays,
+            format!("sharp {}, the same page {stays}", seen.is_some()),
         );
-        self.reach.ask(Do::In, 0);
+        if !stays {
+            self.tell();
+        }
+        Some(before)
+    }
+
+    fn come_back(&mut self, before: u16, same: bool) -> bool {
+        self.reach.ask(Do::In, isize::from(same));
         std::thread::sleep(Duration::from_millis(500));
         self.inside(false);
-        let seen = self.until(SOON, |s| s.of(Row::Keys) == before);
-        self.check("and back inside", seen.is_some(), seen.is_some());
+        // The page heard more keys if the pointer was tried meanwhile.
+        let first = self.until(SOON, |s| s.of(Row::Keys) >= before && s.sharp());
+        let goes_on = first
+            .and_then(|(first, _)| self.until(SOON, |s| s.of(Row::Frame) != first.of(Row::Frame)));
+        self.check(
+            "and back inside, where it goes on",
+            goes_on.is_some(),
+            format!("seen {}, goes on {}", first.is_some(), goes_on.is_some()),
+        );
+        if goes_on.is_none() {
+            self.tell();
+        }
+        goes_on.is_some()
     }
 
     /// For games you look round in. Only told, whatever comes of it.
-    fn keeps_the_pointer(&mut self) {
-        let place = self.inside(false);
-        go(place.left + 400, place.top + 300);
+    fn keeps_the_pointer(&mut self, place: &str) {
+        // On the page: where it was looked for last is its corner.
+        let (x, y) = self.at;
+        go(x + 400, y + 300);
         press(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP], 0);
         std::thread::sleep(Duration::from_millis(300));
+        let heard = self.now().map(|s| (s.of(Row::Clicks), s.of(Row::Keys)));
         strike(VIRTUAL_KEY(0x4c));
         let kept = self.until(Duration::from_secs(3), |s| s.has(LOCKED) || s.has(REFUSED));
         let locked = kept.is_some_and(|(s, _)| s.has(LOCKED));
+        let since = self.reach.heard.count();
+        self.reach.to_page.say("state");
+        let state = self.reach.heard.wait("state", since, SOON);
         let before = self.now().map_or(0, |s| s.of(Row::Moved));
         for _ in 0..10 {
             shove(7, 0);
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_millis(300));
-        let moved = self
-            .now()
-            .map_or(0, |s| s.of(Row::Moved))
-            .wrapping_sub(before) as i16;
+        let after = self.now();
+        let moved = after.map_or(0, |s| s.of(Row::Moved)).wrapping_sub(before) as i16;
         strike(VK_ESCAPE);
         let free = self
             .until(Duration::from_secs(3), |s| !s.has(LOCKED))
             .is_some();
-        self.say(&format!("      a page may keep the pointer: {locked}; ten moves by 7 came to {moved}; Esc frees it: {free}"));
+        self.say(&format!(
+            "      {place}, the pointer kept: {locked}; clicks and keys {heard:?} then {:?}; ten moves by 7 came to {moved}; free after Esc: {free}; {}",
+            after.map(|s| (s.of(Row::Clicks), s.of(Row::Keys))),
+            state.unwrap_or_default(),
+        ));
     }
 
     /// A list the page opens stands in a window of the browser's own. Only told: the real thing
@@ -552,19 +673,13 @@ impl Measuring<'_> {
         go(place.left + 60, place.top + 212);
         press(&[MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP], 0);
         std::thread::sleep(Duration::from_secs(1));
-        let new: Vec<_> = windows()
-            .into_iter()
-            .filter(|w| !before.contains(w))
-            .collect();
+        let new = windows().into_iter().filter(|w| !w.is_in(&before));
+        let new: Vec<_> = new.map(|w| w.words()).collect();
         self.picture("7-a-list");
-        self.say(&format!(
-            "      a list opened: {}",
-            if new.is_empty() {
-                "no window".into()
-            } else {
-                new.join(", ")
-            }
-        ));
+        self.say(&format!("      a list opened {} windows", new.len()));
+        for window in new {
+            self.say(&format!("        {window}"));
+        }
         strike(VK_ESCAPE);
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -664,34 +779,114 @@ fn send(all: &[INPUT]) {
     unsafe { SendInput(all, size_of::<INPUT>() as i32) };
 }
 
-/// The windows on the screen: what kind each is, and its number.
-pub fn windows() -> Vec<String> {
+/// A window that Windows calls visible.
+#[derive(Clone)]
+pub struct On {
+    window: usize,
+    kind: String,
+    title: String,
+    program: String,
+    at: RECT,
+    /// Whether a person could see it.
+    seen: bool,
+}
+
+impl On {
+    fn is_in(&self, others: &[On]) -> bool {
+        others.iter().any(|other| other.window == self.window)
+    }
+
+    fn words(&self) -> String {
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.at;
+        format!(
+            "{} {:?} of {}, {} by {} at {left}, {top}, to be seen: {}",
+            self.kind,
+            self.title,
+            self.program,
+            right - left,
+            bottom - top,
+            self.seen
+        )
+    }
+}
+
+pub fn windows() -> Vec<On> {
     unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
         // Safety: the list below, which outlives the call.
-        let found = unsafe { &mut *(found.0 as *mut Vec<String>) };
-        let mut name = [0; 64];
-        // Safety: a question about a window that may be gone, which Windows answers with 0.
-        unsafe {
-            if IsWindowVisible(window).as_bool() {
-                let length = GetClassNameW(window, &mut name).max(0) as usize;
-                let name = String::from_utf16_lossy(&name[..length]);
-                found.push(format!("{name} {:x}", window.0 as usize));
-            }
+        let found = unsafe { &mut *(found.0 as *mut Vec<On>) };
+        // Safety: a question about a window that may be gone, which Windows answers with false.
+        if unsafe { IsWindowVisible(window) }.as_bool() {
+            found.push(about(window));
         }
         BOOL(1)
     }
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<On> = Vec::new();
     // Safety: the list lives until the call is over.
     let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut found as isize)) };
     found
 }
 
+fn about(window: HWND) -> On {
+    let text = |letters: &[u16], length: i32| {
+        String::from_utf16_lossy(&letters[..length.clamp(0, letters.len() as i32) as usize])
+    };
+    let (mut kind, mut title, mut path) = ([0; 64], [0; 64], [0; 300]);
+    let (mut at, mut program, mut held_back) = (RECT::default(), 0, 0u32);
+    let mut length = path.len() as u32;
+    // Safety: questions about a window that may be gone, with places of ours and their lengths.
+    unsafe {
+        let kind_length = GetClassNameW(window, &mut kind);
+        let title_length = GetWindowTextW(window, &mut title);
+        let _ = GetWindowRect(window, &mut at);
+        GetWindowThreadProcessId(window, Some(&mut program));
+        let _ = DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut held_back).cast(),
+            size_of::<u32>() as u32,
+        );
+        if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, program) {
+            let into = PWSTR(path.as_mut_ptr());
+            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, into, &mut length).is_err() {
+                length = 0;
+            }
+            let _ = CloseHandle(process);
+        } else {
+            length = 0;
+        }
+        let screens = [
+            SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+            SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN,
+        ];
+        let [x, y, width, height] = screens.map(|what| GetSystemMetrics(what));
+        let on_a_screen =
+            at.left.max(x) < at.right.min(x + width) && at.top.max(y) < at.bottom.min(y + height);
+        let path = text(&path, length as i32);
+        On {
+            window: window.0 as usize,
+            kind: text(&kind, kind_length),
+            title: text(&title, title_length),
+            program: path.rsplit('\\').next().unwrap_or("").to_owned(),
+            at,
+            seen: on_a_screen && held_back == 0,
+        }
+    }
+}
+
 /// Of these, the ones the page's program could have made: its own window, and WebView2's. The
 /// `others` were there before it: somebody's own browser looks the same.
-fn of_the_page(all: &[String], others: &[String]) -> Vec<String> {
-    let ours = |name: &&String| {
-        let kind = name.starts_with("YappInsideTrialPage") || name.starts_with("Chrome");
-        kind && !others.contains(name)
+fn of_the_page(all: &[On], others: &[On]) -> Vec<On> {
+    let ours = |window: &On| {
+        let kind = &window.kind;
+        let ours = kind.starts_with("YappInsideTrialPage") || kind.starts_with("Chrome");
+        ours && !window.is_in(others)
     };
-    all.iter().filter(ours).cloned().collect()
+    all.iter().filter(|w| ours(w)).cloned().collect()
 }

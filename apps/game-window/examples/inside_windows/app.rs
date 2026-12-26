@@ -132,7 +132,7 @@ pub struct Reach {
     pub child: Arc<Mutex<Child>>,
     pub to_page: ToPage,
     /// The windows on the screen before the page's program was started.
-    pub others: Arc<Vec<String>>,
+    pub others: Arc<Vec<measure::On>>,
 }
 
 impl Reach {
@@ -593,8 +593,8 @@ impl App {
                 self.layers()?;
             }
             Do::Shown => self.to_page.say(&format!("shown {number}")),
-            Do::Out => self.to_page.say("out"),
-            Do::In => self.to_page.say("in"),
+            Do::Out => self.to_page.say(&format!("out {number}")),
+            Do::In => self.to_page.say(&format!("in {number}")),
             Do::Empty => {
                 self.game = None;
                 if let Some(surface) = self.surface.take() {
