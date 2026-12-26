@@ -4,6 +4,7 @@
 //! A direct or group conversation's room is its call ([`crate::calls`]).
 
 pub mod asides;
+pub mod company;
 pub mod host;
 pub mod http;
 pub mod mutes;

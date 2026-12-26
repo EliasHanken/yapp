@@ -169,18 +169,21 @@ YAPP was started from, never the desktop. All asked again as it starts.
 
 ## 5. Protocol, server and media
 
-Feature `voice.listen.v1`, in `crates/protocol/src/share.rs`, a golden file for each.
+Two features, both in `crates/protocol/src/company.rs`, a golden file for each type: `voice.company.v1` says who watches a
+screen (#717), `voice.listen.v1` adds only sound and who listens (#713). The server's part is built.
 
 | Piece | What |
 |---|---|
-| `VoiceStateDto.sound` | `{ from, since }`: they share only sound. `from` is the program's name, 1 to 60 characters, cleaned as display names are; may be missing |
-| `VoiceStateDto.listening_to` | Whose sound they listen to (question 4) |
-| `ShareDto.sound` | `true` while a screen share has sound: the ♪ the share-sound plan left open |
-| `PUT`, `DELETE /v1/voice/sound` | From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit |
+| `voice.company` (a frame) | All there is to say about one call: who watches whose share, who shares only sound (`from`, `since`) and who listens to it, and whose app can't say what it watches. `from` is the program's name, 1 to 60 characters, cleaned as display names are; may be missing |
+| `PUT`, `DELETE /v1/voice/share/{user_id}/watch` | You watch that share; said before the picture is received |
+| `PUT`, `DELETE /v1/voice/only-sound` | From the device with the seat, as shares. Needs the right to share **and** to speak, and shares' rate limit. (`/v1/voice/sound` is the soundboard's) |
 | `PUT`, `DELETE /v1/voice/listening` | `{ user_id }`, in the same room, not with a block between you |
-| `ReclaimVoiceRequest.sound` | So it survives our server's restart |
+| `ReclaimVoiceRequest.only_sound` | So it survives our server's restart. Who watches and listens says so again |
+| `ShareDto.sound` (slice 6) | `true` while a screen share has sound: the ♪ the share-sound plan left open |
 
-- **In memory only,** on the seat, and gone with it. No table, no program's name in a log, nothing in the export.
+- **To the devices in the call only.** The first plan had this in the voice states, which whoever can read the channel gets:
+  they would have seen what program you play, and to whom you listen, without being in the call.
+- **In memory only,** beside the seats, and gone with them. No table, no program's name in a log, nothing in the export.
 - **Media server: nothing new.** It's the `ScreenShareAudio` track passes already allow, stereo at 128 kbit/s at most. The
   track is named `only-sound`, so an app can tell it from a screen's while the voice state is still on its way.
 - **It's received only when** our server says that person shares sound, the track has that name, and you pressed Listen.
@@ -229,7 +232,7 @@ this, someone who knows the law should look.
 | 0 | Trial on the Mac: the three questions in section 4. Picker, or taps | half a day |
 | **1** | **Any screen share's sound gets quieter while people talk**, with its switches. No server needed; useful the day it ships | 1 day |
 | 2 | The room gets quieter while someone talks aside to you, with the same part | half a day |
-| 3 | Server and protocol: `sound`, `listening_to`, `ShareDto.sound`, rules, threat model. Nobody sees it yet | 1 day |
+| 3 | Server and protocol: who shares only sound and who listens, rules, threat model. Nobody sees it yet. Built | 1 day |
 | 4 | Sharing only sound on the Mac, Listen everywhere (Linux too), the sign, keys, menus | 2 days |
 | 5 | Sharing only sound on Windows: the list of programs, the picker's tab | 1–2 days |
 | 6 | "Bo and Mira listen", and the ♪ on screen shares | half a day |

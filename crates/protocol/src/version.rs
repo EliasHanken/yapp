@@ -348,6 +348,20 @@ pub const PANELS_2: &str = "panels.v2";
 /// runs it ([`crate::making`]).
 pub const APPS_MAKE: &str = "apps.make.v1";
 
+/// Who watches a shared screen in a call ([`crate::company`]): `PUT` and `DELETE
+/// /v1/voice/share/{user_id}/watch`, and the `voice.company` frame, which reaches only the
+/// devices in the call that name this. An app that names it says so before it receives
+/// someone's share, and tells its person first that the others see it. A server without it
+/// has no such routes; an app without it is answered as on an unknown route, and the others
+/// see that it doesn't say.
+pub const VOICE_COMPANY: &str = "voice.company.v1";
+/// Sharing only sound in a call, and listening to it ([`crate::company`]): `PUT` and `DELETE
+/// /v1/voice/only-sound` and `/v1/voice/listening`, `sounds` in the `voice.company` frame and
+/// `only_sound` when a seat is taken back. An app that names it plays such a sound only while
+/// the server says that its person shares one, and only to whoever asked to listen. A server
+/// without it has no such routes; an app without it is answered as on an unknown route.
+pub const VOICE_LISTEN: &str = "voice.listen.v1";
+
 /// Optional capabilities this build supports. The effective set is the intersection.
 pub const FEATURES: &[&str] = &[
     "resume.v1",
@@ -412,6 +426,8 @@ pub const FEATURES: &[&str] = &[
     LINES_LIVE,
     PANEL_CHARTS,
     PANELS_2,
+    VOICE_COMPANY,
+    VOICE_LISTEN,
 ];
 
 /// Features of [`FEATURES`] that only the server has so far: the app can't do its part
@@ -421,7 +437,10 @@ pub const FEATURES: &[&str] = &[
 /// has tried it between two real computers. This is its only switch. While it's here the app
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT];
+///
+/// `voice.company.v1` is here until the app says what it watches, and `voice.listen.v1` until
+/// it can share only sound, and listen.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_COMPANY, VOICE_LISTEN];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.

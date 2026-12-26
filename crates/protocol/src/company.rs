@@ -1,0 +1,109 @@
+//! Who is with whom in a call: who watches a shared screen (`voice.company.v1`), and who
+//! shares only sound and who listens to it (`voice.listen.v1`,
+//! docs/plans/2026-12-26-listen-together.md). Everyone in the call sees all of it, by name,
+//! and nobody outside it any of it: it comes in a frame of its own ([`VoiceCompanyDto`]) to
+//! the devices in the call, and isn't in the voice states that whoever can read the channel
+//! gets. The server keeps it in memory only, and writes it nowhere.
+//!
+//! Watching a screen share (`voice.company.v1`):
+//! - `PUT /v1/voice/share/{user_id}/watch`: you watch theirs from the device in the call.
+//!   Sent before the picture is received, so nobody watches unseen. `not_found` without a
+//!   seat on this device, or if they share nothing in that room.
+//! - `DELETE /v1/voice/share/{user_id}/watch`: you stopped, and your name goes at once.
+//!
+//! Sharing only sound (`voice.listen.v1`, which goes with `voice.company.v1`):
+//! - `PUT /v1/voice/only-sound` ([`OnlySoundRequest`]): you share the sound of one program,
+//!   without a picture. Send nothing before the answer. Needs the right to share and to speak.
+//!   Sent again it changes the program's name, and `since` stays. `DELETE` stops it. (Not
+//!   `/v1/voice/sound`, which plays one of the soundboard's.)
+//! - `PUT /v1/voice/listening` ([`ListenRequest`]): you listen to theirs, and no longer to
+//!   anyone else's. `not_found` if they share none in your room, `forbidden` with a block
+//!   between you. `DELETE` stops it.
+//!
+//! All of it ends with the seat: by leaving, moving, joining again, on another device, or when
+//! the connection is lost for good. Watching ends with that share, listening with that sound. A
+//! short break ends nothing here but a screen share, which its app says again. After a
+//! restart of the server a sound goes on ([`crate::http::ReclaimVoiceRequest::only_sound`]),
+//! and whoever still watches or listens says so again. A mute for everyone silences a sound at
+//! the media server, and doesn't end it.
+//!
+//! An app without these can watch a share and not say so. Those in the call that have one are
+//! listed too ([`VoiceCompanyDto::silent`]).
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use yapp_domain::{ChannelId, UserId};
+
+/// All there is to say about one call (`voice.company`). It replaces what you held for that
+/// call. To the devices in the call only, as they come in or connect again and at each change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceCompanyDto {
+    pub channel_id: ChannelId,
+    /// The screen shares somebody watches, by whose they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<WatchedShareDto>,
+    /// Those who share only sound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<OnlySoundDto>,
+    /// Those whose app doesn't say what it watches: they may, unlisted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent: Vec<UserId>,
+}
+
+impl VoiceCompanyDto {
+    /// Nothing to say about `channel_id`.
+    pub fn none(channel_id: ChannelId) -> Self {
+        VoiceCompanyDto {
+            channel_id,
+            shares: Vec::new(),
+            sounds: Vec::new(),
+            silent: Vec::new(),
+        }
+    }
+}
+
+/// Who watches the screen `user_id` shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedShareDto {
+    pub user_id: UserId,
+    pub watchers: Vec<UserId>,
+}
+
+/// `user_id` shares the sound of a program, without a picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlySoundDto {
+    pub user_id: UserId,
+    /// The program's name, as the sharer's app says it: untrusted, 1 to 60 characters on one
+    /// line, none of them hidden ([`yapp_domain::ProgramName`]). Never a window's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<UserId>,
+}
+
+/// `PUT /v1/voice/only-sound`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OnlySoundRequest {
+    /// As [`OnlySoundDto::from`]; one that isn't such a name is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// The sound you share, which went on while the server restarted
+/// ([`crate::http::ReclaimVoiceRequest::only_sound`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlySoundGoingOn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// When it began, as the server said it before.
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+}
+
+/// `PUT /v1/voice/listening`: whose sound you listen to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenRequest {
+    pub user_id: UserId,
+}
