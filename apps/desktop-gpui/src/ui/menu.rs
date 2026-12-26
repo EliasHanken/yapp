@@ -39,6 +39,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+pub(crate) use aim::{Side, heads_for};
 pub use context::{ContextMenu, Edge, Opener, ShowMenu};
 pub use slider::{MenuSlider, Scale};
 pub use state::MenuState;

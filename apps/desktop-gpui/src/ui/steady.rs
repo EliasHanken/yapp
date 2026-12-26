@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, canvas,
+    ParentElement as _, Pixels, Point, RenderOnce, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas,
 };
 
 /// A press sooner than this was on its way before the button could be seen.
@@ -62,6 +62,13 @@ impl Steady {
             }
             ClickEvent::Touch(_) => false,
         }
+    }
+
+    /// Whether it was drawn over `point`.
+    pub fn is_at(&self, point: Point<Pixels>) -> bool {
+        self.shown
+            .get()
+            .is_some_and(|shown| shown.at.contains(&point))
     }
 
     /// It isn't showing any more.

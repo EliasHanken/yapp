@@ -21,6 +21,7 @@ pub(crate) fn ports() -> Ports {
         float,
         displays,
         pointer,
+        drag: Window::start_window_move,
         held,
     }
 }
