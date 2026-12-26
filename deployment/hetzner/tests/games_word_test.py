@@ -72,7 +72,7 @@ class Names(unittest.TestCase):
     def test_anything_else_is_none(self):
         good = "held_walls-1_159.0.4402.78_5-of-5_stable_windows-latest_try-1"
         for odd in ["", "game-inside-trial", good + "x\n", good.replace("5-of-5", "6-of-5"), good.replace("5-of-5", "0-of-0"),
-                    good.replace("stable", "mine"), good.replace("159.0.4402.78", "159"), good.replace("5-of-5", "99-of-99")]:
+                    good.replace("stable", "mine"), good.replace("stable", "refused"), good.replace("159.0.4402.78", "159"), good.replace("5-of-5", "99-of-99")]:
             self.assertIsNone(games.read_name(odd), odd)
 
 
