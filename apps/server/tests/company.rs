@@ -116,6 +116,7 @@ impl Call {
         let media = FakeMedia::new();
         let config = Config {
             voice_recheck: NEVER,
+            replay_reset_threshold: 2,
             voice_changes_per_user: (1000, Duration::from_secs(10)),
             ..media.config(NEVER)
         };
@@ -453,6 +454,60 @@ async fn whoever_watched_as_their_connection_broke_is_named_for_the_next_share(p
     call.kim.ws = call.c.gateway_with(&call.kim.token, APP).await;
     call.c.sit(&call.kim.token, room).await;
     assert!(nobody(&call.now()), "in again, she hasn't opened it");
+}
+
+/// Connected again, an app hears who shares only once it has caught up. Until then it goes on
+/// receiving, and a connection that ends before that changes nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_is_back_and_hasnt_heard_who_shares_stays_named(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (alice, bob, room) = (call.alice.id, call.bob.id, call.room);
+    let general = call.c.s.a_general;
+    let bobs = |c: &VoiceCompanyDto| watchers(c, alice) == [bob];
+    call.shares_screen(&call.alice).await;
+    call.watches(&call.bob, &call.alice).await;
+    call.c.loses_connection(&mut call.bob.ws).await;
+    let stop = "/v1/voice/share";
+    call.does(&call.alice, Method::DELETE, stop, json!({}))
+        .await;
+    call.shares_screen(&call.alice).await;
+    assert!(bobs(&call.now()));
+
+    // He missed more edits than one connection brings: it ends, for him to come again.
+    let path = format!("/v1/channels/{general}/messages");
+    for n in 0..4 {
+        let body = json!({ "client_message_id": yapp_domain::ClientMessageId::new(), "body": format!("{n}") });
+        let sent = call.ask(&call.alice, Method::POST, &path, body).await;
+        assert_eq!(sent.status(), StatusCode::CREATED);
+        let id = sent.json::<Value>().await.unwrap()["id"].clone();
+        let path = format!("/v1/channels/{general}/messages/{}", id.as_str().unwrap());
+        let body = json!({ "body": format!("{n}, edited") });
+        let edited = call.ask(&call.alice, Method::PATCH, &path, body).await;
+        assert!(edited.status().is_success(), "{}", edited.status());
+    }
+    let holds = [(general, yapp_domain::Seq::try_from(4).unwrap())].into();
+    let mut short = call
+        .c
+        .gateway_resuming(&call.bob.token, APP, holds, [(general, 0)].into())
+        .await;
+    let ends = async {
+        while let Some(Ok(frame)) = short.next().await {
+            if let Message::Text(text) = frame {
+                let frame = ServerFrame::decode(&text).unwrap();
+                assert!(!matches!(frame, Some(ServerFrame::VoiceSnapshot { .. })));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), ends)
+        .await
+        .expect("it ends");
+    tokio::time::sleep(QUIET).await;
+    assert!(bobs(&call.now()), "he still receives it");
+
+    call.bob.ws = call.c.gateway_with(&call.bob.token, APP).await;
+    let nobody = |c: &VoiceCompanyDto| c.shares.is_empty();
+    call.bob.hears(room, "that he doesn't watch", nobody).await;
+    assert!(nobody(&call.now()));
 }
 
 /// An app that can't say what it watches is named in the room it's in.

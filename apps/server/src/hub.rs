@@ -333,6 +333,9 @@ struct ConnEntry {
     session: SessionId,
     channels: Vec<ChannelId>,
     kill: KillSwitch,
+    /// It was told who shares what in voice, or never will be: before that its app may still
+    /// receive a share that ended while it was away.
+    knows_voice: bool,
     /// Held so the connection's queue stays open even with no channel subscriptions.
     _tx: mpsc::Sender<EncodedFrame>,
 }
@@ -661,6 +664,7 @@ impl Hub {
                 session,
                 channels,
                 kill,
+                knows_voice: !wants_voice,
                 _tx: tx,
             },
         );
@@ -669,6 +673,20 @@ impl Hub {
         // Nor one that says what it watches; and what it shared went with the connection.
         inner.hold_audiences(&mut out);
         drop(inner);
+        self.finish_voice(out);
+    }
+
+    /// `conn` was sent who is in voice and who shares.
+    pub fn knows_voice(&self, conn: ConnId) {
+        let mut out = voice::Outbox::default();
+        {
+            let mut inner = self.write();
+            let Some(entry) = inner.conns.get_mut(&conn) else {
+                return;
+            };
+            entry.knows_voice = true;
+            inner.hold_audiences(&mut out);
+        }
         self.finish_voice(out);
     }
 

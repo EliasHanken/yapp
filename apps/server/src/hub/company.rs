@@ -168,12 +168,16 @@ impl Inner {
         }
     }
 
-    /// `user`'s seat is held for them while its device has no connection. Its app can't hear
-    /// that a share ended, and goes on receiving what that person shares, be it the next
-    /// one: so they do watch that, until they're back and know, or their seat ends.
+    /// `user`'s seat is held for them while its device has no connection, or only one that
+    /// hasn't been sent yet who shares. Its app can't know that a share ended, and goes on
+    /// receiving what that person shares, be it the next one: so they do watch that, until
+    /// they're back and know, or their seat ends.
     fn away(&self, user: UserId) -> bool {
         let seat = self.seats.by_user.get(&user);
-        seat.is_some_and(|s| self.conns_of(user, s.session, |_| true).next().is_none())
+        seat.is_some_and(|s| {
+            let mut conns = self.conns_of(user, s.session, |_| true);
+            !conns.any(|(id, _)| self.conns.get(id).is_some_and(|conn| conn.knows_voice))
+        })
     }
 
     fn keep_what_is_so(&self, company: &mut Company) {
