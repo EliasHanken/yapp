@@ -295,8 +295,8 @@ pub struct Shell {
     pub(crate) aside: crate::aside::Asides,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
-    /// The menu of your own share, however it's shown.
-    pub(crate) your_share_menu: crate::ui::menu::ContextMenu<crate::watching::YourLook>,
+    /// The menu of a share's or a terminal's tile, small or large.
+    pub(crate) tile_menu: crate::stage::TileMenu,
     /// The presses on what fills the main area.
     pub(crate) large_press: crate::watch_and_talk::Presses,
     /// Where the bars at the top of the main area ended when last drawn.
@@ -501,7 +501,7 @@ pub struct Shell {
     /// Terminals shared in your call, yours among them (see `terminals.rs`).
     pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
-    pub(crate) keys_before_enlarged: Option<FocusHandle>,
+    pub(crate) keys_before_enlarged: Option<crate::escape::KeysBefore>,
     /// Something large is alone in the window, and whether it has the chat beside it
     /// (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
@@ -659,6 +659,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
@@ -727,7 +728,7 @@ impl Shell {
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
-            your_share_menu: crate::ui::menu::ContextMenu::new(cx),
+            tile_menu: crate::ui::menu::ContextMenu::new(cx),
             large_press: Default::default(),
             bars_end: Rc::default(),
             ring_clock: Default::default(),
@@ -838,7 +839,7 @@ impl Shell {
             camera_videos: Default::default(),
             pop_outs: crate::pop_out::PopOuts::new(cx),
             enlarged_camera: None,
-            terminals: Default::default(),
+            terminals,
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
@@ -3600,8 +3601,9 @@ impl Render for Shell {
                     this.toggle_only_picture(cx)
                 },
             ))
+            // The keys are on nothing just after something was made large, or with that alone.
             .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                if !this.large_share_keyed(window, cx) {
+                if !this.large_menu_keyed(window, cx) {
                     cx.propagate();
                 }
             }))
@@ -3697,7 +3699,7 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
-                self.settle_your_share_menu(window, cx);
+                self.settle_tile_menu(window, cx);
                 self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {

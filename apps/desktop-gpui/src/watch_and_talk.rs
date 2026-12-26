@@ -229,6 +229,11 @@ impl Shell {
         if self.picture_alone() {
             return self.toggle_only_picture(cx);
         }
+        self.back_beside_the_others(cx);
+    }
+
+    /// What fills the main area goes back to its tile on the stage.
+    pub(crate) fn back_beside_the_others(&mut self, cx: &mut Context<Self>) {
         self.enlarged_share = None;
         self.enlarged_camera = None;
         self.terminals.opened = None;

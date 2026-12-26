@@ -2,7 +2,9 @@
 //! place, grey, and its two buttons work by keyboard and from a right-click.
 
 use gpui::{Modifiers, MouseButton, TestAppContext, WindowVisibility};
-use yapp_client_core::call::{PretendCall, ScreenShare, ShareStop, ShareTarget, YourCamera};
+use yapp_client_core::call::{
+    PretendCall, ScreenShare, ShareStarted, ShareStop, ShareTarget, SoundOf, YourCamera,
+};
 
 use crate::a11y_tree::tree;
 use crate::share::shell_tests::{can_share, catch_up, share_is};
@@ -208,4 +210,85 @@ fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) 
         ScreenShare::Stopped(ShareStop::You)
     );
     assert!(menu_items(&mut o).is_empty());
+}
+
+/// You share something else while the menu is open: its row for the sound was of the other.
+#[gpui::test]
+fn the_menu_closes_when_you_share_something_else(cx: &mut TestAppContext) {
+    let (mut o, _call) = can_share(cx, YourCamera::Off);
+    let shares = |o: &mut Opened<'_>, id, app: &str| {
+        let started = ShareStarted {
+            sound: Some(SoundOf::App(Some(app.to_owned()))),
+            ..ShareStarted::default()
+        };
+        o.shell(|s, _, _| (s.client).pretend_sharing(ShareTarget::Window(id), started));
+        o.run_jobs();
+    };
+    shares(&mut o, 1, "Films");
+    right_click_the_tile(&mut o);
+    assert!(menu_items(&mut o).len() > 2);
+    shares(&mut o, 2, "Mail");
+    assert_eq!(
+        menu_items(&mut o),
+        [""; 0],
+        "Mail's sound isn't what you asked for"
+    );
+}
+
+/// Whatever the keys were on goes away: they're never left on nothing.
+#[gpui::test]
+fn the_keys_stay_at_hand_when_your_share_is_hidden_or_shrinks(cx: &mut TestAppContext) {
+    let (mut o, _call) = can_share(cx, YourCamera::Off);
+    share_is(&mut o, ScreenShare::On(SCREEN));
+    let on = |o: &mut Opened<'_>| {
+        o.cx.run_until_parked();
+        let tree = tree(o.cx);
+        let mut nodes = tree.nodes.iter();
+        let node = nodes.find(|n| Some(&n.key) == tree.focus.as_ref());
+        node.and_then(|n| n.label.clone()).unwrap_or_default()
+    };
+    o.tab_to("Your screen, enlarge");
+    o.cx.simulate_keystrokes("shift-f10");
+    o.cx.run_until_parked();
+    o.cx.simulate_keystrokes("home down enter");
+    let grey = "Your screen. Hidden for you. Others still see it.";
+    assert_eq!(on(&mut o), grey, "still on its tile");
+    o.tab_to("Show");
+    o.press("enter");
+    assert_eq!(on(&mut o), "Your screen, enlarge");
+
+    o.press("enter");
+    o.shell(|s, _, cx| s.close_large(cx));
+    assert_eq!(on(&mut o), "Your screen, enlarge", "back where they were");
+    o.press("enter");
+    o.cx.simulate_keystrokes("shift-f10");
+    o.cx.run_until_parked();
+    o.cx.simulate_keystrokes("end up enter");
+    assert_eq!(on(&mut o), grey);
+}
+
+#[gpui::test]
+fn more_on_your_tile_opens_its_menu_and_stop_is_one_press(cx: &mut TestAppContext) {
+    let (mut o, mut call) = can_share(cx, YourCamera::Off);
+    share_is(&mut o, ScreenShare::On(SCREEN));
+    o.tab_to("Your screen, enlarge");
+    let mut after = Vec::new();
+    for _ in 0..4 {
+        o.cx.simulate_keystrokes("tab");
+        let tree = tree(o.cx);
+        let mut nodes = tree.nodes.iter();
+        let on = nodes.find(|n| Some(&n.key) == tree.focus.as_ref());
+        after.extend(on.and_then(|n| n.label.clone()));
+    }
+    assert_eq!(after, ["Enlarge", "Hide for me", "Stop sharing", "More"]);
+    o.press("enter");
+    o.cx.run_until_parked();
+    assert_eq!(
+        menu_items(&mut o),
+        ["Enlarge", "Hide for me", "Stop sharing"]
+    );
+    o.cx.simulate_keystrokes("escape shift-tab");
+    o.press("enter");
+    let stopped = ScreenShare::Stopped(ShareStop::You);
+    assert_eq!(catch_up(&mut o, &mut call), stopped);
 }

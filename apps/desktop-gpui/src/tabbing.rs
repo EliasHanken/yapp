@@ -91,9 +91,13 @@ impl Shell {
     /// push-to-talk still work. Not to the message box, where a second Enter would send
     /// what's written there.
     pub(crate) fn keep_the_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_open(Layer::EnlargedShare, cx) {
-            // Something enlarged covers it: given back when that closes (`return_keys`).
-            self.keys_before_enlarged = window.focused(cx);
+        let had_them = window.focused(cx);
+        let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
+        let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
+        if tile || self.is_open(Layer::EnlargedShare, cx) {
+            // Something enlarged covers it, or was that tile: given back when that closes
+            // (`return_keys`).
+            self.keep_for_later(had_them);
             window.focus(&self.focus, cx);
             return;
         }

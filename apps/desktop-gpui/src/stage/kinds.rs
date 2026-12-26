@@ -1,0 +1,355 @@
+//! What a thing brings to get a tile on the call's stage: who it's of and what it's called,
+//! how it's shown, and what can be done with it. A tile's press, its buttons and its
+//! right-click menu are all worked out from that, here and in one order, so every kind says
+//! the same things in the same words. How each looks is its own (`shared_tile.rs`,
+//! `camera_view.rs`); its place and size are the grid's.
+//!
+//! A new kind (a game) is one more [`Kind`] and [`TileId`], its [`Brings`] and its picture.
+
+use gpui::SharedString;
+use yapp_client_core::call::ShareVolume;
+use yapp_domain::UserId;
+
+use super::tile_size::{Detail, TileSize};
+use crate::icons::Icon;
+use crate::share_sound::SoundSwitch;
+
+/// Which tile, wherever it stands: its place, its menu and what is asked of it go by this,
+/// and not by whose it is alone, as one person can have several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TileId {
+    Share(UserId),
+    Terminal(UserId),
+    /// Someone in the call, or being called: they keep their place when they pick up.
+    Person(UserId),
+}
+
+impl TileId {
+    pub(crate) fn whose(self) -> UserId {
+        match self {
+            TileId::Share(user) | TileId::Terminal(user) | TileId::Person(user) => user,
+        }
+    }
+
+    /// `part` of this tile, as an element's name.
+    pub(crate) fn part(self, part: &str) -> SharedString {
+        let (kind, user) = match self {
+            TileId::Share(user) => ("share", user),
+            TileId::Terminal(user) => ("terminal", user),
+            TileId::Person(user) => ("person", user),
+        };
+        SharedString::from(format!("{part}-{kind}-{user}"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Face,
+    Camera,
+    Share,
+    Terminal,
+}
+
+impl Kind {
+    pub(crate) fn sign(self) -> Icon {
+        match self {
+            Kind::Face => Icon::Profile,
+            Kind::Camera => Icon::Camera,
+            Kind::Share => Icon::Share,
+            Kind::Terminal => Icon::Terminal,
+        }
+    }
+
+    /// Whether what's in it can be made out on a tile of `size`; smaller, it shows its sign.
+    pub(crate) fn readable_in(self, size: TileSize) -> bool {
+        self != Kind::Terminal || size.shows_a_terminal()
+    }
+}
+
+/// How it's shown to you now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// You haven't opened it: nothing of it is sent to you.
+    Closed,
+    /// On its tile.
+    Small,
+    /// Filling the main area.
+    Large,
+    /// Yours, put away for you alone.
+    Hidden,
+    /// In a small window of its own.
+    Out,
+    /// You blocked whoever shares it.
+    Blocked,
+}
+
+/// What a tile brings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Brings {
+    pub id: TileId,
+    pub kind: Kind,
+    /// "Ada's screen", "Your terminal".
+    pub name: String,
+    pub shown: Shown,
+    pub yours: bool,
+    /// Who sees yours, by name, where that's known.
+    pub watched_by: Option<Vec<String>>,
+    /// It can go into a small window of its own now.
+    pub pops_out: bool,
+    /// Large, with nothing else in the window.
+    pub alone: bool,
+    /// Its sound, if it's yours and has one to share.
+    pub sound: Option<SoundSwitch>,
+    /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
+    /// it has any isn't known.
+    pub volume: Option<ShareVolume>,
+    /// Whether every share's sound gets quieter while people talk: said beside the volume.
+    pub quieter: bool,
+}
+
+/// Something to do with a tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileAction {
+    Watch,
+    /// Show yours to yourself again.
+    Show,
+    Large,
+    /// From filling the main area, to its tile.
+    Back,
+    PopOut,
+    /// Nothing else in the window.
+    OnlyThis,
+    /// The rest again.
+    TheRestToo,
+    Hide,
+    /// Send yours with its sound from now on, or without.
+    Sound(bool),
+    Volume(ShareVolume),
+    /// Every share's sound gets quieter while people talk from now on, or not.
+    Quieter(bool),
+    Message,
+    ViewProfile,
+    StopWatching,
+    /// For everyone: yours is over.
+    StopSharing,
+}
+
+impl Brings {
+    /// What a press on the tile does, and that in a word for a screen reader.
+    pub(crate) fn press(&self) -> Option<(TileAction, &'static str)> {
+        match (self.shown, self.kind) {
+            (_, Kind::Face) => None,
+            (Shown::Closed, _) => Some((TileAction::Watch, "watch")),
+            (Shown::Small, Kind::Terminal) => Some((TileAction::Large, "open")),
+            (Shown::Small, _) => Some((TileAction::Large, "enlarge")),
+            (Shown::Hidden, _) => Some((TileAction::Show, "hidden for you. Show")),
+            (Shown::Large | Shown::Out | Shown::Blocked, _) => None,
+        }
+    }
+
+    /// The buttons over its picture on a tile with room for `detail`. A press on the tile
+    /// makes it large, so where there's room for one it's another; for yours, the one that
+    /// ends it.
+    pub(crate) fn buttons(&self, detail: Detail) -> Vec<TileAction> {
+        if self.shown != Shown::Small {
+            return Vec::new();
+        }
+        let end = match self.yours {
+            true => TileAction::StopSharing,
+            false => TileAction::StopWatching,
+        };
+        match detail {
+            Detail::Sign => Vec::new(),
+            Detail::Label => vec![end],
+            Detail::All => [
+                Some(TileAction::Large),
+                self.pops_out.then_some(TileAction::PopOut),
+                self.yours.then_some(TileAction::Hide),
+                Some(end),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        }
+    }
+
+    /// Its menu's rows, with a line between two groups: only what works now.
+    pub(crate) fn rows(&self) -> Vec<Vec<TileAction>> {
+        let (opened, large) = match self.shown {
+            Shown::Small => (true, false),
+            Shown::Large => (true, true),
+            Shown::Closed | Shown::Hidden => (false, false),
+            Shown::Out | Shown::Blocked => return Vec::new(),
+        };
+        let shared = matches!(self.kind, Kind::Share | Kind::Terminal);
+        let place = [
+            self.press().map(|(action, _)| action),
+            large.then_some(TileAction::Back),
+            (opened && self.pops_out).then_some(TileAction::PopOut),
+            large.then_some(match self.alone {
+                true => TileAction::TheRestToo,
+                false => TileAction::OnlyThis,
+            }),
+            (opened && shared && self.yours).then_some(TileAction::Hide),
+        ];
+        let volume = self.volume.filter(|_| opened);
+        let heard = [
+            (self.sound.as_ref()).map(|sound| TileAction::Sound(!sound.on)),
+            volume.map(TileAction::Volume),
+            volume.map(|_| TileAction::Quieter(!self.quieter)),
+        ];
+        let theirs = shared && !self.yours;
+        let person = [
+            theirs.then_some(TileAction::Message),
+            theirs.then_some(TileAction::ViewProfile),
+        ];
+        let end = [
+            (theirs && opened).then_some(TileAction::StopWatching),
+            (shared && self.yours).then_some(TileAction::StopSharing),
+        ];
+        let groups: [Vec<_>; 4] = [
+            place.into_iter().flatten().collect(),
+            heard.into_iter().flatten().collect(),
+            person.into_iter().flatten().collect(),
+            end.into_iter().flatten().collect(),
+        ];
+        let some = groups.into_iter().filter(|group| !group.is_empty());
+        some.collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tile(kind: Kind, yours: bool, shown: Shown) -> Brings {
+        let user = UserId::new();
+        Brings {
+            id: match kind {
+                Kind::Share => TileId::Share(user),
+                Kind::Terminal => TileId::Terminal(user),
+                Kind::Face | Kind::Camera => TileId::Person(user),
+            },
+            kind,
+            name: "Ada's".to_owned(),
+            shown,
+            yours,
+            watched_by: None,
+            pops_out: false,
+            alone: false,
+            sound: None,
+            volume: None,
+            quieter: true,
+        }
+    }
+
+    fn rows(tile: &Brings) -> Vec<TileAction> {
+        tile.rows().into_iter().flatten().collect()
+    }
+
+    use TileAction::*;
+
+    #[test]
+    fn someone_s_share_offers_what_works_now_and_no_more() {
+        let theirs = |shown| tile(Kind::Share, false, shown);
+        assert_eq!(rows(&theirs(Shown::Closed)), [Watch, Message, ViewProfile]);
+        let volume = ShareVolume::default();
+        let small = Brings {
+            pops_out: true,
+            volume: Some(volume),
+            ..theirs(Shown::Small)
+        };
+        assert_eq!(
+            small.rows(),
+            [
+                vec![Large, PopOut],
+                vec![Volume(volume), Quieter(false)],
+                vec![Message, ViewProfile],
+                vec![StopWatching]
+            ]
+        );
+        assert_eq!(
+            rows(&theirs(Shown::Large)),
+            [Back, OnlyThis, Message, ViewProfile, StopWatching],
+            "it can't pop out now"
+        );
+        assert!(rows(&theirs(Shown::Blocked)).is_empty());
+        assert!(rows(&theirs(Shown::Out)).is_empty(), "its place has a menu");
+    }
+
+    #[test]
+    fn whatever_you_share_can_be_stopped_from_its_tile_however_it_is_shown() {
+        for kind in [Kind::Share, Kind::Terminal] {
+            for shown in [Shown::Small, Shown::Large, Shown::Hidden] {
+                let yours = tile(kind, true, shown);
+                assert_eq!(
+                    rows(&yours).last(),
+                    Some(&StopSharing),
+                    "{kind:?} {shown:?}"
+                );
+                assert!(!rows(&yours).contains(&StopWatching));
+                assert!(!rows(&yours).contains(&Message), "nobody to write to");
+            }
+            let small = tile(kind, true, Shown::Small);
+            assert_eq!(small.buttons(Detail::Label), [StopSharing]);
+            assert_eq!(small.buttons(Detail::All), [Large, Hide, StopSharing]);
+            let hidden = tile(kind, true, Shown::Hidden);
+            assert_eq!(rows(&hidden), [Show, StopSharing]);
+        }
+    }
+
+    #[test]
+    fn whatever_a_button_does_is_in_the_menu_too() {
+        for kind in [Kind::Share, Kind::Terminal] {
+            for yours in [true, false] {
+                let small = Brings {
+                    pops_out: !yours,
+                    ..tile(kind, yours, Shown::Small)
+                };
+                for button in small.buttons(Detail::All) {
+                    assert!(rows(&small).contains(&button), "{kind:?}: {button:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn your_share_s_sound_turns_the_other_way() {
+        let with = |on| {
+            let sound = SoundSwitch {
+                what: "Sound of this computer".to_owned(),
+                on,
+                state: "",
+                note: None,
+            };
+            let yours = tile(Kind::Share, true, Shown::Small);
+            rows(&Brings {
+                sound: Some(sound),
+                ..yours
+            })
+        };
+        assert_eq!(with(false), [Large, Hide, Sound(true), StopSharing]);
+        assert_eq!(with(true), [Large, Hide, Sound(false), StopSharing]);
+    }
+
+    #[test]
+    fn a_camera_gets_larger_and_a_face_has_only_its_person() {
+        assert_eq!(rows(&tile(Kind::Camera, false, Shown::Small)), [Large]);
+        assert_eq!(
+            rows(&tile(Kind::Camera, true, Shown::Large)),
+            [Back, OnlyThis]
+        );
+        assert!(rows(&tile(Kind::Face, false, Shown::Small)).is_empty());
+    }
+
+    #[test]
+    fn a_press_does_the_first_thing_in_the_menu() {
+        for kind in [Kind::Camera, Kind::Share, Kind::Terminal] {
+            for shown in [Shown::Closed, Shown::Small, Shown::Hidden] {
+                let tile = tile(kind, false, shown);
+                let press = tile.press().map(|(action, _)| action);
+                assert_eq!(press, rows(&tile).first().copied(), "{kind:?} {shown:?}");
+            }
+        }
+    }
+}
