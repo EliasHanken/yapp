@@ -1,7 +1,7 @@
 //! Who watches a screen, in the shell: on your own share, on someone else's before and after
 //! you open it, by pointer and by keys.
 
-use gpui::{Modifiers, Pixels, Size, TestAppContext, point, px};
+use gpui::{Modifiers, MouseButton, Pixels, Size, TestAppContext, point, px};
 use yapp_client_core::call::{PretendCall, ScreenShare, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
@@ -11,6 +11,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 use crate::a11y_tree::tree;
 use crate::share::shell_tests::{can_share, share_is};
 use crate::shell_fixture::{Opened, person};
+use crate::stage::TileId;
 use crate::watchers::Watchers;
 
 const SCREEN: ShareTarget = ShareTarget::Screen(1);
@@ -143,6 +144,14 @@ impl Call<'_> {
         panic!("it never gets that small");
     }
 
+    /// The keys go to the tile `id`, and it's them you use.
+    fn keys_on(&mut self, id: TileId) {
+        self.o.keys_to_tile(id);
+        self.o.press("f12");
+        self.o.shell(|_, _, cx| cx.notify());
+        self.o.cx.run_until_parked();
+    }
+
     /// What a screen reader says of the control called `label` after its name.
     fn described(&mut self, label: &str) -> Option<String> {
         tree(self.o.cx).labelled(label).description.clone()
@@ -259,8 +268,8 @@ fn the_names_are_written_while_the_keys_are_on_the_tile(cx: &mut TestAppContext)
     call.watched(&[a], &[]);
     let written = |call: &mut Call<'_>| call.o.cx.debug_bounds("words-by-keys").is_some();
     assert!(!written(&mut call));
-    call.o.tab_to("Your screen, enlarge");
-    call.o.cx.run_until_parked();
+    let me = call.me;
+    call.keys_on(TileId::Share(me));
     assert!(written(&mut call));
 }
 
@@ -412,7 +421,7 @@ fn a_tiles_menu_says_who_watches(cx: &mut TestAppContext) {
     let ([a, b], me) = (call.others, call.me);
     call.watched(&[b], &[]);
     // Before you watch, that your name will show, however small the tile is.
-    call.o.tab_to(&format!("{ada}'s screen, watch"));
+    call.keys_on(TileId::Share(a));
     call.o.cx.simulate_keystrokes("shift-f10");
     call.o.cx.run_until_parked();
     let before = format!("Everyone in the call sees that you watch. {bo} is watching.");
@@ -448,7 +457,9 @@ fn a_press_on_a_tile_too_small_to_say_it_opens_the_menu_that_does(cx: &mut TestA
     assert!(!call.watching() && !call.says(note));
 
     // By keyboard too, and a screen reader says what a press does.
-    call.o.tab_to(&format!("{ada}'s screen, open its menu"));
+    assert!(call.says(&format!("{ada}'s screen, open its menu")));
+    let a = call.others[0];
+    call.keys_on(TileId::Share(a));
     call.o.press("enter");
     assert!(!call.watching() && call.says(note));
     call.o.press("down");
@@ -493,6 +504,19 @@ fn someone_called_nobody_or_you_goes_by_their_username(cx: &mut TestAppContext) 
         call.line().as_deref(),
         Some("At least @bo is watching. @ada's app is too old to say if they watch.")
     );
+    // Whatever else is said here in place of a name.
+    for word in [
+        "No one",
+        "no-one",
+        "Everyone",
+        "Someone",
+        "Not known yet",
+        "Nobody's watching",
+    ] {
+        call.called([("ada", word), ("bo", "Bo")]);
+        call.watched(&[a], &[]);
+        assert_eq!(call.line().as_deref(), Some("@ada is watching."), "{word}");
+    }
     // Theirs may be one of the words as well.
     call.called([("nobody", "nobody"), ("you", "")]);
     call.watched(&[a, b], &[]);
@@ -508,15 +532,196 @@ fn someone_called_nobody_or_you_goes_by_their_username(cx: &mut TestAppContext) 
     );
 }
 
+/// `Call` with the first of the others' share closed, in a tile with no room to say that your
+/// name will show, and the others' names.
+fn too_small(cx: &mut TestAppContext) -> Call<'_> {
+    let mut call = call(cx, false);
+    call.watched(&[], &[]);
+    call.shrunk(|tile| tile.width < px(160.0) || tile.height < px(84.0));
+    call
+}
+
+const NOTE: &str = "Everyone in the call sees that you watch. Nobody's watching yet.";
+
+#[gpui::test]
+fn a_press_that_slips_on_a_small_tile_opens_no_share_either(cx: &mut TestAppContext) {
+    let mut call = too_small(cx);
+    let at = call.o.cx.debug_bounds("share-tile").expect("a tile");
+    let at = at.center();
+    let slipped = at + point(px(4.0), px(0.0));
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    call.o.cx.simulate_mouse_down(at, left, none);
+    call.o.cx.simulate_mouse_move(slipped, left, none);
+    call.o.cx.simulate_mouse_up(slipped, left, none);
+    call.o.cx.run_until_parked();
+    assert!(!call.watching() && call.says(NOTE));
+}
+
+/// H opens a share as a press does. One you stopped watching a moment ago it only brings back;
+/// the next one is another.
+#[gpui::test]
+fn h_opens_what_you_havent_watched_no_faster_than_a_press(cx: &mut TestAppContext) {
+    let mut call = too_small(cx);
+    let a = call.others[0];
+    call.keys_on(TileId::Share(a));
+    call.o.press("h");
+    assert!(!call.watching() && call.says(NOTE));
+    call.o.press("down");
+    call.o.press("enter");
+    assert!(call.watching());
+
+    call.keys_on(TileId::Share(a));
+    call.o.press("h");
+    assert!(!call.watching());
+    call.o.press("h");
+    assert!(call.watching(), "back as it was");
+    call.o.press("h");
+    assert!(!call.watching());
+
+    let lounge = call.lounge;
+    call.o.shell(|s, _, cx| {
+        let mut seats = s.client.voice_in(lounge);
+        for seat in seats.iter_mut().filter(|seat| seat.user_id == a) {
+            let share = seat.sharing.as_mut().expect("on");
+            share.since += time::Duration::MINUTE;
+        }
+        s.client.pretend_in_voice(lounge, seats);
+        cx.notify();
+    });
+    call.watched(&[], &[]);
+    call.o.press("h");
+    assert!(!call.watching() && call.says(NOTE));
+}
+
+/// Along something large the tiles are small, and what's large stays so.
+#[gpui::test]
+fn along_something_large_a_press_asks_too(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let [a, b] = call.others;
+    let (lounge, me) = (call.lounge, call.me);
+    call.o.shell(|s, _, cx| {
+        let mut seats = s.client.voice_in(lounge);
+        let theirs = seats.iter().find(|seat| seat.user_id == a);
+        let share = theirs.expect("there").sharing;
+        for seat in seats.iter_mut().filter(|seat| seat.user_id == b) {
+            seat.sharing = share;
+        }
+        s.client.pretend_in_voice(lounge, seats);
+        s.client.watch_share(b);
+        s.enlarge_share(Some(b), cx);
+    });
+    let now = VoiceCompanyDto {
+        shares: vec![WatchedShareDto {
+            user_id: b,
+            watchers: vec![me, a],
+        }],
+        ..VoiceCompanyDto::none(lounge)
+    };
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_company(now);
+        cx.notify();
+    });
+    call.o.run_jobs();
+    let large = |call: &mut Call<'_>| call.o.shell(|s, _, _| s.large_tile());
+    assert_eq!(large(&mut call), Some(TileId::Share(b)));
+    let small = call.shrunk(|tile| tile.width < px(160.0));
+    let strip = call.o.cx.debug_bounds("large-strip").expect("a strip");
+    let tile = call.o.cx.debug_bounds("share-tile").expect("a tile");
+    assert!(strip.contains(&tile.center()), "{small:?}");
+    let ada = call.names[0].clone();
+
+    // The large one says who watches it, and the small one, by keys, what a press means.
+    let by_large = format!("You and {ada} are watching.");
+    assert!(call.hovered("watched-by", &by_large));
+    call.keys_on(TileId::Share(a));
+    let words = call.o.cx.debug_bounds("words-by-keys").expect("written");
+    let window = call.o.cx.update(|window, _| window.viewport_size());
+    assert!(words.top() >= px(0.0) && words.left() >= px(0.0));
+    assert!(words.right() <= window.width && words.bottom() <= window.height);
+    assert!(words.size.height <= px(50.0), "a column: {words:?}");
+
+    let at = tile.center();
+    call.o.cx.simulate_click(at, Modifiers::none());
+    call.o.cx.run_until_parked();
+    assert!(!call.watching() && call.says(NOTE));
+    assert_eq!(large(&mut call), Some(TileId::Share(b)), "it stays");
+    call.o.press("escape");
+    assert!(!call.says(NOTE));
+    assert_eq!(
+        large(&mut call),
+        Some(TileId::Share(b)),
+        "only the menu goes"
+    );
+
+    call.keys_on(TileId::Share(a));
+    call.o.press("enter");
+    call.o.press("down");
+    call.o.press("enter");
+    assert!(call.watching());
+    assert_eq!(large(&mut call), Some(TileId::Share(b)));
+}
+
+/// The call is one stop for Tab, and the arrows go from tile to tile: the words are those of
+/// the tile that has the keys.
+#[gpui::test]
+fn the_words_go_with_the_keys_from_tile_to_tile(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let a = call.others[0];
+    let written = |call: &mut Call<'_>| {
+        call.o.cx.run_until_parked();
+        call.o.cx.debug_bounds("words-by-keys").is_some()
+    };
+    let seen = |call: &mut Call<'_>| {
+        call.o.shell(|s, window, cx| {
+            let keys = window.focused(cx)?;
+            s.stage_look.tile_with(&keys)
+        })
+    };
+    call.keys_on(TileId::Share(a));
+    assert!(written(&mut call));
+    let me = call.me;
+    call.o.press("home");
+    assert_eq!(seen(&mut call), Some(TileId::Person(me)), "the first");
+    assert!(!written(&mut call), "there's nothing to say of it");
+    let mut there = false;
+    for key in ["right", "right", "down", "left", "left"] {
+        if !there {
+            call.o.press(key);
+            there = seen(&mut call) == Some(TileId::Share(a));
+        }
+    }
+    assert!(there && written(&mut call));
+}
+
+/// Bigger, it may have the room to say it; and the menu that says it moves the tile too.
+#[gpui::test]
+fn a_tile_made_bigger_says_it_itself_and_one_press_is_enough(cx: &mut TestAppContext) {
+    let mut call = too_small(cx);
+    let a = call.others[0];
+    call.keys_on(TileId::Share(a));
+    call.o.press("enter");
+    assert!(call.says(NOTE) && call.says("Bigger") && call.says("Move the tile"));
+    call.o.press("escape");
+    call.o.press("+");
+    call.o.cx.run_until_parked();
+    let tile = call.o.cx.debug_bounds("share-tile").expect("a tile").size;
+    assert!(
+        tile.width >= px(160.0) && tile.height >= px(84.0),
+        "{tile:?}"
+    );
+    assert!(call.o.cx.debug_bounds("your-name-shows").is_some());
+    call.o.press("enter");
+    assert!(call.watching());
+}
+
 /// Whole, and however small the tile is: before you open it that's where it says that your
 /// name will show.
 #[gpui::test]
 fn the_words_by_keys_are_whole_on_the_smallest_tile_too(cx: &mut TestAppContext) {
     let mut call = call(cx, false);
-    let watch = format!("{}'s screen, watch", call.names[0]);
-    let b = call.others[1];
+    let [a, b] = call.others;
     call.watched(&[b], &[]);
-    call.o.tab_to(&watch);
+    call.keys_on(TileId::Share(a));
     let label = |tile: Size<Pixels>| tile.width < px(130.0) && tile.width >= px(96.0);
     let sign = |tile: Size<Pixels>| tile.width < px(90.0);
     let sizes: [&dyn Fn(Size<Pixels>) -> bool; 3] = [&|_| true, &label, &sign];

@@ -176,6 +176,12 @@ impl Brings {
         self.name_shows && self.shown == Shown::Closed
     }
 
+    /// Whether a tile of `size` has no room to say that your name will show. Then a press opens
+    /// its menu, which says so before Watch.
+    pub(crate) fn asks_in_its_menu(&self, size: TileSize) -> bool {
+        self.asks_for_your_name() && !size.has_a_line()
+    }
+
     /// What a press on the tile does, and that in a word for a screen reader.
     pub(crate) fn press(&self) -> Option<(TileAction, &'static str)> {
         match (self.shown, self.kind) {

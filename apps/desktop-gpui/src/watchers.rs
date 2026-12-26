@@ -29,8 +29,27 @@ pub(crate) const SHOWS_SHORT: &str = "Others see that you watch";
 
 /// How you're named among those who watch.
 const YOU: &str = "You";
-/// Said where nobody watches. Nobody else goes by this or by [`YOU`] here ([`name_of`]).
+/// Said where nobody watches.
 const NOBODY: &str = "Nobody";
+/// Said beside a tile's name where that isn't known.
+const NOT_YET: &str = "Not known yet";
+const NOT_FOR_ALL: &str = "Not known for all";
+/// What nobody goes by here ([`name_of`]): what is said in place of a name, and what reads
+/// the same.
+const OURS: [&str; 12] = [
+    NOBODY,
+    "Nobody's watching",
+    "No one",
+    "None",
+    YOU,
+    "Everyone",
+    "Everybody",
+    "Someone",
+    "Somebody",
+    NOT_YET,
+    NOT_FOR_ALL,
+    "Not known",
+];
 
 /// How far above the tile's lower edge the names are: over its label.
 const OVER_THE_LABEL: f32 = 32.0;
@@ -123,8 +142,8 @@ impl Watchers {
             (Detail::Label, []) if self.may_be_more() => "?".to_owned(),
             (Detail::Label, names) if self.may_be_more() => format!("{}+", names.len()),
             (Detail::Label, names) => names.len().to_string(),
-            (Detail::All, []) if self.coming_back => "Not known yet".to_owned(),
-            (Detail::All, []) if self.may_be_more() => "Not known for all".to_owned(),
+            (Detail::All, []) if self.coming_back => NOT_YET.to_owned(),
+            (Detail::All, []) if self.may_be_more() => NOT_FOR_ALL.to_owned(),
             (Detail::All, []) => format!("{NOBODY}'s watching"),
             (Detail::All, [one, two, more @ ..]) if !more.is_empty() => {
                 self.at_least(format!("{one}, {two} and {} more", more.len()))
@@ -144,13 +163,16 @@ fn listed(names: &[String]) -> String {
 }
 
 /// What `user` is called among those who watch: by their username if their name is one of
-/// the words said here of nobody and of you, which would make a false sentence of it.
+/// [`OURS`], which would make a false sentence of it.
 fn name_of(user: Option<&UserDto>) -> String {
     let name = person_name(user);
-    let lower = name.to_lowercase();
-    let taken = [NOBODY, YOU]
-        .iter()
-        .any(|word| word.to_lowercase() == lower);
+    // However it's written: "NO-ONE" reads as "no one".
+    let read = |words: &str| -> String {
+        let letters = words.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let name_reads = read(&name);
+    let taken = OURS.iter().any(|ours| read(ours) == name_reads);
     match user.filter(|_| taken) {
         // With its sign, as it may be the same word.
         Some(user) => format!("@{}", user.username),

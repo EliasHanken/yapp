@@ -122,7 +122,7 @@ The stage is one Tab stop (`stage/moving.rs`), and these are heard while a tile 
 | ← → ↑ ↓, Home, End | To another tile, by where it stands |
 | ⇧ and an arrow | The tile changes places with the one there |
 | + and - | Bigger, or as the others |
-| H | Hide what it shares, or stop watching it, also when it's popped out; again, back on its tile |
+| H | Hide what it shares, or stop watching it, also when it's popped out; again, back on its tile. A share you weren't just watching opens as by a press: on a tile too small to say that others will see you watch, by way of its menu |
 | 0 | Tidy: all as at the start. ⌘Z brings your arrangement back |
 | Enter | Large, or what a press does |
 

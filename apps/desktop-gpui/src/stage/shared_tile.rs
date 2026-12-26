@@ -233,7 +233,7 @@ impl Shell {
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{}, blocked", tile.name)));
         };
-        let menu = (tile.asks_for_your_name() && !size.has_a_line()).then(|| MenuOf::tile(tile));
+        let menu = (tile.asks_in_its_menu(size)).then(|| MenuOf::tile(tile));
         let does = match menu {
             Some(_) => "open its menu",
             None => does,

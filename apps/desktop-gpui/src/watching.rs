@@ -280,6 +280,9 @@ impl Shell {
 
     /// Stop receiving `user`'s share, and let go of its last picture.
     pub(crate) fn close_share(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.client.watched_shares().contains(&user) {
+            self.leaves_share(user);
+        }
         self.client.unwatch_share(user);
         if self.enlarged_share == Some(user) {
             self.enlarged_share = None;
