@@ -148,6 +148,7 @@ mod notice;
 mod notifications;
 mod offline_banner;
 mod one_at_a_time;
+mod one_sign;
 mod paged;
 mod palette;
 mod panel_helper;

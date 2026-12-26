@@ -15,7 +15,7 @@ use crate::person_menu::PersonAction;
 use crate::shell::Shell;
 use crate::stage::{MenuOf, TileId};
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{MenuItem, MenuSlider, Scale};
+use crate::ui::menu::{Edge, MenuItem, MenuSlider, Opener, Scale};
 
 /// Whether it steps back while someone talks: in its menu, and in Settings › Voice.
 pub(crate) const QUIETER: &str = "Quieter while people talk";
@@ -74,6 +74,17 @@ impl Shell {
     ) -> AnyElement {
         let volume = self.client.share_volume(user);
         let says = format!("{} % for you", volume.percent());
+        let by_it = self.tile_menu.opener() == Some(Opener::Button);
+        let menu = by_it.then(|| self.brings(TileId::Share(user))).flatten();
+        let menu = menu.and_then(|tile| {
+            // Alone in the window, the button is at its bottom.
+            let edge = if tile.alone {
+                Edge::RightAbove
+            } else {
+                Edge::Right
+            };
+            self.render_tile_menu_along(edge, &tile, cx)
+        });
         let button = IconButton::new("share-volume", glyph(volume), "Sound of this share");
         div()
             .relative()
@@ -90,6 +101,7 @@ impl Shell {
                         cx.notify();
                     })),
             )
+            .children(menu)
             .into_any_element()
     }
 }

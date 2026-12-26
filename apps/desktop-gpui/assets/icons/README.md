@@ -21,7 +21,7 @@ aside to someone in a call. Headphones are for Deafen alone.
 `star.svg` are our own, on the same grid: what a bot may put on a panel's row. So are `wrench.svg`, `box.svg`, and
 `circle-help.svg` for a value that nobody knows yet.
 
-`git-pull-request.svg`, `circle-dot.svg`, `workflow.svg`, `corner-down-left.svg` and `music.svg` are drawn by hand after Lucide's
+`git-pull-request.svg`, `circle-dot.svg`, `workflow.svg`, `corner-down-left.svg`, `music.svg`, `maximize.svg` and `minimize.svg` are drawn by hand after Lucide's
 icons of those names (no package at hand); replace them with the package's at the next
 update. `panel-top-close.svg` and `panel-top-open.svg` are Lucide's own, from the older 1.49.0:
 replace them then too.

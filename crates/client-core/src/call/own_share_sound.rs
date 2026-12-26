@@ -70,13 +70,19 @@ impl ClientHandle {
     }
 }
 
-/// What was asked of the sound of your share, for an app's tests.
+/// What was asked of your share and its sound, for an app's tests.
 #[cfg(feature = "testing")]
 #[derive(Debug)]
 pub struct PretendShareSound(mpsc::UnboundedReceiver<CallCommand>);
 
 #[cfg(feature = "testing")]
 impl PretendShareSound {
+    /// Whether your share was told to stop since the last look.
+    pub fn was_stopped(&mut self) -> bool {
+        std::iter::from_fn(|| self.0.try_recv().ok())
+            .any(|asked| matches!(asked, CallCommand::Stop(_)))
+    }
+
     /// The next ask: on, or off.
     pub fn next_ask(&mut self) -> Option<bool> {
         loop {

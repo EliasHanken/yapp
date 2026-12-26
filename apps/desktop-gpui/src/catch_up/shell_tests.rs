@@ -135,6 +135,23 @@ fn it_deals_one_at_a_time_and_says_when_its_done(cx: &mut TestAppContext) {
     assert_eq!((says(&mut o), open_now(&mut o)), (None, Some(general)));
 }
 
+/// What you share is said over the page at the end too.
+#[gpui::test]
+fn the_end_has_the_line_that_says_you_share(cx: &mut TestAppContext) {
+    use yapp_client_core::call::{YourCamera, YourTerminal};
+    let (mut o, [_, music, ..]) = behind(cx);
+    o.shell(|s, _, _| {
+        s.client.pretend_in_call(music, Vec::new(), YourCamera::Off);
+        let on = YourTerminal::On { watchers: vec![] };
+        s.client.pretend_your_terminal(on);
+    });
+    begin(&mut o);
+    o.press("e");
+    o.press("l");
+    assert!(o.shell(|s, _, _| s.caught_up()));
+    assert!(o.cx.debug_bounds("sharing-stop").is_some());
+}
+
 #[gpui::test]
 fn whats_left_for_later_can_be_looked_at_again(cx: &mut TestAppContext) {
     let (mut o, [_, music, ..]) = behind(cx);

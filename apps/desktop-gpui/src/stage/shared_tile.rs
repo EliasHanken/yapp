@@ -315,7 +315,11 @@ impl Shell {
             .children(watchers.map(|words| {
                 div()
                     .debug_selector(|| "watched-by".into())
-                    .min_w_0()
+                    // How many is a figure: whole, and the name gives way.
+                    .map(|d| match size.detail() {
+                        Detail::Label => d.flex_none(),
+                        _ => d.min_w_0(),
+                    })
                     .flex()
                     .items_center()
                     .gap(Theme::space(1))

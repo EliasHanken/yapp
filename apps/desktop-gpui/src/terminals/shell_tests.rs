@@ -15,7 +15,6 @@ use crate::escape::Layer;
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
-use crate::ui::shortcut;
 
 struct InCall<'a> {
     app: Opened<'a>,
@@ -271,14 +270,18 @@ fn the_strip_fits_the_smallest_window(cx: &mut TestAppContext) {
                 YourTerminal::Asking,
                 &["terminal-stop", "terminal-share"][..],
             ),
-            (YourTerminal::Starting, &["terminal-stop"]),
-            (YourTerminal::On { watchers }, &["terminal-stop"]),
+            (YourTerminal::Starting, &["sharing-stop"]),
+            (YourTerminal::On { watchers }, &["sharing-stop"]),
             (YourTerminal::Stopping, &[]),
         ] {
-            call.yours_is(state.clone());
+            let name = match state {
+                YourTerminal::Asking => "your-terminal",
+                _ => "sharing-bar",
+            };
+            call.yours_is(state);
             let cx = &mut call.app.cx;
             cx.run_until_parked();
-            let strip = cx.debug_bounds("your-terminal").expect("the strip");
+            let strip = cx.debug_bounds(name).expect("the strip");
             assert!(strip.right() <= wide && strip.bottom() <= high, "{strip:?}");
             for name in buttons {
                 let button = cx.debug_bounds(name).expect("a button");
@@ -293,7 +296,7 @@ fn the_strip_fits_the_smallest_window(cx: &mut TestAppContext) {
 fn while_you_share_the_bar_stays_and_names_who_watches(cx: &mut TestAppContext) {
     let mut call = in_call(cx);
     let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
-    let bar = "You're sharing a terminal in lounge";
+    let bar = "Sharing a terminal in lounge";
     call.yours_is(YourTerminal::On { watchers: vec![] });
     let tree = call.tree();
     let said = tree.labelled(bar).description.clone();
@@ -538,16 +541,13 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
     call.watch(&["$ cargo test"]);
     call.app
         .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
-    let button = format!(
-        "Only the terminal ({})",
-        shortcut::label(crate::keys::ONLY_PICTURE.shown())
-    );
-    call.app.tab_to(&button);
+    let button = "Only the terminal";
+    call.app.tab_to(button);
     call.app.press("enter");
     let tree = call.tree();
     assert!(!tree.has("Region", "The call") && !tree.has("List", "Channels"));
     assert!(!tree.has("Button", "Stop watching"), "nor its own buttons");
-    assert!(tree.has("Button", "Show everything (Esc)"));
+    assert!(tree.has("Button", "Show everything"));
     assert_eq!(
         has_keys(&tree).map(|(role, _)| role).as_deref(),
         Some("Terminal")

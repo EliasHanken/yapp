@@ -1,17 +1,16 @@
 //! Sharing your screen (M2b slice 3). First as plain decisions: what the stage's share
-//! button does, what the "You're sharing" bar says, and what a share that stopped or
-//! couldn't start tells you ([`YourShare`]). Then the views: the bar, at the top of the
-//! main area wherever you are in the app, and starting and stopping a share. The button
+//! button does, and what a share that stopped or couldn't start tells you ([`YourShare`]).
+//! Then starting and stopping one. That you share is said by `one_sign.rs`; the button
 //! itself is on the stage (`stage.rs`); the app's own picker is `share_picker.rs`.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    div, px,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::{
-    CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget,
+    CallState, ScreenShare, ShareError, SharePicking, ShareStop, ShareTarget, SoundOf,
 };
 use yapp_domain::ChannelUse;
 
@@ -19,10 +18,8 @@ use crate::ended_unseen::{EndedUnseen, Shown};
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
-use crate::share_sound::{sound_switch, without_sound};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
-use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 
 /// What pressing the stage's share button does.
@@ -73,69 +70,6 @@ fn share_button(
     }
 }
 
-/// The "You're sharing" bar: its line and its button's label, if it has one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SharingBar {
-    pub line: String,
-    pub stop: Option<&'static str>,
-}
-
-/// The bar while you share or a share is starting; `title` is what you picked in the
-/// app's own picker (the system's picker doesn't say), `place` the call's name, and
-/// `picker_closes` whether the app can close the system's picker (macOS: no).
-pub(crate) fn sharing_bar(
-    share: &ScreenShare,
-    title: Option<&str>,
-    place: &str,
-    picker_closes: bool,
-) -> Option<SharingBar> {
-    // What was picked, as the line names it: a window by its title in quotes, a
-    // screen by its name.
-    let what = |target: ShareTarget| match (target, title) {
-        (ShareTarget::Window(_), Some(title)) => Some(format!("“{title}”")),
-        (ShareTarget::Screen(_), Some(title)) => Some(title.to_owned()),
-        _ => None,
-    };
-    let (line, stop) = match *share {
-        ScreenShare::On(target) => {
-            let line = match what(target) {
-                Some(what) => format!("You're sharing {what} in {place}"),
-                None => format!("You're sharing in {place}"),
-            };
-            (line, "Stop sharing")
-        }
-        // A picker the app can't close (macOS's) is cancelled there, not here.
-        ScreenShare::Starting(ShareTarget::SystemPicker) if !picker_closes => {
-            return Some(SharingBar {
-                line: "Choose what to share in the system's picker, or cancel it there".to_owned(),
-                stop: None,
-            });
-        }
-        ScreenShare::Starting(ShareTarget::SystemPicker) => (
-            "Choose what to share in the system's picker".to_owned(),
-            "Cancel",
-        ),
-        ScreenShare::Starting(target) => {
-            let line = match what(target) {
-                Some(what) => format!("Starting to share {what}…"),
-                None => "Starting your share…".to_owned(),
-            };
-            (line, "Cancel")
-        }
-        ScreenShare::Stopping => {
-            return Some(SharingBar {
-                line: "Stopping your share…".to_owned(),
-                stop: None,
-            });
-        }
-        ScreenShare::Off | ScreenShare::Stopped(_) => return None,
-    };
-    Some(SharingBar {
-        line,
-        stop: Some(stop),
-    })
-}
-
 /// What to tell you when your share went from `before` to `now`: why it stopped, or why
 /// it couldn't start. Nothing when you stopped it yourself, or left the call.
 pub(crate) fn share_note(before: &ScreenShare, now: &ScreenShare) -> Option<String> {
@@ -168,6 +102,8 @@ pub(crate) struct YourShare {
     pub title: Option<String>,
     /// Why it stopped or couldn't start, until you close it or share again.
     pub note: Option<String>,
+    /// The sound you were told all of what goes along with it: once for each share.
+    pub told_of_sound: Option<SoundOf>,
 }
 
 impl YourShare {
@@ -188,6 +124,9 @@ impl YourShare {
         }
         if now.target().is_none() {
             self.title = None;
+        }
+        if matches!(now, ScreenShare::Starting(_)) || now.target() != self.seen.target() {
+            self.told_of_sound = None;
         }
         self.seen = now;
     }
@@ -268,7 +207,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 // Of this share only, not of one that took its place meanwhile.
                 if with_sound && this.client.screen_share() == ScreenShare::On(target) {
-                    this.client.send_share_sound(true);
+                    this.turn_share_sound(true, cx);
                 }
                 if refused.is_some() {
                     this.your_share.note = refused;
@@ -309,80 +248,9 @@ impl Shell {
         self.stop_share(cx);
     }
 
-    /// At the top of the main area, wherever you are: "You're sharing …" with Stop while
-    /// you share, or why your share stopped until you close that.
-    pub(crate) fn render_sharing_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.theme;
-        let c = t.colors;
-        let place = (self.client.my_voice_channel()).map(|channel| self.call_name(channel));
-        let support = self.client.share_support();
-        let bar = sharing_bar(
-            &self.client.screen_share(),
-            self.your_share.title.as_deref(),
-            place.as_deref().unwrap_or("your call"),
-            support.picker_closes,
-        );
-        if let Some(SharingBar { line, stop }) = bar {
-            let sound = self.client.your_share_sound();
-            let share = self.client.screen_share();
-            let without = without_sound(support.system_audio, &share, sound.as_ref());
-            let sound = sound.map(|sound| sound_switch(&sound));
-            let note = sound.as_ref().and_then(|sound| sound.note.clone());
-            let bar = div()
-                .id("sharing-bar")
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(Theme::space(1))
-                .px(Theme::space(4))
-                .py(Theme::space(2))
-                .border_b_1()
-                .border_color(c.line)
-                .text_size(px(t.size.small))
-                .role(Role::Region)
-                .aria_label(line.clone())
-                .bg(c.accent_pill);
-            let row = div()
-                .flex()
-                .items_center()
-                .gap(Theme::space(2))
-                .child(icon(Icon::Share, 16.0, c.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(line),
-                )
-                .children(sound.map(|sound| self.render_sound_switch(&sound, cx)))
-                .children(without.map(|why| self.render_without_sound(why)))
-                .children(stop.map(|stop| {
-                    div()
-                        .id("sharing-stop")
-                        .debug_selector(|| "sharing-stop".into())
-                        .role(Role::Button)
-                        .aria_label(stop)
-                        .map(reachable)
-                        .flex_none()
-                        .px(Theme::space(3))
-                        .py(px(3.0))
-                        .rounded(px(t.radius.sm))
-                        .bg(c.danger_strong)
-                        .text_color(c.on_strong)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .focus_visible(|s| s.border_color(c.focus_ring))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_share(cx)))
-                        .child(stop)
-                }));
-            let bar = bar
-                .child(row)
-                .children(note.map(|note| self.render_sound_note(note)));
-            return Some(bar.into_any_element());
-        }
+    /// At the top of the main area: why your share stopped or couldn't start, until you close
+    /// that. That you share is the sign's to say (`one_sign.rs`).
+    pub(crate) fn render_share_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let note = self.your_share.note.clone()?;
         Some(self.render_note_bar("sharing-note", note, cx, |this| this.your_share.note = None))
     }
@@ -444,7 +312,6 @@ mod tests {
     use super::*;
 
     const WINDOW: ShareTarget = ShareTarget::Window(7);
-    const SCREEN: ShareTarget = ShareTarget::Screen(1);
 
     #[test]
     fn the_share_button_opens_the_right_picker_or_stops() {
@@ -509,72 +376,6 @@ mod tests {
             ),
             Some(ShareAction::Stop),
             "a share can always be stopped"
-        );
-    }
-
-    #[test]
-    fn the_bar_says_what_you_share_and_where() {
-        let bar = |share, title| sharing_bar(&share, title, "lounge", true);
-        assert_eq!(
-            bar(ScreenShare::On(WINDOW), Some("Notes")),
-            Some(SharingBar {
-                line: "You're sharing “Notes” in lounge".into(),
-                stop: Some("Stop sharing"),
-            })
-        );
-        assert_eq!(
-            bar(ScreenShare::On(SCREEN), Some("Screen 1")).map(|b| b.line),
-            Some("You're sharing Screen 1 in lounge".into())
-        );
-        assert_eq!(
-            bar(ScreenShare::On(ShareTarget::SystemPicker), None).map(|b| b.line),
-            Some("You're sharing in lounge".into()),
-            "the system's picker doesn't say what was picked"
-        );
-        assert_eq!(
-            bar(ScreenShare::Starting(ShareTarget::SystemPicker), None),
-            Some(SharingBar {
-                line: "Choose what to share in the system's picker".into(),
-                stop: Some("Cancel"),
-            }),
-            "a picker the app can close"
-        );
-        assert_eq!(
-            sharing_bar(
-                &ScreenShare::Starting(ShareTarget::SystemPicker),
-                None,
-                "lounge",
-                false
-            ),
-            Some(SharingBar {
-                line: "Choose what to share in the system's picker, or cancel it there".into(),
-                stop: None,
-            }),
-            "macOS's picker stays until answered: no Cancel here that can't close it"
-        );
-        assert_eq!(
-            sharing_bar(&ScreenShare::Starting(WINDOW), None, "lounge", false).and_then(|b| b.stop),
-            Some("Cancel"),
-            "starting after the pick can always be called off"
-        );
-        assert_eq!(
-            bar(ScreenShare::Starting(WINDOW), Some("Notes")),
-            Some(SharingBar {
-                line: "Starting to share “Notes”…".into(),
-                stop: Some("Cancel"),
-            })
-        );
-        assert_eq!(
-            bar(ScreenShare::Stopping, Some("Notes")),
-            Some(SharingBar {
-                line: "Stopping your share…".into(),
-                stop: None,
-            })
-        );
-        assert_eq!(bar(ScreenShare::Off, None), None);
-        assert_eq!(
-            bar(ScreenShare::Stopped(ShareStop::You), Some("Notes")),
-            None
         );
     }
 

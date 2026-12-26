@@ -4,13 +4,12 @@
 //! last message on one line, which brings the whole chat back: the picture is always the
 //! larger. ⇧⌘F (Ctrl+Shift+F) leaves the picture alone in the window, and gives the rest
 //! back; what says you're sharing or on camera, and whether your microphone is on, stays
-//! all the while.
+//! all the while (`over_picture.rs`).
 
 use gpui::{
     AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
-    MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, canvas, div,
-    prelude::FluentBuilder as _, px,
+    MouseDownEvent, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, actions, canvas, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelMedium;
@@ -19,16 +18,14 @@ use crate::aside::words::within;
 use crate::call_controls::BarPlace;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
-use crate::keys;
 use crate::replies;
 use crate::shell::Shell;
 use crate::stage::StageMode;
 use crate::theme::Theme;
 use crate::thread_panel::PANEL_WIDTH;
 use crate::ui::focus::reachable;
-use crate::ui::icon_button::IconButton;
-use crate::ui::shortcut;
 
+pub(crate) mod over_picture;
 mod your_microphone;
 
 #[cfg(test)]
@@ -201,7 +198,8 @@ impl Shell {
 
     /// Whether only what's watched is shown.
     pub(crate) fn picture_alone(&self) -> bool {
-        self.only_picture && self.watching_large()
+        // An error in the window's place has the line that says you share over it.
+        self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
     /// Where the chat is now, if something large is watched.
@@ -221,6 +219,9 @@ impl Shell {
     pub(crate) fn toggle_only_picture(&mut self, cx: &mut Context<Self>) {
         self.only_picture = self.watching_large() && !self.only_picture;
         self.large_press = Default::default();
+        if self.only_picture {
+            self.bring_bar(cx);
+        }
         cx.notify();
     }
 
@@ -266,18 +267,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The button that does it, beside a large picture's Shrink.
-    pub(crate) fn render_only_picture_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let keys = shortcut::label(keys::ONLY_PICTURE.shown());
-        let label = format!("Only the picture ({keys})");
-        IconButton::new("only-picture", Icon::Enlarge, label)
-            .build(&self.theme)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_only_picture(cx)))
-    }
-
     /// What's under a large picture: who's in the call and its buttons, and the last
-    /// message where the chat has no room; over a picture alone, the way back and who
-    /// talks aside.
+    /// message where the chat has no room; over a picture alone, what lies on it.
     pub(crate) fn render_under_picture(
         &mut self,
         chat: Chat,
@@ -285,7 +276,7 @@ impl Shell {
     ) -> Vec<AnyElement> {
         match chat {
             Chat::Away => (self.render_asides_over_picture().into_iter())
-                .chain([self.render_way_back(cx)])
+                .chain(self.render_on_picture_alone(cx))
                 .collect(),
             Chat::Beside(_) => self.render_call_strip(cx).into_iter().collect(),
             Chat::LastMessage => (self.render_call_strip(cx).into_iter())
@@ -378,7 +369,6 @@ impl Shell {
         )
     }
 
-    /// Over a picture alone: a small button in its corner, and what key does the same.
     /// Who in this call talks aside, and to whom: nothing else says so while the picture is
     /// alone.
     fn render_asides_over_picture(&self) -> Option<AnyElement> {
@@ -415,24 +405,5 @@ impl Shell {
                 .children(said)
                 .into_any_element()
         })
-    }
-
-    fn render_way_back(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let back = IconButton::new("everything-back", Icon::Shrink, "Show everything (Esc)")
-            .build(&t)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_only_picture(cx)));
-        div()
-            .absolute()
-            .top(Theme::space(3))
-            .right(Theme::space(3))
-            .rounded(px(t.radius.sm))
-            .bg(c.bg.opacity(0.85))
-            .flex()
-            .items_center()
-            .children(your_microphone::render(&self.client, &t))
-            .child(back)
-            .into_any_element()
     }
 }
