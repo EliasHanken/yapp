@@ -18,9 +18,9 @@ use futures_util::StreamExt;
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Ctx, Ws, comes_true, error_code, next_matching};
+use support::{Ctx, Ws, comes_true, day_ahead, error_code, next_matching};
 use time::OffsetDateTime;
-use time::macros::format_description;
+use time::macros::{format_description, time};
 use yapp_domain::{ChannelId, ClientMessageId, RemindBefore, Switch, UserId, WorkspaceId};
 use yapp_protocol::channel_events::{
     EventChange, EventDto, EventPeopleResponse, EventReminderDto, EventResponse, EventsResponse,
@@ -374,10 +374,12 @@ async fn an_event_is_a_message_that_says_it_in_one_line_too(pool: PgPool) {
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
     let mut bobs = c.gateway_with(&bob, LIVE).await;
     let lounge = c.voice(c.s.ws_a, "lounge", "public").await;
+    // Tokyo's clocks never change, so this is one moment all year.
+    let day = day_ahead();
     let event = json!({
         "name": "Board games",
         "text": "Bring snacks",
-        "starts": { "day": "2027-07-09", "clock": "20:00", "zone": "Europe/Oslo" },
+        "starts": { "day": day.to_string(), "clock": "20:00", "zone": "Asia/Tokyo" },
         "minutes": 90,
         "voice_channel": lounge,
     });
@@ -386,7 +388,13 @@ async fn an_event_is_a_message_that_says_it_in_one_line_too(pool: PgPool) {
     let r = c.call(&alice, Method::POST, &path, body.clone()).await;
     assert_eq!(r.status(), StatusCode::CREATED);
     let made: MessageDto = r.json().await.unwrap();
-    assert_eq!(made.body, "Board games, Fri 9 July 2027 at 20:00 (Oslo)");
+    let written =
+        format_description!("[weekday repr:short] [day padding:none] [month repr:long] [year]");
+    let written = day.format(written).unwrap();
+    assert_eq!(
+        made.body,
+        format!("Board games, {written} at 20:00 (Tokyo)")
+    );
     let card = made.event.as_deref().unwrap();
     assert_eq!((card.made_by.id, card.message_id), (c.s.alice, made.id));
     assert_eq!(
@@ -394,9 +402,11 @@ async fn an_event_is_a_message_that_says_it_in_one_line_too(pool: PgPool) {
         ("Board games", "Bring snacks")
     );
     assert_eq!((card.minutes, card.version, card.cancelled), (90, 1, false));
-    let summer = time::macros::datetime!(2027-07-09 18:00 UTC);
     assert_eq!(card.dates.len(), 1);
-    assert_eq!(card.dates[0].starts_at, summer);
+    assert_eq!(
+        card.dates[0].starts_at,
+        day.with_time(time!(11:00)).assume_utc()
+    );
     let mine = card.mine.as_ref().unwrap();
     assert!(mine.interested, "whoever makes one is reminded of it");
     assert_eq!(mine.voice_channel, Some(lounge));
@@ -468,7 +478,8 @@ async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     let private_voice = c.voice(c.s.ws_a, "den", "private").await;
     add_channel_member(&c.pool, private_voice, c.s.alice).await;
     let elsewhere = c.voice(c.s.ws_b, "theirs", "public").await;
-    let nowhere = json!({ "day": "2027-07-09", "clock": "20:00", "zone": "Europe/Atlantis" });
+    let nowhere =
+        json!({ "day": day_ahead().to_string(), "clock": "20:00", "zone": "Europe/Atlantis" });
     let games = || games_in(HOUR);
     for (why, event) in [
         ("over already", games_in(-HOUR)),
@@ -734,25 +745,23 @@ async fn saying_yes_again_counts_and_reminds_again(pool: PgPool) {
 async fn the_same_moment_on_another_clock_moves_nothing(pool: PgPool) {
     let c = Ctx::quick(pool).await;
     let (alice, bob) = (c.login("alice").await, c.login("bob").await);
-    let at = |day: &str, clock: &str, zone: &str| {
-        let starts = json!({ "day": day, "clock": clock, "zone": zone });
+    // London and Oslo change their clocks in the same moment, so they're always an hour apart.
+    let (day, next_day) = (day_ahead(), day_ahead().next_day().unwrap());
+    let at = |day: time::Date, clock: &str, zone: &str| {
+        let starts = json!({ "day": day.to_string(), "clock": clock, "zone": zone });
         with(games_in(HOUR), "starts", starts)
     };
     let made = c
-        .make(
-            &alice,
-            c.s.a_general,
-            at("2027-07-09", "23:30", "Europe/London"),
-        )
+        .make(&alice, c.s.a_general, at(day, "23:30", "Europe/London"))
         .await;
     answer(c.go(&bob, &made, true).await).await;
     let r = c
-        .change(&alice, &made, at("2027-07-10", "00:30", "Europe/Oslo"))
+        .change(&alice, &made, at(next_day, "00:30", "Europe/Oslo"))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let now = c.event(&bob).await;
     assert_eq!(now.dates[0].starts_at, made.dates[0].starts_at);
-    assert_eq!(json!(now.dates[0])["day"], "2027-07-10");
+    assert_eq!(json!(now.dates[0])["day"], next_day.to_string());
     assert_eq!(c.going(&bob, &now).await, ["bob"]);
     assert!(c.activity(&bob).await.is_empty());
 }
