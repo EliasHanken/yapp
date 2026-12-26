@@ -1,15 +1,44 @@
-//! Windows: settings that the browser in WebView2 has, and gives no program a way to set. It
-//! reads them from two files of its own in the game's folder as it starts, so they're put
-//! there before that. The rest of the files is the browser's and stays as it is.
+//! Windows: what the browser in WebView2 is told as it starts. Most are words on its command
+//! line ([`words`]). For two it gives no program a way: it reads those from two files of its own
+//! in the game's folder, so they're put there before that ([`write`]). The rest of the files is
+//! the browser's and stays as it is.
 //!
 //! trial/run.py tells whether a browser heeds them.
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::{fs, io};
 
 use serde_json::{Map, Value, json};
 
-/// Set them for the browser that keeps its things in `folder`. It mustn't be running.
+/// The words on its command line. `nowhere`: the proxy that leads there, one of the walls;
+/// `quiet`: no sound, and no devices of this computer's.
+pub fn words(nowhere: Option<SocketAddr>, quiet: bool) -> String {
+    // The first two are wry's own, which naming any takes away.
+    let mut words =
+        vec!["--disable-features=msWebOOUI,msPdfOOUI,WebBluetooth,WebUSB,Serial,WebHID".to_owned()];
+    if let Some(nowhere) = nowhere {
+        // No use without internet, or to a single page. A voice may be made on a server.
+        for feature in ["notifications", "shared-workers", "speech-api"] {
+            words.push(format!("--disable-{feature}"));
+        }
+        words.push(format!("--proxy-server=http://{nowhere}"));
+        // Chromium leaves this computer's own addresses out of the proxy unless told not to.
+        words.push("--proxy-bypass-list=<-loopback>".to_owned());
+        words.push("--disable-quic".to_owned());
+        words.push("--dns-prefetch-disable".to_owned());
+        // A name alone can carry something out, to whoever runs its domain. None is looked up.
+        let nothing = format!("MAP * ~NOTFOUND , EXCLUDE {}", nowhere.ip());
+        words.push(format!("--host-resolver-rules=\"{nothing}\""));
+    }
+    if quiet {
+        words.push("--mute-audio".to_owned());
+        words.push("--use-fake-device-for-media-stream".to_owned());
+    }
+    words.join(" ")
+}
+
+/// Set the two for the browser that keeps its things in `folder`. It mustn't be running.
 pub fn write(folder: &Path) -> io::Result<()> {
     let browser = folder.join("EBWebView");
     // No file picker, for a press either.
@@ -43,6 +72,25 @@ fn set(file: &Path, [group, name]: [&str; 2], value: Value) -> io::Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_is_the_only_address_there_is() {
+        let nowhere = "127.0.0.1:4321".parse().unwrap();
+        let walls = words(Some(nowhere), false);
+        for word in [
+            "--proxy-server=http://127.0.0.1:4321",
+            "--proxy-bypass-list=<-loopback>",
+            "--host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"",
+        ] {
+            assert!(walls.contains(word), "{word} in {walls}");
+        }
+        assert!(!walls.contains("mute"));
+        let none = words(None, true);
+        assert!(
+            !none.contains("proxy") && none.contains("--mute-audio"),
+            "{none}"
+        );
+    }
 
     #[test]
     fn they_are_set_and_the_rest_stays() {

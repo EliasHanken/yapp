@@ -1,6 +1,6 @@
 # The game window attacks itself (apps/game-window/trial/run.py, ADR-0021): a page tries every
 # way out of its walls, at listeners on the runner itself. They hold or fail with the system's
-# own web view, so it runs on each system and once a month, as those change without us. The
+# own web view, so it runs on each system and once a week, as those change without us. The
 # app offers games only where this has passed (apps/desktop-gpui/src/games.rs).
 #
 # What it finds is in the log. It keeps nothing and has no secrets.
@@ -15,7 +15,7 @@ on:
       - .github/workflows/game-window.yml
       - Cargo.lock
   schedule:
-    - cron: "0 5 1 * *"
+    - cron: "0 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -79,7 +79,19 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
-          "$python" -B apps/game-window/trial/run.py
+          "$python" -B apps/game-window/trial/run.py | tee attack.txt
+      # What a system has to show before it gets games, and to keep them (ADR-0021).
+      - name: Sum it up
+        if: always()
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            view="WebView2 $(ls "/c/Program Files (x86)/Microsoft/EdgeWebView/Application" | grep -m1 '^[0-9]')"
+          else
+            view="macOS $(sw_vers -productVersion)"
+          fi
+          last=$(tail -n 1 attack.txt 2>/dev/null || true)
+          echo "$view: ${last:-the attack run never began}" | tee -a "$GITHUB_STEP_SUMMARY"
       # The same walls round a game whose picture the app shows. Tried here before anybody has
       # looked at it on this macOS: only then does the app show it there.
       - name: Attack it inside the app

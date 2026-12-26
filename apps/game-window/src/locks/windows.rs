@@ -1,5 +1,5 @@
-//! Windows: WebView2. Most locks are words on the browser's command line, two are in
-//! [`settings`], and calls are the page's policy's too (`crate::page`). Written on a Mac:
+//! Windows: WebView2. Most locks are in [`settings`], words on the browser's command line and
+//! two of its files, and calls are the page's policy's too (`crate::page`). Written on a Mac:
 //! only GitHub's Windows has run it. The app offers no game here until the trial has passed.
 
 #![allow(unsafe_code)] // Calls into Windows; each block says why it is sound.
@@ -160,31 +160,12 @@ pub fn dress<'a>(
     nowhere: Option<SocketAddr>,
     limits: Limits,
 ) -> Result<WebViewBuilder<'a>, String> {
-    // The first two are wry's own, which naming any takes away.
-    let mut words =
-        vec!["--disable-features=msWebOOUI,msPdfOOUI,WebBluetooth,WebUSB,Serial,WebHID".to_owned()];
-    if let Some(nowhere) = nowhere {
-        // No use without internet, or to a single page. A voice may be made on a server.
-        for feature in ["notifications", "shared-workers", "speech-api"] {
-            words.push(format!("--disable-{feature}"));
-        }
-        words.push(format!("--proxy-server=http://{nowhere}"));
-        // Chromium leaves this computer's own addresses out of the proxy unless told not to.
-        words.push("--proxy-bypass-list=<-loopback>".to_owned());
-        words.push("--disable-quic".to_owned());
-        words.push("--dns-prefetch-disable".to_owned());
-        // A name alone can carry something out, to whoever runs its domain. None is looked up.
-        let nothing = format!("MAP * ~NOTFOUND , EXCLUDE {}", nowhere.ip());
-        words.push(format!("--host-resolver-rules=\"{nothing}\""));
+    if nowhere.is_some() {
         settings::write(&store.folder.path).map_err(|e| format!("no settings: {e}"))?;
-    }
-    if limits.quiet {
-        words.push("--mute-audio".to_owned());
-        words.push("--use-fake-device-for-media-stream".to_owned());
     }
     // No keys of the browser's (print, find, save), and no menu under the right button.
     Ok(builder
-        .with_additional_browser_args(words.join(" "))
+        .with_additional_browser_args(settings::words(nowhere, limits.quiet))
         .with_browser_accelerator_keys(false)
         .with_default_context_menus(false))
 }

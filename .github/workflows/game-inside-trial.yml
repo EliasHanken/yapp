@@ -1,0 +1,60 @@
+# Can a game's picture be in YAPP's own window on Windows (issue #709)? One program that presses,
+# looks at the screen and says what held: apps/game-window/examples/inside_windows. It goes when
+# the real thing is built and has its own part in game-window.yml.
+#
+# This machine has no graphics card, so its speed says little. The program itself is kept with
+# its pictures: somebody with a Windows laptop starts it there.
+name: game-inside-trial
+
+on:
+  pull_request:
+    paths:
+      - apps/game-window/examples/inside_windows/**
+      - .github/workflows/game-inside-trial.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-inside-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    name: A page's picture in another program
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p yapp-game --example inside_windows
+      - name: Try it
+        shell: bash
+        timeout-minutes: 5
+        run: target/debug/examples/inside_windows.exe --measure
+      - name: Pictures as PNG
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          New-Item -ItemType Directory -Force kept | Out-Null
+          Copy-Item target/debug/examples/inside_windows.exe kept -ErrorAction SilentlyContinue
+          Copy-Item target/debug/examples/game-trial/answers.txt kept -ErrorAction SilentlyContinue
+          Get-ChildItem target/debug/examples/game-trial/*.bmp -ErrorAction SilentlyContinue | ForEach-Object {
+            $picture = [System.Drawing.Image]::FromFile($_.FullName)
+            $picture.Save((Join-Path (Resolve-Path kept) ($_.BaseName + ".png")), [System.Drawing.Imaging.ImageFormat]::Png)
+            $picture.Dispose()
+          }
+      - name: Keep the pictures, the answers and the program
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-inside-trial
+          path: kept
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
