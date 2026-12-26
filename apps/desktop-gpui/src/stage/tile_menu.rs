@@ -4,7 +4,7 @@
 //! `kinds.rs`. A face and a camera have their person's menu, with their tile's rows first.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
+    AnyElement, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Stateful, Styled as _, Window, div, px,
 };
 
@@ -14,10 +14,10 @@ use crate::icons::Icon;
 use crate::keys;
 use crate::person_menu::MenuPlace;
 use crate::pop_out::Target;
+use crate::popover::pressed_at;
 use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
-use crate::terminals::watched_by;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// Whose menu is open, and what of the tile it went by: once that changes, what the menu
@@ -147,9 +147,17 @@ fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
             menu = menu.separator();
         }
         for action in group {
-            // Everyone by name, which a tile has no room for.
-            if let (TileAction::StopSharing, Some(names)) = (action, &tile.watched_by) {
-                menu = menu.note(watched_by(names), muted);
+            // What a tile has no room for: before you watch, that your name will show; and
+            // everyone by name.
+            let says = match action {
+                TileAction::Watch => tile.described(),
+                TileAction::StopSharing | TileAction::StopWatching => {
+                    tile.watched_by.as_ref().map(|by| by.words(None))
+                }
+                _ => None,
+            };
+            if let Some(words) = says {
+                menu = menu.note(words, muted);
             }
             menu = match action {
                 TileAction::Volume(volume) => {
@@ -268,6 +276,24 @@ impl Shell {
             &self.theme,
             cx,
         )
+    }
+
+    /// A press on a tile that opens its menu: at the pointer, or under the tile by the keys.
+    pub(super) fn tile_menu_pressed(
+        &mut self,
+        of: MenuOf,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pressed_at(click) {
+            None => self.tile_menu.keyed(of, window, cx),
+            pressed => {
+                let at = click.position();
+                (self.tile_menu).button_clicked_at(of, at, pressed, window, cx)
+            }
+        }
+        cx.notify();
     }
 
     /// Does `action` with the tile `id`: a press on it, one of its buttons, or a row of its

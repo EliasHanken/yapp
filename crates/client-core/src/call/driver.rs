@@ -23,6 +23,7 @@ use yapp_protocol::share::{MediaSource, StartShareRequest};
 mod aside;
 mod camera;
 mod direct;
+mod watching;
 
 use super::announce::{Announcer, Answer, Claim, Outcome, Refusal};
 use super::camera::{RecentSpeakers, TileSize};
@@ -33,9 +34,9 @@ use super::{
     CallEvents, CallPath, CallQuiet, CallState, CameraStop, DeviceKind, DeviceSelection,
     HeardSpeaker, MediaPass, MicrophoneState, NoiseSuppressionState, PICK_WAIT, PreviewSize,
     ScreenShare, SelfView, ShareAsk, ShareError, ShareFrames, ShareSoundState, ShareStarted,
-    ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker, delay, devices, effects,
-    even_voices, microphone, noise, person_volume, quieter_shares, share, share_volume, stats,
-    terminals,
+    ShareStop, ShareTarget, ShareVolume, SoundRoute, SoundToPlay, Speaker, company, delay, devices,
+    effects, even_voices, microphone, noise, person_volume, quieter_shares, share, share_volume,
+    stats, terminals,
 };
 use crate::api::ApiError;
 use crate::client::ClientEvent;
@@ -193,6 +194,7 @@ pub(crate) async fn run(
         recent: RecentSpeakers::default(),
         direct,
         aside: aside::GoingAside::new(),
+        telling: watching::Telling::default(),
     };
     loop {
         if driver.follow_seat().await == Next::Stop {
@@ -232,6 +234,8 @@ struct Driver {
     direct: direct::GoingDirect,
     /// Those you talk aside to, and those who do to you.
     aside: aside::GoingAside,
+    /// The server hears which shares you watch.
+    telling: watching::Telling,
 }
 
 #[derive(PartialEq, Eq)]
@@ -369,6 +373,7 @@ impl Driver {
     /// Wait until voice state changes, the call reports something, or a retry is due.
     async fn wait(&mut self) -> Next {
         loop {
+            let tell_again = self.telling.wake_at();
             tokio::select! {
                 _ = self.sh.calls_end.cancelled() => return Next::Stop,
                 command = self.commands.recv() => {
@@ -396,6 +401,13 @@ impl Driver {
                     return Next::Continue;
                 },
                 () = sleep_until(self.camera_announcer.wake_at()) => return Next::Continue,
+                refused = self.telling.answered() => {
+                    if let Some(user) = refused {
+                        self.sh.calls.update_watching(|watching| watching.remove(&user));
+                    }
+                    return Next::Continue;
+                },
+                () = sleep_until(tell_again) => return Next::Continue,
                 woke = self.wake.recv() => match woke {
                     Ok(ClientEvent::VoiceChanged | ClientEvent::Connection(_))
                     | Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -781,10 +793,15 @@ impl Driver {
     /// Offline, who shares is unknown and no share is on screen, though the call may go on:
     /// the ones you had open stay received but silent, until it's known whether each is
     /// still the same share. After a restart that's once its sharer is back.
+    ///
+    /// Where the server can say who watches, it hears that you do before a picture is
+    /// received ([`watching`]).
     fn follow_watching(&mut self) {
         let sh = &self.sh;
+        company::forget_the_past(sh);
         let known = sh.voice.seats_known();
-        let room = sh.voice.here().map(|room| sh.voice.in_channel(room));
+        let here = sh.voice.here();
+        let room = here.map(|room| sh.voice.in_channel(room));
         let room = room.as_deref().unwrap_or(&[]);
         let coming_back = sh.voice.others_coming_back(std::time::Instant::now());
         let watchable = sh.calls.update_watching(|watching| {
@@ -795,6 +812,9 @@ impl Driver {
             }
             watching.clone()
         });
+        if known || here.is_none() {
+            self.telling.follow(sh, here, room, &watchable);
+        }
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -818,7 +838,10 @@ impl Driver {
             }
             return;
         }
-        for user in watchable.into_keys() {
+        for (user, since) in watchable {
+            if !live.watching.contains_key(&user) && !self.telling.may_receive(sh, user, since) {
+                continue;
+            }
             let back = room.iter().any(|seat| seat.user_id == user);
             let volume = match back {
                 true => share_volume::chosen(sh, user),

@@ -102,14 +102,14 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 
 From their tile or face on the stage, the menu ends with a line that isn't an action ✅: how long their voice takes to reach you and how good the connection is ("60 ms, a good connection"), or your round trip on your own.
 
-**What someone shares** (a screen, a window, a terminal) has a menu of its own ✅, on its tile and where it's large: by a right-click, the Menu key or ⇧F10, and the tile's More. Only what works now is in it, in this order. What a press on the tile does comes first; what ends it comes last.
+**What someone shares** (a screen, a window, a terminal) has a menu of its own ✅, on its tile and where it's large: by a right-click, the Menu key or ⇧F10, and the tile's More. A press on a tile too small to say that your name will show opens it too. Only what works now is in it, in this order. What a press on the tile does comes first; what ends it comes last.
 
 | Group | Someone's | Yours |
 |---|---|---|
-| How you see it | Watch, or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me; while hidden, Show |
+| How you see it | Watch, and over it who watches a screen or window and that everyone in the call will see that you do; or Enlarge / Back to the call · Bigger / As the others (+ and -) · Move the tile ›: Left, Right, Up, Down (⇧ and the arrow), those that work now, and Tidy (0) · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Bigger / As the others · Move the tile › · Only the picture / Show everything · Hide for me; while hidden, Show |
 | Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
-| The end | Stop watching | Who watches (a terminal), then Stop sharing |
+| The end | Who watches (a screen or a window), then Stop watching | Who watches, then Stop sharing |
 
 A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
 

@@ -4,14 +4,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ShareFrame, ShareSoundState,
-    ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
+    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ScreenShare, ShareFrame,
+    ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
+use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
+use yapp_protocol::share::{ShareDto, ShareKind};
 use yapp_terminal::wire::{Row, Run, Update};
 
 use super::hands::Hands;
@@ -37,6 +40,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
     let last = others.last().map(|person| person.id);
     let first = others.first().map(|person| person.id);
     let chosen: Vec<UserId> = others.iter().take(2).map(|person| person.id).collect();
+    let watching: Vec<UserId> = others.iter().map(|person| person.id).collect();
     // Whom the last one talks aside to: the one before, or you.
     let aside = call.aside.then(|| {
         let before = others.iter().rev().nth(1).map(|person| person.id);
@@ -73,7 +77,10 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 channel_id: channel,
                 self_mute: nth % 5 == 2,
                 self_deaf: false,
-                sharing: None,
+                sharing: (call.theirs && nth == 1).then_some(ShareDto {
+                    kind: Some(ShareKind::Screen),
+                    since: OffsetDateTime::UNIX_EPOCH,
+                }),
                 camera: call.cameras && nth % 2 == 1,
                 muted_by_staff: false,
                 aside: (aside.filter(|(who, _)| *who == Some(user))).map(|(_, to)| AsideDto {
@@ -100,6 +107,9 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
                 (shell.client).pretend_share_sound_is(ShareSoundState::On);
             }
             shell.your_share_changed();
+        }
+        if call.theirs && !call.share {
+            shell.client.pretend_share(ScreenShare::Off);
         }
         if call.terminal {
             let watchers = chosen_too;
@@ -132,6 +142,24 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             Some(())
         })
     })?;
+    if call.watched {
+        in_shell(hands, move |shell, cx| {
+            let me = shell.client.user_id();
+            let user_id = first.filter(|_| call.theirs).unwrap_or(me);
+            let watchers = watching.into_iter().filter(|user| *user != user_id);
+            let shares = vec![WatchedShareDto {
+                user_id,
+                watchers: watchers.take(2).collect(),
+            }];
+            shell.client.pretend_server_says_who_watches(true);
+            shell.client.pretend_company(VoiceCompanyDto {
+                shares,
+                ..VoiceCompanyDto::none(shell.channel?)
+            });
+            cx.notify();
+            Some(())
+        })?;
+    }
     in_shell(hands, move |shell, cx| {
         let yours = call.chip.then_some(TalkingAside {
             to: chosen,

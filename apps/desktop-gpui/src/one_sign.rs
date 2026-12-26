@@ -21,11 +21,12 @@ use crate::icons::{Icon, icon};
 use crate::screen_lock::TellsOfLocks;
 use crate::share_sound::{SoundSwitch, sound_switch, without_sound};
 use crate::shell::Shell;
-use crate::terminals::{UNNOTICED, who_watches};
+use crate::terminals::UNNOTICED;
 use crate::theme::Theme;
 use crate::ui::button::danger_button;
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::watchers::Watchers;
 
 /// Something of yours that others can see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub(crate) struct YourScreen<'a> {
     pub sound: Option<&'a SoundOf>,
     /// Whether a share can have a sound on this device: then a whole screen always has.
     pub sounds: bool,
+    /// Who watches it, where that's known.
+    pub watched_by: Option<Watchers>,
     /// Whether the app can close the system's picker (macOS: no).
     pub picker_closes: bool,
 }
@@ -60,7 +63,7 @@ enum Stage {
     /// Others can see it. What it's called, and who does, by name, where that's known.
     Out {
         name: Option<String>,
-        watched_by: Option<Vec<String>>,
+        watched_by: Option<Watchers>,
     },
     /// Not yet, or not any more, in a sentence.
     Between(String),
@@ -108,7 +111,7 @@ impl YourScreen<'_> {
             ScreenShare::On(_) => {
                 let out = Stage::Out {
                     name: self.name(),
-                    watched_by: None,
+                    watched_by: self.watched_by.clone(),
                 };
                 (out, Some("Stop sharing"))
             }
@@ -141,7 +144,7 @@ impl YourScreen<'_> {
 
 /// Your terminal, `watched_by` these. While it only asks, nothing of it is out: the question
 /// stands by itself (`terminals.rs`).
-fn terminal_part(yours: &YourTerminal, watched_by: Vec<String>) -> Option<Part> {
+fn terminal_part(yours: &YourTerminal, watched_by: Watchers) -> Option<Part> {
     let (stage, ends) = match yours {
         YourTerminal::Off | YourTerminal::Stopped(_) | YourTerminal::Asking => return None,
         YourTerminal::Starting => {
@@ -198,7 +201,7 @@ impl Part {
 pub(crate) fn sign(
     screen: &YourScreen<'_>,
     terminal: &YourTerminal,
-    watched_by: Vec<String>,
+    watched_by: Watchers,
     place: &str,
 ) -> Option<Sign> {
     let parts: Vec<Part> = (screen.part().into_iter())
@@ -212,9 +215,9 @@ pub(crate) fn sign(
         match &part.stage {
             Stage::Out { name, watched_by } => {
                 names.push(name.clone().unwrap_or_else(|| part.yours().to_owned()));
-                watching.extend(watched_by.as_ref().map(|names| match several {
-                    true => who_watches(names, Some(part.yours())),
-                    false => who_watches(names, None),
+                watching.extend(watched_by.as_ref().map(|by| match several {
+                    true => by.words(Some(part.yours())),
+                    false => by.words(None),
                 }));
             }
             Stage::Between(words) => between.push(words.clone()),
@@ -280,12 +283,13 @@ impl Shell {
             sound: sound.as_ref().map(|sound| &sound.of),
             sounds: support.system_audio,
             picker_closes: support.picker_closes,
+            watched_by: self.share_watched_by(self.client.user_id()),
         };
-        let watched_by = watchers.iter().map(|u| self.name_in_call(*u)).collect();
+        let watched_by = watchers.iter().map(|u| self.name_of_watcher(*u)).collect();
         sign(
             &screen,
             &terminal,
-            watched_by,
+            Watchers::named(watched_by),
             place.as_deref().unwrap_or("your call"),
         )
     }
@@ -530,12 +534,13 @@ mod tests {
             sound: None,
             sounds: false,
             picker_closes: true,
+            watched_by: None,
         }
     }
 
     /// The sign for `share` alone.
     fn only(screen: YourScreen<'_>) -> Option<Sign> {
-        sign(&screen, &YourTerminal::Off, vec![], "lounge")
+        sign(&screen, &YourTerminal::Off, Watchers::default(), "lounge")
     }
 
     fn words(sign: &Sign) -> Vec<&str> {
@@ -589,7 +594,8 @@ mod tests {
             title: Some("Notes"),
             ..screen(&share)
         };
-        let both = sign(&of, &on(), vec!["Mira".into()], "lounge").expect("a sign");
+        let both =
+            sign(&of, &on(), Watchers::named(vec!["Mira".into()]), "lounge").expect("a sign");
         assert_eq!(both.line, "Sharing “Notes” and a terminal in lounge");
         assert_eq!(both.stop, Some("Stop both"));
         assert_eq!(
@@ -599,9 +605,23 @@ mod tests {
         assert_eq!(
             both.watching.as_deref(),
             Some("Mira is watching your terminal."),
-            "who watches a screen isn't known"
+            "a server from before that is known for a screen"
         );
-        let terminal = sign(&screen(&ScreenShare::Off), &on(), vec![], "lounge");
+        let of = YourScreen {
+            watched_by: Some(Watchers::named(vec!["Ada".into()])),
+            ..of
+        };
+        let both = sign(&of, &on(), Watchers::default(), "lounge").expect("a sign");
+        assert_eq!(
+            both.watching.as_deref(),
+            Some("Ada is watching your screen. Nobody's watching your terminal yet.")
+        );
+        let terminal = sign(
+            &screen(&ScreenShare::Off),
+            &on(),
+            Watchers::default(),
+            "lounge",
+        );
         let terminal = terminal.expect("a sign");
         assert_eq!(terminal.line, "Sharing a terminal in lounge");
         assert_eq!(terminal.watching.as_deref(), Some("Nobody's watching yet."));
@@ -633,7 +653,7 @@ mod tests {
                         picker_closes,
                         ..screen(share)
                     };
-                    let shown = sign(&of, terminal, vec![], "lounge");
+                    let shown = sign(&of, terminal, Watchers::default(), "lounge");
                     let out = [
                         (Yours::Screen, matches!(share, ScreenShare::On(_))),
                         (Yours::Terminal, matches!(terminal, YourTerminal::On { .. })),
@@ -689,7 +709,7 @@ mod tests {
         assert_eq!(says(ScreenShare::Stopped(ShareStop::You), true), None);
 
         let waits = ScreenShare::Starting(WINDOW);
-        let beside = sign(&screen(&waits), &on(), vec![], "lounge").expect("a sign");
+        let beside = sign(&screen(&waits), &on(), Watchers::default(), "lounge").expect("a sign");
         assert_eq!(
             beside.line,
             "Sharing a terminal in lounge. Starting your share…"
