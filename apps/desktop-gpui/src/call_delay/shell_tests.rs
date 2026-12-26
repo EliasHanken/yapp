@@ -533,3 +533,9 @@ fn opened_with_the_mouse_the_details_leave_the_keys_in_the_message_box(cx: &mut 
     assert!(!call.details_are_open());
     assert_eq!(call.focused(), message_box);
 }
+
+#[gpui::test]
+fn the_connection_bars_close_the_details_they_opened(cx: &mut TestAppContext) {
+    let call = in_call(cx, true);
+    crate::menu_button_tests::toggles(call.app.cx, "voice-signal");
+}

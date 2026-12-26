@@ -456,7 +456,7 @@ fn a_press_on_either_is_not_outside_the_other(cx: &mut TestAppContext) {
     }
     let away = point(px(880.0), px(390.0));
     n.cx.simulate_mouse_down(away, MouseButton::Left, Modifiers::none());
-    assert_eq!(n.chosen(), [MenuEvent::PressedOutside(away)]);
+    assert_eq!(n.chosen(), [MenuEvent::PressedOutside(Some(away))]);
 }
 
 #[gpui::test]

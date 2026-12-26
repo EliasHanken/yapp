@@ -162,6 +162,23 @@ fn you_know_who_sees_you_before_you_watch(cx: &mut TestAppContext) {
     assert!(says(&mut w.o, "Those who watch see each other's names"));
 }
 
+/// Nothing is held while nobody watches, so the first lines take a moment for whoever comes
+/// first: that isn't said as if there were none.
+#[gpui::test]
+fn the_first_lines_are_waited_for_before_it_says_that_there_are_none(cx: &mut TestAppContext) {
+    let mut w = watching(cx, Role::Member);
+    w.starts();
+    w.writes(1, Vec::new());
+    assert!(says(&mut w.o, "Waiting for the first lines"));
+    assert!(!says(&mut w.o, "Nothing yet"));
+    (w.o.cx.executor()).advance_clock(std::time::Duration::from_secs(2));
+    w.o.cx.run_until_parked();
+    assert!(says(&mut w.o, "Nothing yet"));
+    assert!(!says(&mut w.o, "Waiting for the first lines"));
+    w.come(1, 2);
+    assert_eq!(w.rows(), ["row 1", "row 2"]);
+}
+
 #[gpui::test]
 fn only_what_you_see_is_followed(cx: &mut TestAppContext) {
     let mut w = watching(cx, Role::Member);
@@ -362,4 +379,12 @@ fn who_manages_the_channel_says_who_may_watch(cx: &mut TestAppContext) {
     w.right_clicks("lines-instead");
     let last = "Only let those who manage it watch";
     assert_eq!(w.menu().last().map(String::as_str), Some(last));
+}
+
+#[gpui::test]
+fn more_on_a_panel_and_on_its_lines_closes_what_it_opened(cx: &mut TestAppContext) {
+    let w = watching(cx, Role::Owner);
+    for button in ["panel-more", "lines-more"] {
+        crate::menu_button_tests::toggles(w.o.cx, button);
+    }
 }

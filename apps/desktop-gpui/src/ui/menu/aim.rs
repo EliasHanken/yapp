@@ -23,7 +23,7 @@ const BEHIND: f32 = 4.0;
 
 /// Which side of its menu a submenu is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Side {
+pub(crate) enum Side {
     Right,
     Left,
 }
@@ -76,7 +76,7 @@ pub(super) fn beside(
 /// Whether the pointer, which was at `last` and is at `now`, is on its way to `submenu` on
 /// `side`: inside the safe triangle, and closer than before. `from` is its last place on the
 /// submenu's row.
-pub(super) fn heads_for(
+pub(crate) fn heads_for(
     from: Point<Pixels>,
     last: Point<Pixels>,
     now: Point<Pixels>,

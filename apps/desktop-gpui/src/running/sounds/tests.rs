@@ -621,3 +621,12 @@ fn after_deleting_one_the_keys_are_on_the_next(cx: &mut TestAppContext) {
     delete(&mut p, 2, vec![sounds[0].clone()]);
     assert_eq!(p.focused().as_deref(), Some("Add a sound…"));
 }
+
+#[gpui::test]
+fn the_emoji_button_closes_the_picker_it_opened(cx: &mut TestAppContext) {
+    let mut p = page(cx, adds());
+    // Room for the picker below its button.
+    p.cx.simulate_resize(size(gpui::px(900.0), gpui::px(1200.0)));
+    p.on(|p, cx| p.add(cx));
+    crate::menu_button_tests::toggles(p.cx, "sound-emoji");
+}

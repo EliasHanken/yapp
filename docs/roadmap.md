@@ -56,45 +56,53 @@ This becomes **0.0.8**. Being built, most of it behind a switch until both halve
 
 ## The road to 0.1
 
-By release, agreed on 2026-12-26. Each theme is an epic on GitHub with its tasks, and each release is a
+By release, agreed on 2026-12-26. **Each release has one theme**, and fixes go into whichever release is next,
+whatever its theme. Each theme has its epics on GitHub with their tasks, and each release is a
 [milestone](https://github.com/EliasHanken/yapp/milestones). No dates: a version comes when it's ready.
 
 **Right after 0.0.8:** a week of small fixes, and a practice at restoring a backup on a separate copy ([#729](https://github.com/EliasHanken/yapp/issues/729)),
 never on the live server.
 
-### 0.0.9: play and listen together
+### 0.0.9: calls and listening
 
 Building starts once 0.0.8 is out.
 
 | Epic | What people get | Plan |
 |---|---|---|
-| [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, first of all. A game's own program keeps the world, on its maker's computer | [Networked games](plans/2026-12-25-networked-games.md) |
+| [#769](https://github.com/EliasHanken/yapp/issues/769) | **The rest of the call stage**: terminals as tiles, one sign that you share, one big tile with the chat beside it, tiles you arrange, and voices that light the room. Then several screens at once ([#737](https://github.com/EliasHanken/yapp/issues/737)) and reactions ([#739](https://github.com/EliasHanken/yapp/issues/739)), the first to wait if the release gets full | [The call stage](plans/2026-12-25-call-stage.md) |
 | [#765](https://github.com/EliasHanken/yapp/issues/765) | **Listen together**: the sound of one program in a call, for whoever presses Listen. What's shared gets quieter while people talk, and that part comes first. You also see who's watching a screen ([#717](https://github.com/EliasHanken/yapp/issues/717)) | [Listen together](plans/2026-12-26-listen-together.md) |
 | [#766](https://github.com/EliasHanken/yapp/issues/766) | **Side talk's key inside games** | [The key](plans/2026-12-26-side-talk-key-in-games.md) |
-| [#767](https://github.com/EliasHanken/yapp/issues/767) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once | [The card](plans/2026-12-26-needs-your-yes.md) |
 
 Also **"How was the call?"** ([#728](https://github.com/EliasHanken/yapp/issues/728)): one question after a call that nobody has to answer. The answers stay on the
 community's own server.
 
-### 0.0.10: Arcade and calls
+### 0.0.10: bots
 
 | Epic | What people get | Plan |
 |---|---|---|
-| [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
-| [#769](https://github.com/EliasHanken/yapp/issues/769) | **The rest of the call stage**: one sign that you share, terminals as tiles, one big tile with the chat beside it, several screens at once, then tiles you arrange, and reactions | [The call stage](plans/2026-12-25-call-stage.md) |
+| [#767](https://github.com/EliasHanken/yapp/issues/767) | **"Needs your yes"**: a bot asks, a person says Yes or No, and a yes counts once | [The card](plans/2026-12-26-needs-your-yes.md) |
 | [#770](https://github.com/EliasHanken/yapp/issues/770) | **Bots that can speak in voice rooms**, and never listen: music from files, radio, game sounds, spoken notices | The design is its first task ([#740](https://github.com/EliasHanken/yapp/issues/740)) |
 
-Also **many made-up people in the test lab** ([#747](https://github.com/EliasHanken/yapp/issues/747)), to learn how many one server can carry.
+Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 
-### 0.0.11: ready for strangers
+### 0.0.11: games
+
+| Epic | What people get | Plan |
+|---|---|---|
+| [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**. A game's own program keeps the world, on its maker's computer | [Networked games](plans/2026-12-25-networked-games.md) |
+| [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
+
+### 0.0.12: ready for strangers
 
 [#771](https://github.com/EliasHanken/yapp/issues/771): easy hosting for others, help on the first day, pictures and a short video on GitHub, a signed Windows
 installer (its price first), one page for running a community ([#167](https://github.com/EliasHanken/yapp/issues/167)), and the last steps of the beta ([#463](https://github.com/EliasHanken/yapp/issues/463)).
 
+Also **many made-up people in the test lab** ([#747](https://github.com/EliasHanken/yapp/issues/747)), to learn how many one server can carry.
+
 ### 0.1: the first public version
 
 - [#772](https://github.com/EliasHanken/yapp/issues/772): **bots that stay on**, on machines their makers run. YAPP hosts none of it.
-- [#773](https://github.com/EliasHanken/yapp/issues/773): **a small phone companion**, if we decide on it after 0.0.11: notifications, read and reply, join by voice.
+- [#773](https://github.com/EliasHanken/yapp/issues/773): **a small phone companion**, if we decide on it after 0.0.12: notifications, read and reply, join by voice.
 
 ### Beside the road
 
@@ -114,7 +122,7 @@ founder's go.
 
 | | What |
 |---|---|
-| **A block world with friends** | Built with what 0.0.9 brings ([#760](https://github.com/EliasHanken/yapp/issues/760), slice 7 of [networked games](plans/2026-12-25-networked-games.md)) |
+| **A block world with friends** | Built with what 0.0.11 brings ([#760](https://github.com/EliasHanken/yapp/issues/760), slice 7 of [networked games](plans/2026-12-25-networked-games.md)) |
 | **The game box (Play)** | Games in a sandbox ([plan](plans/2026-12-18-play.md), [#514](https://github.com/EliasHanken/yapp/issues/514)). It ends after its first slice once Pong works as a web page ([why](plans/2026-12-25-networked-games.md#11-one-road-not-two-the-play-box)) |
 | **Can wait** | Your events in Google and Apple Calendar ([#465](https://github.com/EliasHanken/yapp/issues/465)), better shares for [games](plans/2026-12-22-game-share.md) ([#473](https://github.com/EliasHanken/yapp/issues/473)), guests in a [meeting](#meetings-and-two-calls-at-once-2026-12-23) ([#478](https://github.com/EliasHanken/yapp/issues/478)), two calls at once ([#490](https://github.com/EliasHanken/yapp/issues/490)) |
 | **After those** | The full calendar with meetings ([#761](https://github.com/EliasHanken/yapp/issues/761)), ["Clip that"](plans/2026-12-22-clips.md) ([#469](https://github.com/EliasHanken/yapp/issues/469)), and [a server on your own computer, and calls without the internet](plans/2026-12-22-host-and-lan.md) ([#474](https://github.com/EliasHanken/yapp/issues/474)) |
@@ -374,13 +382,15 @@ The founder lets me pick the recommended option at each fork (2026-12-17), as lo
 | What a machine's page shows of its past (2026-12-25, delegated) | The keeper in `examples/machine` reads the end of each log every five seconds at most, 14 lines, and asks what was used over time once a minute at most. A page gets a chart when the machine gave two numbers or more, and keeps its plain rows when not. The memory's numbers are cut like the words beside them, so the two agree | A page that is drawn for many people mustn't ask a small machine for its logs each time, and a chart of one point says nothing | The log is up to five seconds old and the chart up to a minute, with nothing on the page saying so. Live lines replace the log reading | Live lines are in the app |
 | A new panel for a room that's already there (2026-12-25, delegated) | `showcase.sh up` adds it once and leaves every message as it was. A try that stopped halfway is marked and tried again by the next `up`. Of two panels with one name the lab shows the one whose program runs | A showcase someone has used for a day shouldn't have to be made again for one new tab | A second try presses the story's buttons again, which takes back who "heard it" or "saw it". A panel left over from a stopped try stays in the list under Panels | Someone sees a doubled panel, or a count that is off |
 | The greenhouse and the roof are pretend (2026-12-25, delegated) | Their programs make up the soil, the wind, the passes and the radio from the clock alone, and say so on the page. The soil dries 1.13 points an hour and may be watered twice in 24 hours. The station passes every 92 minutes. The radio's lines are new with each page | The showcase has to run on one computer with nothing bought or plugged in, and still show a chart that moves | Someone takes the numbers for real ones. The radio's box doesn't move between pages though the drawing shows it live | Live lines are in the app, or a friend connects a real sensor |
-| The road to 0.1 (founder 2026-12-26) | Four releases with a theme each: 0.0.9 play and listen together, 0.0.10 Arcade and calls, 0.0.11 ready for strangers, 0.1 the first public version. Milestones, epics and tasks on GitHub | Everyone sees what comes and what is free to take, and a release is about something | Four releases ahead is far to see. 0.0.9 is the largest, and what doesn't fit moves on | A release is out, or 0.0.9 gets too full |
+| The road to 0.1 (founder 2026-12-26) | Everything up to the first public version is planned by release, with milestones, epics and tasks on GitHub. Which release has what is in the two rows on themes below | Everyone sees what comes and what is free to take, and a release is about something | That's far ahead to see, and the later releases will change | A release is out |
 | Listen together, five picks (founder 2026-12-26) | Everyone presses Listen, it never plays by itself. Music and shares get quieter while people talk, from the start. Others see the program's name, and who listens. It ends when the sharer locks their computer | No surprise in your ears, and one rule for everything you send. Seeing who listens is what makes it together | At first nobody hears Ada's song. Every comment dips a film. Some feel watched | Friends have listened together for some evenings |
 | Side talk's key in games, four picks (founder 2026-12-26) | YAPP asks for its one key only. When it isn't sure that you let go, you're muted. Only F-keys outside YAPP's window. A quiet sound at each press and release | YAPP never sees what else you press, and a word said aside never reaches the room | In some games the key does nothing, and we can't list them beforehand. F-keys are far from WASD. You may talk to nobody for a moment | The trial on a Mac, then real games with friends |
 | "Needs your yes", four picks (founder 2026-12-26) | Owner and admins answer, and one yes is enough at first. Everyone in the channel sees who answered. A yes the bot doesn't fetch within an hour is void. Whoever started it may say yes too | It's useful from the first step, and nothing happens long after you've forgotten it | A helper who isn't an admin can't answer yet. An admin can wave their own thing through until two people can be asked for. A No in front of everyone takes courage | After its third slice: if every yes comes within a second |
 | Who's watching a screen (founder 2026-12-26) | A count on the share, names when you point at it, seen by everyone in the call. People are told that their name shows when they press Watch | You know if anyone is there before you explain something, as with a shared terminal | Some would rather watch unseen, and can't | People say they don't press Watch because of it |
 | Bots that speak (founder 2026-12-26) | A general part: an admin allows a bot for each room, it can speak and never listen, everyone has their own volume for it, and it gets quieter while people talk. Whoever makes the bot runs it | Music, radio, game sounds and notices need the same thing. A bot that hears a room would be a different promise | Whoever runs it needs the right to play what it plays, and we can't check that | The design ([#740](https://github.com/EliasHanken/yapp/issues/740)) and what the music services allow ([#746](https://github.com/EliasHanken/yapp/issues/746)) |
-| Bots that stay on come in 0.1 (2026-12-26, delegated) | "Start with the computer", the download for a small machine and "Where should it run?" wait for 0.1. The helper that runs a game's program comes in 0.0.9 | Friends can play while the maker's computer is on, and 0.0.9 is full | Until then a world is gone whenever its host sleeps, and the fourth slice of networked games is only whole in 0.1 | Friends give up on a game because it's never on |
+| Bots that stay on come in 0.1 (2026-12-26, delegated) | "Start with the computer", the download for a small machine and "Where should it run?" wait for 0.1. The helper that runs a game's program comes in 0.0.11 | Friends can play while the maker's computer is on, and the games are a full release without it | Until then a world is gone whenever its host sleeps, and the fourth slice of networked games is only whole in 0.1 | Friends give up on a game because it's never on |
+| One theme for each release (founder 2026-12-26) | 0.0.9 calls and listening, 0.0.10 bots, 0.0.11 games, 0.0.12 ready for strangers, then 0.1. Fixes go into whichever release is next | Something new comes out sooner, and one theme is easier to test. Calls come first because they're used every day | Friends in the same game world, once the first pick, comes two releases later | 0.0.9 is out |
+| Bots before games (founder 2026-12-26) | 0.0.10 has "needs your yes" ([#767](https://github.com/EliasHanken/yapp/issues/767)), bots that speak ([#770](https://github.com/EliasHanken/yapp/issues/770)) and bots that suggest moderation ([#732](https://github.com/EliasHanken/yapp/issues/732)). The games and Arcade follow in 0.0.11 | Arcade needs bots that keep scores and suggest moderation | A release about bots says little to someone who only wants to play | 0.0.9 is out |
 
 ## Ideas, in more detail
 

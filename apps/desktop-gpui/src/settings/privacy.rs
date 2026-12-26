@@ -211,6 +211,12 @@ pub(super) struct PrivacyPage {
     pub(super) direct_error: Option<String>,
     /// [`Self::dm_from_saved`] for who your calls may connect to.
     pub(super) direct_saved: Option<DirectConnections>,
+    /// Whether people may talk aside to you (`aside.rs`); `None` where they can't.
+    pub(super) aside: Option<Remote<bool>>,
+    /// Why the last change didn't save.
+    pub(super) aside_error: Option<String>,
+    /// [`Self::dm_from_saved`] for talking aside.
+    pub(super) aside_saved: Option<bool>,
 }
 
 impl PrivacyPage {
@@ -250,6 +256,9 @@ impl SettingsPanel {
         }
         if !settled(&self.privacy.direct) {
             self.load_direct_calls(cx);
+        }
+        if !settled(&self.privacy.aside) {
+            self.load_aside(cx);
         }
         cx.notify();
     }
@@ -532,6 +541,7 @@ impl SettingsPanel {
             .children(self.render_dm_from(cx))
             .children(self.render_requests_from(cx))
             .children(self.render_direct_calls(cx))
+            .children(self.render_aside_card(cx))
             .child(reports)
             .map(|d| dev_crash_now(d, &t))
     }

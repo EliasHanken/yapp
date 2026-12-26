@@ -126,7 +126,7 @@ fn it_is_offered_for_others_in_voice_and_on_a_card_only_in_your_call(cx: &mut Te
         let shell = r.shell.clone();
         (r.cx).update(|window, cx| {
             shell.update(cx, |s, cx| {
-                s.open_card_more(kim, Point::default(), window, cx)
+                s.open_card_more(kim, Default::default(), None, window, cx)
             })
         });
         r.cx.run_until_parked();

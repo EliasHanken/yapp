@@ -113,15 +113,20 @@ impl RunPanel {
                 }
             }
             // Not offered in the panel: its rows have no composer.
-            // Joining them, how you hear them, and hosting voice, are in the voice lists and the call; someone
+            // Joining them, talking aside to them, how you hear them, and hosting voice, are in the voice lists and the call; someone
             // is kept out of a channel from the channel, though they're let back in here too.
             PersonAction::Join(_)
+            | PersonAction::Aside(_)
             | PersonAction::Mention
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)
+            | PersonAction::ShareVolume(_)
             | PersonAction::MuteSounds
             | PersonAction::UnmuteSounds
             | PersonAction::Voice(_)
+            | PersonAction::PopOut
+            | PersonAction::PutBack
+            | PersonAction::GoToTile
             | PersonAction::KeepOut => {}
         }
     }

@@ -67,13 +67,13 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
-pub use aside::{Aside, AsideError, AsideWay, TalkingAside};
+pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
 pub use camera::{
-    CameraError, CameraStop, CameraView, MAX_CAMERAS, MAX_LARGE, SelfView, TileSize, TileSizes,
-    YourCamera, sizes_asked,
+    CameraError, CameraStop, CameraView, CamerasApart, MAX_CAMERAS, MAX_LARGE, SelfView, TileSize,
+    TileSizes, YourCamera, sizes_asked,
 };
 use camera_ask::CameraAsk;
 pub use camera_hold::{CameraClosed, CameraHold};
@@ -312,6 +312,13 @@ pub trait Call: Send {
     /// The engine says how it stands with [`CallEvent::Aside`].
     fn talk_aside(&self, aside: Aside) {
         let _ = aside;
+    }
+
+    /// Does at once what [`Self::talk_aside`] with the key held does to the room: it hears
+    /// nothing of you from the moment this returns. Called wherever the key goes down, as
+    /// what's told by `talk_aside` may come a moment later. That always comes, and holds.
+    fn shuts_the_room(&self) -> ShutsTheRoom {
+        Arc::new(|| {})
     }
 
     /// Those who talk aside to you now, by the media server's names for them: hear what they
@@ -659,6 +666,8 @@ pub(crate) struct Calls {
     pub(crate) server_asides: AtomicBool,
     /// The key for talking aside, as of this moment: the driver may be busy connecting.
     pub(crate) aside_key: aside::Key,
+    /// What the key does by itself, before the driver hears of it.
+    pub(crate) at_once: aside::AtOnce,
 }
 
 /// What the app asks of the driver.
@@ -727,6 +736,8 @@ struct CallsInner {
     camera_asks: u64,
     /// How the app draws others' cameras.
     camera_view: CameraView,
+    /// Whose cameras it draws in windows of their own, and how big.
+    cameras_apart: CamerasApart,
     /// How the app shows your own camera now; `None` while it doesn't.
     camera_preview: Option<PreviewSize>,
     /// Whose cameras are received now.
@@ -1016,6 +1027,10 @@ impl Calls {
 
     pub(crate) fn camera_view(&self) -> CameraView {
         self.lock().camera_view.clone()
+    }
+
+    pub(crate) fn cameras_apart(&self) -> CamerasApart {
+        self.lock().cameras_apart.clone()
     }
 
     pub(crate) fn camera_preview(&self) -> Option<PreviewSize> {
@@ -1385,6 +1400,22 @@ impl ClientHandle {
             let mut inner = self.shared.calls.lock();
             let changed = inner.camera_view != view;
             inner.camera_view = view;
+            changed
+        };
+        if changed {
+            self.shared.calls.command(CallCommand::Follow);
+        }
+    }
+
+    /// Say whose cameras the app draws in windows of their own now, and how big each is
+    /// there in pixels: they are received at that size whatever [`Self::show_cameras`]
+    /// says, also while the main window draws nothing. Nobody is received twice for it.
+    /// Kept until said again; nobody until said.
+    pub fn show_cameras_apart(&self, apart: CamerasApart) {
+        let changed = {
+            let mut inner = self.shared.calls.lock();
+            let changed = inner.cameras_apart != apart;
+            inner.cameras_apart = apart;
             changed
         };
         if changed {

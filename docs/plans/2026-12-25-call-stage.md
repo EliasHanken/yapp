@@ -1,7 +1,8 @@
 # The call stage: tiles that fill, stay and answer
 
 **Status: approved by the founder** (2026-12-25, with all the picks below, and "a friend over your game" moved up). Slices 1
-and 2 are being built. Code read at 42288f00d; names are from there, and paths are under `apps/desktop-gpui/src/` unless
+and 2 are on `main`. Slice 4 on the Mac is #680. Slices 3, 5, 6 and 7 are for 0.0.9
+([#769](https://github.com/EliasHanken/yapp/issues/769)). Slice 8, and slice 4 on Windows and Linux, have no release yet. Code read at 42288f00d; names are from there, and paths are under `apps/desktop-gpui/src/` unless
 they say otherwise. *Not checked* marks what nobody has tried. Sizes (S, M, L) and unmeasured numbers are guesses, and say
 so.
 
@@ -128,8 +129,10 @@ seconds of good (guesses, to be tried).
 - **Declined and no answer** are signs too where the words don't fit: a phone that's put down, and a clock. They stay as
   long as coming in.
 - **A setting for numbers always: no.** Call details has them for everyone at once. Add it only if someone misses it.
-- **Narrow:** 200 and up all signs, 130 to 200 two, below that one. What stays longest: coming in, muted, bad connection,
-  aside, middling connection, sharing.
+- **Narrow:** 200 and up all signs, 130 to 200 two, below that one. What stays longest: coming in, talking aside, muted,
+  bad connection, middling connection, sharing.
+- **Talking aside** outlasts the others because everyone is to see who does. Whom to stands beside its sign from 130 up;
+  on every tile it's under the pointer and read aloud.
 - **Fading:** only on a large tile, and there the whole label goes 3 seconds after the pointer stopped. If any sign is on,
   it stays. On ordinary tiles the name stays: 25 names coming and going would be the opposite of calm, and redraws all
   tiles.

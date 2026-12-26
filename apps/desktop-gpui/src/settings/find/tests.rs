@@ -88,6 +88,7 @@ impl CallEngine for MaybeCamera {
 pub(in crate::settings) struct Has {
     pub friends: bool,
     pub direct_calls: bool,
+    pub asides: bool,
     pub dm_requests: bool,
     pub two_factor: bool,
     pub passkeys: bool,
@@ -103,6 +104,7 @@ impl Has {
     pub const ALL: Has = Has {
         friends: true,
         direct_calls: true,
+        asides: true,
         dm_requests: true,
         two_factor: true,
         passkeys: true,
@@ -116,6 +118,7 @@ impl Has {
     const NONE: Has = Has {
         friends: false,
         direct_calls: false,
+        asides: false,
         dm_requests: false,
         two_factor: false,
         passkeys: false,
@@ -152,9 +155,13 @@ impl Has {
     }
 
     /// Each of them missing by itself, then all, then none.
-    fn each_way() -> [Has; 13] {
+    fn each_way() -> [Has; 14] {
         let all = Has::ALL;
         [
+            Has {
+                asides: false,
+                ..all
+            },
             Has {
                 friends: false,
                 ..all

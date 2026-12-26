@@ -89,7 +89,7 @@ impl DropdownModel {
     }
 
     /// A press outside the list, going down at `at`.
-    pub fn pressed_outside(&mut self, at: Point<Pixels>) {
+    pub fn pressed_outside(&mut self, at: Option<Point<Pixels>>) {
         self.toggle.pressed_outside(at);
     }
 
@@ -377,7 +377,7 @@ mod tests {
         let mut m = model(&MICS, Some(0));
         let at = point(px(5.), px(5.));
         m.clicked(Some(at));
-        m.pressed_outside(at);
+        m.pressed_outside(Some(at));
         m.clicked(Some(at));
         assert!(!m.is_open());
     }
