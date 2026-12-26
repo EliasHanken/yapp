@@ -2,7 +2,7 @@
 //! four people in it, and while you hold a key only they hear you.
 //!
 //! - **Choosing** is in a person's menu, wherever they show in the call
-//!   ([`Shell::aside_action`]), and in the chip's own.
+//!   ([`Shell::aside_action`]), in the chip's own, and in the search (⌘K).
 //! - **The chip** is in your bar while someone is chosen ([`chip`]): whom, how it stands, and
 //!   in so many words who hears you while you hold. Holding it with the mouse is holding the
 //!   key, and Enter on it holds until Enter again.
@@ -31,6 +31,7 @@ use yapp_protocol::http::VoiceStateDto;
 
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::palette::ToAside;
 use crate::shell::Shell;
 use crate::stage::TileSize;
 use crate::theme::Theme;
@@ -47,6 +48,13 @@ pub enum AsideAction {
     /// Them too, if you hadn't chosen as many as there can be: shown, and can't be chosen.
     Full,
     Remove,
+}
+
+impl AsideAction {
+    /// Whether they hear you aside from then on.
+    fn begins(self) -> bool {
+        matches!(self, AsideAction::TalkTo | AsideAction::Add)
+    }
 }
 
 /// What the app keeps of your talking aside between draws.
@@ -122,6 +130,33 @@ impl Shell {
             0 => Some(AsideAction::TalkTo),
             n if n < MAX_ASIDE => Some(AsideAction::Add),
             _ => Some(AsideAction::Full),
+        }
+    }
+
+    /// Whether you've chosen anyone to talk aside to.
+    pub(crate) fn talks_aside(&self) -> bool {
+        self.aside_call().is_some() && !self.aside_wanted().is_empty()
+    }
+
+    /// Those in your call you could talk aside to, too.
+    pub(crate) fn to_aside(&self) -> Vec<ToAside> {
+        let Some(call) = self.aside_call() else {
+            return Vec::new();
+        };
+        let seats = self.client.voice_in(call).into_iter();
+        let begins = |user| {
+            let action = self.aside_action(user).filter(|action| action.begins())?;
+            let name = self.aside_name(user);
+            let label = words::action_label(action, &name);
+            Some(ToAside { user, name, label })
+        };
+        seats.filter_map(|seat| begins(seat.user_id)).collect()
+    }
+
+    /// Someone was picked from [`Self::to_aside`], who may have gone since.
+    pub(crate) fn begin_aside_to(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if let Some(action) = self.aside_action(user).filter(|action| action.begins()) {
+            self.aside_chose(action, user, cx);
         }
     }
 

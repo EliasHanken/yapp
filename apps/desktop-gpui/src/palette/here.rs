@@ -2,11 +2,20 @@
 
 use gpui::{App, Context};
 use yapp_client_core::composer::sources::{Builtin, PLAY_GAME, START_PRIVATE_ROOM, START_ROOM};
-use yapp_domain::Power;
+use yapp_domain::{Power, UserId};
 
 use crate::camera::CameraAction;
 use crate::share::{ShareAction, share_action};
 use crate::shell::Shell;
+
+/// Someone in your call to talk aside to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToAside {
+    pub user: UserId,
+    pub name: String,
+    /// What their menu calls it.
+    pub label: String,
+}
 
 /// Where you are, as far as actions care.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,6 +50,9 @@ pub struct Here {
     /// A tile of your call could be popped out now, and one is out.
     pub can_pop_out: bool,
     pub popped_out: bool,
+    /// Those in your call you could talk aside to, too, and whether you've chosen anyone.
+    pub to_aside: Vec<ToAside>,
+    pub talking_aside: bool,
     /// This app takes a picture of part of the screen.
     pub capture: bool,
     /// What the server has.
@@ -87,6 +99,8 @@ impl Shell {
             call_open: self.call_in_view(),
             can_pop_out: self.next_to_pop_out().is_some(),
             popped_out: self.any_popped_out(),
+            to_aside: self.to_aside(),
+            talking_aside: self.talks_aside(),
             capture: crate::quick_capture::available(cx),
             friends: client.server_has_friends(),
             requests: client.server_has_dm_requests(),

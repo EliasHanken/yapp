@@ -2455,6 +2455,7 @@ impl Shell {
                 SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
+                SearchEvent::TalkAside(user) => this.begin_aside_to(*user, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
                 SearchEvent::OpenRunning(found) => this.open_running(*found, window, cx),
                 SearchEvent::Dismiss => {}
@@ -2577,6 +2578,7 @@ impl Shell {
             Command::PopOut => self.pop_out_next(cx),
             Command::PutBack => self.put_tiles_back(cx),
             Command::GoToTile => self.go_to_a_tile(cx),
+            Command::EndAside => self.end_aside(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),

@@ -818,3 +818,65 @@ fn a_tile_says_who_talks_aside_at_every_size(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// What ⌘K finds for `words`, about talking aside.
+fn found(c: &mut Call<'_>, words: &str) -> Vec<String> {
+    c.o.cx.simulate_keystrokes("cmd-k");
+    c.o.cx.simulate_input(words);
+    let shown = tree(c.o.cx);
+    let rows = shown.with_role("ListItem").into_iter();
+    let rows: Vec<_> = rows.filter_map(|row| row.label.clone()).collect();
+    c.o.cx.simulate_keystrokes("escape");
+    rows.into_iter()
+        .filter(|row| row.contains("aside"))
+        .collect()
+}
+
+/// By keyboard alone, without finding them in the call first.
+#[gpui::test]
+fn the_search_begins_and_ends_it(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let one = found(&mut c, "aside bo");
+    assert_eq!(one[0], "Talk aside to Bo");
+    assert!(
+        found(&mut c, "bo").is_empty(),
+        "their name alone is for them"
+    );
+    let all = found(&mut c, "talk aside");
+    for name in ["Bo", "Eve", "Cem", "Dan", "Fay"] {
+        assert!(all.contains(&format!("Talk aside to {name}")), "{all:?}");
+    }
+    assert!(!all.contains(&"Stop talking aside".to_owned()), "{all:?}");
+
+    c.o.cx.simulate_keystrokes("cmd-k");
+    c.o.cx.simulate_input("aside bo");
+    c.o.cx.simulate_keystrokes("enter");
+    c.follows();
+    assert_eq!(c.to(), ["Bo"]);
+
+    let now = found(&mut c, "aside");
+    assert!(now.contains(&"Stop talking aside".to_owned()), "{now:?}");
+    assert!(now.contains(&"Talk aside to Eve too".to_owned()), "{now:?}");
+    assert!(!now.contains(&"Talk aside to Bo".to_owned()), "{now:?}");
+    c.o.cx.simulate_keystrokes("cmd-k");
+    c.o.cx.simulate_input("stop talking aside");
+    c.o.cx.simulate_keystrokes("enter");
+    c.follows();
+    assert!(c.to().is_empty());
+}
+
+/// Enter can't reach someone who left while the search was open, nor another in their place.
+#[gpui::test]
+fn whoever_leaves_goes_from_the_open_search(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.o.cx.simulate_keystrokes("cmd-k");
+    c.o.cx.simulate_input("aside bo");
+    c.join(c.rooms[0], &["Eve", "Cem", "Dan", "Fay"]);
+    let shown = tree(c.o.cx);
+    let rows = shown.with_role("ListItem").into_iter();
+    let rows: Vec<_> = rows.filter_map(|row| row.label.clone()).collect();
+    assert!(!rows.contains(&"Talk aside to Bo".to_owned()), "{rows:?}");
+    c.o.cx.simulate_keystrokes("enter");
+    c.follows();
+    assert!(c.to().is_empty());
+}
