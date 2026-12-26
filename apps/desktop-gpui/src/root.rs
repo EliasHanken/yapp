@@ -279,9 +279,7 @@ impl Root {
         let capture = capture.map(|capture| {
             cx.subscribe_in(&capture, window, |this, _, event, window, cx| {
                 let QuickCaptureEvent::Show(channel) = *event;
-                if let Screen::Chat { view, .. } = &this.screen {
-                    view.update(cx, |v, cx| v.select_channel(channel, cx));
-                }
+                this.show_captured(channel, cx);
                 crate::lifecycle::come_forward(window, cx);
             })
         });
@@ -335,6 +333,13 @@ impl Root {
         }
         self.pending.push_back(invite);
         self.offer_pending(window, cx);
+    }
+
+    /// Show `channel`, where a picture was just sent from anywhere on the screen.
+    fn show_captured(&self, channel: yapp_domain::ChannelId, cx: &mut Context<Self>) {
+        if let Screen::Chat { view, .. } = &self.screen {
+            view.update(cx, |v, cx| v.go_and_read(channel, cx));
+        }
     }
 
     /// A new screen: an invite being asked about is asked again for it (signed in or

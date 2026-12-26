@@ -19,25 +19,25 @@ use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, person, seq};
 use crate::watch_and_talk::tests::{press, shows, watching};
 
-fn rooms(o: &mut Opened<'_>) -> [ChannelId; 2] {
+pub(super) fn rooms(o: &mut Opened<'_>) -> [ChannelId; 2] {
     o.shell(|s, _, _| [0, 1].map(|at| s.workspaces[0].channels[at].id))
 }
 
 /// Ann's message in the call's channel.
-fn anns(s: &mut Shell) -> MessageView {
+pub(super) fn anns(s: &mut Shell) -> MessageView {
     (s.list.as_mut())
         .and_then(|l| (0..l.len()).find_map(|i| l.row(i)))
         .expect("a message")
 }
 
-fn has_keys(o: &mut Opened<'_>, target: ComposeTarget) -> bool {
+pub(super) fn has_keys(o: &mut Opened<'_>, target: ComposeTarget) -> bool {
     o.shell(|s, window, cx| {
         (s.composer(target)).is_some_and(|c| c.input.focus_handle(cx).is_focused(window))
     })
 }
 
 /// You've read all there is.
-fn read_all(o: &mut Opened<'_>) {
+pub(super) fn read_all(o: &mut Opened<'_>) {
     let [lounge, _] = rooms(o);
     o.bring_to_front();
     assert!(o.until(|s| {
@@ -47,7 +47,7 @@ fn read_all(o: &mut Opened<'_>) {
 }
 
 /// Something new from Ann in the call's channel, which this device hasn't shown.
-fn arrives(o: &mut Opened<'_>, n: i64) {
+pub(super) fn arrives(o: &mut Opened<'_>, n: i64) {
     let [lounge, _] = rooms(o);
     let said = message(lounge, n, &person("Ann"), "Are you there?");
     let kept = o.cache.apply_messages(vec![said]);
