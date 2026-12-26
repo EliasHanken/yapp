@@ -139,7 +139,7 @@ fn a_right_click_on_your_share_turns_its_sound_on_and_off(cx: &mut TestAppContex
             .iter()
             .find(|n| n.role.starts_with("MenuItem") && n.label.as_deref() == Some(SWITCH));
         assert!(row.is_some(), "{:?}", tree.with_role("MenuItem"));
-        o.cx.simulate_keystrokes("home down down enter");
+        o.cx.simulate_keystrokes("home down down down down enter");
         assert_eq!(asked.next_ask(), Some(on));
         sound_is(
             &mut o,

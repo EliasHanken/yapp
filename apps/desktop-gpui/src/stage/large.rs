@@ -11,6 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
+use super::arrange::LaidOut;
 use super::{OnStage, TileId, TileSize};
 use crate::shell::Shell;
 use crate::ui::in_view::{follow, follow_sideways, in_view};
@@ -118,6 +119,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let large = self.large_tile()?;
+        self.stage_look.follow_keys(window, cx);
+        self.stage_look.not_laid_out();
         if self.picture_alone() {
             self.stage_look.strip = None;
             return Some(self.render_large_picture(large, cx));
@@ -136,7 +139,8 @@ impl Shell {
         let place = div()
             .id("large-stage")
             .debug_selector(|| "large-stage".into())
-            .child(drawn.absolute().inset_0());
+            .child(drawn.absolute().inset_0())
+            .children(self.render_said());
         let place = self.chat_place_by_right_click(place, cx);
         let place = self.over_the_chat(place, over_the_chat, window, cx);
         Some(place.into_any_element())
@@ -206,8 +210,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tile = strip.tile();
-        self.tiles_are(tile, window, cx);
-        let drawn = self.render_tiles(others, tile, cx);
+        let row = matches!(strip, Strip::Under(_));
+        let ids: Vec<TileId> = others.iter().map(OnStage::id).collect();
+        let along = LaidOut::Along {
+            row,
+            tile,
+            gap: GAP,
+        };
+        self.stage_look.is_laid_out(along, &ids);
+        self.tiles_are(tile, vec![], window, cx);
+        let drawn = self.render_tiles(others, &vec![tile; others.len()], true, cx);
         let drawn = others.iter().zip(drawn).map(|(other, tile)| {
             let part = in_view(other.id().part("along"), tile);
             div().flex_none().child(part)
@@ -215,6 +227,7 @@ impl Shell {
         let scroll = self.stage_look.strip_scroll.clone();
         // In the middle while they fit, and from the first on when they don't.
         let tiles = div().flex_none().m_auto().flex().gap(px(GAP));
+        let tiles = self.takes_tiles(tiles, cx);
         let list = match strip {
             Strip::Beside(_) => div().on_children_prepainted(follow(&scroll)),
             Strip::Under(_) => div().on_children_prepainted(follow_sideways(&scroll)),

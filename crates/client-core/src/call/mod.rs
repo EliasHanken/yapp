@@ -25,6 +25,7 @@
 //! The app can make the call quiet on this device for a while ([`quiet`]).
 
 mod announce;
+mod arranged;
 pub(crate) mod aside;
 mod backgrounds;
 mod camera;
@@ -69,6 +70,7 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
+pub use arranged::{ArrangedRooms, ArrangedTile, TileKind};
 pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
@@ -133,6 +135,8 @@ const HIDE_YOUR_TERMINAL: &str = "terminal.hide_your_own";
 const STAGE_SHARE: &str = "stage.share_of_window";
 /// Where you want the chat of your call.
 const CHAT_PLACE: &str = "stage.chat_place";
+/// How you arranged the tiles, by room.
+const ARRANGED: &str = "stage.arranged";
 
 /// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -1338,6 +1342,32 @@ impl ClientHandle {
     pub fn keep_chat_place(&self, place: ChatPlace) {
         if let Err(e) = (self.shared.cache).queue_pref(CHAT_PLACE, place.stored()) {
             tracing::warn!(error = %e, "couldn't keep where the chat is");
+        }
+    }
+
+    /// How you arranged the tiles of your calls on this device, by room. For when the app
+    /// starts, as [`Self::chat_place`].
+    pub fn arranged_rooms(&self) -> ArrangedRooms {
+        let stored = self.shared.cache.pref(ARRANGED).ok().flatten();
+        let read = stored.map(|stored| serde_json::from_str(&stored));
+        read.and_then(|rooms| {
+            rooms
+                .inspect_err(|e| tracing::warn!(error = %e, "couldn't read how the tiles stood"))
+                .ok()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Keep how you arranged them; on this device.
+    pub fn keep_arranged_rooms(&self, rooms: &ArrangedRooms) {
+        let kept = serde_json::to_string(rooms)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                let cache = &self.shared.cache;
+                cache.queue_pref(ARRANGED, &json).map_err(|e| e.to_string())
+            });
+        if let Err(error) = kept {
+            tracing::warn!(error, "couldn't keep how the tiles stand");
         }
     }
 

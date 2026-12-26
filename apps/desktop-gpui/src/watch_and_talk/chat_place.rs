@@ -14,6 +14,7 @@ use yapp_domain::{ChannelId, MessageId};
 use crate::composer::ComposeTarget;
 use crate::icons::Icon;
 use crate::shell::Shell;
+use crate::stage::{TileAction, item as tile_item};
 use crate::thread_panel::PANEL_WIDTH;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
@@ -79,6 +80,13 @@ pub(super) fn chat(around: Around) -> Chat {
 }
 
 pub(crate) type ChatPlaceMenu = ContextMenu<()>;
+
+/// What the empty stage offers.
+#[derive(Clone, PartialEq)]
+enum Offers {
+    Tidy,
+    Chat(ChatPlace),
+}
 
 /// Why the chat isn't beside the call though you want it there.
 const TOO_NARROW: &str = "The window is too narrow for the chat beside the call now.";
@@ -315,7 +323,15 @@ impl Shell {
 
     fn render_chat_place_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.chat_place_menu.target()?;
-        let menu = self.chat_places(Menu::new("chat-place-menu", "Where the chat is"), |p| p);
+        // The button is for the chat alone.
+        let on_the_stage = self.chat_place_menu.opener() != Some(Opener::Button);
+        let menu = match on_the_stage && self.stage_look.is_arranged() {
+            false => Menu::new("chat-place-menu", "Where the chat is"),
+            true => Menu::new("chat-place-menu", "The call")
+                .item(tile_item(TileAction::Tidy, |_| Offers::Tidy))
+                .separator(),
+        };
+        let menu = self.chat_places(menu, Offers::Chat);
         // Where nothing is under the bar, there's no room under it.
         let edge = match self.call_fills() {
             true => Edge::RightAbove,
@@ -327,8 +343,10 @@ impl Shell {
             |this: &mut Self| &mut this.chat_place_menu,
             |this, event, window, cx| {
                 this.chat_place_menu.close(window, cx);
-                if let MenuEvent::Chose(place) = event {
-                    this.place_chat(place, window, cx);
+                match event {
+                    MenuEvent::Chose(Offers::Tidy) => this.tidy_tiles(cx),
+                    MenuEvent::Chose(Offers::Chat(place)) => this.place_chat(place, window, cx),
+                    _ => {}
                 }
                 cx.notify();
             },

@@ -665,7 +665,11 @@ impl Shell {
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
-        let stage_look = crate::stage::Standing::new(client.stage_share(), client.chat_place());
+        let stage_look = crate::stage::Standing::new(
+            client.stage_share(),
+            client.chat_place(),
+            client.arranged_rooms(),
+        );
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
         let suggestion_recents = client.recent_picks();
@@ -1723,7 +1727,9 @@ impl Shell {
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
-            Layer::Carried => self.carries_someone() || self.carries_from_list(),
+            Layer::Carried => {
+                self.carries_someone() || self.carries_from_list() || self.stage_look.carries_tile()
+            }
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::Request => self.reading_request(cx),
             Layer::CallDetails => {

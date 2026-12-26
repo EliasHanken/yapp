@@ -1,5 +1,7 @@
 //! One tile large, with the others along it.
 
+use std::collections::HashSet;
+
 use gpui::{Bounds, Pixels, TestAppContext, point, px, size};
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
@@ -7,6 +9,7 @@ use yapp_protocol::http::VoiceStateDto;
 use crate::a11y_tree::tree;
 use crate::shell_fixture::Opened;
 use crate::stage::TileId;
+use crate::stage::moving::shell_tests::keys_to;
 use crate::ui::in_view::place_with_keys;
 use crate::watch_and_talk::tests::{press, seat, shows, watching};
 
@@ -70,7 +73,7 @@ fn a_double_click_in_the_strip_is_for_one_of_them(cx: &mut TestAppContext) {
     assert_eq!(large(&mut o), one, "it stays");
 }
 
-/// More of them than there's room for: Tab brings each into sight, sideways and down.
+/// More of them than there's room for: the arrows bring each into sight, sideways and down.
 #[gpui::test]
 fn the_keys_are_never_on_a_tile_out_of_sight(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
@@ -88,33 +91,41 @@ fn the_keys_are_never_on_a_tile_out_of_sight(cx: &mut TestAppContext) {
         o.cx.run_until_parked();
         let along = strip(&mut o).expect("a strip");
         assert_eq!(along.size.width > along.size.height, sideways);
-        let mut on_shares = 0;
-        for _ in 0..80 {
+        let mut on_shares = HashSet::new();
+        while !o.shell(|s, window, cx| {
+            let keys = window.focused(cx);
+            keys.is_some_and(|keys| s.stage_look.tile_with(&keys).is_some())
+        }) {
             o.press("tab");
+        }
+        // To the first, all along them, and back.
+        let (there, back) = if sideways {
+            ("right", "left")
+        } else {
+            ("down", "up")
+        };
+        let ways = [vec!["home"], vec![there; 20], vec![back; 20], vec!["end"]];
+        for key in ways.concat() {
+            o.press(key);
             o.cx.run_until_parked();
             let on = o.shell(|s, window, cx| {
                 let keys = window.focused(cx)?;
                 s.stage_look.tile_with(&keys)
             });
-            if on.is_none() {
-                continue;
-            }
-            on_shares += 1;
+            on_shares.insert(on.expect("a tile"));
             let at = o.cx.update(|_, cx| place_with_keys(cx)).expect("its place");
             let whole = at.left() >= along.left() && at.right() <= along.right();
             let whole = whole && at.top() >= along.top() && at.bottom() <= along.bottom();
             assert!(whole, "{wide}: {at:?} in {along:?}");
         }
-        assert!(on_shares >= 14, "{on_shares}");
+        assert!(on_shares.len() >= 14, "{on_shares:?}");
     }
 }
 
 #[gpui::test]
 fn everything_in_it_is_reached_by_keyboard_and_escape_goes_back(cx: &mut TestAppContext) {
     let (mut o, [_, bo]) = two_shares(cx, 1200.0);
-    let name = o.shell(|s, _, _| s.brings(TileId::Share(bo)).expect("shared").name);
-    // Both are called the same: one of them is large, the other is a tile.
-    o.tab_to(&format!("{name}, enlarge"));
+    keys_to(&mut o, TileId::Share(bo));
     o.press("enter");
     assert_eq!(large(&mut o), Some(TileId::Share(bo)));
     o.press("escape");

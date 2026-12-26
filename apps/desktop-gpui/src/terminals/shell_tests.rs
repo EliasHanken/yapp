@@ -15,6 +15,7 @@ use crate::escape::Layer;
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
+use crate::stage::TileId;
 
 struct InCall<'a> {
     app: Opened<'a>,
@@ -441,7 +442,7 @@ fn a_large_terminal_that_ends_leaves_the_keys_at_hand(cx: &mut TestAppContext) {
     works(&mut call, "Mira's");
 
     call.yours_is(YourTerminal::On { watchers: vec![] });
-    call.app.tab_to("Your terminal, open");
+    call.keys_to_your_tile();
     call.app.press("enter");
     assert!(call.app.shell(|s, _, _| s.watching_large()));
     call.yours_is(YourTerminal::Stopped(TerminalStop::ShellEnded));
@@ -562,6 +563,12 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
 }
 
 impl InCall<'_> {
+    /// The keys go to your terminal's tile.
+    fn keys_to_your_tile(&mut self) {
+        let me = self.app.shell(|s, _, _| s.client.user_id());
+        self.app.keys_to_tile(TileId::Terminal(me));
+    }
+
     /// You share a terminal that Mira watches; others see `lines` of it.
     fn share(&mut self, lines: &[&str]) -> UserId {
         self.yours_is(YourTerminal::On {
@@ -590,7 +597,7 @@ fn your_own_terminal_is_a_tile_that_says_who_watches(cx: &mut TestAppContext) {
     assert_eq!(tile.description.as_deref(), Some("Mira is watching."));
     assert!(call.app.cx.debug_bounds("watched-by").is_some());
 
-    call.app.tab_to("Your terminal, open");
+    call.keys_to_your_tile();
     call.app.press("enter");
     let tree = call.tree();
     let terminal = tree.one("Terminal");
@@ -616,20 +623,31 @@ fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppC
     let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
     let me = call.share(&["$ make"]);
     right_click(&mut call, me);
-    let offered = ["Enlarge", "Hide for me", "Stop sharing"];
+    let offered = [
+        "Enlarge",
+        "Bigger",
+        "Move the tile",
+        "Hide for me",
+        "Stop sharing",
+    ];
     assert_eq!(menu_items(&mut call), offered);
-    call.app.cx.simulate_keystrokes("home down enter");
+    call.app.cx.simulate_keystrokes("home down down down enter");
     let grey = "Your terminal. Hidden for you. Others still see it.";
     assert_eq!(call.tree().buttons_in(grey), ["Show", "Stop sharing"]);
     assert_eq!(answers.next_answer(), None, "it's shared as before");
 
     // The keys alone: what's in its menu ends it, or shows it again.
+    call.keys_to_your_tile();
     call.app.tab_to("Show");
     call.app.cx.simulate_keystrokes("shift-f10");
-    assert_eq!(menu_items(&mut call), ["Show", "Stop sharing"]);
+    assert_eq!(
+        menu_items(&mut call),
+        ["Show", "Bigger", "Move the tile", "Stop sharing"]
+    );
     call.app.cx.simulate_keystrokes("end enter");
     call.tree();
     assert_eq!(answers.next_answer(), Some(false));
+    call.keys_to_your_tile();
     call.app.tab_to("Show");
     call.app.press("enter");
     assert!(call.tree().has("Button", "Your terminal, open"));
@@ -640,12 +658,28 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
     let mut call = in_call(cx);
     let mira = call.mira.id;
     right_click(&mut call, mira);
-    assert_eq!(menu_items(&mut call), ["Watch", "Message", "View profile"]);
+    assert_eq!(
+        menu_items(&mut call),
+        [
+            "Watch",
+            "Bigger",
+            "Move the tile",
+            "Message",
+            "View profile"
+        ]
+    );
     call.app.cx.simulate_keystrokes("escape");
 
     call.watch(&["$ make"]);
-    let offered = ["Enlarge", "Message", "View profile", "Stop watching"];
-    call.app.tab_to("Mira's terminal, open");
+    let offered = [
+        "Enlarge",
+        "Bigger",
+        "Move the tile",
+        "Message",
+        "View profile",
+        "Stop watching",
+    ];
+    call.app.keys_to_tile(TileId::Terminal(mira));
     call.app.cx.simulate_keystrokes("shift-f10");
     assert_eq!(menu_items(&mut call), offered);
     call.app.cx.simulate_keystrokes("home enter");
@@ -666,6 +700,31 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
         s.terminal_screen_came(mira, cx);
     });
     assert!(menu_items(&mut call).is_empty());
+}
+
+/// Again, and it's back where it was: on its tile, which has the keys all along.
+#[gpui::test]
+fn h_puts_someone_s_terminal_away_and_back_on_its_tile(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    call.app.shell(|s, _, _| {
+        s.client.pretend_online();
+        s.client.pretend_terminals_can_be_watched();
+    });
+    call.watch(&["$ make"]);
+    call.app.keys_to_tile(TileId::Terminal(mira));
+    let watched =
+        |call: &mut InCall<'_>| (call.app).shell(move |s, _, _| s.has_open_terminal(mira));
+    call.app.press("h");
+    assert!(!watched(&mut call));
+    call.app.press("h");
+    assert!(watched(&mut call));
+    assert!(call.app.shell(|s, _, _| s.large_tile()).is_none());
+    let on = call.app.shell(|s, window, cx| {
+        let keys = window.focused(cx)?;
+        s.stage_look.tile_with(&keys)
+    });
+    assert_eq!(on, Some(TileId::Terminal(mira)));
 }
 
 /// As on a picture, and as Escape does.

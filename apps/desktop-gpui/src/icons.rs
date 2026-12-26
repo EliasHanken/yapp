@@ -141,6 +141,8 @@ icons! {
     // getting larger and smaller in place are arrows.
     FullScreen => "maximize",
     LeaveFullScreen => "minimize",
+    Move => "move",
+    Tidy => "layout-grid",
     ZoomIn => "zoom-in",
     ZoomOut => "zoom-out",
     StopWatching => "x",

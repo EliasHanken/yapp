@@ -109,6 +109,38 @@ stops of their own, so no arrow lands on Leave by mistake. ↓, ⇧F10 or a righ
 choices of the microphone, headphones or camera (`call_menu.rs`), which are in More too. They
 are the choices Settings has, made with the same calls.
 
+### Arranging a call's tiles
+
+Tiles snap (`stage/tile_size.rs`): what's kept is their order and which are bigger, never
+where they were. Two tiles change places and nobody else moves. A bigger one takes two by two
+places, and the others close up round it.
+
+The stage is one Tab stop (`stage/moving.rs`), and these are heard while a tile has the keys:
+
+| Keys | What they do |
+|---|---|
+| ← → ↑ ↓, Home, End | To another tile, by where it stands |
+| ⇧ and an arrow | The tile changes places with the one there |
+| + and - | Bigger, or as the others |
+| H | Hide what it shares, or stop watching it, also when it's popped out; again, back on its tile |
+| 0 | Tidy: all as at the start. ⌘Z brings your arrangement back |
+| Enter | Large, or what a press does |
+
+A screen reader hears where it is after each: "Bo's screen, place 2 of 5, bigger, next to Mira
+and Tove." By mouse a tile is dragged onto another, or by its corner to make it bigger; `Esc`
+during a drag puts everything back. The same is in the tile's menu.
+
+Beside bigger tiles there's sometimes no change of two that takes a tile the way you ask (about
+one time in twenty with several bigger ones). Then it stays, a screen reader hears that it can't
+go further, and the menu doesn't offer that way. It never goes another way instead, and no third
+tile moves to make room.
+
+A share you start to watch is bigger by itself until you stop watching, and that isn't kept.
+The rest is kept on this device, for the 50 rooms you arranged last and 100 tiles of each, where
+whoever is away longest makes way. Temporary rooms and direct calls have it for as long as the
+call. Whoever is away keeps their number in the order and takes no room; whoever is new stands
+last.
+
 ### Accessibility adjustments from the mockup
 
 WCAG AA asks 4.5:1 for text and 3:1 for marks without words. `theme/contrast.rs` checks

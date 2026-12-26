@@ -222,7 +222,8 @@ impl Shell {
             Some(_) | None => {
                 let shown = self.your_tile().is_some_and(|tile| tile.watching);
                 let drawn = shown && self.call_tiles_in_view();
-                let tile = self.stage_look.shown.told().filter(|_| drawn);
+                let yours = TileId::Share(self.client.user_id());
+                let tile = self.stage_look.shown.of(yours).filter(|_| drawn);
                 tile.map(|(width, height)| Drawn::Tile(width, height))
             }
         };
@@ -297,6 +298,7 @@ impl Shell {
         {
             self.enlarged_share = None;
         }
+        self.stage_look.only_watched(&watched);
         self.share_videos.keep_only(&watched, cx);
     }
 

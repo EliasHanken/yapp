@@ -1,14 +1,15 @@
 //! The call stage (M2a slice 8, Workbench look #169): an open conversation's call, at
 //! the top of the main area above its messages. One tile for everything in it, all of one
-//! shape and as large as the room allows (`stage/tile_size.rs`): a person's face with the
-//! speaking ring, or their camera in its place (`camera_view.rs`); others' screen shares
-//! and your own (`watching.rs`); shared terminals; and, faded, whoever in the conversation
-//! isn't in the call yet (`ringing`). The tiles of your own call keep their order, so
-//! whoever comes stands last (`stage/order.rs`). The call's controls are under them
+//! shape and as large as the room allows (`stage/tile_size.rs`), or twice that where you made
+//! it bigger: a person's face with the speaking ring, or their camera in its place
+//! (`camera_view.rs`); others' screen shares and your own (`watching.rs`); shared terminals;
+//! and, faded, whoever in the conversation isn't in the call yet (`ringing`). The tiles of
+//! your own call keep their order, so whoever comes stands last (`stage/order.rs`), and you
+//! can arrange them yourself (`stage/moving.rs`). The call's controls are under them
 //! (`call_controls.rs`); before you join, who's in it and Join. It folds down to a strip of
 //! faces. After the name, a tile has small signs of what isn't as usual (`stage/signs.rs`),
-//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small marker for when you're
-//! looking elsewhere.
+//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small
+//! marker for when you're looking elsewhere.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FocusHandle,
@@ -16,11 +17,11 @@ use gpui::{
     Render, Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _,
     Styled as _, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
-use yapp_client_core::call::{CallState, ChatPlace};
+use yapp_client_core::call::{ArrangedRooms, CallState, ChatPlace};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 
@@ -33,21 +34,26 @@ use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
 use crate::theme::Theme;
+use crate::ui::in_view::{follow, in_view};
 use crate::voice::speaking_ring;
 
+mod arrange;
 mod kinds;
 mod large;
+mod moving;
 mod order;
 mod ringing;
 mod shared_tile;
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 mod shown_size;
 mod signs;
 mod tile_menu;
 mod tile_size;
 
+use arrange::LaidOut;
 pub(crate) use kinds::{TileAction, TileId};
+use moving::Arranging;
 use order::Order;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
@@ -124,10 +130,14 @@ pub(crate) struct Standing {
     strip: Option<Vec<UserId>>,
     /// How far that strip is scrolled.
     strip_scroll: ScrollHandle,
+    /// And the tiles, where a crowd doesn't fit.
+    crowd_scroll: ScrollHandle,
     /// How many columns the tiles stood in last, which stay at a border.
     columns: Option<usize>,
     /// The order of your call's tiles.
     order: Order,
+    /// And how you arrange them.
+    arranging: Arranging,
     /// What the keys are on when they're on a tile. Kept, as the tiles aren't drawn while
     /// one is large, and the keys go back to it.
     keys: HashMap<TileId, FocusHandle>,
@@ -138,16 +148,19 @@ pub(crate) struct Standing {
 }
 
 impl Standing {
-    /// `share` is what was kept of the stage's height, and `chat` of where the chat goes.
-    pub(crate) fn new(share: Option<f32>, chat: Option<ChatPlace>) -> Self {
+    /// `share` is what was kept of the stage's height, `chat` of where the chat
+    /// goes, and `rooms` of how their tiles stood.
+    pub(crate) fn new(share: Option<f32>, chat: Option<ChatPlace>, rooms: ArrangedRooms) -> Self {
         Standing {
             share,
             chat,
             chat_asked_for: false,
             strip: None,
             strip_scroll: ScrollHandle::new(),
+            crowd_scroll: ScrollHandle::new(),
             columns: None,
             order: Order::default(),
+            arranging: Arranging::new(rooms),
             keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
@@ -164,6 +177,16 @@ impl Standing {
         self.strip.as_deref()
     }
 
+    /// You watch the share `id` from now on: its tile is bigger by itself.
+    fn watched(&mut self, id: TileId) {
+        self.order.watch(id);
+    }
+
+    /// Only the shares of `users` are still watched.
+    pub(crate) fn only_watched(&mut self, users: &HashSet<UserId>) {
+        (self.order).only_watched(|id| matches!(id, TileId::Share(user) if users.contains(&user)));
+    }
+
     /// The tiles are these now.
     fn keep_keys(&mut self, ids: &[TileId], cx: &App) {
         self.keys.retain(|id, _| ids.contains(id));
@@ -178,10 +201,10 @@ impl Standing {
         tiles.find(|(_, tile)| *tile == keys).map(|(id, _)| *id)
     }
 
-    /// `drawn`, the tile `id`, has its own; Tab goes to it if it's a `stop`.
-    pub(crate) fn with_keys(&self, drawn: Stateful<Div>, id: TileId, stop: bool) -> Stateful<Div> {
+    /// `drawn`, the tile `id`, has its own; Tab goes to it if it's the stage's stop.
+    pub(crate) fn with_keys(&self, drawn: Stateful<Div>, id: TileId) -> Stateful<Div> {
         match self.keys.get(&id) {
-            Some(keys) => drawn.track_focus(&keys.clone().tab_stop(stop)),
+            Some(keys) => drawn.track_focus(&keys.clone().tab_stop(self.is_stop(id))),
             None => drawn,
         }
     }
@@ -324,6 +347,8 @@ impl Shell {
             return None;
         }
         self.stage_look.strip = None;
+        self.stage_look.follow_keys(window, cx);
+        self.stage_look.not_laid_out();
         let channel = self.channel?;
         let yours = self.client.voice_here();
         self.stage_look.order.keep_for(yours);
@@ -417,6 +442,7 @@ impl Shell {
                         cx,
                     ))
                     .children(declined.map(|line| div().flex().justify_center().child(line)))
+                    .children(self.render_said())
                     .child(
                         div()
                             .flex()
@@ -626,10 +652,13 @@ impl Shell {
                     .map(|(user, ghost)| OnStage::Ghost(user, ghost)),
             );
         let mut tiles: Vec<OnStage> = listed.collect();
+        let ids: Vec<TileId> = match live {
+            true => tiles.iter().map(OnStage::id).collect(),
+            false => Vec::new(),
+        };
+        self.stage_look.keep_keys(&ids, cx);
         if live {
-            let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
-            self.stage_look.keep_keys(&ids, cx);
-            let order = self.stage_look.order.follow(channel, &ids);
+            let order = self.stage_look.in_order(channel, &ids);
             tiles.sort_by_key(|tile| order.iter().position(|at| *at == tile.id()));
         }
         tiles
@@ -645,25 +674,42 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let grid = Grid::fitting(room, tiles.len(), self.stage_look.columns);
-        self.stage_look.columns = Some(grid.columns());
-        let size = grid.cell();
+        let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
+        let bigger = |id: &TileId| live && self.stage_look.is_bigger(*id);
+        let bigger: Vec<bool> = ids.iter().map(bigger).collect();
+        let grid = Grid::fitting(room, &bigger, self.stage_look.columns);
+        if !self.stage_look.carries_tile() {
+            self.stage_look.columns = Some(grid.columns());
+        }
+        let sizes: Vec<TileSize> = (0..tiles.len()).map(|nth| grid.size(nth)).collect();
         if live {
-            self.tiles_are(size, window, cx);
+            let columns = self.stage_look.columns;
+            (self.stage_look).is_laid_out(LaidOut::Stage { room, columns }, &ids);
+            // As they're drawn: with all of them bigger, none is.
+            let sized = ids.iter().copied().zip(sizes.iter().copied());
+            let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
+            self.tiles_are(grid.cell(), larger, window, cx);
         }
         let gliding = Gliding::default();
-        let drawn = self.render_tiles(tiles, size, cx);
+        let drawn = self.render_tiles(tiles, &sizes, live, cx);
+        let crowd = !grid.fits();
         let placed = tiles
             .iter()
             .zip(drawn)
             .enumerate()
             .map(|(nth, (tile, drawn))| {
                 let (left, top) = grid.place(nth);
+                let drawn = match crowd {
+                    true => in_view(tile.id().part("in-crowd"), drawn).into_any_element(),
+                    false => drawn,
+                };
                 let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
                 gliding.row(tile.id().part("stage-place").into(), nth, placed)
             });
         let placed: Vec<_> = placed.collect();
+        let scroll = self.stage_look.crowd_scroll.clone();
         let list = div()
+            .when(crowd, |d| d.on_children_prepainted(follow(&scroll)))
             .id("stage-tiles")
             .debug_selector(|| "stage-tiles".into())
             .role(Role::List)
@@ -671,18 +717,18 @@ impl Shell {
             .size_full();
         match grid.fits() {
             true => list
-                .relative()
-                .child(gliding.top_mark())
-                .children(placed)
+                .child(
+                    self.takes_tiles(div().relative().size_full(), cx)
+                        .child(gliding.top_mark())
+                        .children(placed),
+                )
                 .into_any_element(),
             // A crowd that doesn't fit scrolls, from the top.
             false => list
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(grid.height()))
+                    self.takes_tiles(div().relative().w_full().h(px(grid.height())), cx)
                         .child(gliding.top_mark())
                         .children(placed),
                 )
@@ -690,32 +736,46 @@ impl Shell {
         }
     }
 
-    /// Each of `tiles`, `size` big.
+    /// Each of `tiles`, as big as `sizes` say. Those of your own call (`live`) can be moved.
     fn render_tiles(
         &mut self,
         tiles: &[OnStage],
-        size: TileSize,
+        sizes: &[TileSize],
+        live: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let cameras = self.drawn_cameras();
         // In your call, where the server passes round trips.
         let figures = self.call_figures.stage.clone();
-        let drawn = tiles.iter().map(|tile| match tile {
-            OnStage::Shared(id) => self.render_shared_tile(*id, size, cx),
-            OnStage::Person(state) => {
-                self.render_person_tile(state, &cameras, figures.as_ref(), size, cx)
+        let drawn = tiles.iter().zip(sizes).map(|(tile, size)| {
+            let drawn = match tile {
+                OnStage::Shared(id) => self.render_shared_tile(*id, *size, cx),
+                OnStage::Person(state) => {
+                    self.render_person_tile(state, &cameras, figures.as_ref(), *size, cx)
+                }
+                OnStage::Ghost(user, ghost) => self.render_ghost_tile(*user, *ghost, *size, cx),
+            };
+            match live {
+                true => self.movable(tile.id(), drawn, cx).into_any_element(),
+                false => drawn,
             }
-            OnStage::Ghost(user, ghost) => self.render_ghost_tile(*user, *ghost, size, cx),
         });
         drawn.collect()
     }
 
-    /// The tiles of your call's stage are `size` now. What's sent and received for them
-    /// follows: at once the first time, then once the size has rested, so that dragging the
-    /// window's edge doesn't ask for another picture with every frame.
-    fn tiles_are(&mut self, size: TileSize, window: &Window, cx: &mut Context<Self>) {
+    /// The tiles of your call's stage are `size` now, and some `larger`, each its own. What's
+    /// sent and received for them follows: at once the first time, then once the size has
+    /// rested, so that dragging the window's edge doesn't ask for another picture with every
+    /// frame.
+    fn tiles_are(
+        &mut self,
+        size: TileSize,
+        larger: Vec<(TileId, TileSize)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
-        match self.stage_look.shown.see(size, now) {
+        match self.stage_look.shown.see(size, larger, now) {
             Next::Same => {}
             Next::Tell => {
                 self.follow_cameras(window);
@@ -739,7 +799,7 @@ impl Shell {
     fn render_person_tile(
         &mut self,
         state: &VoiceStateDto,
-        cameras: &std::collections::HashSet<UserId>,
+        cameras: &HashSet<UserId>,
         figures: Option<&StageFigures>,
         size: TileSize,
         cx: &mut Context<Self>,
@@ -940,6 +1000,7 @@ impl Shell {
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))
+            .map(|d| self.stage_look.with_keys(d, TileId::Person(who)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
