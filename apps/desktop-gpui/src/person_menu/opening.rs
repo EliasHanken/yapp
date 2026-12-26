@@ -23,6 +23,7 @@ use crate::profile_card::Opener;
 use crate::sections::Part;
 use crate::share_volume;
 use crate::shell::Shell;
+use crate::stage::TileId;
 use crate::ui::menu::{Edge, MenuEvent};
 use crate::voice_host::{VoiceAction, voice_actions};
 
@@ -41,8 +42,6 @@ pub(crate) enum MenuPlace {
     ThreadAuthor,
     /// Their tile or face on a call's stage.
     Stage(UserId),
-    /// Their share, while you watch it: its tile on the stage, or its own button enlarged.
-    Share(UserId),
 }
 
 impl MenuPlace {
@@ -53,7 +52,7 @@ impl MenuPlace {
             MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
-            MenuPlace::Stage(_) | MenuPlace::Share(_) => Some(Part::Shell),
+            MenuPlace::Stage(_) => Some(Part::Shell),
         }
     }
 }
@@ -263,6 +262,7 @@ impl Shell {
             }
             PersonAction::Message => self.open_conversation_with(user.id, cx),
             PersonAction::Call => self.call_person(&user, cx),
+            PersonAction::Tile(tile) => self.tile_does(TileId::Person(user.id), tile, window, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
             PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
@@ -389,7 +389,6 @@ impl Shell {
                 root.is_none_or(|root| root.deleted)
             }
             Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
-            Some(MenuPlace::Share(user)) => !self.client.watched_shares().contains(&user),
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -514,7 +513,17 @@ impl Shell {
             actions.extend(share_volume::actions(volume, quieter));
         }
         actions.extend(self.sounds_action(user.id));
-        actions.extend(self.pop_out_actions(user.id));
+        let pop_out = self.pop_out_actions(user.id).iter().copied();
+        match place {
+            // Opened from the tile itself, what can be done with that comes first.
+            MenuPlace::Stage(_) => {
+                let tile = self.brings(TileId::Person(user.id));
+                let rows = tile.into_iter().flat_map(|tile| tile.rows()).flatten();
+                let tile = rows.map(PersonAction::Tile).chain(pop_out);
+                actions.splice(0..0, tile);
+            }
+            _ => actions.extend(pop_out),
+        }
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);

@@ -1,8 +1,9 @@
 //! Watching shares in your call (M2b slice 3), as plain decisions the stage draws:
 //! which shares get a tile, which one fills the main area, and how a share is named.
 //! Watching is on demand (M2b decision 1): a share's tile shows who shares, and its
-//! video starts only once you open it. Then the views: the tiles, and an opened share
-//! enlarged to fill the main area. The frames themselves are `share_video.rs`'s.
+//! video starts only once you open it. The tiles themselves are drawn as every shared
+//! thing's are (`stage/shared_tile.rs`); here is an opened share enlarged to fill the main
+//! area. The frames themselves are `share_video.rs`'s.
 //!
 //! Your own share has a tile too (issue #113), drawn from what you capture (never
 //! received back), at the size and rate it is shown and only while it is on screen
@@ -13,9 +14,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
@@ -23,16 +24,11 @@ use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
 use crate::icons::{Icon, icon};
-use crate::keys;
-use crate::share_sound::{SoundSwitch, sound_switch};
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{Detail, TileSize, tile_label};
+use crate::stage::{TileAction, TileId, named};
 use crate::theme::Theme;
-use crate::ui::button::{danger_button, primary_button};
-use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
-use crate::ui::menu::{Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::icon_button::{IconButton, icon_button};
 
 /// The most pixels your own share is drawn with on its tile, each way: a tile is for
 /// seeing that it goes out, and what. Enlarged, it's drawn at the size it has there.
@@ -88,86 +84,6 @@ pub(crate) fn your_tile(share: &ScreenShare, me: UserId, hidden: bool) -> Option
         yours: true,
         blocked: false,
     })
-}
-
-/// What your own share's tile says while you've hidden it.
-pub(crate) const HIDDEN_FOR_YOU: &str = "Hidden for you. Others still see it.";
-
-/// How your own share is shown to you while its menu is open: once that changes, the menu
-/// closes, as what it offered is no longer so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum YourLook {
-    Hidden,
-    /// On its tile.
-    Small,
-    /// Filling the main area; `alone`: with nothing else in the window.
-    Large {
-        alone: bool,
-    },
-}
-
-/// What your own share offers, on its buttons and in its menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum YourShareDoes {
-    Show,
-    Enlarge,
-    Back,
-    /// Leave only the picture in the window, or bring the rest back.
-    OnlyPicture,
-    Hide,
-    /// Send its sound along, or no longer.
-    Sound(bool),
-    StopSharing,
-}
-
-/// The rows of your own share's menu, the last of them ending it. `sound`: whether its sound
-/// goes along, if it has one to share.
-fn your_share_rows(look: YourLook, sound: Option<bool>) -> Vec<YourShareDoes> {
-    let shown: &[YourShareDoes] = match look {
-        YourLook::Hidden => &[YourShareDoes::Show],
-        YourLook::Small => &[YourShareDoes::Enlarge, YourShareDoes::Hide],
-        YourLook::Large { .. } => &[
-            YourShareDoes::Back,
-            YourShareDoes::OnlyPicture,
-            YourShareDoes::Hide,
-        ],
-    };
-    (shown.iter().copied())
-        .chain(sound.map(|on| YourShareDoes::Sound(!on)))
-        .chain([YourShareDoes::StopSharing])
-        .collect()
-}
-
-/// What a grey tile has room for: narrow ones lose the second button first, then the
-/// sentence, the icon and the name. Under the smallest size with a button, a press on
-/// the tile is that button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GreyTile {
-    pub icon: bool,
-    pub name: bool,
-    pub sentence: bool,
-    /// How many of its buttons.
-    pub buttons: usize,
-}
-
-impl GreyTile {
-    pub(crate) fn in_tile(size: TileSize) -> GreyTile {
-        let (detail, high) = (size.detail(), size.height);
-        let labelled = detail != Detail::Sign;
-        GreyTile {
-            icon: match labelled {
-                true => high >= 96.0,
-                false => high > 40.0,
-            },
-            name: labelled && high >= 62.0,
-            sentence: detail == Detail::All && high > 150.0,
-            buttons: match (labelled, size.width >= 250.0) {
-                (false, _) => 0,
-                (true, false) => 1,
-                (true, true) => 2,
-            },
-        }
-    }
 }
 
 /// Your own share, as its tile is named.
@@ -227,15 +143,6 @@ pub(crate) fn your_preview(
 pub(crate) fn your_tile_note(shows_this_app: bool) -> Option<&'static str> {
     shows_this_app
         .then_some("Others see it. Not shown here, where it would show itself over and over.")
-}
-
-/// The button that puts a share's picture away: Stop watching, or for your own, hiding
-/// it for yourself.
-pub(crate) fn put_away_label(tile: ShareTile) -> &'static str {
-    match tile.yours {
-        true => "Hide for me",
-        false => "Stop watching",
-    }
 }
 
 /// The share filling the main area: the one you enlarged (`wanted`), while it is still
@@ -358,7 +265,7 @@ impl Shell {
     }
 
     /// A share by whose it is ("Ada's screen", "Your screen").
-    fn share_title(&self, tile: ShareTile) -> String {
+    pub(crate) fn share_title(&self, tile: ShareTile) -> String {
         if tile.yours {
             return your_share_name(tile.kind).to_owned();
         }
@@ -366,11 +273,10 @@ impl Shell {
         share_name(&name, tile.kind)
     }
 
-    /// Start receiving `user`'s share: its video plays in its tile.
     /// Start receiving `user`'s share. It opens on its tile, showing nothing old: what
     /// was left of an earlier share of theirs goes (client-core may not have said yet
     /// that it ended).
-    fn open_share(&mut self, user: UserId, cx: &mut Context<Self>) {
+    pub(crate) fn open_share(&mut self, user: UserId, cx: &mut Context<Self>) {
         if self.enlarged_share == Some(user) {
             self.enlarged_share = None;
         }
@@ -380,7 +286,7 @@ impl Shell {
     }
 
     /// Stop receiving `user`'s share, and let go of its last picture.
-    fn close_share(&mut self, user: UserId, cx: &mut Context<Self>) {
+    pub(crate) fn close_share(&mut self, user: UserId, cx: &mut Context<Self>) {
         self.client.unwatch_share(user);
         if self.enlarged_share == Some(user) {
             self.enlarged_share = None;
@@ -447,7 +353,7 @@ impl Shell {
     }
 
     /// Fill the main area with `user`'s share (`None`: back to the stage).
-    fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
+    pub(crate) fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_share = user;
         self.large_press = Default::default();
         // One thing fills the main area at a time.
@@ -458,18 +364,19 @@ impl Shell {
         cx.notify();
     }
 
-    /// The video of `tile`, or what's showing until it arrives.
-    fn render_share_video(
+    /// The video of the share of `user`, called `title`, or what's showing until it arrives.
+    pub(crate) fn render_share_video(
         &self,
-        tile: ShareTile,
+        user: UserId,
+        yours: bool,
         title: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let shows_this_app = tile.yours && self.client.your_share_shows_this_app();
-        let video = self.share_videos.draw(tile.user, Fit::Whole, cx);
-        let waiting = match (video, tile.yours) {
+        let shows_this_app = yours && self.client.your_share_shows_this_app();
+        let video = self.share_videos.draw(user, Fit::Whole, cx);
+        let waiting = match (video, yours) {
             (Some(video), _) if !shows_this_app => return video.into_any_element(),
             (_, true) => your_tile_note(shows_this_app)
                 .unwrap_or_default()
@@ -489,392 +396,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Put a share's picture away: stop watching someone's, or hide your own.
-    fn put_away(&mut self, tile: ShareTile, cx: &mut Context<Self>) {
-        match tile.yours {
-            true => self.hide_your_share(true, cx),
-            false => self.close_share(tile.user, cx),
-        }
-    }
-
-    /// A share on the stage: who shares, and Watch (or that you blocked them); once opened,
-    /// its video, with Enlarge and Stop watching (for your own, Hide for me). Your own
-    /// stays in its place while you've hidden it, grey ([`Self::render_hidden_share`]).
-    pub(crate) fn render_share_tile(
-        &self,
-        tile: ShareTile,
-        size: TileSize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if tile.yours && !tile.watching {
-            return self.render_hidden_share(tile, size, cx);
-        }
-        let detail = size.detail();
-        let t = self.theme;
-        let c = t.colors;
-        let title = self.share_title(tile);
-        let user = tile.user;
-        let out = crate::pop_out::Target::Share(user);
-        if self.popped_out(out) {
-            let name = div().min_w_0().truncate().child(title.clone());
-            let label = (size.detail() != Detail::Sign).then(|| tile_label(size, &t).child(name));
-            let place = self.render_popped_out(out, &title, size, label, cx);
-            return self.with_place_menu(place, out, &title, cx);
-        }
-        let frame = div()
-            .id(SharedString::from(format!("share-{user}")))
-            .relative()
-            .debug_selector(|| "share-tile".into())
-            .w(px(size.width))
-            .h(px(size.height))
-            .overflow_hidden()
-            .rounded(px(t.radius.md))
-            .bg(c.rail)
-            .border_1()
-            .border_color(c.line);
-        let frame = match tile.blocked {
-            true => frame,
-            false => frame
-                .role(Role::Button)
-                .map(reachable)
-                .hover(|s| s.border_color(c.accent))
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .cursor_pointer(),
-        };
-        let instead = |sign, words: &'static str| {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(Theme::space(2))
-                .when(detail != Detail::Sign, |d| d.pb(Theme::space(4)))
-                .child(icon(sign, if size.roomy() { 28.0 } else { 16.0 }, c.muted))
-                .when(size.roomy(), |d| {
-                    d.child(
-                        div()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.text)
-                            .child(words),
-                    )
-                })
-        };
-        let enlarge = || {
-            icon_button(
-                SharedString::from(format!("share-enlarge-{user}")),
-                Icon::Enlarge,
-                "Enlarge",
-                &t,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.enlarge_share(Some(user), cx)
-            }))
-        };
-        let put_away = || {
-            icon_button(
-                SharedString::from(format!("share-stop-watching-{user}")),
-                Icon::StopWatching,
-                put_away_label(tile),
-                &t,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.put_away(tile, cx)
-            }))
-        };
-        let pop_out = || {
-            icon_button(
-                SharedString::from(format!("share-pop-out-{user}")),
-                Icon::OpenExternally,
-                "Pop out",
-                &t,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.pop_out(out, cx)
-            }))
-        };
-        // A press on the tile enlarges it, so where there's room for one button it's the
-        // other one; smaller than that, it's put away from where it's enlarged.
-        let buttons = match detail {
-            Detail::Sign => None,
-            Detail::Label => Some(vec![put_away()]),
-            Detail::All => {
-                let out = self.can_pop_out(out).then(pop_out);
-                let all = std::iter::once(enlarge()).chain(out);
-                Some(all.chain([put_away()]).collect())
-            }
-        };
-        let frame = match tile.watching {
-            _ if tile.blocked => frame
-                .role(Role::Group)
-                .aria_label(SharedString::from(format!("{title}, blocked")))
-                .child(instead(Icon::Block, "You blocked them")),
-            false => frame
-                .aria_label(SharedString::from(format!("{title}, watch")))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_share(user, cx)))
-                .child(instead(Icon::Share, "Watch")),
-            true => frame
-                .aria_label(SharedString::from(format!("{title}, enlarge")))
-                .on_click(cx.listener(move |this, _, _, cx| this.enlarge_share(Some(user), cx)))
-                .child(self.render_share_video(tile, &title, cx))
-                .children(buttons.map(|buttons| {
-                    div()
-                        .absolute()
-                        .top(Theme::space(1))
-                        .right(Theme::space(1))
-                        .flex()
-                        .gap(px(2.0))
-                        .rounded(px(t.radius.sm))
-                        .bg(c.bg.opacity(0.9))
-                        .children(buttons)
-                })),
-        };
-        let frame = match tile.watching {
-            true if tile.yours => self
-                .opens_your_share_menu(frame, YourLook::Small, cx)
-                .children(self.render_your_share_menu(cx)),
-            true => self.share_with_menu(frame, user, cx),
-            false => frame,
-        };
-        frame
-            .children((detail != Detail::Sign).then(|| {
-                let name = div().min_w_0().truncate().child(title);
-                let sign = self.connection_sign("share-connection", user);
-                tile_label(size, &t).child(name).children(sign)
-            }))
-            .into_any_element()
-    }
-
-    /// Your own share's tile while you've hidden it from yourself: grey, in its place,
-    /// saying that others still see it, with Show and Stop sharing. A right-click, or the
-    /// Menu key, offers the same two in words. Show only draws it for you again.
-    fn render_hidden_share(
-        &self,
-        tile: ShareTile,
-        size: TileSize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let has = GreyTile::in_tile(size);
-        let title = self.share_title(tile);
-        let small = |button: gpui::Stateful<gpui::Div>| {
-            button
-                .flex_none()
-                .px(px(11.0))
-                .py(px(3.0))
-                .text_size(px(t.size.caption))
-        };
-        let show = small(primary_button("hidden-share-show", "Show", true, &t)).on_click(
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.your_share_does(YourShareDoes::Show, cx)
-            }),
-        );
-        let stop = small(danger_button("hidden-share-stop", "Stop sharing", &t)).on_click(
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.your_share_does(YourShareDoes::StopSharing, cx)
-            }),
-        );
-        let buttons = [show, stop].into_iter().take(has.buttons);
-        let frame = div()
-            .id(SharedString::from(format!("share-{}", tile.user)))
-            .relative()
-            .debug_selector(|| "share-tile".into())
-            .w(px(size.width))
-            .h(px(size.height))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(Theme::space(1))
-            .p(px(6.0))
-            .rounded(px(t.radius.md))
-            .bg(c.hover)
-            .border_1()
-            .border_dashed()
-            .border_color(c.line)
-            .text_center();
-        let frame = self.opens_your_share_menu(frame, YourLook::Hidden, cx);
-        let frame = match has.buttons {
-            // Too small for a button: the tile is Show.
-            0 => frame
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("{title}, hidden for you. Show")))
-                .map(reachable)
-                .cursor_pointer()
-                .hover(|s| s.border_color(c.accent))
-                .focus_visible(|s| s.border_color(c.focus_ring))
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.your_share_does(YourShareDoes::Show, cx)),
-                ),
-            _ => frame
-                .role(Role::Group)
-                .aria_label(SharedString::from(format!("{title}. {HIDDEN_FOR_YOU}"))),
-        };
-        frame
-            .children(has.icon.then(|| icon(Icon::StopWatching, 22.0, c.muted)))
-            .children(has.name.then(|| {
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_size(px(t.size.small))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .child(title)
-            }))
-            .children(has.sentence.then(|| {
-                div()
-                    .max_w_full()
-                    .text_size(px(t.size.caption))
-                    .text_color(c.muted)
-                    .child(HIDDEN_FOR_YOU)
-            }))
-            .children((has.buttons > 0).then(|| {
-                div()
-                    .flex()
-                    .justify_center()
-                    .gap(Theme::space(2))
-                    .pt(px(2.0))
-                    .children(buttons)
-            }))
-            .children(self.render_your_share_menu(cx))
-            .into_any_element()
-    }
-
-    /// `drawn`, your own share as it's shown now: a right-click, the Menu key or ⇧F10 opens
-    /// its menu.
-    fn opens_your_share_menu(
-        &self,
-        drawn: Stateful<Div>,
-        look: YourLook,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        drawn
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, press, window, cx| {
-                    cx.stop_propagation();
-                    this.your_share_menu.right_clicked(look, press, window, cx);
-                    cx.notify();
-                }),
-            )
-            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                this.your_share_menu.keyed(look, window, cx);
-                cx.notify();
-            }))
-    }
-
-    /// The menu of your own share, while it's open: what its buttons do, in words.
-    fn render_your_share_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let look = *self.your_share_menu.target()?;
-        let sound = self.client.your_share_sound();
-        let sound = sound.map(|sound| sound_switch(&sound));
-        let rows = your_share_rows(look, sound.as_ref().map(|sound| sound.on));
-        let mut menu = Menu::new("your-share-menu", "Your share");
-        for action in rows {
-            let row = |glyph, label: &str| MenuItem::new(action, label.to_owned()).icon(glyph);
-            menu = menu.item(match action {
-                YourShareDoes::Show => row(Icon::Show, "Show"),
-                YourShareDoes::Enlarge => row(Icon::Enlarge, "Enlarge"),
-                YourShareDoes::Back => {
-                    let back = row(Icon::Shrink, "Back to the call");
-                    match look {
-                        // Escape brings the rest back first.
-                        YourLook::Large { alone: true } => back,
-                        _ => back.shortcut(keys::CLOSE.shown()),
-                    }
-                }
-                YourShareDoes::OnlyPicture => {
-                    let label = match look {
-                        YourLook::Large { alone: true } => "Show everything",
-                        _ => "Only the picture",
-                    };
-                    row(Icon::Screen, label).shortcut(keys::ONLY_PICTURE.shown())
-                }
-                YourShareDoes::Hide => row(Icon::Hide, "Hide for me"),
-                YourShareDoes::Sound(on) => {
-                    let label = sound.as_ref().map(SoundSwitch::in_menu);
-                    let label = label.unwrap_or_else(|| "Its sound".to_owned());
-                    row(Icon::Voice, &label).checked(!on)
-                }
-                YourShareDoes::StopSharing => row(Icon::StopSharing, "Stop sharing").danger(),
-            });
-        }
-        self.your_share_menu.render(
-            menu,
-            |this: &mut Self| &mut this.your_share_menu,
-            |this, event, window, cx| {
-                cx.notify();
-                this.your_share_menu.close(window, cx);
-                if let MenuEvent::Chose(action) = event {
-                    this.your_share_does(action, cx);
-                }
-            },
-            &self.theme,
-            cx,
-        )
-    }
-
-    /// What your own share offers, chosen in its menu or by a button on its grey tile.
-    fn your_share_does(&mut self, action: YourShareDoes, cx: &mut Context<Self>) {
-        match action {
-            YourShareDoes::Show => self.hide_your_share(false, cx),
-            YourShareDoes::Enlarge => self.enlarge_share(Some(self.client.user_id()), cx),
-            YourShareDoes::Back => self.enlarge_share(None, cx),
-            YourShareDoes::OnlyPicture => self.toggle_only_picture(cx),
-            YourShareDoes::Hide => self.hide_your_share(true, cx),
-            YourShareDoes::Sound(on) => self.turn_share_sound(on, cx),
-            YourShareDoes::StopSharing => self.stop_share(cx),
-        }
-    }
-
-    /// How your own share is shown to you now, if it is in view.
-    fn your_look(&self) -> Option<YourLook> {
-        if self.enlarged_share_here().is_some_and(|tile| tile.yours) {
-            let alone = self.picture_alone();
-            return Some(YourLook::Large { alone });
-        }
-        let tile = self.your_tile().filter(|_| self.call_stage_in_view())?;
-        Some(match tile.watching {
-            true => YourLook::Small,
-            false => YourLook::Hidden,
-        })
-    }
-
-    /// The Menu key or ⇧F10 with the keys on nothing that has a menu, as when your share is
-    /// alone in the window: its menu. Whether there is one.
-    pub(crate) fn large_share_keyed(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let alone = YourLook::Large { alone: true };
-        let is_alone = self.your_look() == Some(alone);
-        if is_alone {
-            self.your_share_menu.keyed(alone, window, cx);
-            cx.notify();
-        }
-        is_alone
-    }
-
-    /// Before each draw: the menu of your share closes once it's gone, shown another way, or
-    /// out of view.
-    pub(crate) fn settle_your_share_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.your_share_menu.target().copied();
-        if open.is_some() && open != self.your_look() {
-            self.your_share_menu.dismiss();
-        }
-        self.your_share_menu.settle(window, cx);
-    }
-
     /// An opened share filling the main area: its video, whose it is, and Shrink (or
-    /// Escape) and Stop watching.
+    /// Escape) and Stop watching; for your own, Hide for me and Stop sharing.
     pub(crate) fn render_enlarged_share(
         &self,
         tile: ShareTile,
@@ -884,17 +407,30 @@ impl Shell {
         let c = t.colors;
         let title = self.share_title(tile);
         let user = tile.user;
-        let view = div().id("enlarged-share");
-        let alone = self.picture_alone();
-        let view = match tile.yours {
-            true => self
-                .opens_your_share_menu(view, YourLook::Large { alone }, cx)
-                .relative()
-                .children(self.render_your_share_menu(cx).map(|menu| {
-                    // By the keys it hangs from where its buttons are.
-                    div().absolute().top(px(40.0)).right(px(12.0)).child(menu)
-                })),
-            false => self.with_right_click(view, user, cx),
+        let view = div()
+            .id("enlarged-share")
+            .debug_selector(|| "enlarged-share".into());
+        let view = match self.brings(TileId::Share(user)) {
+            Some(tile) => self.large_with_menu(view, &tile, cx),
+            None => view,
+        };
+        let (hide_or_close, ends) = match tile.yours {
+            true => (TileAction::Hide, Some(TileAction::StopSharing)),
+            false => (TileAction::StopWatching, None),
+        };
+        let button = |action, cx: &mut Context<Self>| {
+            let (glyph, label) = named(action);
+            let button = match action {
+                TileAction::StopSharing => {
+                    IconButton::new("share-stop", glyph, label).tint(c.danger)
+                }
+                _ => IconButton::new("share-close", glyph, label),
+            };
+            button
+                .build(&t)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.tile_does(TileId::Share(user), action, window, cx)
+                }))
         };
         view.role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
@@ -943,10 +479,8 @@ impl Shell {
                         icon_button("share-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
                             .on_click(cx.listener(|this, _, _, cx| this.enlarge_share(None, cx))),
                     )
-                    .child(
-                        icon_button("share-close", Icon::StopWatching, put_away_label(tile), &t)
-                            .on_click(cx.listener(move |this, _, _, cx| this.put_away(tile, cx))),
-                    )
+                    .child(button(hide_or_close, cx))
+                    .children(ends.map(|ends| button(ends, cx)))
             }))
             .child(
                 div()
@@ -962,7 +496,7 @@ impl Shell {
                             .rounded(px(t.radius.md))
                             .overflow_hidden()
                             .bg(c.rail)
-                            .child(self.render_share_video(tile, &title, cx)),
+                            .child(self.render_share_video(user, tile.yours, &title, cx)),
                     ),
             )
             .into_any_element()
@@ -1025,43 +559,6 @@ mod tests {
             None,
             "no tile to show"
         );
-    }
-
-    #[test]
-    fn a_grey_tile_keeps_its_buttons_longest() {
-        let tile = |width, height| GreyTile::in_tile(TileSize { width, height });
-        let all = GreyTile {
-            icon: true,
-            name: true,
-            sentence: true,
-            buttons: 2,
-        };
-        assert_eq!(tile(311.0, 175.0), all);
-        // Lower: the sentence goes first.
-        let lower = tile(260.0, 146.0);
-        assert_eq!((lower.sentence, lower.buttons), (false, 2));
-        // Narrower: Stop sharing is in the menu and the bar, Show stays on the tile.
-        assert_eq!(tile(201.0, 113.0).buttons, 1);
-        let small = tile(120.0, 68.0);
-        assert_eq!((small.icon, small.name, small.buttons), (false, true, 1));
-        assert!(!tile(100.0, 56.0).name);
-        // Too small for a button: the tile is pressed instead.
-        let tiny = tile(72.0, 44.0);
-        assert_eq!((tiny.icon, tiny.buttons), (true, 0));
-        assert!(!tile(24.0, 18.0).icon);
-    }
-
-    #[test]
-    fn your_own_share_is_hidden_where_others_are_stopped_watching() {
-        let tile = |yours| ShareTile {
-            user: UserId::new(),
-            kind: None,
-            watching: true,
-            yours,
-            blocked: false,
-        };
-        assert_eq!(put_away_label(tile(false)), "Stop watching");
-        assert_eq!(put_away_label(tile(true)), "Hide for me");
     }
 
     #[test]

@@ -16,9 +16,9 @@ const STAYING: f32 = 1.06;
 /// The smallest a cell gets with everyone in view. A crowd that would need smaller ones
 /// keeps cells of about this size and scrolls.
 const SMALLEST: (f32, f32) = (24.0, 18.0);
-/// The smallest a terminal's tile shows its screen at: 80 × 24, the usual size, still has
-/// letters in it (`terminal_grid`). Smaller, it shows its sign.
-pub(crate) const SMALLEST_TERMINAL: (f32, f32) = (148.0, 98.0);
+/// The smallest a terminal's tile shows its screen at: three lines of eighteen columns that
+/// can be read (`terminal_grid`), clear of the tile's label. Smaller, it shows its sign.
+pub(crate) const SMALLEST_TERMINAL: (f32, f32) = (110.0, 70.0);
 
 /// The shortest the stage gets: a row of tiles and its controls.
 pub(crate) const STAGE_MIN: f32 = 180.0;
@@ -347,8 +347,15 @@ mod tests {
         assert!(tile(80.0, 60.0).face() > 30.0);
         assert!(tile(24.0, 18.0).face() < 18.0);
         assert_eq!(tile(969.0, 545.0).face(), 150.0);
-        assert!(tile(256.0, 144.0).shows_a_terminal());
-        assert!(!tile(120.0, 90.0).shows_a_terminal());
+        assert!(tile(117.0, 83.0).shows_a_terminal(), "one of 25");
+        assert!(
+            !tile(100.0, 90.0).shows_a_terminal(),
+            "too narrow for words"
+        );
+        assert!(
+            !tile(120.0, 66.0).shows_a_terminal(),
+            "too low for three lines"
+        );
     }
 
     #[test]

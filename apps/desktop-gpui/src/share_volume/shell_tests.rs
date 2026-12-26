@@ -67,8 +67,8 @@ fn button_says(o: &mut Opened<'_>) -> String {
     tree(o.cx).labelled(BUTTON).description.clone().unwrap()
 }
 
-/// The keys to the share's slider: over Quieter while people talk, the last row.
-const TO_THE_SLIDER: &str = "end up";
+/// The keys to the share's slider: the row under Enlarge.
+const TO_THE_SLIDER: &str = "home down";
 
 #[gpui::test]
 fn a_right_click_on_a_share_you_watch_sets_how_loud_it_is_and_leaves_their_voice(
@@ -125,7 +125,8 @@ fn quieter_while_people_talk_is_ticked_in_its_menu_until_you_turn_it_off(cx: &mu
         let ticked = if was { "True" } else { "False" };
         assert_eq!(quieter(&mut o).as_deref(), Some(ticked));
         assert_eq!(o.shell(|s, _, _| s.client.quieter_shares()), was);
-        o.cx.simulate_keystrokes("end");
+        o.cx.simulate_keystrokes(TO_THE_SLIDER);
+        o.cx.simulate_keystrokes("down");
         o.cx.simulate_keystrokes(key);
         o.cx.run_until_parked();
         assert_eq!(quieter(&mut o), None, "closed");
@@ -150,7 +151,8 @@ fn enlarged_a_button_says_how_loud_it_is_and_sets_it(cx: &mut TestAppContext) {
     o.press("enter");
     o.cx.run_until_parked();
     assert!(slider(&mut o).is_some());
-    o.cx.simulate_keystrokes(TO_THE_SLIDER);
+    // Under Back and Only the picture.
+    o.cx.simulate_keystrokes("home down down");
     o.cx.simulate_keystrokes("left escape");
     o.cx.run_until_parked();
     assert_eq!(volume(&mut o, ada), ShareVolume::new(65));
