@@ -147,9 +147,9 @@ impl Standing {
         }
     }
 
-    /// Whether the keys were left on a tile.
-    pub(crate) fn has_keys(&self, window: &Window) -> bool {
-        self.keys.values().any(|keys| keys.is_focused(window))
+    /// Whether what has the `keys`, or had them, is a tile.
+    pub(crate) fn is_a_tile(&self, keys: &FocusHandle) -> bool {
+        self.keys.values().any(|tile| tile == keys)
     }
 
     /// `drawn`, the tile `id`, has its own; Tab goes to it if it's a `stop`.

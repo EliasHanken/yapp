@@ -129,6 +129,18 @@ fn one_key_leaves_the_picture_alone_and_escape_brings_the_rest_back(cx: &mut Tes
     assert!(!o.shell(|s, _, _| s.watching_large()));
 }
 
+#[gpui::test]
+fn the_message_box_has_the_keys_again_when_the_chat_is_back(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.cx.simulate_keystrokes("cmd-shift-f");
+    o.cx.run_until_parked();
+    o.cx.simulate_keystrokes("escape");
+    o.cx.run_until_parked();
+    o.cx.simulate_input("Back");
+    let typed = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(typed, "Back");
+}
+
 /// Alone with the picture, without the call's buttons: what your microphone does still
 /// shows, and follows it.
 #[gpui::test]

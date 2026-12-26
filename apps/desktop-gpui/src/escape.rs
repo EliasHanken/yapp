@@ -161,7 +161,15 @@ impl Shell {
     /// Give the keys back to what had them before a share or camera was enlarged, once
     /// none is, unless something else took them meanwhile.
     pub(crate) fn return_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keys_before_enlarged.is_none() || self.watching_large() {
+        let Some(before) = &self.keys_before_enlarged else {
+            return;
+        };
+        // A terminal keeps them with the chat beside it, to be scrolled with; a tile has them
+        // back once it's on the stage again.
+        let waits = self.is_open(Layer::EnlargedShare, cx)
+            || self.opened_terminal_here().is_some()
+            || (self.watching_large() && self.stage_look.is_a_tile(before));
+        if waits {
             return;
         }
         // A terminal has them itself; what was drawn last still has it.
