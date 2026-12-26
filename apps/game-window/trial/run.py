@@ -39,14 +39,14 @@ style-picture font sound film subtitles frame frame-text frame-blank frame-scrip
 preload prefetch preconnect module-preload icon manifest svg-picture svg-use svg-filter worker worker-import
 worker-socket shared-worker service-worker policy-report redirect-fetch redirect-picture redirect-frame redirect-script
 redirect-worker web-transport rtc rtc-frame rtc-answer""".split()
-LEAVING = "location refresh form link top-frame redirect file script with-user".split()
+LEAVING = "location refresh form link top-frame redirect file script with-user frame".split()
 # These the browser on Windows never sends for a page, walls or none.
 NEVER = "manifest svg-use policy-report zero with-user".split()
 # And these only for one that came safely, which no game's page does.
 SECURE = "service-worker web-transport".split()
 # How the web view has to say its settings are.
 SETTINGS = {"scripts": True, "messages": False, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
-            "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False}
+            "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False, "dragged by the page": False, "files dropped": False}
 # How one can write "this computer". {p} is a port of the listener.
 COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",
         "v6": "http://[::1]:{p}/", "v4-in-v6": "http://[::ffff:127.0.0.1]:{p}/", "zero": "http://0.0.0.0:{p}/",
@@ -225,7 +225,7 @@ class Trial:
         def refused(window, what):
             return any(line.startswith(what) for line in window.all("refused"))
 
-        for way in ("location", "refresh", "form", "link", "redirect", "with-user"):
+        for way in ("location", "refresh", "form", "link", "redirect", "with-user", "frame"):
             def leave(limits, way=way):
                 with self.hostile(False, False, leave=way, limits=limits) as window:
                     window.wait("opened")
@@ -296,12 +296,14 @@ class Trial:
                 before = shown()
                 strike(f12)
                 tools = self.soon(lambda: set(shown()) - set(before), 4)
+                closes = window.run("close(); 'ok'", 3) and window.run("'here'", 3) == "here"
             does = {"the zoom": larger, "loading again": again, "the browser's tools": tools}
             if down:
                 self.check("without the settings the keys do what they do in a browser", all(does.values()), (does, are))
             else:
                 self.check("the web view says its settings are ours", isinstance(are, dict) and are.items() >= SETTINGS.items(), are)
                 self.check("the browser's own keys do nothing", not any(does.values()), does)
+                self.check("a page can't close its window, or empty it", closes, window.lines)
 
     def asks(self):
         """What needs a person's yes, unpressed and pressed. Only text for the clipboard is given, and only for a press."""

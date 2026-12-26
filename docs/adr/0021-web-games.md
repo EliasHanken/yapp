@@ -15,7 +15,8 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 
 ## Decision
 
-1. **A web page runs only in the game's own program,** `yapp-game`, with the system's web view through `wry`. YAPP's
+1. **A web page runs only in the game's own program,** `yapp-game`, with the system's web view: through `wry` on
+   a Mac, and called by us on Windows (docs/plans/2026-12-26-games-windows-view.md). YAPP's
    own process never loads, parses or runs a page, and never links `wry`. **It may show the picture that program
    makes**, in a place YAPP chooses and frames, and hand it the keys and the pointer meant for that place. Of the page,
    only its picture comes back: no text, no address and no command. Where that isn't tried and safe, the game has a

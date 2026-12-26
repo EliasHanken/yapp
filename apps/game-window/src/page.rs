@@ -2,12 +2,12 @@
 
 use std::borrow::Cow;
 
-use wry::http::{Request, Response, Uri};
+use http::{Response, Uri};
 use yapp_web_game::package::Package;
 use yapp_web_game::page as made_of;
 
-/// The page's address is `game://play/…`. On Windows wry turns that into `http://game.play/…`,
-/// which never leaves the web view, but only for the address a view is made with.
+/// The page's address is `game://play/…`. On Windows it's `http://game.play/…`, which never leaves
+/// the web view.
 pub const SCHEME: &str = "game";
 pub const START: &str = match cfg!(windows) {
     true => "http://game.play/index.html",
@@ -28,12 +28,8 @@ const POLICY: &str = "default-src 'none'; \
 const CONNECTIONS: &str = "(response-origin);webrtc=block";
 
 /// The answer to what the page asks for.
-pub fn answer(
-    package: &Package,
-    request: &Request<Vec<u8>>,
-    policy: bool,
-) -> Response<Cow<'static, [u8]>> {
-    let name = request.uri().path().trim_start_matches('/');
+pub fn answer(package: &Package, asked: &Uri, policy: bool) -> Response<Cow<'static, [u8]>> {
+    let name = asked.path().trim_start_matches('/');
     let name = if name.is_empty() {
         made_of::START
     } else {
@@ -54,6 +50,15 @@ pub fn answer(
         .header("Content-Type", kind)
         .body(Cow::Owned(bytes.to_vec()))
         .expect("only fixed headers")
+}
+
+/// The answer to what nobody can read.
+#[cfg(windows)]
+pub fn no_answer() -> Response<Cow<'static, [u8]>> {
+    let answer = Response::builder()
+        .status(400)
+        .body(Cow::Borrowed(&b""[..]));
+    answer.expect("no headers at all")
 }
 
 /// Whether the page, or with `whole` false a frame in it, may go to `url`; if not, why.
@@ -96,8 +101,7 @@ mod tests {
             ("game://play/%2e%2e/secret.txt", 404),
             ("game://play//etc/hosts", 404),
         ] {
-            let request = Request::get(address).body(Vec::new()).unwrap();
-            let answer = answer(&package(), &request, true);
+            let answer = answer(&package(), &address.parse().unwrap(), true);
             assert_eq!(answer.status(), status, "{address}");
             assert_eq!(answer.headers()["Content-Security-Policy"], POLICY);
             assert_eq!(answer.headers()["Connection-Allowlist"], CONNECTIONS);

@@ -10,7 +10,9 @@ use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
 use crate::locks::{self, Locks};
-use crate::window::{Event, Fault, Limits, Wall};
+#[cfg(windows)]
+use crate::window::Wall;
+use crate::window::{Event, Fault, Limits};
 
 /// Tell the script.
 pub fn line(text: &str) {
@@ -65,6 +67,7 @@ pub fn limits() -> Limits {
             let found = known.into_iter().find(|(name, _)| *name == fault);
             found.expect("a fault there is").1
         }),
+        #[cfg(windows)]
         without: std::env::var("TRIAL_WITHOUT").ok().map(|wall| {
             let known = [
                 ("leaving", Wall::Leaving),
@@ -136,17 +139,10 @@ pub fn talked(door: Counts, (waiting, on_the_way, let_go): (usize, usize, u64)) 
 /// A package has no server that could send its page on to somewhere else. In the trial it does:
 /// `/redirect/<port>` leads to that port of this computer.
 #[cfg(windows)]
-pub fn sent_on(
-    request: &wry::http::Request<Vec<u8>>,
-) -> Option<wry::http::Response<std::borrow::Cow<'static, [u8]>>> {
-    let port: u16 = request
-        .uri()
-        .path()
-        .strip_prefix("/redirect/")?
-        .parse()
-        .ok()?;
+pub fn sent_on(asked: &http::Uri) -> Option<http::Response<std::borrow::Cow<'static, [u8]>>> {
+    let port: u16 = asked.path().strip_prefix("/redirect/")?.parse().ok()?;
     let to = format!("http://127.0.0.1:{port}/redirect");
-    let answer = wry::http::Response::builder()
+    let answer = http::Response::builder()
         .status(302)
         .header("Location", to)
         .body(Vec::new().into());

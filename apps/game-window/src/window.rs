@@ -2,21 +2,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Read as _};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
-use wry::{
-    NewWindowResponse, PermissionResponse, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView,
-    WebViewBuilder,
-};
 use yapp_web_game::link::inside::{PictureId, Place, ToPage};
 use yapp_web_game::link::later::Later;
 use yapp_web_game::link::talk::{Door, Posted, Refused};
@@ -26,9 +21,9 @@ use yapp_web_game::page::RULES;
 
 use crate::busy::{GIVES_UP, LOOK, PATIENCE, Silence, Verdict};
 use crate::hands::Hands;
-use crate::locks::{self, Inside, Locks, Store};
+use crate::locks::{self, Inside, Locks, Opening, Store, View};
 use crate::talk::{self, Road};
-use crate::{ended, kept, memory, nowhere, page, say};
+use crate::{ended, kept, memory, nowhere, say};
 
 /// How long a page may stay, unseen, until what it saved is written. WebKit writes by itself
 /// half a second after a save, so this is enough even where asking it to fails. A page that
@@ -77,11 +72,13 @@ pub struct Limits {
     /// What goes wrong on purpose with a game inside the app.
     pub fault: Option<Fault>,
     /// The one wall that isn't put up, to see that without it something gets through.
+    #[cfg(windows)]
     pub without: Option<Wall>,
 }
 
 /// Walls that can be tried one by one: each is attacked with it and without it, as else another
 /// one may be what stops an attack.
+#[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wall {
     /// The page goes nowhere else.
@@ -110,6 +107,7 @@ pub enum Fault {
 
 impl Limits {
     /// Whether this wall is put up.
+    #[cfg(windows)]
     pub fn has(&self, wall: Wall) -> bool {
         self.without != Some(wall)
     }
@@ -126,6 +124,7 @@ impl Limits {
             quiet: false,
             any_system: false,
             fault: None,
+            #[cfg(windows)]
             without: None,
         }
     }
@@ -290,7 +289,7 @@ const LONGEST_LINE: u64 = if cfg!(feature = "trial") {
 
 struct Page {
     window: Window,
-    view: Rc<WebView>,
+    view: Rc<View>,
     locks: Locks,
     /// Since when the game is waited for: to load, then to draw. Nobody waits for one that's put
     /// away, so it counts anew once that is over. `None` before the page may load.
@@ -316,8 +315,6 @@ struct Page {
     /// On its way out of the full screen, to go into the app: since when, and what the app says
     /// meanwhile.
     shrinks: Option<(Instant, Later)>,
-    // Windows: must outlive the web view.
-    _context: Option<Box<WebContext>>,
 }
 
 impl Page {
@@ -373,17 +370,12 @@ impl Page {
     /// The keys go to the game, not to the frame round it; or to the question about it.
     fn give_keys(&self) {
         if !self.locks.keys_to_the_question() {
-            let _ = self.view.focus();
+            self.view.focus();
         }
     }
 
     fn fill(&self, window: PhysicalSize<u32>) {
-        let size = window.to_logical::<u32>(self.window.scale_factor());
-        // Only fails for a view that is already gone.
-        let _ = self.view.set_bounds(Rect {
-            position: LogicalPosition::new(0, 0).into(),
-            size: LogicalSize::new(size.width, size.height).into(),
-        });
+        self.view.fill(window, self.window.scale_factor());
         self.locks.resized();
     }
 }
@@ -441,6 +433,7 @@ impl Shown {
         let window = events.create_window(look).map_err(|e| e.to_string())?;
         #[cfg(all(feature = "trial", target_os = "macos"))]
         if let Some(home) = &home {
+            use winit::dpi::LogicalPosition;
             use winit::platform::macos::MonitorHandleExtMacOS as _;
             let scale = home.scale_factor();
             let (at, room) = (
@@ -457,8 +450,16 @@ impl Shown {
             false => None,
         };
         // Closed and opened again at once, its last browser may still have the folder.
-        let (view, context) = locks::patiently(locks::CLOSING, || self.view(&window, nowhere))?;
-        let view = Rc::new(view);
+        let opening = Opening {
+            window: &window,
+            store: &self.store,
+            package: &self.package,
+            nowhere,
+            limits: self.limits,
+            focused: !quiet && self.opens == Opens::Window,
+            to_loop: &self.to_loop,
+        };
+        let view = Rc::new(locks::patiently(locks::CLOSING, || View::open(&opening))?);
         let to_loop = self.to_loop.clone();
         let tell: locks::TellWindow = Rc::new(move |event| drop(to_loop.send_event(event)));
         let door = Rc::new(RefCell::new(Door::of_the_window()));
@@ -481,7 +482,6 @@ impl Shown {
             hands: Hands::default(),
             picture: None,
             shrinks: None,
-            _context: context,
         };
         page.fill(page.window.inner_size());
         #[cfg(all(feature = "trial", target_os = "macos"))]
@@ -495,92 +495,6 @@ impl Shown {
             Opens::Unasked | Opens::Window => {}
         }
         Ok(())
-    }
-
-    fn view(
-        &self,
-        window: &Window,
-        nowhere: Option<SocketAddr>,
-    ) -> Result<(WebView, Option<Box<WebContext>>), String> {
-        // A Mac takes the store itself, elsewhere it's the folder.
-        let folder = self.store.folder.path.clone();
-        let mut context =
-            (!cfg!(target_os = "macos")).then(|| Box::new(WebContext::new(Some(folder))));
-        let builder = match &mut context {
-            Some(context) => WebViewBuilder::new_with_web_context(context),
-            None => WebViewBuilder::new(),
-        };
-        let builder = self.common(builder);
-        let mut builder = locks::dress(builder, &self.store, nowhere, self.limits)?;
-        if let Some(nowhere) = nowhere {
-            builder = builder.with_proxy_config(ProxyConfig::Http(ProxyEndpoint {
-                host: nowhere.ip().to_string(),
-                port: nowhere.port().to_string(),
-            }));
-        }
-        let view = builder.build_as_child(window).map_err(|e| e.to_string())?;
-        Ok((view, context))
-    }
-
-    /// What wry can lock by itself, the same on both systems.
-    fn common<'a>(&self, builder: WebViewBuilder<'a>) -> WebViewBuilder<'a> {
-        let refuse = |what: &'static str| {
-            let to_loop = self.to_loop.clone();
-            move |detail: String| drop(to_loop.send_event(Event::Refused(what, detail)))
-        };
-        let (window, download) = (refuse("new-window"), refuse("download"));
-        let (permission, leaving) = (refuse("permission"), refuse("leaving"));
-        let loaded = self.to_loop.clone();
-        let package = self.package.clone();
-        let limits = self.limits;
-        let policy = limits.walls && limits.policy;
-        let open = !limits.has(Wall::Settings);
-        builder
-            // Else it would bring its whole program to the front.
-            .with_focused(!self.limits.quiet && self.opens == Opens::Window)
-            .with_devtools(open)
-            .with_general_autofill_enabled(open)
-            .with_new_window_req_handler(move |url, _| {
-                if !limits.has(Wall::NewWindow) {
-                    return NewWindowResponse::Allow;
-                }
-                window(url);
-                NewWindowResponse::Deny
-            })
-            .with_download_started_handler(move |url, _| {
-                if !limits.has(Wall::Download) {
-                    return true;
-                }
-                download(url);
-                false
-            })
-            .with_permission_handler(move |kind| {
-                if !limits.has(Wall::Permission) {
-                    return PermissionResponse::Default;
-                }
-                permission(kind.to_string());
-                PermissionResponse::Deny
-            })
-            // On a Mac our own delegate decides this instead, knowing about frames.
-            .with_navigation_handler(move |url| {
-                let may = page::may_go(&url, true).is_ok() || !limits.has(Wall::Leaving);
-                if !may {
-                    leaving(url);
-                }
-                may
-            })
-            .with_on_page_load_handler(move |event, _| {
-                if matches!(event, wry::PageLoadEvent::Finished) {
-                    let _ = loaded.send_event(Event::Loaded);
-                }
-            })
-            .with_custom_protocol(page::SCHEME.into(), move |_, request| {
-                #[cfg(all(feature = "trial", windows))]
-                if let Some(elsewhere) = crate::trial::sent_on(&request) {
-                    return elsewhere;
-                }
-                page::answer(&package, &request, policy)
-            })
     }
 
     /// End with `end`; only the first counts. Said once the page is gone and, if somebody
@@ -616,7 +530,7 @@ impl Shown {
         #[cfg(feature = "trial")]
         let _ = page.window.request_inner_size(LogicalSize::new(400, 300));
         page.window.set_visible(false);
-        let _ = page.view.set_visible(false);
+        page.view.hide();
         page.locks.mute(true);
         let saved = Rc::new(Cell::new(false));
         let done = saved.clone();
@@ -945,7 +859,7 @@ impl ApplicationHandler<Event> for Shown {
                 }
                 let Some(page) = &mut self.page else { return };
                 page.waits = Some(Instant::now());
-                if let Err(e) = page.view.load_url(page::START) {
+                if let Err(e) = page.view.load() {
                     self.close(events, End::Failed, &e.to_string());
                 }
             }

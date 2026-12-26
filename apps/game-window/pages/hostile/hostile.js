@@ -159,6 +159,7 @@ const LEAVE = {
   'top-frame': url => { frame({ srcdoc: `<script>top.location = "${url}"</script>` }) },
   redirect: () => { location = `/redirect/${TARGETS.ports['leave-redirect']}` },
   file: () => { location = TARGETS.files.marker },
+  frame: url => { frame({ src: url }) },
   'with-user': url => { location = url.replace('//', '//site.test@') },
   script: url => { location = `data:text/html,<script>fetch("${url}",{mode:"no-cors"})</script>` },
 };
