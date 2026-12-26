@@ -123,7 +123,8 @@ pub fn talked(door: Counts, (waiting, on_the_way, let_go): (usize, usize, u64)) 
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
-/// of the question about a page that doesn't answer), `button` (the window's own, to close it)
+/// of the question about a page that doesn't answer), `pressed <script>` (as if somebody had just
+/// pressed something), `screen` (whether the window has all of it), `button` (the window's own, to close it)
 /// or `quit` (as the system's menu does). `talked` is answered by the window itself.
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
@@ -151,9 +152,11 @@ pub fn asked(text: &str, locks: &Locks) {
             "trial windows {}",
             locks::windows_trial::on_screen()
         )),
-        #[cfg(target_os = "macos")]
         "question" => line(&format!("trial question {}", locks.asks_busy())),
-        #[cfg(target_os = "macos")]
+        #[cfg(windows)]
+        "screen" => line(&format!("trial screen {}", locks.has_the_screen())),
+        #[cfg(windows)]
+        "pressed" => locks.pressed(rest),
         "answer" => match rest {
             "wait" => locks.answer(locks::Answer::Wait),
             "close" => locks.answer(locks::Answer::Close),

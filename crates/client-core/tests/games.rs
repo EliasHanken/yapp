@@ -62,6 +62,7 @@ impl Here {
             window: GameWindow {
                 program,
                 data_dir: env.dir.path().join("alice"),
+                web_views: Vec::new(),
             },
             store: ObjectStore::local(objects),
             env,

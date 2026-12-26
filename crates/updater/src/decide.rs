@@ -65,6 +65,12 @@ impl UpdateSource {
         ))
     }
 
+    /// Where games may be played, `<base>/games/word.json`: not signed, as it can only take
+    /// something away (ADR-0021).
+    pub fn games_word_url(&self) -> Url {
+        self.at("games/word.json")
+    }
+
     /// Whether `url` is under this source: the same scheme, host and port, no user name,
     /// and a path under the base path. `url` parses paths the way browsers do, so `..`
     /// and `%2e%2e` segments are already resolved before the prefix is compared, and the

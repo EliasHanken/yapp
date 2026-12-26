@@ -152,6 +152,12 @@ impl UpdateCheck {
         }
     }
 
+    /// What the update host says about web games, as it says it ([`yapp_web_game::held`]).
+    pub(crate) async fn games_word(&self) -> Result<Vec<u8>, CheckError> {
+        let url = self.source.games_word_url();
+        self.get(url, yapp_web_game::held::LONGEST).await
+    }
+
     async fn pair(&self, channel: Channel, platform: Platform) -> Result<Pair, CheckError> {
         let manifest = self
             .get(

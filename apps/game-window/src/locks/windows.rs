@@ -4,6 +4,7 @@
 
 #![allow(unsafe_code)] // Calls into Windows; each block says why it is sound.
 
+use std::cell::{Cell, RefCell};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
@@ -11,10 +12,11 @@ use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
-    LaunchingExternalUriSchemeEventHandler, ProcessFailedEventHandler,
-    ScreenCaptureStartingEventHandler,
+    ContainsFullScreenElementChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
 };
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX,
@@ -23,40 +25,50 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
     TerminateProcess,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_W};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F11, VK_W,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    TranslateMessage,
+    DispatchMessageW, GA_ROOT, GetAncestor, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, QS_ALLINPUT, TranslateMessage,
 };
 #[cfg(feature = "trial")]
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, WPARAM},
-    UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, PostMessageW, WM_CLOSE},
+    Foundation::{LPARAM, WPARAM},
+    UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
 };
 use windows_core::Interface;
 use winit::event_loop::EventLoop;
 use winit::window::Window;
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use yapp_web_game::held::fits;
 use yapp_web_game::link::inside::{PictureId, Place};
 use yapp_web_game::link::{End, StoreId};
+
+use bar::{Bar, Says};
 
 use super::{CLOSING, Posts, TellWindow, patiently, settings};
 use crate::hands::Give;
 use crate::kept::Folder;
 use crate::window::{Event, Limits};
 
-/// The first WebView2 the walls were tried on. An older one may not know them all; it brings
-/// itself up to date, as a browser does.
-const OLDEST_WEBVIEW: u32 = 158;
+mod bar;
 
-/// Whether the WebView2 Runtime is here: part of Windows 11, and of most Windows 10.
-pub fn fits_here() -> Result<(), (End, String)> {
+/// Whether the WebView2 Runtime is here, part of Windows 11 and of most Windows 10, and the
+/// walls have `held` in it.
+pub fn fits_here(held: &[u32]) -> Result<(), (End, String)> {
     let version = wry::webview_version().map_err(|e| (End::NoWebView, e.to_string()))?;
-    let first = version.split('.').next().and_then(|n| n.parse().ok());
-    match first {
-        Some(OLDEST_WEBVIEW..) => Ok(()),
-        _ => Err((End::NoWebView, format!("WebView2 {version} is too old"))),
-    }
+    held_in(&version, held)
+}
+
+fn held_in(version: &str, held: &[u32]) -> Result<(), (End, String)> {
+    fits(version, held).map_err(|end| {
+        let why = match end {
+            End::Untried => "isn't one the walls have held in",
+            _ => "is too old",
+        };
+        (end, format!("WebView2 {version} {why}"))
+    })
 }
 
 pub fn prepare(_limits: Limits) {}
@@ -191,6 +203,12 @@ pub fn dress<'a>(
 
 pub struct Locks {
     view: Rc<WebView>,
+    tell: TellWindow,
+    quiet: bool,
+    /// The bar over the page, while there is one.
+    bar: RefCell<Option<Bar>>,
+    /// The game's window fills the screen.
+    fills: Rc<Cell<bool>>,
 }
 
 impl Locks {
@@ -198,14 +216,24 @@ impl Locks {
     /// No page talks here yet: it has no `yapp`, and web messages stay off.
     pub fn new(
         view: &Rc<WebView>,
-        _limits: Limits,
+        limits: Limits,
+        held: &[u32],
         tell: TellWindow,
         _posted: Posts,
     ) -> Result<Self, String> {
-        let this = Self { view: view.clone() };
+        let this = Self {
+            view: view.clone(),
+            tell: tell.clone(),
+            quiet: limits.quiet,
+            bar: RefCell::default(),
+            fills: Rc::default(),
+        };
+        // Another one than the one looked at first may run: it brings itself up to date.
+        let runs = this.version().map_err(|e| e.to_string())?;
+        held_in(&runs, held).map_err(|(_, why)| why)?;
         this.lock(&tell).map_err(|e| e.to_string())?;
         #[cfg(feature = "trial")]
-        this.say_which().map_err(|e| e.to_string())?;
+        crate::trial::line(&format!("trial web-view {runs}"));
         tell(Event::Locked);
         Ok(this)
     }
@@ -238,23 +266,43 @@ impl Locks {
                 })),
                 &mut token,
             )?;
-            // Ctrl+W closes a window anywhere: the page never gets it.
+            // The page may fill its window by itself. For the screen the window has to.
             let tell = window.clone();
+            web.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |web, _| {
+                    tell(Event::FullScreen(web.is_some_and(|web| page_fills(&web))));
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // Ctrl+W closes a window anywhere, and F11 fills the screen with it or not: the page
+            // never gets them. Escape always ends that. It's heard here and not from the page,
+            // so one that hangs can't keep the screen.
+            let tell = window.clone();
+            let (fills, page) = (self.fills.clone(), web.clone());
             self.view.controller().add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let (mut key, mut kind) = (0, COREWEBVIEW2_KEY_EVENT_KIND::default());
                     args.VirtualKey(&mut key)?;
                     args.KeyEventKind(&mut kind)?;
-                    let held = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
-                    if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                        && held
-                        && key == u32::from(VK_W.0)
-                    {
-                        tell(Event::Leave);
-                        args.SetHandled(true)?;
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                        return Ok(());
                     }
-                    Ok(())
+                    let control = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
+                    match VIRTUAL_KEY(key as u16) {
+                        VK_W if control => tell(Event::Leave),
+                        VK_F11 => tell(Event::FullScreen(!fills.get())),
+                        VK_ESCAPE if fills.get() => {
+                            tell(Event::FullScreen(false));
+                            if page_fills(&page) {
+                                // The browser's own Escape ends the page's part of it.
+                                return Ok(());
+                            }
+                        }
+                        _ => return Ok(()),
+                    }
+                    args.SetHandled(true)
                 })),
                 &mut token,
             )?;
@@ -271,16 +319,27 @@ impl Locks {
     }
 
     /// The web view that runs, and not only the one that is installed.
-    #[cfg(feature = "trial")]
-    fn say_which(&self) -> windows_core::Result<()> {
+    fn version(&self) -> windows_core::Result<String> {
         let mut version = windows_core::PWSTR::null();
         // Safety: a COM call on the thread that made the web view; the text is freed as it's taken.
-        let version = unsafe {
+        unsafe {
             self.view.environment().BrowserVersionString(&mut version)?;
-            webview2_com::take_pwstr(version)
-        };
-        crate::trial::line(&format!("trial web-view {version}"));
-        Ok(())
+            Ok(webview2_com::take_pwstr(version))
+        }
+    }
+
+    /// The game's window.
+    fn frame(&self) -> windows_core::Result<HWND> {
+        let mut inside = HWND::default();
+        // Safety: a COM call on the thread that made the web view, and a question about a window.
+        unsafe {
+            self.view.controller().ParentWindow(&mut inside)?;
+            Ok(GetAncestor(inside, GA_ROOT))
+        }
+    }
+
+    fn page_fills(&self) -> bool {
+        page_fills(&self.view.webview())
     }
 
     pub fn run(&self, script: &str, then: impl Fn(String) + Send + 'static) {
@@ -298,17 +357,119 @@ impl Locks {
     }
 
     pub fn fills_the_screen(&self) -> bool {
-        false
+        self.fills.get()
     }
 
-    pub fn forget_the_screen(&self) {}
+    pub fn forget_the_screen(&self) {
+        self.fills.set(false);
+    }
 
-    /// The question about a page that doesn't answer isn't asked in this window yet: the app
-    /// hears of it, and the keys that close a window work as always.
-    pub fn ask_busy(&self, _asks: bool) {}
+    /// The window fills the screen from now on, or doesn't any more. Whoever sees it is told
+    /// how to leave, as a page that fills the screen can look like anything.
+    pub fn filled(&self, fills: bool) {
+        if self.fills.replace(fills) == fills {
+            return;
+        }
+        if !fills && self.page_fills() {
+            self.run("document.exitFullscreen()", |_| {});
+        }
+        let asks = self.asks();
+        if !asks {
+            self.put_up(fills.then_some(Says::FullScreen));
+        }
+    }
 
+    /// Asks in this window whether to wait for a page that doesn't answer or to close it, or
+    /// takes the question away.
+    pub fn ask_busy(&self, asks: bool) {
+        if asks != self.asks() {
+            self.put_up(asks.then_some(Says::Busy));
+        }
+    }
+
+    fn asks(&self) -> bool {
+        self.bar
+            .borrow()
+            .as_ref()
+            .is_some_and(|bar| bar.says == Says::Busy)
+    }
+
+    fn put_up(&self, says: Option<Says>) {
+        // The old one goes first, and outside of the borrow: Windows calls back meanwhile.
+        drop(self.bar.take());
+        let Some(says) = says else { return };
+        let bar = self
+            .frame()
+            .and_then(|frame| Bar::over(frame, says, self.tell.clone()));
+        match bar {
+            Ok(bar) => *self.bar.borrow_mut() = Some(bar),
+            // The app says it too, and the keys that close a window work as always.
+            Err(e) => eprintln!("yapp-game: no bar over the page: {e}"),
+        }
+    }
+
+    /// Gives the keys to the question, if there is one in this window. Whether it has them.
     pub fn keys_to_the_question(&self) -> bool {
-        false
+        let bar = self.bar.borrow();
+        // The trial's window never takes the keys.
+        bar.as_ref()
+            .is_some_and(|bar| bar.says == Says::Busy && (self.quiet || bar.take_keys()))
+    }
+
+    /// The window has another size.
+    pub fn resized(&self) {
+        if let Some(bar) = self.bar.borrow().as_ref() {
+            bar.place();
+        }
+    }
+
+    /// Whether the question is there and nothing lies over it, for the trial; one of its
+    /// buttons, pressed; whether the window has the whole screen; and a script run as if
+    /// somebody had just pressed something, without which no page may fill the screen.
+    #[cfg(feature = "trial")]
+    pub fn asks_busy(&self) -> bool {
+        let bar = self.bar.borrow();
+        bar.as_ref()
+            .is_some_and(|bar| bar.says == Says::Busy && bar.on_top())
+    }
+
+    #[cfg(feature = "trial")]
+    pub fn answer(&self, answer: super::Answer) {
+        if let Some(bar) = self.bar.borrow().as_ref() {
+            bar.press(answer);
+        }
+    }
+
+    #[cfg(feature = "trial")]
+    pub fn has_the_screen(&self) -> bool {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let Ok(frame) = self.frame() else {
+            return false;
+        };
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut here = RECT::default();
+        // Safety: questions about this thread's own window, with places of ours to write to.
+        unsafe {
+            let on = MonitorFromWindow(frame, MONITOR_DEFAULTTONEAREST);
+            let _ = GetMonitorInfoW(on, &mut screen);
+            let _ = GetWindowRect(frame, &mut here);
+        }
+        here == screen.rcMonitor
+    }
+
+    #[cfg(feature = "trial")]
+    pub fn pressed(&self, script: &str) {
+        self.evaluate(
+            serde_json::json!({ "expression": script, "userGesture": true }),
+            || {},
+        );
     }
 
     /// The window is there as it opened: none was ever out of sight, inside the app.
@@ -318,7 +479,13 @@ impl Locks {
     /// it isn't ended with this program, but closes by itself, and keeps the folder until then.
     pub fn save(&self, then: impl Fn() + 'static) {
         let expression = format!("(async () => {{{}}})()", super::SAVED);
-        let asked = serde_json::json!({ "expression": expression, "awaitPromise": true });
+        self.evaluate(
+            serde_json::json!({ "expression": expression, "awaitPromise": true }),
+            then,
+        );
+    }
+
+    fn evaluate(&self, asked: serde_json::Value, then: impl Fn() + 'static) {
         let arrived = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
             then();
             Ok(())
@@ -383,15 +550,10 @@ impl Locks {
     /// What the button that closes the window sends.
     #[cfg(feature = "trial")]
     pub fn press_close(&self) {
-        let mut window = HWND::default();
-        // Safety: COM calls on the thread that made the web view, and a message to its window.
-        let _ = unsafe {
-            let asked = self.view.controller().ParentWindow(&mut window);
-            asked.and_then(|()| {
-                let window = GetAncestor(window, GA_ROOT);
-                PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))
-            })
-        };
+        let _ = self.frame().and_then(|frame| {
+            // Safety: a message to this thread's own window.
+            unsafe { PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+        });
     }
 
     /// Not a press: whether a press would open the browser's menu.
@@ -412,6 +574,13 @@ impl Locks {
         // The end of loading stands in for it here.
         then();
     }
+}
+
+fn page_fills(web: &ICoreWebView2) -> bool {
+    let mut fills = windows_core::BOOL::default();
+    // Safety: a COM call on the thread that made the web view, with a place of ours.
+    let asked = unsafe { web.ContainsFullScreenElement(&mut fills) };
+    asked.is_ok() && fills.as_bool()
 }
 
 /// Lets the system's own events go on for a moment.

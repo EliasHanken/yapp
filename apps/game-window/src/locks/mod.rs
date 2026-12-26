@@ -20,6 +20,22 @@ pub use windows::*;
 
 pub type TellWindow = Rc<dyn Fn(Event)>;
 
+/// What somebody can answer about a page that doesn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Wait,
+    Close,
+}
+
+impl Answer {
+    pub fn other(self) -> Answer {
+        match self {
+            Answer::Wait => Answer::Close,
+            Answer::Close => Answer::Wait,
+        }
+    }
+}
+
 /// Takes what a page posted through `yapp`: its text, or why there is none to read.
 pub type Posts = Rc<dyn Fn(Result<String, yapp_web_game::link::talk::Refused>)>;
 

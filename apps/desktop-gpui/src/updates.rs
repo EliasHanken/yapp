@@ -418,6 +418,18 @@ impl Updates {
     }
 }
 
+/// How this app asks our update host for anything.
+pub(crate) fn asking(source: UpdateSource, keys: TrustedKeys) -> UpdateCheckConfig {
+    UpdateCheckConfig {
+        source,
+        keys,
+        app_version: Version::parse(env!("CARGO_PKG_VERSION"))
+            .unwrap_or_else(|_| Version::new(0, 0, 0)),
+        timeout: Duration::from_secs(30),
+        extra_root_certs: Vec::new(),
+    }
+}
+
 /// Start the updater for the whole app, on `rt`, keeping its files under `data_dir`.
 /// A build without an update source gets an `Updates` that says so.
 pub(crate) fn start(rt: &crate::job::Jobs, data_dir: &Path, cx: &mut App) {
@@ -458,14 +470,7 @@ pub(crate) fn start(rt: &crate::job::Jobs, data_dir: &Path, cx: &mut App) {
             Updater::start(
                 rt,
                 UpdaterConfig {
-                    check: UpdateCheckConfig {
-                        source,
-                        keys,
-                        app_version: Version::parse(env!("CARGO_PKG_VERSION"))
-                            .unwrap_or_else(|_| Version::new(0, 0, 0)),
-                        timeout: Duration::from_secs(30),
-                        extra_root_certs: Vec::new(),
-                    },
+                    check: asking(source, keys),
                     platform,
                     install: install.clone(),
                     system: Arc::new(system),
