@@ -24,7 +24,7 @@ one's look.
 | **People** | Friends, message requests, profiles, two-step sign-in, passkeys, export and delete your account |
 | **Running a place** | Roles of your own, reports, word filter, slow mode, time-outs, lockdown, bans (also from one channel), a welcome page with rules, events, who can see a channel, sections, a community's own icon, colour, banner and name |
 | **Building on it** | Bots in Rust, TypeScript and Python, the Developer page, webhooks, GitHub cards, a read-only MCP server for your own AI tools, official bots, [panels](plans/2026-12-23-app-panels.md): a page on a tab beside a channel's chat that a bot or a small program of your own keeps, with charts, logs that come live and "Copy for your AI" |
-| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own on a Mac ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, scores for daily word games in the Game night bot |
+| **Games** | Approved [web games](plans/2026-12-24-web-games.md) in a window of their own on a Mac ([ADR-0021](adr/0021-web-games.md)), one line over the chat that says [who plays](plans/2026-12-25-play-together.md), with Play too, the first half of [games that talk to bots](plans/2026-12-25-networked-games.md) (a page can say and hear through YAPP, but no program answers yet), scores for daily word games in the Game night bot |
 | **Around it** | Downloads for Windows, Linux and Mac, signed updates, crash reports if you say yes, a public server with nightly backups, a [showcase](../scripts/showcase.sh) that starts a made-up world on your own computer, with bots to copy |
 
 **Released:** app 0.0.8 ([what's in it](../apps/desktop-gpui/assets/whats-new/0.0.8.md)) and server 0.0.9, both on
@@ -57,7 +57,7 @@ Only what had been started. The rest is in the small release after it.
 
 | Epic | What people get | Plan |
 |---|---|---|
-| [#769](https://github.com/EliasHanken/yapp/issues/769) | **The call stage**: terminals as tiles and one sign that you share (both on `main`), one big tile with the chat beside it ([#736](https://github.com/EliasHanken/yapp/issues/736)), and tiles you arrange ([#738](https://github.com/EliasHanken/yapp/issues/738)) | [The call stage](plans/2026-12-25-call-stage.md) |
+| [#769](https://github.com/EliasHanken/yapp/issues/769) | **The call stage**: terminals as tiles, one sign that you share, one big tile with the chat beside it ([#736](https://github.com/EliasHanken/yapp/issues/736)), and tiles you arrange ([#738](https://github.com/EliasHanken/yapp/issues/738)) | [The call stage](plans/2026-12-25-call-stage.md) |
 | [#765](https://github.com/EliasHanken/yapp/issues/765) | **Listen together**: the sound of one app on a Mac, for whoever presses Listen ([#714](https://github.com/EliasHanken/yapp/issues/714)). What's shared gets quieter while people talk. You also see who's watching a screen ([#717](https://github.com/EliasHanken/yapp/issues/717)) and who listens ([#716](https://github.com/EliasHanken/yapp/issues/716)) | [Listen together](plans/2026-12-26-listen-together.md) |
 
 ### After 0.0.9: a small release for calls
@@ -78,16 +78,16 @@ Only what had been started. The rest is in the small release after it.
 | [#804](https://github.com/EliasHanken/yapp/issues/804), [#709](https://github.com/EliasHanken/yapp/issues/709) | **Games inside YAPP**, with the chat beside them, on Mac and Windows | [Play together](plans/2026-12-25-play-together.md) |
 | [#697](https://github.com/EliasHanken/yapp/issues/697), [#698](https://github.com/EliasHanken/yapp/issues/698), [#699](https://github.com/EliasHanken/yapp/issues/699), [#703](https://github.com/EliasHanken/yapp/issues/703) | **Games that talk to their program and to each other**: a table on our server, one question before a game knows your name, and Pong for two | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#791](https://github.com/EliasHanken/yapp/issues/791) | **Made by YAPP**: a shelf with a few bots of our own, none of them on until somebody adds it | In the issue |
-| [#723](https://github.com/EliasHanken/yapp/issues/723) | **"Needs your yes"**, the first card: a bot asks, a person says Yes or No, and a yes counts once. The rest of [#767](https://github.com/EliasHanken/yapp/issues/767) comes in 0.0.11 | [The card](plans/2026-12-26-needs-your-yes.md) |
+| [#767](https://github.com/EliasHanken/yapp/issues/767) | **"Needs your yes"**, the first card: a bot asks, a person says Yes or No, and a yes counts once ([#723](https://github.com/EliasHanken/yapp/issues/723)). The rest of its cards follow in 0.0.11 | [The card](plans/2026-12-26-needs-your-yes.md) |
 
 ### 0.0.11: the music bot and more games
 
-| Epic | What people get | Plan |
+| | What people get | Plan |
 |---|---|---|
 | [#770](https://github.com/EliasHanken/yapp/issues/770) | **Bots that can speak in voice rooms**, and never listen: music from files, radio, game sounds, spoken notices | The design is its first task ([#740](https://github.com/EliasHanken/yapp/issues/740)) |
 | [#764](https://github.com/EliasHanken/yapp/issues/764) | **Friends in the same game world**, the rest of it: make a game with your AI, keep its program on your own computer, Unity and Godot, full screen, and [Linux](https://github.com/EliasHanken/yapp/issues/792) | [Networked games](plans/2026-12-25-networked-games.md) |
 | [#768](https://github.com/EliasHanken/yapp/issues/768) | **Arcade**, the showcase's fifth place, in three steps: today's games with scores and Game night; made-up players at the tables; a bot that suggests moderation while a person says yes | In the epic |
-| [#767](https://github.com/EliasHanken/yapp/issues/767) | **The rest of "needs your yes"**: hear about it ([#724](https://github.com/EliasHanken/yapp/issues/724)), ask from your own panel ([#725](https://github.com/EliasHanken/yapp/issues/725)), choose who may answer ([#726](https://github.com/EliasHanken/yapp/issues/726)), and what happened ([#727](https://github.com/EliasHanken/yapp/issues/727)) | [The card](plans/2026-12-26-needs-your-yes.md) |
+| [#724](https://github.com/EliasHanken/yapp/issues/724), [#725](https://github.com/EliasHanken/yapp/issues/725), [#726](https://github.com/EliasHanken/yapp/issues/726), [#727](https://github.com/EliasHanken/yapp/issues/727) | **The rest of "needs your yes"**: hear about it, ask from your own panel, choose who may answer, and what happened | [The card](plans/2026-12-26-needs-your-yes.md) |
 
 Also **a bot can suggest moderation** ([#732](https://github.com/EliasHanken/yapp/issues/732)), and a person says yes. It builds on the card.
 
