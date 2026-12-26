@@ -370,6 +370,11 @@ async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
 /// While publishing, the SDK holds reconnects off until the server answered, and lets them
 /// go first then. So a reconnect asked for meanwhile always comes in between. Once it's over,
 /// the publishing waits for `first`.
+///
+/// It's the same track again, which the server answers for only once it has seen the one
+/// before go. The SDK says so from a task of its own, and not while a reconnect waits: on a
+/// busy machine that got in line first, and all three waited for each other until the SDK
+/// gave the publishing up. So the server has seen it go before any of this begins.
 async fn publish_across_a_reconnect(
     you: &Placed,
     first: impl Future<Output = ()>,
@@ -378,6 +383,7 @@ async fn publish_across_a_reconnect(
     for sid in you.sids(TrackSource::Microphone) {
         take_out(&me, &sid).await;
     }
+    you.no_microphone_is_carried().await;
     let track = LocalTrack::Audio(you.call.microphone.track());
     let mut publishing = pin!(me.publish_track(track, microphone_publish_options()));
     tokio::select! {
