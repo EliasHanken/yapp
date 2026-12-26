@@ -194,6 +194,22 @@ libwebrtc calls the same functions from another file, so they can't be private t
 Linux renames only BoringSSL's and FFmpeg's functions, and Windows none. The proof is
 CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there.
 
+## livekit 0.13.0 (LiveKit's Rust SDK, the crate itself)
+
+- **Upstream**: as webrtc-sys and libwebrtc above: the same repository and commit
+  (`livekit/`), Apache-2.0. The licence's text is the repository's; the crate has none.
+- **Used through** `[patch.crates-io]` in the root `Cargo.toml`.
+- **Why a copy**: a fix that nothing outside the crate can make.
+- **What we changed** in `src/rtc_engine/rtc_session.rs`: a negotiation that ends says "at
+  rest" and "not running" in one step (`NegotiationQueue::rest`), and one that's asked for
+  is always marked under the same lock. Upstream does each in two steps. A negotiation asked
+  for in between was marked for a retry that nobody made, and every later one was taken to
+  be covered by it: whoever came after that wasn't heard or seen, and what you began to send
+  didn't get out, until a new connection. `crates/media-livekit/tests/negotiation.rs`. Not
+  offered yet.
+- `Cargo.toml`: upstream's own warnings allowed.
+- **Updating**: with the two above, step by step. Drop the copy once a release has the fix.
+
 ## deep_filter (libDF, DeepFilterNet's Rust library)
 
 - **Upstream**: [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet),
