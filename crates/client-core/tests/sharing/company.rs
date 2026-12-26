@@ -175,6 +175,15 @@ async fn after_a_restart_nobody_named_isnt_nobody_watching(pool: PgPool) {
     let named = |c: &ClientHandle| c.share_watchers(a).as_deref() == Some(&[b]);
     let back = || async { named(&call.alice) && named(&carol) };
     assert!(eventually(BACK, back).await, "{}", call.bob.voice_debug());
+
+    // Everyone had their time, and the app hears that it's over.
+    let mut events = call.alice.events();
+    let over = async {
+        while call.alice.watchers_coming_back() {
+            while !matches!(events.recv().await, Ok(ClientEvent::VoiceChanged)) {}
+        }
+    };
+    tokio::time::timeout(BACK, over).await.expect("told");
 }
 
 /// What was closed while the server couldn't be told is told once it can.

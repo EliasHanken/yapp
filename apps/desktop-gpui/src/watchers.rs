@@ -209,8 +209,6 @@ pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme)
         .absolute()
         .left(Theme::space(2))
         .bottom(px(up))
-        // The room its words have before they go on to another line.
-        .w(px(WIDEST))
         .child(WordsByKeys {
             words: words.into(),
             theme: *t,
