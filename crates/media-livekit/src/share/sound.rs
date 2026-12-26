@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use livekit::prelude::*;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
@@ -314,14 +315,19 @@ impl Playing {
             was: 0.0,
         }
     }
+
+    /// The frame played `now`.
+    pub(crate) fn play(&mut self, now: Instant, num_channels: usize, samples: &mut [i16]) {
+        let volume = f32::from(self.at.load(Ordering::Relaxed)) / 100.0;
+        let to = volume * self.quieter.next(now, samples);
+        let from = std::mem::replace(&mut self.was, to);
+        scale(samples, num_channels.max(1), from, to);
+    }
 }
 
 impl PlayoutProcessor for Playing {
     fn process(&mut self, _sample_rate_hz: i32, num_channels: usize, samples: &mut [i16]) {
-        let volume = f32::from(self.at.load(Ordering::Relaxed)) / 100.0;
-        let to = volume * self.quieter.next(samples);
-        let from = std::mem::replace(&mut self.was, to);
-        scale(samples, num_channels.max(1), from, to);
+        self.play(Instant::now(), num_channels, samples);
     }
 }
 

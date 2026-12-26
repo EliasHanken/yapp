@@ -21,6 +21,7 @@ struct Listener {
     voices: EvenVoices,
     volume: Arc<AtomicU8>,
     share: Playing,
+    now: Instant,
 }
 
 impl Listener {
@@ -34,6 +35,7 @@ impl Listener {
             voices,
             volume,
             share,
+            now: Instant::now(),
         };
         // Past the first frame, which fades in.
         listener.hears(&mut [], 1);
@@ -50,6 +52,16 @@ impl Listener {
         self.hears_a_share(talking, &vec![LEVEL; frames * FRAME])
     }
 
+    /// Hears no share for `frames` frames, while `voice` says `said`.
+    fn hears_no_share(&mut self, voice: &mut Voice, said: &[i16], frames: usize) {
+        for n in 0..frames {
+            let frame = said.get(n * FRAME..(n + 1) * FRAME);
+            let mut frame = frame.map_or(vec![0; FRAME], <[i16]>::to_vec);
+            voice.process(RATE as i32, 1, &mut frame);
+            self.now += FRAME_TIME;
+        }
+    }
+
     /// The same, of a share that sends `sent`.
     fn hears_a_share(&mut self, talking: &mut [(&mut Voice, &[i16])], sent: &[i16]) -> Vec<i16> {
         let mut played = Vec::new();
@@ -61,7 +73,8 @@ impl Listener {
                 voice.process(RATE as i32, 1, &mut frame);
             }
             let mut both: Vec<i16> = share.iter().flat_map(|s| [*s, *s]).collect();
-            self.share.process(RATE as i32, 2, &mut both);
+            self.now += FRAME_TIME;
+            self.share.play(self.now, 2, &mut both);
             assert!(both.chunks(2).all(|s| s[0] == s[1]), "left and right alike");
             played.extend(both.iter().step_by(2));
         }
@@ -70,6 +83,7 @@ impl Listener {
 }
 
 const SECOND: usize = 100;
+const FRAME_TIME: Duration = Duration::from_millis(10);
 
 fn seconds(samples: usize) -> f64 {
     samples as f64 / RATE as f64
@@ -411,13 +425,50 @@ fn a_share_thats_over_makes_nobody_harder_to_hear() {
     let mut ada = you.voice("ada", 100);
     let said = [quiet(3 * SECOND), speech(3, -32.0, 1.0)].concat();
     let level = [LEVEL; FRAME];
-    let mut least = 1.0_f32;
+    let (mut least, mut now) = (1.0_f32, you.now);
     for frame in said.chunks(FRAME) {
+        now += FRAME_TIME;
         ada.process(RATE as i32, 1, &mut frame.to_vec());
-        least = least.min(bos.next(&level));
+        least = least.min(bos.next(now, &level));
     }
     assert!(
         (f64::from(least) - DOWN_TO / f64::from(LEVEL)).abs() < 0.01,
         "{least}"
     );
+}
+
+#[test]
+fn a_share_that_comes_back_isnt_turned_down_for_what_was_said_meanwhile() {
+    let mut you = Listener::of("ada", 100);
+    let mut bo = you.voice("bo", 100);
+    let said = speech(2, -22.0, 1.0);
+    let down = you.hears(&mut [(&mut bo, &said)], 2 * SECOND);
+    let to = *down.last().unwrap();
+    assert!((f64::from(to) - DOWN_TO).abs() < 5.0, "he talks: {to}");
+
+    // It's closed while he goes on, and opened again long after.
+    you.hears_no_share(&mut bo, &said, 10 * SECOND);
+    let back = you.hears(&mut [], 4 * SECOND);
+    // Past the first frame, which fades in.
+    let least = back[FRAME..].iter().min();
+    assert_eq!(least, Some(&LEVEL), "nobody has talked for 8 s");
+
+    // A short break in its frames while he talks doesn't bring it up.
+    you.hears(&mut [(&mut bo, &said)], 2 * SECOND);
+    you.hears_no_share(&mut bo, &said, 10);
+    let on = *you.hears(&mut [], 1).last().unwrap();
+    assert!((f64::from(on) - DOWN_TO).abs() < 5.0, "{on}");
+}
+
+#[test]
+fn nothing_listens_for_a_voice_while_no_share_is_heard() {
+    let mut you = Listener::of("ada", 100);
+    let mut talk = you.voices.quieter().talk("bo");
+    assert!(!talk.is_wanted(), "none has come since he's here");
+    you.hears(&mut [], 1);
+    assert!(talk.is_wanted());
+    let goes_on = (0..10 * SECOND).filter(|_| talk.is_wanted()).count();
+    assert!(goes_on <= SECOND, "the share is closed: {goes_on} frames");
+    you.hears(&mut [], 1);
+    assert!(talk.is_wanted(), "and open again");
 }
