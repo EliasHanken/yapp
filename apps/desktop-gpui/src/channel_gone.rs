@@ -31,7 +31,7 @@ const CALL_JUST_ENDED: Duration = Duration::from_secs(10);
 
 /// How long the notice stays when it says what you hadn't sent: there's more to read, and
 /// it's nowhere else.
-const UNSENT_SHOWN_FOR: Duration = Duration::from_secs(12);
+pub(crate) const UNSENT_SHOWN_FOR: Duration = Duration::from_secs(12);
 
 /// What went, as far as this app can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]

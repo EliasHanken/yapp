@@ -210,10 +210,12 @@ impl Shell {
     }
 
     /// Whether Escape can close `layer`: it's open, and nothing you were writing in a chat
-    /// you can't see now.
+    /// you can't see now, nor an edit scrolled out of sight.
     fn closes(&self, layer: Layer, cx: &gpui::App) -> bool {
         let written = layer == Layer::Edit || (layer.in_composer() && layer != Layer::Recording);
-        self.is_open(layer, cx) && !(written && self.chat_unseen())
+        let unseen =
+            (written && self.chat_unseen()) || (layer == Layer::Edit && !self.edit_may_go(cx));
+        self.is_open(layer, cx) && !unseen
     }
 
     /// Escape away from the composer (on a message list): close the topmost open thing
@@ -232,9 +234,14 @@ impl Shell {
 
     /// Close the topmost open thing. Returns whether there was one.
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(layer) = topmost(|l| self.closes(l, cx)) else {
+        let Some(mut layer) = topmost(|l| self.closes(l, cx)) else {
             return false;
         };
+        // You write in the message box, not in the edit: what's there goes first.
+        if layer == Layer::Edit && self.editing.as_ref().is_some_and(|e| !e.typing_here) {
+            let in_the_box = topmost(|l| l.in_composer() && self.closes(l, cx));
+            layer = in_the_box.unwrap_or(layer);
+        }
         self.close(layer, window, cx);
         true
     }

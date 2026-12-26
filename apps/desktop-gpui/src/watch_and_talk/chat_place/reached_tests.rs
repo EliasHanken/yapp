@@ -86,7 +86,7 @@ fn whats_fetched_reads_nothing_you_havent_seen(cx: &mut TestAppContext) {
 }
 
 /// Ann's message's thread is open with "Yes" in its box; it has the chat's place.
-fn in_a_thread(o: &mut Opened<'_>) {
+pub(super) fn in_a_thread(o: &mut Opened<'_>) {
     o.shell(|s, window, cx| {
         let root = anns(s);
         s.open_thread(&root, window, cx);
@@ -183,7 +183,7 @@ fn what_arrives_late_closes_no_thread(cx: &mut TestAppContext) {
 }
 
 /// Your reply in Ann's message's thread, which is open.
-fn your_reply(o: &mut Opened<'_>) -> MessageView {
+pub(super) fn your_reply(o: &mut Opened<'_>) -> MessageView {
     let [lounge, _] = rooms(o);
     let (root, me) = o.shell(|s, _, _| (anns(s).id, s.client.user_id()));
     let you = UserDto {
@@ -204,11 +204,11 @@ fn your_reply(o: &mut Opened<'_>) -> MessageView {
 }
 
 /// What the edit under way says, if there is one.
-fn edited(o: &mut Opened<'_>) -> Option<String> {
+pub(super) fn edited(o: &mut Opened<'_>) -> Option<String> {
     o.shell(|s, _, cx| Some(s.editing.as_ref()?.input.read(cx).text().to_owned()))
 }
 
-fn edit(o: &mut Opened<'_>, pane: ComposeTarget, row: &MessageView, to: &str) {
+pub(super) fn edit(o: &mut Opened<'_>, pane: ComposeTarget, row: &MessageView, to: &str) {
     o.shell(|s, window, cx| {
         s.start_edit(pane, row, window, cx);
         let input = s.editing.as_ref().expect("editing").input.clone();

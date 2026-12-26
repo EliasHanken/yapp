@@ -623,6 +623,11 @@ impl TextInput {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn drawn_in(&self) -> (Hsla, Option<RichColors>) {
+        (self.colors.text, self.formatting)
+    }
+
     /// New colours for the formatting (the theme changed); nothing for a plain input.
     pub fn set_formatting(&mut self, colors: RichColors, cx: &mut Context<Self>) {
         if self.formatting.is_some() {

@@ -1565,7 +1565,7 @@ impl Shell {
                 self.list_error = Some(format!("Could not open this channel: {e}"));
             }
         }
-        self.return_to_edit(Timeline::Channel(channel));
+        self.return_to_edit(Timeline::Channel(channel), cx);
         self.open_forum(channel, cx);
         self.typing_changed(channel, cx);
         self.load_pinned(channel, cx);
@@ -3556,6 +3556,9 @@ impl Render for Shell {
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
+        if let Some(edit) = &self.editing {
+            edit.seen.set(false);
+        }
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())

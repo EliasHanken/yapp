@@ -286,7 +286,7 @@ impl Shell {
                 ));
         }
         self.restore_thread_draft(cx);
-        self.return_to_edit(timeline);
+        self.return_to_edit(timeline, cx);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
         // Opening it reads what's held; what the fetch brings is read as it arrives.

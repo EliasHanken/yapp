@@ -4,15 +4,19 @@
 //! be removed and the GIF swapped, removed or added (`edit_gif.rs`). Delete asks first,
 //! in the confirm dialog.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Role, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 use yapp_protocol::http::GifChange;
 
+use crate::channel_gone::UNSENT_SHOWN_FOR;
 use crate::composer::ComposeTarget;
 use crate::confirm::Confirmation;
 use crate::emoji_picker::EmojiTarget;
@@ -25,6 +29,7 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
+use crate::unsent::excerpt;
 
 /// A message being edited in place.
 pub struct Editing {
@@ -49,6 +54,8 @@ pub struct Editing {
     /// Whether the edit box, not the composer, is where you were last typing: the
     /// composer's emoji button then writes here.
     pub typing_here: bool,
+    /// Whether any of the box was on screen in the last draw: its message may be scrolled away.
+    pub(crate) seen: Rc<Cell<bool>>,
     _subs: [Subscription; 4],
 }
 
@@ -84,6 +91,8 @@ impl Shell {
         };
         // The toolbar that started this goes away with no "pointer left" to clear it.
         self.over_toolbar = None;
+        // One at a time: the one you had open waits, or goes on here if it's this message's.
+        self.leave_edit(cx);
         if let Some(at) = self.edits_left.iter().position(|e| e.message == message) {
             let edit = self.edits_left.remove(at);
             window.focus(&edit.input.focus_handle(cx), cx);
@@ -134,6 +143,7 @@ impl Shell {
             error: None,
             saving: false,
             typing_here: true,
+            seen: Rc::default(),
             _subs: subs,
         });
         cx.notify();
@@ -173,19 +183,48 @@ impl Shell {
         self.edits_left.extend(edit);
     }
 
-    /// `place` is open: the edit you left there goes on, unless you're editing something else.
-    /// The composer keeps the keyboard.
-    pub(crate) fn return_to_edit(&mut self, place: Timeline) {
+    /// `place` is open: the edit you left there last goes on, unless you're editing something
+    /// else. The composer keeps the keyboard.
+    pub(crate) fn return_to_edit(&mut self, place: Timeline, cx: &mut Context<Self>) {
+        self.drop_edits_of_deleted(place, cx);
         if self.editing.is_some() {
             return;
         }
-        if let Some(at) = self.edits_left.iter().position(|e| e.place == place) {
+        // One whose message isn't held here now would be nowhere to be seen.
+        let held = |e: &Editing| matches!(self.client.message(e.message), Ok(Some(_)));
+        let mut left = self.edits_left.iter();
+        if let Some(at) = left.rposition(|e| e.place == place && held(e)) {
             let edit = self.edits_left.remove(at);
             self.editing = Some(Editing {
                 typing_here: false,
                 ..edit
             });
         }
+    }
+
+    /// The edits left in `place` whose messages were deleted meanwhile go, saying what you
+    /// had written.
+    fn drop_edits_of_deleted(&mut self, place: Timeline, cx: &mut Context<Self>) {
+        let there = self.edits_left.iter().filter(|e| e.place == place);
+        let there: Vec<MessageId> = there.map(|e| e.message).collect();
+        let deleted = self.client.deleted_among(&there).unwrap_or_default();
+        let gone = (self.edits_left).extract_if(.., |e| deleted.contains(&e.message));
+        let wrote = gone.filter_map(|e| {
+            let text = e.input.read(cx).text();
+            (*text != e.was && !text.trim().is_empty()).then(|| excerpt(text))
+        });
+        let wrote = wrote.collect::<Vec<_>>().join("”, “");
+        if !wrote.is_empty() {
+            let line =
+                format!("The message you were editing was deleted. You had written: “{wrote}”");
+            self.show_toast_for(line, None, Some(UNSENT_SHOWN_FOR), cx);
+        }
+    }
+
+    /// Whether Escape may throw the edit away: nothing in it is lost, or you see it.
+    pub(crate) fn edit_may_go(&self, cx: &App) -> bool {
+        let edit = self.editing.as_ref();
+        edit.is_none_or(|edit| edit.seen.get() || !edit.has_changes(cx))
     }
 
     /// Mark one of the edited message's files for removal, or bring it back.
@@ -293,7 +332,17 @@ impl Shell {
                 )
                 .into_any_element()
         };
+        let seen = editing.seen.clone();
+        let look = canvas(
+            move |bounds, window, _| {
+                let shown = window.content_mask().bounds.intersects(&bounds);
+                seen.set(seen.get() || shown);
+            },
+            |_, _, _, _| {},
+        );
         div()
+            .relative()
+            .child(look.absolute().inset_0())
             // A click on a row focuses the message list; inside the edit it must not.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .pt(px(2.0))
