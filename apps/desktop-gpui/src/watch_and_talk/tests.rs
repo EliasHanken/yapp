@@ -1,8 +1,10 @@
 //! A share made large, with the chat beside it.
 
-use gpui::{TestAppContext, px, size};
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, px, size,
+};
 use yapp_client_core::HeldBack;
-use yapp_client_core::call::CallState;
+use yapp_client_core::call::{CallState, ScreenShare};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
@@ -254,4 +256,143 @@ fn the_picture_is_always_larger_than_the_chat() {
     assert_eq!(chat(428.0, false), Chat::LastMessage, "a 720 point window");
     assert!(matches!(chat(908.0, false), Chat::Beside(_)));
     assert_eq!(chat(908.0, true), Chat::Away);
+}
+
+/// The buttons at the top of the window: of what you share and what ended, and of a picture
+/// that is large with the rest around it.
+const BARS: [&str; 4] = [
+    "sharing-sound",
+    "sharing-stop",
+    "terminal-stop",
+    "camera-note-close",
+];
+const LARGE: [&str; 3] = ["only-picture", "share-shrink", "share-close"];
+
+/// Nothing that floats lies on a button at the top: with your share, your terminal and a
+/// note about your camera all at once and none, the picture alone and not, in a window of
+/// any size, and all of it in sight.
+#[gpui::test]
+fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
+    use yapp_client_core::call::{ShareStarted, ShareTarget, SoundOf, YourCamera, YourTerminal};
+    use yapp_client_core::{ClientEvent, IncomingCall};
+
+    let mut o = watching(cx, 1200.0);
+    for (yours, alone) in [(false, true), (true, true), (true, false), (false, false)] {
+        o.shell(|s, _, cx| {
+            let (room, ada) = (s.channel.expect("lounge"), s.enlarged_share);
+            let seats = s.client.voice_in(room);
+            s.client.pretend_in_call(room, seats, YourCamera::Off);
+            if yours {
+                let started = ShareStarted {
+                    sound: Some(SoundOf::App(Some("Films".into()))),
+                    ..ShareStarted::default()
+                };
+                (s.client).pretend_sharing(ShareTarget::Window(7), started);
+                let on = YourTerminal::On { watchers: vec![] };
+                s.client.pretend_your_terminal(on);
+                s.your_camera.note = Some("Your camera stopped".to_owned());
+            } else {
+                s.client.pretend_share(ScreenShare::Off);
+                s.client.pretend_your_terminal(YourTerminal::Off);
+                s.your_camera.note = None;
+            }
+            s.on_event(Some(ClientEvent::ShareChanged), cx);
+            s.enlarged_share = ada;
+            s.only_picture = alone;
+            s.client.pretend_rings(vec![IncomingCall {
+                channel: ChannelId::new(),
+                from: ada.expect("whose it is"),
+                since: time::OffsetDateTime::now_utc(),
+            }]);
+            let wide = "Something happened that takes a good many words to tell all about";
+            s.show_toast(wide, None, cx);
+            cx.notify();
+        });
+        for (width, height) in [(1440.0, 900.0), (900.0, 600.0), (560.0, 400.0)] {
+            o.cx.simulate_resize(size(px(width), px(height)));
+            o.cx.run_until_parked();
+            assert_eq!(o.shell(|s, _, _| s.picture_alone()), alone, "{width} wide");
+            let mut at = |name| Some((name, o.cx.debug_bounds(name)?));
+            let way_back = alone.then_some("everything-back");
+            let floating: Vec<_> = (way_back.into_iter().chain(["ring-card", "toast"]))
+                .filter_map(&mut at)
+                .collect();
+            assert_eq!(floating.len(), 2 + usize::from(alone), "{floating:?}");
+            let bars = BARS.iter().filter(|_| yours);
+            let large = LARGE.iter().filter(|_| !alone);
+            let expected: Vec<_> = bars.chain(large).copied().collect();
+            let under: Vec<_> = expected.iter().copied().filter_map(&mut at).collect();
+            assert_eq!(under.len(), expected.len(), "{under:?} of {expected:?}");
+            // Where there is no room for all of it, what must be free is what ends a share.
+            let must = |name: &str| height >= 600.0 || name.ends_with("-stop");
+            let under: Vec<_> = under.into_iter().filter(|(name, _)| must(name)).collect();
+            let window = size(px(width), px(height));
+            for (name, b) in floating.iter().chain(&under) {
+                let inside = b.right() <= window.width && b.bottom() <= window.height;
+                assert!(inside, "{name} is out of sight, {width} wide: {b:?}");
+            }
+            for (over, a) in &floating {
+                for (button, b) in &under {
+                    let apart = !a.intersects(b);
+                    assert!(apart, "{over} on {button}, {width} wide: {a:?} {b:?}");
+                }
+            }
+            if alone {
+                let covered = floating[0].1.intersects(&floating[1].1);
+                assert!(!covered, "the way back stays in sight, {width} wide");
+            }
+        }
+    }
+}
+
+/// The `nth` press of the left button at `at`, and up again.
+fn press(o: &mut Opened<'_>, at: Point<Pixels>, nth: usize) {
+    o.cx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: nth,
+        first_mouse: false,
+    });
+    o.cx.simulate_event(MouseUpEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: nth,
+    });
+    o.cx.run_until_parked();
+}
+
+/// As Escape does: first the rest of the window comes back, then the picture shrinks.
+#[gpui::test]
+fn a_double_click_on_a_large_picture_goes_back(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.cx.simulate_keystrokes("cmd-shift-f");
+    let twice = |o: &mut Opened<'_>| {
+        let at = o.cx.debug_bounds("large-picture").expect("large").center();
+        press(o, at, 1);
+        press(o, at, 2);
+    };
+    let at = o.cx.debug_bounds("large-picture").expect("large").center();
+    press(&mut o, at, 1);
+    assert!(o.shell(|s, _, _| s.picture_alone()), "once is nothing");
+    twice(&mut o);
+    assert!(!o.shell(|s, _, _| s.picture_alone()));
+    assert!(o.shell(|s, _, _| s.watching_large()), "still large");
+    twice(&mut o);
+    assert!(!o.shell(|s, _, _| s.watching_large()));
+}
+
+/// The first press makes it large, and the second lands on the large picture: that isn't a
+/// double-click on it.
+#[gpui::test]
+fn a_double_click_on_a_tile_makes_it_large_and_leaves_it_so(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.shell(|s, _, cx| s.close_large(cx));
+    o.cx.run_until_parked();
+    let at = o.cx.debug_bounds("share-tile").expect("a tile").center();
+    press(&mut o, at, 1);
+    assert!(o.shell(|s, _, _| s.watching_large()));
+    press(&mut o, at, 2);
+    assert!(o.shell(|s, _, _| s.watching_large()), "it stays");
 }

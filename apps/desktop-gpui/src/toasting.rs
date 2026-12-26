@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, px,
+    SharedString, Styled as _, Window, div,
 };
 
 use crate::escape::Layer;
@@ -70,16 +70,15 @@ impl Shell {
         let (text, undoable) = self.toasts.showing()?;
         let on_undo = undoable
             .then(|| cx.listener(|this: &mut Self, _, window, cx| this.undo_toast(window, cx)));
+        let toast = div()
+            .flex()
+            .justify_center()
+            .debug_selector(|| "toast-place".into())
+            .child(toast::toast(text, on_undo, &self.theme));
         Some(
-            div()
-                .absolute()
+            self.floats_under_bars(self.theme.layout.header_height + UNDER_HEADER, toast)
                 .left_0()
                 .right_0()
-                .top(px(self.theme.layout.header_height + UNDER_HEADER))
-                .flex()
-                .justify_center()
-                .debug_selector(|| "toast-place".into())
-                .child(toast::toast(text, on_undo, &self.theme))
                 .into_any_element(),
         )
     }

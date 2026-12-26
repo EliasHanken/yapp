@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Pixels, Point, Render, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
-    size, uniform_list,
+    IntoElement, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Point, Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    Task, UniformListScrollHandle, Window, actions, canvas, div, point,
+    prelude::FluentBuilder as _, px, size, uniform_list,
 };
 use yapp_client_core::ClientHandle;
 use yapp_client_core::call::TerminalWatch;
@@ -62,6 +62,8 @@ pub(crate) enum Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalScreenEvent {
     Back,
+    /// The screen itself was pressed, this many times in a row.
+    Pressed(usize),
     /// Leave only the terminal in the window, or bring the rest back.
     OnlyScreen,
     /// Stop watching it, or hide your own from yourself.
@@ -541,6 +543,12 @@ impl TerminalScreen {
                     div()
                         .id("terminal-screen")
                         .role(Role::Terminal)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, press: &MouseDownEvent, _, cx| {
+                                cx.emit(TerminalScreenEvent::Pressed(press.click_count))
+                            }),
+                        )
                         .aria_label(SharedString::from(title))
                         .track_focus(&self.focus)
                         .key_context(KEY_CONTEXT)

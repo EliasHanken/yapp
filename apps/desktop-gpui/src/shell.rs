@@ -297,6 +297,10 @@ pub struct Shell {
     pub(crate) stage_look: crate::stage::Standing,
     /// The menu of a share's or a terminal's tile, small or large.
     pub(crate) tile_menu: crate::stage::TileMenu,
+    /// The presses on what fills the main area.
+    pub(crate) large_press: crate::watch_and_talk::Presses,
+    /// Where the bars at the top of the main area ended when last drawn.
+    pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -725,6 +729,8 @@ impl Shell {
             aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
+            large_press: Default::default(),
+            bars_end: Rc::default(),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -3671,6 +3677,13 @@ impl Render for Shell {
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
+                let bars = (your_terminal.into_iter())
+                    .chain(ended_unseen)
+                    .chain(sharing_bar)
+                    .chain(camera_note)
+                    .chain(effect_note)
+                    .chain(listening_line)
+                    .collect();
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
@@ -3792,12 +3805,7 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .children(your_terminal)
-                            .children(ended_unseen)
-                            .children(sharing_bar)
-                            .children(camera_note)
-                            .children(effect_note)
-                            .children(listening_line)
+                            .child(self.render_bars(bars, cx))
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
@@ -3823,11 +3831,16 @@ impl Render for Shell {
                                         .children(self.render_back_bar(cx))
                                         .child(gone)
                                 } else if let Some(large) = enlarged {
-                                    d.children((!alone).then_some(header))
+                                    let d = d
+                                        .children((!alone).then_some(header))
                                         .children(banner)
-                                        .children(catch_up)
-                                        .child(large)
-                                        .children(under_picture)
+                                        .children(catch_up);
+                                    match alone {
+                                        true => {
+                                            d.child(self.render_picture_alone(large, under_picture))
+                                        }
+                                        false => d.child(large).children(under_picture),
+                                    }
                                 } else {
                                     d.child(header)
                                         .children(panel_tabs)

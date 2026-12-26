@@ -14,8 +14,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
@@ -354,6 +355,7 @@ impl Shell {
     /// Fill the main area with `user`'s share (`None`: back to the stage).
     pub(crate) fn enlarge_share(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_share = user;
+        self.large_press = Default::default();
         // One thing fills the main area at a time.
         if user.is_some() {
             self.enlarged_camera = None;
@@ -418,11 +420,11 @@ impl Shell {
         };
         let button = |action, cx: &mut Context<Self>| {
             let (glyph, label) = named(action);
-            let button =
-                IconButton::new(SharedString::from(format!("large-{label}")), glyph, label);
             let button = match action {
-                TileAction::StopSharing => button.tint(c.danger),
-                _ => button,
+                TileAction::StopSharing => {
+                    IconButton::new("share-stop", glyph, label).tint(c.danger)
+                }
+                _ => IconButton::new("share-close", glyph, label),
             };
             button
                 .build(&t)
@@ -481,14 +483,21 @@ impl Shell {
                     .children(ends.map(|ends| button(ends, cx)))
             }))
             .child(
-                div().flex_1().min_h_0().p(Theme::space(3)).child(
-                    div()
-                        .size_full()
-                        .rounded(px(t.radius.md))
-                        .overflow_hidden()
-                        .bg(c.rail)
-                        .child(self.render_share_video(user, tile.yours, &title, cx)),
-                ),
+                div()
+                    .id("large-picture")
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::large_pressed))
+                    .debug_selector(|| "large-picture".into())
+                    .flex_1()
+                    .min_h_0()
+                    .p(Theme::space(3))
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(t.radius.md))
+                            .overflow_hidden()
+                            .bg(c.rail)
+                            .child(self.render_share_video(user, tile.yours, &title, cx)),
+                    ),
             )
             .into_any_element()
     }

@@ -89,6 +89,7 @@ impl Shell {
     /// fills it at a time.
     pub(crate) fn enlarge_camera(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_camera = user;
+        self.large_press = Default::default();
         if user.is_some() {
             self.enlarged_share = None;
             self.terminals.opened = None;
@@ -505,14 +506,21 @@ impl Shell {
                     )
             }))
             .child(
-                div().flex_1().min_h_0().p(Theme::space(3)).child(
-                    div()
-                        .size_full()
-                        .rounded(px(t.radius.md))
-                        .overflow_hidden()
-                        .bg(c.rail)
-                        .child(video),
-                ),
+                div()
+                    .id("large-picture")
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::large_pressed))
+                    .debug_selector(|| "large-picture".into())
+                    .flex_1()
+                    .min_h_0()
+                    .p(Theme::space(3))
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(t.radius.md))
+                            .overflow_hidden()
+                            .bg(c.rail)
+                            .child(video),
+                    ),
             )
             .into_any_element()
     }

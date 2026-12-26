@@ -571,7 +571,7 @@ fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppC
     let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
     let me = call.share(&["$ make"]);
     right_click(&mut call, me);
-    let offered = ["Large", "Hide for me", "Stop sharing"];
+    let offered = ["Enlarge", "Hide for me", "Stop sharing"];
     assert_eq!(menu_items(&mut call), offered);
     call.app.cx.simulate_keystrokes("home down enter");
     let grey = "Your terminal. Hidden for you. Others still see it.";
@@ -599,7 +599,7 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
     call.app.cx.simulate_keystrokes("escape");
 
     call.watch(&["$ make"]);
-    let offered = ["Large", "Message", "View profile", "Stop watching"];
+    let offered = ["Enlarge", "Message", "View profile", "Stop watching"];
     call.app.tab_to("Mira's terminal, open");
     call.app.cx.simulate_keystrokes("shift-f10");
     assert_eq!(menu_items(&mut call), offered);
@@ -608,7 +608,7 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
 
     call.app.cx.simulate_keystrokes("shift-f10");
     let items = menu_items(&mut call);
-    let large = ["Back beside the others", "Only the terminal", "Message"];
+    let large = ["Back to the call", "Only the terminal", "Message"];
     assert_eq!(items[..3], large);
     call.app.cx.simulate_keystrokes("home enter");
     assert!(call.tree().has("Button", "Mira's terminal, open"));
@@ -621,4 +621,29 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
         s.terminal_screen_came(mira, cx);
     });
     assert!(menu_items(&mut call).is_empty());
+}
+
+/// As on a picture, and as Escape does.
+#[gpui::test]
+fn a_double_click_on_an_opened_terminal_goes_back(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.watch(&["$ cargo test"]);
+    let mira = call.mira.id;
+    (call.app).shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    call.app.cx.run_until_parked();
+    let window = call.app.cx.update(|window, _| window.viewport_size());
+    let at = gpui::point(window.width / 3.0, window.height / 2.0);
+    let opened = |call: &mut InCall<'_>| call.app.shell(|s, _, _| s.terminals.opened);
+    for click_count in [1, 2] {
+        assert_eq!(opened(&mut call), Some(mira));
+        call.app.cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        call.app.cx.run_until_parked();
+    }
+    assert_eq!(opened(&mut call), None);
 }

@@ -31,11 +31,11 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
     match action {
         TileAction::Watch => (Icon::Show, "Watch"),
         TileAction::Show => (Icon::Show, "Show"),
-        TileAction::Large => (Icon::Enlarge, "Large"),
-        TileAction::Back => (Icon::Shrink, "Back beside the others"),
+        TileAction::Large => (Icon::Enlarge, "Enlarge"),
+        TileAction::Back => (Icon::Shrink, "Back to the call"),
         TileAction::PopOut => (Icon::OpenExternally, "Pop out"),
         TileAction::OnlyThis => (Icon::Screen, "Only the picture"),
-        TileAction::TheRestToo => (Icon::Screen, "Bring the rest back"),
+        TileAction::TheRestToo => (Icon::Screen, "Show everything"),
         TileAction::Hide => (Icon::Hide, "Hide for me"),
         TileAction::Sound(_) => (Icon::Voice, "Send its sound too"),
         TileAction::Volume(_) => (Icon::Voice, "Its sound"),
@@ -70,6 +70,11 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
             MenuItem::new(action, "Only the terminal")
                 .icon(glyph)
                 .shortcut(keys::ONLY_PICTURE.shown())
+        }
+        // Escape brings the rest back first.
+        (TileAction::Back, _) if tile.alone => {
+            let (glyph, label) = named(action);
+            MenuItem::new(action, label).icon(glyph)
         }
         _ => item(action, action),
     }
