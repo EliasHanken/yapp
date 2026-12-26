@@ -30,16 +30,18 @@ Refusing a navigation keeps the page where it is. It isn't what keeps data in: t
 before it, with `wry` and without, so a request may have begun by the time we say no. These carry that instead. The trial
 puts up each with none of the others (`TRIAL_ONLY`), and then the page tries every way:
 
-| Wall | How | Has to hold by itself |
-|---|---|---|
-| Our own answer (new) | Every request comes to us first, and what isn't the package's gets an empty no | Every way of leaving. Not calls, sockets and connections made ahead: the web view doesn't put them to us |
-| The proxy | All goes to a port of ours that hangs up, this computer's own addresses too, and calls only through it | Every way |
-| No names | No name is looked up and no address found | Every way of leaving, every request, no look-up. Not calls |
-| The page's policy | It comes with every file | Nothing by itself counts here: leaving the page isn't among what a policy is asked about |
+| Wall | How | Holds by itself | Doesn't |
+|---|---|---|---|
+| The proxy | All goes to a port of ours that hangs up, this computer's own addresses too, and calls only through it | Every way, leaving too | |
+| No names | No name is looked up and no address found | Every way, leaving too, and no look-up | Calls |
+| The page's policy | It comes with every file | Every way in which a page asks for something | Leaving: a policy isn't asked about that |
+| Our own answer (new) | A request comes to us first, and what isn't the package's gets an empty no | What the page and its workers fetch: files, pictures, scripts, styles, sound | Calls, sockets, connections made ahead. For a page or a frame that goes elsewhere it has the request, but a connection for it begins without a word |
 
-What gets by our answer and by the policy alone is in the log of `ways`. Once it was seen on every version, it's written into
-`OUTWARD` in `run.py`, and more than that is wrong from then on. Until then only the proxy and the names count as proven alone
-for every request, and our answer for leaving.
+So whatever a page fetches has four walls before it, leaving has two (the proxy, and no names) and a call has two (the proxy, and
+the policy), each proven alone. Seen on 26 December 2026 with WebView2 158 to 162, thirteen runs, all of them alike. `OUTWARD`
+in `run.py` has the right column, and more than that is wrong. Two things weren't seen alone: what a page only gets if it came
+safely, which no game's page does (service workers, web transport), and a few ways that no page has here, walls or none
+(`NEVER`). With all walls up both are tried in `ways`.
 
 What `wry` leaves open, and step 1 closes:
 

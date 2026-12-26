@@ -45,8 +45,11 @@ NEVER = "manifest svg-use policy-report zero with-user".split()
 # And these only for one that came safely, which no game's page does.
 SECURE = "service-worker web-transport".split()
 # The walls on Windows that keep what a page asks for from getting out, each put up alone, and the
-# ways that one doesn't hold by itself. None: not known yet, so it's only told and never a proof.
-OUTWARD = {"proxy": (), "names": ("rtc", "rtc-frame", "rtc-answer"), "elsewhere": None, "policy": None}
+# ways that one doesn't hold by itself, as seen on every version from 158 to 162. Each of those has
+# two of the others before it. Any way more is wrong.
+CALLS = ("rtc", "rtc-frame", "rtc-answer")
+OUTWARD = {"proxy": (), "policy": (), "names": CALLS,
+           "elsewhere": (*CALLS, "web-socket", "worker-socket", "preconnect", "frame", "object", "embed", "form")}
 # How the web view has to say its settings are.
 SETTINGS = {"scripts": True, "messages": False, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
             "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False, "dragged by the page": False, "files dropped": False}
@@ -183,10 +186,9 @@ class Trial:
                 print(f"      {name}")
                 if only:
                     self.check("the page tried it all", done["done"], done)
-                    print(f"      what gets by it ({len(arrived)} ways):", *arrived)
-                    if OUTWARD[only] is not None:
-                        more = {way: how for way, how in arrived.items() if way not in OUTWARD[only]}
-                        self.check(f"the wall {only!r} holds all it is there for by itself", done["done"] and not more, more)
+                    print(f"      what gets by it ({len(arrived)} ways):", arrived)
+                    more = {way: how for way, how in arrived.items() if way not in OUTWARD[only]}
+                    self.check(f"the wall {only!r} holds all it is there for by itself", not more, more)
                     continue
                 if not walls:
                     self.check(f"much gets out ({len(arrived)} ways)", len(arrived) > 20, sorted(arrived))
@@ -289,7 +291,13 @@ class Trial:
                     left = self.soon(lambda: gone(window, way), 20)
                     time.sleep(0.5)
                 arrived = self.listener.take()
-                self.check(f"leaving by {way}, with the wall {wall!r} alone no request gets out", left and not arrived, (left, arrived, window.lines))
+                if wall == "elsewhere":
+                    # It has the request, but a connection for it begins, without a word. So it isn't
+                    # one of the walls that count here: those are the next two.
+                    words = [how for all_ in arrived.values() for how in all_ if how not in ("tcp", "data")]
+                    self.check(f"leaving by {way}, with our own answer alone not a word gets out", left and not words, (left, arrived, window.lines))
+                else:
+                    self.check(f"leaving by {way}, with the wall {wall!r} alone nothing gets out", left and not arrived, (left, arrived, window.lines))
 
         def press(window, name):
             window.wait("opened")
