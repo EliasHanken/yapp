@@ -9,9 +9,10 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Point, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ArrangedRooms, ArrangedTile, TileKind};
 use yapp_domain::ChannelId;
@@ -42,11 +43,15 @@ pub(super) struct Arranging {
     placed: Placed,
     /// The tile Tab goes to: the stage is one stop.
     at: Option<TileId>,
+    /// Where a tile or its corner was pressed last.
+    pressed: Point<Pixels>,
     drag: Option<Dragging>,
     /// What a screen reader says of the last change.
     said: SharedString,
     /// How you arranged each room.
     rooms: ArrangedRooms,
+    /// The toast that offers to undo Tidy.
+    untidy: Option<u64>,
 }
 
 impl Arranging {
@@ -313,14 +318,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let shell = cx.weak_entity();
-        place.on_drag(what, move |what, _, window, cx| {
-            let (what, at) = (*what, window.mouse_position());
+        let place = place.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, press: &MouseDownEvent, _, _| {
+                this.stage_look.arranging.pressed = press.position;
+            }),
+        );
+        place.on_drag(what, move |what, _, _, cx| {
+            let what = *what;
             let carried = shell.update(cx, |this, cx| {
                 let name = this.tile_name(what.id);
                 let carried = cx.new(|_| Carried::named(name, this.theme));
                 this.stage_look.arranging.drag = Some(Dragging {
                     what,
-                    start: at,
+                    // Not where the pointer is by now: a quick one is far already.
+                    start: this.stage_look.arranging.pressed,
                     far: false,
                     to: None,
                     carried: carried.downgrade(),
@@ -395,11 +407,12 @@ impl Shell {
             return;
         };
         cx.notify();
+        let went_far = drag.far || far(drag.start, window.mouse_position());
         let id = drag.what.id;
         match drag.to {
             Some(To::PlaceOf(other)) => self.swap_tiles(id, other, cx),
             Some(To::Bigger(bigger)) => self.make_tile_bigger(id, bigger, cx),
-            None if drag.far => {}
+            None if went_far => {}
             // A press that slipped a little is still a press.
             None if drag.what.corner => {
                 let bigger = self.stage_look.order.is_bigger(id);
@@ -526,13 +539,18 @@ impl Shell {
 
     fn swap_tiles(&mut self, id: TileId, other: TileId, cx: &mut Context<Self>) {
         self.stage_look.order.swap(id, other);
+        self.keep_tidy();
         self.tiles_rearranged(Some(id), cx);
     }
 
     /// The tile `id` takes two by two places from now on, or one as the others.
     pub(super) fn make_tile_bigger(&mut self, id: TileId, bigger: bool, cx: &mut Context<Self>) {
         if self.stage_look.size_to_change(id).is_some() {
+            let is_new = self.stage_look.order.is_bigger(id) != bigger;
             self.stage_look.order.make_bigger(id, bigger);
+            if is_new {
+                self.keep_tidy();
+            }
             self.tiles_rearranged(Some(id), cx);
         }
     }
@@ -547,6 +565,15 @@ impl Shell {
             this.untidy_tiles(had.clone(), cx)
         };
         self.show_toast("The tiles stand as at the start", Some(Rc::new(undo)), cx);
+        self.stage_look.arranging.untidy = self.toasts.id();
+    }
+
+    /// You moved something since Tidy, which undoing that would lose: it's not offered any
+    /// more.
+    fn keep_tidy(&mut self) {
+        if let Some(offer) = self.stage_look.arranging.untidy.take() {
+            self.toasts.take_back(offer);
+        }
     }
 
     /// The tiles as you `had` them: now, or the next time you're in that room.
