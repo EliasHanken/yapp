@@ -112,6 +112,7 @@ pub(crate) enum ModalKind {
     Pins,
     ChannelEditor,
     SharePicker,
+    SoundPicker,
     StartTerminal,
     Games,
     Play,
@@ -299,6 +300,9 @@ pub struct Shell {
     pub(crate) over_picture: crate::watch_and_talk::over_picture::OverPicture,
     /// What the sign that you share opens (`one_sign.rs`).
     pub(crate) sign_menu: crate::one_sign::SignMenu,
+    /// Those who share a sound, to choose whom to hear, and whom you do.
+    pub(crate) listen_menu: crate::listen_together::ListenMenu,
+    pub(crate) hearing: crate::listen_together::Hearing,
     /// The presses on what fills the main area.
     pub(crate) large_press: crate::watch_and_talk::Presses,
     /// Where the bars at the top of the main area ended when last drawn.
@@ -488,6 +492,8 @@ pub struct Shell {
     pub(crate) notifications: Option<crate::notifications::Notices>,
     /// Your screen share, as the sign that you share follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
+    /// The sound you share without a picture, likewise (see `only_sound.rs`).
+    pub(crate) your_sound: crate::only_sound::YourSound,
     /// The newest picture of each share you watch (see `share_video.rs`).
     pub(crate) share_videos: crate::share_video::Videos,
     /// Whose share you enlarged to fill the main area (see `watching.rs`).
@@ -740,6 +746,8 @@ impl Shell {
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
             over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
             sign_menu: crate::ui::menu::ContextMenu::new(cx),
+            listen_menu: crate::ui::menu::ContextMenu::new(cx),
+            hearing: Default::default(),
             large_press: Default::default(),
             bars_end: Rc::default(),
             ring_clock: Default::default(),
@@ -844,6 +852,7 @@ impl Shell {
             // Never in tests or a fixture.
             notifications: (!cfg!(test) && !fixture).then(Default::default),
             your_share: Default::default(),
+            your_sound: Default::default(),
             share_videos: Default::default(),
             enlarged_share: None,
             your_camera: Default::default(),
@@ -1184,6 +1193,7 @@ impl Shell {
                 // Where you are says whether there's still a way into an event's channel.
                 self.show_events(cx);
                 self.redraw_activity(cx);
+                self.hearing_changed(cx);
                 self.forget_unwatched_videos(cx);
                 self.forget_unwatched_terminals();
                 self.camera_dialog_follows_call(cx);
@@ -1300,6 +1310,8 @@ impl Shell {
             Some(ClientEvent::LiveLinesChanged(at)) => return self.live_lines_changed(&at, cx),
             Some(ClientEvent::ShareChanged) => {
                 self.your_share_changed();
+                self.your_sound_changed();
+                self.hearing_changed(cx);
                 self.restart_may_wait(cx);
             }
             // Your bar and the tiles read it while rendering; who went is said.
@@ -1381,6 +1393,8 @@ impl Shell {
                         self.load_channel_widgets(channel, cx);
                     }
                     self.your_share_changed();
+                    self.your_sound_changed();
+                    self.hearing_changed(cx);
                     self.your_camera_changed();
                     self.your_terminal_changed();
                     self.camera_dialog_follows_call(cx);
@@ -2613,6 +2627,12 @@ impl Shell {
             Command::ShareScreen => self.turn_share(false, window, cx),
             Command::StopSharing => self.turn_share(true, window, cx),
             Command::ShareTerminal => self.start_terminal(window, cx),
+            Command::ShareOnlySound | Command::ShareAnotherSound => {
+                self.open_sound_picker(window, cx)
+            }
+            Command::StopOnlySound => self.stop_only_sound(cx),
+            Command::Listen => self.listen_from_keys(window, cx),
+            Command::StopListening => self.stop_hearing(cx),
             Command::Games => self.open_games(window, cx),
             Command::Status(presence) => self.set_presence(presence, cx),
             Command::StatusSentence => self.write_status(window, cx),
@@ -3695,6 +3715,11 @@ impl Render for Shell {
                     this.stop_everything(cx)
                 }),
             )
+            .on_action(cx.listener(
+                |this, _: &crate::listen_together::ToggleListening, window, cx| {
+                    this.listen_from_keys(window, cx)
+                },
+            ))
             // Any input in the window means someone's here (for going idle on its own).
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.idle.touch(Instant::now());
@@ -3738,6 +3763,7 @@ impl Render for Shell {
                 // Alone, the picture has a sign of its own (`over_picture.rs`).
                 let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
                 let share_note = self.render_share_note(cx);
+                let sound_note = self.render_sound_note(cx);
                 let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
@@ -3746,6 +3772,7 @@ impl Render for Shell {
                     .chain(ended_unseen)
                     .chain(sign.flatten())
                     .chain(share_note)
+                    .chain(sound_note)
                     .chain(camera_note)
                     .chain(effect_note)
                     .chain(listening_line)
@@ -3943,10 +3970,13 @@ impl Render for Shell {
                     })
             }
         };
+        self.settle_listen_menu(window, cx);
+        let listen_menu = self.render_listen_menu(cx);
         let root = root
             .children(self.render_incoming_calls(cx))
             .children(self.render_profile_card(cx))
             .children(self.render_person_menu(MenuPlace::Window, cx))
+            .children(listen_menu)
             .children(self.render_toast(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);

@@ -413,6 +413,7 @@ impl Shell {
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
+        let sound = self.render_sound_on_tile(user, size, cx);
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
@@ -445,7 +446,8 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
-            .children(on_it);
+            .children(on_it)
+            .children(sound);
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }

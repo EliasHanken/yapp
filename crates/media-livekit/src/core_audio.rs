@@ -10,6 +10,9 @@
 //! The UID is the device's lasting name: a device's number is given anew when it is
 //! plugged in again, and macOS may well do the same to a headset that changes profile.
 //!
+//! The sound of one program (`crate::capture`'s `mac_programs`) reads what it needs through
+//! here too.
+//!
 //! A read opens nothing: no capture or playout starts, and no permission is asked for
 //! (the microphone's covers capturing alone). Not through libwebrtc, whose listing
 //! takes its worker thread and milliseconds (`crate::devices::POLL`), and doesn't tell
@@ -22,11 +25,13 @@ use std::ptr::{self, NonNull};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
-    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
-    kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
-    kAudioDeviceTransportTypeBuiltIn, kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeOutput, kAudioStreamPropertyVirtualFormat,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyMute, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
+    kAudioDevicePropertyVolumeScalar, kAudioDeviceTransportTypeBluetooth,
+    kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeBuiltIn,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
+    kAudioStreamPropertyVirtualFormat,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
 use objc2_core_foundation::{CFRetained, CFString};
@@ -36,7 +41,7 @@ use yapp_client_core::call::DeviceConnection;
 use crate::playout::{Output, Shape};
 
 /// `kAudioObjectSystemObject`: where the list of devices is asked for.
-const SYSTEM: AudioObjectID = 1;
+pub(crate) const SYSTEM: AudioObjectID = 1;
 
 /// Every device with an output, and the shape of that output now. Empty if the system
 /// won't say.
@@ -60,18 +65,8 @@ pub(crate) fn outputs() -> Vec<Output> {
 
 /// How `device` is connected; `Other` too if it went away meanwhile.
 pub(crate) fn connection(device: AudioObjectID) -> DeviceConnection {
-    const KIND: usize = size_of::<u32>();
-    let address = address(
-        kAudioDevicePropertyTransportType,
-        kAudioObjectPropertyScopeGlobal,
-    );
-    let mut kind = 0u32;
-    // SAFETY: `kind` is a live, plain number of that many bytes.
-    let written = unsafe { read(device, &address, NonNull::from(&mut kind).cast(), KIND) };
-    match written {
-        Some(KIND) => connected_by(kind),
-        _ => DeviceConnection::Other,
-    }
+    let kind = number(device, kAudioDevicePropertyTransportType);
+    kind.map_or(DeviceConnection::Other, connected_by)
 }
 
 /// CoreAudio's word for a connection, as ours.
@@ -112,27 +107,10 @@ fn ids(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> Vec<Audio
 /// What `stream` takes now; `None` if it went away meanwhile, or its format is none to
 /// play in (no channels, no rate).
 fn shape(stream: AudioObjectID) -> Option<Shape> {
-    const FORMAT: usize = size_of::<AudioStreamBasicDescription>();
-    let address = address(
-        kAudioStreamPropertyVirtualFormat,
-        kAudioObjectPropertyScopeGlobal,
-    );
-    let mut format = AudioStreamBasicDescription {
-        mSampleRate: 0.0,
-        mFormatID: 0,
-        mFormatFlags: 0,
-        mBytesPerPacket: 0,
-        mFramesPerPacket: 0,
-        mBytesPerFrame: 0,
-        mChannelsPerFrame: 0,
-        mBitsPerChannel: 0,
-        mReserved: 0,
-    };
-    // SAFETY: `format` is a live, plain C struct of that many bytes.
-    let written = unsafe { read(stream, &address, NonNull::from(&mut format).cast(), FORMAT) }?;
+    let format = format(stream, kAudioStreamPropertyVirtualFormat)?;
     let (channels, rate) = (format.mChannelsPerFrame, format.mSampleRate);
     // Rates are whole numbers far below `u32`'s end.
-    let sound = written == FORMAT && channels > 0 && (1.0..=f64::from(u32::MAX)).contains(&rate);
+    let sound = channels > 0 && (1.0..=f64::from(u32::MAX)).contains(&rate);
     sound.then(|| Shape {
         channels,
         rate: rate.round() as u32,
@@ -156,6 +134,106 @@ fn uid(device: AudioObjectID) -> Option<String> {
     // which dropping this does.
     let uid = unsafe { CFRetained::from_raw(uid) };
     Some(uid.to_string())
+}
+
+/// What [`value`] can read: plain numbers and structs of them.
+///
+/// # Safety
+/// Any bytes have to be a valid one.
+unsafe trait Plain: Copy {
+    const NONE: Self;
+}
+
+// SAFETY: a number takes any bytes.
+unsafe impl Plain for u32 {
+    const NONE: Self = 0;
+}
+
+// SAFETY: likewise.
+unsafe impl Plain for f32 {
+    const NONE: Self = 0.0;
+}
+
+// SAFETY: likewise.
+unsafe impl Plain for f64 {
+    const NONE: Self = 0.0;
+}
+
+// SAFETY: numbers alone.
+unsafe impl Plain for AudioStreamBasicDescription {
+    const NONE: Self = AudioStreamBasicDescription {
+        mSampleRate: 0.0,
+        mFormatID: 0,
+        mFormatFlags: 0,
+        mBytesPerPacket: 0,
+        mFramesPerPacket: 0,
+        mBytesPerFrame: 0,
+        mChannelsPerFrame: 0,
+        mBitsPerChannel: 0,
+        mReserved: 0,
+    };
+}
+
+/// `object`'s property at `address`, if it has one of just that size.
+fn value<T: Plain>(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> Option<T> {
+    let mut value = T::NONE;
+    // SAFETY: `value` is live, of that many bytes, and any bytes are a valid one ([`Plain`]).
+    let written = unsafe {
+        read(
+            object,
+            address,
+            NonNull::from(&mut value).cast(),
+            size_of::<T>(),
+        )
+    };
+    (written == Some(size_of::<T>())).then_some(value)
+}
+
+/// The objects `object` lists as its property `selector`.
+pub(crate) fn listed(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Vec<u32> {
+    ids(object, &address(selector, kAudioObjectPropertyScopeGlobal))
+}
+
+/// `object`'s property `selector`, a whole number.
+pub(crate) fn number(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<u32> {
+    value(object, &address(selector, kAudioObjectPropertyScopeGlobal))
+}
+
+/// How many samples a second `device` runs at.
+pub(crate) fn rate(device: AudioObjectID) -> Option<f64> {
+    let selector = kAudioDevicePropertyNominalSampleRate;
+    value(device, &address(selector, kAudioObjectPropertyScopeGlobal))
+}
+
+/// The form of the sound `object` has as its property `selector`.
+pub(crate) fn format(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+) -> Option<AudioStreamBasicDescription> {
+    value(object, &address(selector, kAudioObjectPropertyScopeGlobal))
+}
+
+/// Whether nothing is to be heard from the output `device`: muted, or turned all the way down.
+/// `false` where it doesn't say.
+pub(crate) fn is_off(device: AudioObjectID) -> bool {
+    let output = |selector| address(selector, kAudioObjectPropertyScopeOutput);
+    let muted: Option<u32> = value(device, &output(kAudioDevicePropertyMute));
+    // Most devices have one volume for all channels, some only one for each.
+    let volumes = [kAudioObjectPropertyElementMain, 1, 2].map(|channel| {
+        let of_channel = AudioObjectPropertyAddress {
+            mElement: channel,
+            ..output(kAudioDevicePropertyVolumeScalar)
+        };
+        value(device, &of_channel)
+    });
+    silent(muted, volumes)
+}
+
+/// `volumes` from 0 to 1, as far as there are any.
+fn silent(muted: Option<u32>, volumes: [Option<f32>; 3]) -> bool {
+    let mut volumes = volumes.into_iter().flatten().peekable();
+    let has_any = volumes.peek().is_some();
+    muted.is_some_and(|muted| muted != 0) || has_any && volumes.all(|volume| volume <= 0.0)
 }
 
 fn address(
@@ -238,6 +316,21 @@ mod tests {
             (0, DeviceConnection::Other),
         ] {
             assert_eq!(connected_by(kind), connection, "{kind:#x}");
+        }
+    }
+
+    #[test]
+    fn an_output_is_off_when_its_muted_or_all_of_it_turned_down() {
+        for (muted, volumes, off) in [
+            (Some(0), [Some(0.5), None, None], false),
+            (Some(1), [Some(0.5), None, None], true),
+            (Some(0), [Some(0.0), None, None], true),
+            (None, [None, Some(0.0), Some(0.2)], false),
+            (None, [None, Some(0.0), Some(0.0)], true),
+            // Sound over HDMI often has neither.
+            (None, [None; 3], false),
+        ] {
+            assert_eq!(silent(muted, volumes), off, "{muted:?} {volumes:?}");
         }
     }
 

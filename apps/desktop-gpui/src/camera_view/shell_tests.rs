@@ -12,9 +12,9 @@ use std::time::Instant;
 use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, px, size};
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, CallControls, CallEngine, CallError, CallEvents, CameraEffect,
-    CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OpenCamera,
-    PersonVolumes, Picture, PretendCall, PreviewRequest, SelfView, ShareFrame, ShareFrames,
-    SharePicking, ShareSupport, YourCamera,
+    CameraHold, CameraLook, ChosenCamera, Connected, DeviceSelection, MediaPass, OnlySoundSupport,
+    OpenCamera, PersonVolumes, Picture, PretendCall, PreviewRequest, ProgramSound, SelfView,
+    ShareFrame, ShareFrames, SharePicking, ShareSupport, YourCamera,
 };
 use yapp_domain::{ChannelId, ChannelMedium, Level, Role, Standing, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
@@ -42,9 +42,19 @@ pub(crate) struct OneCamera {
     slow: Arc<Mutex<Option<Vec<CameraHold>>>>,
     /// Whether this computer can share a window or a screen too.
     shares: bool,
+    /// The programs whose sound it can share, if it can share any.
+    programs: Option<Arc<Mutex<Vec<&'static str>>>>,
 }
 
 impl OneCamera {
+    /// It shares the sound of `programs`, which play now.
+    pub(crate) fn that_shares_the_sound_of(programs: Arc<Mutex<Vec<&'static str>>>) -> Self {
+        OneCamera {
+            programs: Some(programs),
+            ..OneCamera::that_shares()
+        }
+    }
+
     pub(crate) fn that_shares() -> Self {
         OneCamera {
             shares: true,
@@ -87,6 +97,24 @@ impl CallEngine for OneCamera {
             support.picking = SharePicking::List;
         }
         support
+    }
+
+    fn only_sound_support(&self) -> OnlySoundSupport {
+        match self.programs {
+            Some(_) => OnlySoundSupport::Here,
+            None => OnlySoundSupport::NotHere("Not on this computer.".into()),
+        }
+    }
+
+    fn program_sounds(&self) -> BoxFuture<'_, Result<Vec<ProgramSound>, CallError>> {
+        let programs = self.programs.as_ref().expect("asked only where it can");
+        let programs = programs.lock().unwrap().clone().into_iter();
+        let sound = |name: &str| {
+            let id = name.bytes().map(u64::from).sum();
+            ProgramSound::new(id, name)
+        };
+        let programs = programs.map(sound).collect();
+        Box::pin(async move { Ok(programs) })
     }
 
     fn preview_camera(

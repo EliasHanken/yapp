@@ -11,6 +11,8 @@ pub(crate) enum Shown {
     Camera,
     Share,
     Terminal,
+    /// Only the sound of a program.
+    Sound,
 }
 
 /// What ended so, and why, until you close it or turn it on again.
@@ -102,6 +104,7 @@ fn name(what: Shown) -> &'static str {
         Shown::Camera => "camera",
         Shown::Share => "screen share",
         Shown::Terminal => "shared terminal",
+        Shown::Sound => "shared sound",
     }
 }
 
@@ -160,6 +163,14 @@ mod tests {
             (
                 &[Terminal, Share, Camera],
                 "Your camera, screen share and shared terminal stopped when the screen locked.",
+            ),
+            (
+                &[Sound],
+                "Your shared sound stopped when the screen locked.",
+            ),
+            (
+                &[Sound, Share],
+                "Your screen share and shared sound stopped when the screen locked.",
             ),
         ] {
             assert_eq!(by_lock(what), says);

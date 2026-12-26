@@ -1,6 +1,7 @@
 //! One calm sign for everything of yours that others see: a line at the top of the main area,
 //! wherever you are in the app. It says what goes out and into which call, who watches, turns
-//! your share's sound on and off, and stops one thing or all. What there is to know besides is
+//! your share's sound on and off, and stops one thing or all. A sound you share without a
+//! picture is in the same line, with why the others hear nothing of it, if they don't. What there is to know besides is
 //! behind its info button, with a Stop for each; a right-click on the line opens the same.
 //! While only a picture is in the window (`watch_and_talk/over_picture.rs`), the sign is small
 //! and lies in its corner.
@@ -15,11 +16,13 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{ScreenShare, ShareTarget, SoundOf, YourTerminal};
+use yapp_client_core::call::{OnlySound, ScreenShare, ShareTarget, SoundOf, YourTerminal};
 
+use crate::aside::words::listed;
 use crate::icons::{Icon, icon};
+use crate::only_sound::{SOUND_RECORDING_SETTINGS, Trouble, the_sound_of};
 use crate::screen_lock::TellsOfLocks;
-use crate::share_sound::{SoundSwitch, sound_switch, without_sound};
+use crate::share_sound::{SoundSwitch, without_sound};
 use crate::shell::Shell;
 use crate::terminals::UNNOTICED;
 use crate::theme::Theme;
@@ -28,11 +31,13 @@ use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
 use crate::watchers::Watchers;
 
-/// Something of yours that others can see.
+/// Something of yours that others can see or hear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Yours {
     Screen,
     Terminal,
+    /// Of a program, without a picture.
+    Sound,
 }
 
 /// What is known of the screen or window you share.
@@ -49,6 +54,21 @@ pub(crate) struct YourScreen<'a> {
     pub picker_closes: bool,
 }
 
+/// The sound you share without a picture, and who listens, where that's known.
+pub(crate) struct YourSound<'a> {
+    pub sound: &'a OnlySound,
+    pub heard_by: Option<Watchers>,
+}
+
+impl YourSound<'_> {
+    /// None at all.
+    #[cfg(test)]
+    const NONE: YourSound<'static> = YourSound {
+        sound: &OnlySound::Off,
+        heard_by: None,
+    };
+}
+
 /// One thing of yours, on its way out, out, or on its way back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Part {
@@ -63,7 +83,7 @@ enum Stage {
     /// Others can see it. What it's called, and who does, by name, where that's known.
     Out {
         name: Option<String>,
-        watched_by: Option<Watchers>,
+        taken_by: Option<Watchers>,
     },
     /// Not yet, or not any more, in a sentence.
     Between(String),
@@ -80,11 +100,13 @@ pub(crate) struct End {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sign {
     pub line: String,
-    /// Who watches, where that's known.
+    /// Who watches and listens, where that's known.
     pub watching: Option<String>,
+    /// Why the others hear nothing of your sound.
+    pub trouble: Option<Trouble>,
     /// Whether others can see something now.
     pub out: bool,
-    /// What it's of; of the screen, when it's both.
+    /// What it's of; of the first, when it's several.
     pub of: Yours,
     /// The words on its button, which ends all of [`Sign::ends`].
     pub stop: Option<&'static str>,
@@ -111,7 +133,7 @@ impl YourScreen<'_> {
             ScreenShare::On(_) => {
                 let out = Stage::Out {
                     name: self.name(),
-                    watched_by: self.watched_by.clone(),
+                    taken_by: self.watched_by.clone(),
                 };
                 (out, Some("Stop sharing"))
             }
@@ -154,7 +176,7 @@ fn terminal_part(yours: &YourTerminal, watched_by: Watchers) -> Option<Part> {
         YourTerminal::On { .. } => {
             let out = Stage::Out {
                 name: Some("a terminal".to_owned()),
-                watched_by: Some(watched_by),
+                taken_by: Some(watched_by),
             };
             (out, Some("Stop sharing"))
         }
@@ -170,12 +192,37 @@ fn terminal_part(yours: &YourTerminal, watched_by: Watchers) -> Option<Part> {
     })
 }
 
+impl YourSound<'_> {
+    fn part(&self) -> Option<Part> {
+        let what = the_sound_of(self.sound.of()?.name.as_deref());
+        let (stage, ends) = match self.sound {
+            OnlySound::On { .. } => {
+                let out = Stage::Out {
+                    name: Some(what),
+                    taken_by: self.heard_by.clone(),
+                };
+                (out, "Stop sharing")
+            }
+            _ => (
+                Stage::Between(format!("Starting to share {what}…")),
+                "Cancel",
+            ),
+        };
+        Some(Part {
+            of: Yours::Sound,
+            stage,
+            ends: Some(ends),
+        })
+    }
+}
+
 impl Part {
     /// "your terminal", as opposed to what else you share.
     fn yours(&self) -> &'static str {
         match self.of {
             Yours::Screen => "your screen",
             Yours::Terminal => "your terminal",
+            Yours::Sound => "a program's sound",
         }
     }
 
@@ -188,7 +235,7 @@ impl Part {
                 Stage::Out {
                     name: Some(name), ..
                 },
-                Yours::Screen,
+                Yours::Screen | Yours::Sound,
             ) => format!("Stop sharing {name}"),
             (Stage::Out { .. }, _) => format!("Stop sharing {}", self.yours()),
         };
@@ -202,10 +249,12 @@ pub(crate) fn sign(
     screen: &YourScreen<'_>,
     terminal: &YourTerminal,
     watched_by: Watchers,
+    sound: &YourSound<'_>,
     place: &str,
 ) -> Option<Sign> {
     let parts: Vec<Part> = (screen.part().into_iter())
         .chain(terminal_part(terminal, watched_by))
+        .chain(sound.part())
         .collect();
     let several = parts.len() > 1;
     let mut names = Vec::new();
@@ -213,9 +262,9 @@ pub(crate) fn sign(
     let mut between = Vec::new();
     for part in &parts {
         match &part.stage {
-            Stage::Out { name, watched_by } => {
+            Stage::Out { name, taken_by } => {
                 names.push(name.clone().unwrap_or_else(|| part.yours().to_owned()));
-                watching.extend(watched_by.as_ref().map(|by| match several {
+                watching.extend(taken_by.as_ref().map(|by| match several {
                     true => by.words(Some(part.yours())),
                     false => by.words(None),
                 }));
@@ -224,20 +273,22 @@ pub(crate) fn sign(
         }
     }
     let out = !names.is_empty();
-    let sharing = out.then(|| format!("Sharing {} in {place}", names.join(" and ")));
+    let sharing = out.then(|| format!("Sharing {} in {place}", listed(&names)));
     let line = sharing.into_iter().chain(between).collect::<Vec<_>>();
     let ends: Vec<End> = parts.iter().filter_map(Part::end).collect();
     let stop = match &ends[..] {
         [] => None,
         [_] => parts.iter().find_map(|part| part.ends),
-        // A screen and a terminal are all there is, so it doesn't promise your camera too.
-        _ => Some("Stop both"),
+        // How many, so it doesn't promise your camera too.
+        [_, _] => Some("Stop both"),
+        _ => Some("Stop all three"),
     };
     let of = parts.first()?.of;
     Some(Sign {
         of,
         line: line.join(". "),
         watching: (!watching.is_empty()).then(|| watching.join(" ")),
+        trouble: Trouble::of(sound.sound),
         out,
         stop,
         ends,
@@ -249,6 +300,8 @@ pub(crate) fn sign(
 pub(crate) enum SignAction {
     /// Send its sound along from now on, or not.
     Sound(bool),
+    /// Where the system says who may record sound.
+    Settings,
     Stop(Yours),
 }
 
@@ -260,7 +313,9 @@ fn notes(
 ) -> Vec<String> {
     let sound = sound.and_then(|sound| sound.note.clone());
     let others = others.into_iter().flatten().map(str::to_owned);
-    (sign.watching.clone().into_iter())
+    let trouble = sign.trouble.map(|trouble| trouble.whole().to_owned());
+    (trouble.into_iter())
+        .chain(sign.watching.clone())
         .chain(sound)
         .chain(others)
         .collect()
@@ -285,11 +340,16 @@ impl Shell {
             picker_closes: support.picker_closes,
             watched_by: self.share_watched_by(self.client.user_id()),
         };
+        let alone = YourSound {
+            sound: &self.client.only_sound(),
+            heard_by: self.heard_by(self.client.user_id()),
+        };
         let watched_by = watchers.iter().map(|u| self.name_of_watcher(*u)).collect();
         sign(
             &screen,
             &terminal,
             Watchers::named(watched_by),
+            &alone,
             place.as_deref().unwrap_or("your call"),
         )
     }
@@ -302,6 +362,7 @@ impl Shell {
                 self.client.stop_terminal();
                 cx.notify();
             }
+            Yours::Sound => self.stop_only_sound(cx),
         }
     }
 
@@ -317,10 +378,11 @@ impl Shell {
         let sign = self.your_sign()?;
         let t = self.theme;
         let c = t.colors;
-        let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
+        let sound = self.your_sound_switch();
         let glyph = match sign.of {
             Yours::Screen => Icon::Share,
             Yours::Terminal => Icon::Terminal,
+            Yours::Sound => Icon::Sounds,
         };
         let line = SharedString::from(sign.line.clone());
         let words = div()
@@ -336,6 +398,18 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(line.clone()),
             )
+            .children(sign.trouble.map(|trouble| {
+                div()
+                    .id("sharing-trouble")
+                    .debug_selector(|| "sharing-trouble".into())
+                    .role(Role::Status)
+                    .aria_label(trouble.short())
+                    .min_w_0()
+                    .flex_shrink(10.0)
+                    .truncate()
+                    .text_color(c.warning)
+                    .child(trouble.short())
+            }))
             // Gives way to the line itself: its menu says it whole.
             .children(sign.watching.clone().map(|watching| {
                 div()
@@ -446,6 +520,10 @@ impl Shell {
                 .checked(sound.on);
             menu = menu.item(row).separator();
         }
+        if sign.trouble.is_some_and(Trouble::in_settings) && cfg!(target_os = "macos") {
+            let row = MenuItem::new(SignAction::Settings, "Open System Settings…");
+            menu = menu.item(row.icon(Icon::Settings)).separator();
+        }
         for End { of, words } in &sign.ends {
             let row = MenuItem::new(SignAction::Stop(*of), words.clone());
             menu = menu.item(row.icon(Icon::StopSharing).danger());
@@ -457,6 +535,7 @@ impl Shell {
                 this.sign_menu.close(window, cx);
                 match event {
                     MenuEvent::Chose(SignAction::Sound(on)) => this.turn_share_sound(on, cx),
+                    MenuEvent::Chose(SignAction::Settings) => cx.open_url(SOUND_RECORDING_SETTINGS),
                     MenuEvent::Chose(SignAction::Stop(what)) => this.end_yours(what, cx),
                     _ => {}
                 }
@@ -485,7 +564,12 @@ impl Shell {
             true => "Sharing".to_owned(),
             false => sign.line.clone(),
         };
-        let (colour, line) = (c.accent, SharedString::from(sign.line));
+        let colour = match sign.trouble {
+            Some(_) => c.warning,
+            None => c.accent,
+        };
+        let trouble = sign.trouble.map(|trouble| format!(". {}", trouble.short()));
+        let line = SharedString::from(sign.line + &trouble.unwrap_or_default());
         Some(
             div()
                 .id("small-sign")
@@ -516,7 +600,8 @@ mod shell_tests;
 
 #[cfg(test)]
 mod tests {
-    use yapp_client_core::call::{ShareStop, TerminalStop};
+    use crate::watchers::Doing;
+    use yapp_client_core::call::{ProgramSound, ShareStop, TerminalStop};
 
     use super::*;
 
@@ -540,7 +625,13 @@ mod tests {
 
     /// The sign for `share` alone.
     fn only(screen: YourScreen<'_>) -> Option<Sign> {
-        sign(&screen, &YourTerminal::Off, Watchers::default(), "lounge")
+        sign(
+            &screen,
+            &YourTerminal::Off,
+            Watchers::default(),
+            &YourSound::NONE,
+            "lounge",
+        )
     }
 
     fn words(sign: &Sign) -> Vec<&str> {
@@ -594,8 +685,14 @@ mod tests {
             title: Some("Notes"),
             ..screen(&share)
         };
-        let both =
-            sign(&of, &on(), Watchers::named(vec!["Mira".into()]), "lounge").expect("a sign");
+        let both = sign(
+            &of,
+            &on(),
+            Watchers::named(vec!["Mira".into()]),
+            &YourSound::NONE,
+            "lounge",
+        )
+        .expect("a sign");
         assert_eq!(both.line, "Sharing “Notes” and a terminal in lounge");
         assert_eq!(both.stop, Some("Stop both"));
         assert_eq!(
@@ -611,7 +708,8 @@ mod tests {
             watched_by: Some(Watchers::named(vec!["Ada".into()])),
             ..of
         };
-        let both = sign(&of, &on(), Watchers::default(), "lounge").expect("a sign");
+        let both =
+            sign(&of, &on(), Watchers::default(), &YourSound::NONE, "lounge").expect("a sign");
         assert_eq!(
             both.watching.as_deref(),
             Some("Ada is watching your screen. Nobody's watching your terminal yet.")
@@ -620,12 +718,78 @@ mod tests {
             &screen(&ScreenShare::Off),
             &on(),
             Watchers::default(),
+            &YourSound::NONE,
             "lounge",
         );
         let terminal = terminal.expect("a sign");
         assert_eq!(terminal.line, "Sharing a terminal in lounge");
         assert_eq!(terminal.watching.as_deref(), Some("Nobody's watching yet."));
         assert_eq!(terminal.stop, Some("Stop sharing"));
+    }
+
+    fn player(on: bool) -> OnlySound {
+        let of = ProgramSound::new(7, "Player");
+        match on {
+            true => OnlySound::On {
+                of,
+                silenced: false,
+                unheard: None,
+            },
+            false => OnlySound::Starting(of),
+        }
+    }
+
+    #[test]
+    fn a_sound_alone_is_in_the_same_line_with_who_listens() {
+        let share = ScreenShare::On(WINDOW);
+        let shown = |share: &ScreenShare, terminal: &YourTerminal, sound: &OnlySound| {
+            let sound = YourSound {
+                sound,
+                heard_by: Some(Watchers {
+                    names: vec!["Bo".into(), "Mira".into()],
+                    doing: Doing::Listen,
+                    ..Watchers::default()
+                }),
+            };
+            let of = YourScreen {
+                title: Some("Notes"),
+                ..screen(share)
+            };
+            sign(&of, terminal, Watchers::default(), &sound, "lounge").expect("a sign")
+        };
+        let (none, off) = (&ScreenShare::Off, &YourTerminal::Off);
+        let alone = shown(none, off, &player(true));
+        assert_eq!(alone.line, "Sharing the sound of Player in lounge");
+        assert_eq!(alone.of, Yours::Sound);
+        assert_eq!(alone.stop, Some("Stop sharing"));
+        assert_eq!(
+            alone.watching.as_deref(),
+            Some("Bo and Mira are listening.")
+        );
+
+        let starts = shown(none, off, &player(false));
+        assert_eq!(starts.line, "Starting to share the sound of Player…");
+        assert_eq!((starts.stop, starts.out), (Some("Cancel"), false));
+        assert_eq!(starts.watching, None);
+
+        let both = shown(&share, off, &player(true));
+        assert_eq!(
+            both.line,
+            "Sharing “Notes” and the sound of Player in lounge"
+        );
+        assert_eq!(both.stop, Some("Stop both"));
+        assert_eq!(
+            words(&both),
+            ["Stop sharing “Notes”", "Stop sharing the sound of Player"]
+        );
+
+        let all = shown(&share, &on(), &player(true));
+        assert_eq!(
+            all.line,
+            "Sharing “Notes”, a terminal and the sound of Player in lounge"
+        );
+        assert_eq!(all.stop, Some("Stop all three"));
+        assert_eq!(all.ends.len(), 3);
     }
 
     #[test]
@@ -653,7 +817,13 @@ mod tests {
                         picker_closes,
                         ..screen(share)
                     };
-                    let shown = sign(&of, terminal, Watchers::default(), "lounge");
+                    let shown = sign(
+                        &of,
+                        terminal,
+                        Watchers::default(),
+                        &YourSound::NONE,
+                        "lounge",
+                    );
                     let out = [
                         (Yours::Screen, matches!(share, ScreenShare::On(_))),
                         (Yours::Terminal, matches!(terminal, YourTerminal::On { .. })),
@@ -709,7 +879,14 @@ mod tests {
         assert_eq!(says(ScreenShare::Stopped(ShareStop::You), true), None);
 
         let waits = ScreenShare::Starting(WINDOW);
-        let beside = sign(&screen(&waits), &on(), Watchers::default(), "lounge").expect("a sign");
+        let beside = sign(
+            &screen(&waits),
+            &on(),
+            Watchers::default(),
+            &YourSound::NONE,
+            "lounge",
+        )
+        .expect("a sign");
         assert_eq!(
             beside.line,
             "Sharing a terminal in lounge. Starting your share…"

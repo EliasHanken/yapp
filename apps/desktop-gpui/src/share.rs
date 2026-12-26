@@ -232,7 +232,8 @@ impl Shell {
         self.your_share.changed(now, &mut self.ended_unseen);
     }
 
-    /// The app went `away` from your sight: your share stops, its sound with it, and you read
+    /// The app went `away` from your sight: your share stops, its sound with it, and so does a
+    /// sound you share alone, and you read
     /// why when you're back. You no longer see what others see, nor hear what they do. A
     /// closed window leaves what you share in front of you, so that doesn't stop it.
     pub(crate) fn share_put_away(&mut self, away: PutAway, cx: &mut Context<Self>) {
@@ -244,8 +245,13 @@ impl Shell {
             self.your_share_changed();
             self.ended_unseen.ending(Shown::Share, away);
         }
+        if self.shares_only_sound() {
+            self.your_sound_changed();
+            self.ended_unseen.ending(Shown::Sound, away);
+        }
         // Whatever shows: this also takes back what is on its way.
         self.stop_share(cx);
+        self.stop_only_sound(cx);
     }
 
     /// At the top of the main area: why your share stopped or couldn't start, until you close

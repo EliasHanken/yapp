@@ -94,6 +94,8 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | | View profile ✅ | everyone | |
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
+| | Listen ✅ / Stop listening ✅ (⇧⌘L) | you, in a call with them, while they share only a sound; not if you blocked them | Says that others see it. While you listen: how loud it is for you, and Quieter while people talk. The menu's end says who listens |
+| | Share another program's sound… ✅, Stop sharing the sound ✅ (red) | on yourself, while you share one | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
 | | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, with Go to its window ✅ in it, and Put back at every size. The place of a popped-out share has a menu with those two, then Bigger and Move the tile ✅ as on every tile. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
 | Danger | Move to ✅ (a voice room) | who may move people | |
@@ -115,11 +117,13 @@ A small terminal shows only the last lines, cut off at the right. So on your own
 
 A face and a camera have their person's menu, with Bigger and Move the tile on top ✅, and a camera's with Enlarge before those.
 
-**The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen and the terminal together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
+**The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen, the terminal and a sound alone together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 
 **The empty part of your call's stage** ✅ has where the chat goes: Chat below, Chat beside, Only the call. The button "Where the chat is" at the end of the call's bar opens the same rows, and in the narrowest bar they wait in More under Chat. Once you arranged the tiles, Tidy ✅ (0) is there first. It's a button of the bar then too, and in a narrower bar it waits in More.
 
 A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
+
+**The share button** ✅ of the call's bar has Share only sound… in its menu, and while you share one, Share another program's sound… and Stop sharing the sound. **The line in the side bar that someone shares a sound** ✅ opens the sharer's menu.
 
 ## Person (sidebar, member list, a message's name or avatar)
 

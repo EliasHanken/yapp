@@ -864,12 +864,14 @@ impl Shell {
             (None, Some(_)) => Some(Icon::Terminal),
             (None, None) => None,
         };
+        let sound = self.sound_in_words(state.user_id).is_some();
         let volume = self.volume_in_words(state.user_id).map(|_| Sign::Volume);
         let connection = connection.and_then(|connection| connection.sign);
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
             .chain(self.aside_mark(state).map(|_| Sign::Aside))
             .chain(sharing.map(Sign::Sharing))
+            .chain(sound.then_some(Sign::Sound))
             .chain(connection.map(Sign::Connection))
             .collect()
     }
@@ -903,6 +905,11 @@ impl Shell {
             Sign::Volume => self.volume_sign(place, who, high),
             Sign::Aside => self.render_aside_sign(place, who, size, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
+            Sign::Sound => {
+                let sign = div().debug_selector(move || format!("{place}-sound-{who}"));
+                let sign = sign.child(icon(Icon::Sounds, high, c.muted));
+                Some(sign.flex_none().into_any_element())
+            }
             Sign::Connection(_) => {
                 call_delay::render_sign("connection", who, connection?, high, &t)
             }
@@ -997,6 +1004,10 @@ impl Shell {
         let why = tile.ghost.filter(|_| size.roomy()).map(Ghost::line);
         let label =
             self.render_person_label("tile", &tile.person, tile.signs, tile.connection, why, size);
+        let sound = match tile.ghost {
+            None => self.render_sound_on_tile(who, size, cx),
+            Some(_) => Vec::new(),
+        };
         let [menu_for, tile_person] = [tile.person.clone(), tile.person.clone()];
         let element = div()
             .id(SharedString::from(format!("stage-{who}")))
@@ -1018,8 +1029,11 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            // The face stands clear of the label.
+            // The face stands clear of the label, and of a sound they share.
             .when(detail != Detail::Sign, |d| d.pb(px(LABEL_ROOM)))
+            .when(size.roomy() && !sound.is_empty(), |d| {
+                d.pt(px(crate::listen_together::STRIP_ROOM))
+            })
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.panel)
@@ -1028,7 +1042,8 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .when(tile.ghost.is_some(), |d| d.opacity(0.55))
             .child(speaking_ring(picture, face, tile.level, ring))
-            .children(label);
+            .children(label)
+            .children(sound);
         self.face_with_menu(element, &tile_person, cx)
             .into_any_element()
     }

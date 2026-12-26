@@ -21,6 +21,7 @@ use crate::call_button::{self, CallButton, MicrophonePress, Unheard, press_micro
 use crate::call_menu::CallMenu;
 use crate::camera::{CameraAction, camera_shown};
 use crate::icons::{Icon, icon};
+use crate::only_sound;
 use crate::share::{ShareAction, share_action};
 use crate::shell::{ModalKind, Shell};
 use crate::stage::{StageMode, join_label};
@@ -44,7 +45,7 @@ actions!(
         ToggleCamera,
         /// ⌘⇧S: share your screen in a call, or stop.
         ToggleShare,
-        /// ⌘.: stop your camera, screen and terminal at once.
+        /// ⌘.: stop your camera, screen, terminal and shared sound at once.
         StopEverything
     ]
 );
@@ -160,7 +161,7 @@ impl Shell {
 
     /// Whether another dialog than `wanted` is open, which a key meant for the call must
     /// not take away with what you wrote in it; says so.
-    fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn busy_with_another(&mut self, wanted: ModalKind, cx: &mut Context<Self>) -> bool {
         let busy = self.has_modal() && !self.modal_is(wanted);
         if busy {
             self.show_toast("Close what's open first, then try again.", None, cx);
@@ -168,18 +169,19 @@ impl Shell {
         busy
     }
 
-    /// What people get from you besides your voice: your camera, screen and terminal, each
-    /// on or on its way.
-    pub(crate) fn sending(&self) -> [bool; 3] {
+    /// What people get from you besides your voice: your camera, screen, terminal and a
+    /// program's sound, each on or on its way.
+    pub(crate) fn sending(&self) -> [bool; 4] {
         let camera = matches!(self.client.camera(), YourCamera::On | YourCamera::Starting);
         let screen = self.client.screen_share().target().is_some();
-        [camera, screen, self.terminal_runs()]
+        let sound = self.shares_only_sound();
+        [camera, screen, self.terminal_runs(), sound]
     }
 
-    /// Stop your camera, screen and terminal at once. You stay in the call, and heard or
+    /// Stop your camera, screen, terminal and shared sound at once. You stay in the call, and heard or
     /// muted as you were.
     pub(crate) fn stop_everything(&mut self, cx: &mut Context<Self>) {
-        let [camera, screen, terminal] = self.sending();
+        let [camera, screen, terminal, sound] = self.sending();
         if camera {
             self.stop_camera(cx);
         }
@@ -188,6 +190,9 @@ impl Shell {
         }
         if terminal {
             self.client.stop_terminal();
+        }
+        if sound {
+            self.stop_only_sound(cx);
         }
         cx.notify();
     }
@@ -406,6 +411,7 @@ impl Shell {
             devices: self.client.has_audio_devices(),
             cameras: self.camera_offered(),
             sounds: self.client.call_sounds().is_some(),
+            only_sound: only_sound::offered(&self.client),
             games: crate::games::offered(&self.client, cx),
             folds: !empty,
             chat: true,

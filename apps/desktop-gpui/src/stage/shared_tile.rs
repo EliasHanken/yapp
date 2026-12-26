@@ -15,7 +15,6 @@ use super::tile_menu::{MenuOf, named};
 use super::{Detail, TileSize, tile_label};
 use crate::icons::{Icon, icon};
 use crate::pop_out::Target;
-use crate::share_sound::sound_switch;
 use crate::shell::Shell;
 use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
 use crate::theme::Theme;
@@ -98,7 +97,7 @@ impl Shell {
                 let share = shares.into_iter().find(|share| share.user == user)?;
                 let large = self.enlarged_share_here().is_some_and(|l| l.user == user);
                 let out = Target::Share(user);
-                let sound = share.yours.then(|| self.client.your_share_sound());
+                let sound = share.yours.then(|| self.your_sound_switch());
                 let heard = share.watching && !share.yours;
                 Brings {
                     kind: Kind::Share,
@@ -109,7 +108,7 @@ impl Shell {
                         _ => shown(large, share.watching),
                     },
                     pops_out: self.can_pop_out(out),
-                    sound: sound.flatten().map(|sound| sound_switch(&sound)),
+                    sound: sound.flatten(),
                     volume: heard.then(|| self.client.share_volume(user)),
                     // Nobody's picture is shown, so nothing is said of it either.
                     watched_by: (self.share_watched_by(user)).filter(|_| !share.blocked),

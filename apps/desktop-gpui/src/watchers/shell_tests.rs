@@ -512,6 +512,10 @@ fn someone_called_nobody_or_you_goes_by_their_username(cx: &mut TestAppContext) 
         "Someone",
         "Not known yet",
         "Nobody's watching",
+        "Nobody's listening",
+        // What's drawn as nothing doesn't tell them apart.
+        "Nobody\u{3164}",
+        "\u{FFA0}No\u{115F}body",
     ] {
         call.called([("ada", word), ("bo", "Bo")]);
         call.watched(&[a], &[]);

@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ScreenShare, ShareFrame,
-    ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
+    AsideWay, CallState, CallStats, OnlySound, PersonStats, Picture, ProgramSound, Reception,
+    ScreenShare, ShareFrame, ShareSoundState, ShareStarted, ShareTarget, SoundOf, TalkingAside,
+    YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
-use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
+use yapp_protocol::company::{OnlySoundDto, VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
@@ -47,6 +48,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         (last, before)
     });
     let chosen_too = chosen.clone();
+    let heard_by = chosen.clone();
     let people = others.clone();
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
@@ -142,7 +144,12 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             Some(())
         })
     })?;
-    if call.watched {
+    if call.plays || call.yours_plays {
+        in_shell(hands, move |shell, cx| {
+            pretend_sounds(shell, call, &heard_by, cx)?;
+            Some(())
+        })?;
+    } else if call.watched {
         in_shell(hands, move |shell, cx| {
             let me = shell.client.user_id();
             let user_id = first.filter(|_| call.theirs).unwrap_or(me);
@@ -191,6 +198,47 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// The first of `others` shares only the sound of a made-up program, which the second hears;
+/// or you do, for both.
+fn pretend_sounds(
+    shell: &mut Shell,
+    call: MadeUpCall,
+    others: &[UserId],
+    cx: &mut gpui::Context<Shell>,
+) -> Option<()> {
+    let me = shell.client.user_id();
+    let sound = |user_id, from: &str, listeners| OnlySoundDto {
+        user_id,
+        from: Some(from.to_owned()),
+        since: OffsetDateTime::UNIX_EPOCH,
+        listeners,
+    };
+    let mut sounds = Vec::new();
+    if let [first, rest @ ..] = others
+        && call.plays
+    {
+        sounds.push(sound(*first, "Test player", rest.to_vec()));
+    }
+    shell.client.pretend_only_sound(OnlySound::Off);
+    if call.yours_plays {
+        sounds.push(sound(me, "Test browser", others.to_vec()));
+        shell.client.pretend_only_sound(OnlySound::On {
+            of: ProgramSound::new(2, "Test browser"),
+            silenced: false,
+            unheard: None,
+        });
+    }
+    shell.client.pretend_server_says_who_watches(true);
+    shell.client.pretend_company(VoiceCompanyDto {
+        sounds,
+        ..VoiceCompanyDto::none(shell.channel?)
+    });
+    shell.your_sound_changed();
+    shell.hearing_changed(cx);
+    cx.notify();
+    Some(())
 }
 
 /// Of those with you in `channel`, some have a weak connection and some a poor one, but

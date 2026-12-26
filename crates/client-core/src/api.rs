@@ -20,6 +20,7 @@ use yapp_domain::{
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest};
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -1152,6 +1153,38 @@ impl Api {
     pub(crate) async fn unwatch_share(&self, user: UserId) -> Result<(), ApiError> {
         let path = format!("/v1/voice/share/{user}/watch");
         self.send(Method::DELETE, &path).await
+    }
+
+    /// You share the sound of a program without a picture (`voice.listen.v1`).
+    pub(crate) async fn share_only_sound(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        self.send_json(Method::PUT, "/v1/voice/only-sound", req)
+            .await
+            .map(drop)
+    }
+
+    /// [`Api::share_only_sound`], for one that is on in the call already.
+    pub(crate) async fn only_sound_is_on(&self, req: &OnlySoundRequest) -> Result<(), ApiError> {
+        let on = self.http.say_on(join(&self.base, "/v1/voice/only-sound"));
+        self.said(on.json(req)).await
+    }
+
+    pub(crate) async fn stop_only_sound(&self) -> Result<(), ApiError> {
+        self.send(Method::DELETE, "/v1/voice/only-sound").await
+    }
+
+    /// You listen to the sound `user` shares, and to nobody else's (`voice.listen.v1`).
+    pub(crate) async fn listen(&self, user_id: UserId) -> Result<(), ApiError> {
+        self.send_json(
+            Method::PUT,
+            "/v1/voice/listening",
+            &ListenRequest { user_id },
+        )
+        .await
+        .map(drop)
+    }
+
+    pub(crate) async fn stop_listening(&self) -> Result<(), ApiError> {
+        self.send(Method::DELETE, "/v1/voice/listening").await
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).

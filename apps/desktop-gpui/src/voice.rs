@@ -424,6 +424,7 @@ impl Shell {
             Some(plays) => format!("{label}, {plays}"),
             None => label,
         };
+        let sounds = self.sound_in_words(state.user_id).is_some();
         let marker = mute_mark(state);
         let marker_color = match state.muted_by_staff {
             true => c.warning,
@@ -496,6 +497,7 @@ impl Shell {
             .when(state.terminal.is_some(), |d| {
                 d.child(icon(Icon::Terminal, 13.0, c.accent_text))
             })
+            .when(sounds, |d| d.child(icon(Icon::Sounds, 13.0, c.accent_text)))
             .when(state.camera, |d| d.child(icon(Icon::Camera, 13.0, c.muted)))
             .children(plays.map(|_| crate::games::signs::sign(13.0, &t)))
             .children(self.played_sign("list", person.id))
@@ -703,6 +705,7 @@ impl Shell {
                 .child(place)
                 .child(more)
                 .children(self.render_aside(cx))
+                .children(here.then(|| self.render_sharers(cx)).flatten())
                 .child(
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())
