@@ -26,7 +26,8 @@ pub struct OnlySound {
 #[derive(Debug, Default)]
 pub(super) struct Company {
     /// Who watches whose screen share (sharer, watcher), and since when that has been on: the
-    /// next one is another.
+    /// next one is another. While a watcher's connection is lost they stay, whatever the
+    /// sharer does meanwhile ([`Inner::away`]).
     watching: BTreeMap<(UserId, UserId), OffsetDateTime>,
     /// Who shares only sound, and in which room.
     sounds: BTreeMap<UserId, (ChannelId, OnlySound)>,
@@ -167,12 +168,23 @@ impl Inner {
         }
     }
 
+    /// `user`'s seat is held for them while its device has no connection. Its app can't hear
+    /// that a share ended, and goes on receiving what that person shares, be it the next
+    /// one: so they do watch that, until they're back and know, or their seat ends.
+    fn away(&self, user: UserId) -> bool {
+        let seat = self.seats.by_user.get(&user);
+        seat.is_some_and(|s| self.conns_of(user, s.session, |_| true).next().is_none())
+    }
+
     fn keep_what_is_so(&self, company: &mut Company) {
         let seat = |user: UserId| self.seats.by_user.get(&user);
         let together = |a: UserId, b: UserId| {
             a != b && seat(a).is_some_and(|a| seat(b).is_some_and(|b| a.channel == b.channel))
         };
         company.watching.retain(|(sharer, watcher), since| {
+            if self.away(*watcher) {
+                return true;
+            }
             let share = seat(*sharer).and_then(Seat::shares_screen_since);
             share == Some(*since) && together(*sharer, *watcher)
         });
@@ -207,6 +219,12 @@ impl Inner {
             }
         }
         for (sharer, watcher) in company.watching.keys() {
+            // Someone who is away may be kept for a share that is over, or in another room.
+            let theirs = self.seats.by_user.get(sharer);
+            let on = theirs.is_some_and(|s| s.shares_screen_since().is_some());
+            if !on || of(sharer) != of(watcher) {
+                continue;
+            }
             let Some(call) = of(sharer).and_then(|channel| calls.get_mut(&channel)) else {
                 continue;
             };

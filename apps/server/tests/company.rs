@@ -243,6 +243,23 @@ impl Call {
     }
 }
 
+impl Ctx {
+    /// The connection `ws` ends, and the server knows.
+    async fn loses_connection(&self, ws: &mut Ws) {
+        let hub = &self.srv.state().hub;
+        let connected = hub.connection_count();
+        ws.close(None).await.unwrap();
+        let gone = async {
+            while hub.connection_count() == connected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), gone)
+            .await
+            .expect("the connection ended");
+    }
+}
+
 /// No word on who is with whom comes for a moment.
 async fn hears_nothing(ws: &mut Ws, why: &str) {
     let deadline = tokio::time::Instant::now() + QUIET;
@@ -383,6 +400,82 @@ async fn whoever_comes_in_or_back_is_told_how_it_is(pool: PgPool) {
     call.kim.hears(room, "nobody", |c| *c == nothing).await;
 }
 
+/// Without its connection an app can't know that a share ended, and goes on receiving what
+/// that person shares: so whoever watched them stays named, for the next one too, until they
+/// are back or their seat ends.
+#[sqlx::test(migrations = "./migrations")]
+async fn whoever_watched_as_their_connection_broke_is_named_for_the_next_share(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (alice, bob, kim, room) = (call.alice.id, call.bob.id, call.kim.id, call.room);
+    let stop = "/v1/voice/share";
+    call.shares_screen(&call.alice).await;
+    call.watches(&call.bob, &call.alice).await;
+    call.watches(&call.kim, &call.alice).await;
+    call.c.loses_connection(&mut call.bob.ws).await;
+
+    call.does(&call.alice, Method::DELETE, stop, json!({}))
+        .await;
+    assert_eq!(call.now(), VoiceCompanyDto::none(room), "nothing is shared");
+    call.shares_screen(&call.alice).await;
+    assert_eq!(watchers(&call.now(), alice), [bob], "kim's app knew");
+
+    // Her own connection breaks, and her app says again that she shares.
+    call.c.loses_connection(&mut call.alice.ws).await;
+    call.alice.ws = call.c.gateway_with(&call.alice.token, APP).await;
+    assert!(call.now().shares.is_empty(), "not said yet");
+    call.shares_screen(&call.alice).await;
+    let bobs = |c: &VoiceCompanyDto| watchers(c, alice) == [bob];
+    call.alice.hears(room, "that bob watches", bobs).await;
+
+    // She goes out and comes in again.
+    call.leaves(&call.alice).await;
+    call.c.sit(&call.alice.token, call.other).await;
+    call.shares_screen(&call.alice).await;
+    let there = |c: &VoiceCompanyDto| c.channel_id == call.other && c.shares.is_empty();
+    let hub = call.c.srv.state().hub.clone();
+    assert!(there(&hub.voice_company(call.other)), "he isn't there");
+    call.c.sit(&call.alice.token, room).await;
+    call.shares_screen(&call.alice).await;
+    assert!(bobs(&call.now()));
+
+    // Back, his app knows that this is another, which he hasn't opened.
+    call.bob.ws = call.c.gateway_with(&call.bob.token, APP).await;
+    let nobody = |c: &VoiceCompanyDto| c.shares.is_empty();
+    call.bob.hears(room, "that he doesn't watch", nobody).await;
+    assert!(nobody(&call.now()));
+
+    // Nor is anyone named who has no seat any more.
+    call.watches(&call.kim, &call.alice).await;
+    assert_eq!(watchers(&call.now(), alice), [kim]);
+    call.c.loses_connection(&mut call.kim.ws).await;
+    call.leaves(&call.kim).await;
+    assert!(nobody(&call.now()));
+    call.kim.ws = call.c.gateway_with(&call.kim.token, APP).await;
+    call.c.sit(&call.kim.token, room).await;
+    assert!(nobody(&call.now()), "in again, she hasn't opened it");
+}
+
+/// An app that can't say what it watches is named in the room it's in.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_cant_say_is_named_in_the_next_room_and_not_in_the_last(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (mira, room, other) = (call.mira.id, call.room, call.other);
+    call.c.sit(&call.kim.token, other).await;
+    call.mira.ws = call.c.gateway_with(&call.mira.token, OLD_APP).await;
+    call.c.sit(&call.mira.token, room).await;
+    let named = |c: &VoiceCompanyDto| c.silent == [mira];
+    let nobody = |c: &VoiceCompanyDto| c.silent.is_empty();
+    call.alice.hears(room, "hers can't say", named).await;
+
+    call.c.sit(&call.mira.token, other).await;
+    call.alice.hears(room, "she's gone", nobody).await;
+    call.kim.hears(other, "hers can't say", named).await;
+    // Also while her connection is lost.
+    call.c.loses_connection(&mut call.mira.ws).await;
+    assert!(named(&call.c.srv.state().hub.voice_company(other)));
+    assert!(nobody(&call.now()));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn an_app_that_doesnt_say_what_it_watches_is_named(pool: PgPool) {
     let mut call = Call::start(pool).await;
@@ -411,17 +504,7 @@ async fn an_app_that_cant_say_stays_named_while_its_connection_is_lost(pool: PgP
     let named = |c: &VoiceCompanyDto| c.silent == [mira];
     call.alice.hears(room, "hers can't say", named).await;
 
-    let hub = call.c.srv.state().hub.clone();
-    let connected = hub.connection_count();
-    call.mira.ws.close(None).await.unwrap();
-    let gone = async {
-        while hub.connection_count() == connected {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), gone)
-        .await
-        .expect("her connection ended");
+    call.c.loses_connection(&mut call.mira.ws).await;
     assert!(call.c.seat(room, mira).is_some(), "her seat is held");
     assert_eq!(call.now().silent, [mira]);
     hears_nothing(&mut call.alice.ws, "nothing changed").await;

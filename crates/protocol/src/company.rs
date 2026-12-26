@@ -22,7 +22,9 @@
 //!
 //! All of it ends with the seat: by leaving, moving, joining again, on another device, or when
 //! the connection is lost for good. Watching ends with that share, listening with that sound. A
-//! short break ends nothing here but a screen share, which its app says again. After a
+//! short break ends nothing here but a screen share, which its app says again. Whoever is
+//! away as a share they watch ends is listed for that person's next one too, which their app
+//! goes on to receive, until they're back. After a
 //! restart of the server a sound goes on ([`crate::http::ReclaimVoiceRequest::only_sound`]),
 //! and whoever still watches or listens says so again: for as long as they may take to come
 //! back, that someone isn't listed says nothing. A mute for everyone silences a sound at
