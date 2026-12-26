@@ -141,3 +141,34 @@ fn a_share_you_dont_watch_has_no_volume_to_set(cx: &mut TestAppContext) {
     assert_eq!(tree.with_role("Slider").len(), 1, "their voice's");
     assert_eq!(slider(&mut o), None);
 }
+
+/// With all that may stand beside it: three digits, and the way back to the usual.
+#[gpui::test]
+fn its_words_arent_cut_off(cx: &mut TestAppContext) {
+    let (mut o, ada) = watching(cx);
+    o.shell(|s, _, cx| {
+        s.client.set_share_volume(ada, ShareVolume::new(100));
+        cx.notify();
+    });
+    let tile = o.cx.debug_bounds("share-tile").expect("their share");
+    (o.cx).simulate_mouse_down(tile.center(), MouseButton::Right, Modifiers::none());
+    o.cx.run_until_parked();
+    assert_eq!(slider(&mut o).as_deref(), Some("100 %"));
+    let words = SLIDER;
+    let row = format!("slider: {words}").leak();
+    let room = o.cx.debug_bounds(row).expect("its words").size.width;
+    let wide = o.cx.update(|window, _| {
+        let run = gpui::TextRun {
+            len: words.len(),
+            font: crate::ui_font::ui_font(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let size = px(crate::theme::Theme::load(false).size.body);
+        let text = window.text_system();
+        text.layout_line(words, size, &[run], None).width
+    });
+    assert!(wide <= room, "{wide:?} of words in {room:?}");
+}
