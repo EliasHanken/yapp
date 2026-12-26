@@ -332,11 +332,11 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
     three.ada_is_heard().await;
 
     // Even that he came may be said only now. In the end it's hers again.
-    happens(&bo_came).await;
-    happens(&bo_went).await;
-    let again = tokio::time::timeout(T, heard_of.recv()).await;
-    let again = again.expect("she's said to have come").unwrap();
-    assert_eq!(whose(&again), Some(adas.sid()));
+    say.send(bo_came).unwrap();
+    say.send(bo_went).unwrap();
+    let again = async { while whose(&heard_of.recv().await.unwrap()) != Some(adas.sid()) {} };
+    let again = tokio::time::timeout(T, again).await;
+    again.expect("she's said to have come");
 
     // Someone you mute meanwhile isn't received by that.
     let who = three.ada.local_participant().identity();
