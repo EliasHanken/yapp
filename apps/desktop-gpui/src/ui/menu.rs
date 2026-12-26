@@ -30,13 +30,14 @@ mod row;
 mod slider;
 mod state;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, deferred, div,
-    prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, anchored, canvas, deferred, div,
+    point, prelude::FluentBuilder as _, px,
 };
 
 pub(crate) use aim::{Side, heads_for};
@@ -79,8 +80,9 @@ pub enum MenuEvent<A> {
     Opened(A),
     /// Escape, with no submenu open: close without choosing.
     Dismissed,
-    /// The mouse went down here, outside the menu and its submenus: close.
-    PressedOutside(Point<Pixels>),
+    /// The mouse went down outside the menu and its submenus: close. Where, if that can go on
+    /// to click something ([`may_click`](crate::popover::may_click)).
+    PressedOutside(Option<Point<Pixels>>),
 }
 
 /// One action in a menu; `action` is what the owner hears when it's chosen.
@@ -526,6 +528,27 @@ fn with_keys(menu: Stateful<Div>, hands: &Rc<Hands>) -> Stateful<Div> {
         .on_mouse_down_out(move |press, window, cx| {
             outside.act(|h, owner, w| h.pressed_outside(owner, press, w), window, cx)
         })
+}
+
+/// Where a menu opens that belongs to a button but is drawn elsewhere, over the window: under
+/// the button, so that a second press still reaches it.
+#[derive(Clone, Default)]
+pub struct UnderButton(Rc<Cell<Point<Pixels>>>);
+
+impl UnderButton {
+    /// Put in the button, it tells where the button is.
+    pub fn watch(&self) -> impl IntoElement + use<> {
+        let corner = self.0.clone();
+        let tell = move |at: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            corner.set(at.bottom_left());
+        };
+        canvas(tell, |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    /// Just below its left edge.
+    pub fn at(&self) -> Point<Pixels> {
+        self.0.get() + point(px(0.0), px(4.0))
+    }
 }
 
 /// `menu` floating over the window, kept inside it: from its owner's corner (`anchor`)

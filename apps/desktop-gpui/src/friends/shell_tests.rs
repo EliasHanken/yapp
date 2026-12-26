@@ -256,7 +256,11 @@ fn a_friends_card_says_so_and_its_more_menu_offers_remove(cx: &mut TestAppContex
     let tree = a11y_tree::tree(o.cx);
     assert_eq!(tree.labelled("You and Mira are friends").role, "Label");
     // More: what the card has no button for, Remove friend among it.
-    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_card_more(mira, at, window, cx)));
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.open_card_more(mira, Default::default(), None, window, cx)
+        })
+    });
     o.cx.run_until_parked();
     let tree = a11y_tree::tree(o.cx);
     let items: Vec<_> = tree
@@ -530,4 +534,31 @@ fn a_right_clicked_friends_menu_has_the_keys_until_it_closes(cx: &mut TestAppCon
     assert_eq!(menus(&mut o), 0);
     let back = o.cx.update(|window, cx| window.focused(cx));
     assert_eq!(back, before);
+}
+
+#[gpui::test]
+fn more_for_a_friend_and_on_their_card_closes_what_it_opened(cx: &mut TestAppContext) {
+    let mut o = open(cx);
+    open_page(&mut o);
+    crate::menu_button_tests::toggles(o.cx, "friend-more-0");
+    let (mira, shell) = (mira(&mut o), o.shell.clone());
+    o.cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let (by, at) = (crate::profile_card::Opener::Author, Default::default());
+            s.open_profile_card(mira, by, at, window, cx)
+        })
+    });
+    o.cx.run_until_parked();
+    crate::menu_button_tests::toggles(o.cx, "More");
+}
+
+#[gpui::test]
+fn more_for_a_friend_request_closes_what_it_opened(cx: &mut TestAppContext) {
+    let mut kept = lists(&[]);
+    kept.incoming.push(incoming(&person("Ola")));
+    let o = open_kept(cx, kept);
+    let shell = o.shell.clone();
+    o.cx.update(|window, cx| shell.update(cx, |s, cx| s.open_requests(window, cx)));
+    o.cx.run_until_parked();
+    crate::menu_button_tests::toggles(o.cx, "friend-request-more-0");
 }

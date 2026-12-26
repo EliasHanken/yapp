@@ -131,6 +131,8 @@ pub mod look;
 mod member_roles;
 mod mention_pills;
 mod mentions;
+#[cfg(test)]
+mod menu_button_tests;
 mod message_actions;
 mod message_body;
 mod message_list;

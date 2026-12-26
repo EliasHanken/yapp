@@ -114,7 +114,7 @@ impl There<'_> {
         (self.o.cx).update(|window, cx| {
             shell.update(cx, |s, cx| {
                 s.toasts = Default::default();
-                s.open_card_more(bob.clone(), Default::default(), window, cx);
+                s.open_card_more(bob.clone(), Default::default(), None, window, cx);
                 s.member_roles
                     .arrived_for_tests(ws, &[(bob.id, Level::Member)]);
             })
