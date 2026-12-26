@@ -143,6 +143,7 @@ impl Store {
             folder: Folder {
                 path: stores.join(id.to_string()),
                 besides: CACHES,
+                remains: &["EBWebView/Crashpad"],
             },
         })
     }
@@ -159,7 +160,6 @@ const CACHES: &[&str] = &[
     "GraphiteDawnCache",
     "GrShaderCache",
     "ShaderCache",
-    "Crashpad",
     "component_crx_cache",
     "BrowserMetrics",
 ];
@@ -229,6 +229,11 @@ impl Locks {
         let runs = this.version().map_err(|e| e.to_string())?;
         held_in(&runs, held).map_err(|(_, why)| why)?;
         this.lock(&tell).map_err(|e| e.to_string())?;
+        // A setting can fail to be set without a word.
+        let says = this.settings().map_err(|e| e.to_string())?;
+        if let Some(name) = settings::other(&says, !limits.has(Wall::Settings)) {
+            return Err(format!("the web view didn't take a setting: {name}"));
+        }
         #[cfg(feature = "trial")]
         crate::trial::line(&format!("trial web-view {runs}"));
         tell(Event::Locked);
@@ -413,17 +418,16 @@ impl Locks {
         }
     }
 
-    /// What the web view itself says of its settings: some can fail to be set without a word.
-    #[cfg(feature = "trial")]
-    pub fn settings(&self) -> windows_core::Result<serde_json::Value> {
+    /// What the web view itself says of its settings, each with a name of ours.
+    pub fn settings(&self) -> windows_core::Result<Vec<(&'static str, bool)>> {
         // Safety: COM calls on the thread that made the web view, each with a place to write to.
         macro_rules! are {
             ($($name:literal: $of:expr, $asked:ident;)*) => {{
-                let mut all = serde_json::Map::new();
+                let mut all = Vec::new();
                 $(let mut on = windows_core::BOOL::default();
                 unsafe { $of.$asked(&mut on)? };
-                all.insert($name.into(), on.as_bool().into());)*
-                Ok(all.into())
+                all.push(($name, on.as_bool()));)*
+                Ok(all)
             }};
         }
         let settings = unsafe { self.view.webview().Settings()? };

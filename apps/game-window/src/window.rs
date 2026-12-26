@@ -219,6 +219,7 @@ pub fn play(play: Play, from: impl BufRead) {
         Ok(store) => store,
         Err(why) => return ended(End::Failed, &why),
     };
+    store.folder.tidy();
     if let Some(why) = store.folder.full(limits.max_kept) {
         return ended(End::TooFull, &why);
     }

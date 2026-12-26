@@ -7,14 +7,15 @@ use yapp_web_game::package::Package;
 use yapp_web_game::page as made_of;
 
 /// The page's address is `game://play/…`. On Windows it's `http://game.play/…`, which never leaves
-/// the web view.
-pub const SCHEME: &str = "game";
+/// the web view. Each system has the one, and there the other is as foreign as any.
+pub const SCHEME: &str = if cfg!(windows) { "http" } else { "game" };
+const HOST: &str = if cfg!(windows) { "game.play" } else { "play" };
 pub const START: &str = match cfg!(windows) {
     true => "http://game.play/index.html",
     false => "game://play/index.html",
 };
 
-/// The content policy: the page may use its own files, and nothing else.
+/// The content policy: the page may use its own files, and nothing else. `game:` is the Mac's.
 const POLICY: &str = "default-src 'none'; \
     script-src 'self' game: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; \
     style-src 'self' game: 'unsafe-inline'; img-src 'self' game: data: blob:; \
@@ -22,6 +23,13 @@ const POLICY: &str = "default-src 'none'; \
     connect-src 'self' game: data: blob:; worker-src 'self' game: blob:; \
     frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; \
     webrtc 'block'; sandbox allow-scripts allow-same-origin";
+
+fn policy_here() -> Cow<'static, str> {
+    match cfg!(windows) {
+        true => POLICY.replace(" game:", "").into(),
+        false => POLICY.into(),
+    }
+}
 
 /// What the page may connect to, once more, in a newer header that only WebView2 knows. It's
 /// there for the calls: Chromium takes no notice of `webrtc 'block'` above.
@@ -42,7 +50,7 @@ pub fn answer(package: &Package, asked: &Uri, policy: bool) -> Response<Cow<'sta
         .header("Referrer-Policy", "no-referrer");
     if policy {
         answer = answer
-            .header("Content-Security-Policy", POLICY)
+            .header("Content-Security-Policy", policy_here().as_ref())
             .header("Connection-Allowlist", CONNECTIONS);
     }
     let (bytes, kind) = file.unwrap_or((b"", "text/plain"));
@@ -79,9 +87,7 @@ pub fn may_go(url: &str, whole: bool) -> Result<(), &'static str> {
 pub fn ours(url: &str) -> Option<Uri> {
     let uri: Uri = url.parse().ok()?;
     let at = (uri.scheme_str(), uri.authority().map(|a| a.as_str()));
-    let ours = at == (Some(SCHEME), Some("play"))
-        || cfg!(windows) && at == (Some("http"), Some("game.play"));
-    ours.then_some(uri)
+    (at == (Some(SCHEME), Some(HOST))).then_some(uri)
 }
 
 #[cfg(test)]
@@ -109,7 +115,11 @@ mod tests {
         ] {
             let answer = answer(&package(), &address.parse().unwrap(), true);
             assert_eq!(answer.status(), status, "{address}");
-            assert_eq!(answer.headers()["Content-Security-Policy"], POLICY);
+            let said = answer.headers()["Content-Security-Policy"]
+                .to_str()
+                .unwrap();
+            assert_eq!(said, policy_here());
+            assert_eq!(said.contains("game:"), !cfg!(windows));
             assert_eq!(answer.headers()["Connection-Allowlist"], CONNECTIONS);
         }
     }
@@ -117,7 +127,12 @@ mod tests {
     #[test]
     fn only_the_packages_addresses_are_ours() {
         assert_eq!(ours(START).unwrap().path(), "/index.html");
+        let another_systems = match cfg!(windows) {
+            true => "game://play/index.html",
+            false => "http://game.play/index.html",
+        };
         for url in [
+            another_systems,
             "http://127.0.0.1/index.html",
             "https://game.play/index.html",
             "http://a@game.play/index.html",

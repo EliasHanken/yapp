@@ -34,7 +34,8 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
    On Windows the block list is our own answer: whatever the page fetches that isn't the package's gets an empty no from
    us, and the browser doesn't ask for it. **For leaving the page two walls count there: the proxy, and that no name or
    address is found.** Refusing to leave keeps the page the game's own, but a request may have begun before we're asked.
-   Our answer has that request, but a connection for it begins. Calls and sockets aren't put to us at all. The trial puts
+   Our answer has that request, but a connection for it begins. So if both those walls failed at once, leaving could open
+   a bare connection, and its address and port alone can carry something out. Calls and sockets aren't put to us at all. The trial puts
    up each of these walls alone: `docs/plans/2026-12-26-games-windows-view.md` says what each holds by itself.
    A system gets games once the window has attacked itself there (`apps/game-window/trial`, which CI runs on
    Windows, macOS 15 and macOS 26). So far that's the Mac, from macOS 15 on.

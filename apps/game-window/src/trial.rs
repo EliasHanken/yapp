@@ -215,7 +215,11 @@ pub fn asked(text: &str, locks: &Locks) {
         "fill" => locks.fill_or_not(),
         #[cfg(windows)]
         "settings" => match locks.settings() {
-            Ok(settings) => line(&format!("trial settings {settings}")),
+            Ok(says) => {
+                let says = says.into_iter().map(|(name, on)| (name.into(), on.into()));
+                let says = serde_json::Value::Object(says.collect());
+                line(&format!("trial settings {says}"));
+            }
             Err(e) => {
                 eprintln!("yapp-game: no settings: {e}");
                 line("trial settings null");

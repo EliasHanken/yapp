@@ -9,7 +9,9 @@ The game still has a window of its own, and the walls round it are the same or m
 `apps/game-window/trial/run.py` is the proof. A wall can hide behind another: a page whose policy stops a download never gets as
 far as the wall that is about downloads. So the part `alone` takes one wall down at a time and sees its attack get through, then
 puts it up, without what else would stop that attack, and sees it stopped. Below, "can go missing" means that `wry` goes on
-without a word if the web view doesn't know the call. Ours doesn't open the game then.
+without a word if the web view doesn't know the call. Ours doesn't open the game then, and it reads the settings back before
+it loads a page. The words on the command line and the two entries in the browser's files are different, with `wry` and without:
+one that the browser doesn't know any more is ignored in silence, and only the runs show it.
 
 | What is guaranteed | How | Can go missing with `wry` | Proven by |
 |---|---|---|---|
@@ -20,7 +22,7 @@ without a word if the web view doesn't know the call. Ours doesn't open the game
 | Only the package's files answer, for frames and workers too | `http://game.play/` never leaves the web view | Falls back to a call that leaves workers out | `ways` |
 | None of the browser's own tools, menus, zoom, autofill | Settings | Keys, autofill, pinch and swipe | `settings`, `selection` |
 | No status bar that shows an address | A setting | No | `settings` |
-| No extensions, no private mode, a folder for this game alone | Options as it starts | The private mode | `keep` for the folder |
+| No extensions, no private mode, a folder for this game alone | Options as it starts | The private mode | `keep` for the folder. Extensions: set, not tried |
 | The browser's words on its command line | Handed on whole. Naming any takes away `wry`'s own | No | `ways`, `asks` |
 | Its window ends with ours | A window of `wry`'s round the web view | | `ends` |
 
@@ -48,11 +50,11 @@ What `wry` leaves open, and step 1 closes:
 - A request that isn't for the package goes on to the walls behind. Now it gets our answer first.
 - It doesn't ask about **frames**. The page's policy allows none and the proxy leads nowhere, so nothing got out. It's a wall more.
 - It lets a page say **which part of it drags the window**, and lets people **drop files** on it. A game needs neither: it gets no
-  file by its picker either.
+  file by its picker either. The dropping is set and read back, and no run has tried it.
 - `window.close()` takes the web view out of its window and leaves an empty one. It's ignored from now on, as on the Mac.
 - Its window let the page draw over our bar. We set that right from outside already; now the window is made so.
-- What is left of a page that crashed goes the browser's own way, where the person's Windows allows that. It stays in the
-  game's folder now.
+- What is left of a page that crashed goes the browser's own way, where the person's Windows allows that. It's set to stay in
+  the game's folder now, which no run has tried. There it counts, and goes the next time the game opens.
 
 ## Steps
 

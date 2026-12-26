@@ -1,9 +1,14 @@
 //! WebView2, made and held by us. A page asks its browser for much; this decides all that the
 //! browser asks its program about, and answers with the package's files.
 //!
-//! Every wall here is put up or the game doesn't open: a call this web view doesn't have is an
-//! error. Where one is asked about something, it says no first and only then looks what it was, so
-//! an error on the way is a no as well.
+//! Every wall that is a call is put up or the game doesn't open: one this web view doesn't have is
+//! an error, and the settings are read back. **That can't be said of the words on the browser's
+//! command line and the two entries in its settings files** (`words`, `locks/settings.rs`): one it
+//! doesn't know any more is ignored without a word. Only the trial shows that they still hold, in
+//! each version of the web view before games are played in it.
+//!
+//! Where a wall is asked about something, it says no first and only then looks what it was, so an
+//! error on the way is a no as well.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -397,7 +402,7 @@ fn environment(words: String, folder: &Path) -> webview2_com::Result<ICoreWebVie
         options.set_additional_browser_arguments(words);
         options.set_are_browser_extensions_enabled(false);
         options.set_language(language());
-        // What is left of a page that crashed stays in the game's folder.
+        // What is left of a page that crashed is to stay in the game's folder. Not tried.
         options.set_is_custom_crash_reporting_enabled(true);
     }
     let (tell, told) = mpsc::channel();
