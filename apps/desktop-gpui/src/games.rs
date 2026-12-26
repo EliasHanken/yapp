@@ -4,9 +4,13 @@
 //! A game opens in a window of a program of its own, `yapp-game`; YAPP never shows its page.
 
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext as _, Context, Global, Window};
-use yapp_client_core::{ClientHandle, GameNow, GameStop, GameWindow, OLDEST_MACOS};
+use tokio::sync::watch;
+use yapp_client_core::games_held::{System, Word};
+use yapp_client_core::updater::this_build_source;
+use yapp_client_core::{ClientHandle, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS};
 use yapp_domain::{ChannelId, GameId};
 use yapp_protocol::games::GameDto;
 
@@ -39,9 +43,21 @@ impl Global for Games {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoGames {
     /// The walls don't hold on this system yet, or there are none.
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "a Mac has walls")
+    )]
     System,
     /// This macOS is older than those they held on.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only a Mac")
+    )]
     OldMacos,
+    /// Our server hasn't said that they hold in any web view of this system's, or not for a while.
+    Waits,
+    /// Our server turned games off on this system.
+    Off,
 }
 
 impl Global for NoGames {}
@@ -49,8 +65,14 @@ impl Global for NoGames {}
 impl NoGames {
     fn words(self) -> String {
         match self {
+            NoGames::System if ON_WINDOWS => "Games run on Macs and Windows for now".to_owned(),
             NoGames::System => "Games run on Macs for now".to_owned(),
             NoGames::OldMacos => format!("Games need macOS {OLDEST_MACOS} or newer"),
+            NoGames::Waits => {
+                "Games are being tried with this version of Windows. They come by themselves"
+                    .to_owned()
+            }
+            NoGames::Off => "Games are turned off for now. They come back by themselves".to_owned(),
         }
     }
 }
@@ -64,35 +86,99 @@ fn cant_play(cx: &App) -> Option<String> {
     Some(why.unwrap_or_else(|| "This YAPP came without its games window".to_owned()))
 }
 
-/// Whether the walls round a game were attacked on this system and held
-/// (apps/game-window/trial).
-#[cfg(target_os = "macos")]
-fn walls_hold() -> bool {
-    let system = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
-    system.majorVersion >= OLDEST_MACOS
-}
+/// Whether this app has games on Windows at all. With this, our server says in which web views
+/// (ADR-0021, "When a system gets games"); without it, nothing it says turns them on.
+const ON_WINDOWS: bool = false;
 
-/// They're written for Windows, but haven't held there yet. On Linux there are none.
-#[cfg(not(target_os = "macos"))]
-fn walls_hold() -> bool {
-    false
-}
-
-/// Offer games from now on, if the game window came with this app.
-pub(crate) fn install(data_dir: PathBuf, cx: &mut App) {
-    if !walls_hold() {
-        cx.set_global(match cfg!(target_os = "macos") {
-            true => NoGames::OldMacos,
-            false => NoGames::System,
-        });
-        return;
+/// The system, if games are built in for it. On Linux there are no walls.
+fn built_in() -> Result<System, NoGames> {
+    #[cfg(target_os = "macos")]
+    {
+        let system = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+        match system.majorVersion >= OLDEST_MACOS {
+            true => Ok(System::Macos),
+            false => Err(NoGames::OldMacos),
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    match cfg!(windows) && ON_WINDOWS {
+        true => Ok(System::Windows),
+        false => Err(NoGames::System),
+    }
+}
+
+/// The web views a game may open in, at `now`, as far as our server has said a `word` of it. A
+/// Mac's comes with the system and is tried before: there only "off" counts.
+fn allowed(system: System, word: Option<&Word>, now: Duration) -> Result<Vec<u32>, NoGames> {
+    if word.is_some_and(|word| word.is_off(system)) {
+        return Err(NoGames::Off);
+    }
+    match (system, word.map_or(&[][..], |word| word.held(now))) {
+        (System::Macos, _) => Ok(Vec::new()),
+        (System::Windows, []) => Err(NoGames::Waits),
+        (System::Windows, held) => Ok(held.to_vec()),
+    }
+}
+
+/// Offer games from now on, if the game window came with this app and they're safe here.
+pub(crate) fn install(rt: &crate::job::Jobs, data_dir: PathBuf, cx: &mut App) {
+    let system = match built_in() {
+        Ok(system) => system,
+        Err(why) => return cx.set_global(why),
+    };
     let app = std::env::current_exe().ok();
     let program = app.map(|app| app.with_file_name(PROGRAM));
     let Some(program) = program.filter(|p| p.is_file()) else {
         return;
     };
-    cx.set_global(Games(GameWindow { program, data_dir }));
+    let window = GameWindow {
+        program,
+        data_dir: data_dir.clone(),
+        web_views: Vec::new(),
+    };
+    let file = data_dir.join("games-word.json");
+    // What's off is off from the first moment, not only once somebody has answered.
+    heard(system, &window, GamesWord::kept(&file).as_ref(), cx);
+    let Some(Ok((source, keys))) = this_build_source() else {
+        return;
+    };
+    let host = crate::updates::asking(source, keys);
+    let (say, mut words) = watch::channel(None);
+    rt.spawn(async move {
+        match GamesWord::open(host, file).await {
+            Ok(word) => word.follow(say).await,
+            Err(e) => log::warn!("can't ask where games may be played: {e}"),
+        }
+    });
+    cx.spawn(async move |cx| {
+        while words.changed().await.is_ok() {
+            let word = words.borrow_and_update().clone();
+            cx.update(|cx| heard(system, &window, word.as_ref(), cx));
+        }
+    })
+    .detach();
+}
+
+/// Offers games or takes them away, by what our server said last. One that's open stays open.
+fn heard(system: System, window: &GameWindow, word: Option<&Word>, cx: &mut App) {
+    // A clock from before 1970 is no time at which any word counts.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    match allowed(system, word, now.unwrap_or_default()) {
+        Ok(web_views) => {
+            let window = GameWindow {
+                web_views,
+                ..window.clone()
+            };
+            cx.set_global(Games(window));
+        }
+        Err(why) => {
+            if cx.has_global::<Games>() {
+                cx.remove_global::<Games>();
+            }
+            cx.set_global(why);
+        }
+    }
+    cx.refresh_windows();
 }
 
 /// This app has a game window, one that's never there to be started.
@@ -106,7 +192,11 @@ pub(crate) fn pretend_window(cx: &mut App) {
 /// Games are played by `program`, which does what their window says it does.
 #[cfg(any(test, all(debug_assertions, feature = "drawing-bench")))]
 pub(crate) fn stand_in(program: PathBuf, data_dir: PathBuf, cx: &mut App) {
-    cx.set_global(Games(GameWindow { program, data_dir }));
+    cx.set_global(Games(GameWindow {
+        program,
+        data_dir,
+        web_views: Vec::new(),
+    }));
 }
 
 /// This system can't play games.
@@ -149,8 +239,16 @@ fn why(stop: GameStop) -> String {
         }
         GameStop::OldSystem => "Games need a newer version of Windows",
         GameStop::NoWebView => {
-            "Games need Microsoft's WebView2 Runtime, which isn't on this computer or is too old. \
+            "Games need Microsoft's WebView2 Runtime, which isn't on this computer. \
              Microsoft has it to download"
+        }
+        GameStop::OldWebView => {
+            "Games need a newer WebView2 Runtime, the part of Windows that shows web pages. \
+             It updates itself after a restart, or get the newest from Microsoft"
+        }
+        GameStop::Untried => {
+            "Games haven't been tried with this computer's newest web view yet. \
+             They come back by themselves"
         }
         GameStop::NotFetched => "Couldn't get it from the server",
         GameStop::NotOpened => "Couldn't open its window",
@@ -266,6 +364,44 @@ impl Shell {
         let games = self.client.games();
         let found = games.iter().find(|g| g.id == game)?;
         Some(found.name.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const NOW: Duration = Duration::from_secs(1_800_000_000);
+
+    fn word(off: &str, held: &str) -> Word {
+        let walls = yapp_client_core::games_held::WALLS;
+        let made = NOW.as_secs();
+        let text =
+            format!(r#"{{"v":1,"made":{made},"off":[{off}],"windows":{{"{walls}":[{held}]}}}}"#);
+        Word::read(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn windows_has_games_only_where_our_server_says_so() {
+        let on = word("", "158,159");
+        let windows = |word: Option<&Word>, now| allowed(System::Windows, word, now);
+        assert_eq!(windows(Some(&on), NOW), Ok(vec![158, 159]));
+        assert_eq!(windows(None, NOW), Err(NoGames::Waits));
+        assert_eq!(windows(Some(&word("", "")), NOW), Err(NoGames::Waits));
+        let later = NOW + Duration::from_secs(8 * 24 * 60 * 60);
+        assert_eq!(windows(Some(&on), later), Err(NoGames::Waits));
+        let off = word(r#""windows""#, "159");
+        assert_eq!(windows(Some(&off), NOW), Err(NoGames::Off));
+    }
+
+    #[test]
+    fn a_mac_has_them_until_they_are_turned_off_there() {
+        let mac = |word: Option<&Word>| allowed(System::Macos, word, NOW);
+        assert_eq!(mac(None), Ok(vec![]));
+        assert_eq!(mac(Some(&word(r#""windows""#, ""))), Ok(vec![]));
+        assert_eq!(mac(Some(&word(r#""macos""#, "159"))), Err(NoGames::Off));
     }
 }
 

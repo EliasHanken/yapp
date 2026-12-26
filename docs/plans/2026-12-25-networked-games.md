@@ -292,7 +292,8 @@ Bo · Esc".
 - **Beside the chat the pointer is never held.** There the page's window is out of sight and has no keys by the system's
   rules. A game that wants the pointer says so in its note, and its place offers "Open in its own window". Turning with the
   arrow keys, or with the button held, works everywhere, and **every game must be playable that way**: it's the keyboard rule.
-- **Windows:** *not checked at all.* It waits for the walls there, from 24 January.
+- **Windows:** the pointer isn't known yet. The full screen is as decided above: F11 is the window's, Escape leaves it,
+  and our bar says so for four seconds. A page's own stays off.
 
 **Push-to-talk.** It works only while YAPP's own window has the keys (`push_to_talk.rs`), so **in a game's own window you
 can't talk with it today.** The app has to tell the game's window that one key; the window passes on "down" and "up" and

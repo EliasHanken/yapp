@@ -1,10 +1,15 @@
-//! The locks each system's web view needs on top of what wry can set. One file for each system,
-//! with the same functions.
+//! Each system's web view and its locks. One file for each system, with the same functions.
 
+use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::window::Event;
+use winit::event_loop::EventLoopProxy;
+use winit::window::Window;
+use yapp_web_game::package::Package;
+
+use crate::window::{Event, Limits};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -18,7 +23,39 @@ pub use mac::*;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(any(windows, test))]
+mod keys;
+
 pub type TellWindow = Rc<dyn Fn(Event)>;
+
+/// What a game's web view is made with.
+pub struct Opening<'a> {
+    pub window: &'a Window,
+    pub store: &'a Store,
+    pub package: &'a Arc<Package>,
+    /// The proxy that leads nowhere, unless the walls are down.
+    pub nowhere: Option<SocketAddr>,
+    pub limits: Limits,
+    /// It takes the keys as it opens.
+    pub focused: bool,
+    pub to_loop: &'a EventLoopProxy<Event>,
+}
+
+/// What somebody can answer about a page that doesn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Wait,
+    Close,
+}
+
+impl Answer {
+    pub fn other(self) -> Answer {
+        match self {
+            Answer::Wait => Answer::Close,
+            Answer::Close => Answer::Wait,
+        }
+    }
+}
 
 /// Takes what a page posted through `yapp`: its text, or why there is none to read.
 pub type Posts = Rc<dyn Fn(Result<String, yapp_web_game::link::talk::Refused>)>;

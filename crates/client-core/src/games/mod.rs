@@ -3,12 +3,14 @@
 //!
 //! A game's package is kept beside the cache under its digest, and checked before it's kept.
 //! What a game itself keeps is the window's to store; which stores there are, and forgetting
-//! them, is in [`stores`]. Playing where others see it is in [`seats`].
+//! them, is in [`stores`]. Playing where others see it is in [`seats`], and hearing in which web
+//! views games may be played in [`word`].
 
 pub(crate) mod seats;
 mod stores;
 pub mod talk;
 mod window;
+mod word;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +33,8 @@ use crate::error::{ClientError, Result};
 use talk::Ears;
 pub use window::GameWindow;
 use window::{Asked, Asks, News};
+pub use word::GamesWord;
+pub use yapp_web_game::held;
 
 /// The server's games by name, those this app can play.
 pub type GameList = Arc<Vec<GameDto>>;
@@ -70,6 +74,10 @@ pub enum GameStop {
     OldSystem,
     /// The system's web view isn't installed.
     NoWebView,
+    /// It is, and too old for the walls round a game.
+    OldWebView,
+    /// The walls round a game haven't held in this computer's web view yet.
+    Untried,
     /// The package couldn't be fetched, or wasn't the approved one.
     NotFetched,
     /// Its window couldn't be opened safely, or at all.
@@ -277,6 +285,7 @@ async fn play(
             store,
             stores: window.stores(),
             inside,
+            web_views: window.web_views.clone(),
         });
         // Only now, with its window about to be there, is the game at a table.
         let tables = sh.games.lock().tables.clone();
@@ -299,6 +308,8 @@ async fn play(
         End::Crashed => GameStop::Crashed,
         End::OldSystem => GameStop::OldSystem,
         End::NoWebView => GameStop::NoWebView,
+        End::OldWebView => GameStop::OldWebView,
+        End::Untried => GameStop::Untried,
         End::Failed => GameStop::NotOpened,
         End::WrongPackage => {
             // Changed since it was kept: next time it's fetched again.

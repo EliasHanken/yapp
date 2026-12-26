@@ -169,6 +169,11 @@ if [ -n "$updates" ]; then
         install -d -m 0755 "$dir"
         chown ops:ops "$dir"
     done
+    # The word about web games is said at every address (setup-games.sh).
+    if id yapp-games >/dev/null 2>&1; then
+        install -d -m 0755 "$updates_dir/games"
+        chown yapp-games:yapp-games "$updates_dir/games"
+    fi
 fi
 write_for_caddy site.env - <<ENV
 YAPP_DOMAIN=${chat// /, }
