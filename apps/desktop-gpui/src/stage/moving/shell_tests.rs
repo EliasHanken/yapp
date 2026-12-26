@@ -269,10 +269,25 @@ fn nor_is_one_of_the_corner(cx: &mut TestAppContext) {
     let at = bounds(&mut o, &corner).center();
     let there = at - point(px(20.0), px(20.0));
     point_at(&mut o, at);
+    // Whatever was pressed before isn't where this one began.
+    o.shell(|s, _, _| s.stage_look.arranging.pressed = there);
     mouse_down(&mut o, at, MouseButton::Left);
     mouse_to(&mut o, there);
     let_go(&mut o, there);
     assert!(!o.shell(|s, _, _| s.stage_look.is_arranged()), "not bigger");
+}
+
+#[gpui::test]
+fn a_press_of_the_corner_that_slips_is_still_a_press(cx: &mut TestAppContext) {
+    let (mut o, people, _) = four(cx);
+    let corner = TileId::Person(people[0]).part("corner");
+    let at = bounds(&mut o, &corner).center();
+    let there = at + point(px(4.0), px(0.0));
+    point_at(&mut o, at);
+    mouse_down(&mut o, at, MouseButton::Left);
+    mouse_to(&mut o, there);
+    let_go(&mut o, there);
+    assert!(o.shell(|s, _, _| s.stage_look.is_arranged()), "bigger");
 }
 
 /// The buttons on a tile are pressed, never dragged, and only the tile with the keys has

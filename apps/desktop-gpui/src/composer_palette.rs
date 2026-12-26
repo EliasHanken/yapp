@@ -1069,6 +1069,40 @@ mod tests {
         }
     }
 
+    /// The list is open as a time-out or the rules take the message box away: it goes too,
+    /// and the keys go to nothing that takes letters.
+    #[gpui::test]
+    fn the_list_goes_with_the_message_box_under_it(cx: &mut TestAppContext) {
+        type Comes = fn(&mut Shell);
+        let comes: [(&str, Comes); 2] = [
+            ("a time-out", |s| {
+                let (home, channel) = (s.workspaces[0].id, s.channel.expect("open"));
+                s.client.pretend_timed_out(home, channel)
+            }),
+            ("rules", |s| {
+                s.client.pretend_rules_pending(s.workspaces[0].id)
+            }),
+        ];
+        for (what, come) in comes {
+            let home = shell_fixture::workspace("Home", Role::Member, &["general"]);
+            let mut o = shell_fixture::open(cx, vec![home], vec![]);
+            o.shell(|s, window, cx| {
+                s.client.pretend_server_has(true, true);
+                s.focus_composer(window, cx);
+            });
+            o.cx.simulate_keystrokes("cmd-j");
+            assert!(o.shell(|s, _, _| s.actions.is_some()), "{what}");
+            o.shell(|s, _, cx| {
+                come(s);
+                cx.notify();
+            });
+            o.cx.run_until_parked();
+            assert!(o.shell(|s, _, _| s.actions.is_none()), "{what}");
+            let on_the_window = o.shell(|s, window, _| s.focus.is_focused(window));
+            assert!(on_the_window, "{what}: where the keys are");
+        }
+    }
+
     /// Nor does ⇧⌘T open a thread under a page.
     #[gpui::test]
     fn a_page_keeps_the_thread_key_from_opening_one_unseen(cx: &mut TestAppContext) {
