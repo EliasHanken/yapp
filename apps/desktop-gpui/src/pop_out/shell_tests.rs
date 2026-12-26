@@ -2,9 +2,10 @@
 //! place in the call view says meanwhile, and what is asked of the call for it. The
 //! system's part is made up here (`Ports`), so nothing opens on a screen.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Modifiers,
@@ -36,6 +37,8 @@ thread_local! {
     static PLACED: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
     /// Where the tile asked about was dragged to, if it was.
     static DRAGGED_TO: RefCell<Option<Bounds<Pixels>>> = const { RefCell::new(None) };
+    /// How often a tile came along with the pointer.
+    static DRAGS: Cell<usize> = const { Cell::new(0) };
     /// The displays there are.
     static DISPLAYS: RefCell<Vec<Display>> = const { RefCell::new(Vec::new()) };
 }
@@ -70,6 +73,7 @@ fn made_up() -> Ports {
         float,
         displays: || DISPLAYS.with_borrow(Vec::clone),
         pointer: || None,
+        drag: |_| DRAGS.set(DRAGS.get() + 1),
         held: || false,
     }
 }
@@ -684,13 +688,98 @@ fn a_dropped_tile_goes_to_the_nearest_corner_and_the_next_one_opens_there(cx: &m
     assert_eq!(call.placed().len(), 3, "the first wasn't moved again");
 }
 
+/// A full-screen game minimizes as soon as its window loses the keyboard. A drag ends as a
+/// click does: the window went along, so the button comes up where it went down.
+#[gpui::test]
+fn whatever_the_mouse_does_to_a_tile_the_keyboard_stays_where_it_was(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let (main, tile) = (call.main, call.tile_window(friend));
+    call.cx.update(|window, _| window.activate_window());
+    let mut on = VisualTestContext::from_window(tile, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    let keys = |on: &mut VisualTestContext, after: &str| {
+        on.run_until_parked();
+        let active = on.update(|_, cx| cx.active_window());
+        assert_eq!(active, Some(main), "after {after}");
+    };
+    on.simulate_mouse_move(middle, None, none);
+    keys(&mut on, "pointing at it");
+    on.simulate_click(middle, none);
+    keys(&mut on, "a click");
+    for (what, from, drags) in [
+        ("moving", middle, 1),
+        // The corner toward the middle of the display.
+        ("sizing", point(px(6.0), px(6.0)), 1),
+    ] {
+        on.simulate_mouse_down(from, MouseButton::Left, none);
+        let along = from + point(px(30.0), px(0.0));
+        on.simulate_mouse_move(along, MouseButton::Left, none);
+        on.simulate_mouse_up(from, MouseButton::Left, none);
+        assert_eq!(DRAGS.get(), drags, "{what}");
+        keys(&mut on, what);
+    }
+    on.simulate_mouse_down(middle, MouseButton::Right, none);
+    on.simulate_mouse_up(middle, MouseButton::Right, none);
+    keys(&mut on, "its menu");
+    // Which works by the mouse all the same.
+    let larger = on.debug_bounds("menu: Larger").expect("open").center();
+    on.simulate_click(larger, none);
+    keys(&mut on, "a choice in it");
+    assert_eq!(call.shell(|s, _| s.pop_outs.out[0].width), 368.0);
+}
+
+/// A key it shows is one that works now: without the keyboard they go to the game.
+#[gpui::test]
+fn a_tile_shows_its_keys_only_while_it_has_the_keyboard(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let shown = |keys: &str| crate::ui::shortcut::label(keys);
+    let back: &'static str = format!("keys: {}", shown(crate::keys::TILE_BACK.shown())).leak();
+    let rows = [
+        crate::keys::TILE_BACK,
+        crate::keys::TILE_LARGER,
+        crate::keys::TILE_SMALLER,
+    ]
+    .map(|key| -> &'static str { format!("hint: {}", shown(key.shown())).leak() });
+    for has_keys in [false, true] {
+        if has_keys {
+            call.shell(|s, cx| s.go_to_tile(friend, cx));
+        }
+        let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+        let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+        // Put back is at the top right, away from the sizing corner.
+        for x in [299.0, 300.0] {
+            on.simulate_mouse_move(point(px(x), px(18.0)), None, none);
+            on.run_until_parked();
+        }
+        on.executor().advance_clock(Duration::from_millis(600));
+        on.run_until_parked();
+        assert!(on.debug_bounds("tooltip").is_some(), "on its button");
+        assert_eq!(on.debug_bounds(back).is_some(), has_keys);
+        on.simulate_mouse_move(middle, None, none);
+        on.simulate_mouse_down(middle, MouseButton::Right, none);
+        on.simulate_mouse_up(middle, MouseButton::Right, none);
+        on.run_until_parked();
+        assert!(on.debug_bounds("menu: Larger").is_some());
+        for row in rows {
+            assert_eq!(on.debug_bounds(row).is_some(), has_keys, "{row}");
+        }
+        on.simulate_click(point(px(2.0), px(178.0)), none);
+        on.run_until_parked();
+    }
+}
+
 #[gpui::test]
 fn escape_puts_a_tile_with_the_keyboard_back(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 1);
     let a = Target::Person(call.others[0]);
     call.pop_out(a);
     let (tile, window) = (call.tile(a), call.tile_window(a));
-    // A click on it gives it the keyboard.
+    // As "Go to a popped-out tile" does.
     window
         .update(&mut call.cx.cx, |_, window, cx| {
             tile.update(cx, |tile, cx| tile.take_keys(window, cx))

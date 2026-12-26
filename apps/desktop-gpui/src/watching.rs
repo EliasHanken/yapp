@@ -592,6 +592,10 @@ impl Shell {
                         .children(buttons)
                 })),
         };
+        let frame = match tile.watching && !tile.yours {
+            true => self.share_with_menu(frame, user, cx),
+            false => frame,
+        };
         frame
             .children((detail != Detail::Sign).then(|| {
                 let name = div().min_w_0().truncate().child(title);
@@ -760,9 +764,12 @@ impl Shell {
         let c = t.colors;
         let title = self.share_title(tile);
         let user = tile.user;
-        div()
-            .id("enlarged-share")
-            .role(Role::Region)
+        let view = div().id("enlarged-share");
+        let view = match tile.yours {
+            true => view,
+            false => self.with_right_click(view, user, cx),
+        };
+        view.role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
             .flex_1()
             .min_h_0()
@@ -803,6 +810,7 @@ impl Shell {
                                     .child(format!("{width} × {height}"))
                             }),
                     )
+                    .children((!tile.yours).then(|| self.render_share_volume_button(user, cx)))
                     .child(self.render_only_picture_button(cx))
                     .child(
                         icon_button("share-shrink", Icon::Shrink, "Back to the call (Esc)", &t)

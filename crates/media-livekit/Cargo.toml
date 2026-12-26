@@ -88,12 +88,17 @@ objc2-core-audio = { version = "0.3", default-features = false, features = ["std
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "SCError", "SCContentSharingPicker", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 
-# Camera capture on Windows (src/capture/win_camera/), through Media Foundation. The same
-# version GPUI and cpal use. And keeping the app's own windows out of a screen share
-# (src/capture/leave_out/windows.rs). And decoding videos (src/videos/win.rs), in a process
-# with walls around it (src/videos/apart/walls.rs).
+# Camera capture on Windows (src/capture/win_camera/), through Media Foundation, and the sound
+# of what's shared (src/capture/win_sound/), through WASAPI. The same version GPUI and cpal
+# use. And keeping the app's own windows out of a screen share (src/capture/leave_out/windows.rs).
+# And decoding videos (src/videos/win.rs), in a process with walls around it
+# (src/videos/apart/walls.rs).
+# `windows-core` is part of `windows`, and named here only because its `implement` writes
+# `::windows_core` into our code. Its version goes with that of `windows`: with another, what
+# `implement` makes wouldn't fit the interfaces `windows` has.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", default-features = false, features = ["std", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", default-features = false, features = ["std", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_WindowsAndMessaging"] }
+windows-core = { version = "0.62", default-features = false, features = ["std"] }
 
 [features]
 # For the app's tests: hooks (`Recorder::pretend_recorded`, and `trust` for a test's own

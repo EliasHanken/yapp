@@ -48,7 +48,9 @@ impl Tooltip {
 /// A shortcut drawn as a small framed hint ("⌘Z"), on a toast or tooltip.
 pub fn keys_hint(keys: SharedString, t: &Theme) -> impl IntoElement {
     let c = t.colors;
+    let shown = keys.clone();
     div()
+        .debug_selector(move || format!("keys: {shown}"))
         .flex_none()
         .px(px(4.0))
         .rounded(px(t.radius.xs))

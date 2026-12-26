@@ -106,8 +106,14 @@ pub(crate) struct Holding<'a> {
     pub(crate) deafened: bool,
 }
 
-/// What your chip says, with those you chose called `names`.
-pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>) -> Chip {
+/// What your chip says, short enough that with a name or two it's one line in your bar: with those you chose called `names`; `hearing` are those of them who
+/// aren't deafened.
+pub(crate) fn chip(
+    aside: &TalkingAside,
+    names: &[String],
+    hearing: &[String],
+    holding: Holding<'_>,
+) -> Chip {
     let heading = match names.is_empty() {
         true => "Aside: nobody".to_owned(),
         false => format!("Aside: {}", names.join(", ")),
@@ -115,21 +121,17 @@ pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>)
     let nobody = "nobody hears you";
     let (line, tone) = match (aside.held, aside.way) {
         (false, _) if holding.deafened => ("Undeafen to talk aside".to_owned(), Tone::Quiet),
-        (true, _) if aside.refused.is_some() => {
-            let why = aside.refused.clone().unwrap_or_default();
-            (format!("{why} Nobody hears you."), Tone::Warn)
-        }
-        (true, _) if names.is_empty() => (
-            "Nobody you chose can be reached: nobody hears you".to_owned(),
-            Tone::Warn,
-        ),
+        // Why was said as it was refused (`Shell::aside_changed`).
+        (true, _) if aside.refused.is_some() => (format!("Not ready: {nobody}"), Tone::Warn),
+        (true, _) if names.is_empty() => (format!("Nobody there: {nobody}"), Tone::Warn),
+        (true, AsideWay::Open) if hearing.is_empty() => (format!("Deafened: {nobody}"), Tone::Warn),
         (true, AsideWay::Open) if holding.locked => {
-            (format!("Still aside: only {}", hear_you(names)), Tone::Good)
+            (format!("Still only {}", hear_you(hearing)), Tone::Good)
         }
-        (true, AsideWay::Open) => (format!("Only {}", hear_you(names)), Tone::Good),
-        (true, AsideWay::Failed) => (format!("Couldn't get ready: {nobody}"), Tone::Warn),
-        (true, _) => (format!("Getting ready: {nobody} yet"), Tone::Warn),
-        (false, AsideWay::Failed) => ("Couldn't get ready. Trying again.".to_owned(), Tone::Warn),
+        (true, AsideWay::Open) => (format!("Only {}", hear_you(hearing)), Tone::Good),
+        (true, AsideWay::Failed) => (format!("Not ready: {nobody}"), Tone::Warn),
+        (true, _) => (format!("Getting ready: {nobody}"), Tone::Warn),
+        (false, AsideWay::Failed) => ("Trying again…".to_owned(), Tone::Warn),
         (false, AsideWay::Ready | AsideWay::Open) => match holding.key {
             Some(key) => (format!("Hold {key} to talk to them"), Tone::Quiet),
             None => ("Hold this to talk to them".to_owned(), Tone::Quiet),
@@ -143,6 +145,34 @@ pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>)
         line,
         tone,
     }
+}
+
+/// All that your chip says from the choice of `names` until you let go again, and whether
+/// you hold it then.
+pub(crate) fn through_a_hold(
+    names: &[String],
+    hearing: &[String],
+    holding: Holding<'_>,
+) -> [(String, bool); 7] {
+    let says = |held, way, locked| {
+        let aside = TalkingAside {
+            to: Vec::new(),
+            held,
+            way,
+            refused: None,
+        };
+        let line = chip(&aside, names, hearing, Holding { locked, ..holding }).line;
+        (line, held)
+    };
+    [
+        says(false, AsideWay::GettingReady, false),
+        says(false, AsideWay::Ready, false),
+        says(true, AsideWay::GettingReady, false),
+        says(true, AsideWay::Open, false),
+        says(true, AsideWay::Open, true),
+        says(true, AsideWay::Failed, false),
+        says(false, AsideWay::Failed, false),
+    ]
 }
 
 /// "Bo hears you", "Bo and Eve hear you".
@@ -226,7 +256,7 @@ mod tests {
             key: Some("F8"),
             ..Holding::default()
         };
-        let says = |held, way| chip(&aside(held, way), &them, key).line;
+        let says = |held, way| chip(&aside(held, way), &them, &them, key).line;
         assert_eq!(says(false, AsideWay::GettingReady), "Getting ready…");
         assert_eq!(says(false, AsideWay::Ready), "Hold F8 to talk to them");
         assert_eq!(says(true, AsideWay::Open), "Only Bo and Eve hear you");
@@ -236,14 +266,14 @@ mod tests {
         }
         assert!(says(true, AsideWay::Failed).contains("nobody hears you"));
         assert_eq!(
-            chip(&aside(false, AsideWay::Ready), &them, key).heading,
+            chip(&aside(false, AsideWay::Ready), &them, &them, key).heading,
             "Aside: Bo, Eve"
         );
     }
 
     #[test]
     fn held_with_nobody_left_or_a_refusal_it_says_that_nobody_hears_you() {
-        let nobody = chip(&aside(true, AsideWay::Open), &[], Holding::default());
+        let nobody = chip(&aside(true, AsideWay::Open), &[], &[], Holding::default());
         assert_eq!(nobody.heading, "Aside: nobody");
         assert!(nobody.line.contains("nobody hears you"), "{}", nobody.line);
         assert_eq!(nobody.tone, Tone::Warn);
@@ -251,27 +281,51 @@ mod tests {
             refused: Some("The server can't be reached.".into()),
             ..aside(true, AsideWay::Ready)
         };
-        let line = chip(&refused, &names(&["Bo"]), Holding::default()).line;
-        assert_eq!(line, "The server can't be reached. Nobody hears you.");
+        let bo = names(&["Bo"]);
+        let refused = chip(&refused, &bo, &bo, Holding::default());
+        assert!(refused.line.contains("nobody hears you"), "{refused:?}");
+        assert_eq!(refused.tone, Tone::Warn);
     }
 
     #[test]
     fn without_a_key_the_chip_is_what_you_hold_and_locked_it_says_still() {
         let them = names(&["Bo"]);
         let ready = aside(false, AsideWay::Ready);
-        let none = chip(&ready, &them, Holding::default());
+        let none = chip(&ready, &them, &them, Holding::default());
         assert_eq!(none.line, "Hold this to talk to them");
         let locked = Holding {
             locked: true,
             ..Holding::default()
         };
-        let open = chip(&aside(true, AsideWay::Open), &them, locked);
-        assert_eq!(open.line, "Still aside: only Bo hears you");
+        let open = chip(&aside(true, AsideWay::Open), &them, &them, locked);
+        assert_eq!(open.line, "Still only Bo hears you");
         let deaf = Holding {
             deafened: true,
             ..Holding::default()
         };
-        assert_eq!(chip(&ready, &them, deaf).line, "Undeafen to talk aside");
+        assert_eq!(
+            chip(&ready, &them, &them, deaf).line,
+            "Undeafen to talk aside"
+        );
+    }
+
+    #[test]
+    fn whoever_is_deafened_isnt_said_to_hear_you() {
+        let them = names(&["Bo", "Eve"]);
+        let open = aside(true, AsideWay::Open);
+        for locked in [false, true] {
+            let holding = Holding {
+                locked,
+                ..Holding::default()
+            };
+            let one = chip(&open, &them, &them[1..], holding);
+            assert!(one.line.ends_with("nly Eve hears you"), "{}", one.line);
+            assert_eq!(one.tone, Tone::Good);
+            let none = chip(&open, &them, &[], holding);
+            assert!(none.line.contains("nobody hears you"), "{}", none.line);
+            assert_eq!(none.tone, Tone::Warn);
+            assert_eq!(none.heading, "Aside: Bo, Eve", "still chosen");
+        }
     }
 
     #[test]

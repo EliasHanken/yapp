@@ -19,7 +19,7 @@ use crate::ended_unseen::{EndedUnseen, Shown};
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::share_picker::{SharePickerDialog, SharePickerEvent};
-use crate::share_sound::sound_switch;
+use crate::share_sound::{sound_switch, without_sound};
 use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
@@ -217,7 +217,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match action {
-            ShareAction::SystemPicker => self.start_share(ShareTarget::SystemPicker, None, cx),
+            ShareAction::SystemPicker => {
+                self.start_share(ShareTarget::SystemPicker, None, false, cx)
+            }
             ShareAction::OurPicker => self.open_share_picker(window, cx),
             ShareAction::Stop => self.stop_share(cx),
             ShareAction::Wait => {}
@@ -236,18 +238,25 @@ impl Shell {
             window,
             |this, _, event: &SharePickerEvent, window, cx| {
                 this.close_modal(window, cx);
-                if let SharePickerEvent::Picked(source) = event {
-                    this.start_share(source.target, Some(source.title.clone()), cx);
+                if let SharePickerEvent::Picked { source, with_sound } = event {
+                    this.start_share(source.target, Some(source.title.clone()), *with_sound, cx);
                 }
             },
         );
         self.open_modal(ModalKind::SharePicker, dialog, sub, window, cx);
     }
 
-    /// Share `target` (`title`: what the bar calls it, if known). How it goes arrives as
+    /// Share `target` (`title`: what the bar calls it, if known), `with_sound` if it has one
+    /// and you asked for that. How it goes arrives as
     /// [`yapp_client_core::ClientEvent::ShareChanged`]; only a refusal before it began is
     /// said here.
-    fn start_share(&mut self, target: ShareTarget, title: Option<String>, cx: &mut Context<Self>) {
+    fn start_share(
+        &mut self,
+        target: ShareTarget,
+        title: Option<String>,
+        with_sound: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.your_share.title = title;
         self.your_share.note = None;
         let job = self.rt.spawn(self.client.share_screen(target));
@@ -257,6 +266,10 @@ impl Shell {
                 Ok(Ok(())) | Err(_) => None,
             };
             let _ = this.update(cx, |this, cx| {
+                // Of this share only, not of one that took its place meanwhile.
+                if with_sound && this.client.screen_share() == ScreenShare::On(target) {
+                    this.client.send_share_sound(true);
+                }
                 if refused.is_some() {
                     this.your_share.note = refused;
                     cx.notify();
@@ -302,14 +315,18 @@ impl Shell {
         let t = self.theme;
         let c = t.colors;
         let place = (self.client.my_voice_channel()).map(|channel| self.call_name(channel));
+        let support = self.client.share_support();
         let bar = sharing_bar(
             &self.client.screen_share(),
             self.your_share.title.as_deref(),
             place.as_deref().unwrap_or("your call"),
-            self.client.share_support().picker_closes,
+            support.picker_closes,
         );
         if let Some(SharingBar { line, stop }) = bar {
-            let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
+            let sound = self.client.your_share_sound();
+            let share = self.client.screen_share();
+            let without = without_sound(support.system_audio, &share, sound.as_ref());
+            let sound = sound.map(|sound| sound_switch(&sound));
             let note = sound.as_ref().and_then(|sound| sound.note.clone());
             let bar = div()
                 .id("sharing-bar")
@@ -339,6 +356,7 @@ impl Shell {
                         .child(line),
                 )
                 .children(sound.map(|sound| self.render_sound_switch(&sound, cx)))
+                .children(without.map(|why| self.render_without_sound(why)))
                 .children(stop.map(|stop| {
                     div()
                         .id("sharing-stop")

@@ -4,7 +4,7 @@
 use gpui::{App, Pixels, SharedString, WindowTextSystem};
 
 use super::owner::Action;
-use super::{Entry, Menu, MenuItem, row};
+use super::{Entry, Menu, MenuItem, row, slider};
 use crate::theme::Theme;
 use crate::ui::shortcut;
 use crate::ui_font::{ui_font, width_of};
@@ -42,7 +42,7 @@ impl Ruler<'_> {
 }
 
 impl Menu<Action> {
-    /// This menu and its submenus, each wide enough for its items, up to [`MAX_WIDTH`] or
+    /// This menu and its submenus, each wide enough for its rows, up to [`MAX_WIDTH`] or
     /// what its owner asked for.
     pub(super) fn fitted(mut self, t: &Theme, cx: &App) -> Self {
         let text = WindowTextSystem::new(cx.text_system().clone());
@@ -53,11 +53,18 @@ impl Menu<Action> {
     fn fit(&mut self, ruler: &Ruler) {
         let mut widest = Pixels::ZERO;
         for entry in &mut self.entries {
-            if let Entry::Item(item) = entry {
-                widest = widest.max(ruler.item(item));
-                if let Some(submenu) = &mut item.submenu {
-                    submenu.fit(ruler);
+            match entry {
+                Entry::Item(item) => {
+                    widest = widest.max(ruler.item(item));
+                    if let Some(submenu) = &mut item.submenu {
+                        submenu.fit(ruler);
+                    }
                 }
+                Entry::Slider(one) => {
+                    let words = |words: &SharedString, size| ruler.words(words, size);
+                    widest = widest.max(slider::width(one, words, ruler.t));
+                }
+                _ => {}
             }
         }
         self.width = self.width.max(f32::from(widest).min(MAX_WIDTH));

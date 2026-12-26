@@ -67,6 +67,8 @@ pub(crate) struct Asides {
     asked: Option<Vec<UserId>>,
     /// Which of your changes was the last: an answer to one before it is old news.
     change: u64,
+    /// Why the server said no, as last looked at.
+    refused: Option<String>,
     /// What holds it now.
     holds: key::Holds,
     /// The next key pressed is the one to hold from now on.
@@ -84,6 +86,7 @@ impl Asides {
             asked: None,
             change: 0,
             holds: key::Holds::default(),
+            refused: None,
             setting_key: false,
             menu: ContextMenu::new(cx),
             _keys: key::listen(window, cx),
@@ -269,6 +272,14 @@ impl Shell {
         if !gone.is_empty() {
             let went = format!("{} can't be reached aside any more", words::listed(&gone));
             self.show_toast(went, None, cx);
+        }
+        // Said here: the chip has room only for who hears you.
+        let refused = self.client.talking_aside().and_then(|yours| yours.refused);
+        if refused != self.aside.refused {
+            self.aside.refused.clone_from(&refused);
+            if let Some(why) = refused {
+                self.show_toast(why, None, cx);
+            }
         }
     }
 

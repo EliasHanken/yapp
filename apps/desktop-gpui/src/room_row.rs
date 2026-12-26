@@ -1,11 +1,12 @@
 //! A voice room in the sidebar, before you join it: who of the people there is listed
-//! under it, Join on its row, and the card that says who's there and what they share.
+//! under it, Join on its row, and the card that says who's there and what they share, which
+//! opens beside the sidebar (`beside.rs`).
 //!
 //! Join opens your microphone and turns up under the pointer, so a press on it by mouse
 //! counts only when it was meant ([`Steady`]).
 
 use gpui::{
-    AccessibleAction, AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, FontWeight,
+    AccessibleAction, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
@@ -21,8 +22,11 @@ use crate::ui::button::{primary_button, secondary_button};
 use crate::ui::focus::reachable;
 use crate::ui::steady::Steady;
 
+mod beside;
 #[cfg(test)]
 pub(crate) mod tests;
+
+pub(crate) use beside::CardBeside;
 
 /// How many people are listed under a room; more are counted.
 const LISTED: usize = 8;
@@ -178,6 +182,7 @@ impl Shell {
             self.pointed_room = Some((room, Steady::default()));
         } else if self.pointed_at(room).is_some() {
             self.pointed_room = None;
+            self.card_beside.left(room);
         }
     }
 
@@ -239,19 +244,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The card for `room`, for as long as the pointer rests there.
-    pub(crate) fn room_card(
-        &self,
-        room: ChannelId,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let shell = cx.weak_entity();
-        move |_, cx| {
-            let shell = shell.clone();
-            cx.new(|cx| RoomCard::new(shell, room, cx)).into()
-        }
-    }
-
     /// Whether resting on `room` shows its card.
     pub(crate) fn has_room_card(&self, room: ChannelId) -> bool {
         self.goes_on_without_you(room)
@@ -304,27 +296,23 @@ pub(crate) const ROOM: &str = "voice-room";
 struct RoomCard {
     shell: WeakEntity<Shell>,
     room: ChannelId,
-    /// Something opened over the sidebar. It stays closed until the pointer comes back,
-    /// not to jump up under it.
+    /// Something opened over the sidebar, or there's nothing to say any more. It stays
+    /// closed until the pointer comes back, not to jump up beside it.
     closed: bool,
     join: Steady,
     join_muted: Steady,
-    _shell_changes: Option<Subscription>,
+    _shell_changes: Subscription,
 }
 
 impl RoomCard {
-    fn new(shell: WeakEntity<Shell>, room: ChannelId, cx: &mut Context<Self>) -> Self {
-        let here = shell.upgrade();
-        // GPUI asks by place only: something may lie over the room there by now.
-        let pointed_at = (here.as_ref()).is_some_and(|s| s.read(cx).pointed_at(room).is_some());
-        let changes = here.map(|s| cx.observe(&s, |_, _, cx| cx.notify()));
+    fn new(shell: &Entity<Shell>, room: ChannelId, cx: &mut Context<Self>) -> Self {
         RoomCard {
-            shell,
+            shell: shell.downgrade(),
             room,
-            closed: !pointed_at,
+            closed: false,
             join: Steady::default(),
             join_muted: Steady::default(),
-            _shell_changes: changes,
+            _shell_changes: cx.observe(shell, |_, _, cx| cx.notify()),
         }
     }
 
@@ -349,9 +337,9 @@ impl Render for RoomCard {
             return div().into_any_element();
         };
         let shell = shell.read(cx);
-        self.closed |= shell.card_would_cover(cx);
         // Or they left, or you joined, while it was open.
-        if self.closed || !shell.goes_on_without_you(room) {
+        self.closed |= shell.card_would_cover(cx) || !shell.goes_on_without_you(room);
+        if self.closed {
             return div().into_any_element();
         }
         let people = shell.client.voice_in(room);

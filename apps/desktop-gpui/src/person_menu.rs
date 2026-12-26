@@ -20,7 +20,7 @@ mod opening;
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
 use gpui::SharedString;
-use yapp_client_core::call::PersonVolume;
+use yapp_client_core::call::{PersonVolume, ShareVolume};
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{ChannelId, Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
@@ -31,6 +31,7 @@ use crate::icons::Icon;
 use crate::person_volume;
 use crate::pop_out::place_menu;
 use crate::running::actions_for;
+use crate::share_volume;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
@@ -81,6 +82,8 @@ pub enum PersonAction {
     Volume(PersonVolume),
     /// Mute them for yourself only, or (`false`) hear them again.
     MuteForMe(bool),
+    /// How loud the sound of their share is for you, likewise on a slider of its own.
+    ShareVolume(ShareVolume),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
     /// Their tile of your call into a small window over other apps, or back.
@@ -291,6 +294,7 @@ pub fn person_menu(
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
+            PersonAction::ShareVolume(volume) => menu.slider(share_volume::slider(volume)),
             _ => menu.item(item(action, user, places)),
         };
     }
@@ -315,6 +319,7 @@ fn group(action: PersonAction) -> Group {
     match action {
         PersonAction::Volume(_)
         | PersonAction::MuteForMe(_)
+        | PersonAction::ShareVolume(_)
         | PersonAction::MuteSounds
         | PersonAction::UnmuteSounds => Group::Hearing,
         PersonAction::Message
@@ -379,8 +384,9 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::KeepOutFor => (Icon::Limited, "Change how long…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
-        // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
+        // These are sliders, not items ([`person_menu`]): their rows' words, if ever.
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
+        PersonAction::ShareVolume(_) => (Icon::Voice, "Their share's sound"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
         PersonAction::Voice(action) => {
             return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);

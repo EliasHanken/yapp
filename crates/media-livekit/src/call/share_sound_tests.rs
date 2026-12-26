@@ -20,7 +20,7 @@ use yapp_server::media::{MaySend, MediaBackend as _, Occupant};
 
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::*;
-use crate::arriving::witness::{Witness, comes_without_a_word, loudest, unsaid};
+use crate::arriving::witness::{Frame, Witness, comes_without_a_word, loudest, unsaid};
 use crate::capture::test_screens::Tone;
 use crate::capture::{
     Capture, CaptureError, FrameOut, FrameSize, OpenSource, ScreenSource, ShareSound, SoundOut,
@@ -35,9 +35,10 @@ const VOICE: f64 = 440.0;
 const SHARE: f64 = 1_000.0;
 /// The share that takes its place.
 const NEXT: f64 = 2_000.0;
-/// The tone of a drawn screen, and how loud both its sides are together, in percent of ada's.
+/// The tone of a drawn screen, and how loud its left side is, in percent of ada's: the right
+/// one is half that.
 pub(super) const DRAWN: f64 = 330.0;
-pub(super) const DRAWN_AT: f64 = 15.0;
+pub(super) const DRAWN_AT: f64 = 20.0;
 
 /// A tone's loudest sample ([`Headless::tone`]).
 const LOUDEST: f64 = 8_000.0;
@@ -914,6 +915,61 @@ async fn a_reconnect_that_loses_the_picture_ends_the_sound_with_it() {
         Box::new(bo).hang_up().await;
         heard.ends().await;
     }
+}
+
+/// Music in stereo, and as good as it was sent, while the call goes on beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shares_sound_arrives_in_stereo_without_the_calls_own_voices() {
+    let Some(mut heard) = Heard::in_a_call(true, false).await else {
+        return;
+    };
+    // Ada talks: bo hears her in the call, and none of it may go out with bo's share.
+    heard.ada.sends(TrackSource::Microphone, VOICE).await;
+    let (bo, mut said) = shares_a_drawn_screen(&heard, &SHARING).await;
+    let who = bo.room.local_participant().identity().to_string();
+    said_of_sound(&mut said, ShareSoundState::On).await;
+    let until = Instant::now() + T;
+    while heard.voices.last_loud().is_none() {
+        assert!(Instant::now() < until, "ada isn't heard");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(LAST_PACKETS).await;
+    assert!(heard.witness.frames().is_empty(), "only for who watches");
+
+    heard.you.set_share_volume(&who, ShareVolume::FULL);
+    heard.you.watch(&who, ShareFrames::new(|_| {}));
+    heard.shares.comes_to_hear(DRAWN, DRAWN_AT).await;
+    let before = heard.witness.frames().len();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let frames = heard.witness.frames().split_off(before + 50);
+    assert!(frames.len() > 100, "it goes on");
+    let side = |of: fn(&Frame) -> &Vec<i16>| -> Vec<f64> {
+        let samples = frames.iter().flat_map(|frame| of(frame).iter());
+        samples.map(|s| f64::from(*s)).collect()
+    };
+    let (left, right) = (side(|f| &f.came), side(|f| &f.right));
+    let peak = |side: &[f64]| side.iter().fold(0.0_f64, |most, s| most.max(s.abs()));
+    let halved = peak(&right) / peak(&left);
+    println!("left {}, right {}", peak(&left), peak(&right));
+    assert!((halved - 0.5).abs() < 0.05, "right against left: {halved}");
+    // A voice sent along would stand out: that much of 440 Hz against what 330 Hz has.
+    let (voice, tone) = (strength(&left, VOICE), strength(&left, DRAWN));
+    assert!(
+        voice < tone / 100.0,
+        "{voice} of the voice, {tone} of the share"
+    );
+    Box::new(bo).hang_up().await;
+    heard.ends().await;
+}
+
+/// How much of `hz` is in `samples`.
+fn strength(samples: &[f64], hz: f64) -> f64 {
+    let step = std::f64::consts::TAU * hz / f64::from(SAMPLE_RATE);
+    let (sin, cos) = (samples.iter().enumerate()).fold((0.0, 0.0), |(sin, cos), (n, sample)| {
+        let at = step * n as f64;
+        (sin + sample * at.sin(), cos + sample * at.cos())
+    });
+    f64::hypot(sin, cos) / samples.len() as f64
 }
 
 /// Someone who opened the share hears it only while its sharer has the sound on, and sees it
