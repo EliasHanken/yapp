@@ -25,7 +25,7 @@ end.
 | `firewall-rules.json` | The Hetzner Cloud firewall: 80, 443, 7881/tcp, 50000–60000/udp, ICMP. Never 22 | `hcloud firewall create --rules-file` |
 | `box/setup.sh` | Postgres, Caddy, LiveKit 1.14.0 (pinned, SHA-256 checked), Borg, the users and units, the YAPP server's settings | On the server as root, once or again |
 | `box/set-names.sh` | The names the server answers on: a new one beside the old one, and an old one gone only when told (section 11) | On the server as root; `setup.sh` runs it |
-| `Caddyfile`, `Caddyfile.updates`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
+| `Caddyfile`, `Caddyfile.updates`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials, query strings, ids or secret paths | `/etc/caddy/` |
 | `livekit.yaml`, `systemd/livekit.service` | LiveKit on its documented ports, TURN off, no secrets in the file | `/etc/livekit/`, `/etc/systemd/system/` |
 | `systemd/yapp-bots.service`, `systemd/yapp-bots.conf`, `box/setup-bots.sh` | YAPP's official bots beside the server: a user of their own that reaches the server on this machine and nothing else, and the folder their key goes in | `/etc/systemd/system/`, `/etc/tmpfiles.d/` |
 | `box/games-word.py`, `box/setup-games.sh`, `systemd/yapp-games-word.*` | The word every app reads about web games: in which web views the walls held, and what is turned off (below, "Games: on and off") | On the server, hourly as `yapp-games`; by hand as root |
@@ -427,7 +427,8 @@ database. The team's data must go in **before** that, while the database is stil
   `sounds_that_were_never_sent_leave_no_place_to_take` against the new version: side talk
   goes by how 1.14 gives a track its place (`crates/media-livekit/src/announcing.rs`).
 - **Logs:** `journalctl -u yapp-server`, `journalctl -u livekit`, `/var/log/caddy/`. Kept
-  14 days. Caddy's logs keep paths but never query strings.
+  14 days. Caddy's logs show which route was asked for, with "…" for every id,
+  secret and query string (the Caddyfile says which).
 
 ## 11. Moving to a new domain
 
