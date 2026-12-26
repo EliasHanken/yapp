@@ -1,9 +1,11 @@
 //! A popped-out tile, as its own small window draws it: what its tile in the call shows
 //! (the camera or the picture, the name, the ring while they speak, the mute mark; or
 //! the share), and, while the pointer is on it or it has the keyboard, Put back and the
-//! corner that sizes it. A drag moves it; a plain click, or "Go to a popped-out tile"
-//! in the search, gives it the keyboard, and nothing else does. It decides nothing about where it stands or when it goes: it says
-//! what was done to it ([`TileEvent`]) and the shell does the rest (`mod.rs`).
+//! corner that sizes it. A drag moves it. Nothing the mouse does gives it the keyboard: a
+//! full-screen game minimizes as soon as its window loses that, even if no other app comes
+//! to the front. Only "Go to a popped-out tile" in the search and "Go to its window" in a
+//! menu do. It decides nothing about where it stands or when it goes: it says what was done
+//! to it ([`TileEvent`]) and the shell does the rest (`mod.rs`).
 
 use std::time::Duration;
 
@@ -262,8 +264,8 @@ impl Tile {
         format!("{what}. Popped out of your call. Escape puts it back.")
     }
 
-    /// A plain click, or "Go to a popped-out tile": it takes the keyboard, without bringing
-    /// YAPP to the front.
+    /// You went to it by its name, not with the mouse: it takes the keyboard, without
+    /// bringing YAPP to the front.
     pub(super) fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         window.activate_window();
@@ -309,8 +311,7 @@ impl Tile {
             return;
         }
         self.pressed = None;
-        // The system's own drag: it doesn't make this the window with the keyboard.
-        window.start_window_move();
+        (self.ports.drag)(window);
         self.follow(Drag::Moves, cx);
     }
 
@@ -660,7 +661,6 @@ impl Render for Tile {
                 }),
             )
             .on_mouse_move(cx.listener(Self::pointer_moved))
-            .on_click(cx.listener(|tile, _, window, cx| tile.take_keys(window, cx)))
             .size_full()
             .relative()
             .overflow_hidden()

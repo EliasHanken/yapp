@@ -48,6 +48,9 @@ pub(crate) struct Ports {
     pub displays: fn() -> Vec<Display>,
     /// Where the pointer is.
     pub pointer: fn() -> Option<Point<Pixels>>,
+    /// Have the window come along with the pointer until the button is let go, without
+    /// giving it the keyboard.
+    pub drag: fn(&Window),
     /// Whether the mouse's main button is held down, in any app.
     pub held: fn() -> bool,
 }
