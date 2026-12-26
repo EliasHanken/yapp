@@ -882,10 +882,6 @@ fn an_answer_in_the_chat_leaves_you_where_you_write(cx: &mut TestAppContext) {
     assert!(!taken(&mut o), "your status is being written");
     o.shell(|s, window, cx| s.close_profile_card(window, cx));
 
-    o.cx.simulate_keystrokes("cmd-j");
-    assert!(!taken(&mut o), "what you can do is being chosen");
-    o.cx.simulate_keystrokes("escape");
-
     o.tab_to("Chat and panels");
     assert!(!taken(&mut o), "the keys are elsewhere");
 
@@ -903,12 +899,10 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
     };
     open_nth(&mut o, 0);
     answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
-    for keys in ["cmd-k", "cmd-j"] {
-        o.cx.simulate_keystrokes(keys);
-        assert!(!page_has_them(&mut o), "{keys}");
-        o.cx.simulate_keystrokes("escape");
-        assert!(page_has_them(&mut o), "{keys}");
-    }
+    o.cx.simulate_keystrokes("cmd-k");
+    assert!(!page_has_them(&mut o));
+    o.cx.simulate_keystrokes("escape");
+    assert!(page_has_them(&mut o));
     o.shell(|s, window, cx| {
         // Nothing had them that they could go back to.
         window.blur(cx);
@@ -916,6 +910,28 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
         s.close_profile_card(window, cx);
     });
     assert!(page_has_them(&mut o), "a card");
+}
+
+/// ⌘J's list is drawn over the message box, which isn't there under a panel.
+#[gpui::test]
+fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    let actions = |o: &mut Opened<'_>| o.shell(|s, _, _| s.actions.is_some());
+    let page_has_them =
+        |o: &mut Opened<'_>| o.shell(|s, window, _| s.panels.page.is_focused(window));
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
+    o.cx.simulate_keystrokes("cmd-j");
+    assert!(!actions(&mut o));
+    assert!(page_has_them(&mut o));
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    // It's open over the chat when you go to the panel.
+    o.cx.simulate_keystrokes("ctrl-pageup cmd-j");
+    assert!(actions(&mut o));
+    o.cx.simulate_keystrokes("ctrl-pagedown");
+    o.cx.run_until_parked();
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    assert!(!actions(&mut o) && page_has_them(&mut o));
 }
 
 /// A pin, a file or a link in Details, a search's find: all go to their message this way.
