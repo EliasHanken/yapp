@@ -28,7 +28,7 @@
 	# out of an address as the access logs below, which say what and why.
 	log default {
 		format filter {
-			request>uri regexp `(?i)(/i/|/passkeys/|/v1/hooks/|/v1/bot/storage/)[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
+			request>uri regexp `(?i)^((?:https?://[^/?]+)?/+(?:i/|passkeys/|v1/hooks/|v1/bot/storage/))[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
 			request>headers>Referer delete
 			resp_headers delete
 		}
@@ -68,7 +68,7 @@
 		# own redirect to https too, is the whole address again, Content-Disposition a file's
 		# name, and the status and size have fields of their own.
 		format filter {
-			request>uri regexp `(?i)(/i/|/passkeys/|/v1/hooks/|/v1/bot/storage/)[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
+			request>uri regexp `(?i)^((?:https?://[^/?]+)?/+(?:i/|passkeys/|v1/hooks/|v1/bot/storage/))[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
 			request>headers>Referer delete
 			resp_headers delete
 		}

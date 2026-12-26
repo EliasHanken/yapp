@@ -424,7 +424,9 @@ database. The team's data must go in **before** that, while the database is stil
   reloads Caddy and looks whether every name that answered before still does. If not, it
   puts the old file back, restarts Caddy with it, says so and exits with 1. Its last words
   are either "Caddy answers with the new files" and "Served: …", or what went wrong. The
-  old files stay as `Caddyfile.before` and `site.env.before` in `/etc/caddy`. Apps
+  old files stay as `Caddyfile.before` and `site.env.before` in `/etc/caddy`. If the
+  machine goes down in the middle, run the same command again: it knows that the new file
+  wasn't seen to work, and keeps the one from before it. Two runs at once are refused. Apps
   reconnect by themselves within moments: a reload ends their open connections too, but
   leaves no time in which nobody can connect. If the reload itself fails, Caddy goes on
   with the old file; `--restart` at the end of the command restarts it instead.

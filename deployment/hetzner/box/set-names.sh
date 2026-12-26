@@ -28,8 +28,9 @@
 # /etc/caddy/site.env, the main one first.
 #
 # Caddy itself checks the new files before they're used. If it then doesn't go on with them,
-# the old ones are put back. They stay beside the new ones, as Caddyfile.before and
-# site.env.before.
+# the old ones are put back. The last ones known to work stay beside the new ones, as
+# Caddyfile.before and site.env.before; .unconfirmed is there while the new ones haven't
+# been seen to work, also after the machine went down in the middle.
 set -euo pipefail
 set -f      # names are split on spaces below, never expanded to file names
 
@@ -57,6 +58,10 @@ while [ $# -gt 0 ]; do
 done
 [ "$(id -u)" = 0 ] || refuse "run as root (sudo)"
 here=$(cd "$(dirname "$0")/.." && pwd)        # deployment/hetzner
+if [ "$check" = no ]; then      # one at a time, until this one ends
+    exec 9< "$caddy_dir"
+    flock -n 9 || refuse "set-names.sh is already running. Nothing was changed."
+fi
 
 unset YAPP_DOMAIN MEDIA_DOMAIN ACME_EMAIL UPDATES_DOMAIN OLD_YAPP_DOMAINS OLD_MEDIA_DOMAINS
 # shellcheck source=/dev/null
@@ -157,13 +162,18 @@ if [ "$check" = yes ]; then
 fi
 
 umask 077
-new='' work='' swapped=no
+new='' work='' swapped=no confirmed=no
 tidy() {
-    if [ "$swapped" = yes ]; then go_back || true; fi      # stopped before Caddy was seen to answer
+    trap '' HUP INT TERM PIPE       # a second Ctrl-C, or a lost connection, ends nothing half-way
+    if [ "$swapped" = yes ]; then
+        go_back || true
+    elif [ -n "$work" ] && [ "$confirmed" = no ]; then
+        echo "Nothing was changed, and Caddy goes on as before." >&2
+    fi
     rm -rf ${new:+"$new"} ${work:+"$work"}
 }
 trap tidy EXIT
-trap 'exit 1' HUP INT TERM
+trap "trap '' HUP INT TERM PIPE; exit 1" HUP INT TERM
 
 # Whether Caddy on this server answers for each name in $answered (over https), or on a new
 # machine, which has no certificate yet, at all (it sends http on to https).
@@ -182,25 +192,23 @@ caddy_answers() {
 answers_here() { # SCHEME PORT NAME
     curl -s -o /dev/null --max-time 5 --resolve "$3:$2:127.0.0.1" "$1://$3/"
 }
-# Puts the old files back, and Caddy on them unless it never left them.
+# Puts the old files back, and Caddy on them unless it never left them. It runs without
+# `set -e`, and only moves what already lies there, so a full disk can't stop it.
 go_back() {
-    local file
-    swapped=no
     if [ "$old" = no ]; then
         echo "Caddy doesn't answer with the new files, and there is nothing to go back to: journalctl -u caddy says why." >&2
         return 1
     fi
-    if [ "$changed" = yes ]; then
-        for file in Caddyfile site.env; do
-            cp -p "$caddy_dir/$file.before" "$work/$file"
-            mv "$work/$file" "$caddy_dir/$file"
-        done
+    if ! mv "$work/back/Caddyfile" "$caddy_dir/Caddyfile" || ! mv "$work/back/site.env" "$caddy_dir/site.env"; then
+        echo "The old files couldn't be put back, so Caddy wasn't restarted. The last ones known to work are Caddyfile.before and site.env.before in $caddy_dir: copy both over the ones without .before, then: sudo systemctl restart caddy" >&2
+        return 1
     fi
-    [ "$untouched" = yes ] || systemctl restart caddy || true
+    rm -f "$unconfirmed"
+    [ "$untouched" = yes ] || systemctl restart caddy
     if caddy_answers; then
-        echo "The new file doesn't work here. The old file is back, and Caddy answers with it. journalctl -u caddy says why." >&2
+        echo "The new file isn't in use. The old file is back, and Caddy answers with it. journalctl -u caddy says why." >&2
     else
-        echo "The new file doesn't work here. The old file is back, but Caddy doesn't answer with it either: NOBODY CAN CONNECT. See journalctl -u caddy, then: sudo systemctl restart caddy" >&2
+        echo "The new file isn't in use. The old file is back, but Caddy doesn't answer with it either: NOBODY CAN CONNECT. See journalctl -u caddy, then: sudo systemctl restart caddy" >&2
     fi
 }
 
@@ -218,6 +226,7 @@ if [ -n "$updates" ]; then
 fi
 
 # Both files are written beside the old ones, for root and Caddy to read.
+find "$caddy_dir" -maxdepth 1 -name '.new.*' -exec rm -rf {} +     # of a run that was killed
 work=$(mktemp -d "$caddy_dir/.new.XXXXXX")
 names=("YAPP_DOMAIN=${chat// /, }" "MEDIA_DOMAIN=${media// /, }" "ACME_EMAIL=$ACME_EMAIL")
 [ -z "$updates" ] || names+=("UPDATES_DOMAIN=$updates")
@@ -232,7 +241,7 @@ chmod 0640 "$work/site.env" "$work/Caddyfile"
 if ! said=$(cd / && runuser -u caddy -- env -i PATH="$PATH" HOME=/var/lib/caddy "${names[@]}" \
     caddy validate --adapter caddyfile --config "$work/Caddyfile" 2>&1); then
     printf '%s\n' "$said" >&2
-    refuse "Caddy doesn't take the new file. Nothing was changed, and Caddy goes on as before."
+    refuse "Caddy doesn't take the new file."
 fi
 
 # Which names it answers for now: those must go on.
@@ -241,32 +250,48 @@ for name in $(served YAPP_DOMAIN) $(served MEDIA_DOMAIN) $(served UPDATES_DOMAIN
     if ! has "$drop" "$name" && answers_here https 443 "$name"; then answered="$answered $name"; fi
 done
 
-old=yes changed=no untouched=no
-[ -f "$caddy_dir/Caddyfile" ] && [ -f "$caddy_dir/site.env" ] || old=no
+# The files to go back to: those in use, or the ones from before them if the last run was
+# killed before it saw them work. All that going back needs is copied before anything changes.
+unconfirmed=$caddy_dir/.unconfirmed
+old=yes changed=no from=''
+[ ! -e "$unconfirmed" ] || { from=.before how=restart; }
+mkdir "$work/back"
+for file in Caddyfile site.env; do
+    if [ -f "$caddy_dir/$file$from" ]; then
+        cp -p "$caddy_dir/$file$from" "$work/back/$file"
+    else
+        old=no
+    fi
+    cmp -s "$work/$file" "$work/back/$file" || changed=yes
+done
 # A reload keeps the old file going if it can't take the new one. Other names take a restart,
 # which reads site.env for certain.
 cmp -s "$work/site.env" "$caddy_dir/site.env" && systemctl is-active --quiet caddy || how=restart
-if [ "$old" = yes ]; then
+if [ "$old$changed$from" = yesyes ]; then
     for file in Caddyfile site.env; do
-        cmp -s "$work/$file" "$caddy_dir/$file" || changed=yes
+        cp -p "$work/back/$file" "$work/$file.before"
     done
-fi
-if [ "$changed" = yes ]; then
     for file in Caddyfile site.env; do
-        cp -p "$caddy_dir/$file" "$work/$file.before"
         mv "$work/$file.before" "$caddy_dir/$file.before"
     done
 fi
+if [ "$changed" = yes ]; then
+    : > "$unconfirmed"
+    sync        # on the disk before the new files are
+fi
+untouched=yes
 swapped=yes
 mv "$work/site.env" "$caddy_dir/site.env"
 mv "$work/Caddyfile" "$caddy_dir/Caddyfile"
+untouched=no
 if ! systemctl "$how" caddy; then
     [ "$how" = restart ] || untouched=yes
     exit 1
 fi
 caddy_answers || exit 1
-swapped=no
-if [ "$changed" = yes ]; then
+swapped=no confirmed=yes
+rm -f "$unconfirmed"
+if [ "$old$changed" = yesyes ]; then
     say "Caddy answers with the new files ($how). The old ones are kept as Caddyfile.before and site.env.before in $caddy_dir."
 else
     say "Caddy answers ($how)."

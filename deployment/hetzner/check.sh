@@ -244,7 +244,10 @@ for address, kept in (
     (f"/v1/hooks/{ID}/yapp_wh_SECRET/github?q=x", "/v1/hooks/…?…"),
     ("/passkeys/SECRET/answer?q=x", "/passkeys/…?…"),
     ("/v1/bot/storage/SECRET%2Fname", "/v1/bot/storage/…"),
-    # What says nothing about anyone stays readable.
+    # What says nothing about anyone stays readable, also where it holds such a word.
+    ("/v1/passkeys/finish", "/v1/passkeys/finish"),
+    ("/v1/account/passkeys/finish", "/v1/account/passkeys/finish"),
+    (f"/v1/account/passkeys/{ID}/remove", "/v1/account/passkeys/…/remove"),
     ("/v1/voice/watching", "/v1/voice/watching"),
     ("/v1/gateway", "/v1/gateway"),
     ("/desktop/stable/manifest.json", "/desktop/stable/manifest.json"),
