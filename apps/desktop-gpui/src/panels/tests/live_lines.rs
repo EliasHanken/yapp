@@ -380,3 +380,11 @@ fn who_manages_the_channel_says_who_may_watch(cx: &mut TestAppContext) {
     let last = "Only let those who manage it watch";
     assert_eq!(w.menu().last().map(String::as_str), Some(last));
 }
+
+#[gpui::test]
+fn more_on_a_panel_and_on_its_lines_closes_what_it_opened(cx: &mut TestAppContext) {
+    let w = watching(cx, Role::Owner);
+    for button in ["panel-more", "lines-more"] {
+        crate::menu_button_tests::toggles(w.o.cx, button);
+    }
+}

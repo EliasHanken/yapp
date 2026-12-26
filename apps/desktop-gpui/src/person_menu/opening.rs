@@ -13,7 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, Places, Talk, card_more_actions, everyday_actions, mention_text, person_menu,
-    with_channel,
+    with_aside, with_channel,
 };
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
@@ -40,6 +40,8 @@ pub(crate) enum MenuPlace {
     ThreadAuthor,
     /// Their tile or face on a call's stage.
     Stage(UserId),
+    /// Their share, while you watch it: its tile on the stage, or its own button enlarged.
+    Share(UserId),
 }
 
 impl MenuPlace {
@@ -50,7 +52,7 @@ impl MenuPlace {
             MenuPlace::Conversation(_) | MenuPlace::VoiceList(_) => Some(Part::Sidebar),
             MenuPlace::Author(pane, _) => Some(Part::of(pane)),
             MenuPlace::ThreadAuthor => Some(Part::Side),
-            MenuPlace::Stage(_) => Some(Part::Shell),
+            MenuPlace::Stage(_) | MenuPlace::Share(_) => Some(Part::Shell),
         }
     }
 }
@@ -136,11 +138,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// `user`'s profile card's More button: their menu at `at`, over the window.
+    /// What opens the menu of `user` at `place` was clicked, a row or a ⋯ button: their menu
+    /// at `at`, or none if it was open. `pressed_at`: where the mouse went down.
+    pub(crate) fn person_clicked(
+        &mut self,
+        user: UserDto,
+        place: MenuPlace,
+        at: Point<Pixels>,
+        pressed_at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = self.menu_of(user, place);
+        (self.person_menu).button_clicked_at(target, at, pressed_at, window, cx);
+        cx.notify();
+    }
+
+    /// `user`'s profile card's More button: their menu there, over the window.
     pub(crate) fn open_card_more(
         &mut self,
         user: UserDto,
         at: Point<Pixels>,
+        pressed_at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -149,7 +169,7 @@ impl Shell {
             from_card: true,
             ..PersonMenuTarget::new(user, MenuPlace::Window)
         };
-        self.person_menu.open_at(target, at, window, cx);
+        (self.person_menu).button_clicked_at(target, at, pressed_at, window, cx);
         cx.notify();
     }
 
@@ -217,6 +237,12 @@ impl Shell {
             self.client.set_person_volume(target.user.id, volume);
             return;
         }
+        if let MenuEvent::Chose(PersonAction::ShareVolume(volume)) = event
+            && let Some(target) = self.person_menu.target()
+        {
+            self.client.set_share_volume(target.user.id, volume);
+            return;
+        }
         // Where the menu was, for the card View profile opens beside it.
         let at = self.person_menu.point();
         let target = self.person_menu.close(window, cx);
@@ -238,7 +264,9 @@ impl Shell {
             PersonAction::Call => self.call_person(&user, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
+            PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
+            PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
@@ -269,7 +297,7 @@ impl Shell {
                 self.client.set_person_volume(user.id, volume);
             }
             // Handled above.
-            PersonAction::Volume(_) => {}
+            PersonAction::Volume(_) | PersonAction::ShareVolume(_) => {}
             PersonAction::SetRole(_)
             | PersonAction::TimeOut
             | PersonAction::Remove
@@ -359,6 +387,7 @@ impl Shell {
                 root.is_none_or(|root| root.deleted)
             }
             Some(MenuPlace::Stage(user)) => !self.is_on_stage(user),
+            Some(MenuPlace::Share(user)) => !self.client.watched_shares().contains(&user),
             Some(MenuPlace::Conversation(id)) => !self.directs.iter().any(|d| d.id == id),
             Some(MenuPlace::VoiceList(user)) => {
                 let room = self.client.voice_channel_of(user);
@@ -474,8 +503,15 @@ impl Shell {
             // Not beside Join: you don't hear them yet, and the slider goes to nothing.
             actions.extend(talk.join.is_none().then_some(mute));
         }
+        if let Some(aside) = self.aside_action(user.id) {
+            actions = with_aside(actions, aside);
+        }
+        if self.client.watched_shares().contains(&user.id) {
+            let volume = self.client.share_volume(user.id);
+            actions.push(PersonAction::ShareVolume(volume));
+        }
         actions.extend(self.sounds_action(user.id));
-        actions.extend(self.pop_out_action(user.id));
+        actions.extend(self.pop_out_actions(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);

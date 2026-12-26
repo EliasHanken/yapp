@@ -67,7 +67,7 @@ use yapp_protocol::direct_calls::DirectOffer;
 use yapp_protocol::http::MediaEngine;
 use yapp_protocol::share::ShareDto;
 
-pub use aside::{Aside, AsideError, AsideWay, TalkingAside};
+pub use aside::{Aside, AsideError, AsideWay, ShutsTheRoom, TalkingAside};
 pub use backgrounds::{
     BackgroundError, MAX_BACKGROUND_BYTES, MAX_BACKGROUND_SIDE, background_thumbnail,
 };
@@ -312,6 +312,13 @@ pub trait Call: Send {
     /// The engine says how it stands with [`CallEvent::Aside`].
     fn talk_aside(&self, aside: Aside) {
         let _ = aside;
+    }
+
+    /// Does at once what [`Self::talk_aside`] with the key held does to the room: it hears
+    /// nothing of you from the moment this returns. Called wherever the key goes down, as
+    /// what's told by `talk_aside` may come a moment later. That always comes, and holds.
+    fn shuts_the_room(&self) -> ShutsTheRoom {
+        Arc::new(|| {})
     }
 
     /// Those who talk aside to you now, by the media server's names for them: hear what they
@@ -659,6 +666,8 @@ pub(crate) struct Calls {
     pub(crate) server_asides: AtomicBool,
     /// The key for talking aside, as of this moment: the driver may be busy connecting.
     pub(crate) aside_key: aside::Key,
+    /// What the key does by itself, before the driver hears of it.
+    pub(crate) at_once: aside::AtOnce,
 }
 
 /// What the app asks of the driver.

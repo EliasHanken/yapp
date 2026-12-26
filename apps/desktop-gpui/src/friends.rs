@@ -42,6 +42,8 @@ use yapp_protocol::http::UserDto;
 
 use crate::blocking::shown_name;
 use crate::icons::{Icon, icon};
+use crate::person_menu::MenuPlace;
+use crate::popover::pressed_at;
 use crate::shell::{ModalKind, Shell};
 use crate::status_sentence::Sentence;
 use crate::theme::Theme;
@@ -280,6 +282,10 @@ impl Shell {
             FriendsEvent::OpenRequests => this.open_requests(window, cx),
             FriendsEvent::PersonMenu(user, at) => {
                 this.open_person_menu_at(user.clone(), *at, window, cx)
+            }
+            FriendsEvent::More(user, at, click) => {
+                let pressed = pressed_at(click);
+                this.person_clicked(user.clone(), MenuPlace::Window, *at, pressed, window, cx)
             }
             FriendsEvent::DropIn(room) => this.join_voice(*room, cx),
             FriendsEvent::Wave(user) => this.wave_at(*user, cx),

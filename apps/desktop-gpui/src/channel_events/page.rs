@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, NavigationDirection,
-    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, actions, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use jiff::tz::TimeZone;
 use time::OffsetDateTime;
@@ -40,7 +40,7 @@ use crate::ui::button;
 use crate::ui::empty_state::empty_state;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
-use crate::ui::menu::{MenuEvent, MenuState};
+use crate::ui::menu::{ContextMenu, MenuEvent};
 use crate::ui::pill;
 use crate::ui::problem::problem;
 use crate::ui::steady::steady_button;
@@ -114,10 +114,9 @@ pub(crate) struct EventsPage {
     /// The one you just made, until it's in the list: the keys go there.
     awaited: Option<MessageId>,
     inside: Option<Inside>,
-    menu_open: bool,
+    menu: ContextMenu<()>,
     /// What was open is gone: the keys go to the list, if they were here.
     lost: bool,
-    menu_keys: MenuState,
     scope: FocusHandle,
     rows: FocusHandle,
     back: FocusHandle,
@@ -153,9 +152,8 @@ impl EventsPage {
             cursor: None,
             awaited: None,
             inside: None,
-            menu_open: false,
+            menu: ContextMenu::new(cx),
             lost: false,
-            menu_keys: MenuState::new(cx),
             scope: cx.focus_handle(),
             rows: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
@@ -188,7 +186,8 @@ impl EventsPage {
         }
         match self.inside.as_ref().map(|i| i.message) {
             Some(m) if self.place_of(m).is_none() => {
-                (self.inside, self.menu_open, self.lost) = (None, false, true);
+                (self.inside, self.lost) = (None, true);
+                self.menu.dismiss();
             }
             Some(_) => self.fetch_people(cx),
             None => {}
@@ -236,7 +235,7 @@ impl EventsPage {
             asked_for: None,
             _task: None,
         });
-        self.menu_open = false;
+        self.menu.dismiss();
         self.fetch_people(cx);
         window.focus(&self.back, cx);
         cx.emit(EventsAsk::Opened(event));
@@ -259,11 +258,14 @@ impl EventsPage {
         Some(self.all()[at].event.clone())
     }
 
+    fn menu_open(&self) -> bool {
+        self.menu.target().is_some()
+    }
+
     /// Back to the list, on the row you came from. Says whether there was a way back.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu_open {
-            self.menu_open = false;
-            window.focus(&self.back, cx);
+        if self.menu_open() {
+            self.menu.close(window, cx);
             cx.notify();
             return true;
         }
@@ -638,45 +640,33 @@ impl EventsPage {
         }
         let t = self.theme;
         let button = IconButton::new("event-inside-more", Icon::More, "Event options")
-            .look(Look::open(self.menu_open))
+            .look(Look::open(self.menu_open()))
             .build(&t)
             .debug_selector(|| "event-inside-more".to_owned())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.menu_open = !this.menu_open;
-                if this.menu_open {
-                    this.menu_keys.opened(window, cx);
-                }
+            .on_click(cx.listener(|this, click, window, cx| {
+                this.menu.button_clicked((), click, window, cx);
                 cx.notify();
             }));
-        let open = self.menu_open.then(|| {
-            let about = event.clone();
-            let built = card::menu(event, may, false, now, &t)
-                .build(
-                    &self.menu_keys,
-                    |this: &mut Self| &mut this.menu_keys,
-                    move |this, chose, window, cx| {
-                        this.menu_open = false;
-                        window.focus(&this.back, cx);
-                        if let MenuEvent::Chose(act) = chose {
-                            cx.emit(EventsAsk::Act(about.clone(), act));
-                        }
-                        cx.notify();
-                    },
-                    &t,
-                    cx,
-                )
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.menu_open = false;
-                    cx.notify();
-                }));
-            super::under_button(built)
-        });
+        let about = event.clone();
+        let menu = self.menu.render(
+            card::menu(event, may, false, now, &t),
+            |this: &mut Self| &mut this.menu,
+            move |this, chose, window, cx| {
+                this.menu.close(window, cx);
+                if let MenuEvent::Chose(act) = chose {
+                    cx.emit(EventsAsk::Act(about.clone(), act));
+                }
+                cx.notify();
+            },
+            &t,
+            cx,
+        );
         Some(
             div()
                 .relative()
                 .flex_none()
                 .child(button)
-                .children(open)
+                .children(menu)
                 .into_any_element(),
         )
     }
@@ -813,6 +803,7 @@ impl Render for EventsPage {
         if std::mem::take(&mut self.lost) && self.scope.contains_focused(window, cx) {
             window.focus(&self.rows, cx);
         }
+        self.menu.settle(window, cx);
         let inside = (self.inside.as_ref())
             .and_then(|i| self.place_of(i.message))
             .map(|at| self.all()[at].clone());
@@ -841,19 +832,19 @@ impl Render for EventsPage {
             .text_color(c.text)
             .text_size(px(t.size.body))
             .on_action(
-                cx.listener(|this, _: &ToggleGoing, _, cx| match this.menu_open {
+                cx.listener(|this, _: &ToggleGoing, _, cx| match this.menu_open() {
                     true => cx.propagate(),
                     false => this.toggle_going(cx),
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &ToggleInterested, _, cx| match this.menu_open {
+                cx.listener(|this, _: &ToggleInterested, _, cx| match this.menu_open() {
                     true => cx.propagate(),
                     false => this.toggle_interested(cx),
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &JoinVoice, _, cx| match this.menu_open {
+                cx.listener(|this, _: &JoinVoice, _, cx| match this.menu_open() {
                     true => cx.propagate(),
                     false => this.join_at_keys(cx),
                 }),

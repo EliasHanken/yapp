@@ -10,9 +10,9 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
-    actions, div, list, prelude::FluentBuilder, px,
+    MouseButton, NavigationDirection, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
+    list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -200,15 +200,14 @@ pub struct Shell {
     pub(crate) friends_sentences_end: crate::status_sentence::EndTimer,
     /// How you asked to be shown, until the server has it.
     pub(crate) presence_choice: crate::presence_choice::PresenceChoice,
-    /// The Send ▾ menu (#165), its keys, and the page it shows.
-    pub(crate) send_menu: crate::popover::PopoverToggle,
+    /// The Send ▾ menu (#165), open on one of its pages, and its keys.
+    pub(crate) send_menu: crate::popover::PopoverToggle<crate::send_menu::SendPage>,
     pub(crate) send_menu_keys: crate::ui::menu::MenuState,
-    pub(crate) send_page: crate::send_menu::SendPage,
-    /// The composer's + menu (M3 slice 11) and its keys.
-    pub(crate) add_menu: crate::popover::PopoverToggle,
+    /// The + menu (M3 slice 11) of the composer it's open for, and its keys.
+    pub(crate) add_menu: crate::popover::PopoverToggle<ComposeTarget>,
     pub(crate) add_menu_keys: crate::ui::menu::MenuState,
-    /// The composer's Aa (formatting) menu and its keys.
-    pub(crate) format_menu: crate::popover::PopoverToggle,
+    /// The same for the Aa (formatting) menu.
+    pub(crate) format_menu: crate::popover::PopoverToggle<ComposeTarget>,
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
     /// The menu for a person right-clicked outside the People page (#144) and its
     /// keys.
@@ -217,14 +216,14 @@ pub struct Shell {
     pub(crate) saying_hello: HashSet<ChannelId>,
     /// The voice room the pointer is on, and how long its Join has shown there.
     pub(crate) pointed_room: Option<(ChannelId, crate::ui::steady::Steady)>,
+    /// The card of the voice room the pointer rests on.
+    pub(crate) card_beside: crate::room_row::CardBeside,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The poll whose author menu is open (#161).
-    pub(crate) poll_menu: Option<MessageId>,
-    /// The poll menu's highlight and keys.
-    pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
+    pub(crate) poll_menu: crate::ui::menu::ContextMenu<MessageId>,
     /// The message whose More menu is open (#166).
     pub(crate) row_menu: crate::ui::menu::ContextMenu<crate::message_row::RowMenu>,
     /// The row the keyboard is on (#238), in the channel's list or the thread's.
@@ -292,6 +291,8 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
+    /// Talking aside in your call (`aside.rs`).
+    pub(crate) aside: crate::aside::Asides,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
     /// The menu of your own share's tile while you've hidden it.
@@ -363,9 +364,8 @@ pub struct Shell {
     /// Files picked or dropped to go with the next message.
     /// The ⌘J palette, while it's open (#165).
     pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
-    /// Where a press outside closed the palette, so the ⌘J button under it doesn't
-    /// open it again on the same press.
-    pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
+    /// The press that closed the palette, and whose it was.
+    pub(crate) actions_closed_by: crate::popover::ClosingPress<ComposeTarget>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
     /// Which of the drafts' files are pictures that can be shown.
@@ -582,6 +582,7 @@ impl Shell {
                 } else {
                     crate::keys::window_left(cx);
                     this.let_go_of_talk_key();
+                    this.let_go_of_aside();
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
@@ -599,6 +600,8 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
+                // A key that comes up from here on isn't seen.
+                this.let_go_of_aside();
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
@@ -674,7 +677,6 @@ impl Shell {
             presence_choice: Default::default(),
             send_menu: Default::default(),
             send_menu_keys: crate::ui::menu::MenuState::new(cx),
-            send_page: Default::default(),
             add_menu: Default::default(),
             add_menu_keys: crate::ui::menu::MenuState::new(cx),
             format_menu: Default::default(),
@@ -682,10 +684,10 @@ impl Shell {
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             saying_hello: HashSet::new(),
             pointed_room: None,
+            card_beside: Default::default(),
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
-            poll_menu: None,
-            poll_menu_keys: crate::ui::menu::MenuState::new(cx),
+            poll_menu: crate::ui::menu::ContextMenu::new(cx),
             row_menu: crate::ui::menu::ContextMenu::new(cx),
             row_cursor: None,
             rows_focused: None,
@@ -719,6 +721,7 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
+            aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
             hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
@@ -775,7 +778,7 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
-            actions_closed_at: None,
+            actions_closed_by: Default::default(),
             pasted: HashMap::new(),
             draft_pictures: Default::default(),
             parked_drafts: Default::default(),
@@ -855,8 +858,11 @@ impl Shell {
         };
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
-        cx.on_release(|shell, cx| shell.look_banners.let_go(cx))
-            .detach();
+        cx.on_release(|shell, cx| {
+            shell.let_go_of_aside();
+            shell.look_banners.let_go(cx)
+        })
+        .detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -1018,6 +1024,9 @@ impl Shell {
             return;
         }
         self.follow_connecting(cx);
+        if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
+            self.follow_aside_call(cx);
+        }
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1272,8 +1281,8 @@ impl Shell {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
             }
-            // Nothing shows it yet (side talk slice 3).
-            Some(ClientEvent::AsideChanged) => return,
+            // Your bar and the tiles read it while rendering; who went is said.
+            Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
@@ -1550,13 +1559,11 @@ impl Shell {
         self.row_menu.dismiss();
         self.person_menu.dismiss();
         self.channel_menu.dismiss();
-        for menu in [
-            &mut self.send_menu,
-            &mut self.add_menu,
-            &mut self.format_menu,
-        ] {
-            menu.close();
-        }
+        self.poll_menu.dismiss();
+        self.dismiss_event_menu();
+        self.send_menu.close();
+        self.add_menu.close();
+        self.format_menu.close();
     }
 
     /// Put away what belongs to the channel being left.
@@ -2443,6 +2450,7 @@ impl Shell {
                 SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
+                SearchEvent::TalkAside(user) => this.begin_aside_to(*user, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
                 SearchEvent::OpenRunning(found) => this.open_running(*found, window, cx),
                 SearchEvent::Dismiss => {}
@@ -2565,6 +2573,7 @@ impl Shell {
             Command::PopOut => self.pop_out_next(cx),
             Command::PutBack => self.put_tiles_back(cx),
             Command::GoToTile => self.go_to_a_tile(cx),
+            Command::EndAside => self.end_aside(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
@@ -2788,7 +2797,12 @@ impl Shell {
                         }))
                     })
                     .when(self.has_room_card(channel), |d| {
-                        d.hoverable_tooltip(self.room_card(channel, cx))
+                        d.on_mouse_move(cx.listener(move |this, moved, _, cx| {
+                            this.rests_on_room(channel, moved, cx)
+                        }))
+                        .capture_any_mouse_down(
+                            cx.listener(move |this, _, _, cx| this.pressed_room(channel, cx)),
+                        )
                     })
                     .flex()
                     .flex_col()
@@ -2822,6 +2836,7 @@ impl Shell {
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx));
                         self.row_to_pick_up(row, ch, cx)
                     })
+                    .children(self.render_card_beside(channel, cx))
                     .children(rosters.remove(&ch.id))
                     .children(self.landing_note(landings.get(&channel).copied()));
                 let row = self.arranged_row(row, ch, &blocks, cx);
@@ -3489,6 +3504,7 @@ impl Render for Shell {
         self.follow_joining();
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
+        self.settle_aside(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
@@ -3499,7 +3515,10 @@ impl Render for Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
-            .capture_key_up(cx.listener(|this, ev, _, cx| this.talk_key_up(ev, cx)))
+            .capture_key_up(cx.listener(|this, ev, _, cx| {
+                this.aside_key_up(ev, cx);
+                this.talk_key_up(ev, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )
@@ -3660,6 +3679,7 @@ impl Render for Shell {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
                 self.settle_hidden_share_menu(window, cx);
+                self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,

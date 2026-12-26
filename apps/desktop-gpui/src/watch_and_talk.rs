@@ -14,6 +14,7 @@ use gpui::{
 use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelMedium;
 
+use crate::aside::words::within;
 use crate::call_controls::BarPlace;
 use crate::composer::ComposeTarget;
 use crate::icons::{Icon, icon};
@@ -173,14 +174,17 @@ impl Shell {
     }
 
     /// What's under a large picture: who's in the call and its buttons, and the last
-    /// message where the chat has no room; over a picture alone, the way back.
+    /// message where the chat has no room; over a picture alone, the way back and who
+    /// talks aside.
     pub(crate) fn render_under_picture(
         &mut self,
         chat: Chat,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match chat {
-            Chat::Away => vec![self.render_way_back(cx)],
+            Chat::Away => (self.render_asides_over_picture().into_iter())
+                .chain([self.render_way_back(cx)])
+                .collect(),
             Chat::Beside(_) => self.render_call_strip(cx).into_iter().collect(),
             Chat::LastMessage => (self.render_call_strip(cx).into_iter())
                 .chain(self.render_last_message(cx))
@@ -273,6 +277,44 @@ impl Shell {
     }
 
     /// Over a picture alone: a small button in its corner, and what key does the same.
+    /// Who in this call talks aside, and to whom: nothing else says so while the picture is
+    /// alone.
+    fn render_asides_over_picture(&self) -> Option<AnyElement> {
+        let t = self.theme;
+        let c = t.colors;
+        let people = self.client.voice_in(self.channel?);
+        let said = people.iter().filter_map(|state| {
+            let sign = self.aside_sign("picture", state, 14.0)?;
+            let name = self.person_in_call(state.user_id).display_name;
+            let said = format!("{name}, {}", within(self.aside_mark(state)?));
+            let line = div()
+                .id(SharedString::from(format!("picture-{}", state.user_id)))
+                .role(Role::Status)
+                .aria_label(SharedString::from(said.clone()))
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .child(sign)
+                .child(div().min_w_0().truncate().child(said));
+            Some(line.into_any_element())
+        });
+        let said: Vec<AnyElement> = said.collect();
+        (!said.is_empty()).then(|| {
+            div()
+                .absolute()
+                .top(Theme::space(3))
+                .left(Theme::space(3))
+                .max_w(px(320.0))
+                .px(Theme::space(2))
+                .py(Theme::space(1))
+                .rounded(px(t.radius.sm))
+                .bg(c.bg.opacity(0.85))
+                .text_size(px(t.size.small))
+                .children(said)
+                .into_any_element()
+        })
+    }
+
     fn render_way_back(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;

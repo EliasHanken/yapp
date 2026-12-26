@@ -25,10 +25,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Div, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use time::OffsetDateTime;
 use yapp_client_core::cache::{ChannelSummary, MessageView, WorkspaceView};
@@ -55,7 +54,7 @@ use crate::shell::{ModalKind, Shell};
 use crate::theme::Theme;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
-use crate::ui::menu::{self, MenuEvent, MenuState};
+use crate::ui::menu::{ContextMenu, MenuEvent};
 use crate::ui::row::Row;
 use crate::voice::prose_name;
 
@@ -65,8 +64,7 @@ pub(crate) struct Events {
     /// The events with an answer, or a change, of yours on its way.
     asking: HashSet<MessageId>,
     /// The card whose ⋯ menu is open.
-    menu: Option<MessageId>,
-    menu_keys: MenuState,
+    menu: ContextMenu<MessageId>,
     /// When a card in the channel says something else, by the time.
     next_look: NextLook,
 }
@@ -76,21 +74,10 @@ impl Events {
         Events {
             open: None,
             asking: HashSet::new(),
-            menu: None,
-            menu_keys: MenuState::new(cx),
+            menu: ContextMenu::new(cx),
             next_look: NextLook::default(),
         }
     }
-}
-
-/// `menu` as it hangs under its ⋯ button.
-fn under_button(menu: Stateful<Div>) -> Div {
-    let at = point(px(0.0), px(4.0));
-    div()
-        .absolute()
-        .top_full()
-        .right_0()
-        .child(menu::floating(menu, Anchor::TopRight, at, None))
 }
 
 /// What didn't happen, for the message that says why.
@@ -115,7 +102,16 @@ impl Shell {
     }
 
     pub(crate) fn event_menu_open(&self) -> bool {
-        self.events.menu.is_some()
+        self.events.menu.target().is_some()
+    }
+
+    pub(crate) fn dismiss_event_menu(&mut self) {
+        self.events.menu.dismiss();
+    }
+
+    /// Before each draw: the closed menu of a card gives the keys back.
+    pub(crate) fn settle_event_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.events.menu.settle(window, cx);
     }
 
     pub(crate) fn events_page(&self) -> Option<&Entity<EventsPage>> {
@@ -185,7 +181,7 @@ impl Shell {
             // Menus belong to what's being covered; the other pages give way.
             self.person_menu.dismiss();
             self.row_menu.dismiss();
-            self.events.menu = None;
+            self.events.menu.dismiss();
             self.close_pages();
             let (rt, client, theme) = (self.rt.clone(), self.client.clone(), self.theme);
             let page = cx.new(|cx| EventsPage::new(rt, client, theme, cx));
@@ -567,7 +563,7 @@ impl Shell {
             return None;
         }
         let t = self.theme;
-        let open = self.events.menu == Some(message);
+        let open = self.events.menu.target() == Some(&message);
         let name = SharedString::from(format!("Options for {}", event.name));
         let id = SharedString::from(format!("event-more-{message}"));
         let selector = id.to_string();
@@ -576,35 +572,25 @@ impl Shell {
             .build(&t)
             .aria_label(name)
             .debug_selector(move || selector)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.events.menu = (this.events.menu != Some(message)).then_some(message);
-                if this.events.menu.is_some() {
-                    this.events.menu_keys.opened(window, cx);
-                }
+            .on_click(cx.listener(move |this, click, window, cx| {
+                (this.events.menu).button_clicked(message, click, window, cx);
                 cx.notify();
             }));
         let menu = open.then(|| {
             let about = event.clone();
-            let built = card::menu(event, change, delete, now, &t)
-                .build(
-                    &self.events.menu_keys,
-                    |this: &mut Self| &mut this.events.menu_keys,
-                    move |this, chose, window, cx| {
-                        this.events.menu = None;
-                        this.focus_composer(window, cx);
-                        if let MenuEvent::Chose(act) = chose {
-                            this.event_asks(about.clone(), act, window, cx);
-                        }
-                        cx.notify();
-                    },
-                    &t,
-                    cx,
-                )
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.events.menu = None;
+            self.events.menu.render(
+                card::menu(event, change, delete, now, &t),
+                |this: &mut Self| &mut this.events.menu,
+                move |this, chose, window, cx| {
+                    this.events.menu.close(window, cx);
+                    if let MenuEvent::Chose(act) = chose {
+                        this.event_asks(about.clone(), act, window, cx);
+                    }
                     cx.notify();
-                }));
-            under_button(built)
+                },
+                &t,
+                cx,
+            )
         });
         Some(
             div()
@@ -612,7 +598,7 @@ impl Shell {
                 .flex_none()
                 .when(open, |d| d.occlude())
                 .child(button)
-                .children(menu)
+                .children(menu.flatten())
                 .into_any_element(),
         )
     }

@@ -149,14 +149,14 @@ pub(crate) fn asked_size(size: Size<Pixels>, scale: f32) -> TileSize {
     }
 }
 
-/// The cameras to receive for the tiles `out`, each at the size of its own window in
-/// pixels (`None`: its window can't be seen now, so nothing is asked for it). A share has
-/// one size and is not asked for here.
+/// The people whose tiles are `out`, each with the size of its own window in pixels
+/// (`None`: its window can't be seen now, so nothing is asked for it). A share has one size
+/// and is not asked for here.
 pub(crate) fn cameras_asked(
     out: impl IntoIterator<Item = (Target, Option<TileSize>)>,
-) -> impl Iterator<Item = (UserId, TileSize)> {
+) -> impl Iterator<Item = (UserId, Option<TileSize>)> {
     out.into_iter().filter_map(|(target, size)| match target {
-        Target::Person(user) => Some((user, size?)),
+        Target::Person(user) => Some((user, size)),
         Target::Share(_) => None,
     })
 }
@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn only_people_whose_window_can_be_seen_are_asked_for_at_its_size() {
+    fn people_are_asked_for_at_the_size_of_their_window_and_shares_not_here() {
         let (ada, bob, cy) = (UserId::new(), UserId::new(), UserId::new());
         let small = TileSize {
             width: 416,
@@ -373,6 +373,6 @@ mod tests {
             (Target::Share(cy), Some(small)),
         ])
         .collect();
-        assert_eq!(asked, [(ada, small)], "not a covered one, not a share");
+        assert_eq!(asked, [(ada, Some(small)), (bob, None)]);
     }
 }
