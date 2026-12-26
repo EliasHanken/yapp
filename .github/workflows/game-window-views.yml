@@ -1,6 +1,6 @@
 # The game window attacks itself (apps/game-window/trial/run.py) with the web views Windows
 # has now and will have soon: they change without us, and a wall can go with that (ADR-0021).
-# Every day, so a change is known while it's in Edge's previews, weeks before people get it.
+# Twice a day, so a change is known while it's in Edge's previews, weeks before people get it.
 #
 # "image" is what GitHub's Windows came with, often one behind. "stable" is what people have.
 # What it finds is in the log, and in short in the name of an artifact, which anybody can list:
@@ -16,6 +16,8 @@ on:
     paths:
       - .github/workflows/game-window-views.yml
       - apps/game-window/src/locks/windows.rs
+      - apps/game-window/src/locks/windows/**
+      - crates/web-game/src/held.rs
       - apps/game-window/src/locks/settings.rs
       - apps/game-window/trial/web_view.ps1
   schedule:

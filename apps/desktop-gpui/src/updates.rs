@@ -16,8 +16,8 @@ use yapp_client_core::updater::swap::{
     CodeRequirement, Install, InstallKind, ManualReason, RealSystem,
 };
 use yapp_client_core::updater::{
-    Channel, DiskTrouble, Failure, ManualWhy, Pause, Platform, UpdateCheckConfig, UpdateStatus,
-    Updater, UpdaterConfig, Version, this_build_source,
+    Channel, DiskTrouble, Failure, ManualWhy, Pause, Platform, TrustedKeys, UpdateCheckConfig,
+    UpdateSource, UpdateStatus, Updater, UpdaterConfig, Version, this_build_source,
 };
 
 use crate::theme::Theme;

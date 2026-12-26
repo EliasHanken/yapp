@@ -22,7 +22,7 @@ pub use service::{
     Failure, ManualWhy, Pause, UpdateStatus, Updater, UpdaterConfig, build_source, default_channel,
     this_build_source,
 };
-pub use yapp_updater::{Channel, Platform, Version};
+pub use yapp_updater::{Channel, Platform, TrustedKeys, UpdateSource, Version};
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -30,8 +30,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
 use yapp_updater::{
-    DownloadCheck, DownloadError, Manifest, ManifestError, Serials, TrustedKeys, Update,
-    UpdateSource, verify,
+    DownloadCheck, DownloadError, Manifest, ManifestError, Serials, Update, verify,
 };
 
 use crate::error::ClientError;
