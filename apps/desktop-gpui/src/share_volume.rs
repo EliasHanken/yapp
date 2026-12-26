@@ -12,7 +12,7 @@ use yapp_domain::UserId;
 
 use crate::icons::Icon;
 use crate::shell::Shell;
-use crate::stage::{Shown, TileId};
+use crate::stage::{MenuOf, TileId};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::{MenuSlider, Scale};
 
@@ -65,8 +65,10 @@ impl Shell {
                     .hint(format!("Sound of this share: {says}"))
                     .build(&self.theme)
                     .on_click(cx.listener(move |this, click, window, cx| {
-                        let of = (TileId::Share(user), Shown::Large);
-                        this.tile_menu.button_clicked(of, click, window, cx);
+                        if let Some(tile) = this.brings(TileId::Share(user)) {
+                            let of = MenuOf::tile(&tile);
+                            this.tile_menu.button_clicked(of, click, window, cx);
+                        }
                         cx.notify();
                     })),
             )

@@ -28,6 +28,17 @@ pub(crate) struct SoundSwitch {
     pub note: Option<String>,
 }
 
+impl SoundSwitch {
+    /// Its row in a menu, where a tick is what you chose: how it stands, too, when it's on
+    /// and nothing is sent.
+    pub(crate) fn in_menu(&self) -> String {
+        match (self.on, self.state) {
+            (true, "on") | (false, _) => self.what.clone(),
+            (true, state) => format!("{}: {state}", self.what),
+        }
+    }
+}
+
 /// The switch for `sound`.
 pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
     let what = match &sound.of {

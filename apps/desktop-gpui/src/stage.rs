@@ -11,11 +11,12 @@
 //! looking elsewhere.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    container_query, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Render, Role, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, container_query, div, prelude::FluentBuilder as _, px,
 };
+use std::collections::HashMap;
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
@@ -45,13 +46,13 @@ mod signs;
 mod tile_menu;
 mod tile_size;
 
-pub(crate) use kinds::{Shown, TileAction, TileId};
+pub(crate) use kinds::{TileAction, TileId};
 use order::Order;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
 use shown_size::{Next, ShownSize};
 use signs::Sign;
-pub(crate) use tile_menu::{TileMenu, item, named, under_the_bar};
+pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
 #[cfg(test)]
 pub(crate) use tile_size::SMALLEST_TERMINAL;
 pub(crate) use tile_size::{Detail, TileSize, chat_floor};
@@ -116,6 +117,9 @@ pub(crate) struct Standing {
     columns: Option<usize>,
     /// The order of your call's tiles.
     order: Order,
+    /// What the keys are on when they're on a tile. Kept, as the tiles aren't drawn while
+    /// one is large, and the keys go back to it.
+    keys: HashMap<TileId, FocusHandle>,
     /// How big a tile of your call is, as told to what sends its picture.
     pub(crate) shown: ShownSize,
     /// Looks at the size again once it has rested.
@@ -129,8 +133,30 @@ impl Standing {
             share,
             columns: None,
             order: Order::default(),
+            keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
+        }
+    }
+
+    /// The tiles are these now.
+    fn keep_keys(&mut self, ids: &[TileId], cx: &App) {
+        self.keys.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.keys.entry(*id).or_insert_with(|| cx.focus_handle());
+        }
+    }
+
+    /// Whether the keys were left on a tile.
+    pub(crate) fn has_keys(&self, window: &Window) -> bool {
+        self.keys.values().any(|keys| keys.is_focused(window))
+    }
+
+    /// `drawn`, the tile `id`, has its own; Tab goes to it if it's a `stop`.
+    pub(crate) fn with_keys(&self, drawn: Stateful<Div>, id: TileId, stop: bool) -> Stateful<Div> {
+        match self.keys.get(&id) {
+            Some(keys) => drawn.track_focus(&keys.clone().tab_stop(stop)),
+            None => drawn,
         }
     }
 }
@@ -529,6 +555,7 @@ impl Shell {
         let live = mode == StageMode::Live;
         if live {
             let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
+            self.stage_look.keep_keys(&ids, cx);
             let order = self.stage_look.order.follow(channel, &ids);
             tiles.sort_by_key(|tile| order.iter().position(|at| *at == tile.id()));
         }

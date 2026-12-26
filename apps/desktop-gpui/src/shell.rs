@@ -3600,9 +3600,9 @@ impl Render for Shell {
                     this.toggle_only_picture(cx)
                 },
             ))
-            // Alone in the window, a picture has nothing the keys could be on.
+            // The keys are on nothing just after something was made large, or with that alone.
             .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
-                if !this.alone_menu_keyed(window, cx) {
+                if !this.large_menu_keyed(window, cx) {
                     cx.propagate();
                 }
             }))

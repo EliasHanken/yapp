@@ -26,7 +26,7 @@ use crate::lifecycle::PutAway;
 use crate::person_menu::MenuPlace;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::{TileSize, under_the_bar};
+use crate::stage::{TileId, TileSize, under_the_bar};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
@@ -390,6 +390,7 @@ impl Shell {
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
+            .map(|tile| (self.stage_look).with_keys(tile, TileId::Person(user), true))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label}, enlarge")))
             .map(reachable)

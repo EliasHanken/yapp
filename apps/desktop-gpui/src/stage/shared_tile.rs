@@ -11,7 +11,7 @@ use gpui::{
 use yapp_client_core::call::YourTerminal;
 
 use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
-use super::tile_menu::named;
+use super::tile_menu::{MenuOf, named};
 use super::{Detail, TileSize, tile_label};
 use crate::icons::{Icon, icon};
 use crate::pop_out::Target;
@@ -21,7 +21,7 @@ use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
 use crate::terminals::watched_by;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button};
-use crate::ui::focus::reachable;
+use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::Opener;
 
@@ -223,7 +223,8 @@ impl Shell {
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{}, blocked", tile.name)));
         };
-        frame
+        self.stage_look
+            .with_keys(frame, id, true)
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{}, {does}", tile.name)))
             .when_some(tile.watched_by.as_ref(), |d, names| {
@@ -372,7 +373,7 @@ impl Shell {
 
     /// More, which opens the tile's menu under itself.
     fn render_tile_more(&self, tile: &Brings, cx: &mut Context<Self>) -> AnyElement {
-        let of = (tile.id, tile.shown);
+        let of = MenuOf::tile(tile);
         let by_it = self.tile_menu.opener() == Some(Opener::Button);
         let menu = by_it.then(|| self.render_tile_menu(tile, cx)).flatten();
         div()
@@ -382,7 +383,7 @@ impl Shell {
                     .build(&self.theme)
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
-                        this.tile_menu.button_clicked(of, click, window, cx);
+                        this.tile_menu.button_clicked(of.clone(), click, window, cx);
                         cx.notify();
                     })),
             )
@@ -429,7 +430,9 @@ impl Shell {
         let frame = match has.buttons {
             // Too small for a button: the tile is Show.
             0 => self.pressed(frame, tile, cx),
-            _ => frame
+            // It keeps the keys if it had them, though Tab goes to its buttons.
+            _ => keeps_focus(self.stage_look.with_keys(frame, id, false))
+                .focus_visible(|s| s.border_color(c.focus_ring))
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{name}. {HIDDEN_FOR_YOU}")))
                 .when_some(tile.watched_by.as_ref(), |d, names| {

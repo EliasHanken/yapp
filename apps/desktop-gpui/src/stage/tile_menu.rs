@@ -19,9 +19,27 @@ use crate::shell::Shell;
 use crate::terminals::watched_by;
 use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
 
-/// Whose menu is open, and how the tile was shown then: once that changes, what the menu
+/// Whose menu is open, and what of the tile it went by: once that changes, what the menu
 /// said is no longer so, and it closes.
-pub(crate) type TileMenu = ContextMenu<(TileId, Shown)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MenuOf {
+    id: TileId,
+    shown: Shown,
+    /// Whose sound it could send. You share something else, and its row would send that.
+    sound: Option<String>,
+}
+
+impl MenuOf {
+    pub(crate) fn tile(tile: &Brings) -> MenuOf {
+        MenuOf {
+            id: tile.id,
+            shown: tile.shown,
+            sound: tile.sound.as_ref().map(|sound| sound.what.clone()),
+        }
+    }
+}
+
+pub(crate) type TileMenu = ContextMenu<MenuOf>;
 
 /// Under the bar of what fills the main area, where its menu hangs.
 const UNDER_THE_BAR: f32 = 40.0;
@@ -63,7 +81,7 @@ fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
     let (glyph, _) = named(action);
     match (action, &tile.sound) {
         // Whose sound it is: it can be more than you think.
-        (TileAction::Sound(on), Some(sound)) => MenuItem::new(action, sound.what.clone())
+        (TileAction::Sound(on), Some(sound)) => MenuItem::new(action, sound.in_menu())
             .icon(glyph)
             .checked(!on),
         (TileAction::OnlyThis, _) if tile.kind == Kind::Terminal => {
@@ -141,17 +159,18 @@ impl Shell {
         tile: &Brings,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let of = (tile.id, tile.shown);
+        let of = MenuOf::tile(tile);
+        let by_keys = of.clone();
         what.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, press, window, cx| {
                 cx.stop_propagation();
-                this.tile_menu.right_clicked(of, press, window, cx);
+                this.tile_menu.right_clicked(of.clone(), press, window, cx);
                 cx.notify();
             }),
         )
         .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-            this.tile_menu.keyed(of, window, cx);
+            this.tile_menu.keyed(by_keys.clone(), window, cx);
             cx.notify();
         }))
     }
@@ -163,7 +182,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let id = tile.id;
-        self.tile_menu.target().filter(|(open, _)| *open == id)?;
+        self.tile_menu.target().filter(|open| open.id == id)?;
         self.tile_menu.render(
             menu(tile, self.theme.colors.muted),
             |this: &mut Self| &mut this.tile_menu,
@@ -235,10 +254,11 @@ impl Shell {
         }
     }
 
-    /// The Menu key or ⇧F10 while only what's watched is in the window, with the keys on
-    /// nothing in it: its menu. Whether there is one.
-    pub(crate) fn alone_menu_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let large = self.large_tile().filter(|_| self.picture_alone());
+    /// The Menu key or ⇧F10 while something is large and the keys are on nothing in the
+    /// window: its menu. Whether there is one.
+    pub(crate) fn large_menu_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let on_nothing = self.picture_alone() || self.focus.is_focused(window);
+        let large = self.large_tile().filter(|_| on_nothing);
         match large {
             None => return false,
             Some(TileId::Person(user)) => self.person_keyed(
@@ -247,7 +267,10 @@ impl Shell {
                 window,
                 cx,
             ),
-            Some(id) => self.tile_menu.keyed((id, Shown::Large), window, cx),
+            Some(id) => match self.brings(id) {
+                Some(tile) => self.tile_menu.keyed(MenuOf::tile(&tile), window, cx),
+                None => return false,
+            },
         }
         cx.notify();
         true
@@ -256,9 +279,10 @@ impl Shell {
     /// Before each draw: the menu closes once its tile is gone or shown another way, or the
     /// stage is out of view.
     pub(crate) fn settle_tile_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, shown)) = self.tile_menu.target().copied() {
-            let as_it_was = self.brings(id).is_some_and(|tile| tile.shown == shown);
-            let in_view = shown == Shown::Large || self.call_stage_in_view();
+        if let Some(open) = self.tile_menu.target() {
+            let now = self.brings(open.id).map(|tile| MenuOf::tile(&tile));
+            let as_it_was = now.as_ref() == Some(open);
+            let in_view = open.shown == Shown::Large || self.call_stage_in_view();
             if !(as_it_was && in_view) {
                 self.tile_menu.dismiss();
             }
