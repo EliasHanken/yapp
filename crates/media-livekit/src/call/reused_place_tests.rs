@@ -2,8 +2,11 @@
 //! comes. What you chose for the one must never be on the other.
 //! Against a real LiveKit; skipped unless one is running (tests/calls.rs's header says how).
 
+use std::collections::HashMap;
+use std::f64::consts::TAU;
 use std::time::Duration;
 
+use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use yapp_domain::ChannelId;
 use yapp_protocol::share::MediaSource;
 use yapp_server::media::livekit::LiveKit;
@@ -11,10 +14,11 @@ use yapp_server::media::livekit::LiveKit;
 use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::voices_tests::{controls, someone, tone_from};
 use super::*;
+use crate::arriving::silent_once_gone;
 use crate::arriving::witness::{Frame, Witness};
 use crate::{Headless, Pace};
 
-/// A voice is known by its tone: in 10 ms ada's crosses zero 8 times, bo's 24.
+/// A voice is known by its tone.
 const ADA: f64 = 400.0;
 const BO: f64 = 1_200.0;
 
@@ -100,8 +104,21 @@ impl Three {
 }
 
 fn is_bos(frame: &Frame) -> bool {
-    let pairs = frame.came.windows(2);
-    pairs.filter(|w| (w[0] < 0) != (w[1] < 0)).count() > 16
+    mostly(BO, &frame.came)
+}
+
+/// Whether most of these 10 ms is the tone `hz`. The first after a gap are part noise,
+/// whoever's they are.
+fn mostly(hz: f64, samples: &[i16]) -> bool {
+    let (mut sine, mut cosine) = (0.0, 0.0);
+    let step = TAU * hz / 100.0 / samples.len() as f64;
+    for (n, sample) in samples.iter().enumerate() {
+        let (sin, cos) = (step * n as f64).sin_cos();
+        sine += sin * f64::from(*sample);
+        cosine += cos * f64::from(*sample);
+    }
+    let of_it = sine.hypot(cosine) * 2.0 / samples.len() as f64;
+    of_it > f64::from(loudest(samples)) / 2.0
 }
 
 fn loudest(samples: &[i16]) -> u16 {
@@ -196,7 +213,8 @@ async fn what_is_heard_comes_under_the_name_of_who_said_it() {
     let names = heard.clone();
     let hear = move |who: &str, samples: &[i16]| {
         if loudest(samples) > 100 {
-            names.lock().unwrap().push(who.to_owned());
+            let tone = [ADA, BO].into_iter().find(|hz| mostly(*hz, samples));
+            names.lock().unwrap().push((who.to_owned(), tone));
         }
     };
     let Some(three) = Three::in_a_call(Some(Arc::new(hear))).await else {
@@ -207,23 +225,124 @@ async fn what_is_heard_comes_under_the_name_of_who_said_it() {
         bo.local_participant().identity().as_str(),
         PersonVolume::default(),
     );
-    for (goes, comes) in [(bo, ada), (ada, bo), (bo, ada)] {
+    let name = |person: &Room| person.local_participant().identity().to_string();
+    let who = |tone: f64| name(if tone == ADA { ada } else { bo });
+    for (goes, comes, tone) in [(bo, ada, ADA), (ada, bo, BO), (bo, ada, ADA)] {
         falls_silent(goes).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
         heard.lock().unwrap().clear();
-        speaks(comes, ADA).await;
+        speaks(comes, tone).await;
+        let theirs = || {
+            let heard = heard.lock().unwrap();
+            heard
+                .iter()
+                .filter(|(_, heard)| *heard == Some(tone))
+                .count()
+        };
         let began = Instant::now();
-        while heard.lock().unwrap().len() < 50 {
+        while theirs() < 50 {
             assert!(began.elapsed() < T, "nobody is heard");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let who = comes.local_participant().identity();
-        let all_right = heard
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|name| name == who.as_str());
-        assert!(all_right, "under another's name");
+        // A last word of who goes may still come, under their own name.
+        for (name, tone) in heard.lock().unwrap().iter() {
+            if let Some(tone) = tone {
+                assert_eq!(*name, who(*tone), "under another's name");
+            }
+        }
     }
+    three.ends().await;
+}
+
+/// As it comes.
+struct Untouched;
+impl PlayoutProcessor for Untouched {
+    fn process(&mut self, _: i32, _: usize, _: &mut [i16]) {}
+}
+
+/// The voice that came, or is gone.
+fn whose(event: &RoomEvent) -> Option<TrackSid> {
+    match event {
+        RoomEvent::TrackSubscribed { publication, .. }
+        | RoomEvent::TrackUnsubscribed { publication, .. } => Some(publication.sid()),
+        _ => None,
+    }
+}
+
+/// The media server says by one way who left, and by another who comes, so a voice can be in
+/// the place of one that nobody has said is gone yet. The word of that comes after, and ends
+/// what's in the place by then: that must not leave the one who came silent for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_comes_before_the_word_that_another_left_is_heard() {
+    let Some(three) = Three::in_a_call(None).await else {
+        return;
+    };
+    let mut events = three.you.room.subscribe();
+    let mut next = async |comes: bool| {
+        let one = async {
+            loop {
+                let event = events.recv().await.expect("in the room");
+                let (track, came) = match &event {
+                    RoomEvent::TrackSubscribed { track, .. } => (track, true),
+                    RoomEvent::TrackUnsubscribed { track, .. } => (track, false),
+                    _ => continue,
+                };
+                if let RemoteTrack::Audio(voice) = track
+                    && came == comes
+                {
+                    return (voice.rtc_track().id(), voice.clone(), event);
+                }
+            }
+        };
+        tokio::time::timeout(T, one).await.expect("it's said")
+    };
+    // A place is free only a moment after who had it is gone, so until she gets one of his.
+    let mut bos = HashMap::new();
+    let (bo, bo_came, bo_went, adas, ada_came) = loop {
+        assert!(bos.len() < 10, "no place is used again");
+        speaks(&three.bo, BO).await;
+        let (place, _, came) = next(true).await;
+        falls_silent(&three.bo).await;
+        let (_, track, went) = next(false).await;
+        bos.insert(place, (track, came, went));
+        speaks(&three.ada, ADA).await;
+        let (place, adas, ada_came) = next(true).await;
+        if let Some((bo, bo_came, bo_went)) = bos.remove(&place) {
+            break (bo, bo_came, bo_went, adas, ada_came);
+        }
+        falls_silent(&three.ada).await;
+        next(false).await;
+    };
+    three.ada_is_heard().await;
+
+    // The same again, in the other order.
+    let (say, said) = mpsc::unbounded_channel();
+    let mut heard_of = silent_once_gone(Arc::downgrade(&three.you.room), said);
+    let mut happens = async |event: &RoomEvent| {
+        say.send(event.clone()).unwrap();
+        // On a busy computer she may be said to have come once more in between.
+        while whose(&heard_of.recv().await.unwrap()) != whose(event) {}
+    };
+    happens(&bo_came).await;
+    happens(&ada_came).await;
+    let hers = three.played.over(Box::new(Untouched));
+    adas.rtc_track().set_playout_processor(hers);
+    // The SDK does this before it says so, and so do we for someone muted.
+    bo.disable();
+    happens(&bo_went).await;
+    three.ada_is_heard().await;
+
+    // Even that he came may be said only now. In the end it's hers again.
+    say.send(bo_came).unwrap();
+    say.send(bo_went).unwrap();
+    let again = async { while whose(&heard_of.recv().await.unwrap()) != Some(adas.sid()) {} };
+    let again = tokio::time::timeout(T, again).await;
+    again.expect("she's said to have come");
+
+    // Someone you mute meanwhile isn't received by that.
+    let who = three.ada.local_participant().identity();
+    let muted = PersonVolume::default().muted(true);
+    three.you.set_person_volume(who.as_str(), muted);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!adas.is_enabled(), "received, and muted");
     three.ends().await;
 }

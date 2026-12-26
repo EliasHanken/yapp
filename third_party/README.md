@@ -66,6 +66,10 @@ webrtc-sys (C++ glue and its cxx bridges):
   for something else it sends, a share's sound or side talk's track on trial, and then
   from no microphone and without the system's recording light. Off unless set, in a
   new factory too. `adm_recording_silent` says whether it's on.
+- `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
+  after its lock. Upstream does so under it, and if it's then the last to hold one, it
+  waits for the signaling thread, which may be waiting for that lock: the call stood still
+  for good (`letting_go_of_tracks_while_others_are_looked_up_stops_nothing`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.

@@ -103,14 +103,19 @@ webrtc::Thread* RtcRuntime::signaling_thread() const {
 
 std::shared_ptr<MediaStreamTrack> RtcRuntime::get_or_create_media_stream_track(
     webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> rtc_track) {
+  // YAPP: declared before the lock, so let go of after it. Everyone else may let go of a
+  // track while we look at it. Then ours is the last hold on it, and the end of a track
+  // waits for the signaling thread, which may itself be waiting for mutex_ here.
+  std::vector<std::shared_ptr<MediaStreamTrack>> looked_at;
   webrtc::MutexLock lock(&mutex_);
-  for (std::weak_ptr<MediaStreamTrack> weak_existing_track :
+  for (const std::weak_ptr<MediaStreamTrack>& weak_existing_track :
        media_stream_tracks_) {
     if (std::shared_ptr<MediaStreamTrack> existing_track =
             weak_existing_track.lock()) {
       if (existing_track->rtc_track() == rtc_track) {
         return existing_track;
       }
+      looked_at.push_back(std::move(existing_track));
     }
   }
 
