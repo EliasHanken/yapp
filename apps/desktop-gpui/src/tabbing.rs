@@ -108,6 +108,16 @@ impl Shell {
             return;
         }
         let held_it = window.focus_lost_restore_target(cx);
+        // A button of an edit that went once pressed: you're still in the edit.
+        if let Some(edit) = &self.editing
+            && held_it
+                .as_ref()
+                .is_some_and(|held| edit.around.contains(held))
+        {
+            // Once this draw is over: it wouldn't draw the text again to take letters.
+            let text = edit.input.focus_handle(cx);
+            return cx.defer_in(window, move |_, window, cx| window.focus(&text, cx));
+        }
         window.focus(&held_it.unwrap_or_else(|| self.focus.clone()), cx);
     }
 }

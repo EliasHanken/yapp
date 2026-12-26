@@ -166,9 +166,7 @@ impl Shell {
         if seen && !was_seen {
             self.read_thread_if_watching(cx);
         }
-        if self.chat_unseen() {
-            self.actions = None;
-        }
+        self.settle_actions();
     }
 
     /// Whether only what's watched is shown.

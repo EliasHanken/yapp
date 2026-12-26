@@ -25,6 +25,7 @@ use yapp_protocol::widgets::WidgetNode;
 
 use crate::a11y_tree;
 use crate::app_widgets::BotPress;
+use crate::composer::ComposeTarget;
 use crate::search::Target;
 use crate::shell::Shell;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
@@ -882,10 +883,6 @@ fn an_answer_in_the_chat_leaves_you_where_you_write(cx: &mut TestAppContext) {
     assert!(!taken(&mut o), "your status is being written");
     o.shell(|s, window, cx| s.close_profile_card(window, cx));
 
-    o.cx.simulate_keystrokes("cmd-j");
-    assert!(!taken(&mut o), "what you can do is being chosen");
-    o.cx.simulate_keystrokes("escape");
-
     o.tab_to("Chat and panels");
     assert!(!taken(&mut o), "the keys are elsewhere");
 
@@ -903,12 +900,10 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
     };
     open_nth(&mut o, 0);
     answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
-    for keys in ["cmd-k", "cmd-j"] {
-        o.cx.simulate_keystrokes(keys);
-        assert!(!page_has_them(&mut o), "{keys}");
-        o.cx.simulate_keystrokes("escape");
-        assert!(page_has_them(&mut o), "{keys}");
-    }
+    o.cx.simulate_keystrokes("cmd-k");
+    assert!(!page_has_them(&mut o));
+    o.cx.simulate_keystrokes("escape");
+    assert!(page_has_them(&mut o));
     o.shell(|s, window, cx| {
         // Nothing had them that they could go back to.
         window.blur(cx);
@@ -916,6 +911,83 @@ fn what_opens_over_a_panel_gives_its_page_the_keys_back(cx: &mut TestAppContext)
         s.close_profile_card(window, cx);
     });
     assert!(page_has_them(&mut o), "a card");
+}
+
+/// Your message is deleted under a panel, while you were editing it: what you had written is
+/// in the message box when you're back in the chat, and no Enter sends it.
+#[gpui::test]
+fn no_enter_sends_what_came_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, games) = games(cx, &["Scores"]);
+    let you = UserDto {
+        id: o.shell(|s, _, _| s.client.user_id()),
+        ..person("You")
+    };
+    let said = message(games, 1, &you, "First");
+    let keeps = |o: &mut Opened<'_>, message| {
+        let kept = o.cache.apply_messages(vec![message]);
+        o.rt.block_on(kept).expect("kept");
+        let came = ClientEvent::MessagesChanged { channel_id: games };
+        o.shell(|s, _, cx| {
+            s.refresh_list();
+            s.on_event(Some(came), cx);
+        });
+        o.cx.run_until_parked();
+    };
+    let box_has = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            let input = s.composer.input.read(cx);
+            let keys = input.focus_handle(cx).is_focused(window);
+            (input.text().to_owned(), keys)
+        })
+    };
+    keeps(&mut o, said.clone());
+    o.shell(|s, window, cx| {
+        let row = s.client.message(said.id).expect("read").expect("kept");
+        s.start_edit(ComposeTarget::Channel, &row, window, cx);
+        let input = s.editing.as_ref().expect("editing").input.clone();
+        input.update(cx, |input, cx| input.set_text("Firstly", cx));
+    });
+    open_nth(&mut o, 0);
+    o.cx.run_until_parked();
+    keeps(
+        &mut o,
+        yapp_protocol::http::MessageDto {
+            deleted: true,
+            body: String::new(),
+            rev: 1,
+            ..said
+        },
+    );
+    assert!(o.shell(|s, _, _| s.open_panel().is_some() && s.editing.is_none()));
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.cx.simulate_keystrokes("enter");
+    assert_eq!(box_has(&mut o), ("Firstly".to_owned(), false));
+    // You go there yourself.
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    o.cx.run_until_parked();
+    assert_eq!(box_has(&mut o), ("Firstly".to_owned(), true));
+}
+
+/// ⌘J's list is drawn over the message box, which isn't there under a panel.
+#[gpui::test]
+fn the_actions_neither_open_nor_stay_open_under_a_panel(cx: &mut TestAppContext) {
+    let (mut o, _) = games(cx, &["Scores"]);
+    let actions = |o: &mut Opened<'_>| o.shell(|s, _, _| s.actions.is_some());
+    let page_has_them =
+        |o: &mut Opened<'_>| o.shell(|s, window, _| s.panels.page.is_focused(window));
+    open_nth(&mut o, 0);
+    answers(&mut o, Ok(page(2, vec![text("Ada leads")])));
+    o.cx.simulate_keystrokes("cmd-j");
+    assert!(!actions(&mut o));
+    assert!(page_has_them(&mut o));
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    // It's open over the chat when you go to the panel.
+    o.cx.simulate_keystrokes("ctrl-pageup cmd-j");
+    assert!(actions(&mut o));
+    o.cx.simulate_keystrokes("ctrl-pagedown");
+    o.cx.run_until_parked();
+    assert_eq!(tabs(&mut o)[1], ("Scores".to_owned(), true));
+    assert!(!actions(&mut o) && page_has_them(&mut o));
 }
 
 /// A pin, a file or a link in Details, a search's find: all go to their message this way.

@@ -162,11 +162,11 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use yapp_protocol::http::GifFileDto;
 
-    fn gif(id: &str) -> GifDto {
+    pub(crate) fn gif(id: &str) -> GifDto {
         let file = GifFileDto {
             url: format!("https://media.example.test/{id}"),
             width: 10,
