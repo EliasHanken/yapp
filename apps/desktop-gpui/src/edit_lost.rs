@@ -123,7 +123,7 @@ impl Shell {
             in_the_box = target.is_some_and(|target| self.keys_are_in(target, window, cx));
         }
         if in_the_edit || in_the_box {
-            return window.focus(&self.focus, cx);
+            window.focus(&self.focus, cx);
         }
     }
 
