@@ -269,9 +269,7 @@ mod tests {
         assert!(Components::parse(vec![card(), button("in", "In")]).is_ok());
         assert!(refused(vec![card(), card()]).contains("at most 1 card"));
         let hidden = ComponentDto::Card(CardDto {
-            content: vec![WidgetNode::Text {
-                text: "look\u{202E}here".into(),
-            }],
+            content: vec![WidgetNode::text("look\u{202E}here")],
         });
         let why = refused(vec![button("in", "In"), hidden]);
         assert!(why.starts_with("components[1].content[0].text"), "{why}");

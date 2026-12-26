@@ -43,18 +43,12 @@ fn content() -> Vec<WidgetNode> {
         WidgetNode::Heading {
             text: "Lunch?".into(),
         },
-        WidgetNode::Text {
-            text: "Vote by noon.\nResults at one.".into(),
-        },
+        WidgetNode::text("Vote by noon.\nResults at one."),
         WidgetNode::List {
             items: vec![
-                WidgetNode::Text {
-                    text: "Pizza".into(),
-                },
+                WidgetNode::text("Pizza"),
                 WidgetNode::List {
-                    items: vec![WidgetNode::Text {
-                        text: "Margherita".into(),
-                    }],
+                    items: vec![WidgetNode::text("Margherita")],
                 },
             ],
         },
@@ -133,16 +127,16 @@ fn the_widgets_frame_is_known() {
 #[test]
 fn a_client_skips_node_kinds_it_doesnt_know() {
     let read: Vec<WidgetNode> = serde_json::from_str(
-        r#"[{"type":"chart","points":[1,2]},{"type":"divider","thick":true},
+        r#"[{"type":"hologram","points":[1,2]},{"type":"divider","thick":true},
             {"type":"text","text":"hi","color":"red"}]"#,
     )
     .unwrap();
     assert_eq!(
         read,
         vec![
-            WidgetNode::Unknown(serde_json::json!({ "type": "chart", "points": [1, 2] })),
+            WidgetNode::Unknown(serde_json::json!({ "type": "hologram", "points": [1, 2] })),
             WidgetNode::Divider,
-            WidgetNode::Text { text: "hi".into() }
+            WidgetNode::text("hi")
         ]
     );
 }

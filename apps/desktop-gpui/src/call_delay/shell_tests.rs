@@ -1,6 +1,7 @@
-//! Each person's delay in the shell, over an offline client pretending a call: on the
-//! stage's tiles and in Call details, in words for screen readers, live as figures come,
-//! nothing without the feature, a figure or room, and no redraw for a change nobody sees.
+//! Each person's connection in the shell, over an offline client pretending a call: a sign
+//! on the stage's tiles once it hasn't been good for a while, its number in the tile's menu
+//! and in Call details, in words for screen readers, nothing without the feature, and no
+//! redraw for a change nobody sees.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
 
 use crate::a11y_tree;
+use crate::person_menu::MenuPlace;
 use crate::shell_fixture::{Opened, message, open, person, workspace};
 
 struct Call<'a> {
@@ -131,6 +133,26 @@ impl Call<'_> {
             .shell(|s, _, _| s.client.pretend_voice_pings(lounge, pings));
     }
 
+    /// `seconds` pass, with a sample of the call each, as in a real one: your round trip
+    /// is 12 ms, and Mira is heard if `heard`.
+    fn for_seconds(&mut self, seconds: u32, heard: bool) {
+        for second in 0..seconds {
+            let clock = self.app.cx.background_executor.clone();
+            clock.advance_clock(Duration::from_secs(1));
+            let buffer = heard.then_some(16);
+            let mut next = sample(Some(12), &[(self.mira.id, buffer), (self.tom.id, None)]);
+            next.received.bitrate = Some(30_000 + second % 2);
+            self.sampled(next);
+        }
+    }
+
+    /// Mira's network gets slow: 900 / 2 + 6 + 16 = 472 ms, past G.114's 400 ms line, for
+    /// long enough that her tile says so.
+    fn mira_gets_slow(&mut self) {
+        self.pings(900, 40);
+        self.for_seconds(4, true);
+    }
+
     /// What a screen reader says for each in `list`, by name; `None` without the list.
     fn said_in(&mut self, list: &str) -> Option<Vec<String>> {
         let tree = a11y_tree::tree(self.app.cx);
@@ -196,10 +218,12 @@ impl Call<'_> {
         self.app.cx.run_until_parked();
     }
 
-    /// Whether `user`'s figure is drawn, and how much of the window it takes.
+    /// Whether `user`'s tile has the sign of a connection that isn't good, and where.
     fn drawn(&mut self, user: UserId) -> Option<gpui::Bounds<gpui::Pixels>> {
         // Its name is wanted for as long as the program runs.
-        self.app.cx.debug_bounds(format!("delay-{user}").leak())
+        self.app
+            .cx
+            .debug_bounds(format!("connection-{user}").leak())
     }
 
     /// Counts the shell's redraws from now on.
@@ -216,99 +240,121 @@ impl Call<'_> {
 }
 
 #[gpui::test]
-fn tiles_show_your_round_trip_and_each_persons_delay(cx: &mut TestAppContext) {
+fn a_tile_says_a_connection_that_stays_bad_and_nothing_of_a_good_one(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     call.pings(100, 40);
-    // Mira: 100 / 2 + 12 / 2 + 16 = 72 ms. Tom hasn't been heard yet.
-    assert_eq!(
-        call.tiles(),
-        ["Mira, delay good", "Offline, round trip good", "Tom",]
-    );
-    let (me, mira, tom) = (call.me, call.mira.id, call.tom.id);
-    let there = [me, mira, tom].map(|user| call.drawn(user).is_some());
-    assert_eq!(there, [true, true, false]);
+    call.for_seconds(4, true);
+    let mira = call.mira.id;
+    assert_eq!(call.tiles(), ["Mira", "Offline", "Tom"], "all good");
+    assert!(call.drawn(mira).is_none());
+    // It may be a hiccup.
+    call.pings(900, 40);
+    call.for_seconds(2, true);
+    assert_eq!(call.tiles()[0], "Mira");
+    call.for_seconds(2, true);
+    assert_eq!(call.tiles(), ["Mira, poor connection", "Offline", "Tom"]);
+    assert!(call.drawn(mira).is_some());
+    // Good again: once it has been for longer.
+    call.pings(100, 40);
+    call.for_seconds(8, true);
+    assert_eq!(call.tiles()[0], "Mira, poor connection");
+    call.for_seconds(4, true);
+    assert_eq!(call.tiles()[0], "Mira");
+    assert!(call.drawn(mira).is_none());
 }
 
 #[gpui::test]
 fn nothing_shows_on_a_server_without_round_trips(cx: &mut TestAppContext) {
     let mut call = in_call(cx, false);
-    call.pings(100, 40);
+    call.mira_gets_slow();
     assert_eq!(call.tiles(), ["Mira", "Offline", "Tom"]);
     call.open_call_details();
     assert!(call.said_in("Call details").is_some(), "they're open");
     assert_eq!(call.delay_rows(), None, "no Delay to you");
 }
 
-/// Small tiles, and a figure that comes, change nothing else on the stage.
+/// The sign comes after the name, which doesn't move, and no tile does. The smallest tiles
+/// have no name, and the sign still.
 #[gpui::test]
-fn a_figure_moves_nothing_and_small_tiles_go_without(cx: &mut TestAppContext) {
+fn a_sign_moves_nothing_and_small_tiles_have_it_too(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     let mira = call.mira.id;
     let tile: &'static str = format!("tile-{mira}").leak();
-    let bounds = |call: &mut Call<'_>| call.app.cx.debug_bounds(tile).expect("a tile");
-    let before = bounds(&mut call);
-    assert!(call.drawn(mira).is_none());
+    let name: &'static str = format!("tile-name-{mira}").leak();
+    let bounds = |call: &mut Call<'_>, what| call.app.cx.debug_bounds(what);
     call.pings(100, 40);
-    assert!(call.drawn(mira).is_some());
-    assert_eq!(bounds(&mut call), before);
-    // The narrowest and lowest window.
-    let smallest = size(px(crate::NARROWEST_WINDOW), px(400.0));
-    call.app.cx.simulate_resize(smallest);
-    call.app.cx.run_until_parked();
-    assert!(call.drawn(mira).is_none());
-    let small = bounds(&mut call);
-    assert!(call.tiles()[0].contains("delay good"), "still said");
-    // As small as they'd be on a server that has no figures at all.
-    call.app.shell(|s, _, cx| {
-        s.client.pretend_server_has_voice_pings(false);
-        cx.notify();
-    });
-    assert_eq!(bounds(&mut call), small);
+    call.for_seconds(4, true);
+    let before = (bounds(&mut call, tile), bounds(&mut call, name));
+    assert!(before.1.is_some());
+    call.mira_gets_slow();
+    let sign = call.drawn(mira).expect("a sign");
+    assert_eq!((bounds(&mut call, tile), bounds(&mut call, name)), before);
+    assert!(sign.left() >= before.1.expect("a name").right());
+    call.in_a_low_window();
+    assert!(bounds(&mut call, name).is_none(), "too small for a name");
+    let (small, sign) = (bounds(&mut call, tile), call.drawn(mira));
+    let (small, sign) = (small.expect("a tile"), sign.expect("a sign"));
+    assert!(small.contains(&sign.center()), "{sign:?} in {small:?}");
 }
 
 #[gpui::test]
-fn on_a_camera_the_figure_stands_after_the_name(cx: &mut TestAppContext) {
+fn on_a_camera_the_sign_stands_after_the_name(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     let mira = call.mira.id;
     call.with(&[], &[mira]);
     let name: &'static str = format!("camera-name-{mira}").leak();
-    let tile: &'static str = format!("tile-{mira}").leak();
-    let bare = call.app.cx.debug_bounds(name).expect("the name");
     call.pings(100, 40);
+    call.for_seconds(4, true);
+    let bare = call.app.cx.debug_bounds(name).expect("the name");
+    call.mira_gets_slow();
     let whole = call.app.cx.debug_bounds(name).expect("the name");
-    let figure = call.drawn(mira).expect("room for both");
-    assert_eq!(whole.size, bare.size);
-    assert!(figure.left() >= whole.right() && figure.top() < whole.bottom());
-    assert!(figure.right() <= call.app.cx.debug_bounds(tile).expect("a tile").right());
+    assert_eq!(whole, bare);
+    assert!(call.drawn(mira).expect("a sign").left() >= whole.right());
 }
 
+/// The name gives way, cut at its end, and the sign stays on the tile.
 #[gpui::test]
-fn on_a_camera_a_long_name_keeps_all_the_room(cx: &mut TestAppContext) {
-    let long = "Mira with a name that goes on for longer than a tile is wide";
+fn beside_a_long_name_the_sign_stays(cx: &mut TestAppContext) {
+    let long = "Mira with a name that goes on and on, for longer than any tile there is is wide, \
+                whichever window it's in and however few there are in the call with her";
     let mut call = in_call_with(long, cx, true);
     let mira = call.mira.id;
     call.with(&[], &[mira]);
-    let name: &'static str = format!("camera-name-{mira}").leak();
-    let before = call.app.cx.debug_bounds(name).expect("the name");
+    call.mira_gets_slow();
+    let tile: &'static str = format!("tile-{mira}").leak();
+    let tile = call.app.cx.debug_bounds(tile).expect("a tile");
+    let sign = call.drawn(mira).expect("a sign");
+    assert!(sign.right() <= tile.right(), "{sign:?} in {tile:?}");
+}
+
+/// By the Menu key on her tile, and by a right-click on it.
+#[gpui::test]
+fn the_tiles_menu_ends_with_the_number(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, true);
     call.pings(100, 40);
-    assert_eq!(call.app.cx.debug_bounds(name), Some(before));
-    // In the row under it, which isn't shown.
-    let figure = call.drawn(mira).expect("laid out");
-    assert!(figure.top() >= before.bottom(), "{figure:?}, {before:?}");
+    let mira = call.mira.clone();
+    let line = "70 ms, a good connection";
+    for place in [MenuPlace::Stage(mira.id), MenuPlace::Window] {
+        let user = mira.clone();
+        (call.app).shell(|s, window, cx| s.person_keyed(user, place, window, cx));
+        let tree = a11y_tree::tree(call.app.cx);
+        let said = |n: &a11y_tree::A11yNode| n.label.as_deref() == Some(line);
+        assert!(tree.nodes.iter().any(said), "{place:?}");
+        call.app.press("escape");
+    }
 }
 
 #[gpui::test]
-fn a_new_figure_is_drawn_and_one_that_looks_the_same_isnt(cx: &mut TestAppContext) {
+fn a_new_sign_is_drawn_and_a_number_nobody_sees_isnt(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     call.pings(100, 40);
     let redraws = call.count_redraws();
-    // Mira's network gets slow: 900 / 2 + 6 + 16 = 472 ms, past G.114's 400 ms line.
-    call.pings(900, 40);
-    assert!(redraws.get() > 0, "drawn again for it");
-    assert_eq!(call.tiles()[0], "Mira, delay poor", "it may be a hiccup");
+    // Another number, as good: only the menu and Call details have it.
+    call.pings(200, 40);
+    assert_eq!(redraws.get(), 0, "a tile says nothing of it");
+    call.mira_gets_slow();
+    assert!(redraws.get() > 0, "drawn again for the sign");
     call.pings(910, 40);
-    assert_eq!(call.tiles()[0], "Mira, delay poor, mostly their connection");
-    call.pings(100, 40);
 
     // As in a real call each second: a new sample, then the delays, wavering a little.
     let (mira, tom) = (call.mira.id, call.tom.id);
@@ -328,8 +374,8 @@ fn a_new_figure_is_drawn_and_one_that_looks_the_same_isnt(cx: &mut TestAppContex
         cx.notify();
     });
     let redraws = call.count_redraws();
-    call.pings(400, 40);
-    assert_eq!(redraws.get(), 0, "no figures on screen");
+    call.pings(1400, 40);
+    assert_eq!(redraws.get(), 0, "no signs on screen");
     // Call details shows the raw numbers: each sample is drawn while it's open.
     call.open_call_details();
     let redraws = call.count_redraws();
@@ -371,7 +417,7 @@ fn call_details_show_what_each_delay_is_made_of(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_stage_you_only_look_at_shows_no_figures(cx: &mut TestAppContext) {
+fn a_stage_you_only_look_at_shows_no_signs(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
     call.pings(100, 40);
     let other = call.other;
@@ -383,11 +429,11 @@ fn a_stage_you_only_look_at_shows_no_figures(cx: &mut TestAppContext) {
     assert_eq!(worked_out, None);
 }
 
-/// While it reconnects the numbers are from before: none shows, and the tiles stay put.
+/// While it reconnects the numbers are from before: no sign shows, and the tiles stay put.
 #[gpui::test]
-fn no_figures_while_the_call_isnt_connected(cx: &mut TestAppContext) {
+fn no_signs_while_the_call_isnt_connected(cx: &mut TestAppContext) {
     let mut call = in_call(cx, true);
-    call.pings(100, 40);
+    call.mira_gets_slow();
     let mira = call.mira.id;
     let tile: &'static str = format!("tile-{mira}").leak();
     let before = call.app.cx.debug_bounds(tile).expect("a tile");
@@ -400,24 +446,6 @@ fn no_figures_while_the_call_isnt_connected(cx: &mut TestAppContext) {
     assert!(call.drawn(mira).is_none());
     assert_eq!(call.app.cx.debug_bounds(tile), Some(before));
     assert_eq!(call.tiles(), ["Mira", "Offline", "Tom"]);
-}
-
-/// Where no figure is drawn, a new one draws nothing; a screen reader still says each.
-#[gpui::test]
-fn figures_too_small_to_draw_draw_nothing_again(cx: &mut TestAppContext) {
-    let mut call = in_call(cx, true);
-    call.pings(100, 40);
-    let smallest = size(px(crate::NARROWEST_WINDOW), px(400.0));
-    call.app.cx.simulate_resize(smallest);
-    call.app.cx.run_until_parked();
-    let redraws = call.count_redraws();
-    call.pings(900, 40);
-    assert_eq!(redraws.get(), 0, "nothing on screen says it");
-    assert_eq!(call.tiles()[0], "Mira, delay poor");
-    let redraws = call.count_redraws();
-    call.pings(100, 40);
-    assert!(redraws.get() > 0, "for the screen reader");
-    assert_eq!(call.tiles()[0], "Mira, delay good");
 }
 
 const ROWS: Option<&str> = Some("The call's numbers");
@@ -504,4 +532,10 @@ fn opened_with_the_mouse_the_details_leave_the_keys_in_the_message_box(cx: &mut 
     call.app.cx.simulate_keystrokes("escape");
     assert!(!call.details_are_open());
     assert_eq!(call.focused(), message_box);
+}
+
+#[gpui::test]
+fn the_connection_bars_close_the_details_they_opened(cx: &mut TestAppContext) {
+    let call = in_call(cx, true);
+    crate::menu_button_tests::toggles(call.app.cx, "voice-signal");
 }

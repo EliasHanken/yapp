@@ -1,6 +1,7 @@
 # Networked games: how a game talks
 
-**Status: a proposal. The goal and the first rule are the founder's (2026-12-25); how it's done waits for their yes.**
+**Status: approved by the founder** (2026-12-25), with all five picks in section 15. The first half of slice 1 is on `main` (#679). The rest
+is for 0.0.11 ([#764](https://github.com/EliasHanken/yapp/issues/764)), but the block world comes later ([#760](https://github.com/EliasHanken/yapp/issues/760)).
 Code read at cda3d8aed. *Not checked* marks what nobody has tried, *read* what we know only from documents or source.
 Sizes (S, M, L) are guesses. The trial is on `spike/net-games`, kept on one Mac and never merged. So is the one with Unity
 and Godot (section 8), whose limits were decided the same day.
@@ -784,7 +785,7 @@ games (its own note says what stays)."
 
 LiveKit's data channels stay turned down there, with their sentence: "Only if a lost packet is felt."
 
-## 15. For the founder
+## 15. What the founder decided (2026-12-25: every pick)
 
 1. **One way to make games?** Web games for everything, and the Play box ends after its first slice, its rules on our server
    too, since that would be hosting. *Pick: yes.* Costs: Pong for two is on the players' honour, and Linux waits.

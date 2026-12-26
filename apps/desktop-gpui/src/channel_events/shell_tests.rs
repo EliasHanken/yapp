@@ -804,3 +804,12 @@ fn join_on_a_notification_goes_to_voice_or_to_whats_become_of_it(cx: &mut TestAp
     f.arrives(off);
     assert!(press(&mut f, &event).is_empty(), "nobody's there any more");
 }
+
+#[gpui::test]
+fn the_options_of_an_open_event_close_with_their_button(cx: &mut TestAppContext) {
+    let mut f = acme(cx, true);
+    f.comes("Games", 3, true);
+    f.o.shell(|s, window, cx| s.open_events(window, cx));
+    f.click("event-row-0".into());
+    crate::menu_button_tests::toggles(f.o.cx, "event-inside-more");
+}

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
@@ -36,6 +36,7 @@ use crate::ui::avatar::AvatarSize;
 use crate::ui::button;
 use crate::ui::empty_state::{empty_state, moves_row};
 use crate::ui::icon_button::icon_button;
+use crate::ui::menu::UnderButton;
 use crate::ui::problem::problem;
 use crate::ui::section_label::section_label;
 use crate::ui::steady::Steady;
@@ -51,8 +52,10 @@ pub(crate) enum FriendsEvent {
     AddFriend,
     /// Open the Requests page, where friend requests waiting on you are answered.
     OpenRequests,
-    /// A right-click on a friend, or their ⋯: their person menu, at this point in the window.
+    /// A right-click on a friend: their person menu, at this point in the window.
     PersonMenu(UserDto, gpui::Point<gpui::Pixels>),
+    /// A click on a friend's ⋯: the same menu, at this point under it.
+    More(UserDto, gpui::Point<gpui::Pixels>, ClickEvent),
     /// Join the voice room a friend is in.
     DropIn(ChannelId),
     /// Wave at this friend, or back.
@@ -493,13 +496,15 @@ impl FriendsPage {
             }));
         let more = {
             let user = user.clone();
+            let under = UnderButton::default();
             icon_button("friend-more", Icon::More, "More", &t)
                 .aria_label(SharedString::from(format!("More for {name}")))
                 .debug_selector(move || format!("friend-more-{ix}"))
-                .on_click(cx.listener(move |_, click, _, cx| {
+                .relative()
+                .child(under.watch())
+                .on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    let at = crate::profile_card::menu_point(click);
-                    cx.emit(FriendsEvent::PersonMenu(user.clone(), at))
+                    cx.emit(FriendsEvent::More(user.clone(), under.at(), click.clone()))
                 }))
         };
         let label = format!("{name} (@{}), {detail}", user.username);
@@ -762,6 +767,7 @@ mod tests {
                     FriendsEvent::AddFriend => "add".to_owned(),
                     FriendsEvent::OpenRequests => "requests".to_owned(),
                     FriendsEvent::PersonMenu(u, _) => format!("menu: {}", u.username),
+                    FriendsEvent::More(u, ..) => format!("menu: {}", u.username),
                     FriendsEvent::DropIn(_) => "drop in".to_owned(),
                     FriendsEvent::Wave(_) => "wave".to_owned(),
                 });

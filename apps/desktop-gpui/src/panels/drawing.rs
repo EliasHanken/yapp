@@ -44,6 +44,8 @@ const TAB_NAME: f32 = 160.0;
 const PAGE_WIDTH: f32 = 720.0;
 /// A page narrower than this is a narrow one.
 const NARROW_PAGE: f32 = 480.0;
+/// A remark beside buttons has at least so much room.
+const REMARK: f32 = 200.0;
 /// How far a row of tabs fades where it goes on.
 const SOFT_END: f32 = 20.0;
 /// Our line's height, and what the bot keeps of it: its picture and tag, without its name.
@@ -274,6 +276,7 @@ impl Shell {
         };
         self.settle_rows(page.map_or(&[], |page| page.content.as_slice()), window, cx);
         self.settle_lines(page.map_or(&[], |page| page.content.as_slice()), window, cx);
+        self.settle_charts(page.map_or(&[], |page| page.content.as_slice()), window, cx);
         if let Some(open) = &self.panels.open {
             open.buttons.begin();
         }
@@ -520,9 +523,13 @@ impl Shell {
         let changed = page.map(|page| {
             self.keep_times_fresh(cx);
             let reader = self.node_reader(channel);
+            let (what, at) = page.age();
             match self.little_room(window) {
-                true => reader.ago_short(page.changed_at),
-                false => format!("changed {}", reader.ago(page.changed_at)),
+                true => reader.ago_short(at),
+                false => match (what, reader.ago(at)) {
+                    ("heard", ago) if ago.ends_with("ago") => format!("heard from {ago}"),
+                    (what, ago) => format!("{what} {ago}"),
+                },
             }
         });
         let bot = panel.bot.clone();
@@ -717,17 +724,19 @@ impl Shell {
         let place = Place::Panel { panel, off };
         let mut keys = 0;
         let mut parts = Vec::new();
-        // Buttons after one another share a line, and what this app doesn't know is said
-        // once.
+        // Buttons after one another share a line, with a remark after them. A remark after
+        // lines is in their box, and what this app doesn't know is said once.
         let runs = page.content.chunk_by(|a, b| {
-            use WidgetNode::{Button, Unknown};
+            use WidgetNode::{Button, Text, Unknown};
             matches!(
                 (a, b),
-                (Button { .. }, Button { .. }) | (Unknown(_), Unknown(_))
-            )
+                (Button { .. }, Button { .. } | Text { small: true, .. })
+                    | (Unknown(_), Unknown(_))
+            ) || foot(a, Some(b)).is_some()
         });
         let (mut lists, mut buttons) = (0usize, 0usize);
         let mut boxes = 0..;
+        let mut charts = 0usize;
         for (i, run) in runs.enumerate() {
             let part = div().id(("panel-part", i));
             if let [WidgetNode::Unknown(_), ..] = run {
@@ -748,10 +757,22 @@ impl Shell {
                 lists += 1;
                 continue;
             }
-            if let [WidgetNode::Lines { .. }] = run {
+            if let [WidgetNode::Lines { .. }, ..] = run {
                 parts.push(self.render_lines(boxes.next().unwrap_or_default()));
                 continue;
             }
+            if let [WidgetNode::Chart(chart)] = run {
+                let chart = self.render_chart(channel, charts, chart, window, cx);
+                parts.push(in_view(("panel-chart-part", charts), chart).into_any_element());
+                charts += 1;
+                continue;
+            }
+            let (run, remark) = match run {
+                [buttons @ .., remark @ WidgetNode::Text { .. }] if !buttons.is_empty() => {
+                    (buttons, Some(remark))
+                }
+                _ => (run, None),
+            };
             let said = self.node_reader(channel).spoken(run);
             let nodes = self.render_nodes(channel, place, &mut keys, run, cx);
             parts.push(match run {
@@ -762,8 +783,19 @@ impl Shell {
                         buttons += 1;
                         in_view(("panel-button-part", buttons), button)
                     });
-                    let line = div().flex().flex_wrap().gap(Theme::space(2));
-                    line.children(nodes).into_any_element()
+                    let line = div().flex().flex_wrap().items_center().gap(Theme::space(2));
+                    let line = line.children(nodes);
+                    // Beside them if there's room for some words, else under them.
+                    let remark = remark.map(|remark| {
+                        let remark = std::slice::from_ref(remark);
+                        let part = part.role(Role::Group);
+                        let part = part.aria_label(self.node_reader(channel).spoken(remark));
+                        let part = part.debug_selector(|| "panel-remark".into());
+                        part.min_w(px(REMARK))
+                            .flex_1()
+                            .children(self.render_nodes(channel, place, &mut keys, remark, cx))
+                    });
+                    line.children(remark).into_any_element()
                 }
                 [WidgetNode::Heading { .. }] => {
                     let part = part.role(Role::Heading).aria_label(said);
@@ -784,6 +816,17 @@ impl Shell {
             .when(page.quiet_since.is_some(), |d| d.opacity(0.6))
             .children(parts)
             .into_any_element()
+    }
+}
+
+/// The remark at the foot of the box of `lines`, if that's what comes `next`. Under lines that
+/// come live there's none: YAPP's own words are there, and a bot's could pass for them.
+pub(super) fn foot<'a>(lines: &WidgetNode, next: Option<&'a WidgetNode>) -> Option<&'a String> {
+    match (lines, next) {
+        (WidgetNode::Lines { sheets }, Some(WidgetNode::Text { text, small: true })) => {
+            (!sheets.iter().any(|sheet| sheet.live)).then_some(text)
+        }
+        _ => None,
     }
 }
 

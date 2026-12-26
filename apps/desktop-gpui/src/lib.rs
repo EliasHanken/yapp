@@ -19,6 +19,7 @@ mod app_nodes;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
+mod aside;
 mod attachments;
 mod avatar;
 mod bench;
@@ -130,6 +131,8 @@ pub mod look;
 mod member_roles;
 mod mention_pills;
 mod mentions;
+#[cfg(test)]
+mod menu_button_tests;
 mod message_actions;
 mod message_body;
 mod message_list;
@@ -158,6 +161,7 @@ mod person_volume;
 mod pins;
 mod play;
 mod poll_card;
+mod pop_out;
 mod popover;
 mod presence_choice;
 mod profile_card;
@@ -198,6 +202,7 @@ mod share;
 mod share_picker;
 mod share_sound;
 mod share_video;
+mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
@@ -344,6 +349,8 @@ pub fn run() {
         flags::register(cx);
         keys::bind_keys(cx);
         install_quick_capture(cx);
+        #[cfg(target_os = "macos")]
+        pop_out::ports::install(pop_out::mac::ports(), cx);
         quitting::listen(cx);
         match bridge::data_dir() {
             Ok(dir) => updates::start(&handle, &dir, cx),

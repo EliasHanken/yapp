@@ -15,6 +15,9 @@
           "$ref": "#/$defs/lines"
         },
         {
+          "$ref": "#/$defs/chart"
+        },
+        {
           "$ref": "#/$defs/list"
         },
         {
@@ -124,6 +127,124 @@
       "required": [
         "type",
         "id"
+      ],
+      "type": "object"
+    },
+    "chart": {
+      "additionalProperties": false,
+      "description": "Numbers over time, as lines or bars. The app draws it and its axis.",
+      "properties": {
+        "every_seconds": {
+          "description": "How long after a number the next one was.",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "from": {
+          "description": "When the first number was.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "high": {
+          "description": "Where the axis ends, unless a number is higher.",
+          "maximum": 1000000000000,
+          "minimum": -1000000000000,
+          "type": "number"
+        },
+        "label": {
+          "description": "What it's about.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "additionalProperties": false,
+          "description": "One line across that means something.",
+          "properties": {
+            "at": {
+              "description": "At which number.",
+              "maximum": 1000000000000,
+              "minimum": -1000000000000,
+              "type": "number"
+            },
+            "label": {
+              "description": "What it means: Full.",
+              "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "at",
+            "label"
+          ],
+          "type": "object"
+        },
+        "low": {
+          "description": "Where the axis begins, unless a number is lower.",
+          "maximum": 1000000000000,
+          "minimum": -1000000000000,
+          "type": "number"
+        },
+        "series": {
+          "description": "What was counted. Each has as many numbers as the others.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "What it is.",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "values": {
+                "description": "The oldest first. null where there was none: a gap, which isn't zero.",
+                "items": {
+                  "maximum": 1000000000000,
+                  "minimum": -1000000000000,
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "maxItems": 120,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "values"
+            ],
+            "type": "object"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        "shape": {
+          "description": "A line if you don't say. Bars are for what's counted anew each step.",
+          "enum": [
+            "line",
+            "bars"
+          ]
+        },
+        "type": {
+          "const": "chart"
+        },
+        "unit": {
+          "description": "Written after each number: %, GB.",
+          "maxLength": 8,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "label",
+        "from",
+        "every_seconds",
+        "series"
       ],
       "type": "object"
     },
@@ -497,7 +618,9 @@
                   "computer",
                   "tool",
                   "money",
-                  "star"
+                  "star",
+                  "code",
+                  "box"
                 ]
               },
               "id": {
@@ -596,6 +719,10 @@
       "additionalProperties": false,
       "description": "A paragraph. It may have line breaks.",
       "properties": {
+        "small": {
+          "description": "Small and grey, for a remark. Right after `lines` it's at the foot of their box, after a button beside it.",
+          "type": "boolean"
+        },
         "text": {
           "description": "The words.",
           "maxLength": 1000,

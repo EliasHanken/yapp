@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 use yapp_media_livekit::capture::Permission;
 
+#[cfg(test)]
+use super::devices::WaitsFor;
+
 pub(super) const RATE: u32 = 48_000;
 /// 10 ms, as devices give and take sound.
 const BLOCK: usize = RATE as usize / 100;
@@ -39,6 +42,9 @@ pub(crate) enum Pretend {
     /// Speech, and all but the last second of a whole recording is there from the start.
     #[cfg(test)]
     NearlyFull,
+    /// Speech for half a second, and then nothing more, not even silence.
+    #[cfg(test)]
+    Halting,
     /// Speech, and encoding it takes longer than saying it.
     #[cfg(test)]
     SlowToEncode,
@@ -130,6 +136,19 @@ impl Pretend {
         IN_THIS_TEST.set(self);
     }
 
+    /// Whether `what` never comes from it, or far too late. Only then do tests wait no longer
+    /// than the app does.
+    #[cfg(test)]
+    pub(super) fn never_gives(self, what: WaitsFor) -> bool {
+        match what {
+            WaitsFor::Recording => matches!(self, Pretend::Hanging | Pretend::Halting),
+            WaitsFor::FirstSound => self == Pretend::Stuck,
+            WaitsFor::Closing => self == Pretend::Unclosing,
+            WaitsFor::Speakers => matches!(self, Pretend::Hanging | Pretend::Stuck),
+            WaitsFor::End => self == Pretend::Slow,
+        }
+    }
+
     /// What the environment asks for; in tests what [`Self::in_this_test`] did, else
     /// speech.
     pub(super) fn wanted() -> Option<Pretend> {
@@ -188,6 +207,8 @@ impl Pretend {
         self.run("yapp-pretend-mic", move || {
             let block: Vec<f32> = match self {
                 Pretend::Stuck => return,
+                #[cfg(test)]
+                Pretend::Halting if at >= RATE as usize / 2 => return,
                 Pretend::Silent => vec![0.0; BLOCK],
                 _ => (at..at + BLOCK).map(speech).collect(),
             };

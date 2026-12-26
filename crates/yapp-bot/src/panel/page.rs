@@ -9,9 +9,10 @@ use yapp_protocol::interactions::ButtonStyle;
 use yapp_protocol::panels::{
     PageProblem, PanelRow, RowButton, RowIcon, RowTone, Runs, SetPanelRequest,
 };
-use yapp_protocol::version::LINES;
+use yapp_protocol::version::{LINES, LINES_LIVE, PANEL_CHARTS, PANELS_2};
 use yapp_protocol::widgets::{KeyValueRow, WidgetNode};
 
+use super::chart::Chart;
 use super::runs::still_bar;
 use super::{Sheet, check};
 
@@ -61,15 +62,22 @@ impl PanelPage {
 
     /// A paragraph; may hold line breaks.
     pub fn text(self, text: impl Into<String>) -> PanelPage {
-        self.block(WidgetNode::Text { text: text.into() })
+        self.block(WidgetNode::text(text))
+    }
+
+    /// A remark, small and grey. Right after [`Self::lines`] it's at the foot of their box, and
+    /// after a button beside it.
+    pub fn small(self, text: impl Into<String>) -> PanelPage {
+        self.block(WidgetNode::Text {
+            text: text.into(),
+            small: true,
+        })
     }
 
     /// Lines with a bullet each. None at all adds nothing.
     pub fn list<T: Into<String>>(self, items: impl IntoIterator<Item = T>) -> PanelPage {
         let items = items.into_iter();
-        let items: Vec<WidgetNode> = items
-            .map(|text| WidgetNode::Text { text: text.into() })
-            .collect();
+        let items: Vec<WidgetNode> = items.map(WidgetNode::text).collect();
         match items.is_empty() {
             true => self,
             false => self.block(WidgetNode::List { items }),
@@ -159,6 +167,11 @@ impl PanelPage {
         }
     }
 
+    /// Numbers over time.
+    pub fn chart(self, chart: Chart) -> PanelPage {
+        self.block(WidgetNode::Chart(chart.0))
+    }
+
     /// A button. Pressing it runs the [`crate::Bot::button`] of its route: `custom_id`, or
     /// what's before the `:` in it.
     pub fn button(self, custom_id: impl Into<String>, label: impl Into<String>) -> PanelPage {
@@ -211,13 +224,25 @@ impl PanelPage {
 
     /// What the server has to be able to do for its blocks, beyond panels.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
-        self.content.iter().filter_map(needs)
+        let second = self.content.iter().any(is_second).then_some(PANELS_2);
+        self.content.iter().flat_map(needs).chain(second)
     }
 
-    /// Without the blocks a server that can do no more than `features` would refuse.
+    /// Without what a server that can do no more than `features` would refuse the page for: a
+    /// block it doesn't know, the sheets of one whose lines come live, and of others how they
+    /// look.
     pub(crate) fn for_a_server_with(mut self, features: &[String]) -> PanelPage {
         let can = |need: &str| features.iter().any(|f| f == need);
-        self.content.retain(|block| needs(block).is_none_or(can));
+        self.content.retain_mut(|block| match block {
+            WidgetNode::Lines { sheets } => {
+                sheets.retain(|sheet| !sheet.live || can(LINES_LIVE));
+                can(LINES) && !sheets.is_empty()
+            }
+            block => needs(block).all(can),
+        });
+        if !can(PANELS_2) {
+            self.content.iter_mut().for_each(as_before);
+        }
         self
     }
 
@@ -362,11 +387,39 @@ impl Row {
     }
 }
 
-/// The feature a server must have for this block, if it's newer than panels.
-fn needs(block: &WidgetNode) -> Option<&'static str> {
+/// The features a server must have for this block, if it's newer than panels.
+fn needs(block: &WidgetNode) -> impl Iterator<Item = &'static str> {
+    let (first, live) = match block {
+        WidgetNode::Lines { sheets } => (Some(LINES), sheets.iter().any(|sheet| sheet.live)),
+        WidgetNode::Chart(_) => (Some(PANEL_CHARTS), false),
+        _ => (None, false),
+    };
+    first.into_iter().chain(live.then_some(LINES_LIVE))
+}
+
+/// Whether something in it takes `panels.v2`.
+fn is_second(block: &WidgetNode) -> bool {
     match block {
-        WidgetNode::Lines { .. } => Some(LINES),
-        _ => None,
+        WidgetNode::Text { small, .. } => *small,
+        WidgetNode::List { items } => items.iter().any(is_second),
+        WidgetNode::Rows { rows } => {
+            (rows.iter()).any(|row| row.icon.is_some_and(RowIcon::is_second))
+        }
+        _ => false,
+    }
+}
+
+/// The same words without it.
+fn as_before(block: &mut WidgetNode) {
+    match block {
+        WidgetNode::Text { small, .. } => *small = false,
+        WidgetNode::List { items } => items.iter_mut().for_each(as_before),
+        WidgetNode::Rows { rows } => {
+            for row in rows {
+                row.icon = row.icon.filter(|icon| !icon.is_second());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -376,7 +429,7 @@ fn each_once(ids: impl IntoIterator<Item = UserId>) -> Vec<UserId> {
 }
 
 /// The same moment, as every zone can be written.
-fn in_utc(at: OffsetDateTime) -> OffsetDateTime {
+pub(super) fn in_utc(at: OffsetDateTime) -> OffsetDateTime {
     at.checked_to_offset(UtcOffset::UTC).unwrap_or(at)
 }
 

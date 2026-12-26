@@ -295,6 +295,11 @@ impl Front {
                     Read::Wrong
                 }
             },
+            Holds::Amount => self.amount(value, at),
+            Holds::Amounts => self.each(value, at, |front, one, at| {
+                let fine = one.is_null() || matches!(front.amount(one, at), Read::Fine(_));
+                fine.then(|| one.clone())
+            }),
             Holds::Time => {
                 let parsed =
                     (value.as_str()).and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
@@ -372,6 +377,14 @@ impl Front {
         };
         self.wrong(at, what, fix);
         Read::Wrong
+    }
+
+    fn amount(&mut self, value: &Value, at: &str) -> Read {
+        let fix = match value {
+            Value::String(_) => "Write a number, without quotes.",
+            _ => "Write one, like 3 or 4.5.",
+        };
+        self.parsed(value, value.is_number(), at, "This isn't a number.", fix)
     }
 
     fn person(&mut self, value: &Value, at: &str) -> Read {

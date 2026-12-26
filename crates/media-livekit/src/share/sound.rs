@@ -22,6 +22,7 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 use yapp_client_core::call::ShareVolume;
 
 use super::watch::{as_it_says, tracks_of};
+use crate::arriving::open_again;
 #[cfg(test)]
 use crate::arriving::witness::Witness;
 use crate::headless::Hear;
@@ -190,6 +191,17 @@ impl ShareSounds {
     pub(crate) fn published(&self, publication: &RemoteTrackPublication, by: &RemoteParticipant) {
         if self.wants(publication, by) {
             publication.set_subscribed(true);
+        }
+    }
+
+    /// The sound you're to hear is received, whatever closed it ([`open_again`]).
+    /// Not while that changes: the next look isn't far.
+    pub(crate) fn open_again(&self, room: &Room) {
+        let Ok(state) = self.state.try_lock() else {
+            return;
+        };
+        for identity in state.sharers.keys().filter(|who| state.hears(who)) {
+            open_again(sounds_of(room, identity));
         }
     }
 

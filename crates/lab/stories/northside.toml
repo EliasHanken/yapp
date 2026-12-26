@@ -3,7 +3,8 @@
 # pretend one (scripts/showcase/machine/northside). How this file works is said at the top of
 # ../story.toml.
 #
-# Only football and printers have their panel so far. The others are rooms to talk in until then.
+# Football, printers, code, the band, the shop, the greenhouse and the roof have a panel made as
+# people make their own (examples/panels).
 
 [community]
 name = "Northside"
@@ -132,7 +133,7 @@ only = ["mira", "ada", "bo", "tove"]
 
 [[channels]]
 name = "code"
-topic = "What changes on our machines, and who looks at it"
+topic = "What changes on our machines, and who looks at it, on the Changes tab"
 
 [[channels]]
 name = "printers"
@@ -140,16 +141,16 @@ topic = "The four printers in the shed, on the Printers tab. They're pretend one
 
 [[channels]]
 name = "night-bus"
-topic = "The band. Songs, mixes, and who loads the van"
+topic = "The band. Songs, mixes and who loads the van, on the Songs tab"
 
 [[channels]]
 name = "shop"
-topic = "Mugs, tea towels and posters"
+topic = "Mugs, tea towels and posters, and what's left of them, on the Stock tab"
 only = ["mira", "ada", "tove", "lena"]
 
 [[channels]]
 name = "greenhouse"
-topic = "Tomatoes, and whose turn it is"
+topic = "Tomatoes, and whose turn it is, on the Greenhouse tab"
 
 [[channels]]
 name = "football"
@@ -157,7 +158,7 @@ topic = "Who comes, who drives and who has the shirts, on the Saturday tab"
 
 [[channels]]
 name = "roof"
-topic = "Tove's box on the roof, and what's in the sky"
+topic = "Tove's box on the roof, and what's in the sky, on the Sky tab"
 
 [[sounds]]
 name = "It's back"
@@ -443,7 +444,7 @@ id = "till"
 at = "-2 16:52"
 in = "shop"
 by = "lena"
-text = "Later. It should show what's left on the shelf, and ask me before it orders anything. Until then I count by hand."
+text = "Half of one is on the Stock tab: what's left on the shelf, and what sold today. It can't order anything yet. That has to wait for my yes."
 re = "till"
 
 [[messages]]
@@ -557,4 +558,18 @@ who = [
   { by = "robin", button = "coming" },
   { by = "tove", button = "coming" },
   { by = "bo", button = "will", row = "shirts" },
+]
+
+[[presses]]
+in = "night-bus"
+who = [
+  { by = "sam", button = "heard", row = "night-bus-4" },
+  { by = "robin", button = "heard", row = "night-bus-4" },
+]
+
+[[presses]]
+in = "roof"
+who = [
+  { by = "tove", button = "saw" },
+  { by = "sam", button = "saw" },
 ]

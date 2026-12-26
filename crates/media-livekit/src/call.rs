@@ -44,7 +44,7 @@ use crate::playout::{self, DeviceSpeakers, Follower};
 use crate::rights::{allowed, may_send};
 use crate::sent::Sent;
 use crate::share::sound::{ShareSounds, is_share_sound};
-use crate::share::watch::{Watchers, always_heard, hear_everyone, is_a_voice};
+use crate::share::watch::{Watchers, always_heard, hear_everyone};
 use crate::share::{OwnSound, Sharer};
 use crate::signalling;
 use crate::soundboard::CallSounds;
@@ -325,11 +325,19 @@ impl LiveKitCall {
         let unheard = unheard::Looking::new(room.clone(), events.clone());
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
-            let for_you = for_you.clone();
+            let (own_volumes, for_you) = (own_volumes.clone(), for_you.clone());
+            let shares = share_sounds.clone();
+            let asides = for_you.clone();
             let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
                 always_heard(track) || for_you.wants(track, by) || share_sounds.wants(track, by)
             };
-            keep_claimed(move || wanted(&room, &is_wanted), silenced)
+            let sounds = move || {
+                // Their talking aside too, if it's for you.
+                asides.as_it_stands(|| own_volumes.open_again(&room));
+                shares.open_again(&room);
+                wanted(&room, &is_wanted)
+            };
+            keep_claimed(sounds, silenced)
         });
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
         // Who comes or goes from here on, `follow` hears.
@@ -343,7 +351,7 @@ impl LiveKitCall {
         ];
         let follower = yapp_client_core::spawning::spawn(follow(
             room.clone(),
-            silent_once_gone(room_events),
+            silent_once_gone(Arc::downgrade(&room), room_events),
             events,
             Hearing {
                 ears: hear.map(|hear| Ears {
@@ -443,6 +451,10 @@ impl Call for LiveKitCall {
 
     fn talk_aside(&self, aside: yapp_client_core::call::Aside) {
         self.aside.set(aside);
+    }
+
+    fn shuts_the_room(&self) -> yapp_client_core::call::ShutsTheRoom {
+        self.aside.shuts_the_room()
     }
 
     fn hear_asides(&self, of: HashSet<String>) {
@@ -907,10 +919,16 @@ async fn follow(
                     let voice = always_heard(&publication);
                     if voice {
                         hearing.direct.relayed(&identity, &track.rtc_track(), own);
-                    } else if is_a_voice(&publication) {
+                    } else if !hearing.for_you.wants(&publication, &participant) {
+                        // An aside that isn't for you any more, though it was when it came;
+                        // or nothing we know. Silent, as nothing of ours is on it.
+                        continue;
+                    } else {
                         // Theirs too, beside the other: it never comes directly.
-                        let voice = hearing.voices.voice(&identity, own);
-                        track.rtc_track().set_playout_processor(Box::new(voice));
+                        let voice = Box::new(hearing.voices.voice(&identity, own));
+                        #[cfg(test)]
+                        let voice = hearing.voices.seen(voice);
+                        track.rtc_track().set_playout_processor(voice);
                     }
                     if let Some(ears) = &hearing.ears {
                         let hear = ears.hear.clone();
@@ -1208,6 +1226,8 @@ mod held_rights_tests;
 mod microphone_tests;
 #[cfg(test)]
 mod mute_tests;
+#[cfg(test)]
+mod opened_again_tests;
 #[cfg(test)]
 mod receiving_tests;
 #[cfg(test)]

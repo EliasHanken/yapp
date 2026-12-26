@@ -12,10 +12,9 @@ use gpui::{
 };
 use yapp_client_core::call::{CameraError, CameraView, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
-use yapp_protocol::http::{UserDto, VoiceStateDto};
+use yapp_protocol::http::UserDto;
 
 use crate::call_button;
-use crate::call_delay::{self, name_and_delay};
 use crate::camera::{
     CameraAction, camera_button, camera_name, camera_shown, camera_view, draws_camera,
     previews_first, start_error,
@@ -109,15 +108,18 @@ impl Shell {
         let area = (f32::from(size.width), f32::from(size.height));
         let me = self.client.user_id();
         let enlarged = self.enlarged_camera_here();
-        let stage = self.call_stage_in_view();
+        // The size its tiles said, once they've been drawn.
+        let tile = (self.stage_look.shown.told()).filter(|_| self.call_stage_in_view());
         let others = enlarged
             .filter(|user| *user != me)
             .map(|user| (user, area.0, area.1));
-        self.client.show_cameras(camera_view(stage, others, scale));
+        self.client.show_cameras(camera_view(tile, others, scale));
         let yours = match enlarged {
             Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
             Some(_) => None,
-            None => (stage && self.your_camera_on()).then_some(Drawn::Tile),
+            None => tile
+                .filter(|_| self.your_camera_on())
+                .map(|(width, height)| Drawn::Tile(width, height)),
         };
         self.client
             .show_your_camera(your_preview(yours, false, scale));
@@ -141,7 +143,9 @@ impl Shell {
         {
             self.enlarged_camera = None;
         }
-        self.camera_videos.keep_only(&drawn, cx);
+        let mut kept = drawn.clone();
+        kept.extend(self.popped_out_cameras());
+        self.camera_videos.keep_only(&kept, cx);
         for user in drawn {
             self.take_camera_frame(user, cx);
         }
@@ -347,22 +351,19 @@ impl Shell {
     }
 
     /// `person`'s tile while their camera is drawn: the video in place of their face,
-    /// filling the tile; the speaking ring around it; their name and mute mark over a
-    /// corner. Pressing it enlarges it; a right-click opens their menu.
-    #[allow(clippy::too_many_arguments)]
+    /// filling the tile; the speaking ring around it; its label (`on_it`) over a corner. Pressing it enlarges it; a right-click opens their menu.
     pub(crate) fn render_camera_tile(
         &mut self,
         person: UserDto,
-        state: &VoiceStateDto,
         level: Option<f32>,
         label: String,
-        delay: Option<call_delay::Drawn>,
+        on_it: Option<Div>,
         size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let (width, height) = size.picture();
+        let (width, height) = (size.width, size.height);
         let user = person.id;
         let ring = match level.is_some() {
             true => self.voice_ring(user),
@@ -383,11 +384,6 @@ impl Shell {
                 .child(self.render_avatar(&person, WAITING_FACE.min(height * 0.5), cx))
                 .into_any_element(),
         };
-        let mark = self.mark_in_call(state);
-        let mark_ink = match user == self.client.user_id() {
-            true => c.danger,
-            false => c.muted,
-        };
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
@@ -406,7 +402,6 @@ impl Shell {
             .debug_selector(move || format!("tile-{user}"))
             .w(px(width))
             .h(px(height))
-            .flex_none()
             .overflow_hidden()
             .rounded(px(t.radius.md))
             .bg(c.rail)
@@ -415,31 +410,7 @@ impl Shell {
             .focus_visible(|s| s.border_color(c.focus_ring))
             .cursor_pointer()
             .child(video)
-            .child(
-                div()
-                    .absolute()
-                    .left(Theme::space(1))
-                    .bottom(Theme::space(1))
-                    .max_w(px(width - 8.0))
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
-                    .px(Theme::space(2))
-                    .py(px(2.0))
-                    .rounded(px(t.radius.sm))
-                    .bg(c.bg.opacity(0.85))
-                    .text_size(px(t.size.caption))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .children(mark.map(|m| icon(m, 12.0, mark_ink)))
-                    .children(self.volume_sign("camera", user, 12.0))
-                    .child(name_and_delay(
-                        &person,
-                        delay.filter(|_| size.camera_says_delay()),
-                        &t,
-                    ))
-                    .children(self.played_sign("camera", user)),
-            );
+            .children(on_it);
         self.face_with_menu_key(tile, &for_keys, cx)
             .into_any_element()
     }

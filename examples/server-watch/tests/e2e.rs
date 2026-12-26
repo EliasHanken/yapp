@@ -342,7 +342,7 @@ async fn one_message_tells_it_all_from_down_to_well_again(pool: PgPool) {
 
     w.mossgate.is("up");
     let back = w.shows("**Mossgate** is up.").await;
-    let gone = |n: &WidgetNode| matches!(n, WidgetNode::Text { text } if text.starts_with("It was down for"));
+    let gone = |n: &WidgetNode| matches!(n, WidgetNode::Text { text, .. } if text.starts_with("It was down for"));
     assert!(nodes(&back).iter().any(gone), "{:?}", nodes(&back));
     assert_eq!(button(&back), None);
 

@@ -367,6 +367,8 @@ impl FakeEngine {
 fn config(media: &Arc<FakeMediaServer>) -> yapp_server::app::Config {
     yapp_server::app::Config {
         media: Some(media.clone()),
+        // Seats can be taken back for longer than coming back may take here ([`BACK`]).
+        voice_reclaim: Duration::from_secs(60),
         ..support::server_config()
     }
 }
@@ -555,10 +557,7 @@ async fn the_app_learns_what_this_device_can_share_from_its_engine(pool: PgPool)
     let engine = Arc::new(FakeEngine::default());
     let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
     assert_eq!(alice.share_support().picking, SharePicking::List);
-    assert!(
-        !alice.share_support().system_audio,
-        "not yet (M2b decision 4)"
-    );
+    assert!(!alice.share_support().system_audio, "as its engine says");
     assert_eq!(
         alice.share_sources().await,
         Ok(fake_sources()),
@@ -972,7 +971,8 @@ async fn a_mute_for_everyone_holds_through_a_restart(pool: PgPool) {
     assert!(eventually(BACK, back).await, "{}", bob.voice_debug());
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(held(), [true], "all along");
-    assert!(bob.microphone_held_back().is_some());
+    let why = bob.microphone_held_back();
+    assert!(why.is_some(), "{}", bob.voice_debug());
     assert_eq!(engine.placed(), 1, "in the same call");
     alice.unmute_in_voice(ws, b).await.unwrap();
     assert!(eventually(T, || async { held() == [true, false] }).await);

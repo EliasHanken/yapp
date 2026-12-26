@@ -384,8 +384,8 @@ impl SoundForm {
         cx.notify();
     }
 
-    /// A press outside the picker, going down at `at`. The keys go where that was.
-    pub(super) fn pressed_outside(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// A press outside the picker; `at` as `popover::may_click` says. The keys go where that was.
+    pub(super) fn pressed_outside(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.picks.pressed_outside(at);
         self.picker = None;
         cx.notify();

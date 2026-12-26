@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, point, prelude::FluentBuilder as _, px, relative,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::polls::PollAt;
@@ -28,7 +28,7 @@ use crate::tone;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
 use crate::ui::look::Look;
-use crate::ui::menu::{self, Menu, MenuEvent, MenuItem};
+use crate::ui::menu::{Menu, MenuEvent, MenuItem};
 
 /// The widest a poll card gets, so its bars read as a chart.
 const CARD_WIDTH: f32 = 420.0;
@@ -349,7 +349,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let open = self.poll_menu == Some(at.message);
+        let open = self.poll_menu.target() == Some(&at.message);
         let deletable = self.may_delete(row);
         let mut menu = Menu::new(format!("poll-menu-{}", at.message), "Poll");
         if author && !closed {
@@ -376,6 +376,22 @@ impl Shell {
             );
         }
         let row = row.clone();
+        let menu = open.then(|| {
+            self.poll_menu.render(
+                menu,
+                |this: &mut Self| &mut this.poll_menu,
+                move |this, event, window, cx| {
+                    this.poll_menu.close(window, cx);
+                    if let MenuEvent::Chose(action) = event {
+                        this.poll_action(action, &row, pane, at, window, cx);
+                    }
+                    cx.notify();
+                },
+                &t,
+                cx,
+            )
+        });
+        let menu = menu.flatten();
         div()
             .relative()
             .flex_none()
@@ -387,42 +403,12 @@ impl Shell {
                 )
                 .look(Look::open(open))
                 .build(&t)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.poll_menu = match this.poll_menu {
-                        Some(m) if m == at.message => None,
-                        _ => Some(at.message),
-                    };
-                    if this.poll_menu.is_some() {
-                        this.poll_menu_keys.opened(window, cx);
-                    }
+                .on_click(cx.listener(move |this, click, window, cx| {
+                    (this.poll_menu).button_clicked(at.message, click, window, cx);
                     cx.notify();
                 })),
             )
-            .when(open, |d| {
-                let built = menu.build(
-                    &self.poll_menu_keys,
-                    |this: &mut Self| &mut this.poll_menu_keys,
-                    move |this, event, window, cx| {
-                        this.poll_menu = None;
-                        match event {
-                            MenuEvent::Chose(action) => {
-                                this.poll_action(action, &row, pane, at, window, cx)
-                            }
-                            MenuEvent::Dismissed => this.focus_composer(window, cx),
-                            MenuEvent::Opened(_) | MenuEvent::PressedOutside(_) => {}
-                        }
-                        cx.notify();
-                    },
-                    &t,
-                    cx,
-                );
-                d.child(div().absolute().top_full().right_0().child(menu::floating(
-                    built,
-                    Anchor::TopRight,
-                    point(px(0.0), px(4.0)),
-                    None,
-                )))
-            })
+            .children(menu)
             .into_any_element()
     }
 

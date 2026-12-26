@@ -5,6 +5,7 @@
 
 mod adding;
 mod buttons;
+mod chart;
 mod drawing;
 pub(crate) mod lines;
 mod looks;
@@ -29,6 +30,9 @@ use yapp_domain::{ChannelId, ChannelMedium, InstallationId, UserId};
 use yapp_protocol::panels::{PanelAnswer, PanelDto, PanelGone, PanelState, PanelWent};
 
 use self::buttons::Buttons;
+use self::chart::ChartStop;
+pub(crate) use self::chart::KEY_CONTEXT as CHART_CONTEXT;
+pub(crate) use self::chart::{FirstStep, LastStep, StepAfter, StepBefore};
 use self::lines::LinesOn;
 use self::looks::Look;
 use self::managing::Act;
@@ -84,6 +88,8 @@ pub(crate) struct Panels {
     room: Rc<Cell<Pixels>>,
     page: FocusHandle,
     menu: ContextMenu<PanelKey>,
+    /// Whether you watch live lines on this device, once it's been read.
+    watches: Cell<Option<bool>>,
 }
 
 struct OpenPanel {
@@ -94,6 +100,8 @@ struct OpenPanel {
     rows: Vec<RowList>,
     /// Its blocks of lines, the same way.
     lines: Vec<LinesOn>,
+    /// Its charts.
+    charts: Vec<ChartStop>,
     /// Its page is asked for, the `n`th time one is.
     asking: Option<u64>,
     /// Something happened since: ask once more after the answer.
@@ -140,6 +148,7 @@ impl Panels {
             room: Rc::default(),
             page: cx.focus_handle(),
             menu: ContextMenu::new(cx),
+            watches: Cell::default(),
         }
     }
 
@@ -398,6 +407,7 @@ impl Shell {
             kept_in_view: KeptInView::default(),
             rows: Vec::new(),
             lines: Vec::new(),
+            charts: Vec::new(),
             asking: None,
             again: false,
             slow: false,

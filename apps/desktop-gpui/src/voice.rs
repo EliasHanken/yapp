@@ -29,7 +29,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::ShowMenu;
+use crate::ui::menu::{ShowMenu, UnderButton};
 use crate::ui::tooltip::Tooltip;
 use crate::voice_host::{self, Carried, PersonDrag};
 
@@ -172,6 +172,24 @@ pub(crate) fn signal(quality: CallQuality) -> Signal {
         CallQuality::Poor => (1, "Connection poor", Tone::Bad),
     };
     Signal { bars, label, tone }
+}
+
+/// A signal's three bars, the last of them `high`, those that are out in `out`: for a row
+/// with its children at the end.
+pub(crate) fn signal_bars(
+    s: Signal,
+    high: f32,
+    out: gpui::Hsla,
+    c: &crate::theme::ThemeColors,
+) -> impl Iterator<Item = Div> {
+    let on = tone_color(s.tone, c);
+    (1..=3u8).map(move |n| {
+        div()
+            .w(px((high * 3.0 / 13.0).max(2.0)))
+            .h(px(high * (4.0 + 3.0 * f32::from(n)) / 13.0))
+            .rounded(px(1.0))
+            .bg(if n <= s.bars { on } else { out })
+    })
 }
 
 /// What the voice bar says when the server never heard your mute or deafen.
@@ -418,6 +436,7 @@ impl Shell {
             from: state.channel_id,
         });
         let shell = cx.weak_entity();
+        let under = UnderButton::default();
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
@@ -425,6 +444,7 @@ impl Shell {
             .debug_selector(|| format!("in-voice-{}", state.user_id))
             .map(reachable)
             .relative()
+            .child(under.watch())
             .rounded(px(t.radius.sm))
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
@@ -432,7 +452,10 @@ impl Shell {
             // Their menu, and for those you may move, a drag to another room.
             .on_click(cx.listener(move |this, click, window, cx| {
                 match popover::pressed_at(click) {
-                    Some(at) => this.open_person_menu_at(for_click.clone(), at, window, cx),
+                    pressed @ Some(_) => {
+                        let (person, at) = (for_click.clone(), under.at());
+                        this.person_clicked(person, place, at, pressed, window, cx)
+                    }
                     None => this.person_keyed(for_click.clone(), place, window, cx),
                 }
             }))
@@ -466,6 +489,7 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
+            .children(self.aside_sign("list", state, 13.0))
             .when(state.sharing.is_some(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
@@ -678,6 +702,7 @@ impl Shell {
                 .flex_col()
                 .child(place)
                 .child(more)
+                .children(self.render_aside(cx))
                 .child(
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())
@@ -695,14 +720,7 @@ impl Shell {
     fn render_signal(&self, s: Signal, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let c = t.colors;
-        let on = tone_color(s.tone, &c);
-        let bars = (1..=3u8).map(move |n| {
-            div()
-                .w(px(3.0))
-                .h(px(4.0 + 3.0 * f32::from(n)))
-                .rounded(px(1.0))
-                .bg(if n <= s.bars { on } else { c.line })
-        });
+        let bars = signal_bars(s, 13.0, c.line, &c);
         let open = self.call_details.is_open();
         div()
             .relative()

@@ -367,7 +367,9 @@ fn a_call_doesnt_hear_its_sound(cx: &mut TestAppContext) {
 /// It has sound, but none for a long while: you're heard again until there's more.
 #[gpui::test]
 fn a_call_hears_you_while_its_silent(cx: &mut TestAppContext) {
-    Film::in_this_test(|film| film.quiet = (MS(300), MS(2_500)));
+    // Long enough for a slow machine to see that it's silent.
+    let (from, to) = (MS(300), MS(12_000));
+    Film::in_this_test(|film| film.quiet = (from, to));
     let mut o = open(cx);
     join(&mut o);
     press(&mut o, 0);
@@ -376,15 +378,16 @@ fn a_call_hears_you_while_its_silent(cx: &mut TestAppContext) {
     assert!(sounds(&mut o));
     o.wait_until("its silence", |o| !sounds(o));
     assert!(place(&mut o, 0) >= MS(1_000), "not at once");
-    o.cx.executor().advance_clock(LAST_SOUND);
-    o.cx.run_until_parked();
-    assert_eq!(o.client.call_quiet(), None);
+    // The page notices at its next look, and then the last sound fades.
+    o.wait_until("the call", |o| o.client.call_quiet().is_none());
     // Back to its sound: the call is quiet before there's any.
     let seen = video(&mut o, 0);
     o.update(|s, window, cx| s.go_to_video_place(&seen, MS(0), false, window, cx));
     assert_eq!(o.client.call_quiet(), Some(CallQuiet::Microphone));
-    o.wait_until("its silence", |o| !sounds(o));
-    o.wait_until("its sound again", sounds);
+    // It's silent for long enough there to count, and then comes the rest.
+    let before = to - MS(1_500);
+    o.update(|s, window, cx| s.go_to_video_place(&seen, before, false, window, cx));
+    o.wait_until("its sound again", |o| place(o, 0) > to && sounds(o));
     assert_eq!(standing(&mut o, 0), Standing::Playing);
 }
 

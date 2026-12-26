@@ -419,6 +419,12 @@ pub const SOUNDS: Key = Key::new(
 )
 .on_sheet(Sheet::Call, 7);
 
+/// A tile popped out of your call, once a click or the search gave it the keyboard
+/// (`pop_out/tile.rs`).
+pub const TILE_BACK: Key = Key::heard(&["escape"], "A popped-out tile back into the call");
+pub const TILE_LARGER: Key = Key::heard(&["+", "="], "A popped-out tile larger");
+pub const TILE_SMALLER: Key = Key::heard(&["-"], "A popped-out tile smaller");
+
 const IN_A_CALL: &[Key] = &[
     MUTE,
     DEAFEN,
@@ -427,6 +433,9 @@ const IN_A_CALL: &[Key] = &[
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,
+    TILE_BACK,
+    TILE_LARGER,
+    TILE_SMALLER,
     Key::new(
         &["down"],
         "The choices of a button, in a call's bar",
@@ -475,6 +484,15 @@ const fn in_lines_of(
 ) -> Key {
     Key::new(keys, does, lines::KEY_CONTEXT, action)
 }
+pub const LAST_LINE: Key = in_lines_of(&["end"], "The last line, in lines on a panel", || {
+    read_to(grid::Step::Last)
+})
+.goes_on();
+pub const COPY_LINES: Key = in_lines_of(
+    &["mod-c"],
+    "Copy what's marked, in lines on a panel",
+    || Box::new(lines::Copy),
+);
 
 fn read_to(to: grid::Step) -> Box<dyn gpui::Action> {
     Box::new(lines::Go { to, marks: false })
@@ -591,10 +609,7 @@ const READING: &[Key] = &[
         read_to(grid::Step::First)
     })
     .goes_on(),
-    in_lines_of(&["end"], "The last line, in lines on a panel", || {
-        read_to(grid::Step::Last)
-    })
-    .goes_on(),
+    LAST_LINE,
     in_lines_of(&["shift-up"], "Mark a line up, in lines on a panel", || {
         mark_to(grid::Step::Up)
     })
@@ -632,11 +647,7 @@ const READING: &[Key] = &[
     in_lines_of(&["mod-a"], "Mark them all, in lines on a panel", || {
         Box::new(lines::All)
     }),
-    in_lines_of(
-        &["mod-c"],
-        "Copy what's marked, in lines on a panel",
-        || Box::new(lines::Copy),
-    ),
+    COPY_LINES,
     in_lines_of(&["escape"], "Back to the panel, in its lines", || {
         Box::new(lines::Leave)
     }),
@@ -783,6 +794,11 @@ const fn in_events(keys: &'static [&'static str], does: &'static str, action: su
     Key::new(keys, does, channel_events::LIST_CONTEXT, action)
 }
 
+/// A chart on a panel.
+const fn in_chart(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
+    Key::new(keys, does, panels::CHART_CONTEXT, action)
+}
+
 /// A month to pick a day in.
 const fn in_month(keys: &'static [&'static str], does: &'static str, action: super::Does) -> Key {
     Key::new(keys, does, day_grid::KEY_CONTEXT, action)
@@ -892,6 +908,13 @@ const USUAL_IN_LISTS: &[Key] = &[
         channel_events::PAGE_CONTEXT,
         || Box::new(channel_events::BackToEvents),
     ),
+    in_chart(&["left"], "The step before", || {
+        Box::new(panels::StepBefore)
+    })
+    .goes_on(),
+    in_chart(&["right"], "The step after", || Box::new(panels::StepAfter)).goes_on(),
+    in_chart(&["home"], "The first step", || Box::new(panels::FirstStep)),
+    in_chart(&["end"], "The last step", || Box::new(panels::LastStep)),
     in_month(&["left"], "The day before", || {
         Box::new(day_grid::DayBefore)
     })

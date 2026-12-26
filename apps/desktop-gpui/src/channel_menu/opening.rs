@@ -264,6 +264,8 @@ impl Shell {
         }
         self.person_menu.settle(window, cx);
         self.row_menu.settle(window, cx);
+        self.poll_menu.settle(window, cx);
+        self.settle_event_menu(window, cx);
         self.settle_call_bar(window, cx);
         self.close_person_menu_unless_drawn(Part::Shell, window, cx);
         self.settle_workspace_menu(window, cx);

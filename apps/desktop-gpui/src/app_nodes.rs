@@ -108,9 +108,12 @@ impl Shell {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(text.clone())
                     .into_any_element(),
-                WidgetNode::Text { text } => div()
+                WidgetNode::Text { text, small } => div()
                     .flex()
                     .flex_col()
+                    .when(*small, |d| {
+                        d.text_size(px(t.size.small)).text_color(c.muted)
+                    })
                     .children(text.split('\n').map(|line| div().child(line.to_owned())))
                     .into_any_element(),
                 WidgetNode::List { items } => {
@@ -184,7 +187,9 @@ impl Shell {
                 WidgetNode::Channel { id: to } => self.render_way_in(channel, id, *to, cx),
                 // Only a panel's page has them, which draws them itself (`panels/rows.rs`),
                 // whatever a newer server lets by elsewhere.
-                WidgetNode::Rows { .. } | WidgetNode::Lines { .. } => continue,
+                WidgetNode::Rows { .. } | WidgetNode::Lines { .. } | WidgetNode::Chart(_) => {
+                    continue;
+                }
                 // A panel says that there's something (`panels/drawing.rs`); elsewhere it's
                 // left out.
                 WidgetNode::Unknown(_) => continue,

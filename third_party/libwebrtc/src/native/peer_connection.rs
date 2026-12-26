@@ -295,6 +295,8 @@ impl PeerConnection {
     }
 
     pub async fn set_remote_description(&self, desc: SessionDescription) -> Result<(), RtcError> {
+        // YAPP patch: see `super::stereo`.
+        let desc = self.asking_for_stereo(desc);
         let (tx, rx) = oneshot::channel::<Result<(), RtcError>>();
         let ctx = Box::new(sys_pc::PeerContext(Box::new(tx)));
 
@@ -312,6 +314,22 @@ impl PeerConnection {
             error_type: RtcErrorType::Internal,
             message: "set_remote_description cancelled".to_owned(),
         })?
+    }
+
+    /// YAPP patch: an answer asks for stereo where a track is to be sent in it.
+    fn asking_for_stereo(&self, desc: SessionDescription) -> SessionDescription {
+        use crate::session_description::SdpType::{Answer, PrAnswer};
+        if !matches!(desc.sdp_type(), Answer | PrAnswer) || !super::stereo::any() {
+            return desc;
+        }
+        let sends = |transceiver: &RtpTransceiver| {
+            transceiver.sender().track().is_some_and(|track| super::stereo::wants(&track.id()))
+        };
+        let mids: Vec<String> =
+            self.transceivers().iter().filter(|t| sends(t)).filter_map(|t| t.mid()).collect();
+        let asks = super::stereo::asks_for_stereo(&desc.to_string(), &mids);
+        // One that can't be read again goes in as it came: in one channel, then.
+        asks.and_then(|sdp| SessionDescription::parse(&sdp, desc.sdp_type()).ok()).unwrap_or(desc)
     }
 
     pub async fn add_ice_candidate(&self, candidate: IceCandidate) -> Result<(), RtcError> {

@@ -48,8 +48,15 @@ pub mod stamp;
 pub mod still;
 pub(crate) mod test_screens;
 // Its plain-data parts are tested on every platform.
+#[cfg(target_os = "windows")]
+mod win_build;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod win_camera;
+#[cfg(target_os = "windows")]
+mod win_com;
+// So is whose sound it may be.
+#[cfg(any(target_os = "windows", test))]
+mod win_sound;
 
 use std::fmt;
 use std::sync::Arc;
@@ -339,26 +346,28 @@ pub(crate) fn answer_unless_called_off<T>(
     }
 }
 
-/// As [`platform`], and the sound of what's shared can go with it, where that's built (macOS).
-///
-/// Not for a release yet: no app that can hear a share is out, and those up to 0.0.3 play
-/// any sound in a call without being asked. One that listens has to be out first
-/// (docs/plans/2026-12-22-share-sound.md).
-pub fn platform_with_sound() -> Arc<dyn ScreenSource> {
-    #[cfg(target_os = "macos")]
-    return Arc::new(mac::ScreenCaptureKit::with_sound());
-    #[cfg(not(target_os = "macos"))]
-    return platform();
-}
-
-/// How this platform captures, for the app: without sound.
+/// How this platform captures, for the app. The sound of what's shared can go with it on
+/// macOS and Windows ([`ShareSupport::system_audio`]), once the person turns that on.
 pub fn platform() -> Arc<dyn ScreenSource> {
+    #[cfg(target_os = "windows")]
+    win_sound::remember_what_started_us();
     #[cfg(target_os = "macos")]
-    return Arc::new(mac::ScreenCaptureKit::default());
+    return Arc::new(mac::ScreenCaptureKit);
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     return Arc::new(desktop::DesktopCapture);
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     return Arc::new(Unsupported);
+}
+
+/// Tells a capture's thread to stop, as the [`Capture`] that holds it goes.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+struct StopOnDrop(Arc<AtomicBool>);
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// This platform's cameras, for the app; `None` where camera capture isn't built yet
@@ -400,7 +409,6 @@ mod tests {
     use std::time::Instant;
 
     use livekit::webrtc::video_source::VideoResolution;
-    use yapp_client_core::call::SharePicking;
 
     use super::*;
 
@@ -430,13 +438,11 @@ mod tests {
         );
     }
 
-    /// The way it is in every release, until one that only listens to opened shares is out.
+    /// GitHub's Windows and our Macs are recent enough.
     #[test]
-    fn what_the_app_shares_with_has_no_sound_unless_its_asked_for() {
-        assert!(!platform().support().system_audio);
-        let with = platform_with_sound().support();
-        let possible = cfg!(target_os = "macos") && with.picking == SharePicking::System;
-        assert_eq!(with.system_audio, possible);
+    fn sound_can_go_with_what_the_app_shares_on_macos_and_windows_and_not_on_linux_yet() {
+        let possible = cfg!(any(target_os = "macos", target_os = "windows"));
+        assert_eq!(platform().support().system_audio, possible);
     }
 
     /// A video source needs a runtime.

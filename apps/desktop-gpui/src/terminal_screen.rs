@@ -99,7 +99,7 @@ fn drawn(watch: &TerminalWatch, view: &View) -> bool {
 }
 
 /// How many lines went by too fast to send, said in their place.
-fn skipped(lines: u64) -> String {
+pub(crate) fn skipped(lines: u64) -> String {
     match lines {
         1 => "1 line skipped".to_owned(),
         n => format!("{} lines skipped", grouped(n)),

@@ -1,18 +1,17 @@
 //! The menu for a person (#144): what you can do with someone from a right-click on their
-//! row, or from its ⋯ button. Everyone gets Message, Copy username, the friend actions
-//! that fit where you stand with them (on a server with friends: Add friend, Cancel
-//! friend request, Accept or Decline, or Remove friend), Block (or Unblock) and, where
-//! the server takes reports, Report; the owner, admins and moderators also get the role,
-//! remove and ban actions their role allows. The menu only offers what the server would
-//! allow: the server still checks.
+//! row, or from its ⋯ button. Everyone gets Message, View profile, Copy username, the
+//! friend actions that fit where you stand with them (on a server with friends: Add
+//! friend, Cancel friend request, Accept or Decline, or Remove friend), Block (or
+//! Unblock) and, where the server takes reports, Report; the owner, admins and moderators
+//! also get the role, remove and ban actions their role allows. The menu only offers what
+//! the server would allow: the server still checks.
 //!
 //! Elsewhere (a message's author, a conversation in the sidebar, a tile in a call) the
-//! same menu offers the everyday actions, [`everyday_actions`], plus View profile and
-//! Mention; `opening` is the shell's side of it, `by_keyboard` how the keys open it. From
-//! a message's author it has the moderation ones too (`moderating`). For someone in a
-//! workspace's voice room it also has what you may do with them there
-//! (`crate::voice_host`), and in any call how loud they are for you
-//! (`crate::person_volume`).
+//! same menu offers the everyday actions, [`everyday_actions`], plus Mention; `opening` is
+//! the shell's side of it, `by_keyboard` how the keys open it. From a message's author it
+//! has the moderation ones too (`moderating`). For someone in a workspace's voice room it
+//! also has what you may do with them there (`crate::voice_host`), and in any call how
+//! loud they are for you (`crate::person_volume`).
 
 mod by_keyboard;
 mod moderating;
@@ -21,15 +20,18 @@ mod opening;
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
 use gpui::SharedString;
-use yapp_client_core::call::PersonVolume;
+use yapp_client_core::call::{PersonVolume, ShareVolume};
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{ChannelId, Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
+use crate::aside::AsideAction;
 use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::person_volume;
+use crate::pop_out::place_menu;
 use crate::running::actions_for;
+use crate::share_volume;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
@@ -45,6 +47,8 @@ pub enum PersonAction {
     Call,
     /// Join them in the voice room they're in.
     Join(ChannelId),
+    /// Talk aside to them in your call, or no longer (`aside.rs`).
+    Aside(AsideAction),
     /// Put `@username` in the composer you're writing in.
     Mention,
     /// Put their username on the clipboard.
@@ -78,8 +82,14 @@ pub enum PersonAction {
     Volume(PersonVolume),
     /// Mute them for yourself only, or (`false`) hear them again.
     MuteForMe(bool),
+    /// How loud the sound of their share is for you, likewise on a slider of its own.
+    ShareVolume(ShareVolume),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
+    /// Their tile of your call into a small window over other apps, or back.
+    PopOut,
+    PutBack,
+    GoToTile,
 }
 
 /// How else than by writing you can talk to someone now.
@@ -114,8 +124,8 @@ fn friend_actions(friend: Option<FriendState>) -> impl Iterator<Item = PersonAct
 /// What `viewer` (who has `standing` in the workspace) may do with `member`, in menu
 /// order; `blocked` says whether the viewer has them blocked now, `moderation` whether
 /// the server has moderators and reports, `friend` where you stand with them (`None`
-/// where friends aren't offered), `talk` how you can talk to them. Your own row offers only
-/// Copy username.
+/// where friends aren't offered), `talk` how you can talk to them. Your own row offers
+/// View profile and Copy username.
 pub fn person_actions(
     viewer: UserId,
     standing: Standing,
@@ -126,9 +136,10 @@ pub fn person_actions(
     talk: Talk,
 ) -> Vec<PersonAction> {
     if member.user.id == viewer {
-        return vec![PersonAction::CopyUsername];
+        return vec![PersonAction::ViewProfile, PersonAction::CopyUsername];
     }
     let mut actions: Vec<_> = talk.actions().collect();
+    actions.push(PersonAction::ViewProfile);
     actions.push(PersonAction::CopyUsername);
     actions.extend(friend_actions(friend));
     actions.push(if blocked {
@@ -213,6 +224,14 @@ pub fn card_more_actions(
         .collect()
 }
 
+/// `actions` with talking aside to them, after the other ways to talk to them.
+pub fn with_aside(mut actions: Vec<PersonAction>, aside: AsideAction) -> Vec<PersonAction> {
+    let other = |a: &PersonAction| group(*a) != Group::Talking;
+    let at = actions.iter().position(other).unwrap_or(actions.len());
+    actions.insert(at, PersonAction::Aside(aside));
+    actions
+}
+
 /// `actions` with Roles… before what else you may do about them there.
 pub fn with_roles(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     let first = |a: &PersonAction| group(*a) == Group::Moderation;
@@ -275,6 +294,7 @@ pub fn person_menu(
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
+            PersonAction::ShareVolume(volume) => menu.slider(share_volume::slider(volume)),
             _ => menu.item(item(action, user, places)),
         };
     }
@@ -288,6 +308,8 @@ enum Group {
     Everyday,
     /// Only for you: how you hear them.
     Hearing,
+    /// Only for you: where their tile of your call is.
+    Tile,
     /// For everyone: what a host does.
     Voice,
     Moderation,
@@ -297,10 +319,15 @@ fn group(action: PersonAction) -> Group {
     match action {
         PersonAction::Volume(_)
         | PersonAction::MuteForMe(_)
+        | PersonAction::ShareVolume(_)
         | PersonAction::MuteSounds
         | PersonAction::UnmuteSounds => Group::Hearing,
-        PersonAction::Message | PersonAction::Call | PersonAction::Join(_) => Group::Talking,
+        PersonAction::Message
+        | PersonAction::Call
+        | PersonAction::Join(_)
+        | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
+        PersonAction::PopOut | PersonAction::PutBack | PersonAction::GoToTile => Group::Tile,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
@@ -318,8 +345,20 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
+        PersonAction::PutBack => place_menu::PUT_BACK,
+        PersonAction::GoToTile => place_menu::GO_TO,
         PersonAction::Join(_) => {
             return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
+        }
+        PersonAction::Aside(aside) => {
+            let label = crate::aside::words::action_label(aside, crate::blocking::shown_name(user));
+            let item = MenuItem::new(action, label).icon(Icon::TalkAside);
+            // As many as there can be are chosen already.
+            return match aside {
+                AsideAction::Full => item.enabled(false).hint("Four at most"),
+                _ => item,
+            };
         }
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
@@ -345,8 +384,9 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::KeepOutFor => (Icon::Limited, "Change how long…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
-        // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
+        // These are sliders, not items ([`person_menu`]): their rows' words, if ever.
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
+        PersonAction::ShareVolume(_) => (Icon::Voice, "Their share's sound"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
         PersonAction::Voice(action) => {
             return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);
@@ -362,7 +402,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
 }
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 #[cfg(test)]
 mod talking_tests;
 
@@ -409,6 +449,7 @@ mod tests {
             actions,
             [
                 PersonAction::Message,
+                PersonAction::ViewProfile,
                 PersonAction::CopyUsername,
                 PersonAction::Block,
                 PersonAction::Report
@@ -486,7 +527,7 @@ mod tests {
             Talk::default(),
         );
         assert_eq!(
-            &actions[4..],
+            &actions[5..],
             [
                 PersonAction::SetRole(Role::Admin),
                 PersonAction::SetRole(Role::Moderator),
@@ -542,7 +583,7 @@ mod tests {
             Talk::default(),
         );
         assert_eq!(
-            &on_member[4..],
+            &on_member[5..],
             [
                 PersonAction::TimeOut,
                 PersonAction::Remove,
@@ -561,7 +602,7 @@ mod tests {
                     Talk::default()
                 )
                 .len(),
-                4
+                5
             );
         }
     }
@@ -618,7 +659,7 @@ mod tests {
             join: None,
         };
         let people = person_actions(me, standing, &markus, false, false, None, call);
-        assert_eq!(people, [Message, Call, CopyUsername, Block]);
+        assert_eq!(people, [Message, Call, ViewProfile, CopyUsername, Block]);
     }
 
     #[test]
@@ -661,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn your_own_row_offers_only_copy_username() {
+    fn your_own_row_offers_your_profile_and_copy_username() {
         let mut myself = member(Role::Owner);
         let me = myself.user.id;
         myself.role = Role::Owner;
@@ -675,7 +716,7 @@ mod tests {
                 None,
                 Talk::default()
             ),
-            [PersonAction::CopyUsername]
+            [PersonAction::ViewProfile, PersonAction::CopyUsername]
         );
     }
 
@@ -859,6 +900,7 @@ mod tests {
             items,
             [
                 "Message",
+                "View profile",
                 "Copy username",
                 "Block",
                 "Report…",
@@ -895,11 +937,17 @@ mod tests {
             .filter_map(|i| i.label.clone())
             .collect();
         assert_eq!(
-            &items[..4],
-            ["Message", "Copy username", "Remove friend", "Block"]
+            &items[..5],
+            [
+                "Message",
+                "View profile",
+                "Copy username",
+                "Remove friend",
+                "Block"
+            ]
         );
-        // Message, Copy username, Remove friend.
-        cx.simulate_keystrokes("down down down enter");
+        // Message, View profile, Copy username, Remove friend.
+        cx.simulate_keystrokes("down down down down enter");
         assert_eq!(
             *heard.borrow(),
             [MenuEvent::Chose(PersonAction::Friend(FriendAction::Remove))]

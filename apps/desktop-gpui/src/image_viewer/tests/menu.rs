@@ -7,7 +7,10 @@ use super::*;
 use crate::composer::ComposeTarget;
 use crate::image_zoom::Zoom;
 
-const FILE_ROWS: [&str; 4] = [
+/// The zoom's rows, then the file's.
+const PICTURE_ROWS: [&str; 6] = [
+    "Zoom in",
+    "Zoom out",
     "Copy image",
     "Save…",
     "Show in folder",
@@ -60,14 +63,23 @@ fn rows(o: &mut Opened<'_>) -> Vec<String> {
     rows.filter_map(|r| r.label.clone()).collect()
 }
 
+/// Those of them that can be chosen now: the keys skip the rest.
+fn choosable(o: &mut Opened<'_>) -> Vec<String> {
+    let tree = a11y_tree::tree(o.cx);
+    let rows = tree.with_role("MenuItem").into_iter();
+    rows.filter(|r| r.accepts("Click"))
+        .filter_map(|r| r.label.clone())
+        .collect()
+}
+
 fn viewer_is_open(o: &mut Opened<'_>) -> bool {
     o.shell(|s, _, _| s.image_viewer.is_some())
 }
 
 /// Go down the open menu to `row`, and choose it.
 fn choose(o: &mut Opened<'_>, row: &str) {
-    let down = (rows(o).iter()).position(|r| r == row);
-    let down = down.unwrap_or_else(|| panic!("{row} in {:?}", rows(o)));
+    let down = (choosable(o).iter()).position(|r| r == row);
+    let down = down.unwrap_or_else(|| panic!("{row} in {:?}", choosable(o)));
     for _ in 0..=down {
         o.cx.simulate_keystrokes("down");
     }
@@ -80,7 +92,7 @@ fn a_right_click_offers_what_the_buttons_do_and_what_its_message_does(cx: &mut T
     let (mut o, messages) = with_pictures(cx, &["cat.png"]);
     view_newest(&mut o, &messages);
     right_click(&mut o, BACKDROP);
-    let mut all = FILE_ROWS.to_vec();
+    let mut all = PICTURE_ROWS.to_vec();
     all.extend(["Reply", "Go to the message", "Close"]);
     assert_eq!(rows(&mut o), all);
 }
@@ -233,7 +245,7 @@ fn one_seen_by_itself_has_no_rows_for_a_message(cx: &mut TestAppContext) {
         s.open_image_viewer(sticker, window, cx)
     });
     right_click(&mut o, BACKDROP);
-    let mut all = FILE_ROWS.to_vec();
+    let mut all = PICTURE_ROWS.to_vec();
     all.push("Close");
     assert_eq!(rows(&mut o), all);
 }
@@ -290,4 +302,56 @@ fn copy_works_by_its_key_and_from_the_menu(cx: &mut TestAppContext) {
     choose(&mut o, "Copy image");
     assert!(copied(&mut o), "from the menu");
     assert!(viewer_is_open(&mut o));
+}
+
+#[gpui::test]
+fn the_menu_zooms_as_the_keys_do(cx: &mut TestAppContext) {
+    let (mut o, messages) = with_pictures(cx, &["cat.png"]);
+    view_newest(&mut o, &messages);
+    o.cx.simulate_keystrokes("+");
+    let once = zoom(&mut o).scale();
+    o.cx.simulate_keystrokes("0");
+    right_click(&mut o, BACKDROP);
+    choose(&mut o, "Zoom in");
+    assert_eq!(zoom(&mut o).scale(), once);
+    o.cx.simulate_keystrokes("shift-f10");
+    choose(&mut o, "Zoom out");
+    assert!(zoom(&mut o).is_fitted());
+    assert!(viewer_is_open(&mut o));
+}
+
+/// They stay where they are, as the buttons do.
+#[gpui::test]
+fn a_zoom_with_nowhere_to_go_cant_be_chosen(cx: &mut TestAppContext) {
+    let (mut o, messages) = with_pictures(cx, &["cat.png"]);
+    view_newest(&mut o, &messages);
+    let zooms = |o: &mut Opened<'_>| {
+        o.cx.simulate_keystrokes("shift-f10");
+        let all = rows(o);
+        for row in ["Zoom in", "Zoom out"] {
+            assert!(all.contains(&row.to_owned()), "{row} in {all:?}");
+        }
+        let can = choosable(o);
+        o.cx.simulate_keystrokes("escape");
+        ["Zoom in", "Zoom out"].map(|row| can.contains(&row.to_owned()))
+    };
+    assert_eq!(zooms(&mut o), [true, false], "fitted");
+    o.cx.simulate_keystrokes("+");
+    assert_eq!(zooms(&mut o), [true, true]);
+    o.hold("+", 20);
+    assert_eq!(zooms(&mut o), [false, true], "at its largest");
+}
+
+#[gpui::test]
+fn a_picture_that_doesnt_say_its_size_has_no_zoom_rows(cx: &mut TestAppContext) {
+    let (mut o, _) = with_pictures(cx, &["cat.png"]);
+    let mut unsized_image = image("unknown.png");
+    unsized_image.image = None;
+    let here = LocalFile::Ready("/nowhere/unknown.png".into());
+    o.shell(|s, window, cx| {
+        s.local_files.insert(unsized_image.id, here);
+        s.open_image_viewer(unsized_image, window, cx)
+    });
+    right_click(&mut o, BACKDROP);
+    assert_eq!(rows(&mut o)[0], "Copy image");
 }
