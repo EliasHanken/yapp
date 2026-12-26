@@ -29,7 +29,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::ShowMenu;
+use crate::ui::menu::{ShowMenu, UnderButton};
 use crate::ui::tooltip::Tooltip;
 use crate::voice_host::{self, Carried, PersonDrag};
 
@@ -436,6 +436,7 @@ impl Shell {
             from: state.channel_id,
         });
         let shell = cx.weak_entity();
+        let under = UnderButton::default();
         div()
             .id(SharedString::from(format!("in-voice-{}", state.user_id)))
             .role(Role::ListItem)
@@ -443,6 +444,7 @@ impl Shell {
             .debug_selector(|| format!("in-voice-{}", state.user_id))
             .map(reachable)
             .relative()
+            .child(under.watch())
             .rounded(px(t.radius.sm))
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
@@ -450,7 +452,10 @@ impl Shell {
             // Their menu, and for those you may move, a drag to another room.
             .on_click(cx.listener(move |this, click, window, cx| {
                 match popover::pressed_at(click) {
-                    Some(at) => this.open_person_menu_at(for_click.clone(), at, window, cx),
+                    pressed @ Some(_) => {
+                        let (person, at) = (for_click.clone(), under.at());
+                        this.person_clicked(person, place, at, pressed, window, cx)
+                    }
                     None => this.person_keyed(for_click.clone(), place, window, cx),
                 }
             }))

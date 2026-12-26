@@ -136,11 +136,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// `user`'s profile card's More button: their menu at `at`, over the window.
+    /// What opens the menu of `user` at `place` was clicked, a row or a ⋯ button: their menu
+    /// at `at`, or none if it was open. `pressed_at`: where the mouse went down.
+    pub(crate) fn person_clicked(
+        &mut self,
+        user: UserDto,
+        place: MenuPlace,
+        at: Point<Pixels>,
+        pressed_at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.look_again_for_menu(user.id, cx);
+        let target = self.menu_of(user, place);
+        (self.person_menu).button_clicked_at(target, at, pressed_at, window, cx);
+        cx.notify();
+    }
+
+    /// `user`'s profile card's More button: their menu there, over the window.
     pub(crate) fn open_card_more(
         &mut self,
         user: UserDto,
         at: Point<Pixels>,
+        pressed_at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -149,7 +167,7 @@ impl Shell {
             from_card: true,
             ..PersonMenuTarget::new(user, MenuPlace::Window)
         };
-        self.person_menu.open_at(target, at, window, cx);
+        (self.person_menu).button_clicked_at(target, at, pressed_at, window, cx);
         cx.notify();
     }
 

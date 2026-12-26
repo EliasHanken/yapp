@@ -239,7 +239,9 @@ impl Shell {
             .rounded(px(t.radius.md))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
-                this.call_details.toggle.pressed_outside(press.position);
+                this.call_details
+                    .toggle
+                    .pressed_outside(popover::may_click(press));
                 cx.notify();
             }))
             .child(

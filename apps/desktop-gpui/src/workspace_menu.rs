@@ -295,6 +295,7 @@ impl Shell {
         Some(
             div()
                 .id("workspace-name")
+                .debug_selector(|| "workspace-name".into())
                 .role(Aria::Button)
                 .aria_label(format!("{}, workspace menu", ws.name))
                 .aria_expanded(menu.is_some())
