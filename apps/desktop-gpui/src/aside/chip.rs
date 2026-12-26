@@ -7,9 +7,9 @@
 //! same in words, and takes people off one by one.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::TalkingAside;
 use yapp_domain::UserId;
@@ -59,8 +59,8 @@ impl Shell {
             let deaf: Vec<String> = (yours.to.iter().filter(deaf))
                 .map(|user| self.aside_name(*user))
                 .collect();
-            let deaf = words::deafened(&deaf).filter(|_| !yours.held);
-            let deaf = deaf.map(|says| status("aside-deaf", says, c.muted, &t).into_any_element());
+            let deaf = words::deafened(&deaf)
+                .map(|says| status("aside-deaf", says, c.muted, &t).into_any_element());
             lines.extend(deaf);
         }
         for seat in &seats {
@@ -196,14 +196,17 @@ impl Shell {
             .build(&t)
             .debug_selector(|| "aside-end".to_owned())
             .on_click(cx.listener(|this, _, _, cx| this.end_aside(cx)));
-        let key_link = match key.is_some() {
+        let key_words = match key.is_some() {
             true => "Change key",
             false => "Set a key",
         };
-        let key_link = form::link("aside-key", key_link, c.accent_text, &t)
-            .text_size(px(t.size.caption))
-            .debug_selector(|| "aside-key".to_owned())
-            .on_click(cx.listener(|this, _, _, cx| this.ask_for_aside_key(cx)));
+        let key_link = (!yours.held && !self.aside.setting_key).then(|| {
+            form::link("aside-key", key_words, c.accent_text, &t)
+                .debug_selector(|| "aside-key".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.ask_for_aside_key(cx)))
+        });
+        let line = status("aside-line", line, tone_color(says.tone, &c), &t);
+        let through = words::through_a_hold(&names, holding);
         div()
             .relative()
             .flex()
@@ -218,19 +221,16 @@ impl Shell {
                     .child(end),
             )
             .child(
+                // As high as the highest of what a hold says, all in one place: the chip
+                // never moves under the hand that holds it.
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(Theme::space(2))
-                    .child(
-                        status("aside-line", line, tone_color(says.tone, &c), &t)
-                            .flex_1()
-                            .min_w(px(96.0)),
-                    )
-                    .when(!yours.held && !self.aside.setting_key, |d| {
-                        d.child(key_link)
-                    }),
+                    .grid()
+                    .grid_cols(1)
+                    .children(through.map(|(line, held)| {
+                        let link = (!held).then(|| div().child(key_words));
+                        in_one_place(line_and_link(div().child(line), link, &t)).invisible()
+                    }))
+                    .child(in_one_place(line_and_link(line, key_link, &t))),
             )
             .children(self.render_aside_menu(yours, key.is_some(), cx))
             .into_any_element()
@@ -284,6 +284,27 @@ impl Shell {
             ChipAction::ClearKey => self.set_aside_key(None, cx),
         }
     }
+}
+
+/// The line under the chip, and beside it, if there's room, the way to set a key.
+fn line_and_link(
+    line: impl Styled + IntoElement,
+    link: Option<impl Styled + IntoElement>,
+    t: &Theme,
+) -> Div {
+    let small = px(t.size.caption);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(Theme::space(2))
+        .child(line.text_size(small).flex_1().min_w(px(96.0)))
+        .children(link.map(|link| link.text_size(small)))
+}
+
+/// `what` in the only cell of its grid, over what else is there.
+fn in_one_place(what: Div) -> Div {
+    what.col_start(1).row_start(1)
 }
 
 /// A line that's read out when it changes, and wraps: in a narrow bar it's still all there.

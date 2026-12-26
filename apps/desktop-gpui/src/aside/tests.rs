@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
-use yapp_client_core::call::{AsideError, PretendCall, TalkingAside};
+use yapp_client_core::call::{AsideError, AsideWay, PretendCall, TalkingAside};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
@@ -817,6 +817,65 @@ fn a_tile_says_who_talks_aside_at_every_size(cx: &mut TestAppContext) {
             assert_eq!(whom.is_some(), named, "{at}: whom to");
         }
     }
+}
+
+/// Through all of a hold (chosen, ready, held, heard, let go) what's under your hand and
+/// round it stays where it is: only the words change.
+#[gpui::test]
+fn holding_it_moves_nothing(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    let lounge = c.rooms[0];
+    c.o.shell(|s, _, cx| s.select_channel(lounge, cx));
+    let me = c.o.shell(|s, _, _| s.client.user_id());
+    let tile: &'static str = format!("tile-{me}").leak();
+    let row: &'static str = format!("in-voice-{me}").leak();
+    let all = ["Bo", "Eve", "Cem", "Dan"].map(|name| c.id(name));
+    let hold = [
+        (false, AsideWay::GettingReady),
+        (false, AsideWay::Ready),
+        (true, AsideWay::GettingReady),
+        (true, AsideWay::Open),
+        (false, AsideWay::Ready),
+    ];
+    let mut moved = Vec::new();
+    for (key, chosen, deafened) in [None, Some("f8"), Some("space")]
+        .into_iter()
+        .flat_map(|key| (1..=all.len()).map(move |chosen| (key, chosen)))
+        .flat_map(|(key, chosen)| [false, true].map(|deafened| (key, chosen, deafened)))
+    {
+        c.sets_key(key);
+        let seats = all.iter().map(|one| VoiceStateDto {
+            self_deaf: deafened && *one == all[0],
+            ..seat(*one, lounge)
+        });
+        c.sits(lounge, seats.collect());
+        let mut before = None;
+        for (held, way) in hold {
+            let yours = TalkingAside {
+                to: all[..chosen].to_vec(),
+                held,
+                way,
+                refused: None,
+            };
+            c.o.shell(|s, _, cx| {
+                s.client.pretend_talking_aside(Some(yours));
+                cx.notify();
+            });
+            c.o.cx.run_until_parked();
+            for what in ["user-bar", "aside", "aside-hold", "aside-end", tile, row] {
+                let at = c.o.cx.debug_bounds(what).expect(what);
+                let was = before.get_or_insert_with(std::collections::HashMap::new);
+                let was = *was.entry(what).or_insert(at);
+                if was != at {
+                    moved.push(format!(
+                        "{key:?}, {chosen} chosen, deafened {deafened}, held {held} {way:?}: \
+                         {what} {was:?} -> {at:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
 }
 
 /// What ⌘K finds for `words`, about talking aside.

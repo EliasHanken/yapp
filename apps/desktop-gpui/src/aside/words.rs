@@ -128,7 +128,7 @@ pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>)
         }
         (true, AsideWay::Open) => (format!("Only {}", hear_you(names)), Tone::Good),
         (true, AsideWay::Failed) => (format!("Couldn't get ready: {nobody}"), Tone::Warn),
-        (true, _) => (format!("Getting ready: {nobody} yet"), Tone::Warn),
+        (true, _) => (format!("Getting ready: {nobody}"), Tone::Warn),
         (false, AsideWay::Failed) => ("Couldn't get ready. Trying again.".to_owned(), Tone::Warn),
         (false, AsideWay::Ready | AsideWay::Open) => match holding.key {
             Some(key) => (format!("Hold {key} to talk to them"), Tone::Quiet),
@@ -143,6 +143,28 @@ pub(crate) fn chip(aside: &TalkingAside, names: &[String], holding: Holding<'_>)
         line,
         tone,
     }
+}
+
+/// All that your chip says from the choice of `names` until you let go again, and whether
+/// you hold it then.
+pub(crate) fn through_a_hold(names: &[String], holding: Holding<'_>) -> [(String, bool); 5] {
+    let says = |held, way, locked| {
+        let aside = TalkingAside {
+            to: Vec::new(),
+            held,
+            way,
+            refused: None,
+        };
+        let line = chip(&aside, names, Holding { locked, ..holding }).line;
+        (line, held)
+    };
+    [
+        says(false, AsideWay::GettingReady, false),
+        says(false, AsideWay::Ready, false),
+        says(true, AsideWay::GettingReady, false),
+        says(true, AsideWay::Open, false),
+        says(true, AsideWay::Open, true),
+    ]
 }
 
 /// "Bo hears you", "Bo and Eve hear you".
