@@ -175,6 +175,8 @@ systemctl enable --now livekit
 systemctl enable caddy
 # Caddy's site.env and Caddyfile, its restart, and the names in yapp.env.
 "$here/box/set-names.sh" "$site"
+# The word about web games, beside the updates of each name.
+"$here/box/setup-games.sh"
 # The server starts with its first deploy (box/deploy.sh), the backup timer once
 # /etc/yapp/backup/backup.env exists (README, "Backups").
 systemctl enable yapp-server yapp-bots

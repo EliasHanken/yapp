@@ -88,6 +88,10 @@ pub struct Play {
     /// Its place inside the app's window. Without one it opens in a window of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inside: Option<Place>,
+    /// On Windows, the web views the walls have held in ([`crate::held`]): the first number of
+    /// each. The game doesn't open in another one, so none means not at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_views: Vec<u32>,
 }
 
 /// The oldest macOS a game opens on: the oldest where the window attacked itself and its walls
@@ -152,6 +156,10 @@ pub enum End {
     OldSystem,
     /// The system's web view isn't installed.
     NoWebView,
+    /// It is, and too old for the walls: [`crate::held::OLDEST_WEBVIEW`].
+    OldWebView,
+    /// The walls haven't held in this computer's web view yet.
+    Untried,
     /// The package isn't the one that was approved.
     WrongPackage,
     /// A wall around the page couldn't be put up, or something else went wrong. The window's
@@ -245,6 +253,8 @@ words!(End {
     End::Crashed => "crashed",
     End::OldSystem => "old-system",
     End::NoWebView => "no-web-view",
+    End::OldWebView => "old-web-view",
+    End::Untried => "untried",
     End::WrongPackage => "wrong-package",
     End::Failed => "failed",
 });
@@ -313,6 +323,7 @@ mod tests {
             store: StoreId([7; 16]),
             stores: "/tmp/a folder".into(),
             inside: None,
+            web_views: vec![158, 159],
         })
     }
 

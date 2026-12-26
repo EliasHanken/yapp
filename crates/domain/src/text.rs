@@ -197,6 +197,37 @@ impl DisplayName {
     }
 }
 
+/// Longest name of a program whose sound someone shares, in Unicode scalar values.
+pub const MAX_PROGRAM_NAME_CHARS: usize = 60;
+
+/// Not the name of a program: empty, too long, or with a control or hidden character. It
+/// doesn't say which name, so none ends up in a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a program's name is 1 to {MAX_PROGRAM_NAME_CHARS} characters on one line")]
+pub struct ProgramNameError;
+
+/// The name of a program whose sound someone shares in a call: cleaned as [`DisplayName`],
+/// 1 to 60 characters. What someone listens to is theirs, so it isn't written out for a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProgramName(String);
+
+impl ProgramName {
+    pub fn parse(input: &str) -> Result<Self, ProgramNameError> {
+        let name = single_line(input, MAX_PROGRAM_NAME_CHARS).map_err(|_| ProgramNameError)?;
+        Ok(Self(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ProgramName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProgramName(<left out>)")
+    }
+}
+
 pub const MAX_BIO_CHARS: usize = 300;
 pub const MAX_BIO_LINES: usize = 8;
 
