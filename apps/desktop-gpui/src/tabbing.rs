@@ -23,7 +23,7 @@ impl Shell {
         if self.has_modal() || self.confirming.is_some() {
             return;
         }
-        if self.step_in_image_viewer(forward, window, cx) {
+        if self.step_in_image_viewer(forward, window, cx) || self.tab_brings_bar(window, cx) {
             return;
         }
         self.let_boxes_rest();
@@ -91,6 +91,10 @@ impl Shell {
     /// push-to-talk still work. Not to the message box, where a second Enter would send
     /// what's written there.
     pub(crate) fn keep_the_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.over_picture.had_the_keys() {
+            // What lay on a picture went: they were only there meanwhile.
+            return window.focus(&self.focus, cx);
+        }
         let had_them = window.focused(cx);
         let tile = had_them
             .as_ref()

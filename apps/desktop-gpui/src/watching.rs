@@ -14,21 +14,20 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{PreviewSize, ScreenShare};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::ShareKind;
 
-use crate::icons::{Icon, icon};
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{TileAction, TileId, named};
+use crate::stage::{TileAction, TileId};
 use crate::theme::Theme;
-use crate::ui::icon_button::{IconButton, icon_button};
+use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
 
 /// The most pixels your own share is drawn with on its tile, each way: a tile is for
 /// seeing that it goes out, and what. Enlarged, it's drawn at the size it has there.
@@ -414,24 +413,29 @@ impl Shell {
             Some(tile) => self.large_with_menu(view, &tile, cx),
             None => view,
         };
-        let (hide_or_close, ends) = match tile.yours {
-            true => (TileAction::Hide, Some(TileAction::StopSharing)),
-            false => (TileAction::StopWatching, None),
-        };
-        let button = |action, cx: &mut Context<Self>| {
-            let (glyph, label) = named(action);
-            let button = match action {
-                TileAction::StopSharing => {
-                    IconButton::new("share-stop", glyph, label).tint(c.danger)
-                }
-                _ => IconButton::new("share-close", glyph, label),
+        let id = TileId::Share(user);
+        let alone = self.picture_alone();
+        let on_it = (!alone).then(|| {
+            let mut button = |name, action| self.render_large_button(name, id, action, cx);
+            let put_away = match tile.yours {
+                true => TileAction::Hide,
+                false => TileAction::StopWatching,
             };
-            button
-                .build(&t)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.tile_does(TileId::Share(user), action, window, cx)
-                }))
-        };
+            let buttons = [
+                button("only-picture", TileAction::OnlyThis),
+                button("share-shrink", TileAction::Back),
+                button("share-close", put_away),
+            ];
+            let ends = (tile.yours).then(|| button("share-stop", TileAction::StopSharing));
+            let sound = (!tile.yours).then(|| self.render_share_volume_button(user, cx));
+            self.render_on_large(OnLarge {
+                name: title.clone(),
+                // Not of your own: it is drawn at the size shown here.
+                size: (self.share_videos.size(user, cx)).filter(|_| !tile.yours),
+                buttons: sound.into_iter().chain(buttons).collect(),
+                ends,
+            })
+        });
         view.role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
             .flex_1()
@@ -439,49 +443,6 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(c.sidebar)
-            .children((!self.picture_alone()).then(|| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(2))
-                    .px(Theme::space(4))
-                    .py(Theme::space(2))
-                    .border_b_1()
-                    .border_color(c.line)
-                    .child(icon(Icon::Share, 16.0, c.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title.clone()),
-                    )
-                    // The size it arrives at, so a blurry picture can be told from a
-                    // small one. Not for your own: it is drawn at the size shown here.
-                    .children(
-                        self.share_videos
-                            .size(user, cx)
-                            .filter(|_| !tile.yours)
-                            .map(|(width, height)| {
-                                div()
-                                    .flex_none()
-                                    .text_size(px(t.size.caption))
-                                    .text_color(c.muted)
-                                    .child(format!("{width} × {height}"))
-                            }),
-                    )
-                    .children((!tile.yours).then(|| self.render_share_volume_button(user, cx)))
-                    .child(self.render_only_picture_button(cx))
-                    .child(
-                        icon_button("share-shrink", Icon::Shrink, "Back to the call (Esc)", &t)
-                            .on_click(cx.listener(|this, _, _, cx| this.enlarge_share(None, cx))),
-                    )
-                    .child(button(hide_or_close, cx))
-                    .children(ends.map(|ends| button(ends, cx)))
-            }))
             .child(
                 div()
                     .id("large-picture")
@@ -489,14 +450,17 @@ impl Shell {
                     .debug_selector(|| "large-picture".into())
                     .flex_1()
                     .min_h_0()
-                    .p(Theme::space(3))
+                    .when(!alone, |d| d.p(Theme::space(3)))
                     .child(
                         div()
+                            .relative()
+                            .group(LARGE)
                             .size_full()
-                            .rounded(px(t.radius.md))
+                            .when(!alone, |d| d.rounded(px(t.radius.md)))
                             .overflow_hidden()
                             .bg(c.rail)
-                            .child(self.render_share_video(user, tile.yours, &title, cx)),
+                            .child(self.render_share_video(user, tile.yours, &title, cx))
+                            .children(on_it.into_iter().flatten()),
                     ),
             )
             .into_any_element()

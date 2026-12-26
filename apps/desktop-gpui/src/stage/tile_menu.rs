@@ -52,8 +52,8 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Large => (Icon::Enlarge, "Enlarge"),
         TileAction::Back => (Icon::Shrink, "Back to the call"),
         TileAction::PopOut => (Icon::OpenExternally, "Pop out"),
-        TileAction::OnlyThis => (Icon::Screen, "Only the picture"),
-        TileAction::TheRestToo => (Icon::Screen, "Show everything"),
+        TileAction::OnlyThis => (Icon::FullScreen, "Only the picture"),
+        TileAction::TheRestToo => (Icon::LeaveFullScreen, "Show everything"),
         TileAction::Hide => (Icon::Hide, "Hide for me"),
         TileAction::Sound(_) => (Icon::Voice, "Send its sound too"),
         TileAction::Volume(_) => (Icon::Voice, "Its sound"),
@@ -147,7 +147,11 @@ impl Shell {
         tile: &Brings,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let menu = self.render_tile_menu(tile, cx);
+        // A button that opens it draws it itself.
+        let menu = match self.tile_menu.opener() {
+            Some(crate::ui::menu::Opener::Button) => None,
+            _ => self.render_tile_menu(tile, cx),
+        };
         self.opens_tile_menu(view, tile, cx)
             .relative()
             .children(menu.map(under_the_bar))
@@ -176,7 +180,7 @@ impl Shell {
     }
 
     /// The menu of `tile`, while it's open.
-    pub(super) fn render_tile_menu(
+    pub(crate) fn render_tile_menu(
         &self,
         tile: &Brings,
         cx: &mut Context<Self>,

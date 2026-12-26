@@ -1,0 +1,698 @@
+//! One calm sign for everything of yours that others see: a line at the top of the main area,
+//! wherever you are in the app. It says what goes out and into which call, who watches, turns
+//! your share's sound on and off, and stops one thing or all. What there is to know besides is
+//! behind its info button, with a Stop for each; a right-click on the line opens the same.
+//! While only a picture is in the window (`watch_and_talk/full_screen.rs`), the sign is small
+//! and lies in its corner.
+//!
+//! What asks or tells you something once stays a strip of its own: the question before a
+//! terminal is shared, and why something ended.
+//!
+//! First as plain decisions ([`Sign`]), then the views.
+
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::call::{ScreenShare, ShareTarget, SoundOf, YourTerminal};
+
+use crate::icons::{Icon, icon};
+use crate::screen_lock::TellsOfLocks;
+use crate::share_sound::{SoundSwitch, sound_switch, without_sound};
+use crate::shell::Shell;
+use crate::terminals::{UNNOTICED, who_watches};
+use crate::theme::Theme;
+use crate::ui::button::danger_button;
+use crate::ui::icon_button::IconButton;
+use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+
+/// Something of yours that others can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Yours {
+    Screen,
+    Terminal,
+}
+
+/// What is known of the screen or window you share.
+pub(crate) struct YourScreen<'a> {
+    pub share: &'a ScreenShare,
+    /// What you picked in the app's own picker; the system's doesn't say.
+    pub title: Option<&'a str>,
+    pub sound: Option<&'a SoundOf>,
+    /// Whether a share can have a sound on this device: then a whole screen always has.
+    pub sounds: bool,
+    /// Whether the app can close the system's picker (macOS: no).
+    pub picker_closes: bool,
+}
+
+/// One thing of yours, on its way out, out, or on its way back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Part {
+    of: Yours,
+    stage: Stage,
+    /// The word on the button that ends it, if you can now.
+    ends: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stage {
+    /// Others can see it. What it's called, and who does, by name, where that's known.
+    Out {
+        name: Option<String>,
+        watched_by: Option<Vec<String>>,
+    },
+    /// Not yet, or not any more, in a sentence.
+    Between(String),
+}
+
+/// What ends one thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct End {
+    pub of: Yours,
+    /// In a menu, where there's one for each.
+    pub words: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sign {
+    pub line: String,
+    /// Who watches, where that's known.
+    pub watching: Option<String>,
+    /// Whether others can see something now.
+    pub out: bool,
+    /// What it's of; of the screen, when it's both.
+    pub of: Yours,
+    /// The words on its button, which ends all of [`Sign::ends`].
+    pub stop: Option<&'static str>,
+    pub ends: Vec<End>,
+}
+
+impl YourScreen<'_> {
+    /// A window by its title, a screen by its name; from the system's picker, the app whose
+    /// sound could go along, and only a whole screen has the computer's.
+    fn name(&self) -> Option<String> {
+        match (self.share.target()?, self.title, self.sound) {
+            (ShareTarget::Window(_), Some(title), _) => Some(format!("“{title}”")),
+            (ShareTarget::Screen(_), Some(title), _) => Some(title.to_owned()),
+            (_, _, Some(SoundOf::App(Some(app)))) => Some(app.clone()),
+            (_, _, Some(SoundOf::Computer)) => Some("your screen".to_owned()),
+            _ if self.sounds => Some("a window".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn part(&self) -> Option<Part> {
+        let between = |words: String| Stage::Between(words);
+        let (stage, ends) = match *self.share {
+            ScreenShare::On(_) => {
+                let out = Stage::Out {
+                    name: self.name(),
+                    watched_by: None,
+                };
+                (out, Some("Stop sharing"))
+            }
+            // A picker the app can't close (macOS's) is cancelled there, not here.
+            ScreenShare::Starting(ShareTarget::SystemPicker) if !self.picker_closes => {
+                let words = "Choose what to share in the system's picker, or cancel it there";
+                (between(words.to_owned()), None)
+            }
+            ScreenShare::Starting(ShareTarget::SystemPicker) => {
+                let words = "Choose what to share in the system's picker";
+                (between(words.to_owned()), Some("Cancel"))
+            }
+            ScreenShare::Starting(_) => {
+                let words = match self.name() {
+                    Some(name) => format!("Starting to share {name}…"),
+                    None => "Starting your share…".to_owned(),
+                };
+                (between(words), Some("Cancel"))
+            }
+            ScreenShare::Stopping => (between("Stopping your share…".to_owned()), None),
+            ScreenShare::Off | ScreenShare::Stopped(_) => return None,
+        };
+        Some(Part {
+            of: Yours::Screen,
+            stage,
+            ends,
+        })
+    }
+}
+
+/// Your terminal, `watched_by` these. While it only asks, nothing of it is out: the question
+/// stands by itself (`terminals.rs`).
+fn terminal_part(yours: &YourTerminal, watched_by: Vec<String>) -> Option<Part> {
+    let (stage, ends) = match yours {
+        YourTerminal::Off | YourTerminal::Stopped(_) | YourTerminal::Asking => return None,
+        YourTerminal::Starting => {
+            let words = "Starting to share your terminal…".to_owned();
+            (Stage::Between(words), Some("Cancel"))
+        }
+        YourTerminal::On { .. } => {
+            let out = Stage::Out {
+                name: Some("a terminal".to_owned()),
+                watched_by: Some(watched_by),
+            };
+            (out, Some("Stop sharing"))
+        }
+        YourTerminal::Stopping => {
+            let words = "Clearing your terminal from their screens…".to_owned();
+            (Stage::Between(words), None)
+        }
+    };
+    Some(Part {
+        of: Yours::Terminal,
+        stage,
+        ends,
+    })
+}
+
+impl Part {
+    /// "your terminal", as opposed to what else you share.
+    fn yours(&self) -> &'static str {
+        match self.of {
+            Yours::Screen => "your screen",
+            Yours::Terminal => "your terminal",
+        }
+    }
+
+    /// What its row in a menu says, beside another's.
+    fn end(&self) -> Option<End> {
+        self.ends?;
+        let words = match (&self.stage, self.of) {
+            (Stage::Between(_), _) => format!("Don't share {}", self.yours()),
+            (
+                Stage::Out {
+                    name: Some(name), ..
+                },
+                Yours::Screen,
+            ) => format!("Stop sharing {name}"),
+            (Stage::Out { .. }, _) => format!("Stop sharing {}", self.yours()),
+        };
+        Some(End { of: self.of, words })
+    }
+}
+
+/// The sign for all you share in `place`; `None` while others see nothing of yours and
+/// nothing is on its way.
+pub(crate) fn sign(
+    screen: &YourScreen<'_>,
+    terminal: &YourTerminal,
+    watched_by: Vec<String>,
+    place: &str,
+) -> Option<Sign> {
+    let parts: Vec<Part> = (screen.part().into_iter())
+        .chain(terminal_part(terminal, watched_by))
+        .collect();
+    let several = parts.len() > 1;
+    let mut names = Vec::new();
+    let mut watching = Vec::new();
+    let mut between = Vec::new();
+    for part in &parts {
+        match &part.stage {
+            Stage::Out { name, watched_by } => {
+                names.push(name.clone().unwrap_or_else(|| part.yours().to_owned()));
+                watching.extend(watched_by.as_ref().map(|names| match several {
+                    true => who_watches(names, Some(part.yours())),
+                    false => who_watches(names, None),
+                }));
+            }
+            Stage::Between(words) => between.push(words.clone()),
+        }
+    }
+    let out = !names.is_empty();
+    let sharing = out.then(|| format!("Sharing {} in {place}", names.join(" and ")));
+    let line = sharing.into_iter().chain(between).collect::<Vec<_>>();
+    let ends: Vec<End> = parts.iter().filter_map(Part::end).collect();
+    let stop = match &ends[..] {
+        [] => None,
+        [_] => parts.iter().find_map(|part| part.ends),
+        _ => Some("Stop all"),
+    };
+    let of = parts.first()?.of;
+    Some(Sign {
+        of,
+        line: line.join(". "),
+        watching: (!watching.is_empty()).then(|| watching.join(" ")),
+        out,
+        stop,
+        ends,
+    })
+}
+
+/// A row of the sign's menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignAction {
+    /// Send its sound along from now on, or not.
+    Sound(bool),
+    Stop(Yours),
+}
+
+/// What there is to know about what you share, in the menu, in this order.
+fn notes(
+    sign: &Sign,
+    sound: Option<&SoundSwitch>,
+    others: [Option<&'static str>; 2],
+) -> Vec<String> {
+    let sound = sound.and_then(|sound| sound.note.clone());
+    let others = others.into_iter().flatten().map(str::to_owned);
+    (sign.watching.clone().into_iter())
+        .chain(sound)
+        .chain(others)
+        .collect()
+}
+
+impl Shell {
+    /// The sign for what you share now.
+    pub(crate) fn your_sign(&self) -> Option<Sign> {
+        let place = (self.client.my_voice_channel()).map(|channel| self.call_name(channel));
+        let terminal = self.client.your_terminal();
+        let watchers = match &terminal {
+            YourTerminal::On { watchers } => &watchers[..],
+            _ => &[],
+        };
+        let sound = self.client.your_share_sound();
+        let support = self.client.share_support();
+        let screen = YourScreen {
+            share: &self.client.screen_share(),
+            title: self.your_share.title.as_deref(),
+            sound: sound.as_ref().map(|sound| &sound.of),
+            sounds: support.system_audio,
+            picker_closes: support.picker_closes,
+        };
+        let watched_by = watchers.iter().map(|u| self.name_in_call(*u)).collect();
+        sign(
+            &screen,
+            &terminal,
+            watched_by,
+            place.as_deref().unwrap_or("your call"),
+        )
+    }
+
+    /// End `what` of yours, or call it off.
+    fn end_yours(&mut self, what: Yours, cx: &mut Context<Self>) {
+        match what {
+            Yours::Screen => self.stop_share(cx),
+            Yours::Terminal => {
+                self.client.stop_terminal();
+                cx.notify();
+            }
+        }
+    }
+
+    /// The sign's button: everything of yours that others see, or soon would.
+    pub(crate) fn stop_all_yours(&mut self, cx: &mut Context<Self>) {
+        for end in self.your_sign().into_iter().flat_map(|sign| sign.ends) {
+            self.end_yours(end.of, cx);
+        }
+    }
+
+    /// At the top of the main area, wherever you are.
+    pub(crate) fn render_your_sign(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sign = self.your_sign()?;
+        let t = self.theme;
+        let c = t.colors;
+        let sound = (self.client.your_share_sound()).map(|sound| sound_switch(&sound));
+        let glyph = match sign.of {
+            Yours::Screen => Icon::Share,
+            Yours::Terminal => Icon::Terminal,
+        };
+        let line = SharedString::from(sign.line.clone());
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(line.clone()),
+            )
+            // Gives way to the line itself: its menu says it whole.
+            .children(sign.watching.clone().map(|watching| {
+                div()
+                    .min_w_0()
+                    .flex_shrink(8.0)
+                    .truncate()
+                    .text_color(c.soft)
+                    .child(watching)
+            }));
+        let stop = sign.stop.map(|words| {
+            danger_button("sharing-stop", words, &t)
+                .debug_selector(|| "sharing-stop".into())
+                .flex_none()
+                .py(px(3.0))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_all_yours(cx)))
+        });
+        let bar = div()
+            .id("sharing-bar")
+            .debug_selector(|| "sharing-bar".into())
+            .role(Role::Region)
+            .aria_label(line)
+            .when_some(sign.watching.clone(), |d, w| d.aria_description(w))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, press, window, cx| {
+                    cx.stop_propagation();
+                    this.sign_menu.right_clicked((), press, window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                this.sign_menu.keyed((), window, cx);
+                cx.notify();
+            }))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(Theme::space(2))
+            .px(Theme::space(4))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(c.line)
+            .bg(c.accent_pill)
+            .text_size(px(t.size.small))
+            .child(icon(glyph, 16.0, c.accent))
+            .child(words)
+            .children(
+                sound
+                    .as_ref()
+                    .map(|s| self.render_sound_switch("sharing-sound", s, cx)),
+            )
+            .child(self.render_sign_info(&sign, sound.as_ref(), cx))
+            .children(stop);
+        Some(bar.into_any_element())
+    }
+
+    /// The info button, and the menu it opens.
+    fn render_sign_info(
+        &self,
+        sign: &Sign,
+        sound: Option<&SoundSwitch>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let open = self.sign_menu.target().is_some();
+        let menu = open
+            .then(|| self.render_sign_menu(sign, sound, cx))
+            .flatten();
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                IconButton::new("sharing-info", Icon::Info, "About what you share")
+                    .build(&t)
+                    .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
+                        this.sign_menu.button_clicked((), click, window, cx);
+                        cx.notify();
+                    })),
+            )
+            .children(menu)
+            .into_any_element()
+    }
+
+    fn render_sign_menu(
+        &self,
+        sign: &Sign,
+        sound: Option<&SoundSwitch>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let muted = self.theme.colors.muted;
+        let share = self.client.screen_share();
+        let possible = self.client.share_support().system_audio;
+        let its_sound = self.client.your_share_sound();
+        let without = without_sound(possible, &share, its_sound.as_ref());
+        let shared = matches!(self.client.your_terminal(), YourTerminal::On { .. });
+        let unnoticed = (shared && !TellsOfLocks::now(cx)).then_some(UNNOTICED);
+        let mut menu = Menu::new("sharing-menu", sign.line.clone()).width(MENU_WIDE);
+        for note in notes(sign, sound, [without, unnoticed]) {
+            menu = menu.note(note, muted);
+        }
+        if let Some(sound) = sound {
+            let row = MenuItem::new(SignAction::Sound(!sound.on), sound.in_menu())
+                .icon(Icon::Voice)
+                .checked(sound.on);
+            menu = menu.item(row);
+        }
+        for End { of, words } in &sign.ends {
+            let row = MenuItem::new(SignAction::Stop(*of), words.clone());
+            menu = menu.item(row.icon(Icon::StopSharing).danger());
+        }
+        self.sign_menu.render(
+            menu,
+            |this: &mut Self| &mut this.sign_menu,
+            |this, event, window, cx| {
+                this.sign_menu.close(window, cx);
+                match event {
+                    MenuEvent::Chose(SignAction::Sound(on)) => this.turn_share_sound(on, cx),
+                    MenuEvent::Chose(SignAction::Stop(what)) => this.end_yours(what, cx),
+                    _ => {}
+                }
+                cx.notify();
+            },
+            &self.theme,
+            cx,
+        )
+    }
+
+    /// Before each draw: the menu closes with the line it's of.
+    pub(crate) fn settle_sign_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_menu.target().is_some() && (self.picture_alone() || self.your_sign().is_none())
+        {
+            self.sign_menu.dismiss();
+        }
+        self.sign_menu.settle(window, cx);
+    }
+
+    /// In the corner of a picture alone in the window: that you share, for as long as you do.
+    /// It only tells; a press for it is in the bar that comes with the pointer.
+    pub(crate) fn render_small_sign(&self) -> Option<AnyElement> {
+        let sign = self.your_sign()?;
+        let c = self.theme.colors;
+        let words = match sign.out {
+            true => "Sharing".to_owned(),
+            false => sign.line.clone(),
+        };
+        let (colour, line) = (c.accent, SharedString::from(sign.line));
+        Some(
+            div()
+                .id("small-sign")
+                .debug_selector(|| "small-sign".into())
+                .role(Role::Status)
+                .aria_label(line.clone())
+                .tooltip(crate::ui::tooltip::Tooltip::builder(line, self.theme))
+                .flex()
+                .items_center()
+                .gap(Theme::space(1))
+                .px(Theme::space(1))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.text)
+                .child(icon(Icon::Sharing, 14.0, colour))
+                .child(words)
+                .into_any_element(),
+        )
+    }
+}
+
+/// Room for the notes, which are sentences.
+const MENU_WIDE: f32 = 300.0;
+
+pub(crate) type SignMenu = ContextMenu<()>;
+
+#[cfg(test)]
+mod shell_tests;
+
+#[cfg(test)]
+mod tests {
+    use yapp_client_core::call::{ShareStop, TerminalStop};
+
+    use super::*;
+
+    const WINDOW: ShareTarget = ShareTarget::Window(7);
+    const PICKED: ShareTarget = ShareTarget::SystemPicker;
+
+    fn on() -> YourTerminal {
+        YourTerminal::On { watchers: vec![] }
+    }
+
+    fn screen(share: &ScreenShare) -> YourScreen<'_> {
+        YourScreen {
+            share,
+            title: None,
+            sound: None,
+            sounds: false,
+            picker_closes: true,
+        }
+    }
+
+    /// The sign for `share` alone.
+    fn only(screen: YourScreen<'_>) -> Option<Sign> {
+        sign(&screen, &YourTerminal::Off, vec![], "lounge")
+    }
+
+    fn words(sign: &Sign) -> Vec<&str> {
+        sign.ends.iter().map(|end| end.words.as_str()).collect()
+    }
+
+    #[test]
+    fn it_names_what_you_picked_or_whose_window_it_is() {
+        let line = |target, title, sound: Option<SoundOf>| {
+            let share = ScreenShare::On(target);
+            let of = YourScreen {
+                title,
+                sound: sound.as_ref(),
+                ..screen(&share)
+            };
+            only(of).expect("a sign").line
+        };
+        let java = || Some(SoundOf::App(Some("java".into())));
+        assert_eq!(
+            line(WINDOW, Some("Notes"), java()),
+            "Sharing “Notes” in lounge"
+        );
+        assert_eq!(
+            line(ShareTarget::Screen(1), Some("Screen 1"), None),
+            "Sharing Screen 1 in lounge"
+        );
+        assert_eq!(line(PICKED, None, java()), "Sharing java in lounge");
+        let computer = Some(SoundOf::Computer);
+        assert_eq!(
+            line(PICKED, None, computer),
+            "Sharing your screen in lounge"
+        );
+        assert_eq!(
+            line(PICKED, None, None),
+            "Sharing your screen in lounge",
+            "the system's picker doesn't say what was picked"
+        );
+        let share = ScreenShare::On(PICKED);
+        let silent = YourScreen {
+            sounds: true,
+            ..screen(&share)
+        };
+        let silent = only(silent).expect("a sign").line;
+        assert_eq!(silent, "Sharing a window in lounge", "a screen has a sound");
+    }
+
+    #[test]
+    fn one_line_for_all_you_share_and_one_press_for_all_of_it() {
+        let share = ScreenShare::On(WINDOW);
+        let of = YourScreen {
+            title: Some("Notes"),
+            ..screen(&share)
+        };
+        let both = sign(&of, &on(), vec!["Mira".into()], "lounge").expect("a sign");
+        assert_eq!(both.line, "Sharing “Notes” and a terminal in lounge");
+        assert_eq!(both.stop, Some("Stop all"));
+        assert_eq!(
+            words(&both),
+            ["Stop sharing “Notes”", "Stop sharing your terminal"]
+        );
+        assert_eq!(
+            both.watching.as_deref(),
+            Some("Mira is watching your terminal."),
+            "who watches a screen isn't known"
+        );
+        let terminal = sign(&screen(&ScreenShare::Off), &on(), vec![], "lounge");
+        let terminal = terminal.expect("a sign");
+        assert_eq!(terminal.line, "Sharing a terminal in lounge");
+        assert_eq!(terminal.watching.as_deref(), Some("Nobody's watching yet."));
+        assert_eq!(terminal.stop, Some("Stop sharing"));
+    }
+
+    #[test]
+    fn whatever_is_out_is_said_and_can_be_stopped_whatever_the_other_does() {
+        let screens = [
+            ScreenShare::Off,
+            ScreenShare::Starting(PICKED),
+            ScreenShare::Starting(WINDOW),
+            ScreenShare::On(WINDOW),
+            ScreenShare::Stopping,
+            ScreenShare::Stopped(ShareStop::SourceClosed),
+        ];
+        let terminals = [
+            YourTerminal::Off,
+            YourTerminal::Asking,
+            YourTerminal::Starting,
+            on(),
+            YourTerminal::Stopping,
+            YourTerminal::Stopped(TerminalStop::You),
+        ];
+        for share in &screens {
+            for terminal in &terminals {
+                for picker_closes in [true, false] {
+                    let of = YourScreen {
+                        picker_closes,
+                        ..screen(share)
+                    };
+                    let shown = sign(&of, terminal, vec![], "lounge");
+                    let out = [
+                        (Yours::Screen, matches!(share, ScreenShare::On(_))),
+                        (Yours::Terminal, matches!(terminal, YourTerminal::On { .. })),
+                    ];
+                    for (what, _) in out.into_iter().filter(|(_, out)| *out) {
+                        let shown = shown.as_ref().expect("a sign");
+                        assert!(shown.out && shown.stop.is_some(), "{share:?} {terminal:?}");
+                        assert!(shown.ends.iter().any(|end| end.of == what), "{shown:?}");
+                    }
+                    let nothing = out.iter().all(|(_, out)| !out);
+                    assert!(!nothing || shown.is_none_or(|sign| !sign.out));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_on_its_way_says_so_and_can_be_called_off() {
+        let says = |share: ScreenShare, picker_closes| {
+            let of = YourScreen {
+                title: Some("Notes"),
+                picker_closes,
+                ..screen(&share)
+            };
+            only(of).map(|sign| (sign.line, sign.stop))
+        };
+        let line = |line: &str, stop| Some((line.to_owned(), stop));
+        assert_eq!(
+            says(ScreenShare::Starting(PICKED), true),
+            line(
+                "Choose what to share in the system's picker",
+                Some("Cancel")
+            ),
+            "a picker the app can close"
+        );
+        assert_eq!(
+            says(ScreenShare::Starting(PICKED), false),
+            line(
+                "Choose what to share in the system's picker, or cancel it there",
+                None
+            ),
+            "macOS's picker stays until answered: no Cancel here that can't close it"
+        );
+        assert_eq!(
+            says(ScreenShare::Starting(WINDOW), false),
+            line("Starting to share “Notes”…", Some("Cancel"))
+        );
+        assert_eq!(
+            says(ScreenShare::Stopping, true),
+            line("Stopping your share…", None)
+        );
+        assert_eq!(says(ScreenShare::Off, true), None);
+        assert_eq!(says(ScreenShare::Stopped(ShareStop::You), true), None);
+
+        let waits = ScreenShare::Starting(WINDOW);
+        let beside = sign(&screen(&waits), &on(), vec![], "lounge").expect("a sign");
+        assert_eq!(
+            beside.line,
+            "Sharing a terminal in lounge. Starting your share…"
+        );
+        assert_eq!(beside.stop, Some("Stop all"));
+        assert_eq!(
+            words(&beside),
+            ["Don't share your screen", "Stop sharing your terminal"]
+        );
+    }
+}

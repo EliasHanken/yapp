@@ -26,8 +26,7 @@ use crate::icons::{Icon, icon};
 use crate::stage::{LABEL_ROOM, TileAction, named};
 use crate::terminal_grid::{Cells, Cost, Grid, READABLE, TILE_EDGE, last_rows, paint_row};
 use crate::theme::Theme;
-use crate::ui::icon_button::{IconButton, icon_button};
-use crate::ui::shortcut;
+use crate::ui::icon_button::IconButton;
 
 actions!(
     yapp_terminal,
@@ -447,10 +446,6 @@ impl TerminalScreen {
         let away = [(put_away, TerminalScreenEvent::PutAway)];
         let stop =
             (self.yours).then_some((TileAction::StopSharing, TerminalScreenEvent::StopSharing));
-        let only = format!(
-            "Only the terminal ({})",
-            shortcut::label(crate::keys::ONLY_PICTURE.shown())
-        );
         div()
             .flex_none()
             .flex()
@@ -478,7 +473,8 @@ impl TerminalScreen {
                     .child(format!("{} × {}", seen.size[0], seen.size[1]))
             }))
             .child(
-                IconButton::new("terminal-alone", Icon::Enlarge, only)
+                IconButton::new("terminal-alone", Icon::FullScreen, "Only the terminal")
+                    .shortcut(crate::keys::ONLY_PICTURE.shown())
                     .build(&t)
                     .on_click(cx.listener(|this, _, window, cx| {
                         // This button goes; the terminal keeps the keys.
@@ -487,7 +483,9 @@ impl TerminalScreen {
                     })),
             )
             .child(
-                icon_button("terminal-back", Icon::Shrink, "Back to the call (Esc)", &t)
+                IconButton::new("terminal-back", Icon::Shrink, "Back to the call")
+                    .shortcut(crate::keys::CLOSE.shown())
+                    .build(&t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalScreenEvent::Back))),
             )
             .children(away.into_iter().chain(stop).map(|(action, event)| {

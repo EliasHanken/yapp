@@ -297,6 +297,10 @@ pub struct Shell {
     pub(crate) stage_look: crate::stage::Standing,
     /// The menu of a share's or a terminal's tile, small or large.
     pub(crate) tile_menu: crate::stage::TileMenu,
+    /// What lies on a large picture (`watch_and_talk/over_picture.rs`).
+    pub(crate) over_picture: crate::watch_and_talk::over_picture::OverPicture,
+    /// What the sign that you share opens (`one_sign.rs`).
+    pub(crate) sign_menu: crate::one_sign::SignMenu,
     /// The presses on what fills the main area.
     pub(crate) large_press: crate::watch_and_talk::Presses,
     /// Where the bars at the top of the main area ended when last drawn.
@@ -482,7 +486,7 @@ pub struct Shell {
     /// Messages and calls for you while you aren't looking (see `notifications.rs`);
     /// `None` when this run shows none.
     pub(crate) notifications: Option<crate::notifications::Notices>,
-    /// Your screen share, as the "You're sharing" bar follows it (see `share.rs`).
+    /// Your screen share, as the sign that you share follows it (see `share.rs`).
     pub(crate) your_share: crate::share::YourShare,
     /// The newest picture of each share you watch (see `share_video.rs`).
     pub(crate) share_videos: crate::share_video::Videos,
@@ -729,6 +733,8 @@ impl Shell {
             aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
+            over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
+            sign_menu: crate::ui::menu::ContextMenu::new(cx),
             large_press: Default::default(),
             bars_end: Rc::default(),
             ring_clock: Default::default(),
@@ -3505,6 +3511,7 @@ impl Render for Shell {
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
         self.settle_watching(window);
+        self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
         self.keep_open_what_you_write_in(window, cx);
@@ -3646,8 +3653,14 @@ impl Render for Shell {
                 }),
             )
             // Any input in the window means someone's here (for going idle on its own).
-            .on_mouse_move(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
-            .capture_key_down(cx.listener(|this, _, _, _| this.idle.touch(Instant::now())))
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                this.idle.touch(Instant::now());
+                this.stirred(true, cx);
+            }))
+            .capture_key_down(cx.listener(|this, _, _, cx| {
+                this.idle.touch(Instant::now());
+                this.stirred(false, cx);
+            }))
             .size_full()
             .relative()
             .flex()
@@ -3672,14 +3685,18 @@ impl Render for Shell {
                 let panel_tabs = self.render_panel_tabs(window, cx);
                 let catch_up = self.render_catch_up(cx);
                 let ended_unseen = self.render_ended_unseen(cx);
-                let sharing_bar = self.render_sharing_bar(cx);
-                let your_terminal = self.render_your_terminal(window, cx);
+                self.settle_sign_menu(window, cx);
+                // Alone, the picture has a sign of its own (`full_screen.rs`).
+                let sign = (!self.picture_alone()).then(|| self.render_your_sign(cx));
+                let share_note = self.render_share_note(cx);
+                let terminal_question = self.render_terminal_question(window, cx);
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
-                let bars = (your_terminal.into_iter())
+                let bars = (terminal_question.into_iter())
                     .chain(ended_unseen)
-                    .chain(sharing_bar)
+                    .chain(sign.flatten())
+                    .chain(share_note)
                     .chain(camera_note)
                     .chain(effect_note)
                     .chain(listening_line)

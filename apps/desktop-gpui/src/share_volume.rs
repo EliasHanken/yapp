@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::stage::{MenuOf, TileId};
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{MenuSlider, Scale};
+use crate::ui::menu::{MenuSlider, Opener, Scale};
 
 /// Its usual is where it begins ([`ShareVolume::default`]).
 const SCALE: Scale = Scale {
@@ -56,6 +56,9 @@ impl Shell {
     ) -> AnyElement {
         let volume = self.client.share_volume(user);
         let says = format!("{} % for you", volume.percent());
+        let by_it = self.tile_menu.opener() == Some(Opener::Button);
+        let menu = by_it.then(|| self.brings(TileId::Share(user))).flatten();
+        let menu = menu.and_then(|tile| self.render_tile_menu(&tile, cx));
         let button = IconButton::new("share-volume", glyph(volume), "Sound of this share");
         div()
             .relative()
@@ -72,6 +75,7 @@ impl Shell {
                         cx.notify();
                     })),
             )
+            .children(menu)
             .into_any_element()
     }
 }

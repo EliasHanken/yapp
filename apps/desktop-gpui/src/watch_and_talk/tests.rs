@@ -121,7 +121,7 @@ fn one_key_leaves_the_picture_alone_and_escape_brings_the_rest_back(cx: &mut Tes
     let tree = a11y_tree::tree(o.cx);
     assert!(!tree.has("Region", "The call"));
     assert!(!tree.has("List", "Channels"), "nor the sidebar");
-    assert!(tree.has("Button", "Show everything (Esc)"));
+    assert!(tree.has("Button", "Show everything"));
     o.cx.simulate_keystrokes("escape");
     assert!(a11y_tree::tree(o.cx).has("List", "Channels"));
     assert!(o.shell(|s, _, _| s.watching_large()), "still large");
@@ -139,6 +139,134 @@ fn the_message_box_has_the_keys_again_when_the_chat_is_back(cx: &mut TestAppCont
     o.cx.simulate_input("Back");
     let typed = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(typed, "Back");
+}
+
+/// Ada's screen alone in the window, while you share a window of Films and a terminal; and
+/// what hears whether your share is told to stop.
+fn alone_and_sharing(
+    cx: &mut TestAppContext,
+) -> (Opened<'_>, yapp_client_core::call::PretendShareSound) {
+    use yapp_client_core::call::{ShareStarted, ShareTarget, SoundOf, YourTerminal};
+    let mut o = watching(cx, 1200.0);
+    let asked = o.shell(|s, _, cx| {
+        let started = ShareStarted {
+            sound: Some(SoundOf::App(Some("Films".into()))),
+            ..ShareStarted::default()
+        };
+        s.client.pretend_sharing(ShareTarget::SystemPicker, started);
+        s.client
+            .pretend_your_terminal(YourTerminal::On { watchers: vec![] });
+        s.on_event(Some(yapp_client_core::ClientEvent::ShareChanged), cx);
+        s.client.pretend_share_sound()
+    });
+    o.cx.simulate_keystrokes("cmd-shift-f");
+    o.cx.run_until_parked();
+    (o, asked)
+}
+
+fn rests(o: &mut Opened<'_>, seconds: u64) {
+    for _ in 0..seconds {
+        o.cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        o.cx.run_until_parked();
+    }
+}
+
+fn points_at(o: &mut Opened<'_>, at: Point<Pixels>) {
+    o.cx.simulate_mouse_move(at, None, Modifiers::none());
+    o.cx.run_until_parked();
+}
+
+const BAR: &str = "full-screen-bar";
+
+#[gpui::test]
+fn the_bar_of_a_picture_alone_goes_and_comes_and_the_sign_stays(cx: &mut TestAppContext) {
+    let (mut o, mut asked) = alone_and_sharing(cx);
+    assert!(shows(&mut o, BAR), "at first");
+    assert!(!shows(&mut o, "sharing-bar"), "the picture fills it all");
+    let middle = o.cx.debug_bounds("large-picture").expect("large");
+    assert_eq!(middle.size, size(px(1200.0), px(800.0)));
+    rests(&mut o, 5);
+    assert!(!shows(&mut o, BAR), "gone, so nothing unseen is pressed");
+    assert!(shows(&mut o, "small-sign") && shows(&mut o, "your-microphone"));
+
+    points_at(&mut o, middle.center());
+    assert!(shows(&mut o, BAR), "the mouse brings it");
+    rests(&mut o, 2);
+    points_at(&mut o, middle.origin);
+    rests(&mut o, 2);
+    assert!(shows(&mut o, BAR), "while it moves");
+    let bar = o.cx.debug_bounds(BAR).expect("the bar");
+    points_at(&mut o, bar.center());
+    rests(&mut o, 9);
+    assert!(shows(&mut o, BAR), "with the pointer on it");
+
+    let stop = o.cx.debug_bounds("full-screen-stop").expect("one press");
+    o.cx.simulate_click(stop.center(), Modifiers::none());
+    assert!(asked.was_stopped());
+    points_at(&mut o, middle.origin);
+    rests(&mut o, 5);
+    assert!(!shows(&mut o, BAR));
+
+    o.cx.simulate_keystrokes("escape");
+    o.cx.run_until_parked();
+    assert!(shows(&mut o, "sharing-bar"), "the line again");
+}
+
+#[gpui::test]
+fn tab_brings_the_bar_and_goes_through_it(cx: &mut TestAppContext) {
+    let (mut o, mut asked) = alone_and_sharing(cx);
+    rests(&mut o, 5);
+    assert!(!shows(&mut o, BAR));
+    o.press("tab");
+    assert!(shows(&mut o, BAR));
+    o.press("space");
+    let muted = o.until(|s| s.client.voice_choice().self_mute);
+    assert!(muted, "on your microphone first");
+    // It goes with the keys on it, and they are free for the next.
+    rests(&mut o, 5);
+    assert!(!shows(&mut o, BAR));
+    o.press("tab");
+    assert!(shows(&mut o, BAR));
+    o.tab_to("Stop all");
+    o.press("enter");
+    assert!(asked.was_stopped());
+    o.tab_to("Show everything");
+    o.press("enter");
+    assert!(!o.shell(|s, _, _| s.picture_alone()));
+    o.cx.run_until_parked();
+    o.cx.simulate_input("Back");
+    let typed = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(typed, "Back", "the message box had them before");
+}
+
+/// In one order, so each is where it was in the last call.
+#[gpui::test]
+fn the_bar_has_its_buttons_in_one_order(cx: &mut TestAppContext) {
+    let (o, _asked) = alone_and_sharing(cx);
+    let buttons = [
+        "full-screen-voice-0",
+        "share-volume",
+        "full-screen-sound",
+        "full-screen-stop",
+        "everything-back",
+    ];
+    let at = buttons.map(|name| o.cx.debug_bounds(name).expect(name));
+    assert!(at.is_sorted_by(|a, b| a.right() < b.left()), "{at:?}");
+}
+
+/// A large picture has no line of its own above it: its name and its buttons lie on it.
+#[gpui::test]
+fn name_and_buttons_lie_on_a_large_picture(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let picture = o.cx.debug_bounds("large-picture").expect("large");
+    for what in ["large-name", "large-buttons"] {
+        let on_it = o.cx.debug_bounds(what).expect(what);
+        assert!(picture.contains(&on_it.origin) && picture.contains(&on_it.bottom_right()));
+    }
+    o.tab_to("Only the picture");
+    o.press("enter");
+    assert!(o.shell(|s, _, _| s.picture_alone()));
 }
 
 /// Alone with the picture, without the call's buttons: what your microphone does still
@@ -252,7 +380,7 @@ fn the_picture_alone_comes_back_after_a_restart(cx: &mut TestAppContext) {
                 .pretend_server_restarted(others.chain([you]).collect());
             cx.notify();
         });
-        let alone = a11y_tree::tree(o.cx).has("Button", "Show everything (Esc)");
+        let alone = a11y_tree::tree(o.cx).has("Button", "Show everything");
         assert_eq!(alone, !back.is_empty());
     }
 }
@@ -273,12 +401,14 @@ fn the_picture_is_always_larger_than_the_chat() {
 /// The buttons at the top of the window: of what you share and what ended, and of a picture
 /// that is large with the rest around it.
 const BARS: [&str; 4] = [
-    "sharing-sound",
-    "sharing-stop",
-    "terminal-stop",
     "camera-note-close",
+    "sharing-sound",
+    "sharing-info",
+    "sharing-stop",
 ];
 const LARGE: [&str; 3] = ["only-picture", "share-shrink", "share-close"];
+/// Alone, the picture has these in its bar at the bottom.
+const ALONE: [&str; 3] = ["full-screen-sound", "full-screen-stop", "everything-back"];
 
 /// Nothing that floats lies on a button at the top: with your share, your terminal and a
 /// note about your camera all at once and none, the picture alone and not, in a window of
@@ -311,6 +441,9 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
             s.on_event(Some(ClientEvent::ShareChanged), cx);
             s.enlarged_share = ada;
             s.only_picture = alone;
+            if alone {
+                s.bring_bar(cx);
+            }
             s.client.pretend_rings(vec![IncomingCall {
                 channel: ChannelId::new(),
                 from: ada.expect("whose it is"),
@@ -325,14 +458,22 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
             o.cx.run_until_parked();
             assert_eq!(o.shell(|s, _, _| s.picture_alone()), alone, "{width} wide");
             let mut at = |name| Some((name, o.cx.debug_bounds(name)?));
-            let way_back = alone.then_some("everything-back");
-            let floating: Vec<_> = (way_back.into_iter().chain(["ring-card", "toast"]))
+            let corner = alone.then_some("picture-corner");
+            let floating: Vec<_> = (corner.into_iter().chain(["ring-card", "toast"]))
                 .filter_map(&mut at)
                 .collect();
             assert_eq!(floating.len(), 2 + usize::from(alone), "{floating:?}");
-            let bars = BARS.iter().filter(|_| yours);
-            let large = LARGE.iter().filter(|_| !alone);
-            let expected: Vec<_> = bars.chain(large).copied().collect();
+            let bars = match (yours, alone) {
+                (true, true) => &BARS[..1],
+                (true, false) => &BARS[..],
+                (false, _) => &[],
+            };
+            let on_it = match (yours, alone) {
+                (_, false) => &LARGE[..],
+                (true, true) => &ALONE[..],
+                (false, true) => &ALONE[2..],
+            };
+            let expected: Vec<_> = bars.iter().chain(on_it).copied().collect();
             let under: Vec<_> = expected.iter().copied().filter_map(&mut at).collect();
             assert_eq!(under.len(), expected.len(), "{under:?} of {expected:?}");
             // Where there is no room for all of it, what must be free is what ends a share.
@@ -351,7 +492,7 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
             }
             if alone {
                 let covered = floating[0].1.intersects(&floating[1].1);
-                assert!(!covered, "the way back stays in sight, {width} wide");
+                assert!(!covered, "what you send stays in sight, {width} wide");
             }
         }
     }
