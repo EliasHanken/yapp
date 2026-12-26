@@ -62,10 +62,10 @@ fn typed(o: &mut Opened<'_>) -> String {
     o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
 }
 
-/// The channel follows its newest message, and the thread's is in sight: closing the thread
-/// goes back to where it was opened, as it does further up.
+/// The channel follows its newest message: closing the thread, you type on in the message box.
+/// On the summary, letters would go nowhere and Space open the thread again.
 #[gpui::test]
-fn a_closed_thread_gives_the_keys_back_to_its_summary(cx: &mut TestAppContext) {
+fn after_a_thread_you_type_on_in_the_message_box(cx: &mut TestAppContext) {
     for width in [1400.0, 760.0] {
         let mut o = channel(cx, true, true);
         o.bring_to_front();
@@ -78,15 +78,14 @@ fn a_closed_thread_gives_the_keys_back_to_its_summary(cx: &mut TestAppContext) {
         o.cx.run_until_parked();
         o.cx.simulate_keystrokes("escape");
         o.cx.run_until_parked();
-        let (closed, on_it, follows) = o.shell(|s, window, _| {
+        o.cx.simulate_input("See you there");
+        o.cx.run_until_parked();
+        assert_eq!(typed(&mut o), "See you there", "at {width}");
+        let (closed, follows) = o.shell(|s, _, _| {
             let list = &s.list.as_ref().expect("open").state;
-            let on_it = s.thread_return.focus.is_focused(window);
-            (s.thread.is_none(), on_it, list.is_following_tail())
+            (s.thread.is_none(), list.is_following_tail())
         });
-        assert!(
-            closed && on_it && follows,
-            "{closed} {on_it} {follows} at {width}"
-        );
+        assert!(closed && follows, "{closed} {follows} at {width}");
     }
 }
 
