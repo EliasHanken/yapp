@@ -373,6 +373,9 @@ mod shell_tests;
 mod asked_tests;
 
 #[cfg(test)]
+mod left_edits_tests;
+
+#[cfg(test)]
 mod reached_tests;
 
 #[cfg(test)]

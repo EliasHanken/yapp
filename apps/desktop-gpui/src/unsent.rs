@@ -49,6 +49,16 @@ impl Piece {
     }
 }
 
+/// How `text` begins, on one line.
+pub(crate) fn excerpt(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut excerpt: String = words.chars().take(EXCERPT_CHARS).collect();
+    if excerpt.len() < words.len() {
+        excerpt.push('…');
+    }
+    excerpt
+}
+
 /// What a notice says: `why` a channel went, if there's a reason to, and what you hadn't
 /// sent in those you weren't looking at. `None` for neither.
 pub(crate) fn notice(why: Option<String>, left: &[LeftBehind]) -> Option<String> {
@@ -62,11 +72,8 @@ pub(crate) fn notice(why: Option<String>, left: &[LeftBehind]) -> Option<String>
     let Some(first) = left.first() else {
         return Some(went);
     };
-    let words = (first.text.split_whitespace())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut excerpt: String = words.chars().take(EXCERPT_CHARS).collect();
-    if excerpt.len() < words.len() || left.len() > 1 {
+    let mut excerpt = excerpt(&first.text);
+    if left.len() > 1 && !excerpt.ends_with('…') {
         excerpt.push('…');
     }
     Some(format!("{went}. You hadn't sent: “{excerpt}”"))
