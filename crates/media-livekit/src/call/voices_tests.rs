@@ -225,6 +225,7 @@ pub(super) fn controls(deafened: bool) -> CallControls {
         deafened,
         noise_suppression: NoiseSuppression::Off,
         even_voices: false,
+        quieter_shares: false,
     }
 }
 

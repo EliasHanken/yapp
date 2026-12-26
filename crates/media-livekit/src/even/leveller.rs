@@ -52,22 +52,36 @@ impl Leveller {
     }
 
     /// One 10 ms frame at `rate`, in place, its `channels` interleaved. Off, the frame
-    /// stays exactly as it came (once eased out), and nothing is learned from it.
-    pub(super) fn process(&mut self, on: bool, rate: u32, channels: usize, samples: &mut [i16]) {
+    /// stays exactly as it came (once eased out), and nothing is learned from it. Returns
+    /// how loud the voice in it is as it came, in dBFS, if there's one: on, or if asked to
+    /// `listen`.
+    pub(super) fn process(
+        &mut self,
+        on: bool,
+        listen: bool,
+        rate: u32,
+        channels: usize,
+        samples: &mut [i16],
+    ) -> Option<f32> {
         if channels == 0 || samples.len() < STEPS * channels {
-            return;
+            return None;
         }
-        if on && let Some(level) = self.hearing.hear(rate, channels, samples) {
+        let voice = match on || listen {
+            true => self.hearing.hear(rate, channels, samples),
+            false => None,
+        };
+        if on && let Some(level) = voice {
             self.learn(level);
         }
         let from = self.playing_db;
         let to = if on { self.gain_db } else { 0.0 };
         self.playing_db = from + (to - from).clamp(-EASE, EASE);
         if from == 0.0 && self.playing_db == 0.0 && self.turn.is_idle() {
-            return;
+            return voice;
         }
         let to = gain(self.playing_db);
         self.turn.turn(gain(from), to, channels, samples);
+        voice
     }
 
     /// A frame of their voice was this loud, in dBFS.

@@ -7,6 +7,7 @@ use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
 
+use super::QUIETER;
 use crate::a11y_tree::tree;
 use crate::shell_fixture::{Opened, open, workspace};
 
@@ -66,8 +67,8 @@ fn button_says(o: &mut Opened<'_>) -> String {
     tree(o.cx).labelled(BUTTON).description.clone().unwrap()
 }
 
-/// The keys to the share's slider: the last row, under Mute for me and their volume.
-const TO_THE_SLIDER: &str = "end";
+/// The keys to the share's slider: over Quieter while people talk, the last row.
+const TO_THE_SLIDER: &str = "end up";
 
 #[gpui::test]
 fn a_right_click_on_a_share_you_watch_sets_how_loud_it_is_and_leaves_their_voice(
@@ -102,6 +103,38 @@ fn the_menu_key_on_its_tile_has_it_too(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes(TO_THE_SLIDER);
     o.cx.simulate_keystrokes("right");
     assert_eq!(volume(&mut o, ada), ShareVolume::new(75));
+}
+
+/// Whether the menu has Quieter while people talk, and if it's ticked.
+fn quieter(o: &mut Opened<'_>) -> Option<String> {
+    let tree = tree(o.cx);
+    let mut its = tree
+        .nodes
+        .iter()
+        .filter(|n| n.label.as_deref() == Some(QUIETER));
+    its.next()?.toggled.clone()
+}
+
+#[gpui::test]
+fn quieter_while_people_talk_is_ticked_in_its_menu_until_you_turn_it_off(cx: &mut TestAppContext) {
+    let (mut o, ada) = watching(cx);
+    let tile = o.cx.debug_bounds("share-tile").expect("their share");
+    for (was, key) in [(true, "enter"), (false, "enter"), (true, "escape")] {
+        (o.cx).simulate_mouse_down(tile.center(), MouseButton::Right, Modifiers::none());
+        o.cx.run_until_parked();
+        let ticked = if was { "True" } else { "False" };
+        assert_eq!(quieter(&mut o).as_deref(), Some(ticked));
+        assert_eq!(o.shell(|s, _, _| s.client.quieter_shares()), was);
+        o.cx.simulate_keystrokes("end");
+        o.cx.simulate_keystrokes(key);
+        o.cx.run_until_parked();
+        assert_eq!(quieter(&mut o), None, "closed");
+    }
+    assert_eq!(
+        volume(&mut o, ada),
+        ShareVolume::default(),
+        "as loud as before"
+    );
 }
 
 #[gpui::test]
@@ -140,6 +173,7 @@ fn a_share_you_dont_watch_has_no_volume_to_set(cx: &mut TestAppContext) {
     let tree = tree(o.cx);
     assert_eq!(tree.with_role("Slider").len(), 1, "their voice's");
     assert_eq!(slider(&mut o), None);
+    assert_eq!(quieter(&mut o), None);
 }
 
 /// With all that may stand beside it: three digits, and the way back to the usual.

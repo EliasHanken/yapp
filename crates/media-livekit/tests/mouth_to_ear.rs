@@ -402,6 +402,7 @@ async fn run(rooms: &Rooms, preset: NoiseSuppression, network: &'static str) -> 
         deafened: true,
         noise_suppression: preset,
         even_voices: true,
+        quieter_shares: true,
     };
     let started = Instant::now();
     let connected = engine
@@ -624,6 +625,7 @@ async fn join_once(rooms: &Rooms) -> Timeline {
         deafened: true,
         noise_suppression: NoiseSuppression::Off,
         even_voices: true,
+        quieter_shares: true,
     };
 
     let join = Instant::now();

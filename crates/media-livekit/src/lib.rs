@@ -99,6 +99,7 @@ mod noise;
 mod own_volumes;
 mod packets;
 mod playout;
+mod quieter;
 mod receiving;
 mod reception;
 mod rights;

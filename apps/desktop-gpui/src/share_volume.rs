@@ -14,7 +14,10 @@ use crate::icons::Icon;
 use crate::person_menu::{MenuPlace, PersonAction};
 use crate::shell::Shell;
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{MenuSlider, Scale, ShowMenu};
+use crate::ui::menu::{MenuItem, MenuSlider, Scale, ShowMenu};
+
+/// Whether it steps back while someone talks: in its menu, and in Settings › Voice.
+pub(crate) const QUIETER: &str = "Quieter while people talk";
 
 /// Its usual is where it begins ([`ShareVolume::default`]).
 const SCALE: Scale = Scale {
@@ -33,6 +36,20 @@ pub(crate) fn slider(volume: ShareVolume) -> MenuSlider<PersonAction> {
         percent,
         |percent| PersonAction::ShareVolume(ShareVolume::new(percent)),
     )
+}
+
+/// The rows of someone's share you watch: how loud it is for you, and whether every share
+/// gets `quieter` while people talk.
+pub(crate) fn actions(volume: ShareVolume, quieter: bool) -> [PersonAction; 2] {
+    [
+        PersonAction::ShareVolume(volume),
+        PersonAction::QuieterShares(!quieter),
+    ]
+}
+
+/// [`QUIETER`], ticked if choosing it would turn it off.
+pub(crate) fn quieter_item(turn_on: bool) -> MenuItem<PersonAction> {
+    MenuItem::new(PersonAction::QuieterShares(turn_on), QUIETER).checked(!turn_on)
 }
 
 fn glyph(volume: ShareVolume) -> Icon {

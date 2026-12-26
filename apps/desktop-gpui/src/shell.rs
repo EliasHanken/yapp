@@ -295,8 +295,12 @@ pub struct Shell {
     pub(crate) aside: crate::aside::Asides,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
-    /// The menu of your own share's tile while you've hidden it.
-    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
+    /// The menu of your own share, however it's shown.
+    pub(crate) your_share_menu: crate::ui::menu::ContextMenu<crate::watching::YourLook>,
+    /// The presses on what fills the main area.
+    pub(crate) large_press: crate::watch_and_talk::Presses,
+    /// Where the bars at the top of the main area ended when last drawn.
+    pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -723,7 +727,9 @@ impl Shell {
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
-            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
+            your_share_menu: crate::ui::menu::ContextMenu::new(cx),
+            large_press: Default::default(),
+            bars_end: Rc::default(),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -1214,12 +1220,13 @@ impl Shell {
             }
             // Signs beside people in voice and their menu read it while rendering.
             Some(ClientEvent::PersonVolumesChanged) => {}
-            // Settings' Voice page reads the devices, noise suppression and whether voices
-            // are evened out while rendering: redraw it if open.
+            // Settings' Voice page reads the devices, noise suppression, and whether voices
+            // are evened out and shares get quieter, while rendering: redraw it if open.
             Some(
                 ClientEvent::AudioDevicesChanged
                 | ClientEvent::NoiseSuppressionChanged
-                | ClientEvent::EvenVoicesChanged,
+                | ClientEvent::EvenVoicesChanged
+                | ClientEvent::QuieterSharesChanged,
             ) => self.redraw_modal(cx),
             // The room's row reads it while rendering; Settings lists them.
             Some(ClientEvent::RoomBellsChanged) => {
@@ -3593,6 +3600,11 @@ impl Render for Shell {
                     this.toggle_only_picture(cx)
                 },
             ))
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                if !this.large_share_keyed(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(cx.listener(
                 |this, _: &crate::voice_message::RecordVoiceMessage, window, cx| {
@@ -3664,6 +3676,13 @@ impl Render for Shell {
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
+                let bars = (your_terminal.into_iter())
+                    .chain(ended_unseen)
+                    .chain(sharing_bar)
+                    .chain(camera_note)
+                    .chain(effect_note)
+                    .chain(listening_line)
+                    .collect();
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
@@ -3678,7 +3697,7 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
-                self.settle_hidden_share_menu(window, cx);
+                self.settle_your_share_menu(window, cx);
                 self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
@@ -3785,12 +3804,7 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .children(your_terminal)
-                            .children(ended_unseen)
-                            .children(sharing_bar)
-                            .children(camera_note)
-                            .children(effect_note)
-                            .children(listening_line)
+                            .child(self.render_bars(bars, cx))
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
@@ -3816,11 +3830,16 @@ impl Render for Shell {
                                         .children(self.render_back_bar(cx))
                                         .child(gone)
                                 } else if let Some(large) = enlarged {
-                                    d.children((!alone).then_some(header))
+                                    let d = d
+                                        .children((!alone).then_some(header))
                                         .children(banner)
-                                        .children(catch_up)
-                                        .child(large)
-                                        .children(under_picture)
+                                        .children(catch_up);
+                                    match alone {
+                                        true => {
+                                            d.child(self.render_picture_alone(large, under_picture))
+                                        }
+                                        false => d.child(large).children(under_picture),
+                                    }
                                 } else {
                                     d.child(header)
                                         .children(panel_tabs)

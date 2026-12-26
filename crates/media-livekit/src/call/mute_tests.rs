@@ -162,6 +162,7 @@ impl Spoken {
             deafened: false,
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
+            quieter_shares: false,
         });
     }
 
