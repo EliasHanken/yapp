@@ -325,11 +325,19 @@ impl LiveKitCall {
         let unheard = unheard::Looking::new(room.clone(), events.clone());
         let claimer = yapp_client_core::spawning::spawn({
             let (room, share_sounds) = (room.clone(), share_sounds.clone());
-            let for_you = for_you.clone();
+            let (own_volumes, for_you) = (own_volumes.clone(), for_you.clone());
+            let shares = share_sounds.clone();
+            let asides = for_you.clone();
             let is_wanted = move |by: &RemoteParticipant, track: &RemoteTrackPublication| {
                 always_heard(track) || for_you.wants(track, by) || share_sounds.wants(track, by)
             };
-            keep_claimed(move || wanted(&room, &is_wanted), silenced)
+            let sounds = move || {
+                own_volumes.open_again(&room);
+                shares.open_again(&room);
+                asides.open_again(&room);
+                wanted(&room, &is_wanted)
+            };
+            keep_claimed(sounds, silenced)
         });
         let camera = cameras.map(|cameras| CameraSender::new(cameras, events_for_share));
         // Who comes or goes from here on, `follow` hears.

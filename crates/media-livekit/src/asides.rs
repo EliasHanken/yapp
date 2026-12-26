@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use livekit::prelude::*;
 
+use crate::arriving::open_again;
 use crate::even::is_voice;
 
 /// What the second microphone track is called.
@@ -51,6 +52,20 @@ impl ForYou {
         }
     }
 
+    /// What's meant for you is received, whatever closed it ([`open_again`]).
+    /// Not while that changes: the next look isn't far.
+    pub(crate) fn open_again(&self, room: &Room) {
+        let Ok(now) = self.0.try_lock() else {
+            return;
+        };
+        for person in room.remote_participants().values() {
+            if now.contains(person.identity().as_str()) {
+                let tracks = person.track_publications().into_values();
+                open_again(tracks.filter(is_aside));
+            }
+        }
+    }
+
     pub(crate) fn wants(
         &self,
         publication: &RemoteTrackPublication,
@@ -68,11 +83,9 @@ fn hear(publication: &RemoteTrackPublication, hears: bool) {
     if publication.is_desired() == hears {
         return;
     }
-    let track = publication.track();
-    // First: what isn't wanted isn't opened again ([`crate::arriving`]).
-    publication.set_subscribed(hears);
-    if !hears && let Some(RemoteTrack::Audio(track)) = track {
+    if !hears && let Some(RemoteTrack::Audio(track)) = publication.track() {
         // At once: until the media server has heard of it, more of it comes.
         track.disable();
     }
+    publication.set_subscribed(hears);
 }

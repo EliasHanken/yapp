@@ -15,7 +15,7 @@ use super::reconnect_tests::{T, Turn, livekit, pass, turn};
 use super::voices_tests::{controls, someone, tone_from};
 use super::*;
 use crate::arriving::silent_once_gone;
-use crate::arriving::witness::{Frame, Witness, unsaid};
+use crate::arriving::witness::{Frame, Witness};
 use crate::{Headless, Pace};
 
 /// A voice is known by its tone.
@@ -214,10 +214,7 @@ async fn what_is_heard_comes_under_the_name_of_who_said_it() {
     let hear = move |who: &str, samples: &[i16]| {
         if loudest(samples) > 100 {
             let tone = [ADA, BO].into_iter().find(|hz| mostly(*hz, samples));
-            names
-                .lock()
-                .unwrap()
-                .push((who.to_owned(), tone, samples.len()));
+            names.lock().unwrap().push((who.to_owned(), tone));
         }
     };
     let Some(three) = Three::in_a_call(Some(Arc::new(hear))).await else {
@@ -238,7 +235,7 @@ async fn what_is_heard_comes_under_the_name_of_who_said_it() {
             let heard = heard.lock().unwrap();
             heard
                 .iter()
-                .filter(|(_, heard, _)| *heard == Some(tone))
+                .filter(|(_, heard)| *heard == Some(tone))
                 .count()
         };
         let began = Instant::now();
@@ -247,7 +244,7 @@ async fn what_is_heard_comes_under_the_name_of_who_said_it() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // A last word of who goes may still come, under their own name.
-        for (name, tone, len) in heard.lock().unwrap().iter() {
+        for (name, tone) in heard.lock().unwrap().iter() {
             if let Some(tone) = tone {
                 assert_eq!(*name, who(*tone), "under another's name");
             }
@@ -319,20 +316,16 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
     happens(&ada_came).await;
     let hers = three.played.over(Box::new(Untouched));
     adas.rtc_track().set_playout_processor(hers);
-    // The SDK does this before it says so.
+    // The SDK does this before it says so, and so do we for someone muted.
     bo.disable();
     happens(&bo_went).await;
     three.ada_is_heard().await;
 
-    // One you don't want isn't opened by it, as when it's an aside that isn't for you.
-    let RoomEvent::TrackSubscribed { publication, .. } = &ada_came else {
-        unreachable!("she came");
-    };
-    unsaid(publication, false);
-    adas.disable();
-    happens(&bo_went).await;
-    let open = adas.is_enabled();
-    // The call may have asked for her again meanwhile.
-    assert!(!open || publication.is_desired(), "opened, and not wanted");
+    // Someone you mute meanwhile isn't received by that.
+    let who = three.ada.local_participant().identity();
+    let muted = PersonVolume::default().muted(true);
+    three.you.set_person_volume(who.as_str(), muted);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!adas.is_enabled(), "received, and muted");
     three.ends().await;
 }
