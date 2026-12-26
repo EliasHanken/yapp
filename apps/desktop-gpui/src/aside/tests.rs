@@ -830,12 +830,20 @@ fn holding_it_moves_nothing(cx: &mut TestAppContext) {
     let tile: &'static str = format!("tile-{me}").leak();
     let row: &'static str = format!("in-voice-{me}").leak();
     let all = ["Bo", "Eve", "Cem", "Dan"].map(|name| c.id(name));
+    // One that goes well, then all that can go wrong.
     let hold = [
-        (false, AsideWay::GettingReady),
-        (false, AsideWay::Ready),
-        (true, AsideWay::GettingReady),
-        (true, AsideWay::Open),
-        (false, AsideWay::Ready),
+        (false, AsideWay::GettingReady, None),
+        (false, AsideWay::Ready, None),
+        (true, AsideWay::GettingReady, None),
+        (true, AsideWay::Open, None),
+        (true, AsideWay::Failed, None),
+        (
+            true,
+            AsideWay::Ready,
+            Some("This device isn't in the call any more."),
+        ),
+        (false, AsideWay::Failed, None),
+        (false, AsideWay::Ready, None),
     ];
     let mut moved = Vec::new();
     for (key, chosen, deafened) in [None, Some("f8"), Some("space")]
@@ -850,12 +858,12 @@ fn holding_it_moves_nothing(cx: &mut TestAppContext) {
         });
         c.sits(lounge, seats.collect());
         let mut before = None;
-        for (held, way) in hold {
+        for (held, way, refused) in hold {
             let yours = TalkingAside {
                 to: all[..chosen].to_vec(),
                 held,
                 way,
-                refused: None,
+                refused: refused.map(str::to_owned),
             };
             c.o.shell(|s, _, cx| {
                 s.client.pretend_talking_aside(Some(yours));
@@ -876,6 +884,29 @@ fn holding_it_moves_nothing(cx: &mut TestAppContext) {
         }
     }
     assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
+/// The chip has no room for the reason: it's said once, and read out.
+#[gpui::test]
+fn why_you_cant_talk_aside_is_said_once(cx: &mut TestAppContext) {
+    let mut c = in_a_call(cx);
+    c.picks("Bo", "Talk aside to Bo");
+    let why = "This device isn't in the call any more.";
+    let refused = TalkingAside {
+        held: true,
+        refused: Some(why.to_owned()),
+        ..c.yours().expect("chosen")
+    };
+    c.o.shell(|s, _, cx| {
+        s.client.pretend_talking_aside(Some(refused));
+        s.aside_changed(cx);
+    });
+    assert_eq!(c.toast().as_deref(), Some(why));
+    c.o.shell(|s, _, cx| {
+        s.show_toast("Something else", None, cx);
+        s.aside_changed(cx);
+    });
+    assert_eq!(c.toast().as_deref(), Some("Something else"), "no news");
 }
 
 /// What ⌘K finds for `words`, about talking aside.
