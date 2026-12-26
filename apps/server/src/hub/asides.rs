@@ -13,7 +13,7 @@ use yapp_protocol::gateway::ServerFrame;
 use super::voice::Outbox;
 use super::{Hub, Inner};
 
-/// The turns ([`Hub::aside_turn`]) of the last requests that had their way on a seat. One
+/// The turns ([`Hub::request_turn`]) of the last requests that had their way on a seat. One
 /// from before changes nothing any more: it was overtaken.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AsideTurns {
@@ -116,10 +116,10 @@ impl Inner {
 }
 
 impl Hub {
-    /// A turn for asking anything about talking aside, taken as the request comes in, before
-    /// anything is read for it: of two that cross, the later one decides.
-    pub fn aside_turn(&self) -> u64 {
-        self.next_aside_turn.fetch_add(1, Ordering::Relaxed)
+    /// A turn for asking what others then see of a seat, taken as the request comes in,
+    /// before anything is read for it: of two that cross, the later one decides.
+    pub fn request_turn(&self) -> u64 {
+        self.next_turn_of_requests.fetch_add(1, Ordering::Relaxed)
     }
 
     /// `user`'s device `session`, in `channel`, talks aside to `to` from now on, in place of

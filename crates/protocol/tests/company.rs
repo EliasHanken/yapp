@@ -107,3 +107,29 @@ fn what_a_newer_server_adds_is_ignored() {
     let read = ServerFrame::decode(&text.to_string()).unwrap();
     assert_eq!(read, Some(ServerFrame::VoiceCompany(company())));
 }
+
+/// What someone listens to is theirs: it's in no log, not even by way of a whole frame.
+#[test]
+fn a_programs_name_isnt_written_out() {
+    let from = Some("Secret player".to_owned());
+    let since = time::OffsetDateTime::UNIX_EPOCH;
+    let asked = yapp_protocol::company::OnlySoundRequest { from: from.clone() };
+    let going_on = yapp_protocol::company::OnlySoundGoingOn {
+        from: from.clone(),
+        since,
+    };
+    let sound = yapp_protocol::company::OnlySoundDto {
+        user_id: yapp_domain::UserId::new(),
+        from,
+        since,
+        listeners: Vec::new(),
+    };
+    for written in [
+        format!("{asked:?}"),
+        format!("{going_on:?}"),
+        format!("{sound:?}"),
+    ] {
+        assert!(!written.contains("Secret"), "{written}");
+        assert!(written.contains("left out"), "{written}");
+    }
+}
