@@ -268,6 +268,10 @@ fn whose(event: &RoomEvent) -> Option<TrackSid> {
     }
 }
 
+fn is_wanted(came: &RoomEvent) -> bool {
+    matches!(came, RoomEvent::TrackSubscribed { publication, .. } if publication.is_desired())
+}
+
 /// The media server says by one way who left, and by another who comes, so a voice can be in
 /// the place of one that nobody has said is gone yet. The word of that comes after, and ends
 /// what's in the place by then: that must not leave the one who came silent for good.
@@ -306,7 +310,12 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
         bos.insert(place, (track, came, went));
         speaks(&three.ada, ADA).await;
         let (place, adas, ada_came) = next(true).await;
-        if let Some((bo, bo_came, bo_went)) = bos.remove(&place) {
+        // On a busy computer either may just have been given back, to be asked for anew:
+        // then it's not passed on that they came.
+        if let Some((bo, bo_came, bo_went)) = bos.remove(&place)
+            && is_wanted(&bo_came)
+            && is_wanted(&ada_came)
+        {
             break (bo, bo_came, bo_went, adas, ada_came);
         }
         falls_silent(&three.ada).await;
@@ -320,7 +329,9 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
     let mut happens = async |event: &RoomEvent| {
         say.send(event.clone()).unwrap();
         // On a busy computer she may be said to have come once more in between.
-        while whose(&heard_of.recv().await.unwrap()) != whose(event) {}
+        let passed_on = async { while whose(&heard_of.recv().await.unwrap()) != whose(event) {} };
+        let passed_on = tokio::time::timeout(T, passed_on).await;
+        passed_on.expect("it's passed on");
     };
     happens(&bo_came).await;
     happens(&ada_came).await;
