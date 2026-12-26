@@ -137,6 +137,7 @@ pub fn toast(
     let c = t.colors;
     div()
         .id("toast")
+        .debug_selector(|| "toast".into())
         .role(Role::Status)
         .aria_label(text.clone())
         .flex()

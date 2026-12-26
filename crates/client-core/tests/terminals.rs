@@ -420,6 +420,17 @@ impl World {
         .await
     }
 
+    /// Alice's own terminal is on her screen like that.
+    async fn alice_sees(&self, text: &str) -> bool {
+        let me = self.env.s.alice;
+        eventually(T, || async {
+            let first = |view: &View| view.screen().first().map(Row::text);
+            self.alice.with_terminal(me, first).flatten().as_deref() == Some(text)
+                && self.alice.terminal_watch(me) == Some(TerminalWatch::Live)
+        })
+        .await
+    }
+
     /// Alice's app says so of her terminal.
     async fn is(&self, state: YourTerminal) {
         is_for(&self.alice, state).await;
@@ -531,6 +542,43 @@ async fn a_terminal_is_seen_after_a_yes_by_whoever_watches_until_the_stop(pool: 
     assert!(left.screen().iter().all(|r| r.text().is_empty()));
     let everyone = |(_, to, _): &Sent| *to == [w.env.s.bob.to_string()];
     assert!(w.room.sent().iter().all(everyone), "to bob and nobody else");
+    w.env.stop_server().await;
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn your_own_terminal_is_shown_to_you_as_it_goes_out_until_the_stop(pool: PgPool) {
+    let mut w = World::new(pool).await;
+    let me = w.env.s.alice;
+    let mut helper = Helper::offered_to(&w.alice).await;
+    helper.hears(Tell::Welcome).await;
+    w.is(YourTerminal::Asking).await;
+    assert_eq!(w.alice.terminal_watch(me), None, "before the yes");
+
+    w.alice.share_terminal();
+    helper.hears(Tell::Share).await;
+    helper.shows("$ ls", Told::Update);
+    assert!(w.alice_sees("$ ls").await, "with nobody watching too");
+    assert_eq!(w.room.sent(), [], "and it goes to nobody for that");
+    assert!(w.alice.watched_terminals().is_empty(), "it isn't watched");
+
+    w.watched(&mut helper, "$ ls").await;
+    helper.changes("$ ls -la");
+    assert!(w.bob_sees("$ ls -la").await);
+    assert!(w.alice_sees("$ ls -la").await);
+    let screen = |c: &ClientHandle| c.with_terminal(me, |view| view.screen().to_vec());
+    assert_eq!(screen(&w.alice), screen(&w.bob), "just what he sees");
+
+    // One goes missing between her terminal and her app.
+    helper.n += 1;
+    helper.changes("$ ls -lah");
+    helper.hears(Tell::Fresh).await;
+    helper.shows("$ ls -lah", Told::Fresh);
+    assert!(w.alice_sees("$ ls -lah").await);
+
+    w.alice.stop_terminal();
+    w.is(YourTerminal::Stopped(TerminalStop::You)).await;
+    assert_eq!(w.alice.terminal_watch(me), None);
+    assert!(screen(&w.alice).is_none(), "nothing of it is kept");
     w.env.stop_server().await;
 }
 

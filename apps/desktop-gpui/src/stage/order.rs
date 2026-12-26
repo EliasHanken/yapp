@@ -2,28 +2,21 @@
 //! (shares, terminals, people, whoever is being called), and from then on whoever comes
 //! stands last, so nobody else moves. When someone goes, the gap closes.
 
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::ChannelId;
 
-/// What has a tile, known wherever it stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Stands {
-    Share(UserId),
-    Terminal(UserId),
-    /// Someone in the call, or being called: they keep their place when they pick up.
-    Person(UserId),
-}
+use super::kinds::TileId;
 
 /// The order of your call's tiles, kept while you're in it.
 #[derive(Debug, Default)]
 pub(crate) struct Order {
     call: Option<ChannelId>,
-    tiles: Vec<Stands>,
+    tiles: Vec<TileId>,
 }
 
 impl Order {
     /// The stage of `call` has `now`, in the order the call lists them. Returns them as
     /// they stand: those who were there keep their order, the others come after them.
-    pub(crate) fn follow(&mut self, call: ChannelId, now: &[Stands]) -> &[Stands] {
+    pub(crate) fn follow(&mut self, call: ChannelId, now: &[TileId]) -> &[TileId] {
         if self.call != Some(call) {
             self.call = Some(call);
             self.tiles.clear();
@@ -48,6 +41,8 @@ impl Order {
 
 #[cfg(test)]
 mod tests {
+    use yapp_domain::UserId;
+
     use super::*;
 
     #[test]
@@ -59,26 +54,26 @@ mod tests {
             UserId::new(),
         );
         let mut order = Order::default();
-        let start = [Stands::Person(ada), Stands::Person(bo)];
+        let start = [TileId::Person(ada), TileId::Person(bo)];
         assert_eq!(order.follow(call, &start), start, "as the call lists them");
         // Bo shares: the call lists shares first, but nobody moves for it.
-        let sharing = [Stands::Share(bo), Stands::Person(ada), Stands::Person(bo)];
-        let stood = [Stands::Person(ada), Stands::Person(bo), Stands::Share(bo)];
+        let sharing = [TileId::Share(bo), TileId::Person(ada), TileId::Person(bo)];
+        let stood = [TileId::Person(ada), TileId::Person(bo), TileId::Share(bo)];
         assert_eq!(order.follow(call, &sharing), stood);
         // Mira comes, and Ada goes.
-        let with_mira = [Stands::Share(bo), Stands::Person(bo), Stands::Person(mira)];
-        let closed = [Stands::Person(bo), Stands::Share(bo), Stands::Person(mira)];
+        let with_mira = [TileId::Share(bo), TileId::Person(bo), TileId::Person(mira)];
+        let closed = [TileId::Person(bo), TileId::Share(bo), TileId::Person(mira)];
         assert_eq!(order.follow(call, &with_mira), closed);
         // Someone who comes back is new.
         let back = [
-            Stands::Person(ada),
-            Stands::Person(bo),
-            Stands::Person(mira),
+            TileId::Person(ada),
+            TileId::Person(bo),
+            TileId::Person(mira),
         ];
         let last = [
-            Stands::Person(bo),
-            Stands::Person(mira),
-            Stands::Person(ada),
+            TileId::Person(bo),
+            TileId::Person(mira),
+            TileId::Person(ada),
         ];
         assert_eq!(order.follow(call, &back), last);
     }
@@ -92,13 +87,13 @@ mod tests {
             UserId::new(),
         );
         let mut order = Order::default();
-        order.follow(first, &[Stands::Person(bo)]);
-        order.follow(first, &[Stands::Person(bo), Stands::Person(ada)]);
-        let listed = [Stands::Person(ada), Stands::Person(bo)];
+        order.follow(first, &[TileId::Person(bo)]);
+        order.follow(first, &[TileId::Person(bo), TileId::Person(ada)]);
+        let listed = [TileId::Person(ada), TileId::Person(bo)];
         assert_eq!(order.follow(second, &listed), listed);
         // Leaving forgets it: the same call, joined again, starts over.
-        order.follow(first, &[Stands::Person(bo)]);
-        order.follow(first, &[Stands::Person(bo), Stands::Person(ada)]);
+        order.follow(first, &[TileId::Person(bo)]);
+        order.follow(first, &[TileId::Person(bo), TileId::Person(ada)]);
         order.keep_for(None);
         assert_eq!(order.follow(first, &listed), listed);
         order.keep_for(Some(first));

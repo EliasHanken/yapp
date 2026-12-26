@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use yapp_client_core::call::{
-    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ShareFrame, ShareStarted,
-    ShareTarget, TalkingAside, YourCamera,
+    AsideWay, CallState, CallStats, PersonStats, Picture, Reception, ShareFrame, ShareSoundState,
+    ShareStarted, ShareTarget, SoundOf, TalkingAside, YourCamera, YourTerminal,
 };
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::ping::VoicePingDto;
+use yapp_terminal::wire::{Row, Run, Update};
 
 use super::hands::Hands;
 use super::steps::MadeUpCall;
@@ -27,6 +28,8 @@ const NAMES: [&str; 24] = [
 
 /// A camera's picture, in pixels.
 const PICTURE: (u32, u32) = (640, 360);
+/// And your screen's.
+const SCREEN: (u32, u32) = (1440, 900);
 
 /// Puts you in `call` in the open channel, with the others known by name.
 pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), String> {
@@ -39,6 +42,7 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
         let before = others.iter().rev().nth(1).map(|person| person.id);
         (last, before)
     });
+    let chosen_too = chosen.clone();
     let people = others.clone();
     in_shell(hands, move |shell, _| {
         let known = shell.client.clone();
@@ -87,8 +91,22 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             .pretend_in_call(channel, seats, YourCamera::Off);
         shell.stage_folded = call.folded.then_some(channel);
         if call.share {
-            let screen = ShareTarget::Screen(1);
-            (shell.client).pretend_sharing(screen, ShareStarted::default());
+            let started = ShareStarted {
+                sound: call.sound.then(|| SoundOf::App(Some("Films".to_owned()))),
+                ..ShareStarted::default()
+            };
+            (shell.client).pretend_sharing(ShareTarget::Screen(1), started);
+            if call.sound {
+                (shell.client).pretend_share_sound_is(ShareSoundState::On);
+            }
+            shell.your_share_changed();
+        }
+        if call.terminal {
+            let watchers = chosen_too;
+            (shell.client).pretend_your_terminal(YourTerminal::On { watchers });
+            shell.client.pretend_your_screen(terminal());
+            shell.your_terminal_changed();
+            shell.terminal_screen_came(me, cx);
         }
         cx.notify();
         Some(with_camera)
@@ -104,6 +122,11 @@ pub(super) fn make_up(hands: &mut Hands<Root>, call: MadeUpCall) -> Result<(), S
             for (nth, user) in with_camera.into_iter().enumerate() {
                 client.pretend_camera_frame(user, picture(nth));
                 shell.camera_frame_came(user, cx);
+            }
+            if call.share {
+                let me = client.user_id();
+                client.pretend_share_frame(me, desktop());
+                shell.share_frame_came(me, cx);
             }
             cx.notify();
             Some(())
@@ -200,6 +223,71 @@ fn other(nth: usize) -> UserDto {
         display_name: name,
         avatar: None,
         bot: false,
+    }
+}
+
+/// What your terminal shows.
+fn terminal() -> Vec<Vec<u8>> {
+    let lines = [
+        "$ cargo test",
+        "   Compiling lantern v0.3.0",
+        "    Finished in 4.21s",
+        "",
+        "running 3 tests",
+        "test a_lamp_lights ... ok",
+        "test two_lamps_meet ... ok",
+        "test the_wind_blows_one_out ... ok",
+        "",
+        "test result: ok. 3 passed; 0 failed",
+        "$",
+    ];
+    let row = |text: &str| Row {
+        runs: vec![Run {
+            text: text.to_owned(),
+            look: Default::default(),
+        }],
+        wraps: false,
+    };
+    let screen = Update::Screen {
+        epoch: 1,
+        n: 1,
+        part: [1, 1],
+        size: [64, 16],
+        cursor: Some([lines.len() as u16 - 1, 2]),
+        lines: (0..)
+            .zip(lines)
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(nth, text)| (nth, row(text)))
+            .collect(),
+        past: Vec::new(),
+    };
+    screen.packets()
+}
+
+/// What your screen shows: hills at dusk, and a window on them.
+fn desktop() -> ShareFrame {
+    let (width, height) = SCREEN;
+    let (wide, high) = (width as f32, height as f32);
+    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+    for row in 0..height {
+        for column in 0..width {
+            let (x, y) = (column as f32 / wide, row as f32 / high);
+            let hill = |at: f32, tall: f32, waves: f32| at + tall * (x * waves + at * 9.0).sin();
+            let window = (0.52..0.93).contains(&x) && (0.16..0.66).contains(&y);
+            let (red, green, blue) = match () {
+                () if window && y < 0.21 => (58.0, 62.0, 78.0),
+                () if window => (32.0, 35.0, 46.0),
+                () if y > hill(0.82, 0.05, 7.0) => (28.0, 52.0, 58.0),
+                () if y > hill(0.66, 0.07, 5.0) => (52.0, 84.0, 92.0),
+                () => (92.0 + 150.0 * y, 104.0 + 60.0 * y, 168.0 - 40.0 * y),
+            };
+            bytes.extend([blue as u8, green as u8, red as u8, 255]);
+        }
+    }
+    ShareFrame {
+        width,
+        height,
+        picture: Picture::Bgra(Arc::new(bytes)),
     }
 }
 

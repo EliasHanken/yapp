@@ -295,8 +295,12 @@ pub struct Shell {
     pub(crate) aside: crate::aside::Asides,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
-    /// The menu of your own share's tile while you've hidden it.
-    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
+    /// The menu of a share's or a terminal's tile, small or large.
+    pub(crate) tile_menu: crate::stage::TileMenu,
+    /// The presses on what fills the main area.
+    pub(crate) large_press: crate::watch_and_talk::Presses,
+    /// Where the bars at the top of the main area ended when last drawn.
+    pub(crate) bars_end: Rc<Cell<gpui::Pixels>>,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -497,7 +501,7 @@ pub struct Shell {
     /// Terminals shared in your call, yours among them (see `terminals.rs`).
     pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
-    pub(crate) keys_before_enlarged: Option<FocusHandle>,
+    pub(crate) keys_before_enlarged: Option<crate::escape::KeysBefore>,
     /// Something large is alone in the window, and whether it has the chat beside it
     /// (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
@@ -655,6 +659,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
@@ -723,7 +728,9 @@ impl Shell {
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
-            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
+            tile_menu: crate::ui::menu::ContextMenu::new(cx),
+            large_press: Default::default(),
+            bars_end: Rc::default(),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -832,7 +839,7 @@ impl Shell {
             camera_videos: Default::default(),
             pop_outs: crate::pop_out::PopOuts::new(cx),
             enlarged_camera: None,
-            terminals: Default::default(),
+            terminals,
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
@@ -3594,6 +3601,12 @@ impl Render for Shell {
                     this.toggle_only_picture(cx)
                 },
             ))
+            // The keys are on nothing just after something was made large, or with that alone.
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                if !this.large_menu_keyed(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(cx.listener(
                 |this, _: &crate::voice_message::RecordVoiceMessage, window, cx| {
@@ -3665,6 +3678,13 @@ impl Render for Shell {
                 let camera_note = self.render_camera_note(cx);
                 let effect_note = self.render_camera_effect_note(cx);
                 let listening_line = self.render_listening_line(cx);
+                let bars = (your_terminal.into_iter())
+                    .chain(ended_unseen)
+                    .chain(sharing_bar)
+                    .chain(camera_note)
+                    .chain(effect_note)
+                    .chain(listening_line)
+                    .collect();
                 self.catch_up_share_videos(cx);
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
@@ -3679,7 +3699,7 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
-                self.settle_hidden_share_menu(window, cx);
+                self.settle_tile_menu(window, cx);
                 self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
@@ -3786,12 +3806,7 @@ impl Render for Shell {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .children(your_terminal)
-                            .children(ended_unseen)
-                            .children(sharing_bar)
-                            .children(camera_note)
-                            .children(effect_note)
-                            .children(listening_line)
+                            .child(self.render_bars(bars, cx))
                             .map(|d| {
                                 if let Some(page) = self.activity_page() {
                                     d.children(banner).child(page.clone())
@@ -3817,11 +3832,16 @@ impl Render for Shell {
                                         .children(self.render_back_bar(cx))
                                         .child(gone)
                                 } else if let Some(large) = enlarged {
-                                    d.children((!alone).then_some(header))
+                                    let d = d
+                                        .children((!alone).then_some(header))
                                         .children(banner)
-                                        .children(catch_up)
-                                        .child(large)
-                                        .children(under_picture)
+                                        .children(catch_up);
+                                    match alone {
+                                        true => {
+                                            d.child(self.render_picture_alone(large, under_picture))
+                                        }
+                                        false => d.child(large).children(under_picture),
+                                    }
                                 } else {
                                     d.child(header)
                                         .children(panel_tabs)

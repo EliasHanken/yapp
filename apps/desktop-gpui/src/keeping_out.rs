@@ -105,8 +105,7 @@ impl Shell {
             MenuPlace::Window
             | MenuPlace::Author(..)
             | MenuPlace::ThreadAuthor
-            | MenuPlace::Stage(_)
-            | MenuPlace::Share(_) => self.channel,
+            | MenuPlace::Stage(_) => self.channel,
             MenuPlace::VoiceList(_) => self.client.voice_channel_of(user),
             MenuPlace::Conversation(_) => None,
         }?;

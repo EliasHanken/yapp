@@ -32,6 +32,7 @@ use crate::person_volume;
 use crate::pop_out::place_menu;
 use crate::running::actions_for;
 use crate::share_volume;
+use crate::stage::{TileAction, item as tile_item};
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
@@ -88,6 +89,8 @@ pub enum PersonAction {
     QuieterShares(bool),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
+    /// What a tile offers, whatever is on it: their camera larger, or back.
+    Tile(TileAction),
     /// Their tile of your call into a small window over other apps, or back.
     PopOut,
     PutBack,
@@ -296,7 +299,9 @@ pub fn person_menu(
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
-            PersonAction::ShareVolume(volume) => menu.slider(share_volume::slider(volume)),
+            PersonAction::ShareVolume(volume) => {
+                menu.slider(share_volume::slider(volume, PersonAction::ShareVolume))
+            }
             _ => menu.item(item(action, user, places)),
         };
     }
@@ -330,7 +335,10 @@ fn group(action: PersonAction) -> Group {
         | PersonAction::Join(_)
         | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
-        PersonAction::PopOut | PersonAction::PutBack | PersonAction::GoToTile => Group::Tile,
+        PersonAction::Tile(_)
+        | PersonAction::PopOut
+        | PersonAction::PutBack
+        | PersonAction::GoToTile => Group::Tile,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
@@ -348,6 +356,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
+        PersonAction::Tile(tile) => return tile_item(tile, action),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
         PersonAction::PutBack => place_menu::PUT_BACK,
         PersonAction::GoToTile => place_menu::GO_TO,
@@ -391,7 +400,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
         PersonAction::ShareVolume(_) => (Icon::Voice, "Their share's sound"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
-        PersonAction::QuieterShares(on) => return share_volume::quieter_item(on),
+        PersonAction::QuieterShares(on) => return share_volume::quieter_item(on, action),
         PersonAction::Voice(action) => {
             return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);
         }

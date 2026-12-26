@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use time::OffsetDateTime;
 use yapp_client_core::{Inbox, InboxAbout, InboxKey, InboxRow};
 
 use super::words::Words;
@@ -60,7 +61,7 @@ impl Listed {
     fn new(row: &InboxRow, group: Group) -> Self {
         Listed {
             new: group != Group::Seen,
-            words: Words::of(row),
+            words: Words::of(row, OffsetDateTime::now_utc()),
             row: row.clone(),
         }
     }
@@ -103,12 +104,13 @@ impl Board {
         self.rows.get(&key)?.as_ref()
     }
 
-    /// The time has passed for what an event's row says.
-    pub(super) fn reword_events(&mut self) {
-        for listed in self.rows.values_mut().flatten() {
-            if matches!(listed.row.about, InboxAbout::Event { .. }) {
-                listed.words = Words::of(&listed.row);
-            }
+    /// The row `key` is drawn at `now`. What an event's says goes by the time, and it may
+    /// have been listed long before.
+    pub(super) fn drawn(&mut self, key: InboxKey, now: OffsetDateTime) {
+        if let Some(Some(listed)) = self.rows.get_mut(&key)
+            && matches!(listed.row.about, InboxAbout::Event { .. })
+        {
+            listed.words = Words::of(&listed.row, now);
         }
     }
 

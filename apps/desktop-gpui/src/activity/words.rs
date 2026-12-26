@@ -51,8 +51,9 @@ pub(super) struct Words {
 }
 
 impl Words {
-    pub(super) fn of(row: &InboxRow) -> Words {
-        let (face, title, text) = about(&row.about);
+    /// What `row` says at `now`.
+    pub(super) fn of(row: &InboxRow, now: OffsetDateTime) -> Words {
+        let (face, title, text) = about(&row.about, now);
         let in_thread = match &row.about {
             InboxAbout::Message(item) => only_in_thread(&item.message),
             InboxAbout::Reminder { reminder, .. } => only_in_thread(&reminder.message),
@@ -93,10 +94,10 @@ impl Words {
     }
 }
 
-fn about(about: &InboxAbout) -> (Face, String, String) {
+fn about(about: &InboxAbout, now: OffsetDateTime) -> (Face, String, String) {
     let person = |user: &UserDto| Face::Person(user.clone());
     match about {
-        InboxAbout::Message(item) if item.event_at.is_some() => event_news(item),
+        InboxAbout::Message(item) if item.event_at.is_some() => event_news(item, now),
         InboxAbout::Message(item) => {
             let m = &item.message;
             let who = shown_name(&m.author);
@@ -112,7 +113,7 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
             (Face::Icon(Icon::Pending), "Reminder due".into(), text)
         }
         InboxAbout::Event { event, .. } => {
-            let (now, tz) = (OffsetDateTime::now_utc(), TimeZone::system());
+            let tz = TimeZone::system();
             let when = (event.dates.first())
                 .map(|date| event_words::when(date, event.minutes, now, &tz))
                 .unwrap_or_default();
@@ -179,8 +180,8 @@ fn about(about: &InboxAbout) -> (Face, String, String) {
 
 /// News of an event you had answered: which one, and what became of it.
 /// Nobody's face: it's the event's news, not its maker's words.
-fn event_news(item: &InboxItemDto) -> (Face, String, String) {
-    let (now, tz) = (OffsetDateTime::now_utc(), TimeZone::system());
+fn event_news(item: &InboxItemDto, now: OffsetDateTime) -> (Face, String, String) {
+    let tz = TimeZone::system();
     let at = (item.event_at).map_or_else(String::new, |at| event_words::moment(at, now, &tz));
     let event = item.message.event.as_deref();
     let name = event.map_or("An event", |e| e.name.as_str());

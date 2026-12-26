@@ -1,11 +1,12 @@
 //! Terminals shared in your call (`terminal.v1`,
 //! docs/plans/2026-12-22-terminal-sharing.md): you share one that `yapp-term` runs in
-//! ([`sharing`]), and watch others' ([`watching`]). The server says who shares and who
+//! ([`sharing`]) and see it as they do ([`yours`]), and watch others' ([`watching`]). The server says who shares and who
 //! watches; what is on a terminal goes through the call's media server only, from the
 //! sharer's app to those the server lists.
 
 mod sharing;
 mod watching;
+mod yours;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -139,14 +140,24 @@ impl ClientHandle {
         self.shared.calls.terminals.watching.users()
     }
 
-    /// How watching `user`'s terminal goes; `None` if you don't.
+    /// How watching `user`'s terminal goes; `None` if you don't. Your own is there for you
+    /// all the while it's shared.
     pub fn terminal_watch(&self, user: UserId) -> Option<TerminalWatch> {
-        self.shared.calls.terminals.watching.state(user)
+        let terminals = &self.shared.calls.terminals;
+        match user == self.shared.user.id {
+            true => terminals.sharing.watch(),
+            false => terminals.watching.state(user),
+        }
     }
 
-    /// Reads the screen of `user`'s terminal, which you watch, as it is now.
+    /// Reads the screen of `user`'s terminal, which you watch, as it is now; or of your own,
+    /// just as those who watch it have it.
     pub fn with_terminal<R>(&self, user: UserId, read: impl FnOnce(&View) -> R) -> Option<R> {
-        self.shared.calls.terminals.watching.read(user, read)
+        let terminals = &self.shared.calls.terminals;
+        match user == self.shared.user.id {
+            true => terminals.sharing.read(read),
+            false => terminals.watching.read(user, read),
+        }
     }
 
     /// Whether a terminal of yours could be shared in your call now: the call is up, the
@@ -207,6 +218,15 @@ impl ClientHandle {
     #[cfg(feature = "testing")]
     pub fn pretend_terminal(&self, user: UserId, packets: Vec<Vec<u8>>) {
         watching::pretend(&self.shared, user, packets);
+    }
+
+    /// Pretend that these `packets` left for those who watch your terminal, which is shared
+    /// ([`Self::pretend_your_terminal`]), for an app's tests.
+    #[cfg(feature = "testing")]
+    pub fn pretend_your_screen(&self, packets: Vec<Vec<u8>>) {
+        for packet in packets {
+            sharing::seen(&self.shared, &packet);
+        }
     }
 
     /// Pretend that sharing your terminal got this far, for an app's tests.
