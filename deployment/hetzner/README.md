@@ -28,6 +28,7 @@ end.
 | `Caddyfile`, `Caddyfile.updates`, `systemd/caddy-yapp.conf` | TLS, security headers, request size limits; logs without credentials or query strings, and without invite paths | `/etc/caddy/` |
 | `livekit.yaml`, `systemd/livekit.service` | LiveKit on its documented ports, TURN off, no secrets in the file | `/etc/livekit/`, `/etc/systemd/system/` |
 | `systemd/yapp-bots.service`, `systemd/yapp-bots.conf`, `box/setup-bots.sh` | YAPP's official bots beside the server: a user of their own that reaches the server on this machine and nothing else, and the folder their key goes in | `/etc/systemd/system/`, `/etc/tmpfiles.d/` |
+| `box/games-word.py`, `box/setup-games.sh`, `systemd/yapp-games-word.*` | The word every app reads about web games: in which web views the walls held, and what is turned off (below, "Games: on and off") | On the server, hourly as `yapp-games`; by hand as root |
 | `systemd/yapp-server.service` | The YAPP server on 127.0.0.1:7171 behind Caddy, sandboxed, blind to the backup's credentials | `/etc/systemd/system/` |
 | `box/deploy.sh`, `box/rollback.sh` | Deploy a CI-built release (SHA-256 checked, unpacked as root's, backup first); go back | On the server |
 | `box/backup-nightly.sh`, `box/borg-env.sh`, `box/borg.sh`, `systemd/yapp-backup.*` | A nightly Borg archive (database and uploads) on a Storage Box, as the `yapp-backup` user, with an append-only key | On the server |
@@ -396,6 +397,23 @@ database. The team's data must go in **before** that, while the database is stil
   unit. Until then the server runs as before, without them, and Settings › Apps says it
   isn't running YAPP's bots. To turn them off, put `YAPP_NO_OFFICIAL_BOTS=1` in `yapp.env` and restart
   the server. Logs: `journalctl -u yapp-bots`.
+- **Games: on and off.** To turn web games off for one system, in the apps people already
+  have:
+
+  ```sh
+  ssh ops@yapp-1 sudo /opt/yapp/current/deployment/hetzner/box/games-word.py off windows
+  ```
+
+  or `off macos`. It says what apps read from then on, and fails loudly if that isn't "off".
+  Apps ask every three hours, so all that run have heard it by then. A game that is open stays open.
+  An app that can't reach us keeps games for up to a week on Windows. On a Mac it keeps them until it has
+  heard "off" (ADR-0021). It stays off, whatever the attack runs say, until `… games-word.py auto windows`.
+  Without it, Windows follows the runs by itself: every hour
+  `yapp-games-word.timer` asks GitHub how they went. `… games-word.py show` prints the
+  word, and `journalctl -u yapp-games-word` says why something didn't come. If a run failed
+  through a mistake of its own, now mended, `… games-word.py explained <run's number>` leaves it out;
+  write in ADR-0021's plan why. A server set up before this gets its place once: `sudo
+  /opt/yapp/current/deployment/hetzner/box/setup-games.sh`, and the Caddyfile (next point).
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo
   /opt/yapp/current/deployment/hetzner/box/set-names.sh site.conf`, with the `site.conf`
   from step 5. It keeps every name being served and restarts Caddy, so apps reconnect.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Ask every hour how the attack runs on the game window went
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
