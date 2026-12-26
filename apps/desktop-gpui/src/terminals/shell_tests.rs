@@ -542,7 +542,7 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
     call.app
         .shell(move |s, window, cx| s.open_terminal(mira, window, cx));
     let button = "Only the terminal";
-    call.app.tab_to(&button);
+    call.app.tab_to(button);
     call.app.press("enter");
     let tree = call.tree();
     assert!(!tree.has("Region", "The call") && !tree.has("List", "Channels"));
