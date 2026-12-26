@@ -404,14 +404,15 @@ database. The team's data must go in **before** that, while the database is stil
   ssh ops@yapp-1 sudo /opt/yapp/current/deployment/hetzner/box/games-word.py off windows
   ```
 
-  or `off macos`. It says what apps read from then on, and fails loudly if that isn't "off".
+  or `off macos`. It says what apps read from then on, and fails loudly if one of our addresses doesn't say "off".
   Apps ask every three hours, so all that run have heard it by then. A game that is open stays open.
   An app that can't reach us keeps games for up to a week on Windows. On a Mac it keeps them until it has
   heard "off" (ADR-0021). It stays off, whatever the attack runs say, until `… games-word.py auto windows`.
   Without it, Windows follows the runs by itself: every hour
   `yapp-games-word.timer` asks GitHub how they went. `… games-word.py show` prints the
-  word, and `journalctl -u yapp-games-word` says why something didn't come. If a run failed
-  through a mistake of its own, now mended, `… games-word.py explained <run's number>` leaves it out;
+  word, and `journalctl -u yapp-games-word` says why something didn't come. A run that lacks a result counts as not
+  clean too, and the journal names it. If one failed through a mistake of its own, now mended, or GitHub broke it off,
+  `… games-word.py explained <number>` leaves it out, with the number from the journal or from the run's address;
   write in ADR-0021's plan why. A server set up before this gets its place once: `sudo
   /opt/yapp/current/deployment/hetzner/box/setup-games.sh`, and the Caddyfile (next point).
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo
