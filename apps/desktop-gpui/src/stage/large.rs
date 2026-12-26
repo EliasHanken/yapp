@@ -3,9 +3,11 @@
 //! makes that one large instead. Where there's no room for a strip, their faces stand
 //! beside the call's buttons.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    Role, Size, StatefulInteractiveElement as _, Styled as _, Window, container_query, div,
+    Point, Role, Size, StatefulInteractiveElement as _, Styled as _, Window, container_query, div,
     prelude::FluentBuilder as _, px, size,
 };
 
@@ -73,6 +75,19 @@ impl Strip {
         })
     }
 
+    /// Which of `count` tiles are in sight in `room`, scrolled by `scrolled`.
+    fn in_sight(self, room: Size<Pixels>, scrolled: Point<Pixels>, count: usize) -> Range<usize> {
+        let tile = self.tile();
+        let (each, long, past) = match self {
+            Strip::Beside(_) => (tile.height, room.height, scrolled.y),
+            Strip::Under(_) => (tile.width, room.width, scrolled.x),
+        };
+        let nth = |at: f32| ((at - AROUND) / (each + GAP)).max(0.0);
+        let past = -f32::from(past);
+        let end = nth(past + f32::from(long)).ceil() as usize;
+        (nth(past) as usize).min(count)..end.min(count)
+    }
+
     fn tile(self) -> TileSize {
         match self {
             Strip::Beside(tile) | Strip::Under(tile) => tile,
@@ -104,7 +119,7 @@ impl Shell {
     ) -> Option<AnyElement> {
         let large = self.large_tile()?;
         if self.picture_alone() {
-            self.stage_look.strip = false;
+            self.stage_look.strip = None;
             return Some(self.render_large_picture(large, cx));
         }
         let channel = self.channel?;
@@ -141,7 +156,16 @@ impl Shell {
         let strip =
             others.and_then(|others| Some((Strip::in_room(for_tiles, others.len())?, others)));
         let shown = strip.is_some();
-        if std::mem::replace(&mut self.stage_look.strip, shown) != shown {
+        let along = strip.map(|(strip, others)| {
+            let scrolled = self.stage_look.strip_scroll.offset();
+            let seen = others[strip.in_sight(for_tiles, scrolled, others.len())].iter();
+            let person = |tile: &OnStage| match tile.id() {
+                TileId::Person(user) => Some(user),
+                TileId::Share(_) | TileId::Terminal(_) => None,
+            };
+            seen.filter_map(person).collect::<Vec<_>>()
+        });
+        if std::mem::replace(&mut self.stage_look.strip, along.clone()) != along {
             self.follow_cameras(window);
             self.follow_your_preview(window);
         }

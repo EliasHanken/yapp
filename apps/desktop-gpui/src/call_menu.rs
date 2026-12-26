@@ -256,9 +256,13 @@ impl Shell {
                 Waiting::Fold => act(Act::Fold, Icon::FoldCall, "Fold the call away"),
                 Waiting::ChatPlaces => {
                     let rows = |place| Choice::Do(Act::Chat(place));
-                    MenuItem::new(Choice::ChatPlaces, "Chat")
-                        .icon(Icon::Message)
-                        .submenu(self.chat_places(Menu::new("call-chat", "Chat"), rows))
+                    let unread = self.unread_while_away();
+                    let item = MenuItem::new(Choice::ChatPlaces, "Chat").icon(Icon::Message);
+                    let item = match unread {
+                        Some(n) => item.detail(format!("{n} unread")),
+                        None => item,
+                    };
+                    item.submenu(self.chat_places(Menu::new("call-chat", "Chat"), rows))
                 }
                 Waiting::Microphones => choices(
                     Button::Microphone,

@@ -27,7 +27,7 @@
 //! Frames travel as a share's do ([`super::share`]): the newest waits for the UI, and
 //! [`crate::ClientEvent::CameraFrame`] says one is there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yapp_domain::UserId;
 use yapp_protocol::http::VoiceStateDto;
@@ -158,6 +158,8 @@ pub struct SelfView {
 pub struct TileSizes {
     all: TileSize,
     own: HashMap<UserId, TileSize>,
+    /// Whose tiles aren't scrolled out of sight, where some are.
+    in_sight: Option<HashSet<UserId>>,
 }
 
 impl TileSizes {
@@ -166,6 +168,7 @@ impl TileSizes {
         TileSizes {
             all: size,
             own: HashMap::new(),
+            in_sight: None,
         }
     }
 
@@ -174,6 +177,18 @@ impl TileSizes {
     pub fn with(mut self, user: UserId, size: TileSize) -> Self {
         self.own.insert(user, size);
         self
+    }
+
+    /// Of the tiles, only those of `users` are in sight: they come first where there are
+    /// more cameras than can be received.
+    #[must_use]
+    pub fn seeing(mut self, users: impl IntoIterator<Item = UserId>) -> Self {
+        self.in_sight = Some(users.into_iter().collect());
+        self
+    }
+
+    fn sees(&self, user: UserId) -> bool {
+        (self.in_sight.as_ref()).is_none_or(|users| users.contains(&user))
     }
 
     fn of(&self, user: UserId) -> TileSize {
@@ -275,10 +290,12 @@ pub(crate) fn to_receive(
     let enlarged = large.map(|(user, _)| user);
     // Before the tiles, whoever speaks: it's what you look at.
     picked.extend(enlarged.filter(|user| on.contains(user) && !picked.contains(user)));
-    if tiles.is_some() {
+    if let Some(tiles) = &tiles {
         let speakers = recent_speakers.iter().copied().filter(|u| on.contains(u));
         let in_tiles = |user: &UserId| !apart.contains_key(user);
-        for user in speakers.chain(on.iter().copied()).filter(in_tiles) {
+        let all = speakers.chain(on.iter().copied()).filter(in_tiles);
+        let (seen, unseen): (Vec<_>, Vec<_>) = all.partition(|user| tiles.sees(*user));
+        for user in seen.into_iter().chain(unseen) {
             if picked.len() == MAX_CAMERAS {
                 break;
             }
@@ -602,6 +619,20 @@ mod tests {
         assert_eq!((got[&people[11]], got[&people[10]]), (TILE, TILE));
         assert!(got.contains_key(&people[6]), "then in the room's order");
         assert!(!got.contains_key(&people[7]), "the rest show their avatar");
+    }
+
+    #[test]
+    fn a_tile_you_see_comes_before_one_scrolled_out_of_sight() {
+        let (me, people, seats) = cameras(12);
+        let seen = [people[9], people[10], people[11]];
+        let tiles = TileSizes::all(TILE).seeing(seen);
+        let view = CameraView::EnlargedBeside(people[8], BIG, tiles);
+        // Someone out of sight speaks.
+        let got = to_receive(&seats, me, view, &none(), &[people[0]], |_| false);
+        assert_eq!(got.len(), MAX_CAMERAS, "the rest are there when you scroll");
+        for user in seen.iter().chain([&people[8], &people[0]]) {
+            assert!(got.contains_key(user));
+        }
     }
 
     #[test]

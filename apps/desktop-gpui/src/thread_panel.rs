@@ -151,14 +151,13 @@ impl ThreadPanel {
 
 impl Shell {
     /// How wide the open thread is beside the chat, if there's room for both.
-    pub(crate) fn thread_beside_the_chat(&self, window: &Window) -> Option<f32> {
-        beside_the_chat(self.room_beside_the_sidebar(window))
+    pub(crate) fn thread_beside_the_chat(&self) -> Option<f32> {
+        beside_the_chat(self.room_beside_the_sidebar())
     }
 
-    /// Whether the open thread is in the chat's place, by the room there was at the last
-    /// draw.
+    /// Whether the open thread is in the chat's place.
     pub(crate) fn thread_covers_the_chat(&self) -> bool {
-        self.thread.is_some() && !self.call_fills() && !self.room_for_both
+        self.thread.is_some() && !self.call_fills() && self.thread_beside_the_chat().is_none()
     }
 
     /// Open the thread under `root` (a message in the open channel) with the replies
@@ -173,6 +172,7 @@ impl Shell {
             return;
         };
         self.leave_panel(cx);
+        self.end_picture_alone();
         if self
             .thread
             .as_ref()
@@ -314,7 +314,7 @@ impl Shell {
             && row.thread_root.is_none()
         {
             self.open_thread(&row, window, cx);
-            self.reveal_reply(reply);
+            self.reveal_reply(reply, cx);
             return;
         }
         let client = self.client.clone();
@@ -331,7 +331,7 @@ impl Shell {
                 match (s.client.message(root), result) {
                     (Ok(Some(row)), _) => {
                         s.open_thread(&row, window, cx);
-                        s.reveal_reply(reply);
+                        s.reveal_reply(reply, cx);
                     }
                     (_, Ok(Err(e))) => s.show_failure(Some("Couldn't open the thread"), &e, cx),
                     _ => s.show_problem("Couldn't open the thread."),
@@ -343,7 +343,7 @@ impl Shell {
     }
 
     /// Show the open thread's `reply`: now if it's held here, else once it's fetched.
-    fn reveal_reply(&mut self, reply: Reply) {
+    fn reveal_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let row = self.held_row(reply);
         // The root is above the replies, not one of them (#230).
         let Some(panel) = self
@@ -355,7 +355,7 @@ impl Shell {
         };
         let held = row.filter(|&id| matches!(panel.list.view.position_of(id), Ok(Some(_))));
         match held {
-            Some(local_id) => self.reveal_row(local_id),
+            Some(local_id) => self.reveal_row(local_id, cx),
             None => panel.reveal = Some(reply),
         }
     }
@@ -476,7 +476,7 @@ impl Shell {
                 let reveal = panel.reveal.take();
                 this.refresh_thread_list();
                 if let Some(local_id) = reveal.and_then(|r| this.held_row(r)) {
-                    this.reveal_row(local_id);
+                    this.reveal_row(local_id, cx);
                 }
                 cx.notify();
             });

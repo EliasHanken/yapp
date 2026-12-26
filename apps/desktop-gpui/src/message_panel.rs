@@ -356,10 +356,9 @@ impl Shell {
     ) {
         // A panel may be over the messages.
         self.leave_panel(cx);
-        self.bring_chat_back(cx);
         self.catching_up.opened_for_one();
         match target {
-            Target::Local(local_id) => self.reveal_row(local_id),
+            Target::Local(local_id) => self.reveal_row(local_id, cx),
             Target::Remote { message, seq } => self.reveal_remote(channel, message, seq, cx),
             Target::InThread { root, reply } => {
                 self.open_thread_at(channel, root, reply, window, cx)

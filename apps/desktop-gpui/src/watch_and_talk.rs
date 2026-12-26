@@ -154,13 +154,12 @@ impl Shell {
                 || self.opened_terminal_here().is_some())
     }
 
-    /// Before drawing: where the chat is, whether it has room beside a thread, and no picture
-    /// alone once there is none, so the next one opens with everything around it. While it isn't known who shares, the picture may be back
-    /// in a moment, alone again.
+    /// Before drawing: how big the window is, and no picture alone once there is none, so the
+    /// next one opens with everything around it. While it isn't known who shares, the picture
+    /// may be back in a moment, alone again.
     pub(crate) fn settle_watching(&mut self, window: &Window) {
-        self.room_for_both = self.thread_beside_the_chat(window).is_some();
+        self.window_is = window.viewport_size().map(f32::from);
         self.only_picture &= self.watching_large() || !self.client.voice_complete();
-        self.chat_now = self.chat_by_the_call(window);
     }
 
     /// Whether only what's watched is shown.
@@ -169,10 +168,10 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// How wide the window is without the workspaces and the sidebar.
-    pub(crate) fn room_beside_the_sidebar(&self, window: &Window) -> f32 {
+    /// How wide the window is without the workspaces and the sidebar, as of the last draw.
+    pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
         let layout = self.theme.layout;
-        f32::from(window.viewport_size().width) - layout.rail_width - layout.sidebar_width
+        self.window_is.width - layout.rail_width - layout.sidebar_width
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
@@ -180,10 +179,17 @@ impl Shell {
     pub(crate) fn toggle_only_picture(&mut self, cx: &mut Context<Self>) {
         self.only_picture = self.watching_large() && !self.only_picture;
         self.large_press = Default::default();
-        if self.only_picture {
-            self.bring_bar(cx);
+        match self.only_picture {
+            true => self.bring_bar(cx),
+            false => self.mark_seen_if_watching(cx),
         }
         cx.notify();
+    }
+
+    /// The rest is there again too, for something in it.
+    pub(crate) fn end_picture_alone(&mut self) {
+        self.only_picture = false;
+        self.large_press = Default::default();
     }
 
     /// Escape on something large: first the rest comes back, then the picture shrinks.

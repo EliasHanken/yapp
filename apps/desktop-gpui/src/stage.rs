@@ -117,8 +117,11 @@ pub(crate) struct Standing {
     /// Where you want the chat of your call, once you've chosen (`chat_place.rs`); kept on
     /// this computer too.
     pub(crate) chat: Option<ChatPlace>,
-    /// The others' tiles are drawn along something large (`stage/large.rs`).
-    strip: bool,
+    /// Something in the chat is wanted though a call has its room: it's there for now.
+    pub(crate) chat_asked_for: bool,
+    /// The others' tiles are drawn along something large (`stage/large.rs`), and these
+    /// people's aren't scrolled out of sight there.
+    strip: Option<Vec<UserId>>,
     /// How far that strip is scrolled.
     strip_scroll: ScrollHandle,
     /// How many columns the tiles stood in last, which stay at a border.
@@ -140,7 +143,8 @@ impl Standing {
         Standing {
             share,
             chat,
-            strip: false,
+            chat_asked_for: false,
+            strip: None,
             strip_scroll: ScrollHandle::new(),
             columns: None,
             order: Order::default(),
@@ -152,7 +156,12 @@ impl Standing {
 
     /// Whether the others' tiles are drawn along something large.
     pub(crate) fn has_strip(&self) -> bool {
-        self.strip
+        self.strip.is_some()
+    }
+
+    /// Whose tiles are in sight there; `None` where there are none.
+    pub(crate) fn seen_along(&self) -> Option<&[UserId]> {
+        self.strip.as_deref()
     }
 
     /// The tiles are these now.
@@ -314,7 +323,7 @@ impl Shell {
         if self.fixture {
             return None;
         }
-        self.stage_look.strip = false;
+        self.stage_look.strip = None;
         let channel = self.channel?;
         let yours = self.client.voice_here();
         self.stage_look.order.keep_for(yours);

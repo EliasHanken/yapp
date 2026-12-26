@@ -98,10 +98,12 @@ impl Shell {
         let had_them = window.focused(cx);
         let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
         let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
-        if tile || self.is_open(Layer::EnlargedShare, cx) {
+        let chat = |keys| self.chat_unseen() && self.is_in_chat(keys, cx);
+        let chat = had_them.as_ref().is_some_and(chat);
+        if tile || chat || self.is_open(Layer::EnlargedShare, cx) {
             // Something enlarged covers it, or was that tile: given back when that closes
             // (`return_keys`).
-            self.keep_for_later(had_them);
+            self.keep_for_later(had_them, cx);
             window.focus(&self.focus, cx);
             return;
         }

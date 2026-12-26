@@ -320,7 +320,7 @@ impl Shell {
             Click::Open(channel) => {
                 if self.notice_place(channel).is_some() {
                     self.forget_place(channel);
-                    self.select_channel(channel, cx);
+                    self.go_and_read(channel, cx);
                 }
             }
             // Its ring card shows over whatever is open.
@@ -335,7 +335,7 @@ impl Shell {
             // the channel for a reply only in a thread (opening a thread needs a window).
             Click::Reminder { channel, message } => {
                 if self.notice_place(channel).is_some() {
-                    self.select_channel(channel, cx);
+                    self.go_and_read(channel, cx);
                     let at = self.client.reminder_on(message);
                     if let Some(seq) = at.and_then(|r| r.message.seq) {
                         self.reveal_remote(channel, message, seq, cx);
@@ -368,7 +368,7 @@ impl Shell {
             }
             Click::Event { channel, message } => {
                 if self.notice_place(channel).is_some() {
-                    self.select_channel(channel, cx);
+                    self.go_and_read(channel, cx);
                     if let Some(event) = self.coming_event(message) {
                         self.reveal_remote(channel, message, event.message_seq, cx);
                     }

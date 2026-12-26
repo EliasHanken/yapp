@@ -11,22 +11,22 @@ use crate::watch_and_talk::tests::{shows, watching};
 
 const EDGE: &str = "stage-edge";
 
-fn is(o: &mut Opened<'_>) -> Option<Chat> {
+pub(super) fn is(o: &mut Opened<'_>) -> Option<Chat> {
     o.shell(|s, _, _| s.chat_is())
 }
 
-fn put(o: &mut Opened<'_>, place: ChatPlace) {
+pub(super) fn put(o: &mut Opened<'_>, place: ChatPlace) {
     o.shell(|s, window, cx| s.place_chat(place, window, cx));
     o.cx.run_until_parked();
 }
 
-fn resize(o: &mut Opened<'_>, width: f32, height: f32) {
+pub(super) fn resize(o: &mut Opened<'_>, width: f32, height: f32) {
     o.cx.simulate_resize(size(px(width), px(height)));
     o.cx.run_until_parked();
 }
 
 /// The large picture, and then the tiles, in turn.
-fn large_and_tiles(o: &mut Opened<'_>, mut each: impl FnMut(&mut Opened<'_>)) {
+pub(super) fn large_and_tiles(o: &mut Opened<'_>, mut each: impl FnMut(&mut Opened<'_>)) {
     for large in [true, false] {
         if !large {
             o.shell(|s, _, cx| s.back_beside_the_others(cx));
@@ -143,7 +143,7 @@ fn what_is_in_the_chat_brings_it_back(cx: &mut TestAppContext) {
 
     o.shell(|s, window, cx| s.go_to_chat(window, cx));
     o.cx.run_until_parked();
-    assert_eq!(is(&mut o), Some(Chat::Below));
+    assert!(matches!(is(&mut o), Some(Chat::Beside(_))));
     o.cx.simulate_input("Here");
     let typed = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
     assert_eq!(typed, "Here");

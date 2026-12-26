@@ -219,7 +219,7 @@ impl Shell {
             Ok(Some(message)) => {
                 self.go_to_chat(window, cx);
                 self.refresh_list();
-                self.reveal_row(message.local_id);
+                self.reveal_row(message.local_id, cx);
                 cx.notify();
             }
             Ok(None) => {

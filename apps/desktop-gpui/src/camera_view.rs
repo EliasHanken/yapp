@@ -10,7 +10,7 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CameraError, CameraView, YourCamera};
+use yapp_client_core::call::{CameraError, CameraView, TileSizes, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::UserDto;
 
@@ -102,6 +102,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// `tiles`, of which those along something large may be scrolled out of sight.
+    fn those_in_sight(&self, tiles: TileSizes) -> TileSizes {
+        match self.stage_look.seen_along() {
+            Some(seen) => tiles.seeing(seen.iter().copied()),
+            None => tiles,
+        }
+    }
+
     /// Tell client-core how big others' cameras are drawn now, so the media server sends
     /// the layer that fits (none while they're off screen), and how big your own is.
     /// Nothing is on screen while the window isn't: behind others, minimised or closed.
@@ -121,7 +129,14 @@ impl Shell {
         let others = enlarged
             .filter(|user| *user != me)
             .map(|user| (user, area.0, area.1));
-        self.client.show_cameras(camera_view(tile, others, scale));
+        let view = match camera_view(tile, others, scale) {
+            CameraView::EnlargedBeside(user, size, tiles) => {
+                CameraView::EnlargedBeside(user, size, self.those_in_sight(tiles))
+            }
+            CameraView::Tiles(tiles) => CameraView::Tiles(self.those_in_sight(tiles)),
+            view => view,
+        };
+        self.client.show_cameras(view);
         let yours = match enlarged {
             Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
             Some(_) | None => tile

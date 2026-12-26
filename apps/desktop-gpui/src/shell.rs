@@ -11,8 +11,8 @@ use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
-    list, prelude::FluentBuilder, px,
+    Size, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions,
+    div, list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -153,8 +153,6 @@ pub struct SwitchWorkspace {
     pub index: usize,
 }
 
-/// Below this window width the inspector collapses.
-const INSPECTOR_MIN_WINDOW: f32 = 900.0;
 /// Where a dialog starts, from the top of the window.
 pub(crate) const MODAL_TOP: f32 = 96.0;
 /// Start loading older history when the first visible row is this close to the top.
@@ -506,13 +504,11 @@ pub struct Shell {
     pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<crate::escape::KeysBefore>,
-    /// Something large is alone in the window (`watch_and_talk.rs`), and where the chat of
-    /// the call in view was drawn last (`chat_place.rs`).
+    /// Something large is alone in the window (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
-    pub(crate) chat_now: Option<Chat>,
+    /// How big the window was at the last draw, in points.
+    pub(crate) window_is: Size<f32>,
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
-    /// The window is wide enough for the chat and a thread beside it (`thread_panel.rs`).
-    pub(crate) room_for_both: bool,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -849,9 +845,8 @@ impl Shell {
             terminals,
             keys_before_enlarged: None,
             only_picture: false,
-            chat_now: None,
+            window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
-            room_for_both: true,
             stepped_in: Default::default(),
             side_panel: Default::default(),
             call_card_folded: false,
@@ -1513,6 +1508,7 @@ impl Shell {
         }
         self.text_selection = None;
         if self.channel != Some(channel) {
+            self.stage_look.chat_asked_for = false;
             self.leave_place(cx);
         }
         if self.channel != Some(channel) {
@@ -1678,7 +1674,7 @@ impl Shell {
 
     /// Open the next (or previous) row in the sidebar with something for you: the open
     /// workspace's channels, then conversations, as listed.
-    fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(crate) fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
         let channels = self.channels_as_listed().into_iter().map(|c| {
             (
                 c.id,
@@ -1691,7 +1687,7 @@ impl Shell {
             .map(|d| (d.id, d.unread > 0 && !d.muted));
         let rows: Vec<_> = channels.chain(directs).collect();
         if let Some(next) = unread::next_unread(&rows, self.channel, forward) {
-            self.select_channel(next, cx);
+            self.go_and_read(next, cx);
         }
     }
 
@@ -2453,7 +2449,7 @@ impl Shell {
                 SearchEvent::Open { channel, message } => {
                     this.select_channel(*channel, cx);
                     match message {
-                        Some(Target::Local(id)) => this.reveal_row(*id),
+                        Some(Target::Local(id)) => this.reveal_row(*id, cx),
                         Some(Target::Remote { message, seq }) => {
                             this.reveal_remote(*channel, *message, *seq, cx)
                         }
@@ -2617,7 +2613,8 @@ impl Shell {
     }
 
     /// Scroll to the cached message `local_id` and highlight it.
-    pub(crate) fn reveal_row(&mut self, local_id: i64) {
+    pub(crate) fn reveal_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
+        self.bring_chat_back(cx);
         // In the open thread if it's a reply there, else in the channel.
         let lists = [self.thread.as_ref().map(|t| &t.list), self.list.as_ref()];
         if let Some((list, ix)) = lists
@@ -2639,11 +2636,12 @@ impl Shell {
         seq: Seq,
         cx: &mut Context<Self>,
     ) {
+        self.bring_chat_back(cx);
         // Held here: before anything is drawn, as a glimpse of the newest messages would
         // count as having seen them.
         if let Ok(Some(local_id)) = self.client.revealed(channel, message, seq) {
             self.refresh_list();
-            self.reveal_row(local_id);
+            self.reveal_row(local_id, cx);
             return cx.notify();
         }
         let client = self.client.clone();
@@ -2659,7 +2657,7 @@ impl Shell {
                 match result {
                     Ok(Ok(Revealed::Here(local_id))) => {
                         s.refresh_list();
-                        s.reveal_row(local_id);
+                        s.reveal_row(local_id, cx);
                     }
                     Ok(Ok(Revealed::TooFarBack)) => {
                         s.show_problem("That message is too far back to show here yet.")
@@ -3409,6 +3407,7 @@ impl Shell {
                                 .child(
                                     IconButton::new("open-members", Icon::Members, label)
                                         .build(&t)
+                                        .debug_selector(|| "open-members".into())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_members(window, cx)
                                         })),
@@ -3428,7 +3427,7 @@ impl Shell {
                                 })),
                         )
                     })
-                    .when(self.channel.is_some(), |d| {
+                    .when(self.channel.is_some() && self.room_for_details(), |d| {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
                                 .shortcut(crate::keys::DETAILS.shown())
@@ -3682,7 +3681,6 @@ impl Render for Shell {
                     .child(div().flex_1().min_h_0().child(error))
             }
             None => {
-                let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 // Offline, then a lockdown (or its suggestion) where you are.
                 let banner: Vec<AnyElement> =
                     crate::offline_banner::banner(&t, self.fixture, self.shown_connection())
@@ -3779,7 +3777,7 @@ impl Render for Shell {
                 );
                 // Who plays there is the chat's top line, wherever the chat is.
                 let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
-                let playing = (chat_here.then(|| self.render_game_row(window, cx))).flatten();
+                let playing = (chat_here.then(|| self.render_game_row(cx))).flatten();
                 let (chat, beside) = match chat_is {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
                         let chat = match self.open_panel() {
@@ -3887,14 +3885,12 @@ impl Render for Shell {
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         // The thread takes the details panel's place while open.
-                        let large = self.watching_large();
                         let width = match (chat_is, &self.thread) {
                             // Beside the call, a thread is no wider than the chat.
                             (Some(Chat::Beside(width)), Some(_)) => Some(width),
-                            (Some(Chat::Beside(_) | Chat::LastMessage), _) => None,
-                            (_, Some(_)) => self.thread_beside_the_chat(window),
-                            (_, None) if large => None,
-                            (_, None) => (self.left_at.details_open && wide)
+                            _ if alone => None,
+                            (_, Some(_)) => self.thread_beside_the_chat(),
+                            (_, None) => (self.left_at.details_open && self.room_for_details())
                                 .then_some(t.layout.inspector_width),
                         };
                         let open = beside.is_some() || width.is_some();
