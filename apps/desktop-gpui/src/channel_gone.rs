@@ -199,7 +199,7 @@ impl Shell {
         let cut_off = self.last_call.cut_off(|c| !known(c), now);
         let open = self.channel.filter(|c| !known(*c));
         let edit = open.and_then(|c| Some((c, self.put_writing_away(c, cx)?)));
-        let mut left = self.take_left_behind(before, edit, &known);
+        let mut left = self.take_left_behind(before, edit, &known, cx);
         // What covers it may lead straight to another channel, so then a notice says it too.
         let covered = self.covered();
         let on_page = open.filter(|_| !covered);

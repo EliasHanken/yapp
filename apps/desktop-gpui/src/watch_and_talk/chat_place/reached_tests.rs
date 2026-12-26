@@ -2,16 +2,22 @@
 //! and no key does anything in a message box nobody sees.
 
 use gpui::{Context, TestAppContext, Window};
-use yapp_client_core::cache::DirectView;
+use time::OffsetDateTime;
+use yapp_client_core::ClientHandle;
+use yapp_client_core::cache::{DirectView, MessageView};
 use yapp_client_core::call::ChatPlace;
 use yapp_domain::{ChannelId, MessageId, Seq, UserId};
-use yapp_protocol::http::MessageDto;
+use yapp_protocol::http::{
+    DirectDto, ListWorkspacesResponse, MessageDto, OpenDirectResponse, UserDto,
+};
+use yapp_protocol::reminders::ReminderDto;
 
 use super::asked_tests::{anns, arrives, has_keys, read_all, rooms};
 use super::shell_tests::{is, large_and_tiles, put, resize};
 use super::{Chat, Shell};
 use crate::a11y_tree::tree;
 use crate::composer::ComposeTarget;
+use crate::form::testing::{Asked, serve};
 use crate::notifications::rules::Click;
 use crate::search::{Reply, SearchEvent, Target};
 use crate::shell::ModalKind;
@@ -142,6 +148,161 @@ fn a_thread_makes_room_for_what_you_go_to(cx: &mut TestAppContext) {
     }
 }
 
+/// What's fetched for a jump comes after you opened a thread: you go on writing there.
+#[gpui::test]
+fn what_arrives_late_closes_no_thread(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let [lounge, _] = rooms(&mut o);
+    // Not the shell's: its jobs wait until the message is here.
+    let fetched = tokio::runtime::Builder::new_current_thread().build();
+    let fetched = fetched.expect("a runtime");
+    for (n, (place, width)) in (2..).zip([(ChatPlace::Beside, 1200.0), (ChatPlace::Below, 720.0)]) {
+        resize(&mut o, width, 800.0);
+        put(&mut o, place);
+        for (n, then_a_thread) in [(n * 2, false), (n * 2 + 1, true)] {
+            let old = message(lounge, n, &person("Ann"), "From before");
+            let id = old.id;
+            o.shell(|s, _, cx| s.reveal_remote(lounge, id, seq(n), cx));
+            if then_a_thread {
+                in_a_thread(&mut o);
+            }
+            let kept = o.cache.apply_messages(vec![old]);
+            fetched.block_on(kept).expect("kept");
+            let row = o.shell(|s, _, _| s.client.message(id).expect("read").expect("kept"));
+            let at = format!("{place:?} at {width}, a thread: {then_a_thread}");
+            assert!(o.until(|s| s.highlighted == Some(row.local_id)), "{at}");
+            assert_eq!(
+                o.shell(|s, _, _| s.thread_in_sight()),
+                then_a_thread,
+                "{at}"
+            );
+            assert_eq!(o.shell(|s, _, _| s.chat_in_sight()), !then_a_thread, "{at}");
+        }
+        o.shell(|s, window, cx| s.close_thread(window, cx));
+    }
+}
+
+/// Your reply in Ann's message's thread, which is open.
+fn your_reply(o: &mut Opened<'_>) -> MessageView {
+    let [lounge, _] = rooms(o);
+    let (root, me) = o.shell(|s, _, _| (anns(s).id, s.client.user_id()));
+    let you = UserDto {
+        id: me,
+        ..person("You")
+    };
+    let reply = MessageDto {
+        thread_root: root,
+        thread_seq: Some(seq(1)),
+        seq: None,
+        ..message(lounge, 2, &you, "Which one")
+    };
+    let id = reply.id;
+    let kept = o.cache.apply_messages(vec![reply]);
+    o.rt.block_on(kept).expect("kept");
+    in_a_thread(o);
+    o.shell(|s, _, _| s.client.message(id).expect("read").expect("kept"))
+}
+
+/// What the edit under way says, if there is one.
+fn edited(o: &mut Opened<'_>) -> Option<String> {
+    o.shell(|s, _, cx| Some(s.editing.as_ref()?.input.read(cx).text().to_owned()))
+}
+
+fn edit(o: &mut Opened<'_>, pane: ComposeTarget, row: &MessageView, to: &str) {
+    o.shell(|s, window, cx| {
+        s.start_edit(pane, row, window, cx);
+        let input = s.editing.as_ref().expect("editing").input.clone();
+        input.update(cx, |input, cx| input.set_text(to, cx));
+    });
+}
+
+/// What you changed in a message waits where it is, as a draft does.
+#[gpui::test]
+fn an_edit_waits_where_you_left_it(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let [lounge, general] = rooms(&mut o);
+    let reply = your_reply(&mut o);
+    let ways: [(&str, Goes); 3] = [
+        ("a notification", |s, channel, _, _, cx| {
+            s.notification_clicked(Click::Open(channel), cx)
+        }),
+        ("closing it", |s, _, _, window, cx| {
+            s.close_thread(window, cx)
+        }),
+        ("another channel", |s, channel, _, _, cx| {
+            let channels = &s.workspaces[0].channels;
+            let other = channels.iter().find(|c| c.id != channel).expect("two").id;
+            s.select_channel(other, cx);
+            s.select_channel(channel, cx);
+        }),
+    ];
+    for (way, go) in ways {
+        for changed in [true, false] {
+            let text = if changed { "Which branch" } else { "Which one" };
+            edit(&mut o, ComposeTarget::Thread, &reply, text);
+            o.shell(|s, window, cx| go(s, lounge, MessageId::new(), window, cx));
+            o.cx.run_until_parked();
+            assert!(!o.shell(|s, _, _| s.thread_in_sight()), "{way}");
+            assert_eq!(edited(&mut o), None, "{way}: not in the chat");
+            in_a_thread(&mut o);
+            assert!(has_keys(&mut o, ComposeTarget::Thread), "{way}");
+            let left = changed.then(|| text.to_owned());
+            assert_eq!(edited(&mut o), left, "{way}");
+            o.shell(|s, window, cx| s.cancel_edit(window, cx));
+            // Cancelled, it's gone.
+            o.shell(|s, window, cx| s.close_thread(window, cx));
+            in_a_thread(&mut o);
+            assert_eq!(edited(&mut o), None, "{way}");
+        }
+    }
+    // The chat's own, when you change channel.
+    o.shell(|s, window, cx| s.close_thread(window, cx));
+    let ann = o.shell(|s, _, _| anns(s));
+    edit(&mut o, ComposeTarget::Channel, &ann, "Try mine");
+    o.shell(|s, _, cx| s.select_channel(general, cx));
+    assert_eq!(edited(&mut o), None);
+    o.shell(|s, _, cx| s.select_channel(lounge, cx));
+    assert_eq!(edited(&mut o).as_deref(), Some("Try mine"));
+}
+
+/// While you edit something else, one that waits isn't put over it: editing its message
+/// again has it.
+#[gpui::test]
+fn an_edit_that_waits_takes_no_others_place(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let reply = your_reply(&mut o);
+    edit(&mut o, ComposeTarget::Thread, &reply, "Which branch");
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    let ann = o.shell(|s, _, _| anns(s));
+    edit(&mut o, ComposeTarget::Channel, &ann, "Try mine");
+    in_a_thread(&mut o);
+    assert_eq!(edited(&mut o).as_deref(), Some("Try mine"));
+    o.shell(|s, window, cx| s.cancel_edit(window, cx));
+    o.shell(|s, window, cx| s.start_edit(ComposeTarget::Thread, &reply, window, cx));
+    assert_eq!(edited(&mut o).as_deref(), Some("Which branch"));
+}
+
+/// Left while it's being saved, it's there to try again if that fails.
+#[gpui::test]
+fn an_edit_that_couldnt_be_saved_waits_too(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let reply = your_reply(&mut o);
+    edit(&mut o, ComposeTarget::Thread, &reply, "Which branch");
+    o.shell(|s, window, cx| {
+        s.save_edit(window, cx);
+        s.go_to_chat(window, cx);
+    });
+    o.run_jobs();
+    in_a_thread(&mut o);
+    assert_eq!(edited(&mut o).as_deref(), Some("Which branch"));
+    let (saving, error) = o.shell(|s, _, _| {
+        let edit = s.editing.as_ref().expect("editing");
+        (edit.saving, edit.error.clone())
+    });
+    assert!(!saving);
+    assert!(error.is_some_and(|e| e.starts_with("Not saved")));
+}
+
 #[gpui::test]
 fn going_from_a_thread_to_the_chat_you_write_there(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
@@ -182,8 +343,16 @@ fn a_thread_stays_where_it_hides_nothing(cx: &mut TestAppContext) {
         ..message(lounge, 2, &person("Ann"), "And then?")
     };
     let id = reply.id;
-    let kept = o.cache.apply_messages(vec![reply]);
+    let kept = o.cache.apply_messages(vec![reply.clone()]);
     o.rt.block_on(kept).expect("kept");
+    let due = OffsetDateTime::UNIX_EPOCH;
+    let reminder = ReminderDto {
+        message: reply,
+        remind_at: due,
+        only_if_no_reply: false,
+        due_since: Some(due),
+    };
+    o.shell(|s, _, _| s.client.pretend_reminders(vec![reminder]));
     in_a_thread(&mut o);
     let open = |o: &mut Opened<'_>| o.shell(|s, _, _| s.thread_in_sight());
     for alone in [false, true] {
@@ -193,9 +362,8 @@ fn a_thread_stays_where_it_hides_nothing(cx: &mut TestAppContext) {
                 let reply = Reply::Server(reply);
                 s.show_target(channel, Target::InThread { root, reply }, window, cx)
             }),
-            ("its reminder", |s, channel, _, _, cx| {
-                let root = s.thread.as_ref().map(|t| t.root);
-                s.go_and_read_in(channel, root, cx)
+            ("its reminder", |s, channel, message, _, cx| {
+                s.notification_clicked(Click::Reminder { channel, message }, cx)
             }),
         ];
         for (way, go) in ways {
@@ -221,15 +389,60 @@ fn a_thread_stays_where_it_hides_nothing(cx: &mut TestAppContext) {
     assert!(open(&mut o));
 }
 
-/// "Message" and everything else that opens a conversation shows it, also from its call.
+/// "Message" on someone asks the server for the conversation, and shows it.
+#[gpui::test]
+fn message_shows_the_conversation(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let [lounge, _] = rooms(&mut o);
+    let ann = person("Ann");
+    let direct = DirectDto {
+        id: lounge,
+        members: vec![ann.clone()],
+        latest_seq: Seq::ZERO,
+        last_read_seq: Seq::ZERO,
+        muted: false,
+        muted_until: None,
+    };
+    let answer = move |asked: Asked| {
+        let direct = direct.clone();
+        let said = if asked.method == "POST" {
+            serde_json::to_string(&OpenDirectResponse { direct })
+        } else {
+            serde_json::to_string(&ListWorkspacesResponse {
+                workspaces: Vec::new(),
+                direct: vec![direct],
+            })
+        };
+        async move { (200, said.expect("said")) }
+    };
+    let listener = o.rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+    let listener = listener.expect("a port");
+    let origin = format!("http://{}", listener.local_addr().expect("its address"));
+    o.rt.spawn(serve(listener, answer));
+    let dir = tempfile::tempdir().expect("a folder");
+    let origin = origin.parse().expect("an address");
+    let served = ClientHandle::open_offline_at(&dir.path().join("c.db"), UserId::new(), origin);
+    let served = served.expect("a client");
+    large_and_tiles(&mut o, |o| {
+        put(o, ChatPlace::Away);
+        o.shell(|s, _, cx| {
+            // Only what's asked of the server goes there.
+            let ours = std::mem::replace(&mut s.client, served.clone());
+            s.open_conversation_with(ann.id, cx);
+            s.client = ours;
+        });
+        assert!(!o.shell(|s, _, _| s.chat_in_sight()), "nothing said yet");
+        assert!(o.until(|s| s.chat_in_sight()));
+        assert_eq!(o.shell(|s, _, _| s.channel), Some(lounge));
+    });
+}
+
+/// Everything else that opens a conversation shows it too, also from its call.
 #[gpui::test]
 fn a_conversation_you_open_is_there(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
     let [lounge, _] = rooms(&mut o);
-    let ways: [(&str, Goes); 5] = [
-        ("Message", |s, channel, _, _, cx| {
-            s.show_conversation(channel, cx)
-        }),
+    let ways: [(&str, Goes); 4] = [
         ("a friend", |s, channel, _, _, cx| {
             let friend = person("Ann");
             let user: UserId = friend.id;

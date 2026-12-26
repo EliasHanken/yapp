@@ -286,6 +286,7 @@ impl Shell {
                 ));
         }
         self.restore_thread_draft(cx);
+        self.return_to_edit(timeline);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
         // Opening it reads what's held; what the fetch brings is read as it arrives.
@@ -401,7 +402,7 @@ impl Shell {
     }
 
     /// Close the thread, if one is open: keep its draft (what's typed, its files and
-    /// quote), drop an edit of one of its replies, and stop keeping it caught up.
+    /// quote) and an edit of one of its replies, and stop keeping it caught up.
     pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
         if self.thread.is_none() {
             return;
@@ -433,7 +434,7 @@ impl Shell {
             .as_ref()
             .is_some_and(|e| e.pane == ComposeTarget::Thread)
         {
-            self.editing = None;
+            self.leave_edit(cx);
         }
         // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
         // take clicks and Escape.
