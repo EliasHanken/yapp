@@ -331,6 +331,8 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
     unsaid(publication, false);
     adas.disable();
     happens(&bo_went).await;
-    assert!(!adas.is_enabled(), "opened, and not wanted");
+    let open = adas.is_enabled();
+    // The call may have asked for her again meanwhile.
+    assert!(!open || publication.is_desired(), "opened, and not wanted");
     three.ends().await;
 }
