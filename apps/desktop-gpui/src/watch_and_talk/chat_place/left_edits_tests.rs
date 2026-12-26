@@ -2,15 +2,15 @@
 //! do there throws away what you changed.
 
 use gpui::TestAppContext;
-use yapp_client_core::Appearance;
 use yapp_client_core::cache::MessageView;
+use yapp_client_core::{Appearance, ClientEvent};
 use yapp_domain::{ChannelId, MessageId};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::asked_tests::{anns, has_keys, rooms};
 use super::reached_tests::{edit, edited, in_a_thread, your_reply};
 use crate::composer::ComposeTarget;
-use crate::shell_fixture::{Opened, message, person};
+use crate::shell_fixture::{Opened, message, person, seq};
 use crate::watch_and_talk::tests::watching;
 
 /// You wrote these in the call's channel, after Ann.
@@ -211,4 +211,83 @@ fn an_edit_of_a_deleted_message_isnt_back(cx: &mut TestAppContext) {
     });
     let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
     assert_eq!(toast.as_deref(), Some("Nothing"));
+}
+
+/// Someone deletes a message while you're writing in its edit: that's said at once, and what
+/// you type on goes nowhere, not into the message box nor to the messages, whose keys pin and
+/// delete.
+#[gpui::test]
+fn an_edit_goes_at_once_with_its_message(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let [lounge, _] = rooms(&mut o);
+    let said = you_said(&mut o, &["First", "Second", "Third"]);
+    let deleted = |o: &mut Opened<'_>, sent: &MessageDto| {
+        let gone = MessageDto {
+            deleted: true,
+            body: String::new(),
+            rev: 1,
+            ..sent.clone()
+        };
+        let kept = o.cache.apply_messages(vec![gone]);
+        o.rt.block_on(kept).expect("kept");
+        o.shell(|s, _, cx| {
+            s.show_toast("Nothing", None, cx);
+            let came = ClientEvent::MessagesChanged { channel_id: lounge };
+            s.on_event(Some(came), cx);
+        });
+        let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
+        toast.expect("said")
+    };
+    let second = row(&mut o, said[1].id);
+    edit(&mut o, ComposeTarget::Channel, &second, "A better");
+    // Another's going is nothing to you.
+    assert_eq!(deleted(&mut o, &said[0]), "Nothing");
+    assert_eq!(edited(&mut o).as_deref(), Some("A better"));
+    o.cx.simulate_input(" word");
+    let toast = deleted(&mut o, &said[1]);
+    assert_eq!(edited(&mut o), None);
+    assert!(
+        toast.contains("deleted") && toast.contains("A better word"),
+        "{toast}"
+    );
+    let on_the_window = o.shell(|s, window, _| s.focus.is_focused(window));
+    assert!(on_the_window, "the keys are on nothing that takes letters");
+    o.cx.simulate_input("p");
+    let written = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
+    assert_eq!(written, "");
+    // Nothing changed, nothing lost: it only goes.
+    let third = row(&mut o, said[2].id);
+    edit(&mut o, ComposeTarget::Channel, &third, "Third");
+    assert_eq!(deleted(&mut o, &said[2]), "Nothing");
+    assert_eq!(edited(&mut o), None);
+}
+
+/// The same for a reply, which its thread tells of.
+#[gpui::test]
+fn an_edit_of_a_reply_goes_at_once_with_it(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let [lounge, _] = rooms(&mut o);
+    let reply = your_reply(&mut o);
+    edit(&mut o, ComposeTarget::Thread, &reply, "Which branch");
+    let root = reply.thread_root.expect("a reply");
+    let gone = MessageDto {
+        id: reply.id.expect("sent"),
+        deleted: true,
+        rev: 1,
+        thread_root: Some(root),
+        thread_seq: Some(seq(1)),
+        seq: None,
+        ..message(lounge, 2, &person("You"), "")
+    };
+    let kept = o.cache.apply_messages(vec![gone]);
+    o.rt.block_on(kept).expect("kept");
+    let changed = ClientEvent::ThreadChanged {
+        channel_id: lounge,
+        root,
+    };
+    o.shell(|s, _, cx| s.on_event(Some(changed), cx));
+    assert_eq!(edited(&mut o), None);
+    let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
+    assert!(toast.is_some_and(|t| t.contains("Which branch")));
 }

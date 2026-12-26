@@ -124,7 +124,7 @@ impl Shell {
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
-        let edit_box = being_edited.then(|| self.render_edit_box(cx));
+        let edit_box = being_edited.then(|| self.render_edit_box(pane, cx));
         let gif = match (being_edited, &row.gif, collapsed) {
             (true, _, _) => Some(self.render_edit_gif(row.local_id, cx)),
             (false, Some(g), false) => Some(self.render_gif(g, row.local_id, cx)),

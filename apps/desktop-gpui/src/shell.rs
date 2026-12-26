@@ -354,6 +354,8 @@ pub struct Shell {
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
+    /// The box of an edit that went with its message, until the next draw.
+    pub(crate) edit_gone: Option<FocusHandle>,
     /// Edits with changes, left with the chat or thread they're in.
     pub(crate) edits_left: Vec<Editing>,
     /// The selection bar was drawn: text was selected in a message input.
@@ -770,6 +772,7 @@ impl Shell {
             followed,
             pinned: None,
             editing: None,
+            edit_gone: None,
             edits_left: Vec::new(),
             selection_bar: false,
             trusted_hosts: Default::default(),
@@ -1046,6 +1049,14 @@ impl Shell {
         self.follow_connecting(cx);
         if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
             self.follow_aside_call(cx);
+        }
+        match &ev {
+            None => self.mind_edit_of_deleted(None, cx),
+            Some(
+                ClientEvent::MessagesChanged { channel_id }
+                | ClientEvent::ThreadChanged { channel_id, .. },
+            ) => self.mind_edit_of_deleted(Some(*channel_id), cx),
+            Some(_) => {}
         }
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
@@ -3562,9 +3573,7 @@ impl Render for Shell {
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
-        if let Some(edit) = &self.editing {
-            edit.seen.set(false);
-        }
+        self.settle_edit(window, cx);
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())

@@ -114,6 +114,10 @@ impl Render for Section {
         let drawn = (self.shell).update(cx, |shell, cx| {
             shell.close_person_menu_unless_drawn(part, window, cx);
             shell.close_row_menu_unless_drawn(part, window, cx);
+            [ComposeTarget::Channel, ComposeTarget::Thread]
+                .into_iter()
+                .filter(|pane| Part::of(*pane) == part)
+                .for_each(|pane| shell.look_for_edit(pane));
             draw(shell, window, cx)
         });
         div().size_full().flex().flex_col().children(drawn.ok())

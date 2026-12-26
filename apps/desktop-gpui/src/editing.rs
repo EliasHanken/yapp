@@ -54,8 +54,9 @@ pub struct Editing {
     /// Whether the edit box, not the composer, is where you were last typing: the
     /// composer's emoji button then writes here.
     pub typing_here: bool,
-    /// Whether any of the box was on screen in the last draw: its message may be scrolled away.
-    pub(crate) seen: Rc<Cell<bool>>,
+    /// Whether any of the box was in view when the messages round it were drawn last (it may
+    /// be scrolled away): in the chat, and in the thread, as a reply can be in both.
+    seen: Rc<[Cell<bool>; 2]>,
     _subs: [Subscription; 4],
 }
 
@@ -222,9 +223,62 @@ impl Shell {
     }
 
     /// Whether Escape may throw the edit away: nothing in it is lost, or you see it.
-    pub(crate) fn edit_may_go(&self, cx: &App) -> bool {
+    pub(crate) fn edit_may_go(&self, window: &Window, cx: &App) -> bool {
         let edit = self.editing.as_ref();
-        edit.is_none_or(|edit| edit.seen.get() || !edit.has_changes(cx))
+        edit.is_none_or(|edit| self.sees(edit, window) || !edit.has_changes(cx))
+    }
+
+    /// Whether the box of `edit` is in view: it was when its messages were drawn last, and
+    /// they're on screen now.
+    fn sees(&self, edit: &Editing, window: &Window) -> bool {
+        [ComposeTarget::Channel, ComposeTarget::Thread]
+            .into_iter()
+            .filter(|pane| edit.seen[*pane as usize].get())
+            .filter_map(|pane| self.rows_focus(pane))
+            .any(|messages| messages.is_rendered(window))
+    }
+
+    /// `pane`'s messages are being drawn anew: whether the edit is in view there is to be
+    /// seen. Not with every draw of the window, most of which only repeat them
+    /// (`sections.rs`).
+    pub(crate) fn look_for_edit(&self, pane: ComposeTarget) {
+        if let Some(edit) = &self.editing {
+            edit.seen[pane as usize].set(false);
+        }
+    }
+
+    /// Something changed in `channel`, or anywhere: the edit you have open there goes with
+    /// its message if that was deleted, saying what you had written.
+    pub(crate) fn mind_edit_of_deleted(
+        &mut self,
+        channel: Option<ChannelId>,
+        cx: &mut Context<Self>,
+    ) {
+        let there = |e: &&Editing| channel.is_none_or(|channel| channel == e.channel);
+        let Some(edit) = self.editing.as_ref().filter(there) else {
+            return;
+        };
+        let deleted = self.client.deleted_among(&[edit.message]);
+        if deleted.is_ok_and(|deleted| !deleted.is_empty()) {
+            let place = edit.place;
+            self.edit_gone = Some(edit.input.focus_handle(cx));
+            self.leave_edit(cx);
+            self.drop_edits_of_deleted(place, cx);
+            cx.notify();
+        }
+    }
+
+    /// Before drawing: the keys of an edit that went with its message are the window's, as
+    /// you may be typing still. The message box would send that, and on the messages the
+    /// letters pin and delete.
+    pub(crate) fn settle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .edit_gone
+            .take()
+            .is_some_and(|keys| keys.is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /// Mark one of the edited message's files for removal, or bring it back.
@@ -296,7 +350,11 @@ impl Shell {
     }
 
     /// The edit box that stands in for the message's text, with how to leave it.
-    pub(crate) fn render_edit_box(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_edit_box(
+        &self,
+        pane: ComposeTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(editing) = self.editing.as_ref() else {
             return div().into_any_element();
         };
@@ -336,6 +394,7 @@ impl Shell {
         let look = canvas(
             move |bounds, window, _| {
                 let shown = window.content_mask().bounds.intersects(&bounds);
+                let seen = &seen[pane as usize];
                 seen.set(seen.get() || shown);
             },
             |_, _, _, _| {},
