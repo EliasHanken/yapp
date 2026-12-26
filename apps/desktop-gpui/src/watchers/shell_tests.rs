@@ -1,7 +1,7 @@
 //! Who watches a screen, in the shell: on your own share, on someone else's before and after
 //! you open it, by pointer and by keys.
 
-use gpui::{Modifiers, TestAppContext, point, px};
+use gpui::{Modifiers, Pixels, Size, TestAppContext, point, px};
 use yapp_client_core::call::{PretendCall, ScreenShare, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
@@ -97,6 +97,52 @@ impl Call<'_> {
         self.o.run_jobs();
     }
 
+    /// The server restarted, and both others have their seats again.
+    fn restarted(&mut self, watchers: &[UserId]) {
+        self.o.shell(|s, _, _| {
+            let here = s.client.voice_here().expect("a call");
+            let seats = s.client.voice_in(here);
+            s.client.pretend_server_restarted(seats);
+        });
+        self.watched(watchers, &[]);
+    }
+
+    /// What the line that you share says to a screen reader after its name.
+    fn line(&mut self) -> Option<String> {
+        let tree = tree(self.o.cx);
+        let mut lines = tree.with_role("Region").into_iter();
+        let line = lines.find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Sharing")));
+        line.expect("the line").description.clone()
+    }
+
+    /// Whether something is called just `words`, such as a line in a menu.
+    fn says(&mut self, words: &str) -> bool {
+        let tree = tree(self.o.cx);
+        (tree.nodes.iter()).any(|n| n.label.as_deref() == Some(words))
+    }
+
+    /// Have more and more people come in until the share's tile is as small as `is` says.
+    fn shrunk(&mut self, is: impl Fn(Size<Pixels>) -> bool) -> Size<Pixels> {
+        let lounge = self.lounge;
+        for _ in 0..60 {
+            let tile = self.o.cx.debug_bounds("share-tile").expect("a tile").size;
+            if is(tile) {
+                return tile;
+            }
+            self.o.shell(|s, _, cx| {
+                let mut seats = s.client.voice_in(lounge);
+                seats.push(VoiceStateDto {
+                    user_id: UserId::new(),
+                    sharing: None,
+                    ..seats[0]
+                });
+                s.client.pretend_in_voice(lounge, seats);
+                cx.notify();
+            });
+        }
+        panic!("it never gets that small");
+    }
+
     /// What a screen reader says of the control called `label` after its name.
     fn described(&mut self, label: &str) -> Option<String> {
         tree(self.o.cx).labelled(label).description.clone()
@@ -138,7 +184,7 @@ fn your_own_share_says_who_watches(cx: &mut TestAppContext) {
     call.watched(&[a], &[b]);
     assert_eq!(
         described(&mut call),
-        format!("{ada} is watching. {bo}'s app is too old to say if they watch.")
+        format!("At least {ada} is watching. {bo}'s app is too old to say if they watch.")
     );
 }
 
@@ -156,13 +202,7 @@ fn you_read_that_your_name_shows_before_you_watch(cx: &mut TestAppContext) {
     assert!(call.o.cx.debug_bounds("your-name-shows").is_some(), "seen");
     assert!(call.hovered("share-tile"), "and under the pointer");
     // Too small for its buttons, as with a few more in the call.
-    let small = (24..36).rev().find_map(|high| {
-        let high = px(20.0 * high as f32);
-        call.o.cx.simulate_resize(gpui::size(px(1100.0), high));
-        let tile = call.o.cx.debug_bounds("share-tile").expect("a tile").size;
-        (tile.width < px(205.0)).then_some(tile)
-    });
-    let small = small.expect("a window that makes it small");
+    let small = call.shrunk(|tile| tile.width < px(205.0));
     assert!(small.width > px(165.0), "{small:?}");
     assert!(call.o.cx.debug_bounds("your-name-shows").is_some(), "seen");
 
@@ -217,13 +257,7 @@ fn the_line_that_you_share_says_who_watches_and_so_does_its_menu(cx: &mut TestAp
     let [a, b] = call.others;
     call.watched(&[a, b], &[]);
     let says = format!("{ada} and {bo} are watching.");
-    let described = |call: &mut Call<'_>| {
-        let tree = tree(call.o.cx);
-        let mut lines = tree.with_role("Region").into_iter();
-        let line = lines.find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Sharing")));
-        line.expect("the line").description.clone()
-    };
-    assert_eq!(described(&mut call).as_deref(), Some(&*says));
+    assert_eq!(call.line().as_deref(), Some(&*says));
 
     call.o.tab_to("About what you share");
     call.o.press("enter");
@@ -245,4 +279,158 @@ fn nothing_is_said_of_a_share_of_someone_you_blocked(cx: &mut TestAppContext) {
     call.o.run_jobs();
     assert!(call.o.cx.debug_bounds("watched-by").is_none());
     assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
+}
+
+/// Nobody named isn't nobody watching: someone's app can't say, and the line says so first.
+#[gpui::test]
+fn the_line_that_you_share_names_the_apps_that_cant_say(cx: &mut TestAppContext) {
+    let mut call = call(cx, true);
+    let [ada, bo] = call.names.clone();
+    let [a, b] = call.others;
+    call.watched(&[], &[b]);
+    let unknown = format!("Not known for all: {bo}'s app is too old to say if they watch.");
+    assert_eq!(call.line(), Some(unknown.clone()));
+    call.o.tab_to("About what you share");
+    call.o.press("enter");
+    assert!(call.says(&unknown), "and its menu");
+    call.watched(&[a], &[b]);
+    assert_eq!(
+        call.line(),
+        Some(format!(
+            "At least {ada} is watching. {bo}'s app is too old to say if they watch."
+        ))
+    );
+}
+
+/// The server restarted, and someone who watched all through it may not be back yet.
+#[gpui::test]
+fn just_after_a_restart_nobody_is_ruled_out(cx: &mut TestAppContext) {
+    let mut call = call(cx, true);
+    let ada = call.names[0].clone();
+    let a = call.others[0];
+    assert_eq!(call.line().as_deref(), Some("Nobody's watching yet."));
+    call.restarted(&[]);
+    let unknown = "Not known yet who's watching.";
+    assert_eq!(call.line().as_deref(), Some(unknown));
+    let tile = call.described("Your screen, enlarge");
+    assert_eq!(tile.as_deref(), Some(unknown));
+    call.restarted(&[a]);
+    assert_eq!(
+        call.line(),
+        Some(format!(
+            "At least {ada} is watching. Not known yet who else is."
+        ))
+    );
+}
+
+/// Whoever shares doesn't watch their own, so that their app is old leaves nothing open.
+#[gpui::test]
+fn whoever_shares_isnt_among_those_who_may_watch_it(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let bo = call.names[1].clone();
+    let [a, b] = call.others;
+    call.watched(&[b], &[a]);
+    let names = call.o.shell(|s, _, _| s.share_watched_by(a));
+    assert_eq!(names, Some(Watchers::named(vec![bo])));
+}
+
+#[gpui::test]
+fn someone_you_blocked_is_named_when_they_watch_yours(cx: &mut TestAppContext) {
+    let mut call = call(cx, true);
+    let ada = call.names[0].clone();
+    let a = call.others[0];
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_blocked(a);
+        cx.notify();
+    });
+    call.watched(&[a], &[]);
+    let says = format!("{ada} is watching.");
+    assert_eq!(call.line(), Some(says.clone()));
+    assert_eq!(call.described("Your screen, enlarge"), Some(says));
+}
+
+#[gpui::test]
+fn a_large_share_says_who_watches(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let [ada, bo] = call.names.clone();
+    let ([a, b], me) = (call.others, call.me);
+    call.o.shell(|s, _, cx| {
+        s.client.watch_share(a);
+        s.enlarge_share(Some(a), cx);
+    });
+    call.watched(&[me, b], &[]);
+    let says = format!("You and {bo} are watching.");
+    let name = format!("{ada}'s screen");
+    let seen = tree(call.o.cx);
+    let mut large = seen.with_role("Region").into_iter();
+    let large = large.find(|n| n.label.as_deref() == Some(&*name));
+    assert_eq!(large.expect("it's large").description, Some(says.clone()));
+    let label = call.o.cx.debug_bounds("large-name").expect("its name");
+    let names = call.o.cx.debug_bounds("watched-by").expect("who watches");
+    assert!(label.contains(&names.center()), "beside its name");
+
+    // By keyboard they are in its menu, which has room for all.
+    call.o.tab_to("Back to the call");
+    call.o.cx.simulate_keystrokes("shift-f10");
+    call.o.cx.run_until_parked();
+    assert!(call.says(&says));
+}
+
+#[gpui::test]
+fn a_tiles_menu_says_who_watches(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let [ada, bo] = call.names.clone();
+    let ([a, b], me) = (call.others, call.me);
+    call.watched(&[b], &[]);
+    // Before you watch, that your name will show, however small the tile is.
+    call.o.tab_to(&format!("{ada}'s screen, watch"));
+    call.o.cx.simulate_keystrokes("shift-f10");
+    call.o.cx.run_until_parked();
+    let before = format!("Everyone in the call sees that you watch. {bo} is watching.");
+    assert!(call.says(&before));
+    call.o.press("escape");
+    assert!(!call.says(&before));
+
+    call.o.shell(|s, _, _| s.client.watch_share(a));
+    call.watched(&[me, b], &[]);
+    call.o.cx.simulate_keystrokes("shift-f10");
+    call.o.cx.run_until_parked();
+    assert!(call.says(&format!("You and {bo} are watching.")));
+}
+
+/// Whole, and however small the tile is: before you open it that's where it says that your
+/// name will show.
+#[gpui::test]
+fn the_words_by_keys_are_whole_on_the_smallest_tile_too(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let watch = format!("{}'s screen, watch", call.names[0]);
+    let b = call.others[1];
+    call.watched(&[b], &[]);
+    call.o.tab_to(&watch);
+    let label = |tile: Size<Pixels>| tile.width < px(130.0) && tile.width >= px(96.0);
+    let sign = |tile: Size<Pixels>| tile.width < px(90.0);
+    let sizes: [&dyn Fn(Size<Pixels>) -> bool; 3] = [&|_| true, &label, &sign];
+    for is in sizes {
+        let tile = call.shrunk(is);
+        call.o.cx.simulate_keystrokes("shift");
+        call.o.cx.run_until_parked();
+        let words = call.o.cx.debug_bounds("words-by-keys");
+        let words = words.unwrap_or_else(|| panic!("nothing on {tile:?}"));
+        let window = call.o.cx.update(|window, _| window.viewport_size());
+        assert!(
+            words.left() >= px(0.0) && words.top() >= px(0.0),
+            "{words:?}"
+        );
+        assert!(words.right() <= window.width && words.bottom() <= window.height);
+        assert!(
+            words.size.height <= px(50.0),
+            "{tile:?}: a column, {words:?}"
+        );
+    }
+    // Pressed or pointed at, the picture is free again.
+    call.o
+        .cx
+        .simulate_mouse_move(point(px(1.0), px(1.0)), None, Modifiers::none());
+    call.o.cx.run_until_parked();
+    assert!(call.o.cx.debug_bounds("words-by-keys").is_none());
 }

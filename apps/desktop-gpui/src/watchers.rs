@@ -2,16 +2,21 @@
 //! keys are on its tile. For a screen (#717) everyone in the call reads the same, and before
 //! you open one it says that your name will show. Held for as long as they watch. Where the
 //! server is from before this, nothing is said of a screen.
+//!
+//! That nobody watches is said only where it's known. An app from before this can't say
+//! whether it watches, and just after a restart of the server someone who does may not be
+//! back yet: then that comes first, before the names there are.
 
 use gpui::{
-    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::UserId;
 
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
-use crate::stage::Detail;
+use crate::stage::{Detail, TileSize};
 use crate::theme::Theme;
 use crate::ui::tooltip::Tooltip;
 
@@ -25,6 +30,10 @@ const YOU: &str = "You";
 
 /// How far above the tile's lower edge the names are: over its label.
 const OVER_THE_LABEL: f32 = 32.0;
+/// Longer words than this go on to another line.
+const WIDEST: f32 = 300.0;
+/// How far from the window's edges they stay.
+const MARGIN: Pixels = px(8.0);
 
 /// Those who watch one thing, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +42,8 @@ pub(crate) struct Watchers {
     pub names: Vec<String>,
     /// Those whose apps are too old to say whether they watch: they may, unnamed.
     pub cant_say: Vec<String>,
+    /// The server restarted a moment ago, and someone who watches may not be back to say so.
+    pub coming_back: bool,
 }
 
 impl Watchers {
@@ -40,7 +51,7 @@ impl Watchers {
     pub(crate) fn named(names: Vec<String>) -> Watchers {
         Watchers {
             names,
-            cant_say: Vec::new(),
+            ..Watchers::default()
         }
     }
 
@@ -48,21 +59,55 @@ impl Watchers {
     /// one thing, `what` says which.
     pub(crate) fn words(&self, what: Option<&str>) -> String {
         let what = what.map_or_else(String::new, |what| format!(" {what}"));
-        let watch = match &self.names[..] {
-            [] => format!("Nobody's watching{what} yet."),
-            [you] if you == YOU => format!("You are watching{what}."),
-            [one] => format!("{one} is watching{what}."),
-            [first @ .., last] => {
-                format!("{} and {last} are watching{what}.", first.join(", "))
-            }
+        let known = (!self.names.is_empty()).then(|| {
+            let are = match &self.names[..] {
+                [one] if one != YOU => "is",
+                _ => "are",
+            };
+            format!(
+                "{} {are} watching{what}.",
+                self.at_least(listed(&self.names))
+            )
+        });
+        let not_yet = self.coming_back.then(|| match known {
+            Some(_) => "Not known yet who else is.".to_owned(),
+            None => format!("Not known yet who's watching{what}."),
+        });
+        let too_old = |the: &str| match &self.cant_say[..] {
+            [one] => format!("{one}'s app is too old"),
+            several => format!("{the} apps of {} are too old", listed(several)),
         };
-        match &self.cant_say[..] {
-            [] => watch,
-            [one] => format!("{watch} {one}'s app is too old to say if they watch."),
-            [first @ .., last] => format!(
-                "{watch} The apps of {} and {last} are too old to say if they watch.",
-                first.join(", ")
-            ),
+        let too_old = match (&self.cant_say[..], &known, self.coming_back) {
+            ([], ..) => None,
+            (_, None, false) => Some(format!(
+                "Not known for all: {} to say if they watch{what}.",
+                too_old("the")
+            )),
+            _ => Some(format!("{} to say if they watch.", too_old("The"))),
+        };
+        let all: Vec<String> = [known, not_yet, too_old].into_iter().flatten().collect();
+        match all.is_empty() {
+            true => format!("Nobody's watching{what} yet."),
+            false => all.join(" "),
+        }
+    }
+
+    /// Whether someone may watch who isn't named.
+    fn may_be_more(&self) -> bool {
+        self.coming_back || !self.cant_say.is_empty()
+    }
+
+    /// `names`, and that there may be more, if so.
+    fn at_least(&self, names: String) -> String {
+        if !self.may_be_more() {
+            return names;
+        }
+        match names
+            .strip_prefix(YOU)
+            .filter(|_| self.names.first().is_some_and(|name| name == YOU))
+        {
+            Some(rest) => format!("At least you{rest}"),
+            None => format!("At least {names}"),
         }
     }
 
@@ -71,16 +116,26 @@ impl Watchers {
         Some(match (detail, &self.names[..]) {
             (Detail::Sign, _) => return None,
             // Someone may, so neither "nobody" nor a zero.
-            (Detail::Label, []) if !self.cant_say.is_empty() => "?".to_owned(),
-            (Detail::All, []) if !self.cant_say.is_empty() => "Not known for all".to_owned(),
+            (Detail::Label, []) if self.may_be_more() => "?".to_owned(),
+            (Detail::Label, names) if self.may_be_more() => format!("{}+", names.len()),
             (Detail::Label, names) => names.len().to_string(),
+            (Detail::All, []) if self.coming_back => "Not known yet".to_owned(),
+            (Detail::All, []) if self.may_be_more() => "Not known for all".to_owned(),
             (Detail::All, []) => "Nobody's watching".to_owned(),
-            (Detail::All, [one]) => one.clone(),
-            (Detail::All, [one, two]) => format!("{one} and {two}"),
-            (Detail::All, [one, two, more @ ..]) => {
-                format!("{one}, {two} and {} more", more.len())
+            (Detail::All, [one, two, more @ ..]) if !more.is_empty() => {
+                self.at_least(format!("{one}, {two} and {} more", more.len()))
             }
+            (Detail::All, few) => self.at_least(listed(few)),
         })
+    }
+}
+
+/// "Ada, Bo and Mira".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -102,12 +157,13 @@ impl Shell {
                 .filter(|other| *other != user)
                 .map(|other| self.name_in_call(other))
                 .collect(),
+            coming_back: self.client.watchers_coming_back(),
         })
     }
 }
 
 /// `watchers` beside the name of what they watch, with room for `detail`: all of them under
-/// the pointer. Nothing where nobody watches something that isn't `yours`.
+/// the pointer. Nothing where nobody is named for something that isn't `yours`.
 pub(crate) fn render_beside(
     watchers: &Watchers,
     yours: bool,
@@ -141,36 +197,65 @@ pub(crate) fn render_beside(
     Some(sign.into_any_element())
 }
 
-/// `words` over the label of the tile this is put into, while the keys are on that.
-pub(crate) fn render_while_it_has_keys(words: String, t: &Theme) -> AnyElement {
-    let c = t.colors;
-    let words = div()
-        .debug_selector(|| "words-by-keys".into())
-        .child(SharedString::from(words));
+/// `words` by the tile of `size` that this is put into, while the keys are on that: over its
+/// label, or above it where it has none. They lie over what's around the tile, so they're
+/// whole however small it is.
+pub(crate) fn render_while_it_has_keys(words: String, size: TileSize, t: &Theme) -> AnyElement {
+    let up = match size.detail() {
+        Detail::Sign => size.height + 4.0,
+        Detail::Label | Detail::All => OVER_THE_LABEL,
+    };
     div()
-        .id("words-by-keys")
-        // Only so that it knows of the keys on the tile around it.
-        .focusable()
-        .tab_stop(false)
         .absolute()
         .left(Theme::space(2))
-        .right(Theme::space(2))
-        .bottom(px(OVER_THE_LABEL))
-        .flex()
-        .child(
-            div()
-                .max_w_full()
-                .px(Theme::space(2))
-                .py(px(3.0))
-                .rounded(px(t.radius.sm))
-                .bg(c.toast)
-                .text_size(px(t.size.caption))
-                .text_color(c.toast_text)
-                .child(words),
-        )
-        .invisible()
-        .in_focus(|s| s.visible())
+        .bottom(px(up))
+        // The room its words have before they go on to another line.
+        .w(px(WIDEST))
+        .child(WordsByKeys {
+            words: words.into(),
+            theme: *t,
+        })
         .into_any_element()
+}
+
+/// [`render_while_it_has_keys`]: that it's the keys is known only once there's a window.
+#[derive(IntoElement)]
+struct WordsByKeys {
+    words: SharedString,
+    theme: Theme,
+}
+
+impl RenderOnce for WordsByKeys {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // A press leaves the keys on the tile, and these would stay in the way.
+        if !window.last_input_was_keyboard() {
+            return div().into_any_element();
+        }
+        let t = self.theme;
+        let words = div()
+            .debug_selector(|| "words-by-keys".into())
+            .px(Theme::space(2))
+            .py(px(3.0))
+            .rounded(px(t.radius.sm))
+            .bg(t.colors.toast)
+            .text_size(px(t.size.caption))
+            .text_color(t.colors.toast_text)
+            .child(self.words);
+        let shown = div()
+            .id("words-by-keys")
+            // Only so that it knows of the keys on the tile around it.
+            .focusable()
+            .tab_stop(false)
+            .max_w(px(WIDEST))
+            .invisible()
+            .in_focus(|s| s.visible())
+            .child(words);
+        let by_the_tile = anchored()
+            .anchor(Anchor::BottomLeft)
+            .snap_to_window_with_margin(MARGIN)
+            .child(shown);
+        deferred(by_the_tile).with_priority(1).into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -198,20 +283,63 @@ mod tests {
         assert_eq!(of, "Bob is watching your screen.");
     }
 
+    fn with_old_apps(watching: &[&str], cant_say: &[&str]) -> Watchers {
+        Watchers {
+            cant_say: names(cant_say),
+            ..Watchers::named(names(watching))
+        }
+    }
+
+    fn just_restarted(watching: &[&str], cant_say: &[&str]) -> Watchers {
+        Watchers {
+            coming_back: true,
+            ..with_old_apps(watching, cant_say)
+        }
+    }
+
+    /// That it isn't all comes first: the rest can be cut off.
     #[test]
-    fn whoever_cant_say_is_named_too() {
-        let words = |list: &[&str]| {
-            let cant_say = names(list);
-            let names = names(&["Bob"]);
-            Watchers { names, cant_say }.words(None)
+    fn whoever_cant_say_is_named_too_and_that_it_isnt_all_comes_first() {
+        let words = |watching: &[&str], cant_say: &[&str], what| {
+            with_old_apps(watching, cant_say).words(what)
         };
         assert_eq!(
-            words(&["Ida"]),
-            "Bob is watching. Ida's app is too old to say if they watch."
+            words(&[], &["Ida"], None),
+            "Not known for all: Ida's app is too old to say if they watch."
         );
         assert_eq!(
-            words(&["Ida", "Ola"]),
-            "Bob is watching. The apps of Ida and Ola are too old to say if they watch."
+            words(&[], &["Ida", "Ola"], Some("your screen")),
+            "Not known for all: the apps of Ida and Ola are too old to say if they watch \
+             your screen."
+        );
+        assert_eq!(
+            words(&["Bob"], &["Ida"], Some("your screen")),
+            "At least Bob is watching your screen. Ida's app is too old to say if they watch."
+        );
+        assert_eq!(
+            words(&["You"], &["Ida"], None),
+            "At least you are watching. Ida's app is too old to say if they watch."
+        );
+        assert_eq!(
+            words(&["You", "Bob"], &["Ida", "Ola"], None),
+            "At least you and Bob are watching. The apps of Ida and Ola are too old to say \
+             if they watch."
+        );
+    }
+
+    #[test]
+    fn just_after_a_restart_it_isnt_known_who_else_watches() {
+        let words = |watching: &[&str], cant_say: &[&str]| {
+            just_restarted(watching, cant_say).words(Some("your screen"))
+        };
+        assert_eq!(words(&[], &[]), "Not known yet who's watching your screen.");
+        assert_eq!(
+            words(&["Bob"], &[]),
+            "At least Bob is watching your screen. Not known yet who else is."
+        );
+        assert_eq!(
+            words(&[], &["Ida"]),
+            "Not known yet who's watching your screen. Ida's app is too old to say if they watch."
         );
     }
 
@@ -227,14 +355,25 @@ mod tests {
         assert_eq!(said(4, Detail::Sign), None);
 
         // Someone may watch unnamed: that isn't nobody.
-        let maybe = Watchers {
-            names: Vec::new(),
-            cant_say: names(&["Ida"]),
+        let both = |maybe: Watchers| {
+            [Detail::All, Detail::Label].map(|detail| maybe.beside(detail).expect("said"))
         };
         assert_eq!(
-            maybe.beside(Detail::All).as_deref(),
-            Some("Not known for all")
+            both(with_old_apps(&[], &["Ida"])),
+            ["Not known for all", "?"]
         );
-        assert_eq!(maybe.beside(Detail::Label).as_deref(), Some("?"));
+        assert_eq!(both(just_restarted(&[], &["Ida"])), ["Not known yet", "?"]);
+        assert_eq!(
+            both(with_old_apps(&["Ada"], &["Ida"])),
+            ["At least Ada", "1+"]
+        );
+        assert_eq!(
+            both(with_old_apps(&["You"], &["Ida"])),
+            ["At least you", "1+"]
+        );
+        assert_eq!(
+            both(just_restarted(&all, &[])),
+            ["At least Ada, Bo and 2 more", "4+"]
+        );
     }
 }

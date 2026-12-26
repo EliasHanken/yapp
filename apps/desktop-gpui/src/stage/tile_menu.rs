@@ -106,10 +106,17 @@ fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
             menu = menu.separator();
         }
         for action in group {
-            // Everyone by name, which a tile has no room for.
-            let ends = matches!(action, TileAction::StopSharing | TileAction::StopWatching);
-            if let (true, Some(by)) = (ends, &tile.watched_by) {
-                menu = menu.note(by.words(None), muted);
+            // What a tile has no room for: before you watch, that your name will show; and
+            // everyone by name.
+            let says = match action {
+                TileAction::Watch => tile.described(),
+                TileAction::StopSharing | TileAction::StopWatching => {
+                    tile.watched_by.as_ref().map(|by| by.words(None))
+                }
+                _ => None,
+            };
+            if let Some(words) = says {
+                menu = menu.note(words, muted);
             }
             menu = match action {
                 TileAction::Volume(volume) => {
