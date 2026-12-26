@@ -15,7 +15,9 @@ PROGRAM = HERE.parent.parent / "target" / "debug" / ("yapp-game.exe" if os.name 
 # What a system needs to open a window at all. Nothing of ours, so no secret can be in it.
 KEEP = {"linux": ["DISPLAY", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PATH"],
         "win32": ["SYSTEMROOT", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP", "PROGRAMFILES",
-                  "PROGRAMFILES(X86)", "PROGRAMDATA", "PATH"]}.get(sys.platform, ["HOME", "TMPDIR"])
+                  "PROGRAMFILES(X86)", "PROGRAMDATA", "PATH",
+                  # Which WebView2 to attack (web_view.ps1). The app never hands this on.
+                  "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"]}.get(sys.platform, ["HOME", "TMPDIR"])
 
 
 def pack(folder, scratch):

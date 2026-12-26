@@ -204,6 +204,8 @@ impl Locks {
     ) -> Result<Self, String> {
         let this = Self { view: view.clone() };
         this.lock(&tell).map_err(|e| e.to_string())?;
+        #[cfg(feature = "trial")]
+        this.say_which().map_err(|e| e.to_string())?;
         tell(Event::Locked);
         Ok(this)
     }
@@ -265,6 +267,19 @@ impl Locks {
                 &mut token,
             )?;
         }
+        Ok(())
+    }
+
+    /// The web view that runs, and not only the one that is installed.
+    #[cfg(feature = "trial")]
+    fn say_which(&self) -> windows_core::Result<()> {
+        let mut version = windows_core::PWSTR::null();
+        // Safety: a COM call on the thread that made the web view; the text is freed as it's taken.
+        let version = unsafe {
+            self.view.environment().BrowserVersionString(&mut version)?;
+            webview2_com::take_pwstr(version)
+        };
+        crate::trial::line(&format!("trial web-view {version}"));
         Ok(())
     }
 

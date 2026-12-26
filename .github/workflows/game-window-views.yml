@@ -1,0 +1,70 @@
+# The game window attacks itself (apps/game-window/trial/run.py) with the web views Windows
+# has now and will have soon: they change without us, and a wall can go with that (ADR-0021).
+# Every day, so a change is known while it's in Edge's previews, weeks before people get it.
+#
+# "image" is what GitHub's Windows came with, often one behind. "stable" is what people have.
+# What it finds is in the log. It keeps nothing and has no secrets.
+name: game-window-views
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/game-window-views.yml
+      - apps/game-window/src/locks/windows.rs
+      - apps/game-window/src/locks/settings.rs
+      - apps/game-window/trial/web_view.ps1
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+    inputs:
+      times:
+        description: How often each is attacked, 1 to 10
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-window-views-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  attack:
+    name: ${{ matrix.view }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        view: [image, stable, beta, dev, canary]
+        include:
+          - { os: windows-2022, view: image }
+          - { os: windows-2022, view: stable }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      PYTHONUTF8: "1"
+      TIMES: ${{ inputs.times || (github.event_name == 'schedule' && '5' || '2') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p yapp-game --features trial
+      - name: Put the web view there
+        shell: pwsh
+        run: apps/game-window/trial/web_view.ps1 ${{ matrix.view }}
+      - name: Attack it
+        shell: bash
+        run: |
+          [[ $TIMES =~ ^([1-9]|10)$ ]] || { echo "times: 1 to 10"; exit 2; }
+          clean=0
+          for ((run = 1; run <= TIMES; run++)); do
+            echo "=== run $run of $TIMES"
+            # One that isn't clean doesn't stop the rest: once or always is the question then.
+            if python -u -B apps/game-window/trial/run.py; then clean=$((clean + 1)); fi
+          done
+          echo "WebView2 $TRIAL_WEB_VIEW ($VIEW) on $OS: $clean of $TIMES clean" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$clean" = "$TIMES" ]
+        env:
+          VIEW: ${{ matrix.view }}
+          OS: ${{ matrix.os }}

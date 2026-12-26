@@ -14,6 +14,7 @@ app. The walls have to hold there as well.
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -105,6 +106,16 @@ class Trial:
         return done if isinstance(done, dict) else {"done": False, "stolen": None, "results": {}}
 
     # -- parts -----------------------------------------------------------------------------------
+
+    def web_view(self):
+        """Which WebView2 plays the game here, and whether it's the one this run is about."""
+        if sys.platform != "win32":
+            return
+        with self.window("plain") as window:
+            opened, runs = window.wait("opened"), window.wait("web-view", 5)
+        wanted = os.environ.get("TRIAL_WEB_VIEW")
+        right = opened and runs and (not wanted or runs[1].split()[0] == wanted)
+        self.check(f"the web view is {runs and runs[1]}", right, f"wanted {wanted or 'any'}, {window.lines}")
 
     def ways(self):
         """Every way out. Without walls first, to know that the listener hears them; then with
@@ -204,14 +215,19 @@ class Trial:
         for what, end, page, limits in [
             ("another package", "wrong-package", (package, "0" * 64), {}),
             ("a package that says it is too large", "wrong-package", (package, digest), {"size": 1 << 40}),
-            ("a page that never answers", "stuck", "loop", {"TRIAL_PATIENCE": 6, "TRIAL_GIVES_UP": 14}),
+            ("a page that never answers", "stuck", "silent", {"TRIAL_PATIENCE": 6, "TRIAL_GIVES_UP": 14}),
             ("a page that takes all memory", "too-big", "memory", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps Blobs elsewhere", blobs, "blobs", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps too much", "too-full", "full", {"TRIAL_MAX_KEPT": 20 << 20}),
         ]:
             with self.window(page, **limits) as window:
+                if page == "silent":
+                    # Told to only once it's open: on a slow computer a page that begins by
+                    # itself can be silent before the window has said so.
+                    window.wait("opened")
+                    window.run("silent(600000)")
                 end_, opened = ended(window), window.wait("opened", 0)
-            self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, window.errors))
+            self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, window.lines))
         for what, go in [("leave", lambda w: w.tell("leave")), ("the app goes away", lambda w: w.process.stdin.close())]:
             with self.window((package, digest)) as window:
                 window.wait("opened")
@@ -832,7 +848,7 @@ class Trial:
 
 
 def main():
-    parts = "ways leaving asks ends keep full selection inside talk busy game_opens".split()
+    parts = "web_view ways leaving asks ends keep full selection inside talk busy game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")
