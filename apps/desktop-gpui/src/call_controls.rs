@@ -408,6 +408,7 @@ impl Shell {
             sounds: self.client.call_sounds().is_some(),
             games: crate::games::offered(&self.client, cx),
             folds: !empty,
+            chat: true,
         };
         let layout = layout(has, room);
         self.call_bar.menu.fits(&layout.buttons());
@@ -460,7 +461,15 @@ impl Shell {
                         leave_button(room, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
                     )
-                    .children(layout.fold.then(|| self.render_fold(channel, cx).ml_auto())),
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(close))
+                            .children(layout.chat.then(|| self.render_chat_place(cx)))
+                            .children(layout.fold.then(|| self.render_fold(channel, cx))),
+                    ),
             );
         Toolbar::row(row, |this: &mut Self| &mut this.call_bar.keys, cx).into_any_element()
     }
@@ -496,7 +505,13 @@ impl Shell {
 
     /// More, which opens what waits in it. The call's sounds, chosen there, open in its place.
     fn render_bar_more(&self, waiting: &[Waiting], cx: &mut Context<Self>) -> AnyElement {
-        let button = IconButton::new("stage-more", Icon::More, "More")
+        let holds_chat = waiting.contains(&Waiting::ChatPlaces);
+        let unread = self.unread_while_away().filter(|_| holds_chat);
+        let words = match unread {
+            Some(n) => format!("More, the chat is away, {n} unread").into(),
+            None => SharedString::from("More"),
+        };
+        let button = IconButton::new("stage-more", Icon::More, words)
             .look(Look::open(
                 self.call_bar.menu.open_for() == Some(Button::More),
             ))
@@ -510,6 +525,7 @@ impl Shell {
             .relative()
             .flex_none()
             .child(self.call_bar.keys.button(Button::More, button))
+            .children(unread.and_then(|_| self.render_unread_dot()))
             .children(self.render_call_menu(Button::More, waiting, cx))
             .children(self.render_sound_panel(cx))
             .into_any_element()

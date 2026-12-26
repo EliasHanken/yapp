@@ -349,7 +349,7 @@ impl Shell {
             (GameNow::Open, Some(dialog)) => {
                 dialog.update(cx, |dialog, cx| dialog.opened(game, cx))
             }
-            (GameNow::Stopped(stop), None) if !self.row_says_it_stopped(game, cx) => {
+            (GameNow::Stopped(stop), None) if !self.row_says_it_stopped(game) => {
                 if let Some(name) = self.game_name(game) {
                     self.show_toast(ended(&name, stop), None, cx);
                 }

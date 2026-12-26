@@ -1,10 +1,10 @@
-//! Watching and talking at once (idea 11). A share (or camera, or terminal) made large keeps the chat
-//! beside it, in the place threads and details use, and a strip under it with who's in
-//! the call and its buttons. Where the window is too narrow for both, the chat is its
-//! last message on one line, which brings the whole chat back: the picture is always the
-//! larger. ⇧⌘F (Ctrl+Shift+F) leaves the picture alone in the window, and gives the rest
-//! back; what says you're sharing or on camera, and whether your microphone is on, stays
-//! all the while (`over_picture.rs`).
+//! Watching and talking at once (idea 11). A share (or camera, or terminal) made large keeps
+//! the others in a strip along it (`stage/large.rs`) and the chat beside it, in the place
+//! threads and details use, or where you want it (`chat_place.rs`). Where the window is too
+//! narrow for that, the chat is its last message on one line, which brings the whole chat
+//! back: the picture is always the larger. ⇧⌘F (Ctrl+Shift+F) leaves the picture alone in
+//! the window, and gives the rest back; what says you're sharing or on camera, and whether
+//! your microphone is on, stays all the while (`over_picture.rs`).
 
 use gpui::{
     AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
@@ -22,50 +22,21 @@ use crate::replies;
 use crate::shell::Shell;
 use crate::stage::StageMode;
 use crate::theme::Theme;
-use crate::thread_panel::PANEL_WIDTH;
 use crate::ui::focus::reachable;
 
+pub(crate) mod chat_place;
 pub(crate) mod over_picture;
 mod your_microphone;
 
+pub(crate) use chat_place::Chat;
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 actions!(yapp_watching, [ToggleOnlyPicture]);
 
-/// The narrowest the chat beside a picture gets.
-const CHAT_MIN: f32 = 300.0;
-/// How much of the room beside the sidebar the chat takes, between that and a thread's
-/// width.
-const CHAT_PART: f32 = 0.36;
-/// How many times the chat's width the picture has at least.
-const PICTURE_OVER_CHAT: f32 = 1.4;
-
 /// How far back the last message someone wrote is looked for.
 const LOOKBACK: usize = 20;
-
-/// Where the chat is while something large is watched.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Chat {
-    /// Beside the picture, this wide.
-    Beside(f32),
-    /// Its last message, under the picture.
-    LastMessage,
-    /// Nowhere: the picture is alone.
-    Away,
-}
-
-/// Where the chat goes, with `room` points beside the sidebar.
-fn chat(room: f32, only_picture: bool) -> Chat {
-    if only_picture {
-        return Chat::Away;
-    }
-    let wide = (room * CHAT_PART).clamp(CHAT_MIN, PANEL_WIDTH);
-    match room - wide >= wide * PICTURE_OVER_CHAT {
-        true => Chat::Beside(wide),
-        false => Chat::LastMessage,
-    }
-}
 
 /// What `message` says, in one line.
 fn in_a_line(message: &MessageView) -> String {
@@ -183,17 +154,21 @@ impl Shell {
                 || self.opened_terminal_here().is_some())
     }
 
-    /// Before drawing: whether the chat is in sight beside something large and has room
-    /// beside a thread, and no picture alone once there is none, so the next one opens
-    /// with everything around it. While it isn't known who shares, the picture may be back
-    /// in a moment, alone again.
-    pub(crate) fn settle_watching(&mut self, window: &Window) {
-        self.room_for_both = self.thread_beside_the_chat(window).is_some();
+    /// Before drawing: how big the window is, and no picture alone once there is none, so the
+    /// next one opens with everything around it. While it isn't known who shares, the picture
+    /// may be back in a moment, alone again. A thread that's in sight again is read, whatever
+    /// was over it, and ⌘J's list goes with the message box it's over.
+    pub(crate) fn settle_watching(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.window_is = window.viewport_size().map(f32::from);
         self.only_picture &= self.watching_large() || !self.client.voice_complete();
-        self.chat_beside = match self.chat_while_watching(window) {
-            Some(Chat::Beside(_)) => self.thread.is_none(),
-            Some(Chat::LastMessage | Chat::Away) | None => false,
-        };
+        let seen = self.thread_in_sight();
+        let was_seen = std::mem::replace(&mut self.thread_was_seen, seen);
+        if seen && !was_seen {
+            self.read_thread_if_watching(cx);
+        }
+        if self.chat_unseen() {
+            self.actions = None;
+        }
     }
 
     /// Whether only what's watched is shown.
@@ -202,16 +177,10 @@ impl Shell {
         self.only_picture && self.watching_large() && self.load_error.is_none()
     }
 
-    /// Where the chat is now, if something large is watched.
-    pub(crate) fn chat_while_watching(&self, window: &Window) -> Option<Chat> {
-        let room = self.room_beside_the_sidebar(window);
-        (self.watching_large()).then(|| chat(room, self.only_picture))
-    }
-
-    /// How wide the window is without the workspaces and the sidebar.
-    pub(crate) fn room_beside_the_sidebar(&self, window: &Window) -> f32 {
+    /// How wide the window is without the workspaces and the sidebar, as of the last draw.
+    pub(crate) fn room_beside_the_sidebar(&self) -> f32 {
         let layout = self.theme.layout;
-        f32::from(window.viewport_size().width) - layout.rail_width - layout.sidebar_width
+        self.window_is.width - layout.rail_width - layout.sidebar_width
     }
 
     /// Leave only the picture, or bring the rest back. Does nothing when nothing is large.
@@ -219,10 +188,17 @@ impl Shell {
     pub(crate) fn toggle_only_picture(&mut self, cx: &mut Context<Self>) {
         self.only_picture = self.watching_large() && !self.only_picture;
         self.large_press = Default::default();
-        if self.only_picture {
-            self.bring_bar(cx);
+        match self.only_picture {
+            true => self.bring_bar(cx),
+            false => self.mark_seen_if_watching(cx),
         }
         cx.notify();
+    }
+
+    /// The rest is there again too, for something in it.
+    pub(crate) fn end_picture_alone(&mut self) {
+        self.only_picture = false;
+        self.large_press = Default::default();
     }
 
     /// Escape on something large: first the rest comes back, then the picture shrinks.
@@ -267,34 +243,42 @@ impl Shell {
             .into_any_element()
     }
 
-    /// What's under a large picture: who's in the call and its buttons, and the last
-    /// message where the chat has no room; over a picture alone, what lies on it.
+    /// What's under a large picture: the last message where the chat has no room; over a
+    /// picture alone, what lies on it.
     pub(crate) fn render_under_picture(
         &mut self,
         chat: Chat,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match chat {
+            Chat::Away if !self.picture_alone() => Vec::new(),
             Chat::Away => (self.render_asides_over_picture().into_iter())
                 .chain(self.render_on_picture_alone(cx))
                 .collect(),
-            Chat::Beside(_) => self.render_call_strip(cx).into_iter().collect(),
-            Chat::LastMessage => (self.render_call_strip(cx).into_iter())
-                .chain(self.render_last_message(cx))
-                .collect(),
+            Chat::Below | Chat::Beside(_) => Vec::new(),
+            Chat::LastMessage => self.render_last_message(cx).into_iter().collect(),
         }
     }
 
-    fn render_call_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The call's buttons under what's large, beside the faces of those in it where they have
+    /// no tiles (`faces`).
+    pub(crate) fn render_call_strip(
+        &mut self,
+        faces: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let channel = self.channel?;
         let c = self.theme.colors;
         let voice_room =
             (self.current_channel()).is_some_and(|ch| ch.medium == ChannelMedium::Voice);
         let people = self.client.voice_in(channel);
-        let faces = self.render_stage_strip(channel, &people, cx);
+        let faces = faces.then(|| self.render_stage_strip(channel, &people, cx));
+        let place = match faces {
+            Some(_) => BarPlace::Beside,
+            None => BarPlace::Under,
+        };
         // Folding the call away means nothing here, as in an empty room.
-        let buttons =
-            self.render_call_controls(StageMode::Live, BarPlace::Beside, voice_room, true, cx);
+        let buttons = self.render_call_controls(StageMode::Live, place, voice_room, true, cx);
         Some(
             div()
                 .id("call-strip")
@@ -312,7 +296,7 @@ impl Shell {
                 .bg(c.sidebar)
                 .border_t_1()
                 .border_color(c.line)
-                .child(faces)
+                .children(faces)
                 .child(buttons)
                 .into_any_element(),
         )

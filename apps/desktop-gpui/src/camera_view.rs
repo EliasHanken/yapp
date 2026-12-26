@@ -10,7 +10,7 @@ use gpui::{
     MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{CameraError, CameraView, YourCamera};
+use yapp_client_core::call::{CameraError, CameraView, TileSizes, YourCamera};
 use yapp_domain::{ChannelUse, UserId};
 use yapp_protocol::http::UserDto;
 
@@ -77,6 +77,12 @@ impl Shell {
             && self.opened_terminal_here().is_none()
     }
 
+    /// Whether the tiles of your call are on screen: on its stage, or along what's large.
+    pub(crate) fn call_tiles_in_view(&self) -> bool {
+        let along = self.stage_look.has_strip() && self.call_in_view() && !self.picture_alone();
+        self.call_stage_in_view() || along
+    }
+
     /// The camera filling the main area: one you enlarged in your call, open here,
     /// while its tile still draws it.
     pub(crate) fn enlarged_camera_here(&self) -> Option<UserId> {
@@ -96,6 +102,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// `tiles`, of which those along something large may be scrolled out of sight.
+    fn those_in_sight(&self, tiles: TileSizes) -> TileSizes {
+        match self.stage_look.seen_along() {
+            Some(seen) => tiles.seeing(seen.iter().copied()),
+            None => tiles,
+        }
+    }
+
     /// Tell client-core how big others' cameras are drawn now, so the media server sends
     /// the layer that fits (none while they're off screen), and how big your own is.
     /// Nothing is on screen while the window isn't: behind others, minimised or closed.
@@ -111,15 +125,21 @@ impl Shell {
         let me = self.client.user_id();
         let enlarged = self.enlarged_camera_here();
         // The size its tiles said, once they've been drawn.
-        let tile = (self.stage_look.shown.told()).filter(|_| self.call_stage_in_view());
+        let tile = (self.stage_look.shown.told()).filter(|_| self.call_tiles_in_view());
         let others = enlarged
             .filter(|user| *user != me)
             .map(|user| (user, area.0, area.1));
-        self.client.show_cameras(camera_view(tile, others, scale));
+        let view = match camera_view(tile, others, scale) {
+            CameraView::EnlargedBeside(user, size, tiles) => {
+                CameraView::EnlargedBeside(user, size, self.those_in_sight(tiles))
+            }
+            CameraView::Tiles(tiles) => CameraView::Tiles(self.those_in_sight(tiles)),
+            view => view,
+        };
+        self.client.show_cameras(view);
         let yours = match enlarged {
             Some(user) if user == me => Some(Drawn::Enlarged(area.0, area.1)),
-            Some(_) => None,
-            None => tile
+            Some(_) | None => tile
                 .filter(|_| self.your_camera_on())
                 .map(|(width, height)| Drawn::Tile(width, height)),
         };
@@ -157,7 +177,7 @@ impl Shell {
     /// returns whether the shell must draw too, as it's the camera's first.
     fn take_camera_frame(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
         let enlarged = self.call_in_view() && self.enlarged_camera == Some(user);
-        let on_screen = enlarged || self.call_stage_in_view();
+        let on_screen = enlarged || self.call_tiles_in_view();
         let Some(frame) = on_screen.then(|| self.client.camera_frame(user)).flatten() else {
             return false;
         };
@@ -401,7 +421,11 @@ impl Shell {
                     this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.enlarge_camera(Some(user), cx)))
+            .on_click(cx.listener(move |this, click, _, cx| {
+                if !this.made_large_already(click) {
+                    this.enlarge_camera(Some(user), cx);
+                }
+            }))
             .relative()
             .debug_selector(move || format!("tile-{user}"))
             .w(px(width))

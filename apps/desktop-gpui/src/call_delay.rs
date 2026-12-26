@@ -478,7 +478,7 @@ impl Shell {
         let me = self.client.user_id();
         // What the tiles said, until the call isn't connected: then it begins anew.
         let before = (self.call_figures.stage.as_ref()).filter(|_| self.connected_here());
-        let on_stage = self.channel.filter(|_| self.call_stage_in_view());
+        let on_stage = self.channel.filter(|_| self.call_tiles_in_view());
         let stage = on_stage.map(|channel| StageFigures {
             path: delays.path,
             tiles: (self.client.voice_in(channel).into_iter())

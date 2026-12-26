@@ -25,10 +25,10 @@ use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{
     AudioDeviceLists, BoxFuture, Call, CallControls, CallEnd, CallEngine, CallError, CallEvent,
-    CallEvents, CallState, CaptureEnd, Connected, DeviceKind, DeviceSelection, MeasuredStats,
-    MediaPass, OwnShareSound, PersonVolumes, Picture, PreviewSize, ScreenShare, ShareError,
-    ShareFrame, ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted, ShareStop,
-    ShareSupport, ShareTarget, ShareVolume, SoundOf,
+    CallEvents, CallState, CaptureEnd, ChatPlace, Connected, DeviceKind, DeviceSelection,
+    MeasuredStats, MediaPass, OwnShareSound, PersonVolumes, Picture, PreviewSize, ScreenShare,
+    ShareError, ShareFrame, ShareFrames, SharePicking, ShareSoundState, ShareSource, ShareStarted,
+    ShareStop, ShareSupport, ShareTarget, ShareVolume, SoundOf,
 };
 use yapp_client_core::{ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelId, ChannelKind, ChannelMedium, Role, Standing, UserId};
@@ -1355,6 +1355,34 @@ async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
     alice.hide_your_terminal(true);
     alice.hide_your_share(false);
     assert!(!alice.your_share_hidden() && alice.your_terminal_hidden());
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn where_the_chat_of_your_call_goes_is_remembered_on_this_device(pool: PgPool) {
+    let env = env(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, env.origin(), "alice", "alice", &engine).await;
+    assert_eq!(alice.chat_place(), None, "until you choose");
+    alice.shutdown().await;
+    for place in ChatPlace::ALL {
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        alice.keep_chat_place(place);
+        alice.shutdown().await;
+
+        let alice = ClientHandle::restore(config.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alice.chat_place(), Some(place), "another run");
+        alice.shutdown().await;
+    }
 }
 
 /// As when the screen locks just after the press: neither is awaited before the other.

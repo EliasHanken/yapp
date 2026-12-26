@@ -12,8 +12,8 @@ use gpui::{
 };
 use yapp_client_core::NoiseSuppression;
 use yapp_client_core::call::{
-    AudioDevice, AudioDeviceId, Camera, CameraEffect, ChosenCamera, DeviceChoice, DeviceKind,
-    YourCamera,
+    AudioDevice, AudioDeviceId, Camera, CameraEffect, ChatPlace, ChosenCamera, DeviceChoice,
+    DeviceKind, YourCamera,
 };
 
 use crate::call_bar::{Button, Waiting};
@@ -31,6 +31,8 @@ const WIDTH: f32 = 270.0;
 enum Choice {
     /// Opens the choices beside it: chosen itself, it does nothing.
     Choices(Button),
+    /// Opens where the chat can go, likewise.
+    ChatPlaces,
     /// Ticked, and the menu stays.
     Pick(Pick),
     /// Done, and the menu closes.
@@ -55,6 +57,7 @@ enum Act {
     ShareTerminal,
     StopEverything,
     Fold,
+    Chat(ChatPlace),
     VoiceSettings,
     CameraPreview,
 }
@@ -251,6 +254,16 @@ impl Shell {
                 )
                 .shortcut(crate::keys::STOP_EVERYTHING.shown()),
                 Waiting::Fold => act(Act::Fold, Icon::FoldCall, "Fold the call away"),
+                Waiting::ChatPlaces => {
+                    let rows = |place| Choice::Do(Act::Chat(place));
+                    let unread = self.unread_while_away();
+                    let item = MenuItem::new(Choice::ChatPlaces, "Chat").icon(Icon::Message);
+                    let item = match unread {
+                        Some(n) => item.detail(format!("{n} unread")),
+                        None => item,
+                    };
+                    item.submenu(self.chat_places(Menu::new("call-chat", "Chat"), rows))
+                }
                 Waiting::Microphones => choices(
                     Button::Microphone,
                     Icon::Mic,
@@ -362,7 +375,9 @@ impl Shell {
         cx.notify();
         let act = match event {
             // Those beside it opened, or it was only passed.
-            MenuEvent::Chose(Choice::Choices(_)) | MenuEvent::Opened(_) => return,
+            MenuEvent::Chose(Choice::Choices(_) | Choice::ChatPlaces) | MenuEvent::Opened(_) => {
+                return;
+            }
             MenuEvent::Chose(Choice::Pick(pick)) => return self.picked_in_call(pick, cx),
             MenuEvent::Chose(Choice::Do(act)) => Some(act),
             MenuEvent::Dismissed | MenuEvent::PressedOutside(_) => None,
@@ -375,6 +390,7 @@ impl Shell {
             Some(Act::ShareTerminal) => self.start_terminal(window, cx),
             Some(Act::StopEverything) => self.stop_everything(cx),
             Some(Act::Fold) => self.fold_or_show_call(cx),
+            Some(Act::Chat(place)) => self.place_chat(place, window, cx),
             Some(Act::VoiceSettings) => self.open_voice_settings(window, cx),
             Some(Act::CameraPreview) => self.open_camera_dialog(window, cx),
             None => {}

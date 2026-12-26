@@ -4,7 +4,7 @@
 //! ([`Brings`]); only the picture is its kind's own.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     div, prelude::FluentBuilder as _, px,
 };
@@ -157,6 +157,12 @@ impl Shell {
         })
     }
 
+    /// Whether `click` is the second of a double-click whose first made a tile large: the
+    /// next one in the strip has come under the pointer.
+    pub(crate) fn made_large_already(&self, click: &ClickEvent) -> bool {
+        click.click_count() > 1 && self.large_tile().is_some()
+    }
+
     /// What fills the main area of your call, if something does.
     pub(crate) fn large_tile(&self) -> Option<TileId> {
         let share = self.enlarged_share_here().map(|t| TileId::Share(t.user));
@@ -235,9 +241,11 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.border_color(c.accent))
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.tile_does(id, action, window, cx)),
-            )
+            .on_click(cx.listener(move |this, click, window, cx| {
+                if !this.made_large_already(click) {
+                    this.tile_does(id, action, window, cx)
+                }
+            }))
     }
 
     /// Someone's, or yours while you see it: its picture, or its sign and why there's none.

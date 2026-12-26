@@ -32,6 +32,7 @@ mod camera_ask;
 mod camera_hold;
 mod camera_preview;
 mod camera_settings;
+mod chat_place;
 mod delay;
 mod devices;
 mod direct;
@@ -82,6 +83,7 @@ pub use camera_preview::{
     CameraPreview, OpenCamera, PreviewEnd, PreviewNews, PreviewOf, PreviewRequest,
 };
 pub use camera_settings::{Camera, CameraQuality, CameraSettings, CameraSetup, ChosenCamera};
+pub use chat_place::ChatPlace;
 pub(crate) use delay::received_pings;
 pub use delay::{CallPath, DelayPart, PersonDelay, VoiceDelays, delay_of};
 pub use devices::{
@@ -129,6 +131,8 @@ const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
 const HIDE_YOUR_TERMINAL: &str = "terminal.hide_your_own";
 /// The preference for how much of the window your call's stage takes.
 const STAGE_SHARE: &str = "stage.share_of_window";
+/// Where you want the chat of your call.
+const CHAT_PLACE: &str = "stage.chat_place";
 
 /// A future an adapter returns; boxed so that adapters can sit behind `dyn`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -1318,6 +1322,22 @@ impl ClientHandle {
     pub fn keep_stage_share(&self, share: f32) {
         if let Err(e) = (self.shared.cache).queue_pref(STAGE_SHARE, &share.to_string()) {
             tracing::warn!(error = %e, "couldn't keep the stage's height");
+        }
+    }
+
+    /// Where you want the chat of your call on this device, if you chose. For when the app
+    /// starts: a new choice takes a moment to be written.
+    pub fn chat_place(&self) -> Option<ChatPlace> {
+        let stored = self.shared.cache.pref(CHAT_PLACE).ok().flatten()?;
+        ChatPlace::ALL
+            .into_iter()
+            .find(|place| place.stored() == stored)
+    }
+
+    /// Keep where you want the chat of your call; on this device.
+    pub fn keep_chat_place(&self, place: ChatPlace) {
+        if let Err(e) = (self.shared.cache).queue_pref(CHAT_PLACE, place.stored()) {
+            tracing::warn!(error = %e, "couldn't keep where the chat is");
         }
     }
 

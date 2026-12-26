@@ -462,6 +462,10 @@ shared with quick capture, `camera_view.rs` (who's looked at now has two windows
 ### Slice 5: large, bigger, the chat beside (M)
 
 Large as a tile state with the strip; bigger; chat below, beside, away.
+**Built in #736:** large with the strip, and the chat's place. What is large keeps the others' real tiles along it; where
+there is no room for them (a stage under 360 x 260) their faces stand by the call's buttons. Until you choose, the chat is
+beside what is large and below the tiles, as before; the choice then holds for both. A thread or a panel you open is shown
+though you chose only the call. **Bigger** (2 x 2 cells) moved to slice 6: it is a size that is kept with the order.
 Files: `watch_and_talk.rs`, `watching.rs`, `stage.rs`, `camera_view.rs`.
 **Meets head on:** Play together's place beside the chat (a game becomes one more thing in `watching_large()`). **After
 its slice 2b**, and the game comes in as a kind. Building both at once means building it twice.

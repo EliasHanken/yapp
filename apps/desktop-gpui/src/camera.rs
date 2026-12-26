@@ -254,9 +254,9 @@ pub(crate) fn draws_camera(
     }
 }
 
-/// How the app draws others' cameras now, for client-core: `enlarged` alone (who, and
-/// the area it fills in points), else in tiles of the size the stage of your call shows
-/// them at (`tile`, in points; none while it isn't on screen), else hidden. `scale` is the
+/// How the app draws others' cameras now, for client-core: `enlarged` (who, and the area it
+/// fills in points), the others in tiles of the size your call shows them at (`tile`, in
+/// points; none while there are none on screen), both, or hidden. `scale` is the
 /// screen's pixels a point.
 pub(crate) fn camera_view(
     tile: Option<(f32, f32)>,
@@ -264,7 +264,12 @@ pub(crate) fn camera_view(
     scale: f32,
 ) -> CameraView {
     match (enlarged, tile) {
-        (Some((user, width, height)), _) => {
+        (Some((user, width, height)), Some((wide, high))) => CameraView::EnlargedBeside(
+            user,
+            pixels(width, height, scale),
+            TileSizes::all(pixels(wide, high, scale)),
+        ),
+        (Some((user, width, height)), None) => {
             CameraView::Enlarged(user, pixels(width, height, scale))
         }
         (None, Some((width, height))) => {
@@ -549,6 +554,21 @@ mod tests {
                 }
             ),
             "enlarged, it fills the main area"
+        );
+        assert_eq!(
+            camera_view(Some((160.0, 90.0)), Some((ada, 1200.0, 700.0)), 1.0),
+            CameraView::EnlargedBeside(
+                ada,
+                TileSize {
+                    width: 1200,
+                    height: 700,
+                },
+                TileSizes::all(TileSize {
+                    width: 160,
+                    height: 90,
+                })
+            ),
+            "with the others along it"
         );
     }
 

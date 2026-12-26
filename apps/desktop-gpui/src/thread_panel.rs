@@ -151,14 +151,13 @@ impl ThreadPanel {
 
 impl Shell {
     /// How wide the open thread is beside the chat, if there's room for both.
-    pub(crate) fn thread_beside_the_chat(&self, window: &Window) -> Option<f32> {
-        beside_the_chat(self.room_beside_the_sidebar(window))
+    pub(crate) fn thread_beside_the_chat(&self) -> Option<f32> {
+        beside_the_chat(self.room_beside_the_sidebar())
     }
 
-    /// Whether the open thread is in the chat's place, by the room there was at the last
-    /// draw.
+    /// Whether the open thread is in the chat's place.
     pub(crate) fn thread_covers_the_chat(&self) -> bool {
-        self.thread.is_some() && !self.watching_large() && !self.room_for_both
+        self.thread.is_some() && !self.call_fills() && self.thread_beside_the_chat().is_none()
     }
 
     /// Open the thread under `root` (a message in the open channel) with the replies
@@ -173,6 +172,7 @@ impl Shell {
             return;
         };
         self.leave_panel(cx);
+        self.end_picture_alone();
         if self
             .thread
             .as_ref()
@@ -286,6 +286,7 @@ impl Shell {
                 ));
         }
         self.restore_thread_draft(cx);
+        self.return_to_edit(timeline, cx);
         self.client.show_thread(Some((channel, root_id)));
         self.fetch_thread(channel, root_id, cx);
         // Opening it reads what's held; what the fetch brings is read as it arrives.
@@ -314,7 +315,7 @@ impl Shell {
             && row.thread_root.is_none()
         {
             self.open_thread(&row, window, cx);
-            self.reveal_reply(reply);
+            self.reveal_reply(reply, cx);
             return;
         }
         let client = self.client.clone();
@@ -331,7 +332,7 @@ impl Shell {
                 match (s.client.message(root), result) {
                     (Ok(Some(row)), _) => {
                         s.open_thread(&row, window, cx);
-                        s.reveal_reply(reply);
+                        s.reveal_reply(reply, cx);
                     }
                     (_, Ok(Err(e))) => s.show_failure(Some("Couldn't open the thread"), &e, cx),
                     _ => s.show_problem("Couldn't open the thread."),
@@ -343,7 +344,7 @@ impl Shell {
     }
 
     /// Show the open thread's `reply`: now if it's held here, else once it's fetched.
-    fn reveal_reply(&mut self, reply: Reply) {
+    fn reveal_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let row = self.held_row(reply);
         // The root is above the replies, not one of them (#230).
         let Some(panel) = self
@@ -355,7 +356,7 @@ impl Shell {
         };
         let held = row.filter(|&id| matches!(panel.list.view.position_of(id), Ok(Some(_))));
         match held {
-            Some(local_id) => self.reveal_row(local_id),
+            Some(local_id) => self.reveal_row(local_id, cx),
             None => panel.reveal = Some(reply),
         }
     }
@@ -401,7 +402,7 @@ impl Shell {
     }
 
     /// Close the thread, if one is open: keep its draft (what's typed, its files and
-    /// quote), drop an edit of one of its replies, and stop keeping it caught up.
+    /// quote) and an edit of one of its replies, and stop keeping it caught up.
     pub(crate) fn leave_thread(&mut self, cx: &mut Context<Self>) {
         if self.thread.is_none() {
             return;
@@ -433,7 +434,7 @@ impl Shell {
             .as_ref()
             .is_some_and(|e| e.pane == ComposeTarget::Thread)
         {
-            self.editing = None;
+            self.leave_edit(cx);
         }
         // Its composer's menus and ⌘J palette go with it, or, unseen, they'd still
         // take clicks and Escape.
@@ -476,7 +477,7 @@ impl Shell {
                 let reveal = panel.reveal.take();
                 this.refresh_thread_list();
                 if let Some(local_id) = reveal.and_then(|r| this.held_row(r)) {
-                    this.reveal_row(local_id);
+                    this.reveal_row(local_id, cx);
                 }
                 cx.notify();
             });

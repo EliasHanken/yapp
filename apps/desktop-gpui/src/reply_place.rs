@@ -101,6 +101,7 @@ impl Shell {
         match self.composer.replying_to() {
             Some(answer) if answer.may_go_in_thread() => {
                 let in_thread = answer.thread_root().is_none();
+                self.bring_chat_back(cx);
                 self.send_reply_in_thread(in_thread, window, cx)
             }
             _ => self.thread_on_last(window, cx),
