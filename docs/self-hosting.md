@@ -405,10 +405,6 @@ the right to share and to speak. After a restart that sound goes on, if the pers
 that sound to whoever watches the same person's screen (up to 0.0.3 even without that), and the call
 isn't told that they hear it.
 
-A proxy in front of the server may write more than the server does: when an app says that it
-watches, the address has the id of whoever shares (`/v1/voice/share/<id>/watch`). Leave
-`/v1/voice/share/` out of its access log if you don't want that kept.
-
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no
