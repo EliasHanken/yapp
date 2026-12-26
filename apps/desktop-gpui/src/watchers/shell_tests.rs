@@ -417,7 +417,7 @@ fn a_large_share_says_who_watches(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_tiles_menu_says_who_watches(cx: &mut TestAppContext) {
     let mut call = call(cx, false);
-    let [ada, bo] = call.names.clone();
+    let bo = call.names[1].clone();
     let ([a, b], me) = (call.others, call.me);
     call.watched(&[b], &[]);
     // Before you watch, that your name will show, however small the tile is.
