@@ -972,10 +972,11 @@ async fn after_two_reconnects_in_a_row_they_hear_you_and_so_does_the_room_after(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses_place() {
     for shares in [true, false] {
-        let Some(mut scene) = Scene::begins(None).await else {
+        let Some(relay) = Relay::start().await else {
             return;
         };
-        send_it_unasked(&scene.you).await;
+        let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
+        send_it_unasked(&scene.you, &relay).await;
         let (keeper, _said) = keep(&scene.you);
         scene.choose(&["Bo"]).await;
         scene.is(AsideWay::Ready).await;
@@ -1015,12 +1016,13 @@ async fn with_a_microphone_never_announced_what_you_say_aside_takes_nobody_elses
 /// never came leaves none that what's for a few could get.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sounds_that_were_never_sent_leave_no_place_to_take() {
-    let Some(mut scene) = Scene::begins(None).await else {
+    let Some(relay) = Relay::start().await else {
         return;
     };
+    let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
     scene.mute(true);
     scene.said.now.store(STOPPED, Ordering::SeqCst);
-    send_it_unasked(&scene.you).await;
+    send_it_unasked(&scene.you, &relay).await;
     scene.you.call.share(WINDOW).await.unwrap();
     (scene.you.call.sharer.sent.sound).offer(Some(Arc::new(NoSound)));
     scene.share_sound().await;
@@ -1097,10 +1099,11 @@ async fn whoever_doesnt_take_it_isnt_waited_for_once_you_talk() {
 /// found out. As the second track goes, so does its place: the room is to hear you still.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_share_that_comes_during_the_trial_doesnt_cost_the_room_your_voice() {
-    let Some(mut scene) = Scene::begins(None).await else {
+    let Some(relay) = Relay::start().await else {
         return;
     };
-    send_it_unasked(&scene.you).await;
+    let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
+    send_it_unasked(&scene.you, &relay).await;
     let (keeper, _said) = keep(&scene.you);
     scene.choose(&["Bo"]).await;
     scene.you.wait(|you| second_tracks(you) == 1).await;
@@ -1127,7 +1130,7 @@ async fn with_its_place_gone_what_you_say_aside_takes_nobody_elses_place() {
         return;
     };
     let mut scene = Scene::begins(Some(&relay.url)).await.unwrap();
-    send_it_unasked(&scene.you).await;
+    send_it_unasked(&scene.you, &relay).await;
     scene.you.call.share(WINDOW).await.unwrap();
     // The media server knows of what's announced from here on, and the call isn't told yet.
     relay.hold_announced(0);

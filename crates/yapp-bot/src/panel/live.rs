@@ -296,8 +296,23 @@ impl LiveLines {
         }
     }
 
-    /// Nobody looks at them in `channel`, said the server to what was sent.
-    fn nobody_looks(&self, channel: ChannelId) {
+    /// Nobody looks at them in `channel`, said the server to what was sent. Whether that still
+    /// holds: somebody may have come back while the answer was on its way, and then a beginning
+    /// is due.
+    fn nobody_looks(&self, channel: ChannelId) -> bool {
+        let mut places = self.places();
+        let Some(place) = places.get_mut(&channel) else {
+            return true;
+        };
+        if place.watched && place.start {
+            return false;
+        }
+        place.stop();
+        true
+    }
+
+    /// Nothing more is sent for `channel` until the server says anew that somebody looks.
+    fn give_up(&self, channel: ChannelId) {
         if let Some(place) = self.places().get_mut(&channel) {
             place.stop();
         }

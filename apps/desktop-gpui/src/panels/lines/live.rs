@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, point, px,
 };
 use yapp_client_core::cards;
 use yapp_client_core::live_lines::{FollowState, Following, LinesNow, LinesPlace, LiveRow};
@@ -42,6 +42,10 @@ use crate::ui::problem::alert;
 
 /// Lines that say something's wrong are told to a screen reader once in so long.
 const TOLD_APART: Duration = Duration::from_secs(30);
+
+/// The first lines take a moment, as nothing is held while nobody watches: for so long it isn't
+/// said that there are none.
+const FIRST_LINES: Duration = Duration::from_secs(2);
 
 /// What you're told before you're seen watching.
 const BEFORE: &str = "Those who watch see each other's names, also anyone who's invisible or \
@@ -98,6 +102,8 @@ pub(super) struct Follow {
     reading: Reading,
     /// Lines came since you left the end.
     unseen: bool,
+    /// Ends the wait for the first lines ([`FIRST_LINES`]). None once it's over.
+    waits: Option<Task<()>>,
 }
 
 /// What's drawn of [`LinesNow`] besides its rows.
@@ -143,7 +149,7 @@ enum News {
 }
 
 impl Follow {
-    fn new(on: Following) -> Self {
+    fn new(on: Following, waits: Task<()>) -> Self {
         let (now, _) = Now::of(on.now());
         Follow {
             on,
@@ -154,6 +160,7 @@ impl Follow {
             },
             reading: Reading::End,
             unseen: false,
+            waits: Some(waits),
         }
     }
 
@@ -187,12 +194,16 @@ impl Instead {
         }
     }
 
-    fn of(now: &Now) -> Instead {
+    /// `waits`: the first lines may be on their way.
+    fn of(now: &Now, waits: bool) -> Instead {
         match now.state {
             FollowState::Asking if now.trouble => {
                 Instead::new(Icon::Offline, "No answer yet").hint("It's asked again by itself.")
             }
             FollowState::Asking => Instead::new(Icon::Terminal, "One moment…"),
+            FollowState::Live if waits => {
+                Instead::new(Icon::Terminal, "Waiting for the first lines…")
+            }
             FollowState::Live => Instead::new(Icon::Terminal, "Nothing yet")
                 .hint("New lines come here as they're written."),
             FollowState::NotForYou => Instead::new(
@@ -328,7 +339,11 @@ impl LinesBox {
                         sheet: sheet.id.clone(),
                     };
                     let _in = whose.rt.enter();
-                    sheet.follow = Some(Follow::new(whose.client.follow_lines(place)));
+                    let waits = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(FIRST_LINES).await;
+                        let _ = this.update(cx, |this, cx| this.waited(cx));
+                    });
+                    sheet.follow = Some(Follow::new(whose.client.follow_lines(place), waits));
                     sheet.catch_up();
                     cx.notify();
                 }
@@ -338,6 +353,18 @@ impl LinesBox {
                 }
             }
         }
+    }
+
+    /// The first lines had their time to come. Only one sheet is followed at a time.
+    fn waited(&mut self, cx: &mut Context<Self>) {
+        for follow in self
+            .sheets
+            .iter_mut()
+            .filter_map(|sheet| sheet.follow.as_mut())
+        {
+            follow.waits = None;
+        }
+        cx.notify();
     }
 
     /// Something of `at` changed. Whether it's here.
@@ -449,7 +476,7 @@ impl LinesBox {
                     .into_any_element(),
             );
         };
-        let Instead { icon, title, hint } = Instead::of(&follow.now);
+        let Instead { icon, title, hint } = Instead::of(&follow.now, follow.waits.is_some());
         let words = match hint {
             Some(hint) => format!("{title}. {hint}"),
             None => title.to_owned(),
