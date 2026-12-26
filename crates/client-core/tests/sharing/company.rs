@@ -6,6 +6,8 @@ use yapp_domain::SessionId;
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
 use yapp_protocol::version::VOICE_COMPANY;
 
+const WATCHING: &str = "/v1/voice/watching";
+
 /// Alice shares in a call with bob, who comes to the server by `via` and names
 /// `features`.
 struct Shown {
@@ -313,7 +315,7 @@ async fn where_it_cant_be_said_a_share_opens_as_before(pool: PgPool) {
     call.bob.watch_share(a);
     assert!(call.comes_to_receive(true).await);
     assert_eq!(call.bob.share_watchers(a), None);
-    assert_eq!(call.proxy.asked_for("/watch"), 0);
+    assert_eq!(call.proxy.asked_for(WATCHING), 0);
     let silent = || async { call.alice.cant_say_they_watch() == [call.b()] };
     assert!(
         eventually(T, silent).await,
@@ -322,13 +324,40 @@ async fn where_it_cant_be_said_a_share_opens_as_before(pool: PgPool) {
     assert_eq!(call.alice.share_watchers(a).as_deref(), Some(&[][..]));
 }
 
+/// A proxy in front of the server keeps the addresses that are asked for, beside where from.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn no_address_says_whose_share_you_watch(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let a = call.a();
+    let before = call.proxy.addresses().len();
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[call.b()]).await && call.comes_to_receive(true).await);
+    call.bob.unwatch_share(a);
+    assert!(call.seen_by(&[]).await && call.comes_to_receive(false).await);
+    let asked = call.proxy.addresses().split_off(before);
+    for who in [a, call.b()] {
+        let named = asked
+            .iter()
+            .find(|address| address.contains(&who.to_string()));
+        assert_eq!(named, None);
+    }
+    for method in ["PUT", "DELETE"] {
+        let told = |address: &&String| address.contains(&format!("{method} {WATCHING}"));
+        assert_eq!(
+            asked.iter().filter(told).count(),
+            1,
+            "{method} in {asked:?}"
+        );
+    }
+}
+
 /// Requests go over connections of their own and could pass each other: the next is sent only
 /// once the last was answered.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn the_server_is_told_one_thing_at_a_time(pool: PgPool) {
     let call = shown(pool, yapp_protocol::version::app_features()).await;
     let a = call.a();
-    let asked = || call.proxy.asked_for("/watch");
+    let asked = || call.proxy.asked_for(WATCHING);
     call.proxy.set_holding_downstream(true);
     call.bob.watch_share(a);
     assert!(eventually(T, || async { asked() == 1 }).await);
@@ -353,6 +382,6 @@ async fn a_name_you_didnt_leave_there_is_taken_back(pool: PgPool) {
     let hub = &call.env.hub;
     hub.watch_share(b, SessionId::from_uuid(session), hub.request_turn(), a)
         .unwrap();
-    assert!(eventually(T, || async { call.proxy.asked_for("/watch") == 1 }).await);
+    assert!(eventually(T, || async { call.proxy.asked_for(WATCHING) == 1 }).await);
     assert!(call.seen_by(&[]).await && !call.receives());
 }

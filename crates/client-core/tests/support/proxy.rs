@@ -104,6 +104,17 @@ impl FaultProxy {
         asked.windows(text.len()).filter(|w| *w == text).count()
     }
 
+    /// What every request was for, as a proxy's log keeps it: its method and address.
+    pub fn addresses(&self) -> Vec<String> {
+        let asked = self.state.asked.lock().unwrap();
+        let asked = String::from_utf8_lossy(&asked);
+        let lines = asked.split("\r\n");
+        let first = lines.filter_map(|line| line.strip_suffix(" HTTP/1.1"));
+        // A body has no line end of its own, so it may stand before the next first line.
+        let bare = first.filter_map(|line| line.rsplit('}').next());
+        bare.map(str::to_owned).collect()
+    }
+
     /// Drop every open connection.
     pub async fn cut_all(&self) {
         for conn in self.state.conns.lock().await.drain(..) {

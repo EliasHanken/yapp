@@ -20,6 +20,7 @@ use yapp_domain::{
 use yapp_protocol::aside::{
     AsideRequest, AsideSettingsDto, AsideTalkingRequest, UpdateAsideSettingsRequest,
 };
+use yapp_protocol::company::WatchRequest;
 use yapp_protocol::games::{GameDto, GameListResponse};
 use yapp_protocol::http::{
     AccountDto, AttachmentDto, AuditAction, AuditLogResponse, BanDto, BanRequest,
@@ -1145,13 +1146,17 @@ impl Api {
 
     /// You watch the screen `user` shares (`voice.company.v1`).
     pub(crate) async fn watch_share(&self, user: UserId) -> Result<(), ApiError> {
-        let path = format!("/v1/voice/share/{user}/watch");
-        self.send(Method::PUT, &path).await
+        let req = WatchRequest { user_id: user };
+        self.send_json(Method::PUT, "/v1/voice/watching", &req)
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn unwatch_share(&self, user: UserId) -> Result<(), ApiError> {
-        let path = format!("/v1/voice/share/{user}/watch");
-        self.send(Method::DELETE, &path).await
+        let req = WatchRequest { user_id: user };
+        self.send_json(Method::DELETE, "/v1/voice/watching", &req)
+            .await
+            .map(drop)
     }
 
     /// Your camera is on, in the call this device holds (`camera.v1`).
