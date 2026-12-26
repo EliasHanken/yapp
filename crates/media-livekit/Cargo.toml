@@ -107,6 +107,8 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 testing = []
 
 [dev-dependencies]
+# What the SDK logs with: a test meets it at a moment only its log tells (tests/negotiation.rs).
+log = "0.4"
 # AGPL server used only to run the end-to-end test; dev-dependencies are not part of
 # this crate's distributed form, so its licence is unaffected (ADR-0001).
 yapp-server = { path = "../../apps/server", features = ["testing"] }

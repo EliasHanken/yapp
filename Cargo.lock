@@ -13433,6 +13433,7 @@ dependencies = [
  "livekit",
  "livekit-net",
  "livekit-signaling",
+ "log",
  "ndarray",
  "nnnoiseless",
  "objc2 0.6.5",

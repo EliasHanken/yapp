@@ -140,6 +140,14 @@ impl NegotiationQueue {
             waiting_for_answer: AtomicBool::new(false),
         }
     }
+
+    /// YAPP: the task ends, with its `state` locked. Upstream lets go of the lock in between:
+    /// who asked for a negotiation just then marked it for a retry that no task was left to
+    /// make, and every later one was taken to be covered by that.
+    fn rest(&self, state: &mut NegotiationState) {
+        *state = NegotiationState::Idle;
+        self.task_running.store(false, Ordering::Release);
+    }
 }
 
 pub type SessionEmitter = mpsc::UnboundedSender<SessionEvent>;
@@ -2788,12 +2796,8 @@ impl SessionInner {
         log::debug!("publisher_negotiation_needed: fast_publish={}", fast_publish);
 
         if fast_publish {
-            if self.negotiation_queue.waiting_for_answer.load(Ordering::Acquire) {
-                log::debug!("already waiting for answer, marking for retry");
-                let mut state = self.negotiation_queue.state.lock();
-                *state = NegotiationState::PendingRetry;
-                return;
-            }
+            // YAPP: upstream marks for retry here if an answer is waited for, which may be over
+            // by the time it has the lock. `queue_negotiation` does the same under the lock.
             self.queue_negotiation();
         } else {
             self.debounce_negotiation();
@@ -2831,9 +2835,10 @@ impl SessionInner {
                             .negotiation_queue
                             .waiting_for_answer
                             .store(false, Ordering::Release);
-                        *session.negotiation_queue.state.lock() = NegotiationState::Idle;
+                        // YAPP: at rest and not running in one step (`rest`).
+                        let mut state = session.negotiation_queue.state.lock();
+                        session.negotiation_queue.rest(&mut state);
                     }
-                    session.negotiation_queue.task_running.store(false, Ordering::Release);
                 }));
             }
             NegotiationState::InProgress => {
@@ -2883,7 +2888,8 @@ impl SessionInner {
                 }
                 _ => {
                     log::debug!("negotiation completed");
-                    *state = NegotiationState::Idle;
+                    // YAPP: at rest and not running in one step (`rest`).
+                    self.negotiation_queue.rest(&mut state);
                     break;
                 }
             }
