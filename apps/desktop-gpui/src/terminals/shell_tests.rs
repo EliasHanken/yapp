@@ -504,3 +504,28 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
     call.app.cx.simulate_keystrokes("escape");
     assert!(call.tree().with_role("Terminal").is_empty());
 }
+
+/// As on a picture, and as Escape does.
+#[gpui::test]
+fn a_double_click_on_an_opened_terminal_goes_back(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.watch(&["$ cargo test"]);
+    let mira = call.mira.id;
+    (call.app).shell(move |s, window, cx| s.open_terminal(mira, window, cx));
+    call.app.cx.run_until_parked();
+    let window = call.app.cx.update(|window, _| window.viewport_size());
+    let at = gpui::point(window.width / 3.0, window.height / 2.0);
+    let opened = |call: &mut InCall<'_>| call.app.shell(|s, _, _| s.terminals.opened);
+    for click_count in [1, 2] {
+        assert_eq!(opened(&mut call), Some(mira));
+        call.app.cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        call.app.cx.run_until_parked();
+    }
+    assert_eq!(opened(&mut call), None);
+}

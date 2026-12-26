@@ -7,9 +7,10 @@
 //! all the while.
 
 use gpui::{
-    AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, actions, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
+    MouseDownEvent, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, actions, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::MessageView;
 use yapp_domain::ChannelMedium;
@@ -81,7 +82,102 @@ fn in_a_line(message: &MessageView) -> String {
     }
 }
 
+/// The presses on what's large, to tell a double-click on it from one that began on its
+/// tile: the first of that made it large.
+#[derive(Debug, Default)]
+pub(crate) struct Presses {
+    once: bool,
+}
+
+impl Presses {
+    /// It was pressed for the `count`th time in a row; whether that's a double-click on it.
+    fn twice(&mut self, count: usize) -> bool {
+        let before = std::mem::replace(&mut self.once, count == 1);
+        count == 2 && before
+    }
+}
+
 impl Shell {
+    /// A press on what's large, a picture or a terminal: a double-click goes back, as Escape
+    /// does.
+    pub(crate) fn large_pressed(
+        &mut self,
+        press: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.large_pressed_in_a_row(press.click_count, cx);
+    }
+
+    pub(crate) fn large_pressed_in_a_row(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.large_press.twice(count) {
+            self.close_large(cx);
+        }
+    }
+
+    /// `bars`, what is said at the top of the main area, and where they end: nothing that
+    /// floats may lie on them ([`Self::floats_from`]).
+    pub(crate) fn render_bars(&self, bars: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let end = self.bars_end.clone();
+        let this = cx.entity().downgrade();
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(bars)
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        if end.replace(bounds.bottom()) == bounds.bottom() {
+                            return;
+                        }
+                        // Afterwards: it is being drawn now.
+                        window.defer(cx, move |_, cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    /// `floating` near the top of the window, `usual`ly this far down: as much lower as the
+    /// bars push down what is there, so that Stop sharing is never under it, nor the channel's
+    /// header, nor the way back from a picture alone. In a window too low for that it stays in
+    /// sight, at the bottom.
+    pub(crate) fn floats_under_bars(&self, usual: f32, floating: impl IntoElement) -> Div {
+        let above = div().h(px(usual) + self.bars_end.get());
+        div()
+            .absolute()
+            .top_0()
+            .bottom(Theme::space(2))
+            .flex()
+            .flex_col()
+            .child(above.min_h_0())
+            .child(div().flex_none().child(floating))
+    }
+
+    /// `large`, what fills the main area, with `over` lying on it and on nothing else.
+    pub(crate) fn render_picture_alone(
+        &self,
+        large: AnyElement,
+        over: Vec<AnyElement>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(large)
+            .children(over)
+            .into_any_element()
+    }
+
     /// Whether a share, a camera or a terminal fills the main area.
     pub(crate) fn watching_large(&self) -> bool {
         !self.page_open()

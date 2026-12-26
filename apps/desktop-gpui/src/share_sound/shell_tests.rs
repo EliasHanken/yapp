@@ -86,3 +86,34 @@ fn what_goes_along_is_said_before_the_sound_is_on(cx: &mut TestAppContext) {
     let shown = shown.iter().filter_map(|n| n.label.as_deref());
     assert_eq!(shown.filter(|label| label.starts_with(note)).count(), 1);
 }
+
+/// The same switch, in words, on the share itself.
+#[gpui::test]
+fn a_right_click_on_your_share_turns_its_sound_on_and_off(cx: &mut TestAppContext) {
+    let mut o = crate::call_controls::shell_tests::in_call(cx, YourCamera::Off);
+    let mut asked = o.shell(|s, _, _| s.client.pretend_share_sound());
+    shares(&mut o, 7);
+    for on in [true, false] {
+        o.cx.run_until_parked();
+        let tile = o.cx.debug_bounds("share-tile").expect("your share");
+        let right = gpui::MouseButton::Right;
+        (o.cx).simulate_mouse_down(tile.center(), right, Modifiers::none());
+        o.cx.run_until_parked();
+        let tree = tree(o.cx);
+        let row = tree
+            .nodes
+            .iter()
+            .find(|n| n.role.starts_with("MenuItem") && n.label.as_deref() == Some(SWITCH));
+        assert!(row.is_some(), "{:?}", tree.with_role("MenuItem"));
+        o.cx.simulate_keystrokes("home down down enter");
+        assert_eq!(asked.next_ask(), Some(on));
+        sound_is(
+            &mut o,
+            if on {
+                ShareSoundState::On
+            } else {
+                ShareSoundState::Off
+            },
+        );
+    }
+}

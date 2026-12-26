@@ -360,6 +360,7 @@ impl Shell {
                 .children(stop.map(|stop| {
                     div()
                         .id("sharing-stop")
+                        .debug_selector(|| "sharing-stop".into())
                         .role(Role::Button)
                         .aria_label(stop)
                         .map(reachable)
