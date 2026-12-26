@@ -255,7 +255,7 @@ impl Measuring<'_> {
 
     /// Of the page's program no window may show, WebView2's own neither.
     fn nothing_else_shows(&mut self) {
-        let found = of_the_page(&windows());
+        let found = of_the_page(&windows(), self.reach.others.as_slice());
         self.check(
             "nothing of the page's program is on the screen",
             found.is_empty(),
@@ -657,7 +657,7 @@ fn send(all: &[INPUT]) {
 }
 
 /// The windows on the screen: what kind each is, and its number.
-fn windows() -> Vec<String> {
+pub fn windows() -> Vec<String> {
     unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
         // Safety: the list below, which outlives the call.
         let found = unsafe { &mut *(found.0 as *mut Vec<String>) };
@@ -678,9 +678,12 @@ fn windows() -> Vec<String> {
     found
 }
 
-/// Of these, the ones the page's program could have made: its own window, and WebView2's.
-fn of_the_page(all: &[String]) -> Vec<String> {
-    let ours =
-        |name: &&String| name.starts_with("YappInsideTrialPage") || name.starts_with("Chrome");
+/// Of these, the ones the page's program could have made: its own window, and WebView2's. The
+/// `others` were there before it: somebody's own browser looks the same.
+fn of_the_page(all: &[String], others: &[String]) -> Vec<String> {
+    let ours = |name: &&String| {
+        let kind = name.starts_with("YappInsideTrialPage") || name.starts_with("Chrome");
+        kind && !others.contains(name)
+    };
     all.iter().filter(ours).cloned().collect()
 }

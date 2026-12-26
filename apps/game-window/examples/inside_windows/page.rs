@@ -253,8 +253,11 @@ impl Page {
                 "Input.dispatchKeyEvent",
                 &serde_json::from_str(rest)?,
             ),
-            // Safety: a COM call on this thread.
-            "shown" => Ok(unsafe { self.control.SetIsVisible(number(0)? != 0)? }),
+            "shown" => {
+                // Safety: a COM call on this thread.
+                unsafe { self.control.SetIsVisible(number(0)? != 0)? };
+                Ok(())
+            }
             "out" => self.out(),
             "in" => {
                 self.own.take();

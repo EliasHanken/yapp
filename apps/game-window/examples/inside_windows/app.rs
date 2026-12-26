@@ -130,6 +130,8 @@ pub struct Reach {
     pub heard: Arc<Heard>,
     pub child: Arc<Mutex<Child>>,
     pub to_page: ToPage,
+    /// The windows on the screen before the page's program was started.
+    pub others: Arc<Vec<String>>,
 }
 
 impl Reach {
@@ -194,6 +196,7 @@ thread_local! {
 pub fn run(only_measures: bool) -> Result<(), Failure> {
     // Safety: before there is a window.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let others = Arc::new(measure::windows());
     let mut child = Command::new(std::env::current_exe()?)
         .arg("page")
         .stdin(Stdio::piped())
@@ -210,6 +213,7 @@ pub fn run(only_measures: bool) -> Result<(), Failure> {
         heard: heard.clone(),
         child: Arc::new(Mutex::new(child)),
         to_page: to_page.clone(),
+        others,
     };
     let theirs = reach.clone();
     std::thread::spawn(move || {
