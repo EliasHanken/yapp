@@ -163,6 +163,34 @@ fn a_dropped_file_brings_it_back(cx: &mut TestAppContext) {
     });
 }
 
+/// One that isn't held here has to be fetched: the chat is back before it's there.
+#[gpui::test]
+fn a_message_still_to_be_fetched_brings_it_back_at_once(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let [lounge, _] = rooms(&mut o);
+    put(&mut o, ChatPlace::Away);
+    let there = o.shell(|s, _, cx| {
+        s.reveal_remote(lounge, MessageId::new(), seq(9), cx);
+        s.chat_in_sight()
+    });
+    assert!(there);
+}
+
+/// The chat is back until you open another channel, however soon you return.
+#[gpui::test]
+fn it_goes_again_with_the_channel(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let [lounge, general] = rooms(&mut o);
+    put(&mut o, ChatPlace::Away);
+    o.shell(|s, window, cx| s.go_to_chat(window, cx));
+    assert!(o.shell(|s, _, _| s.chat_in_sight()));
+    o.shell(|s, _, cx| {
+        s.select_channel(general, cx);
+        s.select_channel(lounge, cx);
+    });
+    assert_eq!(is(&mut o), Some(Chat::Away));
+}
+
 /// What came while it was away has the "New messages" line over it.
 #[gpui::test]
 fn the_line_is_over_what_came_meanwhile(cx: &mut TestAppContext) {
