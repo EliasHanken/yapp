@@ -184,53 +184,63 @@ async fn a_tracks_processor_stays_on_it_when_playout_starts_again() {
 /// would stand still for good.
 #[test]
 fn letting_go_of_tracks_while_others_are_looked_up_stops_nothing() {
+    /// It takes a coincidence: about every other round has it.
+    const ROUNDS: usize = 30;
     let (done, is_done) = mpsc::channel();
     let rounds = move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _in_it = runtime.enter();
-        let factory = PeerConnectionFactory::default();
-        let (_, peers) = runtime.block_on(received(&factory, &[440.0]));
-        let receiver = peers[1].receivers().remove(0);
-        let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 0);
-        for _ in 0..20 {
-            let brief: Vec<_> = (0..32)
-                .map(|_| factory.create_audio_track("brief", source.clone()))
-                .collect();
-            let peer = factory
-                .create_peer_connection(RtcConfiguration::default())
-                .unwrap();
-            let (busy, is_busy) = mpsc::channel();
-            let looked_up = receiver.clone();
-            // On the signaling thread.
-            peer.on_negotiation_needed(Some(Box::new(move |_| {
-                busy.send(()).ok();
-                std::thread::sleep(Duration::from_millis(20));
-                looked_up.track();
-            })));
-            let over = &AtomicBool::new(false);
-            std::thread::scope(|threads| {
-                threads.spawn(|| {
-                    while !over.load(Ordering::Relaxed) {
-                        receiver.track();
-                    }
-                });
-                threads.spawn(move || {
-                    is_busy.recv().unwrap();
-                    std::thread::scope(|threads| {
-                        for track in brief {
-                            threads.spawn(move || drop(track));
-                        }
-                    });
-                    over.store(true, Ordering::Relaxed);
-                });
-                let sent = factory.create_audio_track("sent", source.clone());
-                peer.add_track(sent.into(), &["sent"]).unwrap();
-            });
-            peer.close();
+        for _ in 0..ROUNDS {
+            // New each time: the more tracks there ever were, the less it's this one's turn.
+            let factory = PeerConnectionFactory::default();
+            let (_, peers) = runtime.block_on(received(&factory, &[440.0]));
+            lets_go_while_looked_up(&factory, &peers[1].receivers()[0]);
+            peers.iter().for_each(PeerConnection::close);
+            done.send(()).unwrap();
         }
-        done.send(()).unwrap();
     };
     // On a thread of its own: one that's stuck can't be stopped.
     std::thread::spawn(rounds);
-    is_done.recv_timeout(T).expect("everything goes on");
+    for round in 0..ROUNDS {
+        let goes_on = is_done.recv_timeout(T);
+        goes_on.unwrap_or_else(|_| panic!("everything stands still in round {round}"));
+    }
+}
+
+fn lets_go_while_looked_up(factory: &PeerConnectionFactory, receiver: &RtpReceiver) {
+    let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 0);
+    let brief: Vec<_> = (0..32)
+        .map(|_| factory.create_audio_track("brief", source.clone()))
+        .collect();
+    let peer = factory
+        .create_peer_connection(RtcConfiguration::default())
+        .unwrap();
+    let (busy, is_busy) = mpsc::channel();
+    let looked_up = receiver.clone();
+    // On the signaling thread.
+    peer.on_negotiation_needed(Some(Box::new(move |_| {
+        busy.send(()).ok();
+        std::thread::sleep(Duration::from_millis(20));
+        looked_up.track();
+    })));
+    let over = &AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                receiver.track();
+            }
+        });
+        threads.spawn(move || {
+            is_busy.recv().unwrap();
+            std::thread::scope(|threads| {
+                for track in brief {
+                    threads.spawn(move || drop(track));
+                }
+            });
+            over.store(true, Ordering::Relaxed);
+        });
+        let sent = factory.create_audio_track("sent", source.clone());
+        peer.add_track(sent.into(), &["sent"]).unwrap();
+    });
+    peer.close();
 }
