@@ -10,7 +10,7 @@ Each vendor fact is either cited or marked *to verify*.
 | Platform | Built by | What ships | Signed |
 |---|---|---|---|
 | macOS (Apple silicon) | The founder's Mac: `scripts/release-macos.sh` | `YAPP-<version>-macos-arm64.dmg` holding `YAPP.app` | Developer ID, hardened runtime, notarized and stapled (the app and the DMG) |
-| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe`, `yapp-term.exe`, which shares a terminal, and `yapp-game.exe`, the window of web games | **No, not yet** (see "Windows signing") |
+| Windows (x86_64) | GitHub Actions: `.github/workflows/desktop-release.yml` | `YAPP-<version>-windows-x86_64-setup.exe`, an installer (Inno Setup, `packaging/windows/yapp.iss`: per user, no admin, registers `yapp://`), and `YAPP-<version>-windows-x86_64.zip`; both hold `YAPP.exe`, `yapp-term.exe`, which shares a terminal, `yapp-game.exe`, the window of web games, and `yapp-panel.exe`, which keeps a panel of your own going | **No, not yet** (see "Windows signing") |
 | Linux (x86_64) | GitHub Actions: the same workflow | `YAPP-<version>-linux-x86_64.AppImage`, and the bare binary as `YAPP-<version>-linux-x86_64.tar.gz` | No (Linux has no common scheme); SHA-256 in the run's summary |
 
 - **Version:** taken from `apps/desktop-gpui/Cargo.toml`. The release is tagged
@@ -145,7 +145,7 @@ Each vendor fact is either cited or marked *to verify*.
      and refuses a `yapp-game` built for its trial;
    - **fails over the size budget**;
    - signs under the hardened runtime with `packaging/macos/YAPP.entitlements` (the
-     microphone only) and a secure timestamp, then runs
+     microphone and the camera only) and a secure timestamp, then runs
      `codesign --verify --deep --strict`; the three beside the app are signed first, without entitlements;
    - notarizes the app (`notarytool submit --keychain-profile yapp-notary --wait`, reading
      the verdict from its JSON), staples it, and runs `stapler validate` and
@@ -251,7 +251,8 @@ appimagetool from fetching the newest runtime unchecked, which it does by defaul
 ([its README](https://github.com/AppImage/appimagetool)).
 
 The AppDir holds:
-- `usr/bin/yapp`, and `usr/bin/yapp-term`, which shares a terminal in a call;
+- `usr/bin/yapp`, `usr/bin/yapp-term`, which shares a terminal in a call, and
+  `usr/bin/yapp-panel`, which keeps a panel of your own going;
 - `AppRun` (`packaging/linux/AppRun`): starts `yapp`, or `yapp-term` when that is the first
   argument (`./YAPP-<version>-linux-x86_64.AppImage yapp-term`);
 - `packaging/linux/yapp.desktop`;
@@ -306,7 +307,7 @@ something new:
   `yapp://` already. The Windows installer and the Linux `.desktop` came with beta
   slice 4.
 - **The beta plan's check** that a release grows less than 10 % over the last one
-  without a note: there is no "last release" yet.
+  without a note: nothing compares the two yet.
 
 ## `yapp-cli` as a download (looked into, not built)
 
