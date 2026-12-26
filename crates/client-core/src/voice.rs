@@ -750,6 +750,8 @@ struct State {
     /// The server restarted, and this device asks for its seat in this room (`here`) back:
     /// until it answers, its words on seats don't have yours ([`reclaim`]).
     reclaiming: Option<ChannelId>,
+    /// When this app first heard of that run, which began no later.
+    run_heard_of: Option<Instant>,
     /// Until when others may be coming back into the call after that.
     others_back_by: Option<Instant>,
     /// Why your microphone isn't let into the room it names.

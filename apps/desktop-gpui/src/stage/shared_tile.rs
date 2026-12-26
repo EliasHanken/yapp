@@ -18,12 +18,13 @@ use crate::pop_out::Target;
 use crate::share_sound::sound_switch;
 use crate::shell::Shell;
 use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
-use crate::terminals::watched_by;
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button};
 use crate::ui::focus::{keeps_focus, reachable};
 use crate::ui::icon_button::IconButton;
 use crate::ui::menu::Opener;
+use crate::ui::tooltip::Tooltip;
+use crate::watchers::{SHOWS_SHORT, Watchers, render_beside, render_while_it_has_keys};
 
 /// What your own share's tile says while you've hidden it.
 pub(crate) const HIDDEN_FOR_YOU: &str = "Hidden for you. Others still see it.";
@@ -60,19 +61,6 @@ impl GreyTile {
     }
 }
 
-/// Who watches yours, beside its name on a tile with room for `detail`: by name where they
-/// fit, else how many. Its menu names everyone.
-fn watched_words(names: &[String], detail: Detail) -> Option<String> {
-    Some(match (detail, names) {
-        (Detail::Sign, _) => return None,
-        (Detail::Label, names) => names.len().to_string(),
-        (Detail::All, []) => "Nobody's watching".to_owned(),
-        (Detail::All, [one]) => one.clone(),
-        (Detail::All, [one, two]) => format!("{one} and {two}"),
-        (Detail::All, [one, two, more @ ..]) => format!("{one}, {two} and {} more", more.len()),
-    })
-}
-
 impl Shell {
     /// What the tile `id` brings now; `None` if it isn't on the stage of your call.
     pub(crate) fn brings(&self, id: TileId) -> Option<Brings> {
@@ -89,6 +77,7 @@ impl Shell {
             shown: Shown::Small,
             yours: user == me,
             watched_by: None,
+            name_shows: false,
             pops_out: false,
             alone: self.picture_alone(),
             sound: None,
@@ -122,6 +111,9 @@ impl Shell {
                     pops_out: self.can_pop_out(out),
                     sound: sound.flatten().map(|sound| sound_switch(&sound)),
                     volume: heard.then(|| self.client.share_volume(user)),
+                    // Nobody's picture is shown, so nothing is said of it either.
+                    watched_by: (self.share_watched_by(user)).filter(|_| !share.blocked),
+                    name_shows: self.client.says_who_watches(),
                     ..bare
                 }
             }
@@ -142,8 +134,9 @@ impl Shell {
                         false => name(),
                     },
                     shown: shown(large, self.has_open_terminal(user)),
-                    watched_by: watchers
-                        .map(|users| users.iter().map(|u| self.name_in_call(*u)).collect()),
+                    watched_by: watchers.map(|users| {
+                        Watchers::named(users.iter().map(|u| self.name_of_watcher(*u)).collect())
+                    }),
                     ..bare
                 }
             }
@@ -223,11 +216,13 @@ impl Shell {
             .border_color(self.theme.colors.line)
     }
 
-    /// `frame`, which does what a press on `tile` does, if anything.
+    /// `frame`, which does what a press on `tile` does, if anything. Too small to say that
+    /// your name will show, it opens its menu, which says so before Watch.
     fn pressed(
         &self,
         frame: Stateful<Div>,
         tile: &Brings,
+        size: TileSize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = self.theme.colors;
@@ -238,20 +233,27 @@ impl Shell {
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{}, blocked", tile.name)));
         };
+        let menu = (tile.asks_in_its_menu(size)).then(|| MenuOf::tile(tile));
+        let does = match menu {
+            Some(_) => "open its menu",
+            None => does,
+        };
         self.stage_look
             .with_keys(frame, id)
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{}, {does}", tile.name)))
-            .when_some(tile.watched_by.as_ref(), |d, names| {
-                d.aria_description(watched_by(names))
-            })
+            .when_some(tile.described(), |d, words| d.aria_description(words))
             .map(reachable)
             .cursor_pointer()
             .hover(|s| s.border_color(c.accent))
             .focus_visible(|s| s.border_color(c.focus_ring))
             .on_click(cx.listener(move |this, click, window, cx| {
-                if !this.made_large_already(click) {
-                    this.tile_does(id, action, window, cx)
+                if this.made_large_already(click) {
+                    return;
+                }
+                match &menu {
+                    Some(of) => this.tile_menu_pressed(of.clone(), click, window, cx),
+                    None => this.tile_does(id, action, window, cx),
                 }
             }))
     }
@@ -266,9 +268,14 @@ impl Shell {
         let t = self.theme;
         let detail = size.detail();
         let inside = match (tile.shown, tile.kind.readable_in(size)) {
-            (Shown::Closed, _) => self.render_sign(tile.kind.sign(), Some("Watch"), size),
-            (Shown::Blocked, _) => self.render_sign(Icon::Block, Some("You blocked them"), size),
-            (_, false) => self.render_sign(tile.kind.sign(), None, size),
+            (Shown::Closed, _) => {
+                let hint = tile.asks_for_your_name().then_some(SHOWS_SHORT);
+                self.render_sign(tile.kind.sign(), Some("Watch"), hint, size)
+            }
+            (Shown::Blocked, _) => {
+                self.render_sign(Icon::Block, Some("You blocked them"), None, size)
+            }
+            (_, false) => self.render_sign(tile.kind.sign(), None, None, size),
             (_, true) => self.render_shared_picture(tile, cx),
         };
         let frame = self
@@ -276,10 +283,15 @@ impl Shell {
             .overflow_hidden()
             .bg(t.colors.rail);
         let label = (detail != Detail::Sign).then(|| self.render_shared_label(tile, size));
-        self.pressed(frame, tile, cx)
+        let by_keys = (tile.described()).map(|words| render_while_it_has_keys(words, size, &t));
+        // Opened, its buttons have hints of their own, and its label says who watches.
+        let hint = tile.described().filter(|_| tile.shown == Shown::Closed);
+        self.pressed(frame, tile, size, cx)
+            .when_some(hint, |d, words| d.tooltip(Tooltip::builder(words, t)))
             .child(inside)
             .children(self.render_tile_buttons(tile, detail, cx))
             .children(label)
+            .children(by_keys)
     }
 
     /// What's shared, as its kind draws it.
@@ -293,8 +305,15 @@ impl Shell {
         }
     }
 
-    /// `sign` in the middle of the tile, with `words` under it where there's room.
-    fn render_sign(&self, sign: Icon, words: Option<&'static str>, size: TileSize) -> AnyElement {
+    /// `sign` in the middle of the tile, with `words` under it, and a `hint` under those,
+    /// where there's room.
+    fn render_sign(
+        &self,
+        sign: Icon,
+        words: Option<&'static str>,
+        hint: Option<&'static str>,
+        size: TileSize,
+    ) -> AnyElement {
         let t = self.theme;
         let high = if size.roomy() { 28.0 } else { 16.0 };
         div()
@@ -313,37 +332,28 @@ impl Shell {
                     .text_color(t.colors.text)
                     .child(words)
             }))
+            .children(hint.filter(|_| size.has_a_line()).map(|hint| {
+                div()
+                    .debug_selector(|| "your-name-shows".into())
+                    .text_size(px(t.size.caption))
+                    .text_color(t.colors.muted)
+                    .child(hint)
+            }))
             .into_any_element()
     }
 
-    /// Whose it is, and who watches if it's yours.
+    /// Whose it is, and who watches it.
     fn render_shared_label(&self, tile: &Brings, size: TileSize) -> Div {
         let t = self.theme;
-        let muted = t.colors.muted;
         let place = match tile.kind {
             Kind::Terminal => "terminal-connection",
             _ => "share-connection",
         };
         let watchers = tile.watched_by.as_ref();
-        let watchers = watchers.and_then(|names| watched_words(names, size.detail()));
+        let watchers = watchers.and_then(|by| render_beside(by, tile.yours, size.detail(), &t));
         tile_label(size, &t)
             .child(div().min_w_0().truncate().child(tile.name.clone()))
-            .children(watchers.map(|words| {
-                div()
-                    .debug_selector(|| "watched-by".into())
-                    // How many is a figure: whole, and the name gives way.
-                    .map(|d| match size.detail() {
-                        Detail::Label => d.flex_none(),
-                        _ => d.min_w_0(),
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(Theme::space(1))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(muted)
-                    .child(icon(Icon::Show, 12.0, muted))
-                    .child(div().min_w_0().truncate().child(words))
-            }))
+            .children(watchers)
             .children(self.connection_sign(place, tile.id.whose()))
     }
 
@@ -455,14 +465,12 @@ impl Shell {
         let name = &tile.name;
         let frame = match has.buttons {
             // Too small for a button: the tile is Show.
-            0 => self.pressed(frame, tile, cx),
+            0 => self.pressed(frame, tile, size, cx),
             _ => keeps_focus(self.stage_look.with_keys(frame, id))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{name}. {HIDDEN_FOR_YOU}")))
-                .when_some(tile.watched_by.as_ref(), |d, names| {
-                    d.aria_description(watched_by(names))
-                }),
+                .when_some(tile.described(), |d, words| d.aria_description(words)),
         };
         frame
             .children(has.icon.then(|| icon(Icon::Hide, 22.0, c.muted)))
@@ -520,20 +528,5 @@ mod tests {
         let tiny = tile(72.0, 44.0);
         assert_eq!((tiny.icon, tiny.buttons), (true, 0));
         assert!(!tile(24.0, 18.0).icon);
-    }
-
-    #[test]
-    fn a_tile_says_who_watches_as_far_as_there_is_room() {
-        let names = |n: usize| -> Vec<String> {
-            let all = ["Ada", "Bo", "Mira", "Tom"];
-            all.iter().take(n).map(|name| (*name).to_owned()).collect()
-        };
-        let said = |n, detail| watched_words(&names(n), detail);
-        assert_eq!(said(0, Detail::All).as_deref(), Some("Nobody's watching"));
-        assert_eq!(said(1, Detail::All).as_deref(), Some("Ada"));
-        assert_eq!(said(2, Detail::All).as_deref(), Some("Ada and Bo"));
-        assert_eq!(said(4, Detail::All).as_deref(), Some("Ada, Bo and 2 more"));
-        assert_eq!(said(4, Detail::Label).as_deref(), Some("4"));
-        assert_eq!(said(4, Detail::Sign), None);
     }
 }

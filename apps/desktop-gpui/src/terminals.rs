@@ -75,21 +75,6 @@ const WORDS_WIDE: f32 = 240.0;
 /// scroll if there are more of them.
 const BESIDE_WORDS: f32 = 140.0;
 
-/// Everyone who watches, by name, however many: you should know who sees it.
-pub(crate) fn watched_by(names: &[String]) -> String {
-    who_watches(names, None)
-}
-
-/// The same of `what`, where you share more than that.
-pub(crate) fn who_watches(names: &[String], what: Option<&str>) -> String {
-    let what = what.map_or_else(String::new, |what| format!(" {what}"));
-    match names {
-        [] => format!("Nobody's watching{what} yet."),
-        [one] => format!("{one} is watching{what}."),
-        [first @ .., last] => format!("{} and {last} are watching{what}.", first.join(", ")),
-    }
-}
-
 /// What to tell you when your terminal went from `before` to `now`: why it isn't shared any
 /// more, unless you ended it yourself.
 pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<String> {
@@ -516,10 +501,6 @@ mod shell_tests;
 mod tests {
     use super::*;
 
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| (*n).to_owned()).collect()
-    }
-
     #[test]
     fn the_question_says_who_could_see_it_and_what() {
         let asks = |others| question("Game night", others, true);
@@ -538,17 +519,6 @@ mod tests {
         for promise in ["protected", "safe", "secure"] {
             assert!(!detail.contains(promise), "{detail}");
         }
-    }
-
-    #[test]
-    fn while_it_is_shared_everyone_who_watches_is_named() {
-        assert_eq!(watched_by(&[]), "Nobody's watching yet.");
-        let detail = |list: &[&str]| watched_by(&names(list));
-        assert_eq!(detail(&["Bob"]), "Bob is watching.");
-        assert_eq!(
-            detail(&["Bob", "Ida", "Ola", "Per"]),
-            "Bob, Ida, Ola and Per are watching."
-        );
     }
 
     #[test]

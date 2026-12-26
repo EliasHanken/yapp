@@ -569,12 +569,12 @@ impl Inner {
     /// A connection of `session` registered: if its seat was waiting out a drop, keep it.
     /// What it shared, its camera and whom it talked aside to went with the connection, as
     /// for a rejoin: an app that goes on with any of it says so again.
-    /// `aside_turn` is [`Hub::request_turn`]'s now.
+    /// `turn` is [`Hub::request_turn`]'s now: what was asked for before counts no more.
     pub(super) fn voice_reconnected(
         &mut self,
         user: UserId,
         session: SessionId,
-        aside_turn: u64,
+        turn: u64,
         out: &mut Outbox,
     ) {
         let Some(seat) = self.seats.by_user.get_mut(&user) else {
@@ -586,8 +586,9 @@ impl Inner {
         let before = seat.state(user);
         seat.camera = false;
         seat.sharing = None;
+        seat.share_turn = turn;
         seat.aside = None;
-        seat.aside_turns = AsideTurns::since(aside_turn);
+        seat.aside_turns = AsideTurns::since(turn);
         let (now, channel) = (seat.state(user), seat.channel);
         if now != before {
             out.tell(self, channel, &ServerFrame::VoiceJoined(now));

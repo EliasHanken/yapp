@@ -480,6 +480,7 @@ impl Shell {
                 name: title.clone(),
                 // Not of your own: it is drawn at the size shown here.
                 size: (self.camera_videos.size(user, cx)).filter(|_| !yours),
+                watched_by: None,
                 buttons: vec![
                     self.render_large_button("only-picture", id, TileAction::OnlyThis, cx),
                     self.render_large_button("camera-shrink", id, TileAction::Back, cx),
