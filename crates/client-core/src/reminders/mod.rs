@@ -184,6 +184,12 @@ impl ClientHandle {
             .cloned()
     }
 
+    /// Pretend these are the reminders the server told of, until it tells again.
+    #[cfg(feature = "testing")]
+    pub fn pretend_reminders(&self, list: Vec<ReminderDto>) {
+        self.shared.reminders.lock().list = list;
+    }
+
     /// Remind you of `message` (in `channel`) at `at`, moving the reminder there is.
     /// `only_if_no_reply`, for your own messages: only if nobody else has written after
     /// it by then.

@@ -252,7 +252,7 @@ impl Shell {
                 self.open_message(&reminder.message, window, cx)
             }
             InboxAbout::Conversation { channel, .. } => {
-                self.keeping_activity(cx, |this, cx| this.select_channel(*channel, cx));
+                self.keeping_activity(cx, |this, cx| this.go_and_read(*channel, cx));
                 self.focus_composer(window, cx);
             }
             InboxAbout::Thread { root, .. } => {
@@ -288,7 +288,7 @@ impl Shell {
     fn open_message(&mut self, m: &MessageDto, window: &mut Window, cx: &mut Context<Self>) {
         match Target::of_server(m) {
             Some(target) => self.open_at(m.channel_id, target, window, cx),
-            None => self.keeping_activity(cx, |this, cx| this.select_channel(m.channel_id, cx)),
+            None => self.keeping_activity(cx, |this, cx| this.go_and_read(m.channel_id, cx)),
         }
     }
 

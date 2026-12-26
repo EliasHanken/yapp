@@ -356,7 +356,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::ViewProfile => (Icon::Profile, "View profile"),
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
-        PersonAction::Tile(tile) => return tile_item(tile, action),
+        PersonAction::Tile(tile) => return tile_item(tile, PersonAction::Tile),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
         PersonAction::PutBack => place_menu::PUT_BACK,
         PersonAction::GoToTile => place_menu::GO_TO,

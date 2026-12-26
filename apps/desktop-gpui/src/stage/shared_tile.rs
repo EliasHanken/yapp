@@ -4,9 +4,9 @@
 //! ([`Brings`]); only the picture is its kind's own.
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::YourTerminal;
 
@@ -67,6 +67,9 @@ impl Shell {
         let people = self.client.voice_in(self.client.voice_here()?);
         let me = self.client.user_id();
         let user = id.whose();
+        // A person's menu is their own (`person_menu`), and it's what asks for a face.
+        let menu_open = matches!(id, TileId::Person(_))
+            || self.tile_menu.target().is_some_and(|open| open.is_of(id));
         let bare = Brings {
             id,
             kind: Kind::Face,
@@ -80,6 +83,8 @@ impl Shell {
             sound: None,
             volume: None,
             quieter: self.client.quieter_shares(),
+            bigger: self.stage_look.size_to_change(id),
+            moves: self.stage_look.moves(id, menu_open),
         };
         let shown = |large: bool, open: bool| match (open, large) {
             (true, true) => Shown::Large,
@@ -136,7 +141,9 @@ impl Shell {
                 }
             }
             TileId::Person(_) => {
-                people.iter().find(|seat| seat.user_id == user)?;
+                // Someone being called has one too.
+                let there = people.iter().any(|seat| seat.user_id == user);
+                (there || self.stage_look.has_tile(id)).then_some(())?;
                 Brings {
                     kind: match self.drawn_cameras().contains(&user) {
                         true => Kind::Camera,
@@ -148,6 +155,12 @@ impl Shell {
                 }
             }
         })
+    }
+
+    /// Whether `click` is the second of a double-click whose first made a tile large: the
+    /// next one in the strip has come under the pointer.
+    pub(crate) fn made_large_already(&self, click: &ClickEvent) -> bool {
+        click.click_count() > 1 && self.large_tile().is_some()
     }
 
     /// What fills the main area of your call, if something does.
@@ -215,7 +228,8 @@ impl Shell {
         let c = self.theme.colors;
         let id = tile.id;
         let Some((action, does)) = tile.press() else {
-            return frame
+            return keeps_focus(self.stage_look.with_keys(frame, id))
+                .focus_visible(|s| s.border_color(c.focus_ring))
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{}, blocked", tile.name)));
         };
@@ -225,7 +239,7 @@ impl Shell {
             None => does,
         };
         self.stage_look
-            .with_keys(frame, id, true)
+            .with_keys(frame, id)
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{}, {does}", tile.name)))
             .when_some(tile.described(), |d, words| d.aria_description(words))
@@ -233,9 +247,14 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.border_color(c.accent))
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .on_click(cx.listener(move |this, click, window, cx| match &menu {
-                Some(of) => this.tile_menu_pressed(of.clone(), click, window, cx),
-                None => this.tile_does(id, action, window, cx),
+            .on_click(cx.listener(move |this, click, window, cx| {
+                if this.made_large_already(click) {
+                    return;
+                }
+                match &menu {
+                    Some(of) => this.tile_menu_pressed(of.clone(), click, window, cx),
+                    None => this.tile_does(id, action, window, cx),
+                }
             }))
     }
 
@@ -361,6 +380,7 @@ impl Shell {
             };
             let button = button
                 .build(&t)
+                .tab_stop(self.stage_look.is_stop(id))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.tile_does(id, action, window, cx)
@@ -379,6 +399,8 @@ impl Shell {
                 .gap(px(2.0))
                 .rounded(px(t.radius.sm))
                 .bg(t.colors.bg.opacity(0.9))
+                // Pressed, not dragged.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(drawn),
         )
     }
@@ -393,6 +415,7 @@ impl Shell {
             .child(
                 IconButton::new(tile.id.part("more"), Icon::More, "More")
                     .build(&self.theme)
+                    .tab_stop(self.stage_look.is_stop(tile.id))
                     .on_click(cx.listener(move |this, click, window, cx| {
                         cx.stop_propagation();
                         this.tile_menu.button_clicked(of.clone(), click, window, cx);
@@ -412,6 +435,7 @@ impl Shell {
         let has = GreyTile::in_tile(size);
         let small = |button: Stateful<Div>, action, cx: &mut Context<Self>| {
             button
+                .tab_stop(self.stage_look.is_stop(id))
                 .flex_none()
                 .px(px(11.0))
                 .py(px(3.0))
@@ -442,8 +466,7 @@ impl Shell {
         let frame = match has.buttons {
             // Too small for a button: the tile is Show.
             0 => self.pressed(frame, tile, size, cx),
-            // It keeps the keys if it had them, though Tab goes to its buttons.
-            _ => keeps_focus(self.stage_look.with_keys(frame, id, false))
+            _ => keeps_focus(self.stage_look.with_keys(frame, id))
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{name}. {HIDDEN_FOR_YOU}")))
@@ -473,6 +496,7 @@ impl Shell {
                     .justify_center()
                     .gap(Theme::space(2))
                     .pt(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(buttons.into_iter().take(has.buttons))
             }))
     }

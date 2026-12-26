@@ -45,11 +45,12 @@ fn format_button(
 }
 
 impl Shell {
-    /// The message inputs, each of which can be formatted.
+    /// The message inputs, each of which can be formatted, and those of edits that wait.
     pub(crate) fn message_inputs(&self) -> Vec<Entity<TextInput>> {
         let mut inputs = vec![self.composer.input.clone()];
         inputs.extend(self.thread.as_ref().map(|t| t.composer.input.clone()));
-        inputs.extend(self.editing.as_ref().map(|e| e.input.clone()));
+        let edits = self.editing.iter().chain(&self.edits_left);
+        inputs.extend(edits.map(|e| e.input.clone()));
         inputs
     }
 

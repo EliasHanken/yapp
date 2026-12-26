@@ -334,6 +334,19 @@ impl Shell {
         refused
     }
 
+    /// Watch `user`'s terminal on its tile. Whether you do now: it may have ended just now.
+    pub(crate) fn watch_terminal(&mut self, user: UserId, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        if user != self.client.user_id() && !self.has_open_terminal(user) {
+            if self.no_terminal_while_trying_out() {
+                return false;
+            }
+            self.terminals.screens.remove(&user);
+            self.client.watch_terminal(user);
+        }
+        self.has_open_terminal(user)
+    }
+
     /// Watch `user`'s terminal, or go back to it, filling the main area: it's there to be
     /// read. The keys go to it, and come back to where they were (`escape.rs`).
     pub(crate) fn open_terminal(
@@ -342,23 +355,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if user != self.client.user_id() && !self.has_open_terminal(user) {
-            if self.no_terminal_while_trying_out() {
-                return cx.notify();
-            }
-            self.terminals.screens.remove(&user);
-            self.client.watch_terminal(user);
-        }
-        if !self.has_open_terminal(user) {
-            // It ended just now.
-            return cx.notify();
+        if !self.watch_terminal(user, cx) {
+            return;
         }
         self.terminals.opened = Some(user);
         self.large_press = Default::default();
         // One thing fills the main area at a time.
         self.enlarged_share = None;
         self.enlarged_camera = None;
-        self.keep_for_later(window.focused(cx));
+        self.keep_for_later(window.focused(cx), cx);
         let screen = self.terminal_screen(user, cx).read(cx);
         let (focus, around) = (screen.focus.clone(), screen.around.clone());
         self.terminals.keys = Some(around);

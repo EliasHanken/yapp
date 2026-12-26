@@ -4,8 +4,8 @@
 use gpui::{Context, Modifiers, MouseButton, TestAppContext, Window, px, size};
 use yapp_client_core::ClientEvent;
 use yapp_client_core::call::{
-    PretendAnswers, PretendShareSound, ScreenShare, ShareStarted, ShareTarget, SoundOf, YourCamera,
-    YourTerminal,
+    ChatPlace, PretendAnswers, PretendShareSound, ScreenShare, ShareStarted, ShareTarget, SoundOf,
+    YourCamera, YourTerminal,
 };
 
 use crate::a11y_tree::{A11yTree, tree};
@@ -125,6 +125,10 @@ fn it_is_there_wherever_you_are(cx: &mut TestAppContext) {
         s.enlarge_share(Some(me), cx);
     });
     stop(&mut o, "beside a large picture");
+    for place in ChatPlace::ALL {
+        (o.app).shell(|s, window, cx| s.place_chat(place, window, cx));
+        stop(&mut o, "wherever the chat is");
+    }
     o.app.cx.simulate_resize(size(px(480.0), px(320.0)));
     stop(&mut o, "a small window");
 }

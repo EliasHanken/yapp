@@ -220,6 +220,13 @@ impl ClientHandle {
         watching::pretend(&self.shared, user, packets);
     }
 
+    /// Pretend there's a call engine that can begin to watch a terminal, for an app's tests:
+    /// it then counts as watched, and nothing comes of it.
+    #[cfg(feature = "testing")]
+    pub fn pretend_terminals_can_be_watched(&self) {
+        watching::pretend_begins(&self.shared);
+    }
+
     /// Pretend that these `packets` left for those who watch your terminal, which is shared
     /// ([`Self::pretend_your_terminal`]), for an app's tests.
     #[cfg(feature = "testing")]

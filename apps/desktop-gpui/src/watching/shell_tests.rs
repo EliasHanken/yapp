@@ -9,6 +9,7 @@ use yapp_client_core::call::{
 use crate::a11y_tree::tree;
 use crate::share::shell_tests::{can_share, catch_up, share_is};
 use crate::shell_fixture::Opened;
+use crate::stage::TileId;
 
 const SCREEN: ShareTarget = ShareTarget::Screen(1);
 
@@ -33,6 +34,12 @@ fn menu_items(o: &mut Opened<'_>) -> Vec<String> {
     items.filter_map(|item| item.label.clone()).collect()
 }
 
+/// The keys go to your share's tile.
+fn to_your_tile(o: &mut Opened<'_>) {
+    let me = o.shell(|s, _, _| s.client.user_id());
+    o.keys_to_tile(TileId::Share(me));
+}
+
 fn right_click_the_tile(o: &mut Opened<'_>) {
     let at = o.cx.debug_bounds("share-tile").expect("drawn").center();
     o.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
@@ -55,6 +62,7 @@ fn your_hidden_share_stays_as_a_grey_tile_with_show_and_stop_sharing(cx: &mut Te
 #[gpui::test]
 fn show_by_keyboard_draws_it_for_you_again_and_starts_nothing(cx: &mut TestAppContext) {
     let (mut o, mut call) = hidden(cx);
+    to_your_tile(&mut o);
     o.tab_to("Show");
     o.press("enter");
     o.cx.run_until_parked();
@@ -73,6 +81,7 @@ fn show_by_keyboard_draws_it_for_you_again_and_starts_nothing(cx: &mut TestAppCo
 fn stop_sharing_by_keyboard_stops_it(cx: &mut TestAppContext) {
     let (mut o, mut call) = hidden(cx);
     // The tile's own, after its Show (the bar above has one too).
+    to_your_tile(&mut o);
     o.tab_to("Show");
     o.cx.simulate_keystrokes("tab");
     let tree = tree(o.cx);
@@ -97,7 +106,10 @@ fn stop_sharing_by_keyboard_stops_it(cx: &mut TestAppContext) {
 fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
     let (mut o, mut call) = hidden(cx);
     right_click_the_tile(&mut o);
-    assert_eq!(menu_items(&mut o), ["Show", "Stop sharing"]);
+    assert_eq!(
+        menu_items(&mut o),
+        ["Show", "Bigger", "Move the tile", "Stop sharing"]
+    );
     o.cx.simulate_keystrokes("escape");
     o.cx.run_until_parked();
     assert!(menu_items(&mut o).is_empty());
@@ -113,10 +125,14 @@ fn a_right_click_offers_the_same_two_in_words(cx: &mut TestAppContext) {
 
     // And Show, from the keys alone: the Menu key on its button.
     share_is(&mut o, ScreenShare::On(SCREEN));
+    to_your_tile(&mut o);
     o.tab_to("Show");
     o.cx.dispatch_action(crate::ui::menu::ShowMenu);
     o.cx.run_until_parked();
-    assert_eq!(menu_items(&mut o), ["Show", "Stop sharing"]);
+    assert_eq!(
+        menu_items(&mut o),
+        ["Show", "Bigger", "Move the tile", "Stop sharing"]
+    );
     o.cx.simulate_keystrokes("home enter");
     o.cx.run_until_parked();
     assert!(!o.shell(|s, _, _| s.your_share_hidden));
@@ -139,7 +155,7 @@ fn a_tile_too_small_for_a_button_is_the_button(cx: &mut TestAppContext) {
     });
     o.cx.simulate_resize(gpui::size(gpui::px(560.0), gpui::px(400.0)));
     o.cx.run_until_parked();
-    o.tab_to("Your screen, hidden for you. Show");
+    to_your_tile(&mut o);
     o.press("enter");
     o.cx.run_until_parked();
     assert!(!o.shell(|s, _, _| s.your_share_hidden));
@@ -182,10 +198,16 @@ fn your_share_answers_a_right_click_with_quick_actions(cx: &mut TestAppContext) 
     let (mut o, mut call) = can_share(cx, YourCamera::Off);
     share_is(&mut o, ScreenShare::On(SCREEN));
     right_click_the_tile(&mut o);
-    let small = ["Enlarge", "Hide for me", "Stop sharing"];
+    let small = [
+        "Enlarge",
+        "Bigger",
+        "Move the tile",
+        "Hide for me",
+        "Stop sharing",
+    ];
     assert_eq!(menu_items(&mut o), small);
     o.cx.simulate_keystrokes("escape");
-    o.tab_to("Your screen, enlarge");
+    to_your_tile(&mut o);
     o.cx.dispatch_action(crate::ui::menu::ShowMenu);
     o.cx.run_until_parked();
     assert_eq!(menu_items(&mut o), small, "and by the keys");
@@ -247,12 +269,13 @@ fn the_keys_stay_at_hand_when_your_share_is_hidden_or_shrinks(cx: &mut TestAppCo
         let node = nodes.find(|n| Some(&n.key) == tree.focus.as_ref());
         node.and_then(|n| n.label.clone()).unwrap_or_default()
     };
-    o.tab_to("Your screen, enlarge");
+    to_your_tile(&mut o);
     o.cx.simulate_keystrokes("shift-f10");
     o.cx.run_until_parked();
-    o.cx.simulate_keystrokes("home down enter");
+    o.cx.simulate_keystrokes("home down down down enter");
     let grey = "Your screen. Hidden for you. Others still see it.";
     assert_eq!(on(&mut o), grey, "still on its tile");
+    to_your_tile(&mut o);
     o.tab_to("Show");
     o.press("enter");
     assert_eq!(on(&mut o), "Your screen, enlarge");
@@ -271,7 +294,7 @@ fn the_keys_stay_at_hand_when_your_share_is_hidden_or_shrinks(cx: &mut TestAppCo
 fn more_on_your_tile_opens_its_menu_and_stop_is_one_press(cx: &mut TestAppContext) {
     let (mut o, mut call) = can_share(cx, YourCamera::Off);
     share_is(&mut o, ScreenShare::On(SCREEN));
-    o.tab_to("Your screen, enlarge");
+    to_your_tile(&mut o);
     let mut after = Vec::new();
     for _ in 0..4 {
         o.cx.simulate_keystrokes("tab");
@@ -285,7 +308,13 @@ fn more_on_your_tile_opens_its_menu_and_stop_is_one_press(cx: &mut TestAppContex
     o.cx.run_until_parked();
     assert_eq!(
         menu_items(&mut o),
-        ["Enlarge", "Hide for me", "Stop sharing"]
+        [
+            "Enlarge",
+            "Bigger",
+            "Move the tile",
+            "Hide for me",
+            "Stop sharing"
+        ]
     );
     o.cx.simulate_keystrokes("escape shift-tab");
     o.press("enter");

@@ -720,7 +720,7 @@ fn whoever_goes_by_themselves_and_whom_you_cant_hear_is_said(cx: &mut TestAppCon
 }
 
 /// Nor is anyone kept in the dark who has no tiles in view: the list under the room, the
-/// folded call, and what's under and over a share made large all show it.
+/// folded call, and what's along and over a share made large all show it.
 #[gpui::test]
 fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
     let mut c = in_a_call(cx);
@@ -768,7 +768,7 @@ fn who_talks_aside_is_seen_without_the_open_stage_too(cx: &mut TestAppContext) {
         c.o.cx.run_until_parked();
         let mut seen = |what: &'static str| c.o.cx.debug_bounds(what).is_some();
         assert!(seen("call-strip"), "a share is large");
-        assert_eq!(seen(strip), talking, "under it");
+        assert_eq!(seen("aside-sign"), talking, "on their tile along it");
 
         c.o.shell(|s, _, cx| s.toggle_only_picture(cx));
         c.o.cx.run_until_parked();

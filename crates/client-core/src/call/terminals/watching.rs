@@ -384,6 +384,12 @@ pub(super) fn pretend(sh: &Shared, user: UserId, packets: Vec<Vec<u8>>) {
     sh.calls.terminals.watching.lock().insert(user, watched);
 }
 
+#[cfg(feature = "testing")]
+pub(super) fn pretend_begins(sh: &Shared) {
+    let (begin, _) = mpsc::unbounded_channel();
+    let _ = sh.calls.terminals.watching.begin.set(begin);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -23,7 +23,7 @@ use crate::profile_card::Opener;
 use crate::sections::Part;
 use crate::share_volume;
 use crate::shell::Shell;
-use crate::stage::TileId;
+use crate::stage::{TileAction, TileId};
 use crate::ui::menu::{Edge, MenuEvent};
 use crate::voice_host::{VoiceAction, voice_actions};
 
@@ -228,6 +228,10 @@ impl Shell {
             {
                 self.prepare_rooms(guest.room, cx);
             }
+            return;
+        }
+        // Where their tile can go opened beside it.
+        if let MenuEvent::Chose(PersonAction::Tile(TileAction::Moves(_))) = event {
             return;
         }
         // Set in place: the menu stays, to go on until it sounds right.

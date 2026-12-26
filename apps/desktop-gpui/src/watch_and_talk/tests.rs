@@ -14,7 +14,7 @@ use super::*;
 use crate::a11y_tree;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
-fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
+pub(crate) fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
     VoiceStateDto {
         user_id: user,
         channel_id: room,
@@ -32,7 +32,7 @@ fn seat(room: ChannelId, user: UserId, shares: bool) -> VoiceStateDto {
 }
 
 /// You in lounge's call, Ada's screen large, in a window this big.
-fn watching(cx: &mut TestAppContext, width: f32) -> Opened<'_> {
+pub(crate) fn watching(cx: &mut TestAppContext, width: f32) -> Opened<'_> {
     let mut home = workspace("Home", Role::Member, &["lounge", "general"]);
     home.channels[0].medium = ChannelMedium::Voice;
     home.channels[0].latest_seq = seq(1);
@@ -54,7 +54,7 @@ fn watching(cx: &mut TestAppContext, width: f32) -> Opened<'_> {
     o
 }
 
-fn shows(o: &mut Opened<'_>, what: &'static str) -> bool {
+pub(crate) fn shows(o: &mut Opened<'_>, what: &'static str) -> bool {
     o.cx.debug_bounds(what).is_some()
 }
 
@@ -439,19 +439,6 @@ fn the_picture_alone_comes_back_after_a_restart(cx: &mut TestAppContext) {
     }
 }
 
-#[test]
-fn the_picture_is_always_larger_than_the_chat() {
-    for room in (200..2400).map(|w| w as f32) {
-        if let Chat::Beside(chat) = chat(room, false) {
-            assert!((CHAT_MIN..=PANEL_WIDTH).contains(&chat));
-            assert!(room - chat > chat, "{room}");
-        }
-    }
-    assert_eq!(chat(428.0, false), Chat::LastMessage, "a 720 point window");
-    assert!(matches!(chat(908.0, false), Chat::Beside(_)));
-    assert_eq!(chat(908.0, true), Chat::Away);
-}
-
 /// The buttons at the top of the window: of what you share and what ended, and of a picture
 /// that is large with the rest around it.
 const BARS: [&str; 4] = [
@@ -553,7 +540,7 @@ fn nothing_lies_over_a_button_at_the_top(cx: &mut TestAppContext) {
 }
 
 /// The `nth` press of the left button at `at`, and up again.
-fn press(o: &mut Opened<'_>, at: Point<Pixels>, nth: usize) {
+pub(crate) fn press(o: &mut Opened<'_>, at: Point<Pixels>, nth: usize) {
     o.cx.simulate_event(MouseDownEvent {
         position: at,
         modifiers: Modifiers::none(),

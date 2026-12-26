@@ -240,17 +240,17 @@ impl Shell {
     }
 
     /// How wide a page's column is, by what was drawn last.
-    pub(super) fn page_room(&self, window: &Window) -> f32 {
+    pub(super) fn page_room(&self) -> f32 {
         let room = match f32::from(self.panels.room.get()) {
-            0.0 => self.room_beside_the_sidebar(window),
+            0.0 => self.room_beside_the_sidebar(),
             room => room,
         };
         room.min(self.page_width()) - 2.0 * f32::from(Theme::space(4))
     }
 
     /// Whether a page's column is a narrow one, which gives a row's button its own line.
-    pub(super) fn little_room(&self, window: &Window) -> bool {
-        self.page_room(window) < NARROW_PAGE
+    pub(super) fn little_room(&self) -> bool {
+        self.page_room() < NARROW_PAGE
     }
 
     /// The open panel in the chat's place: our line, and its page or why there's none.
@@ -306,7 +306,7 @@ impl Shell {
             .then(|| self.render_trial(channel, &panel, cx));
         let width = self.page_width();
         let page_area = div().on_children_prepainted(kept_in_view.follow(&scroll, px(0.0)));
-        let line = self.render_panel_line(channel, &panel, page, window, cx);
+        let line = self.render_panel_line(channel, &panel, page, cx);
         let key = PanelKey::from(&panel);
         // Where the answer to you comes then.
         let working = (self.client.working_on(&key))
@@ -512,7 +512,6 @@ impl Shell {
         channel: ChannelId,
         panel: &PanelDto,
         page: Option<&PanelPage>,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -524,7 +523,7 @@ impl Shell {
             self.keep_times_fresh(cx);
             let reader = self.node_reader(channel);
             let (what, at) = page.age();
-            match self.little_room(window) {
+            match self.little_room() {
                 true => reader.ago_short(at),
                 false => match (what, reader.ago(at)) {
                     ("heard", ago) if ago.ends_with("ago") => format!("heard from {ago}"),

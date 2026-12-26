@@ -10,6 +10,7 @@ use gpui::SharedString;
 use yapp_client_core::call::ShareVolume;
 use yapp_domain::UserId;
 
+use super::arrange::Way;
 use super::tile_size::{Detail, TileSize};
 use crate::icons::Icon;
 use crate::share_sound::SoundSwitch;
@@ -108,6 +109,19 @@ pub(crate) struct Brings {
     pub volume: Option<ShareVolume>,
     /// Whether every share's sound gets quieter while people talk: said beside the volume.
     pub quieter: bool,
+    /// Whether it's bigger than the others, where it can be one or the other.
+    pub bigger: Option<bool>,
+    /// Where it can go among the others, if anywhere.
+    pub moves: Option<Moves>,
+}
+
+/// Where a tile can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Moves {
+    /// Whether someone stands there to change places with, for each of [`Way::ALL`].
+    pub ways: [bool; 4],
+    /// You arranged the tiles, so they can all be put back.
+    pub tidy: bool,
 }
 
 /// Something to do with a tile.
@@ -120,6 +134,13 @@ pub(crate) enum TileAction {
     /// From filling the main area, to its tile.
     Back,
     PopOut,
+    /// Two by two places from now on, or one as the others.
+    Bigger(bool),
+    /// Opens where it can go.
+    Moves(Moves),
+    Move(Way),
+    /// All the tiles as at the start.
+    Tidy,
     /// Nothing else in the window.
     OnlyThis,
     /// The rest again.
@@ -204,6 +225,8 @@ impl Brings {
         let shared = matches!(self.kind, Kind::Share | Kind::Terminal);
         let place = [
             self.press().map(|(action, _)| action),
+            (self.bigger.filter(|_| !large)).map(|bigger| TileAction::Bigger(!bigger)),
+            (self.moves.filter(|_| !large)).map(TileAction::Moves),
             large.then_some(TileAction::Back),
             (opened && self.pops_out).then_some(TileAction::PopOut),
             large.then_some(match self.alone {
@@ -261,6 +284,8 @@ mod tests {
             sound: None,
             volume: None,
             quieter: true,
+            bigger: None,
+            moves: None,
         }
     }
 
@@ -296,6 +321,35 @@ mod tests {
         );
         assert!(rows(&theirs(Shown::Blocked)).is_empty());
         assert!(rows(&theirs(Shown::Out)).is_empty(), "its place has a menu");
+    }
+
+    #[test]
+    fn every_kind_moves_and_gets_bigger_where_it_can() {
+        let moves = super::Moves {
+            ways: [false, true, false, true],
+            tidy: false,
+        };
+        for kind in [Kind::Face, Kind::Camera, Kind::Share, Kind::Terminal] {
+            for shown in [Shown::Small, Shown::Closed, Shown::Hidden] {
+                let one = Brings {
+                    bigger: Some(true),
+                    moves: Some(moves),
+                    ..tile(kind, false, shown)
+                };
+                let rows = rows(&one);
+                assert!(rows.contains(&Bigger(false)), "{kind:?} {shown:?}");
+                assert!(
+                    rows.contains(&TileAction::Moves(moves)),
+                    "{kind:?} {shown:?}"
+                );
+            }
+            let large = Brings {
+                bigger: Some(false),
+                moves: Some(moves),
+                ..tile(kind, false, Shown::Large)
+            };
+            assert!(!rows(&large).contains(&Bigger(true)), "it has no place");
+        }
     }
 
     #[test]

@@ -85,6 +85,7 @@ impl Shell {
         if self.timeline_of(target).is_none() {
             return;
         }
+        self.bring_writing_back(window, cx);
         let offered = self.builtins_here(target, cx);
         let here = self.here(&[], cx);
         let theme = self.theme;

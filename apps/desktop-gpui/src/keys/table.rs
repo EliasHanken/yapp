@@ -425,6 +425,21 @@ pub const TILE_BACK: Key = Key::heard(&["escape"], "A popped-out tile back into 
 pub const TILE_LARGER: Key = Key::heard(&["+", "="], "A popped-out tile larger");
 pub const TILE_SMALLER: Key = Key::heard(&["-"], "A popped-out tile smaller");
 
+// On a tile of your call, while it has the keys (`stage/moving.rs`).
+pub const STAGE_NEXT: Key = Key::heard(
+    &["left", "right", "up", "down"],
+    "To the next tile, on a call's stage",
+);
+// In the order of `Way::ALL`.
+pub const STAGE_MOVE: Key = Key::heard(
+    &["shift-left", "shift-right", "shift-up", "shift-down"],
+    "Move a tile, on a call's stage",
+);
+pub const STAGE_BIGGER: Key = Key::heard(&["+", "="], "A tile bigger, on a call's stage");
+pub const STAGE_AS_OTHERS: Key = Key::heard(&["-"], "A tile as the others, on a call's stage");
+pub const STAGE_HIDE: Key = Key::heard(&["h"], "Hide or show what a tile shares");
+pub const STAGE_TIDY: Key = Key::heard(&["0"], "All tiles as at the start");
+
 const IN_A_CALL: &[Key] = &[
     MUTE,
     DEAFEN,
@@ -433,6 +448,12 @@ const IN_A_CALL: &[Key] = &[
     STOP_EVERYTHING,
     ONLY_PICTURE,
     SOUNDS,
+    STAGE_NEXT,
+    STAGE_MOVE,
+    STAGE_BIGGER,
+    STAGE_AS_OTHERS,
+    STAGE_HIDE,
+    STAGE_TIDY,
     TILE_BACK,
     TILE_LARGER,
     TILE_SMALLER,

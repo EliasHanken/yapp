@@ -212,7 +212,6 @@ impl Shell {
         if !window.visibility().is_visible() {
             return self.client.show_your_share(None);
         }
-        let me = self.client.user_id();
         let drawn = match self.enlarged_share_here() {
             Some(tile) if tile.yours => {
                 let size = window.viewport_size();
@@ -221,17 +220,11 @@ impl Shell {
                     f32::from(size.height),
                 ))
             }
-            Some(_) => None,
-            None => {
-                let in_view = in_view(
-                    me,
-                    self.channel,
-                    self.client.voice_here(),
-                    self.stage_folded,
-                    None,
-                );
+            Some(_) | None => {
                 let shown = self.your_tile().is_some_and(|tile| tile.watching);
-                let tile = self.stage_look.shown.told().filter(|_| in_view && shown);
+                let drawn = shown && self.call_tiles_in_view();
+                let yours = TileId::Share(self.client.user_id());
+                let tile = self.stage_look.shown.of(yours).filter(|_| drawn);
                 tile.map(|(width, height)| Drawn::Tile(width, height))
             }
         };
@@ -306,6 +299,7 @@ impl Shell {
         {
             self.enlarged_share = None;
         }
+        self.stage_look.only_watched(&watched);
         self.share_videos.keep_only(&watched, cx);
     }
 

@@ -11,8 +11,8 @@ use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
-    list, prelude::FluentBuilder, px,
+    Size, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions,
+    div, list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -153,8 +153,6 @@ pub struct SwitchWorkspace {
     pub index: usize,
 }
 
-/// Below this window width the inspector collapses.
-const INSPECTOR_MIN_WINDOW: f32 = 900.0;
 /// Where a dialog starts, from the top of the window.
 pub(crate) const MODAL_TOP: f32 = 96.0;
 /// Start loading older history when the first visible row is this close to the top.
@@ -356,6 +354,8 @@ pub struct Shell {
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
+    /// Edits with changes, left with the chat or thread they're in.
+    pub(crate) edits_left: Vec<Editing>,
     /// The selection bar was drawn: text was selected in a message input.
     pub(crate) selection_bar: bool,
     /// Hosts whose links you've said yes to opening, this session (`links.rs`).
@@ -506,12 +506,13 @@ pub struct Shell {
     pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<crate::escape::KeysBefore>,
-    /// Something large is alone in the window, and whether it has the chat beside it
-    /// (`watch_and_talk.rs`).
+    /// Something large is alone in the window (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
-    pub(crate) chat_beside: bool,
-    /// The window is wide enough for the chat and a thread beside it (`thread_panel.rs`).
-    pub(crate) room_for_both: bool,
+    /// The open thread was in sight at the last draw (`watch_and_talk.rs`).
+    pub(crate) thread_was_seen: bool,
+    /// How big the window was at the last draw, in points.
+    pub(crate) window_is: Size<f32>,
+    pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
     pub(crate) stepped_in: crate::small_moves::SteppedIn,
     pub(crate) side_panel: crate::small_moves::SidePanel,
@@ -664,7 +665,11 @@ impl Shell {
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
-        let stage_share = client.stage_share();
+        let stage_look = crate::stage::Standing::new(
+            client.stage_share(),
+            client.chat_place(),
+            client.arranged_rooms(),
+        );
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
         let suggestion_recents = client.recent_picks();
@@ -731,7 +736,7 @@ impl Shell {
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
-            stage_look: crate::stage::Standing::new(stage_share),
+            stage_look,
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
             over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
             sign_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -765,6 +770,7 @@ impl Shell {
             followed,
             pinned: None,
             editing: None,
+            edits_left: Vec::new(),
             selection_bar: false,
             trusted_hosts: Default::default(),
             confirming: None,
@@ -848,8 +854,9 @@ impl Shell {
             terminals,
             keys_before_enlarged: None,
             only_picture: false,
-            chat_beside: false,
-            room_for_both: true,
+            thread_was_seen: false,
+            window_is: window.viewport_size().map(f32::from),
+            chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             stepped_in: Default::default(),
             side_panel: Default::default(),
             call_card_folded: false,
@@ -1511,6 +1518,7 @@ impl Shell {
         }
         self.text_selection = None;
         if self.channel != Some(channel) {
+            self.stage_look.chat_asked_for = false;
             self.leave_place(cx);
         }
         if self.channel != Some(channel) {
@@ -1561,6 +1569,7 @@ impl Shell {
                 self.list_error = Some(format!("Could not open this channel: {e}"));
             }
         }
+        self.return_to_edit(Timeline::Channel(channel), cx);
         self.open_forum(channel, cx);
         self.typing_changed(channel, cx);
         self.load_pinned(channel, cx);
@@ -1582,8 +1591,8 @@ impl Shell {
 
     /// Put away what belongs to the channel being left.
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
-        // An edit belongs to the channel being left.
-        self.editing = None;
+        // An edit waits in the channel being left.
+        self.leave_edit(cx);
         self.panels.leave();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
@@ -1676,7 +1685,7 @@ impl Shell {
 
     /// Open the next (or previous) row in the sidebar with something for you: the open
     /// workspace's channels, then conversations, as listed.
-    fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(crate) fn step_unread(&mut self, forward: bool, cx: &mut Context<Self>) {
         let channels = self.channels_as_listed().into_iter().map(|c| {
             (
                 c.id,
@@ -1689,7 +1698,7 @@ impl Shell {
             .map(|d| (d.id, d.unread > 0 && !d.muted));
         let rows: Vec<_> = channels.chain(directs).collect();
         if let Some(next) = unread::next_unread(&rows, self.channel, forward) {
-            self.select_channel(next, cx);
+            self.go_and_read(next, cx);
         }
     }
 
@@ -1718,15 +1727,17 @@ impl Shell {
             Layer::SendMenu => self.send_menu.is_open(),
             Layer::AddMenu => self.add_menu.is_open(),
             Layer::FormatMenu => self.format_menu.is_open(),
-            Layer::Carried => self.carries_someone() || self.carries_from_list(),
+            Layer::Carried => {
+                self.carries_someone() || self.carries_from_list() || self.stage_look.carries_tile()
+            }
             Layer::ProfileCard => self.profile_card.is_open(),
             Layer::Request => self.reading_request(cx),
             Layer::CallDetails => {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
             Layer::Sounds => self.sounds_open(),
-            Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
-            Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
+            Layer::EnlargedShare => self.watching_large() && !self.chat_in_sight(),
+            Layer::EnlargedBesideChat => self.watching_large() && self.chat_in_sight(),
             Layer::AppPanel => self.open_panel().is_some(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.quick_reactions.is_open(),
@@ -2210,10 +2221,7 @@ impl Shell {
                 this.close_modal(window, cx);
                 match *event {
                     NewDirectEvent::Dismiss => {}
-                    NewDirectEvent::Opened(channel) => {
-                        this.reload_workspaces();
-                        this.select_channel(channel, cx);
-                    }
+                    NewDirectEvent::Opened(channel) => this.show_conversation(channel, cx),
                     NewDirectEvent::AddFriend => this.add_friend(window, cx),
                     NewDirectEvent::InvitePeople => {
                         this.open_run(this.ws_ix, RunPage::Invites, window, cx);
@@ -2371,13 +2379,15 @@ impl Shell {
     }
 
     /// Where something chosen on the page that runs a workspace leads.
-    fn run_leads_to(&mut self, event: &RunEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_leads_to(
+        &mut self,
+        event: &RunEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             RunEvent::Left => self.channels_changed(cx),
-            RunEvent::OpenDirect(channel) => {
-                self.reload_workspaces();
-                self.select_channel(*channel, cx);
-            }
+            RunEvent::OpenDirect(channel) => self.show_conversation(*channel, cx),
             // The page would cover the card. A card shows and sets roles in the workspace on
             // screen, so the page's comes there first.
             RunEvent::ViewProfile(workspace, user, at) => {
@@ -2451,14 +2461,14 @@ impl Shell {
                 SearchEvent::Open { channel, message } => {
                     this.select_channel(*channel, cx);
                     match message {
-                        Some(Target::Local(id)) => this.reveal_row(*id),
+                        Some(Target::Local(id)) => this.reveal_row(*id, cx),
                         Some(Target::Remote { message, seq }) => {
                             this.reveal_remote(*channel, *message, *seq, cx)
                         }
                         Some(Target::InThread { root, reply }) => {
                             this.open_thread_at(*channel, *root, *reply, window, cx)
                         }
-                        None => {}
+                        None => this.bring_chat_back(cx),
                     }
                 }
                 SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
@@ -2534,10 +2544,7 @@ impl Shell {
             let opened = job.await;
             let _ = this.update(cx, |this, cx| {
                 match opened {
-                    Ok(Ok(channel)) => {
-                        this.reload_workspaces();
-                        this.select_channel(channel, cx);
-                    }
+                    Ok(Ok(channel)) => this.show_conversation(channel, cx),
                     Ok(Err(e)) => this.show_failure(None, &e, cx),
                     Err(e) => this.show_problem(format!("Couldn't open the conversation: {e}")),
                 }
@@ -2545,6 +2552,12 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// The server opened or started the conversation `channel` for you: read and write there.
+    pub(crate) fn show_conversation(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.reload_workspaces();
+        self.go_and_read(channel, cx);
     }
 
     /// Run an action picked in the ⌘K or ⌘J palette.
@@ -2609,20 +2622,37 @@ impl Shell {
             Command::RestartToUpdate => self.ask_to_restart(window, cx),
             Command::SignOut => self.ask_to_sign_out(window, cx),
             Command::InComposer(builtin) => {
+                self.bring_writing_back(window, cx);
                 self.run_builtin(self.writing_in(), builtin, window, cx)
             }
         }
     }
 
+    /// The chat is in sight for one message in it, not to be read at its newest.
+    fn bring_chat_for_one(&mut self, cx: &mut Context<Self>) {
+        self.bring_chat_back(cx);
+        // Coming back starts reading anew.
+        self.catching_up.opened_for_one();
+    }
+
     /// Scroll to the cached message `local_id` and highlight it.
-    pub(crate) fn reveal_row(&mut self, local_id: i64) {
+    pub(crate) fn reveal_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
         // In the open thread if it's a reply there, else in the channel.
-        let lists = [self.thread.as_ref().map(|t| &t.list), self.list.as_ref()];
-        if let Some((list, ix)) = lists
-            .into_iter()
-            .flatten()
-            .find_map(|l| Some((l, l.view.position_of(local_id).ok()??)))
-        {
+        let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
+        let in_thread = self.thread.as_ref().and_then(|t| at(&t.list));
+        match in_thread {
+            Some(_) => self.end_picture_alone(),
+            None => self.bring_chat_for_one(cx),
+        }
+        self.scroll_to_row(local_id);
+    }
+
+    /// Scroll to the cached message `local_id` where it's shown, and highlight it.
+    fn scroll_to_row(&mut self, local_id: i64) {
+        let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
+        let mut lists = (self.thread.iter().map(|t| &t.list)).chain(&self.list);
+        let found = lists.find_map(|list| Some((list, at(list)?)));
+        if let Some((list, ix)) = found {
             crate::list_scroll::reveal(&list.state, ix);
             self.highlighted = Some(local_id);
         }
@@ -2637,11 +2667,12 @@ impl Shell {
         seq: Seq,
         cx: &mut Context<Self>,
     ) {
+        self.bring_chat_for_one(cx);
         // Held here: before anything is drawn, as a glimpse of the newest messages would
         // count as having seen them.
         if let Ok(Some(local_id)) = self.client.revealed(channel, message, seq) {
             self.refresh_list();
-            self.reveal_row(local_id);
+            self.reveal_row(local_id, cx);
             return cx.notify();
         }
         let client = self.client.clone();
@@ -2657,7 +2688,13 @@ impl Shell {
                 match result {
                     Ok(Ok(Revealed::Here(local_id))) => {
                         s.refresh_list();
-                        s.reveal_row(local_id);
+                        // The chat came back when you asked. A thread you opened over it
+                        // since stays: you may be writing there.
+                        if s.thread.is_some() && !s.chat_in_sight() {
+                            s.scroll_to_row(local_id);
+                        } else {
+                            s.reveal_row(local_id, cx);
+                        }
                     }
                     Ok(Ok(Revealed::TooFarBack)) => {
                         s.show_problem("That message is too far back to show here yet.")
@@ -3407,6 +3444,7 @@ impl Shell {
                                 .child(
                                     IconButton::new("open-members", Icon::Members, label)
                                         .build(&t)
+                                        .debug_selector(|| "open-members".into())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_members(window, cx)
                                         })),
@@ -3426,7 +3464,7 @@ impl Shell {
                                 })),
                         )
                     })
-                    .when(self.channel.is_some(), |d| {
+                    .when(self.channel.is_some() && self.room_for_details(), |d| {
                         d.child(
                             IconButton::new("toggle-details", Icon::Details, "Details panel")
                                 .shortcut(crate::keys::DETAILS.shown())
@@ -3511,7 +3549,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
-        self.settle_watching(window);
+        self.settle_watching(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
@@ -3524,6 +3562,9 @@ impl Render for Shell {
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
         self.go_if_its_here(window, cx);
+        if let Some(edit) = &self.editing {
+            edit.seen.set(false);
+        }
         let t = self.theme;
         let c = t.colors;
         let root = crate::keys::tells(div())
@@ -3544,6 +3585,7 @@ impl Render for Shell {
                 if this.open_panel().is_some() {
                     this.go_to_chat(window, cx);
                 }
+                this.bring_writing_back(window, cx);
                 this.pick_files(this.writing_in(), cx)
             }))
             .on_action(
@@ -3680,7 +3722,6 @@ impl Render for Shell {
                     .child(div().flex_1().min_h_0().child(error))
             }
             None => {
-                let wide = window.viewport_size().width >= px(INSPECTOR_MIN_WINDOW);
                 // Offline, then a lockdown (or its suggestion) where you are.
                 let banner: Vec<AnyElement> =
                     crate::offline_banner::banner(&t, self.fixture, self.shown_connection())
@@ -3713,25 +3754,21 @@ impl Render for Shell {
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
                 self.follow_cameras(window);
-                // An enlarged share, camera or terminal takes the place of the stage, and the
-                // messages and composer go beside it where there's room
-                // (`watch_and_talk.rs`).
-                let enlarged = if let Some(tile) = self.enlarged_share_here() {
-                    Some(self.render_enlarged_share(tile, cx))
-                } else if let Some(user) = self.enlarged_camera_here() {
-                    Some(self.render_enlarged_camera(user, cx))
-                } else {
-                    (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
-                };
+                // An enlarged share, camera or terminal takes the place of the stage with the
+                // others along it (`stage/large.rs`), and the messages and composer go where
+                // you want them (`chat_place.rs`).
                 self.settle_tile_menu(window, cx);
                 self.settle_place_menu(window, cx);
+                self.settle_chat_place(window, cx);
+                let fills = self.call_fills();
+                let enlarged = self.render_large(!fills, window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,
-                    None => self.render_stage(window, cx),
+                    None => self.render_stage(fills, window, cx),
                 };
                 // The chat keeps its floor under a stage; alone, all of the room is its.
-                let floor = match stage {
+                let floor = match stage.as_ref().or(enlarged.as_ref()) {
                     Some(_) => crate::stage::chat_floor(f32::from(window.viewport_size().height)),
                     None => 0.0,
                 };
@@ -3765,8 +3802,8 @@ impl Render for Shell {
                         }
                     }
                 };
-                let watching = self.chat_while_watching(window);
-                let under_picture = match watching {
+                let chat_is = self.chat_is();
+                let under_picture = match chat_is.filter(|_| enlarged.is_some()) {
                     Some(chat) => self.render_under_picture(chat, cx),
                     None => Vec::new(),
                 };
@@ -3781,22 +3818,25 @@ impl Render for Shell {
                 );
                 // Who plays there is the chat's top line, wherever the chat is.
                 let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
-                let playing = (chat_here.then(|| self.render_game_row(window, cx))).flatten();
-                let (chat, beside) = match watching {
+                let playing = (chat_here.then(|| self.render_game_row(cx))).flatten();
+                let (chat, beside) = match chat_is {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
-                        let chat = playing.into_iter().chain([body, composer]).collect();
+                        let chat = match self.open_panel() {
+                            Some(_) => vec![body],
+                            None => playing.into_iter().chain([body, composer]).collect(),
+                        };
                         let beside = self.render_chat_beside(width, chat, cx);
                         (None, Some(beside))
                     }
-                    Some(_) => (None, None),
+                    Some(Chat::Beside(_) | Chat::LastMessage | Chat::Away) => (None, None),
                     // No room for both: the thread is where the chat was.
-                    None if self.thread_covers_the_chat() => {
+                    _ if self.thread_covers_the_chat() => {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
                     // What you write goes to the chat, so its box waits there.
-                    None if self.open_panel().is_some() => (Some(vec![body]), None),
-                    None => {
+                    _ if self.open_panel().is_some() => (Some(vec![body]), None),
+                    _ => {
                         let chat = playing.into_iter().chain([body, composer]);
                         (Some(chat.collect()), None)
                     }
@@ -3819,6 +3859,7 @@ impl Render for Shell {
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                 this.leave_panel(cx);
+                                this.bring_chat_back(cx);
                                 this.add_files(
                                     ComposeTarget::Channel,
                                     paths.paths().iter().cloned(),
@@ -3864,7 +3905,12 @@ impl Render for Shell {
                                         true => {
                                             d.child(self.render_picture_alone(large, under_picture))
                                         }
-                                        false => d.child(large).children(under_picture),
+                                        // The panels are where the chat is, if it's here.
+                                        false => d
+                                            .children(panel_tabs.filter(|_| chat.is_some()))
+                                            .child(large)
+                                            .children(under_picture)
+                                            .children(chat.map(under_stage)),
                                     }
                                 } else {
                                     d.child(header)
@@ -3880,12 +3926,12 @@ impl Render for Shell {
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         // The thread takes the details panel's place while open.
-                        let width = match (watching, &self.thread) {
-                            // Beside something large, a thread is no wider than the chat.
+                        let width = match (chat_is, &self.thread) {
+                            // Beside the call, a thread is no wider than the chat.
                             (Some(Chat::Beside(width)), Some(_)) => Some(width),
-                            (Some(_), _) => None,
-                            (None, Some(_)) => self.thread_beside_the_chat(window),
-                            (None, None) => (self.left_at.details_open && wide)
+                            _ if alone => None,
+                            (_, Some(_)) => self.thread_beside_the_chat(),
+                            (_, None) => (self.left_at.details_open && self.room_for_details())
                                 .then_some(t.layout.inspector_width),
                         };
                         let open = beside.is_some() || width.is_some();
