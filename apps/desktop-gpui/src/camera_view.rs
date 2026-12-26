@@ -23,12 +23,14 @@ use crate::camera_dialog::{CameraDialog, CameraDialogEvent};
 use crate::ended_unseen::Shown;
 use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
+use crate::person_menu::MenuPlace;
 use crate::share_video::Fit;
 use crate::shell::{ModalKind, Shell};
-use crate::stage::TileSize;
+use crate::stage::{TileId, TileSize, under_the_bar};
 use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
+use crate::ui::menu::ShowMenu;
 use crate::watching::{Drawn, your_preview};
 
 #[cfg(test)]
@@ -87,6 +89,7 @@ impl Shell {
     /// fills it at a time.
     pub(crate) fn enlarge_camera(&mut self, user: Option<UserId>, cx: &mut Context<Self>) {
         self.enlarged_camera = user;
+        self.large_press = Default::default();
         if user.is_some() {
             self.enlarged_share = None;
             self.terminals.opened = None;
@@ -387,6 +390,7 @@ impl Shell {
         let [menu_for, for_keys] = [person.clone(), person.clone()];
         let tile = div()
             .id(SharedString::from(format!("camera-{user}")))
+            .map(|tile| (self.stage_look).with_keys(tile, TileId::Person(user), true))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label}, enlarge")))
             .map(reachable)
@@ -394,7 +398,8 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                    let place = MenuPlace::Stage(menu_for.id);
+                    this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                 }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.enlarge_camera(Some(user), cx)))
@@ -449,8 +454,24 @@ impl Shell {
                     .text_color(c.muted)
                     .child(format!("{width} × {height}"))
             });
+        let place = MenuPlace::Stage(user);
+        let menu = self.render_person_menu(place, cx);
         div()
             .id("enlarged-camera")
+            .debug_selector(|| "enlarged-camera".into())
+            .relative()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press, window, cx| {
+                    cx.stop_propagation();
+                    let person = this.person_in_call(user);
+                    this.person_right_clicked(person, place, press, window, cx)
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+                this.person_keyed(this.person_in_call(user), place, window, cx)
+            }))
+            .children(menu.map(under_the_bar))
             .role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
             .flex_1()
@@ -486,14 +507,21 @@ impl Shell {
                     )
             }))
             .child(
-                div().flex_1().min_h_0().p(Theme::space(3)).child(
-                    div()
-                        .size_full()
-                        .rounded(px(t.radius.md))
-                        .overflow_hidden()
-                        .bg(c.rail)
-                        .child(video),
-                ),
+                div()
+                    .id("large-picture")
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::large_pressed))
+                    .debug_selector(|| "large-picture".into())
+                    .flex_1()
+                    .min_h_0()
+                    .p(Theme::space(3))
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(t.radius.md))
+                            .overflow_hidden()
+                            .bg(c.rail)
+                            .child(video),
+                    ),
             )
             .into_any_element()
     }

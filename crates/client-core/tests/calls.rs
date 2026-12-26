@@ -582,12 +582,14 @@ const OPEN: CallControls = CallControls {
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
     even_voices: true,
+    quieter_shares: true,
 };
 const MUTED: CallControls = CallControls {
     send: false,
     deafened: false,
     noise_suppression: NoiseSuppression::Strong,
     even_voices: true,
+    quieter_shares: true,
 };
 
 async fn env_with_media(pool: PgPool) -> (Env, Arc<FakeMediaServer>) {
@@ -2649,6 +2651,42 @@ async fn everyone_is_equally_loud_until_turned_off_in_a_call_and_on_this_device(
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     assert!(!alice.even_voices(), "remembered");
+}
+
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn shares_get_quieter_while_people_talk_until_turned_off_in_a_call_and_on_this_device(
+    pool: PgPool,
+) {
+    let (env, _) = env_with_media(pool).await;
+    let engine = Arc::new(FakeEngine::default());
+    let config = ClientConfig {
+        call_engine: Some(engine.clone()),
+        ..env.config(env.origin(), "alice")
+    };
+    let alice = device(&env, "alice", "alice", &engine).await;
+    let lounge = voice_channel(&env, &alice).await;
+    alice.join_voice(lounge).await.unwrap();
+    assert!(state_becomes(&alice, CallState::Connected).await);
+    assert!(alice.quieter_shares(), "on by default");
+    assert_eq!(engine.call(0).unwrap().1, OPEN, "from the start of a call");
+
+    let mut events = alice.events();
+    alice.set_quieter_shares(false);
+    assert!(!alice.quieter_shares(), "at once");
+    told(&mut events, ClientEvent::QuieterSharesChanged).await;
+    let as_loud_as_ever = CallControls {
+        quieter_shares: false,
+        ..OPEN
+    };
+    assert!(
+        eventually(T, || async { engine.call(0).unwrap().1 == as_loud_as_ever }).await,
+        "applied to the call"
+    );
+    alice.shutdown().await;
+
+    // Another run of the app on this device.
+    let alice = ClientHandle::restore(config).await.unwrap().unwrap();
+    assert!(!alice.quieter_shares(), "remembered");
 }
 
 #[sqlx::test(migrations = "../../apps/server/migrations")]

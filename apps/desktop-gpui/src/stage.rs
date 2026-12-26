@@ -11,11 +11,12 @@
 //! looking elsewhere.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, Role,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    container_query, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Render, Role, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, container_query, div, prelude::FluentBuilder as _, px,
 };
+use std::collections::HashMap;
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
@@ -27,26 +28,31 @@ use crate::call_controls::BarPlace;
 use crate::call_delay::{self, Connection, StageFigures, connection_words};
 use crate::calls::declined_line;
 use crate::icons::{Icon, icon};
+use crate::person_menu::MenuPlace;
 use crate::shell::Shell;
 use crate::small_moves;
 use crate::small_moves::glide::Gliding;
 use crate::theme::Theme;
 use crate::voice::speaking_ring;
-use crate::watching::ShareTile;
 
+mod kinds;
 mod order;
 mod ringing;
+mod shared_tile;
 #[cfg(test)]
 mod shell_tests;
 mod shown_size;
 mod signs;
+mod tile_menu;
 mod tile_size;
 
-use order::{Order, Stands};
+pub(crate) use kinds::{TileAction, TileId};
+use order::Order;
 use ringing::Ghost;
 pub(crate) use ringing::{RING_FOR, RingClock};
 use shown_size::{Next, ShownSize};
 use signs::Sign;
+pub(crate) use tile_menu::{MenuOf, TileMenu, item, named, under_the_bar};
 #[cfg(test)]
 pub(crate) use tile_size::SMALLEST_TERMINAL;
 pub(crate) use tile_size::{Detail, TileSize, chat_floor};
@@ -111,6 +117,9 @@ pub(crate) struct Standing {
     columns: Option<usize>,
     /// The order of your call's tiles.
     order: Order,
+    /// What the keys are on when they're on a tile. Kept, as the tiles aren't drawn while
+    /// one is large, and the keys go back to it.
+    keys: HashMap<TileId, FocusHandle>,
     /// How big a tile of your call is, as told to what sends its picture.
     pub(crate) shown: ShownSize,
     /// Looks at the size again once it has rested.
@@ -124,8 +133,31 @@ impl Standing {
             share,
             columns: None,
             order: Order::default(),
+            keys: HashMap::new(),
             shown: ShownSize::default(),
             looking_again: None,
+        }
+    }
+
+    /// The tiles are these now.
+    fn keep_keys(&mut self, ids: &[TileId], cx: &App) {
+        self.keys.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.keys.entry(*id).or_insert_with(|| cx.focus_handle());
+        }
+    }
+
+    /// The tile that has `keys`.
+    pub(crate) fn tile_with(&self, keys: &FocusHandle) -> Option<TileId> {
+        let mut tiles = self.keys.iter();
+        tiles.find(|(_, tile)| *tile == keys).map(|(id, _)| *id)
+    }
+
+    /// `drawn`, the tile `id`, has its own; Tab goes to it if it's a `stop`.
+    pub(crate) fn with_keys(&self, drawn: Stateful<Div>, id: TileId, stop: bool) -> Stateful<Div> {
+        match self.keys.get(&id) {
+            Some(keys) => drawn.track_focus(&keys.clone().tab_stop(stop)),
+            None => drawn,
         }
     }
 }
@@ -160,32 +192,20 @@ struct Tile {
 /// What has a tile.
 #[derive(Debug, Clone)]
 enum OnStage {
-    Share(ShareTile),
-    Terminal(UserId),
+    /// A screen, a window or a terminal.
+    Shared(TileId),
     Person(VoiceStateDto),
     /// Someone in the conversation who isn't in its call.
     Ghost(UserId, Ghost),
 }
 
 impl OnStage {
-    /// What it's known by, wherever it stands.
-    fn stands(&self) -> Stands {
+    fn id(&self) -> TileId {
         match self {
-            OnStage::Share(tile) => Stands::Share(tile.user),
-            OnStage::Terminal(user) => Stands::Terminal(*user),
-            OnStage::Person(state) => Stands::Person(state.user_id),
-            OnStage::Ghost(user, _) => Stands::Person(*user),
+            OnStage::Shared(id) => *id,
+            OnStage::Person(state) => TileId::Person(state.user_id),
+            OnStage::Ghost(user, _) => TileId::Person(*user),
         }
-    }
-
-    /// The name its place is kept under, for the glide to it.
-    fn place_id(&self) -> SharedString {
-        let (kind, user) = match self.stands() {
-            Stands::Share(user) => ("share", user),
-            Stands::Terminal(user) => ("terminal", user),
-            Stands::Person(user) => ("person", user),
-        };
-        SharedString::from(format!("stage-place-{kind}-{user}"))
     }
 }
 
@@ -293,12 +313,8 @@ impl Shell {
         let people = self.client.voice_in(channel);
         let mode = stage_mode(voice_room, here, !people.is_empty())?;
         // Others' shares are watched from inside the call only.
-        let shares = match mode {
-            StageMode::Live => self.share_tiles_in(&people),
-            StageMode::Preview => Vec::new(),
-        };
-        let terminals = match mode {
-            StageMode::Live => self.terminal_tiles_in(&people),
+        let shared = match mode {
+            StageMode::Live => self.shared_tiles_in(&people),
             StageMode::Preview => Vec::new(),
         };
         let t = self.theme;
@@ -407,8 +423,7 @@ impl Shell {
                         channel,
                         mode,
                         people.clone(),
-                        shares,
-                        terminals,
+                        shared,
                         ghosts,
                         cx,
                     ))
@@ -428,6 +443,16 @@ impl Shell {
             }
         };
         Some(element.into_any_element())
+    }
+
+    /// What's shared in `people`'s call, which is yours: screens and windows, then
+    /// terminals, your own of each first.
+    fn shared_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<TileId> {
+        let shares = self.share_tiles_in(people).into_iter();
+        let terminals = self.terminal_tiles_in(people).into_iter();
+        (shares.map(|share| TileId::Share(share.user)))
+            .chain(terminals.map(TileId::Terminal))
+            .collect()
     }
 
     /// Who isn't in the call in `channel` yet, beside `people` who are: a conversation's
@@ -506,8 +531,7 @@ impl Shell {
         channel: ChannelId,
         mode: StageMode,
         people: Vec<VoiceStateDto>,
-        shares: Vec<ShareTile>,
-        terminals: Vec<UserId>,
+        shared: Vec<TileId>,
         ghosts: Vec<(UserId, Ghost)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -521,8 +545,7 @@ impl Shell {
                 .child(self.nobody_shown(channel))
                 .into_any_element();
         }
-        let listed = (shares.into_iter().map(OnStage::Share))
-            .chain(terminals.into_iter().map(OnStage::Terminal))
+        let listed = (shared.into_iter().map(OnStage::Shared))
             .chain(people.into_iter().map(OnStage::Person))
             .chain(
                 ghosts
@@ -532,9 +555,10 @@ impl Shell {
         let mut tiles: Vec<OnStage> = listed.collect();
         let live = mode == StageMode::Live;
         if live {
-            let stands: Vec<Stands> = tiles.iter().map(OnStage::stands).collect();
-            let order = self.stage_look.order.follow(channel, &stands);
-            tiles.sort_by_key(|tile| order.iter().position(|at| *at == tile.stands()));
+            let ids: Vec<TileId> = tiles.iter().map(OnStage::id).collect();
+            self.stage_look.keep_keys(&ids, cx);
+            let order = self.stage_look.order.follow(channel, &ids);
+            tiles.sort_by_key(|tile| order.iter().position(|at| *at == tile.id()));
         }
         div()
             .relative()
@@ -572,8 +596,7 @@ impl Shell {
         let gliding = Gliding::default();
         let placed = tiles.iter().enumerate().map(|(nth, tile)| {
             let drawn = match tile {
-                OnStage::Share(share) => self.render_share_tile(*share, size, cx),
-                OnStage::Terminal(user) => self.render_terminal_tile(*user, size, cx),
+                OnStage::Shared(id) => self.render_shared_tile(*id, size, cx),
                 OnStage::Person(state) => {
                     self.render_person_tile(state, &cameras, figures.as_ref(), size, cx)
                 }
@@ -581,7 +604,7 @@ impl Shell {
             };
             let (left, top) = grid.place(nth);
             let placed = div().absolute().left(px(left)).top(px(top)).child(drawn);
-            gliding.row(tile.place_id().into(), nth, placed)
+            gliding.row(tile.id().part("stage-place").into(), nth, placed)
         });
         let placed: Vec<_> = placed.collect();
         let list = div()
@@ -691,7 +714,8 @@ impl Shell {
             MouseButton::Right,
             cx.listener(move |this, press, window, cx| {
                 cx.stop_propagation();
-                this.open_person_menu(menu_for.clone(), press, window, cx)
+                let place = MenuPlace::Stage(menu_for.id);
+                this.person_right_clicked(menu_for.clone(), place, press, window, cx)
             }),
         );
         self.face_with_menu_key(place, person, cx)
@@ -844,7 +868,8 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |this, press, window, cx| {
                     cx.stop_propagation();
-                    this.open_person_menu(menu_for.clone(), press, window, cx)
+                    let place = MenuPlace::Stage(menu_for.id);
+                    this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                 }),
             )
             .role(Role::ListItem)
@@ -909,7 +934,8 @@ impl Shell {
                         MouseButton::Right,
                         cx.listener(move |this, press, window, cx| {
                             cx.stop_propagation();
-                            this.open_person_menu(menu_for.clone(), press, window, cx)
+                            let place = MenuPlace::Stage(menu_for.id);
+                            this.person_right_clicked(menu_for.clone(), place, press, window, cx)
                         }),
                     )
                     .m(px(1.0))

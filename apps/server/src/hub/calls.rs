@@ -215,8 +215,9 @@ impl Hub {
         may_start: impl FnOnce() -> Result<Instant, JoinRefused>,
     ) -> Result<(Vec<VoiceStateDto>, Option<u64>), JoinRefused> {
         let counted_at = Cell::new(None);
+        let turn = arrival.turn;
         let allow = |inner: &Inner| {
-            inner.seats.in_time(user, arrival.turn)?;
+            inner.seats.in_time(user, turn)?;
             // One from before a restart that nobody is back in is over: its people hung up,
             // or their apps are about to say otherwise, and then they're in this one.
             let going = inner.calls.by_channel.contains_key(&channel);

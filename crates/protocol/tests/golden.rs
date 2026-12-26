@@ -519,7 +519,7 @@ fn negotiation() {
     );
     assert_eq!(
         yapp_protocol::version::FEATURES.last(),
-        Some(&yapp_protocol::version::PANELS_2),
+        Some(&yapp_protocol::version::VOICE_LISTEN),
         "new features go at the end"
     );
     assert_eq!(yapp_protocol::version::WEBHOOKS, "webhooks.v1");
@@ -1581,6 +1581,7 @@ fn voice_types() {
                 kind: Some(yapp_protocol::share::ShareKind::Window),
                 since: datetime!(2026-12-22 18:00:00 UTC),
             }),
+            only_sound: None,
         },
     );
     let muted = VoiceStateDto {
@@ -4053,7 +4054,14 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     use yapp_protocol::version::{
         CALLS_DIRECT, FEATURES, LINES, LINES_LIVE, SERVER_ONLY_FEATURES, VOICE_ASIDE, app_features,
     };
-    assert_eq!(SERVER_ONLY_FEATURES, [CALLS_DIRECT]);
+    assert_eq!(
+        SERVER_ONLY_FEATURES,
+        [
+            CALLS_DIRECT,
+            yapp_protocol::version::VOICE_COMPANY,
+            yapp_protocol::version::VOICE_LISTEN
+        ]
+    );
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");
     let shows_it = "the app shows who talks aside, and can turn it off";

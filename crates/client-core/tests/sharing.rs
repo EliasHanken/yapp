@@ -1348,8 +1348,13 @@ async fn hiding_your_own_share_is_remembered_on_this_device(pool: PgPool) {
     // Another run of the app on this device.
     let alice = ClientHandle::restore(config).await.unwrap().unwrap();
     assert!(alice.your_share_hidden(), "remembered");
+    assert!(
+        !alice.your_terminal_hidden(),
+        "a terminal is hidden by itself"
+    );
+    alice.hide_your_terminal(true);
     alice.hide_your_share(false);
-    assert!(!alice.your_share_hidden());
+    assert!(!alice.your_share_hidden() && alice.your_terminal_hidden());
 }
 
 /// As when the screen locks just after the press: neither is awaited before the other.

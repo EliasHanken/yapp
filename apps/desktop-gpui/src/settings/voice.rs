@@ -11,6 +11,7 @@ pub(super) mod devices;
 mod meter;
 mod mic_check;
 mod noise;
+mod quieter;
 mod sensitivity;
 
 use std::sync::Arc;
@@ -471,6 +472,7 @@ impl SettingsPanel {
             .child(section_label("Output", &t))
             .child(self.render_device("Speakers", &speakers, &devices.outputs, &devices.output, cx))
             .child(self.render_even_voices(cx))
+            .child(self.render_quieter(cx))
             .into_any_element()
     }
 

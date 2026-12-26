@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -31,12 +31,10 @@ use crate::icons::{Icon, icon};
 use crate::lifecycle::PutAway;
 use crate::screen_lock::TellsOfLocks;
 use crate::shell::{CloseTopmost, Shell};
-use crate::stage::{Detail, TileSize, tile_label};
-use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent, terminal_name};
+use crate::stage::TileId;
+use crate::terminal_screen::{Place, TerminalScreen, TerminalScreenEvent};
 use crate::theme::Theme;
 use crate::ui::button::{danger_button, primary_button, secondary_button};
-use crate::ui::focus::reachable;
-use crate::ui::icon_button::icon_button;
 use crate::ui::problem::alert;
 use crate::ui::steady::Steady;
 
@@ -115,7 +113,7 @@ const WORDS_WIDE: f32 = 240.0;
 const BESIDE_WORDS: f32 = 140.0;
 
 /// Everyone who watches, by name, however many: you should know who sees it.
-fn watched_by(names: &[String]) -> String {
+pub(crate) fn watched_by(names: &[String]) -> String {
     match names {
         [] => "Nobody's watching yet.".to_owned(),
         [one] => format!("{one} is watching."),
@@ -146,7 +144,8 @@ pub(crate) fn stop_note(before: &YourTerminal, now: &YourTerminal) -> Option<Str
     })
 }
 
-/// Everyone in `people`'s call who shares a terminal, but you: yours has the strip.
+/// Everyone in `people`'s call who shares a terminal, but you: what yours does is known
+/// here, before the server says so.
 fn sharers(people: &[VoiceStateDto], me: UserId) -> Vec<UserId> {
     let shares = |seat: &&VoiceStateDto| seat.terminal.is_some() && seat.user_id != me;
     people.iter().filter(shares).map(|s| s.user_id).collect()
@@ -166,13 +165,26 @@ pub(crate) struct Terminals {
     screens: HashMap<UserId, (Entity<TerminalScreen>, Subscription)>,
     /// Whose fills the main area, instead of what else could ([`Shell::enlarged_share`]).
     pub(crate) opened: Option<UserId>,
+    /// You hid your own from your stage. Others see it all the same.
+    hidden: bool,
     /// Around the one that was opened last: whether the keys are in it.
     pub(crate) keys: Option<FocusHandle>,
+}
+
+impl Terminals {
+    /// `hidden`: whether your own was hidden from you last, on this device.
+    pub(crate) fn new(hidden: bool) -> Terminals {
+        Terminals {
+            hidden,
+            ..Terminals::default()
+        }
+    }
 }
 
 impl Shell {
     /// Your terminal got further, or its watchers changed.
     pub(crate) fn your_terminal_changed(&mut self) {
+        self.forget_unwatched_terminals();
         let now = self.client.your_terminal();
         // Why, is said once it has ended, and by what it was before this.
         if now == self.terminals.yours || now == YourTerminal::Stopping {
@@ -341,9 +353,35 @@ impl Shell {
         Some(bar.into_any_element())
     }
 
-    /// Whose terminals have a tile on the stage of `people`'s call, which is yours.
+    /// Whose terminals have a tile on the stage of `people`'s call, which is yours: your own
+    /// first, for as long as others can see it.
     pub(crate) fn terminal_tiles_in(&self, people: &[VoiceStateDto]) -> Vec<UserId> {
-        sharers(people, self.client.user_id())
+        let me = self.client.user_id();
+        let yours = self.shares_a_terminal().then_some(me);
+        yours.into_iter().chain(sharers(people, me)).collect()
+    }
+
+    /// Whether others can see a terminal of yours now.
+    fn shares_a_terminal(&self) -> bool {
+        matches!(self.client.your_terminal(), YourTerminal::On { .. })
+    }
+
+    /// Whether `user`'s terminal is drawn for you: you watch it, or it's yours and you
+    /// haven't hidden it.
+    pub(crate) fn has_open_terminal(&self, user: UserId) -> bool {
+        match user == self.client.user_id() {
+            true => self.shares_a_terminal() && !self.terminals.hidden,
+            false => self.client.watched_terminals().contains(&user),
+        }
+    }
+
+    /// Hide your own terminal from yourself, or show it again (from its grey tile); kept on
+    /// this device. What others see of it is as it was.
+    pub(crate) fn hide_your_terminal(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.terminals.hidden = hidden;
+        self.client.hide_your_terminal(hidden);
+        self.forget_unwatched_terminals();
+        cx.notify();
     }
 
     /// Whose terminal fills the main area now: one you opened, in the open conversation's
@@ -351,7 +389,7 @@ impl Shell {
     pub(crate) fn opened_terminal_here(&self) -> Option<UserId> {
         let user = self.terminals.opened?;
         let here = self.channel.is_some() && self.client.voice_here() == self.channel;
-        (here && self.client.watched_terminals().contains(&user)).then_some(user)
+        (here && self.has_open_terminal(user)).then_some(user)
     }
 
     /// Whether you try out a role, and so may begin nothing with terminals: that's said.
@@ -367,23 +405,29 @@ impl Shell {
 
     /// Watch `user`'s terminal, or go back to it, filling the main area: it's there to be
     /// read. The keys go to it, and come back to where they were (`escape.rs`).
-    fn open_terminal(&mut self, user: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.client.watched_terminals().contains(&user) {
+    pub(crate) fn open_terminal(
+        &mut self,
+        user: UserId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if user != self.client.user_id() && !self.has_open_terminal(user) {
             if self.no_terminal_while_trying_out() {
                 return cx.notify();
             }
             self.terminals.screens.remove(&user);
             self.client.watch_terminal(user);
-            if !self.client.watched_terminals().contains(&user) {
-                // It ended just now.
-                return cx.notify();
-            }
+        }
+        if !self.has_open_terminal(user) {
+            // It ended just now.
+            return cx.notify();
         }
         self.terminals.opened = Some(user);
+        self.large_press = Default::default();
         // One thing fills the main area at a time.
         self.enlarged_share = None;
         self.enlarged_camera = None;
-        self.keys_before_enlarged = window.focused(cx);
+        self.keep_for_later(window.focused(cx));
         let screen = self.terminal_screen(user, cx).read(cx);
         let (focus, around) = (screen.focus.clone(), screen.around.clone());
         self.terminals.keys = Some(around);
@@ -391,7 +435,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_terminal(&mut self, user: UserId, cx: &mut Context<Self>) {
+    pub(crate) fn close_terminal(&mut self, user: UserId, cx: &mut Context<Self>) {
         self.client.unwatch_terminal(user);
         self.forget_unwatched_terminals();
         cx.notify();
@@ -400,22 +444,17 @@ impl Shell {
     /// Let go of terminals no longer watched, whoever ended that. One of them doesn't fill
     /// the main area by itself when it's watched again.
     pub(crate) fn forget_unwatched_terminals(&mut self) {
-        let watched = self.client.watched_terminals();
-        self.terminals
-            .screens
-            .retain(|user, _| watched.contains(user));
-        if self
-            .terminals
-            .opened
-            .is_some_and(|user| !watched.contains(&user))
-        {
+        let mut screens = std::mem::take(&mut self.terminals.screens);
+        screens.retain(|user, _| self.has_open_terminal(*user));
+        self.terminals.screens = screens;
+        if (self.terminals.opened).is_some_and(|user| !self.has_open_terminal(user)) {
             self.terminals.opened = None;
         }
     }
 
     /// `user`'s terminal has something new to show.
     pub(crate) fn terminal_screen_came(&mut self, user: UserId, cx: &mut Context<Self>) {
-        match self.client.watched_terminals().contains(&user) {
+        match self.has_open_terminal(user) {
             // It draws itself; the shell around it stays as it is.
             true => {
                 if let Some((screen, _)) = self.terminals.screens.get(&user) {
@@ -447,8 +486,16 @@ impl Shell {
                 this.terminals.opened = None;
                 cx.notify();
             }
+            TerminalScreenEvent::Pressed(count) => this.large_pressed_in_a_row(*count, cx),
             TerminalScreenEvent::OnlyScreen => this.toggle_only_picture(cx),
-            TerminalScreenEvent::StopWatching => this.close_terminal(user, cx),
+            TerminalScreenEvent::PutAway if user == this.client.user_id() => {
+                this.hide_your_terminal(true, cx)
+            }
+            TerminalScreenEvent::PutAway => this.close_terminal(user, cx),
+            TerminalScreenEvent::StopSharing => {
+                this.client.stop_terminal();
+                cx.notify();
+            }
         });
         self.terminals.screens.insert(user, (screen.clone(), sub));
         screen
@@ -466,8 +513,12 @@ impl Shell {
             false => Place::Open,
         };
         screen.update(cx, |screen, _| screen.drawn_in(place));
-        div()
-            .flex_1()
+        let view = div().id("terminal-and-its-menu");
+        let view = match self.brings(TileId::Terminal(user)) {
+            Some(tile) => self.large_with_menu(view, &tile, cx),
+            None => view,
+        };
+        view.flex_1()
             .min_h_0()
             // What's being written beside it stays, as on a message (#270).
             .on_action(cx.listener(|this, _: &CloseTopmost, window, cx| {
@@ -477,101 +528,15 @@ impl Shell {
             .into_any_element()
     }
 
-    /// `user`'s terminal on the stage: whose it is, and Watch; once watched, a small
-    /// picture of it, which opens it, and Stop watching. A tile too small to read a
-    /// terminal in shows its sign alone.
-    pub(crate) fn render_terminal_tile(
+    /// `user`'s terminal as its tile shows it: small, but to be read.
+    pub(crate) fn render_small_terminal(
         &mut self,
         user: UserId,
-        size: TileSize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = self.theme;
-        let c = t.colors;
-        let detail = size.detail();
-        let title = terminal_name(&self.name_in_call(user));
-        let watched = self.client.watched_terminals().contains(&user);
-        let sign = |with_words: bool| {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(Theme::space(2))
-                .when(detail != Detail::Sign, |d| d.pb(Theme::space(4)))
-                .child(icon(
-                    Icon::Terminal,
-                    if size.roomy() { 28.0 } else { 16.0 },
-                    c.muted,
-                ))
-                .when(with_words && size.roomy(), |d| {
-                    d.child(
-                        div()
-                            .text_size(px(t.size.small))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.text)
-                            .child("Watch"),
-                    )
-                })
-                .into_any_element()
-        };
-        let inside = match watched {
-            true if !size.shows_a_terminal() => sign(false),
-            true => {
-                let screen = self.terminal_screen(user, cx);
-                screen.update(cx, |screen, _| screen.drawn_in(Place::Tile));
-                Kept(screen).into_any_element()
-            }
-            false => sign(true),
-        };
-        let does = if watched { "open" } else { "watch" };
-        let stop = icon_button(
-            SharedString::from(format!("terminal-stop-watching-{user}")),
-            Icon::StopWatching,
-            "Stop watching",
-            &t,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.close_terminal(user, cx)
-        }));
-        div()
-            .id(SharedString::from(format!("terminal-{user}")))
-            .debug_selector(|| format!("terminal-{user}"))
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("{title}, {does}")))
-            .map(reachable)
-            .relative()
-            .w(px(size.width))
-            .h(px(size.height))
-            .overflow_hidden()
-            .rounded(px(t.radius.md))
-            .bg(c.rail)
-            .border_1()
-            .border_color(c.line)
-            .hover(|s| s.border_color(c.accent))
-            .focus_visible(|s| s.border_color(c.focus_ring))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.open_terminal(user, window, cx)))
-            .child(inside)
-            .when(watched && detail != Detail::Sign, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(Theme::space(1))
-                        .right(Theme::space(1))
-                        .rounded(px(t.radius.sm))
-                        .bg(c.bg.opacity(0.9))
-                        .child(stop),
-                )
-            })
-            .children((detail != Detail::Sign).then(|| {
-                let name = div().min_w_0().truncate().child(title);
-                let sign = self.connection_sign("terminal-connection", user);
-                tile_label(size, &t).child(name).children(sign)
-            }))
-            .into_any_element()
+        let screen = self.terminal_screen(user, cx);
+        screen.update(cx, |screen, _| screen.drawn_in(Place::Tile));
+        Kept(screen).into_any_element()
     }
 }
 

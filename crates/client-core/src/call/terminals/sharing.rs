@@ -17,10 +17,12 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use yapp_domain::{ChannelId, TerminalId, UserId};
 use yapp_protocol::http::ErrorCode;
+use yapp_terminal::View;
 use yapp_terminal::local::{Tell, Terminal, Told, Why};
 use yapp_terminal::wire::Update;
 
-use super::{PacketLine, TerminalStop, YourTerminal, changed, here, shared_by};
+use super::yours::Yours;
+use super::{PacketLine, TerminalStop, TerminalWatch, YourTerminal, changed, here, shared_by};
 use crate::api::ApiError;
 use crate::call::BoxFuture;
 use crate::client::ClientEvent;
@@ -49,6 +51,8 @@ pub(super) struct Sharing {
     asks: OnceLock<mpsc::UnboundedSender<Ask>>,
     /// The last share the server heard the end of; your seat can have it a moment longer.
     over: Mutex<Option<TerminalId>>,
+    /// What you see of it yourself: there exactly while it's on ([`set`]).
+    yours: Mutex<Option<Yours>>,
 }
 
 impl Default for Sharing {
@@ -58,6 +62,7 @@ impl Default for Sharing {
             line: watch::Sender::new(None),
             asks: OnceLock::new(),
             over: Mutex::default(),
+            yours: Mutex::default(),
         }
     }
 }
@@ -98,6 +103,19 @@ impl Sharing {
         self.over.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn yours(&self) -> MutexGuard<'_, Option<Yours>> {
+        self.yours.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How your own view of it is, while it's shared.
+    pub(super) fn watch(&self) -> Option<TerminalWatch> {
+        self.yours().as_ref().map(Yours::state)
+    }
+
+    pub(super) fn read<R>(&self, read: impl FnOnce(&View) -> R) -> Option<R> {
+        self.yours().as_mut().map(|yours| yours.read(read))
+    }
+
     pub(super) fn state(&self) -> YourTerminal {
         self.lock().clone()
     }
@@ -134,10 +152,31 @@ impl Sharing {
 }
 
 pub(super) fn set(sh: &Shared, state: YourTerminal) {
-    let before = std::mem::replace(&mut *sh.calls.terminals.sharing.lock(), state.clone());
+    let sharing = &sh.calls.terminals.sharing;
+    match state {
+        YourTerminal::On { .. } => {
+            sharing.yours().get_or_insert_default();
+        }
+        _ => *sharing.yours() = None,
+    }
+    let before = std::mem::replace(&mut *sharing.lock(), state.clone());
     if before != state {
         changed(sh, ClientEvent::TerminalChanged);
     }
+}
+
+/// `packet` leaves for those who watch: you see it too. Whether a full screen has to be
+/// asked for, as something before it is missing.
+pub(super) fn seen(sh: &Shared, packet: &[u8]) -> bool {
+    let news = {
+        let mut yours = sh.calls.terminals.sharing.yours();
+        (yours.as_mut()).map_or_else(Default::default, |yours| yours.take(packet))
+    };
+    if news.tell {
+        let user_id = sh.user.id;
+        changed(sh, ClientEvent::TerminalScreen { user_id });
+    }
+    news.ask
 }
 
 /// What you answered about your terminal, for an app's tests ([`ClientHandle::pretend_answers`]).
@@ -538,6 +577,10 @@ impl Share {
                     let Some(packet) = packet else {
                         return TerminalStop::ShellEnded;
                     };
+                    let (Told::Update(told) | Told::Fresh(told)) = &packet.0;
+                    if seen(&self.sh, told) {
+                        self.tell(Tell::Fresh);
+                    }
                     if confirming.is_none() {
                         self.pass_on(id, packet);
                     }

@@ -196,6 +196,7 @@ async fn what_you_turn_off_during_a_full_reconnect_stays_off() {
         deafened: true,
         noise_suppression: NoiseSuppression::Off,
         even_voices: false,
+        quieter_shares: false,
     });
     call.reconnected().await;
 

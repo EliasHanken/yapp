@@ -18,6 +18,7 @@
 mod asides;
 mod blocks;
 mod calls;
+mod company;
 mod direct;
 mod friends;
 mod game_seats;
@@ -52,6 +53,7 @@ pub type EncodedFrame = Utf8Bytes;
 pub use asides::{AsideRefused, TalkRefused};
 pub use blocks::Blocks;
 pub use calls::CallEnded;
+pub use company::{CompanyRefused, OnlySound};
 pub use game_seats::{GameSeatRefused, HeldGameSeat};
 pub use moves::AccessMoved;
 pub use sounds::{SoundPlayed, SoundRefused};
@@ -162,6 +164,8 @@ struct Conn {
     soundboard: bool,
     /// Negotiated `terminal.v1`: may share a terminal in its call, and watch one.
     terminals: bool,
+    /// Negotiated `voice.company.v1`: says whose share it watches, and is told who does.
+    company: bool,
     /// Negotiated `voice.aside.v1`: plays what is said aside to it, and nothing that isn't.
     asides: bool,
 }
@@ -276,6 +280,7 @@ pub struct Registration {
     pub wants_voice_host: bool,
     pub wants_soundboard: bool,
     pub wants_terminals: bool,
+    pub wants_company: bool,
     pub wants_asides: bool,
     pub wants_passkeys: bool,
     pub wants_events: bool,
@@ -576,6 +581,7 @@ impl Hub {
             wants_voice_host,
             wants_soundboard,
             wants_terminals,
+            wants_company,
             wants_asides,
             wants_passkeys,
             wants_events,
@@ -607,6 +613,7 @@ impl Hub {
             voice_host: wants_voice_host,
             soundboard: wants_soundboard,
             terminals: wants_terminals,
+            company: wants_company,
             asides: wants_asides,
             passkeys: wants_passkeys,
             events: wants_events,
@@ -659,6 +666,8 @@ impl Hub {
         );
         // Someone's device may be back with an app that doesn't know side talk.
         inner.hold_asides(&mut out);
+        // Nor one that says what it watches; and what it shared went with the connection.
+        inner.hold_audiences(&mut out);
         drop(inner);
         self.finish_voice(out);
     }

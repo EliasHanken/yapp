@@ -121,9 +121,11 @@ impl RunPanel {
             | PersonAction::Volume(_)
             | PersonAction::MuteForMe(_)
             | PersonAction::ShareVolume(_)
+            | PersonAction::QuieterShares(_)
             | PersonAction::MuteSounds
             | PersonAction::UnmuteSounds
             | PersonAction::Voice(_)
+            | PersonAction::Tile(_)
             | PersonAction::PopOut
             | PersonAction::PutBack
             | PersonAction::GoToTile
