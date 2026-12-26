@@ -398,7 +398,7 @@ impl Measuring<'_> {
         self.picture("2-menu-over-it");
         self.check(
             "our menu lies over the game",
-            colour == MENU,
+            alike(colour, MENU),
             format!("{colour:06x}"),
         );
         let before = self.now().map(|s| s.of(Row::Clicks));
@@ -416,7 +416,7 @@ impl Measuring<'_> {
         std::thread::sleep(Duration::from_millis(500));
         let (colour, there) = (self.pixel(x, y), self.now().is_some());
         self.picture("3-as-gpui-is-now");
-        self.say(&format!("      in GPUI's order of today the menu is over the game: {}, and the game is seen: {there}", colour == MENU));
+        self.say(&format!("      in GPUI's order of today the menu is over the game: {}, and the game is seen: {there}", alike(colour, MENU)));
         self.reach.ask(Do::Under, 0);
         self.reach.ask(Do::Menu, 0);
         std::thread::sleep(Duration::from_millis(500));
@@ -445,7 +445,7 @@ impl Measuring<'_> {
         let place = self.inside(false);
         let corner = |m: &mut Self| m.pixel(place.right - 2, place.top + 60);
         let began = Instant::now();
-        while corner(self) != PAGE && began.elapsed() < SOON {}
+        while !alike(corner(self), PAGE) && began.elapsed() < SOON {}
         let took = began.elapsed();
         let seen = self.until(SOON, |s| s.sharp).is_some();
         self.check(
@@ -460,7 +460,7 @@ impl Measuring<'_> {
         std::thread::sleep(Duration::from_millis(500));
         let before = self.count().0;
         std::thread::sleep(Duration::from_secs(2));
-        let made = self.count().0 - before;
+        let made = self.count().0.saturating_sub(before);
         let last = self.now().map(|s| s.of(Row::Frame));
         self.reach.ask(Do::Shown, 1);
         let again = self.until(SOON, |s| Some(s.of(Row::Frame)) != last);
@@ -587,7 +587,7 @@ impl Measuring<'_> {
         self.reach.ask(Do::Menu, 1);
         std::thread::sleep(Duration::from_millis(500));
         let part = menu(place);
-        let alive = self.pixel(part.left + 80, part.top + 40) == MENU;
+        let alive = alike(self.pixel(part.left + 80, part.top + 40), MENU);
         let gone = self.now().is_none();
         self.picture("8-its-program-ended");
         self.check(
@@ -596,6 +596,14 @@ impl Measuring<'_> {
             format!("{alive}, {gone}"),
         );
     }
+}
+
+/// The same colour, but for how a graphics card rounds.
+fn alike(one: u32, other: u32) -> bool {
+    (0..3).all(|part| {
+        let light = |colour: u32| (colour >> (part * 8)) as u8;
+        light(one).abs_diff(light(other)) <= 2
+    })
 }
 
 fn middle(took: &mut [f64]) -> String {

@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HSTRING, IUnknown, Interface as _, PCWSTR, w};
 
 use crate::draw::{Drawing, chain, drawing};
-use crate::measure;
+use crate::{measure, page};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -202,6 +202,7 @@ pub fn run(only_measures: bool) -> Result<(), Failure> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
+    let kept = page::folder(child.id());
     let said = child.stdout.take().ok_or("no pipe")?;
     let to_page = ToPage(Arc::new(Mutex::new(child.stdin.take().ok_or("no pipe")?)));
     let window = open_window()?;
@@ -231,6 +232,11 @@ pub fn run(only_measures: bool) -> Result<(), Failure> {
     // Safety: a window of ours.
     unsafe {
         let _ = ShowWindow(window, SW_SHOW);
+        if only_measures {
+            // On GitHub's machine the window of whatever started this may lie over it.
+            let (keep, over) = (SWP_NOMOVE | SWP_NOSIZE, Some(HWND_TOPMOST));
+            let _ = SetWindowPos(window, over, 0, 0, 0, 0, keep);
+        }
         let _ = SetForegroundWindow(window);
     }
     let folder = measure::folder()?;
@@ -256,6 +262,13 @@ pub fn run(only_measures: bool) -> Result<(), Failure> {
     to_page.say("stop");
     let ended = (reach.child.lock().unwrap_or_else(PoisonError::into_inner)).wait();
     println!("      the page's program ended: {ended:?}");
+    // Its browser closes a moment later, and has the folder open until then.
+    for _ in 0..50 {
+        if std::fs::remove_dir_all(&kept).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     if !only_measures {
         return Ok(());
     }

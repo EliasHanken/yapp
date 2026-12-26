@@ -505,8 +505,13 @@ fn capture(
     Ok((pool, session))
 }
 
+/// What the browser of this page's program keeps, for as long as it runs.
+pub fn folder(program: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("yapp-inside-trial-{program}"))
+}
+
 fn environment() -> Result<ICoreWebView2Environment, Failure> {
-    let folder = std::env::temp_dir().join(format!("yapp-inside-trial-{}", std::process::id()));
+    let folder = folder(std::process::id());
     settings::write(&folder)?;
     let options = CoreWebView2EnvironmentOptions::default();
     // Safety: before anything reads them.

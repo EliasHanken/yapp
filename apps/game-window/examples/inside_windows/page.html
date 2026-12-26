@@ -43,7 +43,7 @@ function draw() {
   for (let x = 0; x < 128; x++) { g.fillStyle = x & 1 ? '#000' : '#fff'; g.fillRect(x, 96, 1, 8); }
   // A bar that goes round shows a stutter; a circle under the pointer shows a delay.
   g.fillStyle = '#4c8dff'; g.fillRect(rows[FRAME] * 4 % w, h - 40, 24, 40);
-  g.beginPath(); g.arc(rows[X], rows[Y], 14, 0, 7); g.fillStyle = '#ffb020'; g.fill();
+  if (rows[Y] > 130) { g.beginPath(); g.arc(rows[X], rows[Y], 14, 0, 7); g.fillStyle = '#ffb020'; g.fill(); }
   requestAnimationFrame(draw);
 }
 draw();
