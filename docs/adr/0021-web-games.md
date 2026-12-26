@@ -1,6 +1,7 @@
 # ADR-0021: Web games run in a program of their own
 
-- Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture
+- Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
+  "When a system gets games" proposed 2026-12-26, not yet decided
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -44,6 +45,46 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 7. **A page's score is never believed.** Judged scores belong to the Play box.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
+
+## When a system gets games (proposed 2026-12-26)
+
+This would replace "a second clean run a month later". The wait was there because a web view changes without us. It gave
+two runs, a month apart, and said nothing of the version after. Edge brings a new version every two weeks, so waiting
+never catches up. Evidence can.
+
+A web view's version (its first number, as 159) **has held** once all of this is true:
+
+1. **Twenty full attack runs of it on GitHub, over two days or more, all clean:** nothing wrong and nothing unknown.
+   For the first release on Windows that goes for what people have, what comes next, and the oldest we allow, on two
+   Windows versions where GitHub has them.
+2. **A run that isn't clean starts the twenty anew.** Unless its cause is found, was in the trial and not in the
+   window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
+3. **The walls are those that ship.** A change to them starts the twenty anew, for every version. A game inside the
+   app on Windows is such a change.
+
+And for as long as a system has games:
+
+4. **Every day** the run repeats with the web views people have and with Edge's Beta, Dev and Canary. Beta is about two
+   weeks ahead of people, Canary about six.
+5. **Our update host says up to which version the walls have held.** The app offers games on Windows only if its own web view is
+   no newer, and only if it heard that within the last seven days. No word, a word it can't read, or a web view it can't
+   ask: no games. So a new version is off until it has held, and one that fails is off in the apps people already have.
+   The word can only take away: which systems can have games at all, and the oldest web view, are built into the app.
+   So it needs no signature, only the host's own certificate.
+6. **Only approved games,** as everywhere. A run that isn't clean on a version people have takes games away there first,
+   and is looked into after.
+
+**Where this is weaker than waiting:**
+
+- GitHub's Windows is a server without a graphics card, and the same few images each time. Twenty runs there are twenty
+  looks at one kind of computer, not at twenty. Four weeks there wouldn't have shown more.
+- The runs try the ways out we know. In a month somebody might have published another. The daily run and the switch
+  make up for it only once somebody has written that attack.
+- Small updates within a version (159.0.1 to 159.0.2) reach people before we have run them, by a day or so. They mostly
+  mend holes, so stopping games for each would keep people on older ones for nothing.
+- An app that has just heard the word keeps games for up to a week if it can't reach us after. A game that is open when the word
+  changes stays open.
+- Whoever takes over our update host could leave on what we had turned off. They couldn't turn on more than the app allows.
 
 ## Alternatives considered
 
