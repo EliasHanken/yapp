@@ -46,19 +46,23 @@ pub(crate) fn silent_until_ours() {
 
 /// Passes on what happens in a room, and takes our processor off a sound the moment it's
 /// gone. Another may get its place in the connection before anyone has read of either, and
-/// would play as loud as the one before it: someone you muted too.
+/// would play as loud as the one before it: someone you muted too. See [`Places`].
 pub(crate) fn silent_once_gone(
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
 ) -> mpsc::UnboundedReceiver<RoomEvent> {
     let (pass_on, passed_on) = mpsc::unbounded_channel();
     yapp_client_core::spawning::spawn(async move {
+        let mut places = Places::default();
         while let Some(event) = events.recv().await {
-            if let RoomEvent::TrackUnsubscribed {
-                track: RemoteTrack::Audio(track),
-                ..
-            } = &event
-            {
-                track.rtc_track().clear_playout_processor();
+            match &event {
+                RoomEvent::TrackSubscribed {
+                    track, publication, ..
+                } => places.came(track, publication),
+                RoomEvent::TrackUnsubscribed {
+                    track, publication, ..
+                } => places.gone(track, publication),
+                RoomEvent::Disconnected { .. } => places = Places::default(),
+                _ => {}
             }
             if pass_on.send(event).is_err() {
                 return;
@@ -66,6 +70,65 @@ pub(crate) fn silent_once_gone(
         }
     });
     passed_on
+}
+
+/// Who has which place in the connection, by the id of libwebrtc's track, which stays the
+/// place's own.
+///
+/// The media server says by one way who left, and by another who comes. So the word that
+/// someone left may be the last to arrive, when their place is another's already. It ends
+/// what's in the place all the same: the SDK (0.13) disables the track. Who has the place now
+/// would be there, and wanted, and silent (or black) for good.
+#[derive(Default)]
+struct Places(HashMap<String, (RemoteTrack, RemoteTrackPublication)>);
+
+impl Places {
+    fn came(&mut self, track: &RemoteTrack, publication: &RemoteTrackPublication) {
+        let now = (track.clone(), publication.clone());
+        let before = self.0.insert(place(track), now);
+        if before.is_some_and(|(_, before)| before.sid() != publication.sid()) {
+            // Its processor is for the one before, who is gone without a word so far.
+            unprocessed(track);
+            // That word may have been acted on already.
+            open(track, publication);
+        }
+    }
+
+    fn gone(&mut self, track: &RemoteTrack, publication: &RemoteTrackPublication) {
+        let place = place(track);
+        match self.0.get(&place) {
+            Some((now, theirs)) if theirs.sid() != publication.sid() => open(now, theirs),
+            _ => {
+                self.0.remove(&place);
+                unprocessed(track);
+            }
+        }
+    }
+}
+
+fn place(track: &RemoteTrack) -> String {
+    match track {
+        RemoteTrack::Audio(track) => track.rtc_track().id(),
+        RemoteTrack::Video(track) => track.rtc_track().id(),
+    }
+}
+
+fn unprocessed(track: &RemoteTrack) {
+    if let RemoteTrack::Audio(track) = track {
+        track.rtc_track().clear_playout_processor();
+    }
+}
+
+/// Undoes what the SDK did to `track` for another. One that isn't wanted stays closed:
+/// [`crate::asides`] closes what isn't meant for you, once it's wanted no more. So that's
+/// looked at again after, in case it came in between.
+fn open(track: &RemoteTrack, publication: &RemoteTrackPublication) {
+    if publication.is_desired() {
+        track.enable();
+        if !publication.is_desired() {
+            track.disable();
+        }
+    }
 }
 
 /// How many frames were kept silent so far, in this process.

@@ -68,9 +68,11 @@ fn hear(publication: &RemoteTrackPublication, hears: bool) {
     if publication.is_desired() == hears {
         return;
     }
-    if !hears && let Some(RemoteTrack::Audio(track)) = publication.track() {
+    let track = publication.track();
+    // First: what isn't wanted isn't opened again ([`crate::arriving`]).
+    publication.set_subscribed(hears);
+    if !hears && let Some(RemoteTrack::Audio(track)) = track {
         // At once: until the media server has heard of it, more of it comes.
         track.disable();
     }
-    publication.set_subscribed(hears);
 }
