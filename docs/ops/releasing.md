@@ -343,18 +343,17 @@ repository. Neither release workflow builds it. What a download would need:
 
 Seen in the public release 0.0.8 (its workflow run and its files), so no longer here: the Windows build links and
 `7z` packs it, Inno Setup is on the runner and accepts `x64compatible`, appimagetool runs there without FUSE and
-takes the icon, the AppImage opens its window, and both symbol files are written.
+takes the icon, the AppImage opens its window, and both symbol files are written. The Mac app is 76.4 MB installed,
+with its shaders and the programs beside it, and macOS accepts it as notarized, which `release-macos.sh` only gets
+to if it reads notarytool's answer right.
 
-1. The size with precompiled shaders (the Metal library is added; expected to be small).
-2. That notarytool's JSON has `status` and `id` as `release-macos.sh` reads them, and
-   that `Accepted` is the success value.
-3. `LSMinimumSystemVersion` 11.0 (the Rust toolchain's default for Apple silicon), on the
+1. `LSMinimumSystemVersion` 11.0 (the Rust toolchain's default for Apple silicon), on the
    oldest Mac available.
-4. That screen sharing needs no Info.plist key or entitlement under the hardened runtime.
+2. That screen sharing needs no Info.plist key or entitlement under the hardened runtime.
    It uses ScreenCaptureKit's system picker, and macOS asks the person.
-5. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora,
+3. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora,
    with a real GPU. (CI opens their window with a software renderer.)
-6. `yapp://` links (beta slice 4):
+4. `yapp://` links (beta slice 4):
    - macOS: that clicking "Open in YAPP" opens the installed app (`CFBundleURLTypes`)
      and GPUI's open-URL callback delivers it, both when YAPP is closed and when it runs;
    - Windows: that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
