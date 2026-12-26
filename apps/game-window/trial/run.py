@@ -14,6 +14,7 @@ app. The walls have to hold there as well.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -960,10 +961,9 @@ class Trial:
         """A page that doesn't answer: somebody is asked and it isn't ended. Only one that is silent for good is, and it closes meanwhile."""
         # A window of its own asks in it. One inside the app leaves that to the app.
         asks = sys.platform in ("darwin", "win32") and not GameWindow.INSIDE
-        with self.window("silent") as window:
-            window.wait("opened")
-            began = time.perf_counter()
-            window.run("silent(20000)")
+        with self.told_to_be_silent("silent for 20 seconds", 20000) as (window, began):
+            if not window:
+                return
             busy, after = window.wait("busy", 20), time.perf_counter() - began
             self.check(f"silent for 5 seconds: after {after:.1f} s it's busy, and not ended", busy and 4 < after < 12 and not window.wait("ended", 0), window.lines)
             if sys.platform in ("darwin", "win32"):
@@ -976,14 +976,14 @@ class Trial:
             ticks = window.value("String(ticks)")
             time.sleep(2.5)
             self.check("its page runs as before", isinstance(ticks, int) and window.value("String(ticks)") > ticks, ticks)
-        # For good: 3 minutes with us, 20 seconds here.
+        # For good: 3 minutes with us, 25 seconds here.
         for what, answer, end in [("Close", "answer close", "closed"), ("Wait", "answer wait", "stuck"), ("no answer", None, "stuck"), ("the app closes it", "leave", "closed")]:
             if answer and answer.startswith("answer") and not asks:
                 continue
-            with self.window("silent", TRIAL_GIVES_UP=80) as window:
-                window.wait("opened")
-                began = time.perf_counter()
-                window.run("silent(600000)")
+            # More looks than a page that loads is left alone for (80), or it would end unasked.
+            with self.told_to_be_silent(f"silent for good, {what}", 600000, TRIAL_GIVES_UP=100) as (window, began):
+                if not window:
+                    continue
                 busy = window.wait("busy", 20)
                 answer and window.tell(answer)
                 if sys.platform in ("darwin", "win32") and end == "stuck":
@@ -996,6 +996,25 @@ class Trial:
                 in_time = after < 20 if end == "closed" else 17 < after < 60
                 right = busy and ended and ended[1] == end and in_time and len(window.all("ended")) == 1 and not window.said("answers")
                 self.check(f"silent for good, {what}: {end} after {after:.1f} s", right, window.lines)
+
+    @contextlib.contextmanager
+    def told_to_be_silent(self, what, milliseconds, **limits):
+        """The window of a page that was told to be silent, and since when. A page needs up to 15 seconds to be there on GitHub's
+        Windows, and once it wasn't after 20: that one was told nothing, so what's asked here can't be asked of it, and another one is
+        opened. But somebody has to be asked about it too before it's ended."""
+        for _ in range(3):
+            with self.window("silent", **limits) as window:
+                there = window.wait("opened")
+                if there and not window.said("busy"):
+                    began = time.perf_counter()
+                    window.run(f"silent({milliseconds})")
+                    yield window, began
+                    return
+                print(f"      {what}: the page {f'was there after {there[0] / 1000:.1f} s' if there else 'never was there'}, and was told nothing")
+                busy, ended = window.wait("busy", 0), window.wait("ended", 0)
+                self.check(f"{what}: somebody is asked about a page that isn't there, before it's ended", busy and (not ended or busy[0] < ended[0]), window.lines)
+        self.not_known(what, "the page wasn't there in time, three times")
+        yield None, 0
 
     def soon(self, question, seconds=5):
         """Whether the answer is yes before long."""
