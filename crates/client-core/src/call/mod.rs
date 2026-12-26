@@ -32,6 +32,7 @@ mod camera_ask;
 mod camera_hold;
 mod camera_preview;
 mod camera_settings;
+pub(crate) mod company;
 mod delay;
 mod devices;
 mod direct;
@@ -652,6 +653,8 @@ pub(crate) struct Calls {
     pub(crate) camera_frames: Arc<share::FrameSlots>,
     /// Each person's delay in the call, and what it's worked out from.
     pub(crate) delays: delay::Delays,
+    /// Who watches whose share in it.
+    pub(crate) company: company::Company,
     /// Terminals shared in the call.
     pub(crate) terminals: terminals::Terminals,
     /// Whether the app keeps the call quiet on this device for now.
@@ -1221,7 +1224,9 @@ impl ClientHandle {
     /// Receive the share `user` has on now in your call. Watched shares send their frames
     /// ([`Self::share_frame`]) and are heard ([`Self::share_volume`]); others aren't
     /// received at all. Forgotten when the share ends or they leave your call: their next
-    /// one is another share, to open anew. Someone you've blocked isn't watched: blocking
+    /// one is another share, to open anew. Where the server can say it
+    /// ([`Self::says_who_watches`]), everyone in the call reads that you watch, from before
+    /// the first frame until you stop. Someone you've blocked isn't watched: blocking
     /// them closes it, and unblocking them doesn't open it again.
     pub fn watch_share(&self, user: UserId) {
         let sh = &self.shared;

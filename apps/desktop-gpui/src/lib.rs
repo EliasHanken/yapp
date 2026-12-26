@@ -203,6 +203,7 @@ mod share_picker;
 mod share_sound;
 mod share_video;
 mod share_volume;
+mod share_watchers;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;

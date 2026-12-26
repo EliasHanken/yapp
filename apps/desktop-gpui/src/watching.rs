@@ -500,7 +500,7 @@ impl Shell {
                 .focus_visible(|s| s.border_color(c.focus_ring))
                 .cursor_pointer(),
         };
-        let instead = |sign, words: &'static str| {
+        let instead = |sign, words: &'static str, more: Option<gpui::Div>| {
             div()
                 .size_full()
                 .flex()
@@ -518,6 +518,7 @@ impl Shell {
                             .text_color(c.text)
                             .child(words),
                     )
+                    .children(more)
                 })
         };
         let enlarge = || {
@@ -571,11 +572,11 @@ impl Shell {
             _ if tile.blocked => frame
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{title}, blocked")))
-                .child(instead(Icon::Block, "You blocked them")),
+                .child(instead(Icon::Block, "You blocked them", None)),
             false => frame
                 .aria_label(SharedString::from(format!("{title}, watch")))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_share(user, cx)))
-                .child(instead(Icon::Share, "Watch")),
+                .child(instead(Icon::Share, "Watch", self.render_your_name_shows())),
             true => frame
                 .aria_label(SharedString::from(format!("{title}, enlarge")))
                 .on_click(cx.listener(move |this, _, _, cx| this.enlarge_share(Some(user), cx)))
@@ -596,11 +597,15 @@ impl Shell {
             true => self.share_with_menu(frame, user, cx),
             false => frame,
         };
-        frame
+        self.with_watchers(frame, tile, size)
             .children((detail != Detail::Sign).then(|| {
                 let name = div().min_w_0().truncate().child(title);
                 let sign = self.connection_sign("share-connection", user);
-                tile_label(size, &t).child(name).children(sign)
+                let watchers = self.render_watchers("tile", user);
+                tile_label(size, &t)
+                    .child(name)
+                    .children(watchers)
+                    .children(sign)
             }))
             .into_any_element()
     }
@@ -684,7 +689,7 @@ impl Shell {
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{title}. {HIDDEN_FOR_YOU}"))),
         };
-        frame
+        self.with_watchers(frame, tile, size)
             .children(has.icon.then(|| icon(Icon::StopWatching, 22.0, c.muted)))
             .children(has.name.then(|| {
                 div()
@@ -702,6 +707,11 @@ impl Shell {
                     .text_color(c.muted)
                     .child(HIDDEN_FOR_YOU)
             }))
+            .children(
+                has.sentence
+                    .then(|| self.render_watchers("hidden", tile.user))
+                    .flatten(),
+            )
             .children((has.buttons > 0).then(|| {
                 div()
                     .flex()
@@ -771,6 +781,9 @@ impl Shell {
         };
         view.role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
+            .when_some(self.share_watching_words(user), |d, words| {
+                d.aria_description(words)
+            })
             .flex_1()
             .min_h_0()
             .flex()
@@ -796,6 +809,7 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title.clone()),
                     )
+                    .children(self.render_watchers("large", user))
                     // The size it arrives at, so a blurry picture can be told from a
                     // small one. Not for your own: it is drawn at the size shown here.
                     .children(

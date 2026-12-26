@@ -13,6 +13,8 @@
 #[path = "support/mod.rs"]
 mod support;
 
+mod company;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +22,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use support::proxy::FaultProxy;
-use support::{Env, back_online, cut_off, eventually};
+use support::{Env, back_online, cut_off, eventually, gone_offline};
 use tokio::sync::oneshot;
 use url::Url;
 use yapp_client_core::call::{

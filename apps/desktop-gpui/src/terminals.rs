@@ -114,10 +114,14 @@ const WORDS_WIDE: f32 = 240.0;
 /// scroll if there are more of them.
 const BESIDE_WORDS: f32 = 140.0;
 
+/// How you're named among those who watch.
+pub(crate) const YOU: &str = "You";
+
 /// Everyone who watches, by name, however many: you should know who sees it.
-fn watched_by(names: &[String]) -> String {
+pub(crate) fn watched_by(names: &[String]) -> String {
     match names {
         [] => "Nobody's watching yet.".to_owned(),
+        [you] if you == YOU => "You are watching.".to_owned(),
         [one] => format!("{one} is watching."),
         [first @ .., last] => format!("{} and {last} are watching.", first.join(", ")),
     }
