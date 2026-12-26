@@ -17,7 +17,8 @@
 //!
 //! The terminal it shares (`terminal.v1`) ends sooner, with its device's connection; who
 //! watches it is in [`super::terminals`]. Whom its person talks aside to (`voice.aside.v1`)
-//! ends as a share does; who can be talked to is in [`super::asides`].
+//! ends as a share does; who can be talked to is in [`super::asides`]. Who watches its screen
+//! share, and the sound someone shares without a picture, are in [`super::company`].
 //!
 //! And a seat holds what its person may send there ([`MediaRights`]), as last read from
 //! the database ([`Hub::hold_to`]): nobody shows as unmuted, sharing or on camera who may
@@ -39,6 +40,7 @@ use crate::authz::MediaRights;
 
 use super::asides::AsideTurns;
 use super::calls::CallEnded;
+use super::company::{Company, OnlySound};
 use super::terminals::{Shared, Terminals};
 use super::{Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
 
@@ -103,6 +105,11 @@ impl Seat {
         }
     }
 
+    /// Since when their screen share is on, if it is.
+    pub(super) fn shares_screen_since(&self) -> Option<OffsetDateTime> {
+        self.sharing.map(|share| share.since)
+    }
+
     /// They may send what `needs` asks for, as far as is known.
     pub(super) fn may(&self, needs: impl Fn(MediaRights) -> bool) -> bool {
         self.rights.is_none_or(|(_, rights)| needs(rights))
@@ -122,17 +129,18 @@ impl Seat {
     }
 }
 
-/// How someone sits down: as muted and deafened as their app says, and with the share that
-/// went on while the server restarted, if any ([`Hub::reclaim_seat`]). Others are told all of
+/// How someone sits down: as muted and deafened as their app says, and with the share and the
+/// sound that went on while the server restarted, if any ([`Hub::reclaim_seat`]). Others are told all of
 /// it at once. If anything else was settled about their seat since the `turn` they asked in
 /// ([`Hub::seat_turn`]), they don't: an app that got no answer in time asks again, or
 /// leaves, and the first request may come through after that.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Arrival {
     pub turn: u64,
     pub self_mute: bool,
     pub self_deaf: bool,
     pub sharing: Option<ShareDto>,
+    pub only_sound: Option<OnlySound>,
 }
 
 impl Arrival {
@@ -142,6 +150,7 @@ impl Arrival {
             self_mute,
             self_deaf,
             sharing: None,
+            only_sound: None,
         }
     }
 }
@@ -250,6 +259,7 @@ pub type SeatChanges = tokio::sync::mpsc::UnboundedSender<(UserId, ChannelId, Se
 pub(super) struct Seats {
     pub(super) by_user: std::collections::HashMap<UserId, Seat>,
     pub(super) terminals: Terminals,
+    pub(super) company: Company,
     next_drop: u64,
     /// Rooms with a round trip reported since their last `voice.pings`.
     pings_waiting: HashSet<ChannelId>,
@@ -281,6 +291,11 @@ impl Seats {
             true => Err(JoinRefused::Overtaken),
             false => Ok(()),
         }
+    }
+
+    /// The rooms somebody is in.
+    pub(super) fn channels(&self) -> HashSet<ChannelId> {
+        self.by_user.values().map(|s| s.channel).collect()
     }
 
     /// Whether anyone is in `channel`.
@@ -441,11 +456,13 @@ impl Inner {
         })
     }
 
-    /// Hold who watches a terminal, and who is talked to aside, to what is so now. To be
+    /// Hold who watches a terminal or a screen, who is talked to aside, and who listens to
+    /// whom, to what is so now. To be
     /// called after each change of a seat, a connection or a block, under the same lock.
     pub(super) fn hold_company(&mut self, out: &mut Outbox) {
         self.hold_terminals(out);
         self.hold_asides(out);
+        self.hold_audiences(out);
     }
 
     /// Whether `user`'s device `session` speaks `voice.host.v1` now.
@@ -592,7 +609,8 @@ impl Hub {
         channel: ChannelId,
         arrival: Arrival,
     ) -> Result<Vec<VoiceStateDto>, JoinRefused> {
-        let allow = |inner: &Inner| inner.seats.in_time(user, arrival.turn);
+        let turn = arrival.turn;
+        let allow = |inner: &Inner| inner.seats.in_time(user, turn);
         let seated = self.take_seat(user, session, channel, arrival, allow, |_, _| ());
         seated.map(|(states, ())| states)
     }
@@ -643,12 +661,14 @@ impl Hub {
             };
             inner.seats.by_user.insert(user, seat);
             inner.watch_nothing(user, &mut out);
+            (inner.seats.company).sits_down(user, channel, arrival.only_sound);
             inner.hold_company(&mut out);
             if let Some(old) = previous.filter(|old| *old != channel) {
                 out.left(&mut inner, user, old);
             }
             out.tell(&inner, channel, &ServerFrame::VoiceJoined(seat.state(user)));
             out.seat(&inner, user, Some((session, channel)));
+            inner.tell_company(user, session, &mut out);
             // The seat may have come from another device, which was told why.
             if seat.rights.is_some_and(|(_, r)| r.reason().is_some()) {
                 out.rights(&inner, user);
@@ -816,6 +836,7 @@ impl Hub {
             };
             seat.silence();
             inner.seats.by_user.insert(user, seat);
+            inner.seats.company.sits_down(user, to, None);
             if let Some(by) = to_do.by {
                 let moved = ServerFrame::VoiceMoved { by, from, to };
                 out.host(&inner, user, seat.session, &moved);
@@ -824,6 +845,7 @@ impl Hub {
             out.left(&mut inner, user, from);
             out.tell(&inner, to, &ServerFrame::VoiceJoined(seat.state(user)));
             out.seat(&inner, user, Some((seat.session, to)));
+            inner.tell_company(user, seat.session, &mut out);
             if to_do.rights.reason().is_some() {
                 out.rights(&inner, user);
             }
@@ -956,6 +978,8 @@ impl Hub {
             let (now, channel) = (seat.state(user), seat.channel);
             if now != before {
                 out.tell(&inner, channel, &ServerFrame::VoiceJoined(now));
+                // A share that ended has nobody who watches it.
+                inner.hold_audiences(&mut out);
             }
             true
         };

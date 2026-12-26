@@ -21,7 +21,7 @@ use yapp_domain::{ChannelId, SessionId, UserId};
 use yapp_protocol::http::{JoinVoiceResponse, ReclaimVoiceRequest};
 use yapp_protocol::share::{MediaSource, ShareDto};
 
-use super::{Room, refused, rights, room_if_readable};
+use super::{Room, company, refused, rights, room_if_readable};
 use crate::app::AppState;
 use crate::auth::LoginLimiter;
 use crate::authz;
@@ -159,6 +159,8 @@ pub async fn reclaim(
             since: share.since.min(now),
             ..share
         }),
+        only_sound: (req.only_sound.filter(|_| may.share_screen))
+            .map(|sound| company::went_on(sound, now)),
     };
     (state.hub)
         .reclaim_seat(user, session, channel, arrival, call)

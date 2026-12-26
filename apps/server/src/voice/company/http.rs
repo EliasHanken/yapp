@@ -1,0 +1,97 @@
+//! HTTP handlers for who watches a shared screen in a call (`voice.company.v1`), and for
+//! sharing only sound and listening (`voice.listen.v1`). An app that doesn't name the feature
+//! is answered as on an unknown route.
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use yapp_domain::UserId;
+use yapp_protocol::company::{ListenRequest, OnlySoundRequest};
+
+use crate::app::AppState;
+use crate::auth::AuthedSession;
+use crate::error::AppError;
+use crate::features::ClientFeatures;
+use crate::http::{json_error, parse_id};
+
+/// The app speaks the feature: `named` says so.
+fn known(named: bool) -> Result<(), AppError> {
+    named.then_some(()).ok_or(AppError::UnknownEndpoint)
+}
+
+/// `PUT /v1/voice/share/{user}/watch`.
+pub async fn watch(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(sharer): Path<String>,
+) -> Result<StatusCode, AppError> {
+    known(features.company)?;
+    let sharer = parse_id::<UserId>(&sharer)?;
+    super::watch(&state, session.user.id, session.session_id, sharer)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/share/{user}/watch`.
+pub async fn unwatch(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    Path(sharer): Path<String>,
+) -> Result<StatusCode, AppError> {
+    known(features.company)?;
+    let sharer = parse_id::<UserId>(&sharer)?;
+    let hub = &state.hub;
+    hub.unwatch_share(session.user.id, session.session_id, sharer);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/voice/only-sound`.
+pub async fn share_sound(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<OnlySoundRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    known(features.listening)?;
+    let Json(req) = body.map_err(json_error)?;
+    super::share_sound(&state, session.user.id, session.session_id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/only-sound`.
+pub async fn stop_sound(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    known(features.listening)?;
+    state.hub.stop_sound(session.user.id, session.session_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /v1/voice/listening`.
+pub async fn listen(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+    body: Result<Json<ListenRequest>, JsonRejection>,
+) -> Result<StatusCode, AppError> {
+    known(features.listening)?;
+    let Json(req) = body.map_err(json_error)?;
+    super::listen(&state, session.user.id, session.session_id, req.user_id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/voice/listening`.
+pub async fn stop_listening(
+    State(state): State<AppState>,
+    session: AuthedSession,
+    features: ClientFeatures,
+) -> Result<StatusCode, AppError> {
+    known(features.listening)?;
+    let hub = &state.hub;
+    hub.stop_listening(session.user.id, session.session_id);
+    Ok(StatusCode::NO_CONTENT)
+}
