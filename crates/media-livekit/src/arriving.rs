@@ -78,8 +78,8 @@ pub(crate) fn silent_once_gone(
                 }
             };
             let Some(event) = event else { return };
-            places.hear(&event);
-            if pass_on.send(event).is_err() {
+            let is_news = places.hear(&event);
+            if is_news && pass_on.send(event).is_err() {
                 return;
             }
         }
@@ -104,11 +104,14 @@ impl Here {
     }
 }
 
+/// The sounds in `room` that are here, and wanted.
 fn sounds_here(room: &Room) -> Vec<Here> {
     let mut sounds = Vec::new();
     for participant in room.remote_participants().into_values() {
         for publication in participant.track_publications().into_values() {
-            if let Some(RemoteTrack::Audio(track)) = publication.track() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track()
+                && publication.is_desired()
+            {
                 sounds.push(Here {
                     track,
                     publication,
@@ -134,7 +137,11 @@ struct Places {
 }
 
 impl Places {
-    fn hear(&mut self, event: &RoomEvent) {
+    /// Whether it's to be passed on: not that a sound came which isn't wanted any more, such
+    /// as a talking aside no longer for you. The SDK attaches one that comes late even if it
+    /// was given back meanwhile. Once it's wanted again it's [`Self::wrong`], and so said
+    /// after all.
+    fn hear(&mut self, event: &RoomEvent) -> bool {
         match event {
             RoomEvent::TrackSubscribed {
                 track: RemoteTrack::Audio(track),
@@ -142,8 +149,13 @@ impl Places {
                 ..
             } => {
                 let track = track.rtc_track();
+                if !publication.is_desired() {
+                    self.said.remove(&track.id());
+                    track.clear_playout_processor();
+                    return false;
+                }
                 let before = self.said.insert(track.id(), publication.sid());
-                if before.is_some_and(|before| before != publication.sid()) {
+                if before.is_none_or(|before| before != publication.sid()) {
                     track.clear_playout_processor();
                 }
             }
@@ -160,6 +172,7 @@ impl Places {
             }
             _ => {}
         }
+        true
     }
 
     /// Those of `here` whose place was last said to be another's, or nobody's, now and the
@@ -181,8 +194,10 @@ impl Places {
         );
         wrong.retain(|sound| before.contains(&sound.publication.sid()));
         for sound in &wrong {
-            self.said
-                .insert(sound.track.rtc_track().id(), sound.publication.sid());
+            let track = sound.track.rtc_track();
+            self.said.insert(track.id(), sound.publication.sid());
+            // What's on it is for whoever was last said to be there.
+            track.clear_playout_processor();
         }
         wrong
     }

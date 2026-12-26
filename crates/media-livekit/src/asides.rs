@@ -8,7 +8,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use livekit::prelude::*;
 
-use crate::arriving::open_again;
 use crate::even::is_voice;
 
 /// What the second microphone track is called.
@@ -52,17 +51,11 @@ impl ForYou {
         }
     }
 
-    /// What's meant for you is received, whatever closed it ([`open_again`]).
-    /// Not while that changes: the next look isn't far.
-    pub(crate) fn open_again(&self, room: &Room) {
-        let Ok(now) = self.0.try_lock() else {
-            return;
-        };
-        for person in room.remote_participants().values() {
-            if now.contains(person.identity().as_str()) {
-                let tracks = person.track_publications().into_values();
-                open_again(tracks.filter(is_aside));
-            }
+    /// Does `this` while it stays as it is whose is for you: so that none is opened just as
+    /// it's taken from you. Not at all while that changes.
+    pub(crate) fn as_it_stands(&self, this: impl FnOnce()) {
+        if let Ok(_now) = self.0.try_lock() {
+            this();
         }
     }
 
