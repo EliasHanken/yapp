@@ -389,6 +389,18 @@ fn whoever_shares_is_heard_over_their_music_and_so_is_anyone_else() {
     }
 }
 
+/// It's only while their share is that loud that the sharer has to be.
+#[test]
+fn a_loud_moment_of_their_share_is_soon_forgotten() {
+    let song = [music(3, 30, -10.0), music(9, 30, -34.0)].concat();
+    let said = [quiet(5 * SECOND), speech(7, -32.0, 1.0)].concat();
+    let mut you = Listener::of("ada", 100);
+    let mut ada = you.voice("ada", 100);
+    let played = you.hears_a_share(&mut [(&mut ada, &said)], &song);
+    let is = db(rms(&played[7 * RATE..]) / rms(&song[7 * RATE..]));
+    assert!(is < -11.0, "{is:.1} dB");
+}
+
 /// A share that's closed, or over, sends no more frames: how loud it was is forgotten.
 #[test]
 fn a_share_thats_over_makes_nobody_harder_to_hear() {

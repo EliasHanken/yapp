@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// How far a share steps back, in dB: to a quarter of your volume for it. Still there, and
 /// out of the way.
@@ -97,7 +97,7 @@ impl Quieter {
         self.lock().entry(identity.to_owned()).or_default().clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Sent>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<Sent>>> {
         self.shares.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -159,10 +159,11 @@ impl StepBack {
             self.sent.frame(loudness(samples));
         }
         let talked = self.quieter.talked.load(Ordering::Relaxed);
-        self.waits = match std::mem::replace(&mut self.talked, talked) == talked {
-            _ if !on => 0,
-            true => self.waits.saturating_sub(1),
-            false => WAITS,
+        let talks = std::mem::replace(&mut self.talked, talked) != talked;
+        self.waits = match (on, talks) {
+            (false, _) => 0,
+            (true, true) => WAITS,
+            (true, false) => self.waits.saturating_sub(1),
         };
         let to = if self.waits > 0 { BACK } else { 0.0 };
         self.at += (to - self.at).clamp(-DOWN, UP);
