@@ -124,7 +124,7 @@ pub fn talked(door: Counts, (waiting, on_the_way, let_go): (usize, usize, u64)) 
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
-/// of the question about a page that doesn't answer), `pressed <script>` (as if somebody had just
+/// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody had just
 /// pressed something), `fill` (what F11 does), `screen` (whether the window has all of it), `button` (the window's own, to close it)
 /// or `quit` (as the system's menu does). `talked` is answered by the window itself.
 pub fn asked(text: &str, locks: &Locks) {
@@ -157,7 +157,13 @@ pub fn asked(text: &str, locks: &Locks) {
         #[cfg(windows)]
         "screen" => line(&format!("trial screen {}", locks.has_the_screen())),
         #[cfg(windows)]
-        "pressed" => locks.pressed(rest),
+        "pressed" => {
+            let (number, script) = rest.split_once(' ').unwrap_or((rest, ""));
+            let number = number.to_owned();
+            locks.pressed(script, move |ran| {
+                line(&format!("trial pressed {number} {ran}"))
+            });
+        }
         #[cfg(windows)]
         "fill" => locks.fill_or_not(),
         "answer" => match rest {

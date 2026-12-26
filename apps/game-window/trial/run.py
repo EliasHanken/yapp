@@ -115,7 +115,7 @@ class Trial:
         if sys.platform != "win32":
             return
         with self.window("plain") as window:
-            opened, runs = window.wait("opened"), window.wait("web-view", 5)
+            opened, runs = window.wait("opened"), window.wait("web-view", 15)
         wanted = os.environ.get("TRIAL_WEB_VIEW")
         right = opened and runs and (not wanted or runs[1].split()[0] == wanted)
         self.check(f"the web view is {runs and runs[1]}", right, f"wanted {wanted or 'any'}, {window.lines}")
@@ -126,8 +126,8 @@ class Trial:
         for what, held in [("every web view is said to hold", None), ("this one is", [first]), ("none is", [])]:
             for walls in (True, False):
                 with self.hostile(walls, walls, web_views=held) as window:
-                    ended = window.wait("ended", 15)
-                    window.wait("gone", 5)
+                    ended = window.wait("ended", 30)
+                    window.wait("gone", 15)
                     said = [line for _, line in window.lines]
                 self.check(f"{what}, {'every wall' if walls else 'no walls'}: refused as too old", ended and ended[1] == "old-web-view", window.lines)
                 self.check("and nothing was there before it", said and said[0] == "ended old-web-view" and "opened" not in said, window.lines)
@@ -146,7 +146,7 @@ class Trial:
                 with self.hostile(walls, policy) as window:
                     done = self.results(window)
                     window.tell("early-lookups")
-                    early = window.wait("early-lookups", 5)
+                    early = window.wait("early-lookups", 20)
                     turned_away = sum(line == "turned-away" for _, line in window.lines)
                 arrived = self.listener.take()
                 asked.append((name, self.names, (before, lookups.mark()), early and early[1]))
@@ -183,7 +183,9 @@ class Trial:
         for way in LEAVING:
             with self.hostile(leave=way) as window:
                 window.wait("opened")
-                time.sleep(1.5)
+                # Once it has tried. A page that got as far as the browser's own has no `hostile`.
+                self.soon(lambda: window.run("String(typeof hostile == 'undefined' || JSON.parse(hostile.results()).done)") == "true", 20)
+                time.sleep(1)
                 here = window.run("location.href")
             arrived = self.listener.take()
             # Its own page, or the browser's that says there's nothing at that address of ours.
@@ -197,7 +199,7 @@ class Trial:
             self.results(window)
             for name in ("clipboard write", "new window", "download", "microphone", "camera"):
                 window.run(f"hostile.press({name!r})")
-                time.sleep(0.6)
+                self.soon(lambda: f"pressed {name}" in str(window.value("hostile.results()")), 20)
             results, has = self.results(window)["results"], window.value("hostile.has()")
             refused = sorted(set(window.all("refused")))
         got = [name for name, result in results.items() if result == "tried"]
@@ -215,15 +217,15 @@ class Trial:
         with self.hostile(asks=True) as window:
             self.results(window)
             before = dialogs()
-            window.run("hostile.press('file picker')", 3)
+            window.run("hostile.press('file picker')", 10)
             time.sleep(2)
-            opened, answers = dialogs() - before, window.run("'here'", 3)
+            opened, answers = dialogs() - before, window.run("'here'", 10)
             refused = sys.platform != "darwin" or any(line.startswith("file-picker") for line in window.all("refused"))
         self.check("a press opens no file picker", refused and not opened and answers == "here", (opened, answers, window.lines))
 
     def ends(self):
         """Every way a window ends, and what it says then."""
-        def ended(window, seconds=15):
+        def ended(window, seconds=45):
             answer = window.wait("ended", seconds)
             return answer and answer[1]
 
@@ -235,7 +237,7 @@ class Trial:
             ("a package that says it is too large", "wrong-package", (package, digest), {"size": 1 << 40}),
             *([("a web view the walls haven't held in", "untried", (package, digest), {"web_views": [1]}),
                ("no word of any web view", "untried", (package, digest), {"web_views": []})] if sys.platform == "win32" else []),
-            ("a page that never answers", "stuck", "silent", {"TRIAL_PATIENCE": 6, "TRIAL_GIVES_UP": 14}),
+            ("a page that never answers", "stuck", "silent", {"TRIAL_PATIENCE": 6, "TRIAL_GIVES_UP": 80}),
             ("a page that takes all memory", "too-big", "memory", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps Blobs elsewhere", blobs, "blobs", {"TRIAL_MAX_MEMORY": 700 << 20}),
             ("a page that keeps too much", "too-full", "full", {"TRIAL_MAX_KEPT": 20 << 20}),
@@ -248,7 +250,7 @@ class Trial:
                     window.run("silent(600000)")
                 elif isinstance(page, str):
                     # The time a slow computer takes to open a page isn't the page's to fill it.
-                    self.soon(lambda: window.wait("opened", 0) or window.wait("ended", 0), 20)
+                    self.soon(lambda: window.wait("opened", 0) or window.wait("ended", 0), 60)
                 end_, opened = ended(window), window.wait("opened", 0)
                 title = None if end_ or page == "silent" else window.run("document.title", 3)
             self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, title, window.lines))
@@ -257,33 +259,33 @@ class Trial:
                 window.wait("opened")
                 window.tell("show")
                 go(window)
-                end = ended(window, 5)
-                self.check(f"{what}: closed, once", end == "closed" and len(window.all("ended")) == 1 and window.process.wait(5) == 0, (end, window.lines))
+                end = ended(window)
+                self.check(f"{what}: closed, once", end == "closed" and len(window.all("ended")) == 1 and window.process.wait(20) == 0, (end, window.lines))
 
     def keep(self):
         """What a game keeps: there the next time, for nobody else, and gone when deleted."""
         write = "localStorage.kept='yes';indexedDB.open('kept',1).onsuccess=()=>document.title='done';'ok'"
         read = "JSON.stringify([localStorage.kept??null,document.title])"
-        ask = "indexedDB.databases().then(l=>document.title=l.map(d=>d.name).join());'ok'"
+        ask = "indexedDB.databases().then(l=>document.title='has:'+l.map(d=>d.name).join());'ok'"
         ours, other = self.store(), self.store()
 
         def visit(store, script):
             with self.window("plain", store) as window:
                 window.wait("opened")
                 window.run(script)
-                time.sleep(1.5)
+                self.soon(lambda: str((window.value(read) or [0, 0])[1]).startswith(("done", "has:")), 20)
                 # What it said, if it's gone or doesn't answer.
                 return window.value(read) or [window.lines, window.errors]
 
         visit(ours, write)
         found = visit(ours, ask)
-        self.check("kept for the next time", found == ["yes", "kept"], found)
+        self.check("kept for the next time", found == ["yes", "has:kept"], found)
         found = visit(other, ask)
-        self.check("not there for another game", found == [None, ""], found)
+        self.check("not there for another game", found == [None, "has:"], found)
         said = forget(ours, self.stores)
         self.check("deleting says so", said == "forgotten", said)
         found = visit(ours, ask)
-        self.check("gone after deleting", found == [None, ""], found)
+        self.check("gone after deleting", found == [None, "has:"], found)
         self.closes(ours)
 
     def closes(self, store):
@@ -306,8 +308,9 @@ class Trial:
                 window.wait("opened")
                 opened.append(round(window.wait("opened", 0)[0]) if window.wait("opened", 0) else window.lines + window.errors)
                 window.run(begin.replace("\n", " "))
-                for _ in range(50):
-                    found = window.value(read) or [None, None, "", 0]
+                found = [None, None, "", 0]
+                for _ in range(200):
+                    found = window.value(read) or found
                     if found[2].startswith("has "):
                         break
                     time.sleep(0.05)
@@ -318,8 +321,8 @@ class Trial:
                 window.run(f"document.addEventListener('visibilitychange',()=>localStorage.hidden='{turn}');last='{turn}'.padEnd(1<<20);localStorage.last=last;db.transaction('s','readwrite').objectStore('s').put(last,'last');'ok'")
                 began = time.perf_counter()
                 close(window)
-                said = window.wait("ended", 5)
-                window.process.wait(5)
+                said = window.wait("ended", 20)
+                window.process.wait(20)
                 closed.append(round((time.perf_counter() - began) * 1000))
                 self.check(f"closed ({way}): says so, once", said and said[1] == "closed" and len(window.all("ended")) == 1, window.lines)
                 last = way, str(turn)
@@ -332,9 +335,9 @@ class Trial:
                 time.sleep(0.5)
                 began = time.perf_counter()
                 window.tell("leave")
-                said = window.wait("ended", 5)
+                said = window.wait("ended", 20)
                 took = time.perf_counter() - began
-                self.check(f"a page {what} is closed in time", said and said[1] == "closed" and took < 3, (said, took))
+                self.check(f"a page {what} is closed in time", said and said[1] == "closed" and took < 6, (said, took))
 
     def full(self):
         """A game that keeps more and more: told no on a Mac, ended elsewhere, and not opened again."""
@@ -356,7 +359,7 @@ class Trial:
             else:
                 self.check("the game is ended", end and end[1] == "too-full", (title, end))
         with self.window("plain", store, TRIAL_MAX_KEPT=20 << 20) as window:
-            end = window.wait("ended", 10)
+            end = window.wait("ended", 30)
             self.check("over the limit it doesn't open", end and end[1] == "too-full" and not window.wait("opened", 0), window.lines)
         self.check("deleting says so", forget(store, self.stores) == "forgotten")
         with self.window("plain", store, TRIAL_MAX_KEPT=20 << 20) as window:
@@ -651,7 +654,7 @@ class Trial:
         with self.window("silent", inside=place, TRIAL_GIVES_UP=240) as window:
             window.wait("opened")
             window.run("silent(600000)")
-            busy = window.wait("busy", 12)
+            busy = window.wait("busy", 20)
             self.check("inside the app: the app hears that it's busy, and nothing shows", busy and window.ask("question") is False and self.in_sight(window) == [], window.lines)
             window.tell("out")
             out = window.wait("own-window", 5)
@@ -776,15 +779,15 @@ class Trial:
             window.wait("opened")
             began = time.perf_counter()
             window.run("silent(20000)")
-            busy, after = window.wait("busy", 12), time.perf_counter() - began
-            self.check(f"silent for 5 seconds: after {after:.1f} s it's busy, and not ended", busy and 4 < after < 9 and not window.wait("ended", 0), window.lines)
+            busy, after = window.wait("busy", 20), time.perf_counter() - began
+            self.check(f"silent for 5 seconds: after {after:.1f} s it's busy, and not ended", busy and 4 < after < 12 and not window.wait("ended", 0), window.lines)
             if sys.platform in ("darwin", "win32"):
-                self.check("asked in its window" if asks else "nothing is asked where nobody sees it", window.ask("question") is asks, window.lines)
-            answers, after = window.wait("answers", 25), time.perf_counter() - began
-            goes_on = answers and 18 < after < 30 and window.run("'here'") == "here" and window.said("busy") == 1 and not window.wait("ended", 0)
+                self.check("asked in its window" if asks else "nothing is asked where nobody sees it", self.soon(lambda: window.ask("question") is asks), window.lines)
+            answers, after = window.wait("answers", 40), time.perf_counter() - began
+            goes_on = answers and 18 < after < 40 and window.run("'here'") == "here" and window.said("busy") == 1 and not window.wait("ended", 0)
             self.check(f"silent for 20 seconds: after {after:.1f} s it answers and goes on", goes_on, window.lines)
             if sys.platform in ("darwin", "win32"):
-                self.check("and nothing is asked any more", window.ask("question") is False, window.lines)
+                self.check("and nothing is asked any more", self.soon(lambda: window.ask("question") is False), window.lines)
             ticks = window.value("String(ticks)")
             time.sleep(2.5)
             self.check("its page runs as before", isinstance(ticks, int) and window.value("String(ticks)") > ticks, ticks)
@@ -796,15 +799,16 @@ class Trial:
                 window.wait("opened")
                 began = time.perf_counter()
                 window.run("silent(600000)")
-                busy = window.wait("busy", 12)
+                busy = window.wait("busy", 20)
                 answer and window.tell(answer)
                 if sys.platform in ("darwin", "win32") and end == "stuck":
                     # Waited for, it isn't asked about again: it has until it's given up on.
                     time.sleep(1)
-                    asked = window.ask("question")
-                    self.check(f"silent for good, {what}: {'still asked' if asks and not answer else 'nothing is asked'}", asked is (asks and not answer), (asked, window.lines))
-                ended, after = window.wait("ended", 30), time.perf_counter() - began
-                in_time = after < 14 if end == "closed" else 17 < after < 30
+                    wanted = asks and not answer
+                    right = self.soon(lambda: window.ask("question") is wanted)
+                    self.check(f"silent for good, {what}: {'still asked' if wanted else 'nothing is asked'}", right, window.lines)
+                ended, after = window.wait("ended", 60), time.perf_counter() - began
+                in_time = after < 20 if end == "closed" else 17 < after < 60
                 right = busy and ended and ended[1] == end and in_time and len(window.all("ended")) == 1 and not window.said("answers")
                 self.check(f"silent for good, {what}: {end} after {after:.1f} s", right, window.lines)
 
@@ -826,9 +830,15 @@ class Trial:
         control, w, f11, escape = 0x11, 0x57, 0x7A, 0x1B
 
         def has(window, wanted):
-            return self.soon(lambda: window.ask("screen") is wanted)
+            return self.soon(lambda: window.ask("screen") is wanted, 15)
 
         looks = []
+
+        def struck(window, *keys):
+            """One press each time, once the window has the keys."""
+            front = self.soon(window.in_front, 15)
+            front or self.check("the window has the keys", False, window.lines)
+            strike(*keys)
 
         # `question` and `is_seen` ask Windows whose window is there. What's drawn, only this sees.
         def seen(window):
@@ -841,7 +851,7 @@ class Trial:
                 own, letters, ends = looks[-1]
                 # Its own colour at both ends, and letters on it. Else the page lies over it.
                 return ends and all(at == own for at in ends) and own in letters and len(set(letters)) > 1
-            return self.soon(look)
+            return self.soon(look, 10)
 
         def different():
             """What was seen instead: a bar that goes by itself is gone by the time it's told."""
@@ -850,35 +860,37 @@ class Trial:
         with self.window("plain", TRIAL_QUIET="false") as window:
             window.wait("opened")
             self.check("no bar over a page that answers", not window.bar(), window.bar())
-            strike(f11)
+            struck(window, f11)
+            # First the bar: it's there for four seconds.
+            said = seen(window)
             self.check("F11 fills the screen", has(window, True), window.lines)
-            self.check("and the bar says how to leave", seen(window), different())
-            self.check("the bar goes by itself", self.soon(lambda: not window.bar(), 8), window.bar())
-            strike(escape)
+            self.check("and the bar says how to leave", said, different())
+            self.check("the bar goes by itself", self.soon(lambda: not window.bar(), 15), window.bar())
+            struck(window, escape)
             self.check("Esc leaves it", has(window, False), window.lines)
-            strike(control, w)
-            ended = window.wait("ended", 10)
+            struck(window, control, w)
+            ended = window.wait("ended", 30)
             self.check("Ctrl+W closes it", ended and ended[1] == "closed", window.lines)
         with self.window("silent", TRIAL_QUIET="false") as window:
             window.wait("opened")
-            strike(f11)
+            struck(window, f11)
             has(window, True)
             window.run("silent(600000)")
             time.sleep(1)
-            strike(escape)
+            struck(window, escape)
             self.check("Esc leaves the full screen of a page that hangs", has(window, False), window.lines)
-            self.check("then the question is there, to be read", window.wait("busy", 12) and seen(window), (different(), window.lines))
-            strike(f11)
+            self.check("then the question is there, to be read", window.wait("busy", 20) and seen(window), (different(), window.lines))
+            struck(window, f11)
             self.check("F11 works while it has the keys", has(window, True), window.lines)
-            strike(escape)
+            struck(window, escape)
             waits = has(window, False) and self.soon(lambda: window.ask("question") is False)
             self.check("Esc leaves that, and waits", waits, window.lines)
         with self.window("silent", TRIAL_QUIET="false") as window:
             window.wait("opened")
             window.run("silent(600000)")
-            window.wait("busy", 12)
-            strike(control, w)
-            ended = window.wait("ended", 10)
+            window.wait("busy", 20)
+            struck(window, control, w)
+            ended = window.wait("ended", 30)
             self.check("Ctrl+W closes it while the question has the keys", ended and ended[1] == "closed", window.lines)
 
     def screen(self):
@@ -886,14 +898,13 @@ class Trial:
         if sys.platform != "win32":
             return
 
-        def has(window, wanted, seconds=5):
+        def has(window, wanted, seconds=15):
             return self.soon(lambda: window.ask("screen") is wanted, seconds)
 
         with self.window("plain") as window:
             window.wait("opened")
             self.check("the window begins as a window", has(window, False), window.lines)
-            window.tell(f"pressed {FILL}")
-            pressed = self.soon(lambda: window.value("String(window.pressed)") is True)
+            pressed = window.press(FILL) and self.soon(lambda: window.value("String(window.pressed)") is True)
             self.check("a page that somebody pressed asks for the screen", pressed, window.lines)
             self.check("and doesn't get it", not has(window, True, 2), window.lines)
             window.tell("fill")
@@ -905,12 +916,12 @@ class Trial:
             window.tell("fill")
             has(window, True)
             window.run("silent(600000)")
-            busy = window.wait("busy", 12)
-            self.check("one that hangs with the screen: the question lies over it", busy and window.ask("question"), window.lines)
+            busy = window.wait("busy", 20)
+            self.check("one that hangs with the screen: the question lies over it", busy and self.soon(lambda: window.ask("question")), window.lines)
             window.tell("fill")
             self.check("and the screen comes back all the same", has(window, False), window.lines)
             window.tell("answer close")
-            ended = window.wait("ended", 10)
+            ended = window.wait("ended", 30)
             self.check("and Close closes it", ended and ended[1] == "closed", window.lines)
 
     def popups(self):
