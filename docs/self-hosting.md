@@ -391,6 +391,18 @@ that person chose "Just me". Who plays is only in the server's memory. A workspa
 admins can turn it off for their channels, under Games on the Channels page; people can still
 play by themselves.
 
+From app 0.0.9, with a server newer than 0.0.9, everyone in a call sees who in it watches a
+shared screen. People who can read the channel but aren't in the call don't. The server keeps it
+in memory only, not in the database, its own log or an export, until the person stops
+watching or leaves, or the share ends. Someone whose connection breaks stays named while their
+seat is held, 30 seconds unless you set it otherwise, also for what the same person shares next. After a restart
+the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
+app that is, not whether they do. There's no switch to turn this off.
+
+A proxy in front of the server may write more than the server does: when an app says that it
+watches, the address has the id of whoever shares (`/v1/voice/share/<id>/watch`). Leave
+`/v1/voice/share/` out of its access log if you don't want that kept.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no
