@@ -38,6 +38,8 @@ pub(super) struct Relay {
     sizes: Arc<Mutex<Vec<(u32, u32)>>>,
     /// Counts the times all connections were cut.
     cuts: watch::Sender<u64>,
+    /// New connections wait for as long as this holds.
+    shut: watch::Sender<bool>,
 }
 
 struct Answers {
@@ -74,6 +76,7 @@ impl Relay {
         let late = Arc::<AtomicU64>::default();
         let sizes = Arc::<Mutex<Vec<_>>>::default();
         let cuts = watch::Sender::new(0);
+        let shut = watch::Sender::new(false);
         let all = relay(
             listener,
             server,
@@ -81,6 +84,7 @@ impl Relay {
             late.clone(),
             sizes.clone(),
             cuts.clone(),
+            shut.subscribe(),
         );
         yapp_client_core::spawning::spawn(all);
         Some(Relay {
@@ -89,6 +93,7 @@ impl Relay {
             late,
             sizes,
             cuts,
+            shut,
         })
     }
 
@@ -101,6 +106,11 @@ impl Relay {
     /// End every connection there is now. New ones are let through.
     pub(super) fn cut(&self) {
         self.cuts.send_modify(|cuts| *cuts += 1);
+    }
+
+    /// Have new connections wait until it's `shut` no more. Those there are go on.
+    pub(super) fn shut(&self, shut: bool) {
+        self.shut.send_replace(shut);
     }
 
     /// Have the connection take nothing new from the next offer on.
@@ -140,8 +150,10 @@ async fn relay(
     late: Arc<AtomicU64>,
     sizes: Arc<Mutex<Vec<(u32, u32)>>>,
     cuts: watch::Sender<u64>,
+    mut shut: watch::Receiver<bool>,
 ) {
     while let Ok((call, _)) = listener.accept().await {
+        let _ = shut.wait_for(|shut| !shut).await;
         let server = TcpStream::connect(&server).await.unwrap();
         let (from_call, to_call) = call.into_split();
         let (from_server, to_server) = server.into_split();

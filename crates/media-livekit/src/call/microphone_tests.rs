@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::future::poll_fn;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use super::microphone::{Standing, standing};
 use super::reconnect_tests::{
     Placed, T, Turn, livekit, pass, placed_in, placed_through, placed_with, turn,
 };
+use super::relay::Relay;
 use super::*;
 use crate::reception::Unanswered;
 use crate::rights::allowed;
@@ -40,6 +41,13 @@ pub(super) struct Heard {
 
 async fn heard() -> Option<Heard> {
     heard_through(None).await
+}
+
+/// The same, with what's between you and LiveKit's signalling.
+async fn heard_with_relay() -> Option<(Heard, Relay)> {
+    let relay = Relay::start().await?;
+    let heard = heard_through(Some(&relay.url)).await?;
+    Some((heard, relay))
 }
 
 /// You're in the call with LiveKit's signalling at `url`, if that's not where it is.
@@ -365,80 +373,87 @@ async fn taking_out_a_microphone_whose_sender_is_gone_ends_nothing() {
 
 /// The microphone published in one session and sent in the next: the SDK counts it as in
 /// the room, the server doesn't have it. That's what a second full reconnect does while
-/// the SDK puts the microphone back after the first.
+/// the SDK puts the microphone back after the first. Once the reconnect is over, the
+/// publishing waits for `first`.
 ///
-/// While publishing, the SDK holds reconnects off until the server answered, and lets them
-/// go first then. So a reconnect asked for meanwhile always comes in between. Once it's over,
-/// the publishing waits for `first`.
+/// Nobody looks after the microphone meanwhile, and `you` are in the call through `relay`.
 ///
-/// It's the same track again, which the server answers for only once it has seen the one
-/// before go. The SDK says so from a task of its own, and not while a reconnect waits: on a
-/// busy machine that got in line first, and all three waited for each other until the SDK
-/// gave the publishing up. So the server has seen it go before any of this begins.
+/// Each step waits until the one before is known to be done, as none may overtake another:
+/// 1. The server has seen the microphone go. It's published again as the same track, and
+///    the server answers for that only then. The SDK says that it goes from a task of its
+///    own, and can't while a reconnect waits.
+/// 2. It's asked for, and the server's answer held back: it isn't published before 3.
+/// 3. A reconnect is in line for when the answer is there: the SDK has it wait until then,
+///    and go before what is left of the publishing.
+/// 4. The answer comes, and the reconnect has begun. It can't end yet, or the publishing
+///    could go on unseen: no new connection is let through.
+/// 5. The reconnect is over, for the room too: the SDK has looked for what it is to publish
+///    again itself, and found nothing.
+///
+/// Only one limit is left, which is the SDK's: the answer has to come within ten seconds.
 async fn publish_across_a_reconnect(
     you: &Placed,
+    relay: &Relay,
     first: impl Future<Output = ()>,
 ) -> LocalTrackPublication {
-    let me = you.call.room.local_participant();
+    you.call.keeper.abort();
+    you.wait(|you| you.call.keeper.is_finished()).await;
+    let room = &you.call.room;
+    let me = room.local_participant();
+    let session = me.sid();
     for sid in you.sids(TrackSource::Microphone) {
         take_out(&me, &sid).await;
     }
     you.no_microphone_is_carried().await;
+
+    relay.hold_announced(0);
+    relay.shut(true);
     let track = LocalTrack::Audio(you.call.microphone.track());
-    let mut publishing = pin!(me.publish_track(track, microphone_publish_options()));
+    let mut publishing = pin!(me.publish_track(track.clone(), microphone_publish_options()));
+    let reconnecting = async {
+        you.reconnect_in_full().await;
+        a_reconnect_is_in_line(&me, &track).await;
+        relay.let_announced(usize::MAX);
+        you.wait(|_| room.connection_state() == ConnectionState::Reconnecting)
+            .await;
+    };
     tokio::select! {
+        // The publishing first: it has asked before anything else happens.
         biased;
-        _ = &mut publishing => panic!("published before the server answered"),
-        () = std::future::ready(()) => {}
+        early = &mut publishing => panic!("published before the reconnect: {early:?}"),
+        () = reconnecting => {}
     }
-    let session = me.sid();
-    you.reconnect_in_full().await;
-    a_reconnect_is_in_line(&me).await;
-    let reconnected = poll_fn(|cx| {
-        // Looked at anew each time the publishing is woken, and before it goes on. Side by
-        // side, a busy machine can put a whole reconnect between a look and the publishing.
-        if me.sid() != session {
-            return Poll::Ready(());
-        }
-        match publishing.as_mut().poll(cx) {
-            Poll::Ready(done) => panic!("published before the reconnect: {done:?}"),
-            Poll::Pending => Poll::Pending,
-        }
-    });
-    let reconnected = tokio::time::timeout(T, reconnected).await;
-    reconnected.expect("the reconnect lets the publishing go on");
-    first.await;
-    let publication = publishing.await.unwrap();
-    assert_ne!(me.sid(), session, "a new session");
-    publication
-}
-
-/// Wait until a reconnect waits for its turn: from then on nothing new goes before it, not
-/// even a word to the others. It waits for what's being published, which stands still
-/// meanwhile, so a word gets as long as a busy machine may need for one.
-async fn a_reconnect_is_in_line(me: &LocalParticipant) {
-    let a_word = || {
-        me.publish_data(DataPacket {
-            payload: vec![0],
-            ..Default::default()
-        })
-    };
-    let let_through = async {
-        while let Ok(sent) = tokio::time::timeout(Duration::from_secs(1), a_word()).await {
-            sent.unwrap();
-            tokio::task::yield_now().await;
-        }
-    };
-    let in_line = tokio::time::timeout(T, let_through);
-    in_line.await.expect("a reconnect waits");
-}
-
-/// The same with nobody looking after it, to have a look at it.
-pub(super) async fn send_it_unasked(you: &Placed) {
-    you.call.keeper.abort();
-    publish_across_a_reconnect(you, std::future::ready(())).await;
-    you.wait(|you| you.call.room.connection_state() == ConnectionState::Connected)
+    relay.shut(false);
+    you.wait(|_| room.connection_state() == ConnectionState::Connected)
         .await;
+    assert_ne!(me.sid(), session, "a new session");
+    first.await;
+    publishing.await.unwrap()
+}
+
+/// Wait until a reconnect waits for its turn, while `track` is being published and the server
+/// hasn't answered. To publish it once more is refused at once, unless something is in line:
+/// then that would wait too. So one look tells, however slow the machine.
+async fn a_reconnect_is_in_line(me: &LocalParticipant, track: &LocalTrack) {
+    let in_line = async {
+        loop {
+            let again = pin!(me.publish_track(track.clone(), microphone_publish_options()));
+            // Or tokio may have it wait only because this task did much already.
+            let mut again = tokio::task::unconstrained(again);
+            match poll_fn(|cx| Poll::Ready(Pin::new(&mut again).poll(cx))).await {
+                Poll::Pending => return,
+                Poll::Ready(Err(_)) => tokio::task::yield_now().await,
+                Poll::Ready(Ok(_)) => panic!("published twice"),
+            }
+        }
+    };
+    let in_line = tokio::time::timeout(T, in_line).await;
+    in_line.expect("a reconnect waits");
+}
+
+/// The same with nobody looking after it from then on, to have a look at it.
+pub(super) async fn send_it_unasked(you: &Placed, relay: &Relay) {
+    publish_across_a_reconnect(you, relay, std::future::ready(())).await;
     assert_eq!(you.sids(TrackSource::Microphone).len(), 1);
 }
 
@@ -454,10 +469,10 @@ pub(super) fn keep(you: &Placed) -> (JoinHandle<()>, mpsc::UnboundedReceiver<Cal
 #[tokio::test(flavor = "multi_thread")]
 async fn a_microphone_the_server_doesnt_have_is_put_right() {
     use MicrophoneState::{GettingBack, InTheCall};
-    let Some(heard) = heard().await else {
+    let Some((heard, relay)) = heard_with_relay().await else {
         return;
     };
-    send_it_unasked(&heard.you).await;
+    send_it_unasked(&heard.you, &relay).await;
     assert!(
         heard.silent_for(A_WHILE).await,
         "the server doesn't have it"
@@ -513,17 +528,21 @@ async fn a_microphone_put_back_late_isnt_there_twice() {
 /// one of the two stays, and it's one the server receives.
 #[tokio::test(flavor = "multi_thread")]
 async fn put_back_by_the_app_and_the_sdk_at_once_its_there_once() {
-    let Some(mut heard) = heard().await else {
+    let Some((heard, relay)) = heard_with_relay().await else {
         return;
     };
-    let of_the_app = heard
-        .you
-        .wait(|you| !you.sids(TrackSource::Microphone).is_empty());
-    let late = publish_across_a_reconnect(&heard.you, of_the_app).await;
+    let mut kept = None;
+    let of_the_app = async {
+        kept = Some(keep(&heard.you));
+        let there = |you: &Placed| !you.sids(TrackSource::Microphone).is_empty();
+        heard.you.wait(there).await;
+    };
+    let late = publish_across_a_reconnect(&heard.you, &relay, of_the_app).await;
+    let (keeper, mut said) = kept.expect("kept");
     let call = &heard.you.call;
     // As the call does when the SDK says it has put it back.
     call.microphone.republished(&call.room, &late).await;
-    heard.said_until(MicrophoneState::InTheCall).await;
+    until(&mut said, MicrophoneState::InTheCall).await;
     heard
         .you
         .wait(|you| you.sids(TrackSource::Microphone).len() == 1)
@@ -532,6 +551,7 @@ async fn put_back_by_the_app_and_the_sdk_at_once_its_there_once() {
     assert_eq!(heard.carried().await, 1, "once");
     heard.send(false);
     assert!(heard.silent_for(A_WHILE).await, "heard while muted");
+    keeper.abort();
     heard.over().await;
 }
 
@@ -568,10 +588,10 @@ async fn until(said: &mut mpsc::UnboundedReceiver<CallEvent>, state: MicrophoneS
 /// Closed by you, muted or `deafened`, before a microphone the server doesn't have is put
 /// right, or `during` that: it isn't open for a moment, and you're heard once it is again.
 async fn stays_closed_while_put_right(deafened: bool, during: bool) {
-    let Some(heard) = heard().await else {
+    let Some((heard, relay)) = heard_with_relay().await else {
         return;
     };
-    send_it_unasked(&heard.you).await;
+    send_it_unasked(&heard.you, &relay).await;
     let (keeper, mut said) = keep(&heard.you);
     if during {
         until(&mut said, MicrophoneState::GettingBack).await;
@@ -619,10 +639,10 @@ async fn deafened_a_microphone_the_server_doesnt_have_stays_closed() {
 /// Left with `sources` by the server before a microphone it doesn't have is put right, or
 /// `during` that: it's neither heard nor in the room, until you may speak again.
 async fn stays_out_while_put_right(sources: &[MediaSource], during: bool) {
-    let Some(heard) = heard().await else {
+    let Some((heard, relay)) = heard_with_relay().await else {
         return;
     };
-    send_it_unasked(&heard.you).await;
+    send_it_unasked(&heard.you, &relay).await;
     let (keeper, mut said) = keep(&heard.you);
     if during {
         until(&mut said, MicrophoneState::GettingBack).await;
