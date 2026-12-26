@@ -386,6 +386,11 @@ files, a server 50 games. Adding one with the same name and maker replaces it, a
 Another maker's game with that name is refused, as it would read those saves: `remove` the old one first. After
 `remove` they go: each app deletes them when it next looks at the list.
 
+From server 0.0.9 with app 0.0.8, people in a channel see who plays which game there, unless
+that person chose "Just me". Who plays is only in the server's memory. A workspace's owner and
+admins can turn it off for their channels, under Games on the Channels page; people can still
+play by themselves.
+
 An invite link opened in a browser shows a plain page that names the workspace, offers
 the app's downloads and opens the link in the app. Set `YAPP_DOWNLOADS_URL` to where people
 get the app (an https address, such as your releases page); without it the page has no
