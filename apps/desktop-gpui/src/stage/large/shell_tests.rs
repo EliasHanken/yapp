@@ -236,7 +236,7 @@ fn whom_you_scroll_to_is_asked_for(cx: &mut TestAppContext) {
         who.collect::<Vec<_>>()
     });
     let mut along = along.into_iter().filter(|user| people.contains(user));
-    let (first, last) = (along.next().expect("one"), along.last().expect("more"));
+    let (first, last) = (along.next().expect("one"), along.next_back().expect("more"));
     let has = |o: &mut Opened<'_>, user: UserId| asked(o).contains(&user);
     assert!(has(&mut o, first) && !has(&mut o, last));
     o.shell(|s, _, cx| {
