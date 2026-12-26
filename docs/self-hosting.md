@@ -399,6 +399,12 @@ seat is held, 30 seconds unless you set it otherwise, also for what the same per
 the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
 app that is, not whether they do. There's no switch to turn this off.
 
+The same goes for who shares only the sound of a program, which program, and who listens. It takes
+the right to share and to speak. After a restart that sound goes on, if the person may still share it.
+**Listen isn't a lock:** what someone shares is open to everyone in the call. An app up to 0.0.8 plays
+that sound to whoever watches the same person's screen (up to 0.0.3 even without that), and the call
+isn't told that they hear it.
+
 A proxy in front of the server may write more than the server does: when an app says that it
 watches, the address has the id of whoever shares (`/v1/voice/share/<id>/watch`). Leave
 `/v1/voice/share/` out of its access log if you don't want that kept.
