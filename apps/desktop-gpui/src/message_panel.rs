@@ -356,6 +356,7 @@ impl Shell {
     ) {
         // A panel may be over the messages.
         self.leave_panel(cx);
+        self.bring_chat_back(cx);
         self.catching_up.opened_for_one();
         match target {
             Target::Local(local_id) => self.reveal_row(local_id),

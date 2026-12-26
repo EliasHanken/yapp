@@ -362,7 +362,7 @@ fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
         o.cx.simulate_keystrokes(key);
         assert_eq!(focused(&mut o), on, "{key}");
     }
-    // No arrow gets to Leave; Tab does, then to fold.
+    // No arrow gets to Leave; Tab does, then to where the chat is and fold.
     o.cx.simulate_keystrokes("right");
     assert_eq!(focused(&mut o), "More");
     o.cx.simulate_keystrokes("tab");
@@ -370,8 +370,10 @@ fn the_bar_is_one_tab_stop_with_the_arrows_in_it(cx: &mut TestAppContext) {
     o.cx.simulate_keystrokes("right");
     assert_eq!(focused(&mut o), "Leave", "the arrows are the bar's");
     o.cx.simulate_keystrokes("tab");
+    assert_eq!(focused(&mut o), "Where the chat is");
+    o.cx.simulate_keystrokes("tab");
     assert_eq!(focused(&mut o), "Fold the call away");
-    o.cx.simulate_keystrokes("shift-tab shift-tab");
+    o.cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
     assert_eq!(focused(&mut o), "More", "back where they were");
 }
 

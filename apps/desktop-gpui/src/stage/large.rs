@@ -1,0 +1,235 @@
+//! One tile made large, with the others in a strip along it: beside it where the room is
+//! wide, else under it, the way that leaves the picture the most. A press on one of those
+//! makes that one large instead. Where there's no room for a strip, their faces stand
+//! beside the call's buttons.
+
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
+    Role, Size, StatefulInteractiveElement as _, Styled as _, Window, container_query, div,
+    prelude::FluentBuilder as _, px, size,
+};
+
+use super::{OnStage, TileId, TileSize};
+use crate::shell::Shell;
+use crate::theme::Theme;
+
+/// Wider for its height than this, the strip stands beside the picture.
+const WIDE: f32 = 1.45;
+/// How much of the room's width a tile beside the picture takes, and of its height one
+/// under it.
+const BESIDE_PART: f32 = 0.2;
+const UNDER_PART: f32 = 0.18;
+/// A tile in the strip is at least this wide, so it has its name, and at most this.
+const NARROWEST: f32 = 112.0;
+const WIDEST: f32 = 220.0;
+/// The least room, for the picture and the strip, that has one: less is the picture's.
+const LEAST: (f32, f32) = (360.0, 260.0);
+/// Between the strip's tiles.
+const GAP: f32 = 8.0;
+/// The call's buttons under the picture, with the line over them.
+const BUTTONS: f32 = 55.0;
+
+/// Where the others stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Strip {
+    Beside(TileSize),
+    Under(TileSize),
+}
+
+impl Strip {
+    /// The strip along what's large in `room`; `None` where there's none.
+    fn in_room(room: Size<Pixels>) -> Option<Strip> {
+        let (wide, high) = (f32::from(room.width), f32::from(room.height));
+        if wide < LEAST.0 || high < LEAST.1 {
+            return None;
+        }
+        let tile = |width: f32| {
+            let width = width.clamp(NARROWEST, WIDEST).round();
+            TileSize {
+                width,
+                height: (width * 9.0 / 16.0).round(),
+            }
+        };
+        Some(match wide / high > WIDE {
+            true => Strip::Beside(tile(wide * BESIDE_PART)),
+            false => Strip::Under(tile(high * UNDER_PART * 16.0 / 9.0)),
+        })
+    }
+
+    fn tile(self) -> TileSize {
+        match self {
+            Strip::Beside(tile) | Strip::Under(tile) => tile,
+        }
+    }
+}
+
+impl Shell {
+    /// What fills the main area, alone.
+    fn render_large_picture(&mut self, large: TileId, cx: &mut Context<Self>) -> AnyElement {
+        let drawn = match large {
+            TileId::Share(_) => {
+                (self.enlarged_share_here()).map(|tile| self.render_enlarged_share(tile, cx))
+            }
+            TileId::Person(user) => Some(self.render_enlarged_camera(user, cx)),
+            TileId::Terminal(user) => Some(self.render_opened_terminal(user, cx)),
+        };
+        drawn.unwrap_or_else(|| div().into_any_element())
+    }
+
+    /// The tile you made large, if one is: with the others along it and the call's buttons
+    /// under it, or alone in the window. It takes all the room there is, or where the chat is
+    /// `over_the_chat` as much of it as the stage would.
+    pub(crate) fn render_large(
+        &mut self,
+        over_the_chat: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let large = self.large_tile()?;
+        if self.picture_alone() {
+            self.stage_look.strip = false;
+            return Some(self.render_large_picture(large, cx));
+        }
+        let channel = self.channel?;
+        let people = self.client.voice_in(channel);
+        let shared = self.shared_tiles_in(&people);
+        let ghosts = self.ghosts_in(channel, &people);
+        // All of them in their order: what's large goes back to its place.
+        let mut others = self.standing(channel, true, people, shared, ghosts, cx);
+        others.retain(|tile| tile.id() != large);
+        let folded = self.stage_folded == Some(channel);
+        let drawn = container_query(cx.processor(move |this: &mut Self, room, window, cx| {
+            this.large_in(room, large, (!folded).then_some(&others[..]), window, cx)
+        }));
+        let place = div()
+            .id("large-stage")
+            .debug_selector(|| "large-stage".into())
+            .child(drawn.absolute().inset_0());
+        let place = self.chat_place_by_right_click(place, cx);
+        let place = self.over_the_chat(place, over_the_chat, window, cx);
+        Some(place.into_any_element())
+    }
+
+    /// `large` in `room`, with `others` along it if they fit and aren't folded away.
+    fn large_in(
+        &mut self,
+        room: Size<Pixels>,
+        large: TileId,
+        others: Option<&[OnStage]>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let for_tiles = size(room.width, room.height - px(BUTTONS));
+        let others = others.filter(|others| !others.is_empty());
+        let strip = others.and_then(|others| Some((Strip::in_room(for_tiles)?, others)));
+        let shown = strip.is_some();
+        if std::mem::replace(&mut self.stage_look.strip, shown) != shown {
+            self.follow_cameras(window);
+            self.follow_your_preview(window);
+        }
+        let picture = self.render_large_picture(large, cx);
+        let beside = matches!(strip, Some((Strip::Beside(_), _)));
+        let strip = strip.map(|(strip, others)| self.render_strip(strip, others, window, cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(!beside, |d| d.flex_col())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(picture),
+                    )
+                    .children(strip),
+            )
+            .children(self.render_call_strip(!shown, cx))
+            .into_any_element()
+    }
+
+    /// `others` in a row or a column of tiles. More than there's room for scroll.
+    fn render_strip(
+        &mut self,
+        strip: Strip,
+        others: &[OnStage],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tile = strip.tile();
+        self.tiles_are(tile, window, cx);
+        let drawn = self.render_tiles(others, tile, cx);
+        let drawn = drawn.into_iter().map(|tile| div().flex_none().child(tile));
+        // In the middle while they fit, and from the first on when they don't.
+        let tiles = div().flex_none().m_auto().flex().gap(px(GAP));
+        let list = div()
+            .id("large-strip")
+            .debug_selector(|| "large-strip".into())
+            .role(Role::List)
+            .aria_label("In the call")
+            .flex_none()
+            .flex()
+            .bg(self.theme.colors.sidebar);
+        match strip {
+            Strip::Beside(_) => list
+                .h_full()
+                .py(Theme::space(3))
+                .pr(Theme::space(3))
+                .flex_col()
+                .overflow_y_scroll()
+                .child(tiles.flex_col().children(drawn)),
+            Strip::Under(_) => list
+                .w_full()
+                .px(Theme::space(3))
+                .pb(Theme::space(3))
+                .overflow_x_scroll()
+                .child(tiles.children(drawn)),
+        }
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod shell_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strip(wide: f32, high: f32) -> Option<Strip> {
+        Strip::in_room(size(px(wide), px(high)))
+    }
+
+    #[test]
+    fn the_others_stand_beside_a_wide_picture_and_under_a_high_one() {
+        assert!(matches!(strip(1200.0, 700.0), Some(Strip::Beside(_))));
+        assert!(matches!(strip(700.0, 700.0), Some(Strip::Under(_))));
+        assert_eq!(strip(300.0, 700.0), None, "the picture needs it all");
+        assert_eq!(strip(900.0, 200.0), None);
+    }
+
+    #[test]
+    fn the_picture_stays_much_larger_and_every_tile_has_its_name() {
+        use super::super::Detail;
+        for wide in (360..2600).step_by(40) {
+            for high in (260..1500).step_by(40) {
+                let (wide, high) = (wide as f32, high as f32);
+                let strip = strip(wide, high).expect("room for one");
+                let tile = strip.tile();
+                assert!(tile.detail() >= Detail::Label, "{wide} x {high}: {tile:?}");
+                let left = match strip {
+                    Strip::Beside(tile) => (wide - tile.width) / wide,
+                    Strip::Under(tile) => (high - tile.height) / high,
+                };
+                assert!(left >= 0.68, "{wide} x {high}: {left} left");
+            }
+        }
+    }
+}

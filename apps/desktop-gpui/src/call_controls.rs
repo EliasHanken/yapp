@@ -408,6 +408,7 @@ impl Shell {
             sounds: self.client.call_sounds().is_some(),
             games: crate::games::offered(&self.client, cx),
             folds: !empty,
+            chat: true,
         };
         let layout = layout(has, room);
         self.call_bar.menu.fits(&layout.buttons());
@@ -460,7 +461,15 @@ impl Shell {
                         leave_button(room, &t)
                             .on_click(cx.listener(|this, _, _, cx| this.leave_call(cx))),
                     )
-                    .children(layout.fold.then(|| self.render_fold(channel, cx).ml_auto())),
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(close))
+                            .children(layout.chat.then(|| self.render_chat_place(cx)))
+                            .children(layout.fold.then(|| self.render_fold(channel, cx))),
+                    ),
             );
         Toolbar::row(row, |this: &mut Self| &mut this.call_bar.keys, cx).into_any_element()
     }

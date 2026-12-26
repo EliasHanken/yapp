@@ -128,10 +128,10 @@ impl Shell {
     }
 
     /// Whether the row says that `game` stopped, so nothing else has to.
-    pub(super) fn row_says_it_stopped(&self, game: GameId, cx: &App) -> bool {
+    pub(super) fn row_says_it_stopped(&self, game: GameId) -> bool {
         let place = self.client.shown_game();
         let here = place.is_some_and(|p| p.game == game && Some(p.channel) == self.channel);
-        here && !self.channel_covered(cx)
+        here && !self.channel_covered()
     }
 
     /// Who plays where changed.
@@ -219,7 +219,7 @@ impl Shell {
     /// How wide the chat is.
     fn chat_width(&self, window: &Window) -> f32 {
         let room = self.room_beside_the_sidebar(window);
-        match self.chat_while_watching(window) {
+        match self.chat_by_the_call(window) {
             Some(Chat::Beside(width)) => width,
             _ if self.thread.is_some() => {
                 room - self.thread_beside_the_chat(window).unwrap_or_default()

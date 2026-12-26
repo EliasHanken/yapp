@@ -303,7 +303,7 @@ impl Shell {
         if let Some(open) = self.tile_menu.target() {
             let now = self.brings(open.id).map(|tile| MenuOf::tile(&tile));
             let as_it_was = now.as_ref() == Some(open);
-            let in_view = open.shown == Shown::Large || self.call_stage_in_view();
+            let in_view = open.shown == Shown::Large || self.call_tiles_in_view();
             if !(as_it_was && in_view) {
                 self.tile_menu.dismiss();
             }

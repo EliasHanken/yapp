@@ -80,7 +80,7 @@ impl Shell {
     /// Before each draw: the menu closes once its tile is back, or the stage out of view.
     pub(crate) fn settle_place_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = self.pop_outs.place_menu.target().copied();
-        if on.is_some_and(|target| !self.popped_out(target) || !self.call_stage_in_view()) {
+        if on.is_some_and(|target| !self.popped_out(target) || !self.call_tiles_in_view()) {
             self.pop_outs.place_menu.dismiss();
         }
         self.pop_outs.place_menu.settle(window, cx);

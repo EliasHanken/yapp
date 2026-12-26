@@ -74,7 +74,7 @@ impl Shell {
         open: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
         open(self, cx);
-        if !self.channel_covered(cx) && !self.writing_beside(window, cx) {
+        if !self.channel_covered() && !self.writing_beside(window, cx) {
             self.focus_composer(window, cx);
         }
     }

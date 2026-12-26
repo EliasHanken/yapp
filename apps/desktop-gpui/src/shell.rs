@@ -506,10 +506,11 @@ pub struct Shell {
     pub(crate) terminals: crate::terminals::Terminals,
     /// What had the keys before something was enlarged over it (`escape.rs`).
     pub(crate) keys_before_enlarged: Option<crate::escape::KeysBefore>,
-    /// Something large is alone in the window, and whether it has the chat beside it
-    /// (`watch_and_talk.rs`).
+    /// Something large is alone in the window (`watch_and_talk.rs`), and where the chat of
+    /// the call in view was drawn last (`chat_place.rs`).
     pub(crate) only_picture: bool,
-    pub(crate) chat_beside: bool,
+    pub(crate) chat_now: Option<Chat>,
+    pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
     /// The window is wide enough for the chat and a thread beside it (`thread_panel.rs`).
     pub(crate) room_for_both: bool,
     /// Who just joined your call, and the side panel just opened (`small_moves.rs`).
@@ -664,7 +665,7 @@ impl Shell {
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
         let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
-        let stage_share = client.stage_share();
+        let stage_look = crate::stage::Standing::new(client.stage_share(), client.chat_place());
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
         let suggestion_recents = client.recent_picks();
@@ -731,7 +732,7 @@ impl Shell {
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
-            stage_look: crate::stage::Standing::new(stage_share),
+            stage_look,
             tile_menu: crate::ui::menu::ContextMenu::new(cx),
             over_picture: crate::watch_and_talk::over_picture::OverPicture::new(cx),
             sign_menu: crate::ui::menu::ContextMenu::new(cx),
@@ -848,7 +849,8 @@ impl Shell {
             terminals,
             keys_before_enlarged: None,
             only_picture: false,
-            chat_beside: false,
+            chat_now: None,
+            chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             room_for_both: true,
             stepped_in: Default::default(),
             side_panel: Default::default(),
@@ -1725,8 +1727,8 @@ impl Shell {
                 self.call_details.is_open() && self.connection_quality().is_some()
             }
             Layer::Sounds => self.sounds_open(),
-            Layer::EnlargedShare => self.watching_large() && !self.chat_beside,
-            Layer::EnlargedBesideChat => self.watching_large() && self.chat_beside,
+            Layer::EnlargedShare => self.watching_large() && !self.chat_in_sight(),
+            Layer::EnlargedBesideChat => self.watching_large() && self.chat_in_sight(),
             Layer::AppPanel => self.open_panel().is_some(),
             Layer::Edit => self.editing.is_some(),
             Layer::QuickReactions => self.quick_reactions.is_open(),
@@ -3716,22 +3718,18 @@ impl Render for Shell {
                 // An enlarged share, camera or terminal takes the place of the stage, and the
                 // messages and composer go beside it where there's room
                 // (`watch_and_talk.rs`).
-                let enlarged = if let Some(tile) = self.enlarged_share_here() {
-                    Some(self.render_enlarged_share(tile, cx))
-                } else if let Some(user) = self.enlarged_camera_here() {
-                    Some(self.render_enlarged_camera(user, cx))
-                } else {
-                    (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
-                };
                 self.settle_tile_menu(window, cx);
                 self.settle_place_menu(window, cx);
+                self.settle_chat_place(window, cx);
+                let fills = self.call_fills();
+                let enlarged = self.render_large(!fills, window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,
-                    None => self.render_stage(window, cx),
+                    None => self.render_stage(fills, window, cx),
                 };
                 // The chat keeps its floor under a stage; alone, all of the room is its.
-                let floor = match stage {
+                let floor = match stage.as_ref().or(enlarged.as_ref()) {
                     Some(_) => crate::stage::chat_floor(f32::from(window.viewport_size().height)),
                     None => 0.0,
                 };
@@ -3765,8 +3763,8 @@ impl Render for Shell {
                         }
                     }
                 };
-                let watching = self.chat_while_watching(window);
-                let under_picture = match watching {
+                let chat_is = self.chat_is();
+                let under_picture = match chat_is.filter(|_| enlarged.is_some()) {
                     Some(chat) => self.render_under_picture(chat, cx),
                     None => Vec::new(),
                 };
@@ -3782,21 +3780,24 @@ impl Render for Shell {
                 // Who plays there is the chat's top line, wherever the chat is.
                 let chat_here = !self.thread_covers_the_chat() && self.open_panel().is_none();
                 let playing = (chat_here.then(|| self.render_game_row(window, cx))).flatten();
-                let (chat, beside) = match watching {
+                let (chat, beside) = match chat_is {
                     Some(Chat::Beside(width)) if self.thread.is_none() => {
-                        let chat = playing.into_iter().chain([body, composer]).collect();
+                        let chat = match self.open_panel() {
+                            Some(_) => vec![body],
+                            None => playing.into_iter().chain([body, composer]).collect(),
+                        };
                         let beside = self.render_chat_beside(width, chat, cx);
                         (None, Some(beside))
                     }
-                    Some(_) => (None, None),
+                    Some(Chat::Beside(_) | Chat::LastMessage | Chat::Away) => (None, None),
                     // No room for both: the thread is where the chat was.
-                    None if self.thread_covers_the_chat() => {
+                    _ if self.thread_covers_the_chat() => {
                         let style = StyleRefinement::default().flex_1().w_full().min_h_0();
                         (Some(vec![place(&sections.side, style, window)]), None)
                     }
                     // What you write goes to the chat, so its box waits there.
-                    None if self.open_panel().is_some() => (Some(vec![body]), None),
-                    None => {
+                    _ if self.open_panel().is_some() => (Some(vec![body]), None),
+                    _ => {
                         let chat = playing.into_iter().chain([body, composer]);
                         (Some(chat.collect()), None)
                     }
@@ -3819,6 +3820,7 @@ impl Render for Shell {
                             )
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                 this.leave_panel(cx);
+                                this.bring_chat_back(cx);
                                 this.add_files(
                                     ComposeTarget::Channel,
                                     paths.paths().iter().cloned(),
@@ -3864,7 +3866,10 @@ impl Render for Shell {
                                         true => {
                                             d.child(self.render_picture_alone(large, under_picture))
                                         }
-                                        false => d.child(large).children(under_picture),
+                                        false => d
+                                            .child(large)
+                                            .children(under_picture)
+                                            .children(chat.map(under_stage)),
                                     }
                                 } else {
                                     d.child(header)
@@ -3880,12 +3885,14 @@ impl Render for Shell {
                     // has a channel that went.
                     .when(!self.page_open() && self.gone.is_none(), |d| {
                         // The thread takes the details panel's place while open.
-                        let width = match (watching, &self.thread) {
-                            // Beside something large, a thread is no wider than the chat.
+                        let large = self.watching_large();
+                        let width = match (chat_is, &self.thread) {
+                            // Beside the call, a thread is no wider than the chat.
                             (Some(Chat::Beside(width)), Some(_)) => Some(width),
-                            (Some(_), _) => None,
-                            (None, Some(_)) => self.thread_beside_the_chat(window),
-                            (None, None) => (self.left_at.details_open && wide)
+                            (Some(Chat::Beside(_) | Chat::LastMessage), _) => None,
+                            (_, Some(_)) => self.thread_beside_the_chat(window),
+                            (_, None) if large => None,
+                            (_, None) => (self.left_at.details_open && wide)
                                 .then_some(t.layout.inspector_width),
                         };
                         let open = beside.is_some() || width.is_some();

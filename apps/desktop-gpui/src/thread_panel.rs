@@ -158,7 +158,7 @@ impl Shell {
     /// Whether the open thread is in the chat's place, by the room there was at the last
     /// draw.
     pub(crate) fn thread_covers_the_chat(&self) -> bool {
-        self.thread.is_some() && !self.watching_large() && !self.room_for_both
+        self.thread.is_some() && !self.call_fills() && !self.room_for_both
     }
 
     /// Open the thread under `root` (a message in the open channel) with the replies
