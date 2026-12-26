@@ -2,6 +2,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -9,6 +10,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 use sqlx::{PgPool, PgTransaction};
+use time::{Date, OffsetDateTime};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
@@ -26,6 +28,13 @@ pub const PW: &str = "pw-test-123";
 /// How long a test waits for what should happen before it says it didn't: far longer than it
 /// takes, on a busy machine too. Nothing that goes well takes this long.
 pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A day a month from now, for what must be planned ahead but within a year. Read from the
+/// clock once, so it stays the same day for tests that run past midnight.
+pub fn day_ahead() -> Date {
+    static DAY: OnceLock<Date> = OnceLock::new();
+    *DAY.get_or_init(|| (OffsetDateTime::now_utc() + time::Duration::days(30)).date())
+}
 
 /// Whether `check` comes true within [`PATIENCE`].
 pub async fn comes_true(mut check: impl AsyncFnMut() -> bool) -> bool {

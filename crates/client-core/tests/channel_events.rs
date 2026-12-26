@@ -413,6 +413,7 @@ async fn a_refused_change_says_what_the_event_is_now(pool: PgPool) {
     assert_eq!(alice.changed_since(&old), None);
     let film = EventInput {
         name: "Film".into(),
+        starts: old.starts.clone(),
         ..games(2)
     };
     alice.change_event(&old, film).await.unwrap();
