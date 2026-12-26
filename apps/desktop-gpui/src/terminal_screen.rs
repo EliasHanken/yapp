@@ -23,7 +23,8 @@ use yapp_terminal::wire::Row;
 use yapp_terminal::{Past, State, View};
 
 use crate::icons::{Icon, icon};
-use crate::terminal_grid::{Cells, Cost, Grid, paint_row};
+use crate::stage::{LABEL_ROOM, TileAction, named};
+use crate::terminal_grid::{Cells, Cost, Grid, READABLE, TILE_EDGE, last_rows, paint_row};
 use crate::theme::Theme;
 use crate::ui::icon_button::{IconButton, icon_button};
 use crate::ui::shortcut;
@@ -44,10 +45,6 @@ actions!(
 
 pub(crate) const KEY_CONTEXT: &str = "TerminalScreen";
 
-/// Text to read is no smaller than this; a wider terminal scrolls sideways.
-const READABLE: [f32; 2] = [9.0, 16.0];
-/// On a tile it only shows that something happens.
-const TINY: [f32; 2] = [1.0, 9.0];
 /// Columns the left and right keys move by.
 const COLUMNS: f32 = 8.0;
 
@@ -67,8 +64,14 @@ pub(crate) enum TerminalScreenEvent {
     Back,
     /// Leave only the terminal in the window, or bring the rest back.
     OnlyScreen,
-    StopWatching,
+    /// Stop watching it, or hide your own from yourself.
+    PutAway,
+    /// Your own: it's over for everyone.
+    StopSharing,
 }
+
+/// Your own, as its tile and its page are called.
+pub(crate) const YOUR_TERMINAL: &str = "Your terminal";
 
 /// A terminal by whose it is.
 pub(crate) fn terminal_name(name: &str) -> String {
@@ -87,6 +90,20 @@ pub(crate) fn note(watch: &TerminalWatch, state: State, name: &str) -> Option<St
         (TerminalWatch::Opening, _) => format!("Opening {}…", terminal_name(name)),
         (_, State::Paused) => format!("{name} paused."),
         (TerminalWatch::CatchingUp, _) => "Catching up…".to_owned(),
+        (TerminalWatch::Live, State::Live) => return None,
+    })
+}
+
+/// The same about your own, which nobody keeps from you.
+fn your_note(watch: &TerminalWatch, state: State) -> Option<&'static str> {
+    Some(match (watch, state) {
+        (TerminalWatch::Refused | TerminalWatch::Unreadable, _) => {
+            "Others may see your terminal. YAPP can't show it here."
+        }
+        (_, State::Ended) => "It's no longer shared.",
+        (TerminalWatch::Opening, _) => "Waiting for its first lines…",
+        (_, State::Paused) => "You paused. Others see nothing new.",
+        (TerminalWatch::CatchingUp, _) => "Catching up…",
         (TerminalWatch::Live, State::Live) => return None,
     })
 }
@@ -163,6 +180,8 @@ pub(crate) struct TerminalScreen {
     client: ClientHandle,
     user: UserId,
     name: String,
+    /// Your own, as the others see it.
+    yours: bool,
     place: Place,
     pub(crate) focus: FocusHandle,
     /// Around all of it when it's opened, its buttons too.
@@ -187,6 +206,7 @@ impl TerminalScreen {
         cx: &mut Context<Self>,
     ) -> Self {
         TerminalScreen {
+            yours: user == client.user_id(),
             client,
             user,
             name,
@@ -230,12 +250,22 @@ impl TerminalScreen {
         }
     }
 
+    fn title(&self) -> String {
+        match self.yours {
+            true => YOUR_TERMINAL.to_owned(),
+            false => terminal_name(&self.name),
+        }
+    }
+
     fn seen(&self) -> Option<Seen> {
         let watch = self.client.terminal_watch(self.user)?;
         self.client.with_terminal(self.user, |view| Seen {
             size: view.size(),
             lines: view.past().len() + view.screen().len(),
-            note: note(&watch, view.state(), &self.name),
+            note: match self.yours {
+                true => your_note(&watch, view.state()).map(str::to_owned),
+                false => note(&watch, view.state(), &self.name),
+            },
             drawn: drawn(&watch, view),
         })
     }
@@ -280,7 +310,8 @@ impl TerminalScreen {
         .inset_0()
     }
 
-    /// The whole screen, as small as it takes.
+    /// The whole screen where its letters can be read, else its last lines, cut off at the
+    /// right: that's where it happens, and a tiny whole one is only a grey pattern.
     fn render_small(&self, theme: Theme) -> AnyElement {
         let (client, user) = (self.client.clone(), self.user);
         let cost = self.cost.clone();
@@ -294,18 +325,16 @@ impl TerminalScreen {
                 };
                 let grid = Grid {
                     cols: usize::from(size[0]),
-                    cells: Cells::fitting(size, bounds.size, TINY, window),
+                    cells: Cells::fitting(size, bounds.size, READABLE, window),
                     theme,
                 };
-                for (i, row) in rows.iter().enumerate() {
-                    let at = bounds.origin + point(px(0.0), grid.cells.height * i as f32);
-                    if at.y >= bounds.bottom() {
-                        break;
-                    }
-                    let cursor = cursor
-                        .filter(|[row, _]| usize::from(*row) == i)
-                        .map(|[_, col]| usize::from(col));
-                    paint_row(&grid, row, cursor, at, &cost, window, cx);
+                let room = (bounds.size.height / grid.cells.height).floor() as usize;
+                let cursor = cursor.map(|at| at.map(usize::from));
+                let shown = last_rows(&rows, cursor.map(|[row, _]| row), room);
+                for (down, i) in shown.enumerate() {
+                    let at = bounds.origin + point(px(0.0), grid.cells.height * down as f32);
+                    let cursor = cursor.filter(|[row, _]| *row == i).map(|[_, col]| col);
+                    paint_row(&grid, &rows[i], cursor, at, &cost, window, cx);
                 }
             },
         )
@@ -398,7 +427,8 @@ impl TerminalScreen {
         }
     }
 
-    /// Whose it is, its size, the way back, and Stop watching.
+    /// Whose it is, its size, the way back, and Stop watching; for your own, Hide for me and
+    /// Stop sharing.
     fn render_header(
         &self,
         title: &str,
@@ -408,6 +438,13 @@ impl TerminalScreen {
     ) -> AnyElement {
         let t = *t;
         let c = t.colors;
+        let put_away = match self.yours {
+            true => TileAction::Hide,
+            false => TileAction::StopWatching,
+        };
+        let away = [(put_away, TerminalScreenEvent::PutAway)];
+        let stop =
+            (self.yours).then_some((TileAction::StopSharing, TerminalScreenEvent::StopSharing));
         let only = format!(
             "Only the terminal ({})",
             shortcut::label(crate::keys::ONLY_PICTURE.shown())
@@ -451,18 +488,22 @@ impl TerminalScreen {
                 icon_button("terminal-back", Icon::Shrink, "Back to the call (Esc)", &t)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalScreenEvent::Back))),
             )
-            .child(
-                icon_button("terminal-close", Icon::StopWatching, "Stop watching", &t).on_click(
-                    cx.listener(|_, _, _, cx| cx.emit(TerminalScreenEvent::StopWatching)),
-                ),
-            )
+            .children(away.into_iter().chain(stop).map(|(action, event)| {
+                let (glyph, label) = named(action);
+                let button = IconButton::new(label, glyph, label);
+                let button = match action {
+                    TileAction::StopSharing => button.tint(c.danger),
+                    _ => button,
+                };
+                (button.build(&t)).on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+            }))
             .into_any_element()
     }
 
     fn render_open(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = crate::appearance::theme(window, cx);
         let c = t.colors;
-        let title = terminal_name(&self.name);
+        let title = self.title();
         let seen = self.seen();
         let shown = seen.as_ref().filter(|seen| seen.drawn);
         let lines = shown.map(|seen| {
@@ -557,7 +598,8 @@ impl TerminalScreen {
         div()
             .relative()
             .size_full()
-            .p(Theme::space(1))
+            .p(px(TILE_EDGE))
+            .pb(px(TILE_EDGE + LABEL_ROOM))
             .bg(t.colors.bg)
             .when(drawn, |d| d.child(self.render_small(t)))
             .children(note.map(|note| self.render_note(note, drawn, &t)))

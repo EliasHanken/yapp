@@ -1,0 +1,510 @@
+//! The tile of something shared in your call, a screen or a terminal, whoever shares it:
+//! closed, with Watch; opened, its picture with its buttons over a corner; yours put away,
+//! grey in its place with Show and Stop sharing. All of it from what the tile brings
+//! ([`Brings`]); only the picture is its kind's own.
+
+use gpui::{
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px,
+};
+use yapp_client_core::call::YourTerminal;
+
+use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
+use super::tile_menu::named;
+use super::{Detail, TileSize, tile_label};
+use crate::icons::{Icon, icon};
+use crate::pop_out::Target;
+use crate::share_sound::sound_switch;
+use crate::shell::Shell;
+use crate::terminal_screen::{YOUR_TERMINAL, terminal_name};
+use crate::terminals::watched_by;
+use crate::theme::Theme;
+use crate::ui::button::{danger_button, primary_button};
+use crate::ui::focus::reachable;
+use crate::ui::icon_button::IconButton;
+use crate::ui::menu::Opener;
+
+/// What your own share's tile says while you've hidden it.
+pub(crate) const HIDDEN_FOR_YOU: &str = "Hidden for you. Others still see it.";
+
+/// What a grey tile has room for: narrow ones lose the second button first, then the
+/// sentence, the icon and the name. Under the smallest size with a button, a press on
+/// the tile is that button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GreyTile {
+    pub icon: bool,
+    pub name: bool,
+    pub sentence: bool,
+    /// How many of its buttons.
+    pub buttons: usize,
+}
+
+impl GreyTile {
+    pub(super) fn in_tile(size: TileSize) -> GreyTile {
+        let (detail, high) = (size.detail(), size.height);
+        let labelled = detail != Detail::Sign;
+        GreyTile {
+            icon: match labelled {
+                true => high >= 96.0,
+                false => high > 40.0,
+            },
+            name: labelled && high >= 62.0,
+            sentence: detail == Detail::All && high > 150.0,
+            buttons: match (labelled, size.width >= 250.0) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            },
+        }
+    }
+}
+
+/// Who watches yours, beside its name on a tile with room for `detail`: by name where they
+/// fit, else how many. Its menu names everyone.
+fn watched_words(names: &[String], detail: Detail) -> Option<String> {
+    Some(match (detail, names) {
+        (Detail::Sign, _) => return None,
+        (Detail::Label, names) => names.len().to_string(),
+        (Detail::All, []) => "Nobody's watching".to_owned(),
+        (Detail::All, [one]) => one.clone(),
+        (Detail::All, [one, two]) => format!("{one} and {two}"),
+        (Detail::All, [one, two, more @ ..]) => format!("{one}, {two} and {} more", more.len()),
+    })
+}
+
+impl Shell {
+    /// What the tile `id` brings now; `None` if it isn't on the stage of your call.
+    pub(crate) fn brings(&self, id: TileId) -> Option<Brings> {
+        let people = self.client.voice_in(self.client.voice_here()?);
+        let me = self.client.user_id();
+        let user = id.whose();
+        let bare = Brings {
+            id,
+            kind: Kind::Face,
+            name: String::new(),
+            shown: Shown::Small,
+            yours: user == me,
+            watched_by: None,
+            pops_out: false,
+            alone: self.picture_alone(),
+            sound: None,
+            volume: None,
+        };
+        let shown = |large: bool, open: bool| match (open, large) {
+            (true, true) => Shown::Large,
+            (true, false) => Shown::Small,
+            (false, _) if user == me => Shown::Hidden,
+            (false, _) => Shown::Closed,
+        };
+        Some(match id {
+            TileId::Share(_) => {
+                let shares = self.share_tiles_in(&people).into_iter();
+                let share = shares.into_iter().find(|share| share.user == user)?;
+                let large = self.enlarged_share_here().is_some_and(|l| l.user == user);
+                let out = Target::Share(user);
+                let sound = share.yours.then(|| self.client.your_share_sound());
+                let heard = share.watching && !share.yours;
+                Brings {
+                    kind: Kind::Share,
+                    name: self.share_title(share),
+                    shown: match (self.popped_out(out), share.blocked) {
+                        (true, _) => Shown::Out,
+                        (_, true) => Shown::Blocked,
+                        _ => shown(large, share.watching),
+                    },
+                    pops_out: self.can_pop_out(out),
+                    sound: sound.flatten().map(|sound| sound_switch(&sound)),
+                    volume: heard.then(|| self.client.share_volume(user)),
+                    ..bare
+                }
+            }
+            TileId::Terminal(_) => {
+                self.terminal_tiles_in(&people)
+                    .contains(&user)
+                    .then_some(())?;
+                let name = || terminal_name(&self.name_in_call(user));
+                let watchers = match self.client.your_terminal() {
+                    YourTerminal::On { watchers } if user == me => Some(watchers),
+                    _ => None,
+                };
+                let large = self.opened_terminal_here() == Some(user);
+                Brings {
+                    kind: Kind::Terminal,
+                    name: match user == me {
+                        true => YOUR_TERMINAL.to_owned(),
+                        false => name(),
+                    },
+                    shown: shown(large, self.has_open_terminal(user)),
+                    watched_by: watchers
+                        .map(|users| users.iter().map(|u| self.name_in_call(*u)).collect()),
+                    ..bare
+                }
+            }
+            TileId::Person(_) => {
+                people.iter().find(|seat| seat.user_id == user)?;
+                Brings {
+                    kind: match self.drawn_cameras().contains(&user) {
+                        true => Kind::Camera,
+                        false => Kind::Face,
+                    },
+                    name: self.name_in_call(user),
+                    shown: shown(self.enlarged_camera_here() == Some(user), true),
+                    ..bare
+                }
+            }
+        })
+    }
+
+    /// What fills the main area of your call, if something does.
+    pub(crate) fn large_tile(&self) -> Option<TileId> {
+        let share = self.enlarged_share_here().map(|t| TileId::Share(t.user));
+        let camera = || self.enlarged_camera_here().map(TileId::Person);
+        let terminal = || self.opened_terminal_here().map(TileId::Terminal);
+        share.or_else(camera).or_else(terminal)
+    }
+
+    /// The tile `id`, something shared.
+    pub(super) fn render_shared_tile(
+        &mut self,
+        id: TileId,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(tile) = self.brings(id) else {
+            return div().into_any_element();
+        };
+        let drawn = match tile.shown {
+            Shown::Out => return self.render_place_of(&tile, size, cx),
+            Shown::Hidden => self.render_grey(&tile, size, cx),
+            _ => self.render_shown(&tile, size, cx),
+        };
+        self.with_tile_menu(drawn, &tile, cx).into_any_element()
+    }
+
+    /// Where a share was that is in a window of its own now.
+    fn render_place_of(&self, tile: &Brings, size: TileSize, cx: &mut Context<Self>) -> AnyElement {
+        let out = Target::Share(tile.id.whose());
+        let name = div().min_w_0().truncate().child(tile.name.clone());
+        let labelled = size.detail() != Detail::Sign;
+        let label = labelled.then(|| tile_label(size, &self.theme).child(name));
+        let place = self.render_popped_out(out, &tile.name, size, label, cx);
+        self.with_place_menu(place, out, &tile.name, cx)
+    }
+
+    /// The bare tile: its size and place in the row of things to reach.
+    fn frame(&self, id: TileId, size: TileSize) -> Stateful<Div> {
+        div()
+            .id(id.part("tile"))
+            .debug_selector(move || match id {
+                TileId::Share(_) => "share-tile".to_owned(),
+                TileId::Terminal(user) => format!("terminal-{user}"),
+                TileId::Person(user) => format!("tile-{user}"),
+            })
+            .relative()
+            .w(px(size.width))
+            .h(px(size.height))
+            .rounded(px(self.theme.radius.md))
+            .border_1()
+            .border_color(self.theme.colors.line)
+    }
+
+    /// `frame`, which does what a press on `tile` does, if anything.
+    fn pressed(
+        &self,
+        frame: Stateful<Div>,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = self.theme.colors;
+        let id = tile.id;
+        let Some((action, does)) = tile.press() else {
+            return frame
+                .role(Role::Group)
+                .aria_label(SharedString::from(format!("{}, blocked", tile.name)));
+        };
+        frame
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{}, {does}", tile.name)))
+            .when_some(tile.watched_by.as_ref(), |d, names| {
+                d.aria_description(watched_by(names))
+            })
+            .map(reachable)
+            .cursor_pointer()
+            .hover(|s| s.border_color(c.accent))
+            .focus_visible(|s| s.border_color(c.focus_ring))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.tile_does(id, action, window, cx)),
+            )
+    }
+
+    /// Someone's, or yours while you see it: its picture, or its sign and why there's none.
+    fn render_shown(
+        &mut self,
+        tile: &Brings,
+        size: TileSize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let detail = size.detail();
+        let inside = match (tile.shown, tile.kind.readable_in(size)) {
+            (Shown::Closed, _) => self.render_sign(tile.kind.sign(), Some("Watch"), size),
+            (Shown::Blocked, _) => self.render_sign(Icon::Block, Some("You blocked them"), size),
+            (_, false) => self.render_sign(tile.kind.sign(), None, size),
+            (_, true) => self.render_shared_picture(tile, cx),
+        };
+        let frame = self
+            .frame(tile.id, size)
+            .overflow_hidden()
+            .bg(t.colors.rail);
+        let label = (detail != Detail::Sign).then(|| self.render_shared_label(tile, size));
+        self.pressed(frame, tile, cx)
+            .child(inside)
+            .children(self.render_tile_buttons(tile, detail, cx))
+            .children(label)
+    }
+
+    /// What's shared, as its kind draws it.
+    fn render_shared_picture(&mut self, tile: &Brings, cx: &mut Context<Self>) -> AnyElement {
+        let user = tile.id.whose();
+        match tile.id {
+            TileId::Terminal(_) => self.render_small_terminal(user, cx),
+            TileId::Share(_) | TileId::Person(_) => {
+                self.render_share_video(user, tile.yours, &tile.name, cx)
+            }
+        }
+    }
+
+    /// `sign` in the middle of the tile, with `words` under it where there's room.
+    fn render_sign(&self, sign: Icon, words: Option<&'static str>, size: TileSize) -> AnyElement {
+        let t = self.theme;
+        let high = if size.roomy() { 28.0 } else { 16.0 };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(Theme::space(2))
+            .when(size.detail() != Detail::Sign, |d| d.pb(Theme::space(4)))
+            .child(icon(sign, high, t.colors.muted))
+            .children(words.filter(|_| size.roomy()).map(|words| {
+                div()
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text)
+                    .child(words)
+            }))
+            .into_any_element()
+    }
+
+    /// Whose it is, and who watches if it's yours.
+    fn render_shared_label(&self, tile: &Brings, size: TileSize) -> Div {
+        let t = self.theme;
+        let muted = t.colors.muted;
+        let place = match tile.kind {
+            Kind::Terminal => "terminal-connection",
+            _ => "share-connection",
+        };
+        let watchers = tile.watched_by.as_ref();
+        let watchers = watchers.and_then(|names| watched_words(names, size.detail()));
+        tile_label(size, &t)
+            .child(div().min_w_0().truncate().child(tile.name.clone()))
+            .children(watchers.map(|words| {
+                div()
+                    .debug_selector(|| "watched-by".into())
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(Theme::space(1))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(muted)
+                    .child(icon(Icon::Show, 12.0, muted))
+                    .child(div().min_w_0().truncate().child(words))
+            }))
+            .children(self.connection_sign(place, tile.id.whose()))
+    }
+
+    /// The buttons over the picture, and More where there's room for all of them.
+    fn render_tile_buttons(
+        &self,
+        tile: &Brings,
+        detail: Detail,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let t = self.theme;
+        let id = tile.id;
+        let buttons = tile.buttons(detail);
+        if buttons.is_empty() {
+            return None;
+        }
+        let mut drawn: Vec<AnyElement> = Vec::new();
+        for action in buttons {
+            let (glyph, label) = named(action);
+            let button = IconButton::new(id.part(label), glyph, label);
+            let button = match action {
+                TileAction::StopSharing => button.tint(t.colors.danger),
+                _ => button,
+            };
+            let button = button
+                .build(&t)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.tile_does(id, action, window, cx)
+                }));
+            drawn.push(button.into_any_element());
+        }
+        if detail == Detail::All {
+            drawn.push(self.render_tile_more(tile, cx));
+        }
+        Some(
+            div()
+                .absolute()
+                .top(Theme::space(1))
+                .right(Theme::space(1))
+                .flex()
+                .gap(px(2.0))
+                .rounded(px(t.radius.sm))
+                .bg(t.colors.bg.opacity(0.9))
+                .children(drawn),
+        )
+    }
+
+    /// More, which opens the tile's menu under itself.
+    fn render_tile_more(&self, tile: &Brings, cx: &mut Context<Self>) -> AnyElement {
+        let of = (tile.id, tile.shown);
+        let by_it = self.tile_menu.opener() == Some(Opener::Button);
+        let menu = by_it.then(|| self.render_tile_menu(tile, cx)).flatten();
+        div()
+            .relative()
+            .child(
+                IconButton::new(tile.id.part("more"), Icon::More, "More")
+                    .build(&self.theme)
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        cx.stop_propagation();
+                        this.tile_menu.button_clicked(of, click, window, cx);
+                        cx.notify();
+                    })),
+            )
+            .children(menu)
+            .into_any_element()
+    }
+
+    /// Yours while you've hidden it from yourself: grey, in its place, saying that others
+    /// still see it, with Show and Stop sharing. Show only draws it for you again.
+    fn render_grey(&self, tile: &Brings, size: TileSize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = self.theme;
+        let c = t.colors;
+        let id = tile.id;
+        let has = GreyTile::in_tile(size);
+        let small = |button: Stateful<Div>, action, cx: &mut Context<Self>| {
+            button
+                .flex_none()
+                .px(px(11.0))
+                .py(px(3.0))
+                .text_size(px(t.size.caption))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.tile_does(id, action, window, cx)
+                }))
+        };
+        let show = primary_button(id.part("show"), "Show", true, &t);
+        let stop = danger_button(id.part("stop"), "Stop sharing", &t);
+        let buttons = [
+            small(show, TileAction::Show, cx),
+            small(stop, TileAction::StopSharing, cx),
+        ];
+        let frame = self
+            .frame(id, size)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(Theme::space(1))
+            .p(px(6.0))
+            .bg(c.hover)
+            .border_dashed()
+            .text_center();
+        let name = &tile.name;
+        let frame = match has.buttons {
+            // Too small for a button: the tile is Show.
+            0 => self.pressed(frame, tile, cx),
+            _ => frame
+                .role(Role::Group)
+                .aria_label(SharedString::from(format!("{name}. {HIDDEN_FOR_YOU}")))
+                .when_some(tile.watched_by.as_ref(), |d, names| {
+                    d.aria_description(watched_by(names))
+                }),
+        };
+        frame
+            .children(has.icon.then(|| icon(Icon::Hide, 22.0, c.muted)))
+            .children(has.name.then(|| {
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(t.size.small))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.text)
+                    .child(name.clone())
+            }))
+            .children(has.sentence.then(|| {
+                div()
+                    .max_w_full()
+                    .text_size(px(t.size.caption))
+                    .text_color(c.muted)
+                    .child(HIDDEN_FOR_YOU)
+            }))
+            .children((has.buttons > 0).then(|| {
+                div()
+                    .flex()
+                    .justify_center()
+                    .gap(Theme::space(2))
+                    .pt(px(2.0))
+                    .children(buttons.into_iter().take(has.buttons))
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grey_tile_keeps_its_buttons_longest() {
+        let tile = |width, height| GreyTile::in_tile(TileSize { width, height });
+        let all = GreyTile {
+            icon: true,
+            name: true,
+            sentence: true,
+            buttons: 2,
+        };
+        assert_eq!(tile(311.0, 175.0), all);
+        // Lower: the sentence goes first.
+        let lower = tile(260.0, 146.0);
+        assert_eq!((lower.sentence, lower.buttons), (false, 2));
+        // Narrower: Stop sharing is in the menu and the bar, Show stays on the tile.
+        assert_eq!(tile(201.0, 113.0).buttons, 1);
+        let small = tile(120.0, 68.0);
+        assert_eq!((small.icon, small.name, small.buttons), (false, true, 1));
+        assert!(!tile(100.0, 56.0).name);
+        // Too small for a button: the tile is pressed instead.
+        let tiny = tile(72.0, 44.0);
+        assert_eq!((tiny.icon, tiny.buttons), (true, 0));
+        assert!(!tile(24.0, 18.0).icon);
+    }
+
+    #[test]
+    fn a_tile_says_who_watches_as_far_as_there_is_room() {
+        let names = |n: usize| -> Vec<String> {
+            let all = ["Ada", "Bo", "Mira", "Tom"];
+            all.iter().take(n).map(|name| (*name).to_owned()).collect()
+        };
+        let said = |n, detail| watched_words(&names(n), detail);
+        assert_eq!(said(0, Detail::All).as_deref(), Some("Nobody's watching"));
+        assert_eq!(said(1, Detail::All).as_deref(), Some("Ada"));
+        assert_eq!(said(2, Detail::All).as_deref(), Some("Ada and Bo"));
+        assert_eq!(said(4, Detail::All).as_deref(), Some("Ada, Bo and 2 more"));
+        assert_eq!(said(4, Detail::Label).as_deref(), Some("4"));
+        assert_eq!(said(4, Detail::Sign), None);
+    }
+}

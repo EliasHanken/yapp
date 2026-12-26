@@ -134,7 +134,7 @@ fn goes_along(of: &SoundOf, os: &str) -> String {
 
 impl Shell {
     /// The switch was pressed: `on` from now on, or off.
-    fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn turn_share_sound(&mut self, on: bool, cx: &mut Context<Self>) {
         self.client.send_share_sound(on);
         cx.notify();
     }

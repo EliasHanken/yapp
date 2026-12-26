@@ -1,7 +1,7 @@
 //! Terminals inside the shell: what the question, the bar and the tiles offer, and where
 //! the keys go.
 
-use gpui::{Modifiers, TestAppContext, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
 use yapp_client_core::call::YourCamera;
 use yapp_client_core::call::{TerminalStop, YourTerminal};
 use yapp_domain::{ChannelMedium, Role, Standing, TerminalId, UserId};
@@ -115,6 +115,17 @@ impl InCall<'_> {
             cx.notify();
         });
     }
+}
+
+fn menu_items(call: &mut InCall<'_>) -> Vec<String> {
+    labels(&call.tree(), "MenuItem")
+}
+
+fn right_click(call: &mut InCall<'_>, user: UserId) {
+    let selector: &'static str = Box::leak(format!("terminal-{user}").into_boxed_str());
+    call.app.cx.run_until_parked();
+    let tile = call.app.cx.debug_bounds(selector).expect("a tile");
+    (call.app.cx).simulate_mouse_down(tile.center(), MouseButton::Right, Modifiers::none());
 }
 
 /// What has the keys: its role and its label.
@@ -503,4 +514,111 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
     assert_eq!(tree.with_role("Terminal").len(), 1, "still open");
     call.app.cx.simulate_keystrokes("escape");
     assert!(call.tree().with_role("Terminal").is_empty());
+}
+
+impl InCall<'_> {
+    /// You share a terminal that Mira watches; others see `lines` of it.
+    fn share(&mut self, lines: &[&str]) -> UserId {
+        self.yours_is(YourTerminal::On {
+            watchers: vec![self.mira.id],
+        });
+        let packets = screen(1, lines);
+        self.app.shell(move |s, _, cx| {
+            let me = s.client.user_id();
+            s.client.pretend_your_screen(packets);
+            s.terminal_screen_came(me, cx);
+            cx.notify();
+            me
+        })
+    }
+}
+
+/// You always see that you share it, what others see of it, and who.
+#[gpui::test]
+fn your_own_terminal_is_a_tile_that_says_who_watches(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    call.yours_is(YourTerminal::Starting);
+    assert!(!call.tree().has("Button", "Your terminal, open"), "not yet");
+    call.share(&["$ cargo test", "all passed"]);
+    let tree = call.tree();
+    let tile = tree.labelled("Your terminal, open");
+    assert_eq!(tile.description.as_deref(), Some("Mira is watching."));
+    assert!(call.app.cx.debug_bounds("watched-by").is_some());
+
+    call.app.tab_to("Your terminal, open");
+    call.app.press("enter");
+    let tree = call.tree();
+    let terminal = tree.one("Terminal");
+    assert_eq!(terminal.label.as_deref(), Some("Your terminal"));
+    let lines = labels(&tree, "Paragraph");
+    assert_eq!(lines, ["$ cargo test", "all passed"], "as they see it");
+    assert!(!tree.has("Button", "Stop watching"));
+
+    for over in [
+        YourTerminal::Stopping,
+        YourTerminal::Stopped(TerminalStop::You),
+    ] {
+        call.yours_is(over);
+        let tree = call.tree();
+        assert!(tree.with_role("Terminal").is_empty(), "it's over");
+        assert!(!tree.has("Button", "Your terminal, open"));
+    }
+}
+
+#[gpui::test]
+fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mut answers = call.app.shell(|s, _, _| s.client.pretend_answers());
+    let me = call.share(&["$ make"]);
+    right_click(&mut call, me);
+    let offered = ["Large", "Hide for me", "Stop sharing"];
+    assert_eq!(menu_items(&mut call), offered);
+    call.app.cx.simulate_keystrokes("home down enter");
+    let grey = "Your terminal. Hidden for you. Others still see it.";
+    assert_eq!(call.tree().buttons_in(grey), ["Show", "Stop sharing"]);
+    assert_eq!(answers.next_answer(), None, "it's shared as before");
+
+    // The keys alone: what's in its menu ends it, or shows it again.
+    call.app.tab_to("Show");
+    call.app.cx.simulate_keystrokes("shift-f10");
+    assert_eq!(menu_items(&mut call), ["Show", "Stop sharing"]);
+    call.app.cx.simulate_keystrokes("end enter");
+    call.tree();
+    assert_eq!(answers.next_answer(), Some(false));
+    call.app.tab_to("Show");
+    call.app.press("enter");
+    assert!(call.tree().has("Button", "Your terminal, open"));
+}
+
+#[gpui::test]
+fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    right_click(&mut call, mira);
+    assert_eq!(menu_items(&mut call), ["Watch", "Message", "View profile"]);
+    call.app.cx.simulate_keystrokes("escape");
+
+    call.watch(&["$ make"]);
+    let offered = ["Large", "Message", "View profile", "Stop watching"];
+    call.app.tab_to("Mira's terminal, open");
+    call.app.cx.simulate_keystrokes("shift-f10");
+    assert_eq!(menu_items(&mut call), offered);
+    call.app.cx.simulate_keystrokes("home enter");
+    assert!(!call.tree().with_role("Terminal").is_empty(), "it's large");
+
+    call.app.cx.simulate_keystrokes("shift-f10");
+    let items = menu_items(&mut call);
+    let large = ["Back beside the others", "Only the terminal", "Message"];
+    assert_eq!(items[..3], large);
+    call.app.cx.simulate_keystrokes("home enter");
+    assert!(call.tree().has("Button", "Mira's terminal, open"));
+
+    // What it was open for goes, and so does the menu.
+    right_click(&mut call, mira);
+    assert_eq!(menu_items(&mut call), offered);
+    call.app.shell(move |s, _, cx| {
+        s.client.unwatch_terminal(mira);
+        s.terminal_screen_came(mira, cx);
+    });
+    assert!(menu_items(&mut call).is_empty());
 }

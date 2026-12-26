@@ -66,8 +66,8 @@ fn button_says(o: &mut Opened<'_>) -> String {
     tree(o.cx).labelled(BUTTON).description.clone().unwrap()
 }
 
-/// The keys to the share's slider: the last row, under Mute for me and their volume.
-const TO_THE_SLIDER: &str = "end";
+/// The keys to the share's slider: the row under Large.
+const TO_THE_SLIDER: &str = "home down";
 
 #[gpui::test]
 fn a_right_click_on_a_share_you_watch_sets_how_loud_it_is_and_leaves_their_voice(
@@ -117,7 +117,8 @@ fn enlarged_a_button_says_how_loud_it_is_and_sets_it(cx: &mut TestAppContext) {
     o.press("enter");
     o.cx.run_until_parked();
     assert!(slider(&mut o).is_some());
-    o.cx.simulate_keystrokes(TO_THE_SLIDER);
+    // Under Back and Only the picture.
+    o.cx.simulate_keystrokes("home down down");
     o.cx.simulate_keystrokes("left escape");
     o.cx.run_until_parked();
     assert_eq!(volume(&mut o, ada), ShareVolume::new(65));

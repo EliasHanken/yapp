@@ -1,20 +1,20 @@
 //! How loud the sound of someone's share is for you: a slider in their menu while you watch
-//! it, and that menu on the share itself: a right-click, or the Menu key on its tile, and a
-//! button where it's enlarged. The choice is client-core's
+//! it, and in the share's own (`stage/tile_menu.rs`), which a button opens where it's
+//! enlarged. The choice is client-core's
 //! ([`yapp_client_core::call::ShareVolume`]), for you alone and on this device.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
-    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, Context, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, div,
 };
 use yapp_client_core::call::ShareVolume;
 use yapp_domain::UserId;
 
 use crate::icons::Icon;
-use crate::person_menu::{MenuPlace, PersonAction};
 use crate::shell::Shell;
+use crate::stage::{Shown, TileId};
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{MenuSlider, Scale, ShowMenu};
+use crate::ui::menu::{MenuSlider, Scale};
 
 /// Its usual is where it begins ([`ShareVolume::default`]).
 const SCALE: Scale = Scale {
@@ -23,15 +23,18 @@ const SCALE: Scale = Scale {
     usual: 70,
 };
 
-/// The slider, at `volume`.
-pub(crate) fn slider(volume: ShareVolume) -> MenuSlider<PersonAction> {
+/// The slider, at `volume`; moving it chooses `action`.
+pub(crate) fn slider<A: 'static>(
+    volume: ShareVolume,
+    action: impl Fn(ShareVolume) -> A + 'static,
+) -> MenuSlider<A> {
     let percent = volume.percent();
     MenuSlider::new(
         "Their share's sound",
         glyph(volume),
         SCALE,
         percent,
-        |percent| PersonAction::ShareVolume(ShareVolume::new(percent)),
+        move |percent| action(ShareVolume::new(percent)),
     )
 }
 
@@ -44,37 +47,6 @@ fn glyph(volume: ShareVolume) -> Icon {
 }
 
 impl Shell {
-    /// `share`, the tile of a share of `user` that you watch, with their menu.
-    pub(crate) fn share_with_menu(
-        &self,
-        share: Stateful<Div>,
-        user: UserId,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let place = MenuPlace::Share(user);
-        self.with_right_click(share, user, cx)
-            .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
-                this.person_keyed(this.person_in_call(user), place, window, cx)
-            }))
-            .children(self.render_person_menu(place, cx))
-    }
-
-    /// `share`, with the menu of `user`, whose it is, on a right-click.
-    pub(crate) fn with_right_click(
-        &self,
-        share: Stateful<Div>,
-        user: UserId,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        share.on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, press, window, cx| {
-                cx.stop_propagation();
-                this.open_person_menu(this.person_in_call(user), press, window, cx)
-            }),
-        )
-    }
-
     /// Where the share of `user` is enlarged: a button that says how loud it is for you, and
     /// opens their menu, where that's set.
     pub(crate) fn render_share_volume_button(
@@ -82,7 +54,6 @@ impl Shell {
         user: UserId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let place = MenuPlace::Share(user);
         let volume = self.client.share_volume(user);
         let says = format!("{} % for you", volume.percent());
         let button = IconButton::new("share-volume", glyph(volume), "Sound of this share");
@@ -93,11 +64,12 @@ impl Shell {
                     .words(says.clone())
                     .hint(format!("Sound of this share: {says}"))
                     .build(&self.theme)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.person_keyed(this.person_in_call(user), place, window, cx)
+                    .on_click(cx.listener(move |this, click, window, cx| {
+                        let of = (TileId::Share(user), Shown::Large);
+                        this.tile_menu.button_clicked(of, click, window, cx);
+                        cx.notify();
                     })),
             )
-            .children(self.render_person_menu(place, cx))
             .into_any_element()
     }
 }

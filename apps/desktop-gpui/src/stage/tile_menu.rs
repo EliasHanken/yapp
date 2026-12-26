@@ -1,0 +1,273 @@
+//! The menu of what's shared in your call, a screen or a terminal, on its tile and where it's
+//! large: what its buttons do and the rest, in words. By a right-click, the Menu key or ⇧F10,
+//! and the tile's More. It's the shared [`ContextMenu`]; which rows it has is worked out in
+//! `kinds.rs`. A face and a camera have their person's menu, with their tile's rows first.
+
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
+    ParentElement as _, Stateful, Styled as _, Window, div, px,
+};
+
+use super::kinds::{Brings, Kind, Shown, TileAction, TileId};
+use crate::icons::Icon;
+use crate::keys;
+use crate::person_menu::MenuPlace;
+use crate::pop_out::Target;
+use crate::profile_card::Opener;
+use crate::share_volume;
+use crate::shell::Shell;
+use crate::terminals::watched_by;
+use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+
+/// Whose menu is open, and how the tile was shown then: once that changes, what the menu
+/// said is no longer so, and it closes.
+pub(crate) type TileMenu = ContextMenu<(TileId, Shown)>;
+
+/// Under the bar of what fills the main area, where its menu hangs.
+const UNDER_THE_BAR: f32 = 40.0;
+
+/// What `action` is called, on a button and in a menu alike.
+pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
+    match action {
+        TileAction::Watch => (Icon::Show, "Watch"),
+        TileAction::Show => (Icon::Show, "Show"),
+        TileAction::Large => (Icon::Enlarge, "Large"),
+        TileAction::Back => (Icon::Shrink, "Back beside the others"),
+        TileAction::PopOut => (Icon::OpenExternally, "Pop out"),
+        TileAction::OnlyThis => (Icon::Screen, "Only the picture"),
+        TileAction::TheRestToo => (Icon::Screen, "Bring the rest back"),
+        TileAction::Hide => (Icon::Hide, "Hide for me"),
+        TileAction::Sound(_) => (Icon::Voice, "Send its sound too"),
+        TileAction::Volume(_) => (Icon::Voice, "Its sound"),
+        TileAction::Message => (Icon::Message, "Message"),
+        TileAction::ViewProfile => (Icon::Profile, "View profile"),
+        TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
+        TileAction::StopSharing => (Icon::StopSharing, "Stop sharing"),
+    }
+}
+
+/// `action`'s row in a menu; `chosen` is what the menu then hears.
+pub(crate) fn item<A>(action: TileAction, chosen: A) -> MenuItem<A> {
+    let (glyph, label) = named(action);
+    let row = MenuItem::new(chosen, label).icon(glyph);
+    match action {
+        TileAction::Back => row.shortcut(keys::CLOSE.shown()),
+        TileAction::OnlyThis | TileAction::TheRestToo => row.shortcut(keys::ONLY_PICTURE.shown()),
+        TileAction::StopSharing => row.danger(),
+        _ => row,
+    }
+}
+
+/// The same in the menu of `tile`, which has better words for some.
+fn item_of(tile: &Brings, action: TileAction) -> MenuItem<TileAction> {
+    let (glyph, _) = named(action);
+    match (action, &tile.sound) {
+        // Whose sound it is: it can be more than you think.
+        (TileAction::Sound(on), Some(sound)) => MenuItem::new(action, sound.what.clone())
+            .icon(glyph)
+            .checked(!on),
+        (TileAction::OnlyThis, _) if tile.kind == Kind::Terminal => {
+            MenuItem::new(action, "Only the terminal")
+                .icon(glyph)
+                .shortcut(keys::ONLY_PICTURE.shown())
+        }
+        _ => item(action, action),
+    }
+}
+
+/// The menu of `tile`.
+fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
+    let mut menu = Menu::new("tile-menu", tile.name.clone());
+    for (i, group) in tile.rows().into_iter().enumerate() {
+        if i > 0 {
+            menu = menu.separator();
+        }
+        for action in group {
+            // Everyone by name, which a tile has no room for.
+            if let (TileAction::StopSharing, Some(names)) = (action, &tile.watched_by) {
+                menu = menu.note(watched_by(names), muted);
+            }
+            menu = match action {
+                TileAction::Volume(volume) => {
+                    menu.slider(share_volume::slider(volume, TileAction::Volume))
+                }
+                _ => menu.item(item_of(tile, action)),
+            };
+        }
+    }
+    menu
+}
+
+impl Shell {
+    /// `drawn`, the tile that brings `tile`, with its menu.
+    pub(super) fn with_tile_menu(
+        &self,
+        drawn: Stateful<Div>,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if tile.rows().is_empty() {
+            return drawn;
+        }
+        // Its More button draws the one it opens (`shared_tile.rs`).
+        let menu = match self.tile_menu.opener() {
+            Some(crate::ui::menu::Opener::Button) => None,
+            _ => self.render_tile_menu(tile, cx),
+        };
+        self.opens_tile_menu(drawn, tile, cx).children(menu)
+    }
+
+    /// `view`, what fills the main area with `tile`, with its menu.
+    pub(crate) fn large_with_menu(
+        &self,
+        view: Stateful<Div>,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let menu = self.render_tile_menu(tile, cx);
+        self.opens_tile_menu(view, tile, cx)
+            .relative()
+            .children(menu.map(under_the_bar))
+    }
+
+    fn opens_tile_menu(
+        &self,
+        what: Stateful<Div>,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let of = (tile.id, tile.shown);
+        what.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, press, window, cx| {
+                cx.stop_propagation();
+                this.tile_menu.right_clicked(of, press, window, cx);
+                cx.notify();
+            }),
+        )
+        .on_action(cx.listener(move |this, _: &ShowMenu, window, cx| {
+            this.tile_menu.keyed(of, window, cx);
+            cx.notify();
+        }))
+    }
+
+    /// The menu of `tile`, while it's open.
+    pub(super) fn render_tile_menu(
+        &self,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = tile.id;
+        self.tile_menu.target().filter(|(open, _)| *open == id)?;
+        self.tile_menu.render(
+            menu(tile, self.theme.colors.muted),
+            |this: &mut Self| &mut this.tile_menu,
+            move |this, event, window, cx| {
+                cx.notify();
+                // Set in place: the menu stays, to go on until it sounds right.
+                if let MenuEvent::Chose(action @ TileAction::Volume(_)) = event {
+                    return this.tile_does(id, action, window, cx);
+                }
+                let at = this.tile_menu.point();
+                this.tile_menu.close(window, cx);
+                match event {
+                    MenuEvent::Chose(TileAction::ViewProfile) => {
+                        let person = this.person_in_call(id.whose());
+                        let at = at.unwrap_or_default();
+                        this.open_profile_card(person, Opener::Author, at, window, cx)
+                    }
+                    MenuEvent::Chose(action) => this.tile_does(id, action, window, cx),
+                    _ => {}
+                }
+            },
+            &self.theme,
+            cx,
+        )
+    }
+
+    /// Does `action` with the tile `id`: a press on it, one of its buttons, or a row of its
+    /// menu.
+    pub(crate) fn tile_does(
+        &mut self,
+        id: TileId,
+        action: TileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let user = id.whose();
+        match (action, id) {
+            (TileAction::Watch, TileId::Share(_)) => self.open_share(user, cx),
+            (TileAction::Watch | TileAction::Large, TileId::Terminal(_)) => {
+                self.open_terminal(user, window, cx)
+            }
+            (TileAction::Large, TileId::Share(_)) => self.enlarge_share(Some(user), cx),
+            (TileAction::Large, TileId::Person(_)) => self.enlarge_camera(Some(user), cx),
+            (TileAction::Back, _) => self.back_beside_the_others(cx),
+            (TileAction::PopOut, TileId::Share(_)) => self.pop_out(Target::Share(user), cx),
+            (TileAction::PopOut, TileId::Person(_)) => self.pop_out(Target::Person(user), cx),
+            (TileAction::OnlyThis | TileAction::TheRestToo, _) => self.toggle_only_picture(cx),
+            (TileAction::Show, TileId::Share(_)) => self.hide_your_share(false, cx),
+            (TileAction::Show, TileId::Terminal(_)) => self.hide_your_terminal(false, cx),
+            (TileAction::Hide, TileId::Share(_)) => self.hide_your_share(true, cx),
+            (TileAction::Hide, TileId::Terminal(_)) => self.hide_your_terminal(true, cx),
+            (TileAction::Sound(on), _) => self.turn_share_sound(on, cx),
+            (TileAction::Volume(volume), _) => {
+                self.client.set_share_volume(user, volume);
+                cx.notify();
+            }
+            (TileAction::Message, _) => self.open_conversation_with(user, cx),
+            (TileAction::StopWatching, TileId::Share(_)) => self.close_share(user, cx),
+            (TileAction::StopWatching, TileId::Terminal(_)) => self.close_terminal(user, cx),
+            (TileAction::StopSharing, TileId::Share(_)) => self.stop_share(cx),
+            (TileAction::StopSharing, TileId::Terminal(_)) => {
+                self.client.stop_terminal();
+                cx.notify();
+            }
+            // The menu opens the card where it was, and a person's tile has their menu.
+            (TileAction::ViewProfile, _)
+            | (_, TileId::Person(_))
+            | (TileAction::PopOut, TileId::Terminal(_)) => {}
+        }
+    }
+
+    /// The Menu key or ⇧F10 while only what's watched is in the window, with the keys on
+    /// nothing in it: its menu. Whether there is one.
+    pub(crate) fn alone_menu_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let large = self.large_tile().filter(|_| self.picture_alone());
+        match large {
+            None => return false,
+            Some(TileId::Person(user)) => self.person_keyed(
+                self.person_in_call(user),
+                MenuPlace::Stage(user),
+                window,
+                cx,
+            ),
+            Some(id) => self.tile_menu.keyed((id, Shown::Large), window, cx),
+        }
+        cx.notify();
+        true
+    }
+
+    /// Before each draw: the menu closes once its tile is gone or shown another way, or the
+    /// stage is out of view.
+    pub(crate) fn settle_tile_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, shown)) = self.tile_menu.target().copied() {
+            let as_it_was = self.brings(id).is_some_and(|tile| tile.shown == shown);
+            let in_view = shown == Shown::Large || self.call_stage_in_view();
+            if !(as_it_was && in_view) {
+                self.tile_menu.dismiss();
+            }
+        }
+        self.tile_menu.settle(window, cx);
+    }
+}
+
+/// `menu`, hanging where the bar of what fills the main area ends.
+pub(crate) fn under_the_bar(menu: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .top(px(UNDER_THE_BAR))
+        .right(px(12.0))
+        .child(menu)
+        .into_any_element()
+}

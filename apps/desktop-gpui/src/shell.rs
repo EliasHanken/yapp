@@ -295,8 +295,8 @@ pub struct Shell {
     pub(crate) aside: crate::aside::Asides,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
-    /// The menu of your own share's tile while you've hidden it.
-    pub(crate) hidden_share_menu: crate::ui::menu::ContextMenu<()>,
+    /// The menu of a share's or a terminal's tile, small or large.
+    pub(crate) tile_menu: crate::stage::TileMenu,
     /// When you started a call, for who it's still ringing.
     pub(crate) ring_clock: crate::stage::RingClock,
     /// The cards of the calls ringing you now (`calls`).
@@ -655,6 +655,7 @@ impl Shell {
         ));
         let drafts = crate::drafts::DraftStore::new(&rt, client.clone());
         let your_share_hidden = client.your_share_hidden();
+        let terminals = crate::terminals::Terminals::new(client.your_terminal_hidden());
         let stage_share = client.stage_share();
         // As this device last knew them, until the server's list arrives.
         let followed = crate::thread_follows::ThreadUnread::held(&client);
@@ -723,7 +724,7 @@ impl Shell {
             call_bar: crate::call_controls::CallBar::new(cx),
             aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
-            hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
+            tile_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
             ring_cards: Vec::new(),
             ws_ix: 0,
@@ -832,7 +833,7 @@ impl Shell {
             camera_videos: Default::default(),
             pop_outs: crate::pop_out::PopOuts::new(cx),
             enlarged_camera: None,
-            terminals: Default::default(),
+            terminals,
             keys_before_enlarged: None,
             only_picture: false,
             chat_beside: false,
@@ -3593,6 +3594,12 @@ impl Render for Shell {
                     this.toggle_only_picture(cx)
                 },
             ))
+            // Alone in the window, a picture has nothing the keys could be on.
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| {
+                if !this.alone_menu_keyed(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &UndoToast, window, cx| this.undo_toast(window, cx)))
             .on_action(cx.listener(
                 |this, _: &crate::voice_message::RecordVoiceMessage, window, cx| {
@@ -3678,7 +3685,7 @@ impl Render for Shell {
                 } else {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
-                self.settle_hidden_share_menu(window, cx);
+                self.settle_tile_menu(window, cx);
                 self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
