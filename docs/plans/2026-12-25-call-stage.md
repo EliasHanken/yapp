@@ -474,6 +474,10 @@ its slice 2b**, and the game comes in as a kind. Building both at once means bui
 
 Dragging, the corner, keys, the sentence, Tidy, undo, remembering. New `stage/arrange.rs` (pure, tested without drawing),
 `stage/remembered.rs`; `small_moves.rs`, `keys/table.rs`.
+**Built in #738.** What moves is in `stage/moving.rs`, the order in `stage/order.rs`, and what's remembered in
+client-core's `call/arranged.rs`. Two tiles change places, by keys, by drag and from the menu (**Move the tile**). Where
+bigger tiles are close together, sometimes no such change takes a tile the way you ask: it stays, and it's said. A share
+you start to watch is bigger by itself while you watch; that isn't kept for the next time.
 
 ### Slice 7: light and reactions (S, then M)
 

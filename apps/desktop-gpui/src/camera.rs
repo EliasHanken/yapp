@@ -256,8 +256,8 @@ pub(crate) fn draws_camera(
 
 /// How the app draws others' cameras now, for client-core: `enlarged` (who, and the area it
 /// fills in points), the others in tiles of the size your call shows them at (`tile`, in
-/// points; none while there are none on screen; `larger` has whose is larger), both, or hidden. `scale` is the
-/// screen's pixels a point.
+/// points; none while there are none on screen), of whom some are `larger`, both, or hidden.
+/// `scale` is the screen's pixels a point.
 pub(crate) fn camera_view(
     tile: Option<(f32, f32)>,
     larger: &[(UserId, (f32, f32))],

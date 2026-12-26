@@ -1,15 +1,15 @@
 //! The call stage (M2a slice 8, Workbench look #169): an open conversation's call, at
 //! the top of the main area above its messages. One tile for everything in it, all of one
-//! shape and as large as the room allows (`stage/tile_size.rs`), or twice that where you made it bigger: a person's face with the
-//! speaking ring, or their camera in its place (`camera_view.rs`); others' screen shares
-//! and your own (`watching.rs`); shared terminals; and, faded, whoever in the conversation
-//! isn't in the call yet (`ringing`). The tiles of your own call keep their order, so
-//! whoever comes stands last (`stage/order.rs`), and you can arrange them yourself
-//! (`stage/moving.rs`). The call's controls are under them
+//! shape and as large as the room allows (`stage/tile_size.rs`), or twice that where you made
+//! it bigger: a person's face with the speaking ring, or their camera in its place
+//! (`camera_view.rs`); others' screen shares and your own (`watching.rs`); shared terminals;
+//! and, faded, whoever in the conversation isn't in the call yet (`ringing`). The tiles of
+//! your own call keep their order, so whoever comes stands last (`stage/order.rs`), and you
+//! can arrange them yourself (`stage/moving.rs`). The call's controls are under them
 //! (`call_controls.rs`); before you join, who's in it and Join. It folds down to a strip of
 //! faces. After the name, a tile has small signs of what isn't as usual (`stage/signs.rs`),
-//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small marker for when you're
-//! looking elsewhere.
+//! such as a weak connection (`call_delay.rs`). The voice bar by your card stays as the small
+//! marker for when you're looking elsewhere.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FocusHandle,
@@ -17,7 +17,7 @@ use gpui::{
     Render, Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _,
     Styled as _, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use yapp_client_core::ConnectionState;
@@ -175,6 +175,16 @@ impl Standing {
     /// Whose tiles are in sight there; `None` where there are none.
     pub(crate) fn seen_along(&self) -> Option<&[UserId]> {
         self.strip.as_deref()
+    }
+
+    /// You watch the share `id` from now on: its tile is bigger by itself.
+    fn watched(&mut self, id: TileId) {
+        self.order.watch(id);
+    }
+
+    /// Only the shares of `users` are still watched.
+    pub(crate) fn only_watched(&mut self, users: &HashSet<UserId>) {
+        (self.order).only_watched(|id| matches!(id, TileId::Share(user) if users.contains(&user)));
     }
 
     /// The tiles are these now.
@@ -752,9 +762,9 @@ impl Shell {
         drawn.collect()
     }
 
-    /// The tiles of your call's stage are `size` now, and some `larger`. What's sent and received for them
-    /// follows: at once the first time, then once the size has rested, so that dragging the
-    /// window's edge doesn't ask for another picture with every frame.
+    /// The tiles of your call's stage are `size` now, and some `larger`. What's sent and
+    /// received for them follows: at once the first time, then once the size has rested, so
+    /// that dragging the window's edge doesn't ask for another picture with every frame.
     fn tiles_are(
         &mut self,
         size: TileSize,
@@ -787,7 +797,7 @@ impl Shell {
     fn render_person_tile(
         &mut self,
         state: &VoiceStateDto,
-        cameras: &std::collections::HashSet<UserId>,
+        cameras: &HashSet<UserId>,
         figures: Option<&StageFigures>,
         size: TileSize,
         cx: &mut Context<Self>,

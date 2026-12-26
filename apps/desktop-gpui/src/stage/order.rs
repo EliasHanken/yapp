@@ -19,12 +19,14 @@ pub(crate) struct Arrangement {
 }
 
 /// The order of your call's tiles, kept while you're in it.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Order {
     call: Option<ChannelId>,
     now: Arrangement,
     /// You moved one of them.
     moved: bool,
+    /// Bigger by themselves, as you watch them: only while you do, and not kept.
+    watched: HashSet<TileId>,
 }
 
 impl Order {
@@ -35,6 +37,7 @@ impl Order {
             self.begin(call, None);
         }
         let yours = self.yours().is_some();
+        self.watched.retain(|tile| now.contains(tile));
         let tiles = &mut self.now.tiles;
         if !yours {
             tiles.retain(|tile| now.contains(tile));
@@ -54,6 +57,7 @@ impl Order {
         self.call = Some(call);
         self.moved = kept.is_some();
         self.now = kept.unwrap_or_default();
+        self.watched.clear();
     }
 
     /// The call it's of.
@@ -73,8 +77,23 @@ impl Order {
         (self.moved || !self.now.bigger.is_empty()).then_some(&self.now)
     }
 
+    /// Whether there's something to tidy.
+    pub(crate) fn is_arranged(&self) -> bool {
+        self.yours().is_some() || !self.watched.is_empty()
+    }
+
     pub(crate) fn is_bigger(&self, tile: TileId) -> bool {
-        self.now.bigger.contains(&tile)
+        self.now.bigger.contains(&tile) || self.watched.contains(&tile)
+    }
+
+    /// You watch `tile` from now on: it's bigger by itself.
+    pub(crate) fn watch(&mut self, tile: TileId) {
+        self.watched.insert(tile);
+    }
+
+    /// Only these are still watched.
+    pub(crate) fn only_watched(&mut self, still: impl Fn(TileId) -> bool) {
+        self.watched.retain(|tile| still(*tile));
     }
 
     /// These two change places, and nobody else moves.
@@ -89,6 +108,8 @@ impl Order {
     }
 
     pub(crate) fn make_bigger(&mut self, tile: TileId, bigger: bool) {
+        // Yours to say from now on.
+        self.watched.remove(&tile);
         match bigger {
             true => self.now.bigger.insert(tile),
             false => self.now.bigger.remove(&tile),
@@ -96,17 +117,16 @@ impl Order {
     }
 
     /// As the call lists them again, all of one size. Returns how you had them.
-    pub(crate) fn tidy(&mut self) -> Option<Arrangement> {
-        let had = self.yours().cloned()?;
-        self.now = Arrangement::default();
-        self.moved = false;
+    pub(crate) fn tidy(&mut self) -> Option<Order> {
+        let had = self.is_arranged().then(|| self.clone())?;
+        self.begin(had.call?, None);
         Some(had)
     }
 
-    /// `call`'s tiles as you `had` them.
-    pub(crate) fn put_back(&mut self, call: ChannelId, had: Arrangement) {
-        if self.call == Some(call) {
-            self.begin(call, Some(had));
+    /// The tiles as you `had` them, if it's still that call.
+    pub(crate) fn put_back(&mut self, had: Order) {
+        if self.call == had.call {
+            *self = had;
         }
     }
 }
@@ -226,20 +246,46 @@ mod tests {
         let [a, b, c] = all[..] else { panic!() };
         let mut order = Order::default();
         order.follow(call, &all);
-        assert_eq!(order.tidy(), None, "nothing to tidy");
+        assert!(order.tidy().is_none(), "nothing to tidy");
         order.swap(a, b);
         order.make_bigger(c, true);
         let had = order.tidy().expect("arranged");
         assert_eq!(order.follow(call, &all), all);
         assert!(!order.is_bigger(c));
         assert_eq!(order.yours(), None);
-        order.put_back(call, had.clone());
+        order.put_back(had.clone());
         assert_eq!(order.follow(call, &all), [b, a, c]);
         assert!(order.is_bigger(c));
         // In another call by then: it isn't that one's.
         order.follow(ChannelId::new(), &all);
-        order.put_back(call, had);
+        order.put_back(had);
         assert_eq!(order.yours(), None);
+    }
+
+    #[test]
+    fn what_you_watch_is_bigger_while_you_do_and_isnt_your_arrangement() {
+        let (call, all) = (ChannelId::new(), people(3));
+        let mut order = Order::default();
+        order.follow(call, &all);
+        for tile in &all[..2] {
+            order.watch(*tile);
+        }
+        assert!(order.is_bigger(all[0]) && order.is_bigger(all[1]));
+        assert_eq!(order.yours(), None, "nothing to keep for next time");
+        assert!(order.is_arranged(), "though it can be tidied");
+        // Tidy evens them, and undo has them bigger again.
+        let had = order.tidy().expect("bigger");
+        assert!(!order.is_bigger(all[0]) && !order.is_arranged());
+        order.put_back(had);
+        // One is made as the others by hand, and the other isn't watched any longer.
+        order.make_bigger(all[0], false);
+        assert!(!order.is_bigger(all[0]) && order.is_bigger(all[1]));
+        order.only_watched(|_| false);
+        assert!(!order.is_arranged());
+        // Gone and back, it's as the others too.
+        order.watch(all[2]);
+        order.follow(call, &all[..2]);
+        assert!(!order.is_bigger(all[2]));
     }
 
     #[test]

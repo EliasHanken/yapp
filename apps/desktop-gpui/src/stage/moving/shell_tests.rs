@@ -4,10 +4,12 @@
 use std::time::Duration;
 
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
-use yapp_domain::{ChannelId, UserId};
+use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
+use yapp_protocol::http::ListWorkspacesResponse;
+use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree::tree;
-use crate::shell_fixture::Opened;
+use crate::shell_fixture::{Opened, workspace};
 use crate::stage::TileId;
 use crate::stage::shell_tests::{bounds, in_a_call_of, resize, seat, standing};
 use crate::watch_and_talk::tests::{press, seat as sharing, watching};
@@ -37,6 +39,25 @@ fn tab_to_the_stage(o: &mut Opened<'_>) -> TileId {
         }
     }
     panic!("Tab never reached a tile");
+}
+
+/// Tab to the stage, and then with the arrows, line by line, to the tile `id`.
+pub(in crate::stage) fn keys_to(o: &mut Opened<'_>, id: TileId) {
+    tab_to_the_stage(o);
+    o.press("home");
+    let (mut along, mut back) = ("right", "left");
+    for _ in 0..80 {
+        let at = on(o);
+        if at == Some(id) {
+            return;
+        }
+        o.press(along);
+        if on(o) == at {
+            o.press("down");
+            std::mem::swap(&mut along, &mut back);
+        }
+    }
+    panic!("the arrows never reached it");
 }
 
 /// Until the tiles have glided to their places.
@@ -75,8 +96,15 @@ fn let_go(o: &mut Opened<'_>, at: Point<Pixels>) {
     o.cx.run_until_parked();
 }
 
+/// The pointer goes to `at`, with nothing pressed.
+fn point_at(o: &mut Opened<'_>, at: Point<Pixels>) {
+    (o.cx).simulate_mouse_move(at, None, Modifiers::none());
+    o.cx.run_until_parked();
+}
+
 /// Pick up what's at `from` and carry it to `to`, without letting go.
 fn carry(o: &mut Opened<'_>, from: Point<Pixels>, to: Point<Pixels>) {
+    point_at(o, from);
     mouse_down(o, from, MouseButton::Left);
     mouse_to(o, from + point(px(4.0), px(0.0)));
     mouse_to(o, from + point(px(12.0), px(0.0)));
@@ -127,6 +155,7 @@ fn shift_and_an_arrow_moves_it_and_says_where_it_is(cx: &mut TestAppContext) {
     assert!(said(&mut o, "place 4 of 4"));
     o.press("shift-right");
     assert_eq!(order(&mut o, &people), [b, d, c, a], "no further");
+    assert!(said(&mut o, "It can't go further right."));
     // What has other keys held is somebody else's.
     o.press("alt-left");
     assert_eq!(order(&mut o, &people), [b, d, c, a]);
@@ -141,7 +170,7 @@ fn plus_makes_it_bigger_and_minus_as_the_others(cx: &mut TestAppContext) {
     glided(&mut o);
     let (big, other) = (tile(&mut o, people[0]), tile(&mut o, people[1]));
     assert!(big.size.width > other.size.width * 2.0, "{big:?} {other:?}");
-    assert!(said(&mut o, "place 1 of 4, bigger, next to"));
+    assert!(said(&mut o, "place 1 of 4, bigger."));
     let room = bounds(&mut o, "stage-tiles");
     for user in &people {
         let is = tile(&mut o, *user);
@@ -251,7 +280,8 @@ fn its_corner_makes_it_bigger_dragged_or_pressed(cx: &mut TestAppContext) {
     };
     let corner = TileId::Person(people[0]).part("corner");
     let at = bounds(&mut o, &corner).center();
-    mouse_to(&mut o, at);
+    // It's there under the pointer.
+    point_at(&mut o, at);
     press(&mut o, at, 1);
     assert!(bigger(&mut o));
     let at = bounds(&mut o, &corner).center();
@@ -283,15 +313,15 @@ fn every_tile_s_menu_moves_it_and_makes_it_bigger(cx: &mut TestAppContext) {
     mouse_down(&mut o, at, MouseButton::Right);
     let rows = tree(o.cx);
     assert!(rows.has("MenuItem", "Bigger"), "a face too");
-    assert!(rows.has("MenuItem", "Move"));
+    assert!(rows.has("MenuItem", "Move the tile"));
     o.press("escape");
     // By keyboard, of the tile it's opened from.
     tab_to_the_stage(&mut o);
     o.press("shift-f10");
     for _ in 0..3 {
         let rows = tree(o.cx);
-        let mut on = (rows.nodes.iter()).filter(|n| Some(&n.key) == rows.focus.as_ref());
-        if on.any(|n| n.label.as_deref() == Some("Move")) {
+        let mut on = (rows.nodes.iter()).filter(|n| Some(&n.key) == rows.active.as_ref());
+        if on.any(|n| n.label.as_deref() == Some("Move the tile")) {
             break;
         }
         o.press("down");
@@ -383,20 +413,67 @@ fn tidy_puts_all_back_and_undo_your_arrangement(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn whom_you_watch_is_bigger_until_you_stop(cx: &mut TestAppContext) {
+    let (mut o, bo) = two_shares(cx);
+    keys_to(&mut o, TileId::Share(bo));
+    let bigger = |o: &mut Opened<'_>| {
+        glided(o);
+        o.shell(|s, _, _| {
+            (
+                s.stage_look.is_bigger(TileId::Share(bo)),
+                s.stage_look.is_arranged(),
+            )
+        })
+    };
+    o.press("h");
+    assert_eq!(bigger(&mut o), (false, false));
+    o.press("h");
+    assert_eq!(bigger(&mut o), (true, true), "and Tidy evens them");
+    let lounge = o.shell(|s, _, _| s.channel.expect("open"));
+    let kept = o.shell(|s, _, _| s.client.arranged_rooms().of(lounge).is_some());
+    assert!(!kept, "it isn't how you arranged the room");
+    o.press("0");
+    assert_eq!(bigger(&mut o), (false, false));
+    o.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(bigger(&mut o), (true, true));
+    o.press("h");
+    assert_eq!(bigger(&mut o), (false, false), "watched no longer");
+}
+
+/// A temporary room is gone tomorrow: how it's arranged lasts as long as the call.
+#[gpui::test]
+fn a_temporary_room_is_arranged_for_the_call_only(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = four(cx);
+    let client = o.shell(|s, _, _| s.client.clone());
+    client.pretend_server_has_rooms();
+    assert!(o.shell(|s, _, _| s.keeps_tiles_of(lounge)));
+    assert!(
+        !o.shell(|s, _, _| s.keeps_tiles_of(ChannelId::new())),
+        "a direct call"
+    );
+    let mut home = workspace("Home", Role::Member, &["lounge"]);
+    home.channels[0].id = lounge;
+    home.channels[0].medium = ChannelMedium::Voice;
+    home.channels[0].room = Some(RoomDto {
+        made_by: Some(people[0]),
+    });
+    let listed = client.list_for_tests(ListWorkspacesResponse {
+        workspaces: vec![home],
+        direct: Vec::new(),
+    });
+    o.rt.block_on(listed).expect("listed");
+    assert!(!o.shell(|s, _, _| s.keeps_tiles_of(lounge)));
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    assert_ne!(order(&mut o, &people), people);
+    assert!(!o.shell(|s, _, _| s.client.arranged_rooms().of(lounge).is_some()));
+}
+
+#[gpui::test]
 fn h_hides_yours_and_shows_it_again(cx: &mut TestAppContext) {
     let (mut o, bo) = two_shares(cx);
     let watched = |o: &mut Opened<'_>| o.shell(|s, _, _| s.client.watched_shares().contains(&bo));
-    while tab_to_the_stage(&mut o) != TileId::Share(bo) {
-        for _ in 0..4 {
-            if on(&mut o) == Some(TileId::Share(bo)) {
-                break;
-            }
-            o.press("right");
-        }
-        if on(&mut o) == Some(TileId::Share(bo)) {
-            break;
-        }
-    }
+    keys_to(&mut o, TileId::Share(bo));
     assert!(watched(&mut o));
     o.press("h");
     assert!(!watched(&mut o));

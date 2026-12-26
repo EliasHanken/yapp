@@ -31,6 +31,10 @@ pub(crate) struct MenuOf {
 }
 
 impl MenuOf {
+    pub(super) fn is_of(&self, id: TileId) -> bool {
+        self.id == id
+    }
+
     pub(crate) fn tile(tile: &Brings) -> MenuOf {
         MenuOf {
             id: tile.id,
@@ -64,7 +68,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::PopOut => (Icon::OpenExternally, "Pop out"),
         TileAction::Bigger(true) => (Icon::ZoomIn, "Bigger"),
         TileAction::Bigger(false) => (Icon::ZoomOut, "As the others"),
-        TileAction::Moves(_) => (Icon::Move, "Move"),
+        TileAction::Moves(_) => (Icon::Move, "Move the tile"),
         TileAction::Move(way) => {
             let (glyph, label, _) = way_named(way);
             (glyph, label)
@@ -283,7 +287,10 @@ impl Shell {
             (TileAction::Bigger(bigger), _) => self.make_tile_bigger(id, bigger, cx),
             (TileAction::Move(way), _) => self.move_tile(id, way, cx),
             (TileAction::Tidy, _) => self.tidy_tiles(cx),
-            (TileAction::Watch, TileId::Share(_)) => self.open_share(user, cx),
+            (TileAction::Watch, TileId::Share(_)) => {
+                self.open_share(user, cx);
+                self.stage_look.watched(id);
+            }
             (TileAction::Watch | TileAction::Large, TileId::Terminal(_)) => {
                 self.open_terminal(user, window, cx)
             }

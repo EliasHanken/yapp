@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Point, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::{ArrangedRooms, ArrangedTile, TileKind};
 use yapp_domain::ChannelId;
@@ -141,7 +141,7 @@ impl Standing {
 
     /// Whether you arranged the tiles of your call.
     pub(crate) fn is_arranged(&self) -> bool {
-        self.order.yours().is_some()
+        self.order.is_arranged()
     }
 
     /// Whether a tile is being dragged, for Escape to call off.
@@ -211,10 +211,16 @@ impl Standing {
         (stage && on.tiles.len() > 1 && self.has_tile(id)).then(|| self.order.is_bigger(id))
     }
 
-    /// Where `id` can go, if anywhere.
-    pub(super) fn moves(&self, id: TileId) -> Option<Moves> {
+    /// Where `id` can go, if anywhere. Trying each way is only for an `open` menu, not for
+    /// every tile that's drawn: until then it's where others stand.
+    pub(super) fn moves(&self, id: TileId, open: bool) -> Option<Moves> {
+        let on = &self.arranging;
+        let goes = |way| match on.laid_out {
+            Some(laid_out) if open => laid_out.step(&on.tiles, id, way).is_some(),
+            _ => on.placed.next(id, way).is_some(),
+        };
         let moves = Moves {
-            ways: Way::ALL.map(|way| self.arranging.placed.next(id, way).is_some()),
+            ways: Way::ALL.map(goes),
             tidy: self.is_arranged() && self.has_tile(id),
         };
         (moves.tidy || moves.ways.contains(&true)).then_some(moves)
@@ -327,8 +333,9 @@ impl Shell {
             .bottom_0()
             .size(px(CORNER))
             .p(px(4.0))
-            // A press is for it, not for the tile under it.
-            .occlude()
+            // A press is for it, not for the tile under it. The tile stays under the pointer
+            // all the same, or the corner would go as soon as it's reached.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .cursor(CursorStyle::ResizeUpLeftDownRight)
             .invisible()
             .group_hover(id.part("movable"), |s| s.visible())
@@ -471,7 +478,11 @@ impl Shell {
         let other = (on.laid_out).and_then(|laid_out| laid_out.step(&on.tiles, id, way));
         match other {
             Some(other) => self.swap_tiles(id, other, cx),
-            None => self.say_where(id),
+            None => {
+                self.say_where(id);
+                let on = &mut self.stage_look.arranging;
+                on.said = format!("{} It can't go further {}.", on.said, way.said()).into();
+            }
         }
         cx.notify();
     }
@@ -491,13 +502,12 @@ impl Shell {
 
     /// All the tiles as at the start; Undo has them as you did.
     pub(crate) fn tidy_tiles(&mut self, cx: &mut Context<Self>) {
-        let call = self.stage_look.order.call();
-        let (Some(call), Some(had)) = (call, self.stage_look.order.tidy()) else {
+        let Some(had) = self.stage_look.order.tidy() else {
             return;
         };
         self.tiles_rearranged(None, cx);
         let undo = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            this.stage_look.order.put_back(call, had.clone());
+            this.stage_look.order.put_back(had.clone());
             this.tiles_rearranged(None, cx);
         };
         self.show_toast("The tiles stand as at the start", Some(Rc::new(undo)), cx);
@@ -514,6 +524,9 @@ impl Shell {
             self.stage_look.arranging.rooms.keep(call, yours);
             (self.client).keep_arranged_rooms(&self.stage_look.arranging.rooms);
         }
+        self.stage_look.arranging.said = SharedString::default();
+        // Tidied, or put back: the next draw knows how the call lists them.
+        let Some(id) = about else { return };
         // As they stand from now on, before they're drawn so.
         let now: Vec<TileId> = (self.stage_look.arranging.tiles.iter())
             .map(|(id, _)| *id)
@@ -522,16 +535,13 @@ impl Shell {
         if let Some(laid_out) = self.stage_look.arranging.laid_out {
             self.stage_look.is_laid_out(laid_out, &now);
         }
-        match about {
-            Some(id) => self.say_where(id),
-            None => self.stage_look.arranging.said = SharedString::default(),
-        }
+        self.say_where(id);
     }
 
     /// Whether how `call`'s tiles stand outlasts it: a room that's there tomorrow.
     fn keeps_tiles_of(&self, call: ChannelId) -> bool {
         let mut channels = self.workspaces.iter().flat_map(|w| w.channels.iter());
-        channels.any(|channel| channel.id == call) && self.client.room(call).is_none()
+        channels.any(|channel| channel.id == call) && !self.client.was_room(call)
     }
 
     /// "Bo's screen, place 2 of 5, bigger, next to Mira and Tove."
@@ -579,4 +589,4 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod shell_tests;
+pub(super) mod shell_tests;

@@ -79,6 +79,9 @@ impl Shell {
         let people = self.client.voice_in(self.client.voice_here()?);
         let me = self.client.user_id();
         let user = id.whose();
+        // A person's menu is their own (`person_menu`), and it's what asks for a face.
+        let menu_open = matches!(id, TileId::Person(_))
+            || self.tile_menu.target().is_some_and(|open| open.is_of(id));
         let bare = Brings {
             id,
             kind: Kind::Face,
@@ -92,7 +95,7 @@ impl Shell {
             volume: None,
             quieter: self.client.quieter_shares(),
             bigger: self.stage_look.size_to_change(id),
-            moves: self.stage_look.moves(id),
+            moves: self.stage_look.moves(id, menu_open),
         };
         let shown = |large: bool, open: bool| match (open, large) {
             (true, true) => Shown::Large,

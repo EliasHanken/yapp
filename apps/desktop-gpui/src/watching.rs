@@ -298,6 +298,7 @@ impl Shell {
         {
             self.enlarged_share = None;
         }
+        self.stage_look.only_watched(&watched);
         self.share_videos.keep_only(&watched, cx);
     }
 

@@ -18,6 +18,16 @@ pub(crate) enum Way {
 impl Way {
     pub(crate) const ALL: [Way; 4] = [Way::Left, Way::Right, Way::Up, Way::Down];
 
+    /// In words, after "further".
+    pub(crate) fn said(self) -> &'static str {
+        match self {
+            Way::Left => "left",
+            Way::Right => "right",
+            Way::Up => "up",
+            Way::Down => "down",
+        }
+    }
+
     /// How far this way it is from `one` to `other`.
     fn by(self, one: (f32, f32), other: (f32, f32)) -> f32 {
         match self {
@@ -123,7 +133,9 @@ impl LaidOut {
     }
 
     /// Which tile `id` changes places with to go `way`, as `tiles` stand now: the next one
-    /// there, or, where bigger ones would close up so that it stays, one further on.
+    /// there, or, where bigger ones would close up so that it stays, one further on. None
+    /// where no such change takes it that way: then it stays, rather than go another way or
+    /// have others move than the two.
     pub(crate) fn step(self, tiles: &[(TileId, bool)], id: TileId, way: Way) -> Option<TileId> {
         let placed = self.place(tiles);
         let was = placed.spot(id)?;
@@ -278,40 +290,39 @@ mod tests {
         }
     }
 
+    /// Bigger ones close up, so sometimes nothing takes a tile further: it stays then, and
+    /// never goes another way.
     #[test]
-    fn a_tile_goes_the_way_you_move_it_wherever_one_stands_there() {
+    fn a_tile_goes_the_way_you_move_it_or_stays() {
         let (mut stay, mut go) = (0, 0);
         for (laid_out, all) in stages() {
             let placed = laid_out.place(&all);
+            let same = all.iter().all(|(_, bigger)| *bigger == all[0].1);
             for (id, _) in &all {
-                for way in Way::ALL {
-                    let step = laid_out.step(&all, *id, way);
-                    if placed.next(*id, way).is_none() {
-                        assert_eq!(step, None);
-                        continue;
-                    }
-                    let Some(other) = step else {
-                        stay += 1;
-                        continue;
-                    };
-                    go += 1;
+                let was = placed.spot(*id).unwrap().middle();
+                let gone = |other: TileId, way: Way| {
                     let after = laid_out.place(&swapped(&all, *id, other));
-                    let (was, is) = (placed.spot(*id).unwrap(), after.spot(*id).unwrap());
-                    let by = (
-                        is.middle().0 - was.middle().0,
-                        is.middle().1 - was.middle().1,
-                    );
-                    let gone = match way {
-                        Way::Left => -by.0,
-                        Way::Right => by.0,
-                        Way::Up => -by.1,
-                        Way::Down => by.1,
-                    };
-                    assert!(gone > 0.0, "{way:?} by {by:?} of {placed:?}");
+                    way.by(was, after.spot(*id).unwrap().middle())
+                };
+                for way in Way::ALL {
+                    let there = placed.that_way(*id, way);
+                    match laid_out.step(&all, *id, way) {
+                        Some(other) => {
+                            go += 1;
+                            assert!(gone(other, way) > 0.0, "{way:?} in {placed:?}");
+                        }
+                        None if there.is_empty() => {}
+                        None => {
+                            stay += 1;
+                            assert!(!same, "{way:?} in {placed:?}");
+                            let none = there.iter().all(|other| gone(*other, way) <= 1.0);
+                            assert!(none, "{way:?} in {placed:?}");
+                        }
+                    }
                 }
             }
         }
-        assert_eq!(stay, 0, "and {go} go");
+        assert!(stay * 15 < go, "seldom: {stay} stay and {go} go");
     }
 
     #[test]
