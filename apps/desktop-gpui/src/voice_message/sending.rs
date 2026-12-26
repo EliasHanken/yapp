@@ -64,6 +64,11 @@ impl Shell {
         )
     }
 
+    /// Whether a voice message is in `timeline`'s composer, at any stage.
+    pub(crate) fn has_voice_message(&self, timeline: Timeline) -> bool {
+        self.voice_messages.stage_in(timeline).is_some()
+    }
+
     /// Send the voice message in `target`'s composer with `caption`.
     pub(crate) fn send_voice_message(
         &mut self,

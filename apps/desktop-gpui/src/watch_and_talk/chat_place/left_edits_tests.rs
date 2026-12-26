@@ -1,15 +1,20 @@
 //! An edit that is back where you left it: your keys are in the message box, and nothing you
 //! do there throws away what you changed.
 
+use std::time::Duration;
+
 use gpui::TestAppContext;
 use yapp_client_core::cache::MessageView;
 use yapp_client_core::{Appearance, ClientEvent};
-use yapp_domain::{ChannelId, MessageId};
+use yapp_domain::{AttachmentId, ChannelId, MessageId};
 use yapp_protocol::http::{MessageDto, UserDto};
 
 use super::asked_tests::{anns, has_keys, rooms};
 use super::reached_tests::{edit, edited, in_a_thread, your_reply};
+use crate::a11y_tree::tree;
 use crate::composer::ComposeTarget;
+use crate::edit_gif::tests::gif;
+use crate::emoji_picker::EmojiTarget;
 use crate::shell_fixture::{Opened, message, person, seq};
 use crate::watch_and_talk::tests::watching;
 
@@ -180,114 +185,381 @@ fn a_waiting_edit_takes_the_new_theme(cx: &mut TestAppContext) {
     assert_ne!(seen[0], seen[1]);
 }
 
-/// Its message is gone: the edit is too, and what you had written is said.
-#[gpui::test]
-fn an_edit_of_a_deleted_message_isnt_back(cx: &mut TestAppContext) {
-    let mut o = watching(cx, 1200.0);
-    let said = you_said(&mut o, &["First", "Second"]);
-    let [first, second] = [0, 1].map(|i| said[i].id).map(|id| row(&mut o, id));
-    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
-    edit(&mut o, ComposeTarget::Channel, &second, "A better word");
+/// Someone deletes `sent`, and this device is told.
+fn deleted(o: &mut Opened<'_>, sent: &MessageDto) {
     let gone = MessageDto {
         deleted: true,
         body: String::new(),
         rev: 1,
-        ..said[1].clone()
+        ..sent.clone()
     };
-    leave_and_return(&mut o, |o, _| {
-        let kept = o.cache.apply_messages(vec![gone]);
-        o.rt.block_on(kept).expect("kept");
-    });
-    assert_eq!(edited(&mut o).as_deref(), Some("Firstly"), "the other is");
-    let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
-    let toast = toast.expect("said");
-    assert!(
-        toast.contains("deleted") && toast.contains("A better word"),
-        "{toast}"
-    );
-    // It's said once.
-    leave_and_return(&mut o, |o, _| {
-        o.shell(|s, _, cx| s.show_toast("Nothing", None, cx));
-    });
-    let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
-    assert_eq!(toast.as_deref(), Some("Nothing"));
+    let kept = o.cache.apply_messages(vec![gone]);
+    o.rt.block_on(kept).expect("kept");
+    let channel_id = sent.channel_id;
+    let came = match sent.thread_root {
+        Some(root) => ClientEvent::ThreadChanged { channel_id, root },
+        None => ClientEvent::MessagesChanged { channel_id },
+    };
+    o.shell(|s, _, cx| s.on_event(Some(came), cx));
+    o.cx.run_until_parked();
 }
 
-/// Someone deletes a message while you're writing in its edit: that's said at once, and what
-/// you type on goes nowhere, not into the message box nor to the messages, whose keys pin and
-/// delete.
+/// What's said of an edit whose message was deleted.
+fn note(o: &mut Opened<'_>) -> Option<String> {
+    let tree = tree(o.cx);
+    let said = tree.with_role("Status").into_iter();
+    said.filter_map(|n| n.label.clone())
+        .find(|l| l.contains("deleted"))
+}
+
+/// What's written in `target`'s message box.
+fn written(o: &mut Opened<'_>, target: ComposeTarget) -> String {
+    o.shell(|s, _, cx| {
+        let composer = s.composer(target).expect("open");
+        composer.input.read(cx).text().to_owned()
+    })
+}
+
+fn on_the_window(o: &mut Opened<'_>) -> bool {
+    o.shell(|s, window, _| s.focus.is_focused(window))
+}
+
+fn copied(o: &mut Opened<'_>) -> Option<String> {
+    let clip = o.cx.update(|_, cx| cx.read_from_clipboard());
+    clip.and_then(|c| c.text())
+}
+
+/// The keys go on with Tab until they're on `label`.
+fn tab_to(o: &mut Opened<'_>, label: &str) {
+    for _ in 0..80 {
+        o.press("tab");
+        let tree = tree(o.cx);
+        let mut on = (tree.nodes.iter()).filter(|n| Some(&n.key) == tree.focus.as_ref());
+        if on.any(|n| n.label.as_deref() == Some(label)) {
+            return;
+        }
+    }
+    panic!("Tab never gets to {label}");
+}
+
+/// Longer than any note shows.
+fn long() -> String {
+    let lines: Vec<_> = (0..60).map(|n| format!("Line {n} of many")).collect();
+    lines.join("\n")
+}
+
+/// Someone deletes the message while you're writing in its edit: all you wrote is in the
+/// message box, which was empty. What you type on goes nowhere, not into the box, where Enter
+/// would send it to everybody, nor to the messages, whose keys pin and delete.
 #[gpui::test]
 fn an_edit_goes_at_once_with_its_message(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
     o.bring_to_front();
-    let [lounge, _] = rooms(&mut o);
     let said = you_said(&mut o, &["First", "Second", "Third"]);
-    let deleted = |o: &mut Opened<'_>, sent: &MessageDto| {
-        let gone = MessageDto {
-            deleted: true,
-            body: String::new(),
-            rev: 1,
-            ..sent.clone()
-        };
-        let kept = o.cache.apply_messages(vec![gone]);
-        o.rt.block_on(kept).expect("kept");
-        o.shell(|s, _, cx| {
-            s.show_toast("Nothing", None, cx);
-            let came = ClientEvent::MessagesChanged { channel_id: lounge };
-            s.on_event(Some(came), cx);
-        });
-        let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
-        toast.expect("said")
-    };
     let second = row(&mut o, said[1].id);
-    edit(&mut o, ComposeTarget::Channel, &second, "A better");
+    edit(&mut o, ComposeTarget::Channel, &second, &long());
     // Another's going is nothing to you.
-    assert_eq!(deleted(&mut o, &said[0]), "Nothing");
-    assert_eq!(edited(&mut o).as_deref(), Some("A better"));
-    o.cx.simulate_input(" word");
-    let toast = deleted(&mut o, &said[1]);
+    deleted(&mut o, &said[0]);
+    assert_eq!((edited(&mut o), note(&mut o)), (Some(long()), None));
+    deleted(&mut o, &said[1]);
     assert_eq!(edited(&mut o), None);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), long());
+    let says = note(&mut o).expect("said");
     assert!(
-        toast.contains("deleted") && toast.contains("A better word"),
-        "{toast}"
+        says.contains("in the message box") && says.contains("not sent"),
+        "{says}"
     );
-    let on_the_window = o.shell(|s, window, _| s.focus.is_focused(window));
-    assert!(on_the_window, "the keys are on nothing that takes letters");
-    o.cx.simulate_input("p");
-    let written = o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned());
-    assert_eq!(written, "");
-    // Nothing changed, nothing lost: it only goes.
-    let third = row(&mut o, said[2].id);
-    edit(&mut o, ComposeTarget::Channel, &third, "Third");
-    assert_eq!(deleted(&mut o, &said[2]), "Nothing");
-    assert_eq!(edited(&mut o), None);
+    assert!(on_the_window(&mut o), "on nothing that takes letters");
+    o.cx.simulate_input("p s");
+    o.press("enter");
+    o.press("backspace");
+    assert_eq!(
+        written(&mut o, ComposeTarget::Channel),
+        long(),
+        "not sent, nor added to"
+    );
+    assert!(o.shell(|s, _, _| s.confirming.is_none()));
+    assert_eq!(copied(&mut o), None);
 }
 
-/// The same for a reply, which its thread tells of.
+/// Nothing changed, nothing lost: it only goes.
+#[gpui::test]
+fn an_unchanged_edit_goes_without_a_word(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = you_said(&mut o, &["First"]);
+    let first = row(&mut o, said[0].id);
+    edit(&mut o, ComposeTarget::Channel, &first, "First");
+    deleted(&mut o, &said[0]);
+    assert_eq!((edited(&mut o), note(&mut o)), (None, None));
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "");
+}
+
+/// You're back in the message box, about to write: the text comes in, and the keys leave.
+#[gpui::test]
+fn an_enter_in_the_empty_box_doesnt_send_what_an_edit_had(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let said = you_said(&mut o, &["First"]);
+    let first = row(&mut o, said[0].id);
+    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    deleted(&mut o, &said[0]);
+    o.press("enter");
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "Firstly");
+    assert!(on_the_window(&mut o));
+}
+
+/// The GIFs or a dialog opened from the edit give the keys to the message box as they close.
+#[gpui::test]
+fn nor_does_one_after_what_was_open_over_it(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let said = you_said(&mut o, &["First"]);
+    let first = row(&mut o, said[0].id);
+    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+    o.shell(|s, window, cx| {
+        s.fixture = false;
+        s.open_emoji_picker(EmojiTarget::Edit, window, cx);
+        s.fixture = true;
+    });
+    o.cx.run_until_parked();
+    assert!(o.shell(|s, _, _| s.has_modal()));
+    deleted(&mut o, &said[0]);
+    assert!(o.shell(|s, _, _| s.has_modal()), "it's not pulled away");
+    o.press("escape");
+    assert!(!o.shell(|s, _, _| s.has_modal()));
+    o.press("enter");
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "Firstly");
+    assert!(on_the_window(&mut o));
+}
+
+/// Something is in the message box already: that stays as it is, and the note has all you
+/// wrote to copy until you answer it.
+#[gpui::test]
+fn beside_a_draft_what_an_edit_had_is_there_to_copy(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let said = you_said(&mut o, &["First", "Second"]);
+    let [first, second] = [0, 1].map(|i| said[i].id).map(|id| row(&mut o, id));
+    o.shell(|s, window, cx| s.focus_composer(window, cx));
+    o.cx.simulate_input("A draft");
+    edit(&mut o, ComposeTarget::Channel, &first, &long());
+    deleted(&mut o, &said[0]);
+    let says = note(&mut o).expect("said");
+    assert!(says.contains("Line 0 of many"), "{says}");
+    assert!(on_the_window(&mut o));
+    // A toast has gone by then, and no other takes its place.
+    o.cx.executor().advance_clock(Duration::from_secs(600));
+    o.shell(|s, _, cx| s.show_toast("Nothing", None, cx));
+    assert_eq!(note(&mut o), Some(says));
+    assert_eq!(copied(&mut o), None, "not unasked");
+    // Another one's text comes to it.
+    edit(&mut o, ComposeTarget::Channel, &second, "Secondly");
+    deleted(&mut o, &said[1]);
+    tab_to(&mut o, "Copy");
+    o.press("enter");
+    assert_eq!(copied(&mut o), Some(format!("{}\n\nSecondly", long())));
+    assert_eq!(note(&mut o), None);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "A draft");
+}
+
+/// It can be closed too, and a reply about to be written isn't an empty box.
+#[gpui::test]
+fn a_reply_isnt_given_what_an_edit_had(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let said = you_said(&mut o, &["First"]);
+    let first = row(&mut o, said[0].id);
+    o.shell(|s, window, cx| {
+        let ann = anns(s);
+        s.start_reply(ComposeTarget::Channel, &ann, window, cx);
+    });
+    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+    deleted(&mut o, &said[0]);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "");
+    assert!(note(&mut o).is_some_and(|n| n.contains("Firstly")));
+    tab_to(&mut o, "Close");
+    o.press("enter");
+    assert_eq!((note(&mut o), copied(&mut o)), (None, None));
+}
+
+/// Where you may not write there's no message box to put it in.
+#[gpui::test]
+fn timed_out_what_an_edit_had_is_there_to_copy(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let said = you_said(&mut o, &["First"]);
+    let first = row(&mut o, said[0].id);
+    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+    o.shell(|s, _, _| {
+        let (home, here) = (s.workspaces[0].id, s.channel.expect("open"));
+        s.client.pretend_timed_out(home, here);
+    });
+    deleted(&mut o, &said[0]);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "");
+    tab_to(&mut o, "Copy");
+    o.press("enter");
+    assert_eq!(copied(&mut o).as_deref(), Some("Firstly"));
+}
+
+/// A GIF and files can't be put anywhere: that they're gone is said in words.
+#[gpui::test]
+fn the_gif_and_files_of_an_edit_are_said_to_be_gone(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let said = you_said(&mut o, &["First", "Second"]);
+    let [first, second] = [0, 1].map(|i| said[i].id).map(|id| row(&mut o, id));
+    edit(&mut o, ComposeTarget::Channel, &first, "First");
+    o.shell(|s, _, _| {
+        let edit = s.editing.as_mut().expect("editing");
+        edit.gif.replace(gif("wave"), None);
+        edit.removed.push(AttachmentId::new());
+    });
+    deleted(&mut o, &said[0]);
+    let says = note(&mut o).expect("said");
+    assert!(says.contains("the GIF you picked and its files"), "{says}");
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "");
+    // With words changed too, both are said.
+    edit(&mut o, ComposeTarget::Channel, &second, "Secondly");
+    o.shell(|s, _, _| {
+        let edit = s.editing.as_mut().expect("editing");
+        edit.gif.replace(gif("wave"), None);
+    });
+    deleted(&mut o, &said[1]);
+    let says = note(&mut o).expect("said");
+    assert!(
+        says.contains("in the message box") && says.contains("the GIF you picked"),
+        "{says}"
+    );
+}
+
+/// The keys are on one of the edit's buttons: that's the edit as much as its text.
+#[gpui::test]
+fn the_keys_on_an_edits_buttons_go_with_it_too(cx: &mut TestAppContext) {
+    let buttons = [
+        "Add or swap the GIF",
+        "Emoji",
+        "cancel",
+        "save",
+        "Swap GIF",
+        "Remove GIF",
+    ];
+    for button in buttons {
+        let mut o = watching(cx, 1200.0);
+        o.bring_to_front();
+        let said = you_said(&mut o, &["First"]);
+        let first = row(&mut o, said[0].id);
+        edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+        o.shell(|s, _, cx| {
+            let edit = s.editing.as_mut().expect("editing");
+            edit.gif.replace(gif("wave"), None);
+            cx.notify();
+        });
+        tab_to(&mut o, button);
+        deleted(&mut o, &said[0]);
+        assert!(on_the_window(&mut o), "{button}");
+        o.press("enter");
+        assert_eq!(
+            written(&mut o, ComposeTarget::Channel),
+            "Firstly",
+            "{button}"
+        );
+    }
+}
+
+/// A button of the edit that's gone once it's pressed leaves the keys in the edit, not on the
+/// messages.
+#[gpui::test]
+fn a_button_that_goes_gives_the_keys_to_its_edit(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let said = you_said(&mut o, &["First"]);
+    let first = row(&mut o, said[0].id);
+    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+    o.shell(|s, _, cx| {
+        let edit = s.editing.as_mut().expect("editing");
+        edit.gif.replace(gif("wave"), None);
+        cx.notify();
+    });
+    tab_to(&mut o, "Remove GIF");
+    o.press("enter");
+    o.cx.run_until_parked();
+    o.cx.simulate_input("p");
+    assert_eq!(edited(&mut o).as_deref(), Some("Firstlyp"));
+}
+
+/// The same for a reply, which its thread tells of: it's in the thread's box.
 #[gpui::test]
 fn an_edit_of_a_reply_goes_at_once_with_it(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
     let [lounge, _] = rooms(&mut o);
     let reply = your_reply(&mut o);
-    edit(&mut o, ComposeTarget::Thread, &reply, "Which branch");
-    let root = reply.thread_root.expect("a reply");
-    let gone = MessageDto {
+    let sent = MessageDto {
         id: reply.id.expect("sent"),
-        deleted: true,
-        rev: 1,
-        thread_root: Some(root),
+        thread_root: reply.thread_root,
         thread_seq: Some(seq(1)),
         seq: None,
-        ..message(lounge, 2, &person("You"), "")
+        ..message(lounge, 2, &person("You"), "Which one")
     };
-    let kept = o.cache.apply_messages(vec![gone]);
-    o.rt.block_on(kept).expect("kept");
-    let changed = ClientEvent::ThreadChanged {
-        channel_id: lounge,
-        root,
-    };
-    o.shell(|s, _, cx| s.on_event(Some(changed), cx));
+    // `your_reply` wrote "Yes" there.
+    let thread = |o: &mut Opened<'_>| written(o, ComposeTarget::Thread);
+    assert_eq!(thread(&mut o), "Yes");
+    o.shell(|s, _, cx| {
+        let input = s.composer(ComposeTarget::Thread).expect("open");
+        (input.input.clone()).update(cx, |input, cx| input.set_text("", cx));
+    });
+    o.cx.run_until_parked();
+    edit(&mut o, ComposeTarget::Thread, &reply, "Which branch");
+    deleted(&mut o, &sent);
     assert_eq!(edited(&mut o), None);
-    let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
-    assert!(toast.is_some_and(|t| t.contains("Which branch")));
+    assert!(note(&mut o).is_some_and(|n| n.contains("in the thread's message box")));
+    o.press("enter");
+    assert_eq!(thread(&mut o), "Which branch");
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "");
+    assert!(on_the_window(&mut o));
+}
+
+/// Its message went while you were elsewhere: the edit isn't back, and what you had written is
+/// in the message box, where no Enter sends it before you go there yourself.
+#[gpui::test]
+fn an_edit_of_a_deleted_message_isnt_back(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
+    let [lounge, general] = rooms(&mut o);
+    let said = you_said(&mut o, &["First", "Second"]);
+    let [first, second] = [0, 1].map(|i| said[i].id).map(|id| row(&mut o, id));
+    let back = |o: &mut Opened<'_>| {
+        o.shell(|s, window, cx| {
+            s.select_channel(lounge, cx);
+            s.focus_composer(window, cx);
+        });
+        o.cx.run_until_parked();
+    };
+    edit(&mut o, ComposeTarget::Channel, &first, "Firstly");
+    edit(&mut o, ComposeTarget::Channel, &second, &long());
+    o.shell(|s, _, cx| s.select_channel(general, cx));
+    deleted(&mut o, &said[1]);
+    assert_eq!(note(&mut o), None, "not before you're back");
+    back(&mut o);
+    assert_eq!(edited(&mut o).as_deref(), Some("Firstly"), "the other is");
+    assert!(note(&mut o).is_some_and(|n| n.contains("in the message box")));
+    o.press("enter");
+    assert_eq!(written(&mut o, ComposeTarget::Channel), long());
+    // It's said once, and kept as any draft is.
+    o.shell(|s, _, cx| {
+        s.show_toast("Nothing", None, cx);
+        s.select_channel(general, cx);
+    });
+    assert_eq!(written(&mut o, ComposeTarget::Channel), "");
+    back(&mut o);
+    assert_eq!(note(&mut o), None);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), long());
+    assert!(has_keys(&mut o, ComposeTarget::Channel), "as ever");
+    // The other's has no room there now.
+    o.shell(|s, _, cx| s.select_channel(general, cx));
+    deleted(&mut o, &said[0]);
+    back(&mut o);
+    assert_eq!(written(&mut o, ComposeTarget::Channel), long());
+    assert!(note(&mut o).is_some_and(|n| n.contains("Firstly")));
+    assert!(has_keys(&mut o, ComposeTarget::Channel));
 }

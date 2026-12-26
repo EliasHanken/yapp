@@ -84,6 +84,7 @@ mod drafts;
 pub mod drawing_bench;
 mod dropdown;
 mod edit_gif;
+mod edit_lost;
 mod editing;
 mod effects_picker;
 mod emoji_picker;

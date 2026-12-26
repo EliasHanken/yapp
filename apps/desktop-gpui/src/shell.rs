@@ -354,8 +354,10 @@ pub struct Shell {
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
-    /// The box of an edit that went with its message, until the next draw.
-    pub(crate) edit_gone: Option<FocusHandle>,
+    /// Where the keys may be as an edit goes with its message.
+    pub(crate) keys_of_lost: crate::edit_lost::KeysOfLost,
+    /// What such edits had that found no room in the message box, to copy.
+    pub(crate) lost_edits: Option<crate::edit_lost::LostEdits>,
     /// Edits with changes, left with the chat or thread they're in.
     pub(crate) edits_left: Vec<Editing>,
     /// The selection bar was drawn: text was selected in a message input.
@@ -772,7 +774,8 @@ impl Shell {
             followed,
             pinned: None,
             editing: None,
-            edit_gone: None,
+            keys_of_lost: Default::default(),
+            lost_edits: None,
             edits_left: Vec::new(),
             selection_bar: false,
             trusted_hosts: Default::default(),
@@ -3957,6 +3960,7 @@ impl Render for Shell {
             .children(self.render_profile_card(cx))
             .children(self.render_person_menu(MenuPlace::Window, cx))
             .children(self.render_toast(cx))
+            .children(self.render_lost_edits(cx))
             .children(self.render_selection_bar(window, cx));
         let confirm = self.render_confirm(cx);
         // Above the app, under a dialog opened over it (Settings, a question).

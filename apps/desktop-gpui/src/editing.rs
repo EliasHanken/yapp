@@ -8,17 +8,18 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Role, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::cache::{MessageView, Timeline};
 use yapp_domain::{AttachmentId, ChannelId, MessageBody, MessageId};
 use yapp_protocol::http::GifChange;
 
-use crate::channel_gone::UNSENT_SHOWN_FOR;
 use crate::composer::ComposeTarget;
 use crate::confirm::Confirmation;
+use crate::edit_lost::LostEdits;
 use crate::emoji_picker::EmojiTarget;
 use crate::errors;
 use crate::icons::Icon;
@@ -29,7 +30,6 @@ use crate::theme::Theme;
 use crate::ui::focus::reachable;
 use crate::ui::icon_button::icon_button;
 use crate::ui::problem::problem;
-use crate::unsent::excerpt;
 
 /// A message being edited in place.
 pub struct Editing {
@@ -57,6 +57,8 @@ pub struct Editing {
     /// Whether any of the box was in view when the messages round it were drawn last (it may
     /// be scrolled away): in the chat, and in the thread, as a reply can be in both.
     seen: Rc<[Cell<bool>; 2]>,
+    /// Round all its parts, its text, buttons, GIF and files: in the chat, and in the thread.
+    pub(crate) around: [FocusHandle; 2],
     _subs: [Subscription; 4],
 }
 
@@ -145,6 +147,7 @@ impl Shell {
             saving: false,
             typing_here: true,
             seen: Rc::default(),
+            around: [cx.focus_handle(), cx.focus_handle()],
             _subs: subs,
         });
         cx.notify();
@@ -203,23 +206,20 @@ impl Shell {
         }
     }
 
-    /// The edits left in `place` whose messages were deleted meanwhile go, saying what you
-    /// had written.
+    /// The edits left in `place`, which is open, whose messages were deleted meanwhile go, and
+    /// what you had written in them is kept for you (`edit_lost.rs`).
     fn drop_edits_of_deleted(&mut self, place: Timeline, cx: &mut Context<Self>) {
         let there = self.edits_left.iter().filter(|e| e.place == place);
         let there: Vec<MessageId> = there.map(|e| e.message).collect();
         let deleted = self.client.deleted_among(&there).unwrap_or_default();
         let gone = (self.edits_left).extract_if(.., |e| deleted.contains(&e.message));
-        let wrote = gone.filter_map(|e| {
-            let text = e.input.read(cx).text();
-            (*text != e.was && !text.trim().is_empty()).then(|| excerpt(text))
-        });
-        let wrote = wrote.collect::<Vec<_>>().join("”, “");
-        if !wrote.is_empty() {
-            let line =
-                format!("The message you were editing was deleted. You had written: “{wrote}”");
-            self.show_toast_for(line, None, Some(UNSENT_SHOWN_FOR), cx);
+        let mut lost = LostEdits::default();
+        for edit in gone {
+            let text = edit.input.read(cx).text();
+            let wrote = (*text != edit.was && !text.trim().is_empty()).then_some(text);
+            lost.add(wrote, &edit);
         }
+        self.tell_of_lost_edits(place, lost, cx);
     }
 
     /// Whether Escape may throw the edit away: nothing in it is lost, or you see it.
@@ -248,7 +248,7 @@ impl Shell {
     }
 
     /// Something changed in `channel`, or anywhere: the edit you have open there goes with
-    /// its message if that was deleted, saying what you had written.
+    /// its message if that was deleted, keeping what you had written for you.
     pub(crate) fn mind_edit_of_deleted(
         &mut self,
         channel: Option<ChannelId>,
@@ -261,23 +261,11 @@ impl Shell {
         let deleted = self.client.deleted_among(&[edit.message]);
         if deleted.is_ok_and(|deleted| !deleted.is_empty()) {
             let place = edit.place;
-            self.edit_gone = Some(edit.input.focus_handle(cx));
+            let [chat, thread] = edit.around.clone();
+            self.mind_keys_of(vec![edit.input.focus_handle(cx), chat, thread]);
             self.leave_edit(cx);
             self.drop_edits_of_deleted(place, cx);
             cx.notify();
-        }
-    }
-
-    /// Before drawing: the keys of an edit that went with its message are the window's, as
-    /// you may be typing still. The message box would send that, and on the messages the
-    /// letters pin and delete.
-    pub(crate) fn settle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .edit_gone
-            .take()
-            .is_some_and(|keys| keys.is_focused(window))
-        {
-            window.focus(&self.focus, cx);
         }
     }
 

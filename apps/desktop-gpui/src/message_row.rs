@@ -124,6 +124,9 @@ impl Shell {
             (false, true) => Some(self.render_attachments_editing(&row.attachments, cx)),
             (false, false) => Some(self.render_attachments(&row, pane, cx).into_any_element()),
         };
+        let edit_around = (self.editing.as_ref())
+            .filter(|_| being_edited)
+            .map(|e| e.around[pane as usize].clone());
         let edit_box = being_edited.then(|| self.render_edit_box(pane, cx));
         let gif = match (being_edited, &row.gif, collapsed) {
             (true, _, _) => Some(self.render_edit_gif(row.local_id, cx)),
@@ -338,9 +341,20 @@ impl Shell {
                                 d.child(forwarded_line(f, &t))
                             })
                             .child(text)
-                            .children(edit_box)
-                            .children(gif)
-                            .children(attachments)
+                            .map(|d| match edit_around {
+                                // What's round the edit takes no press: its parts keep
+                                // those.
+                                Some(around) => d.child(
+                                    div()
+                                        .track_focus(&around)
+                                        .flex()
+                                        .flex_col()
+                                        .children(edit_box)
+                                        .children(gif)
+                                        .children(attachments),
+                                ),
+                                None => d.children(gif).children(attachments),
+                            })
                             .children(components)
                             .children(answers)
                             .children(poll)
