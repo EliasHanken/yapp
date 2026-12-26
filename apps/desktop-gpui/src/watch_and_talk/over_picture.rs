@@ -48,8 +48,9 @@ pub(crate) struct OverPicture {
     rested: u8,
     /// Someone looks, every [`LOOK`].
     watched: bool,
-    /// A screen reader is used: it can't bring what it doesn't know of.
-    always: bool,
+    /// Something reads the window aloud, or steers it: it finds the bar whether it's seen or
+    /// not, as it can't bring what it doesn't know of.
+    read: bool,
 }
 
 impl OverPicture {
@@ -63,12 +64,14 @@ impl OverPicture {
             pointed_at: false,
             rested: 0,
             watched: false,
-            always: false,
+            read: false,
         }
     }
 
-    fn bar_shows(&self) -> bool {
-        self.shown || self.always
+    /// Whether the bar is seen.
+    #[cfg(test)]
+    pub(super) fn bar_shows(&self) -> bool {
+        self.shown
     }
 
     /// Whether the keys are in the bar or the buttons.
@@ -97,7 +100,7 @@ impl Shell {
     /// Before each draw: whether the keys are in what lies on a picture.
     pub(crate) fn settle_over_picture(&mut self, window: &Window, cx: &mut Context<Self>) {
         let over = &mut self.over_picture;
-        over.always = window.is_a11y_active();
+        over.read = window.is_a11y_active();
         let around = [&over.bar, &over.buttons];
         let inside = around.iter().any(|keys| keys.contains_focused(window, cx));
         // As it was in the last frame: what goes in this one had them until now.
@@ -148,7 +151,7 @@ impl Shell {
     /// Tab over a picture alone whose bar has gone: it's back, with the keys on its first
     /// button. Whether it did that.
     pub(crate) fn tab_brings_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.picture_alone() || self.over_picture.bar_shows() {
+        if !self.picture_alone() || self.over_picture.shown {
             return false;
         }
         self.bring_bar(cx);
@@ -158,7 +161,7 @@ impl Shell {
 
     /// On a picture alone in the window.
     pub(super) fn render_on_picture_alone(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let bar = self.over_picture.bar_shows();
+        let bar = self.over_picture.shown || self.over_picture.read;
         let bar = bar.then(|| self.render_bar_alone(cx));
         [self.render_corner()].into_iter().chain(bar).collect()
     }
@@ -211,7 +214,10 @@ impl Shell {
             .track_focus(&self.over_picture.bar)
             .map(keeps_focus)
             .occlude()
-            .on_hover(cx.listener(|this, on: &bool, _, _| {
+            .when(!self.over_picture.shown, |d| d.opacity(0.0))
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                // Seen before it can be pressed, wherever the pointer comes in.
+                this.stirred(true, cx);
                 this.over_picture.pointed_at = *on;
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

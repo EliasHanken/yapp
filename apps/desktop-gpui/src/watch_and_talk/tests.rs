@@ -240,6 +240,22 @@ fn tab_brings_the_bar_and_goes_through_it(cx: &mut TestAppContext) {
     assert_eq!(typed, "Back", "the message box had them before");
 }
 
+/// A screen reader can't bring what it doesn't find; for the eye the bar still goes.
+#[gpui::test]
+fn a_screen_reader_finds_the_bar_also_while_it_isnt_seen(cx: &mut TestAppContext) {
+    let (mut o, _asked) = alone_and_sharing(cx);
+    let _ = a11y_tree::tree(o.cx);
+    rests(&mut o, 5);
+    assert!(!o.shell(|s, _, _| s.over_picture.bar_shows()));
+    let tree = a11y_tree::tree(o.cx);
+    for button in ["Stop all", "Show everything"] {
+        assert!(tree.has("Button", button), "{button}");
+    }
+    let bar = o.cx.debug_bounds(BAR).expect("there, unseen");
+    points_at(&mut o, bar.center());
+    assert!(o.shell(|s, _, _| s.over_picture.bar_shows()), "seen first");
+}
+
 /// In one order, so each is where it was in the last call.
 #[gpui::test]
 fn the_bar_has_its_buttons_in_one_order(cx: &mut TestAppContext) {
