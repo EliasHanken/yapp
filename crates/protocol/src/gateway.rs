@@ -212,6 +212,10 @@ pub enum ServerFrame {
         channel_id: ChannelId,
         pings: Vec<crate::ping::VoicePingDto>,
     },
+    /// Who watches a shared screen in your call, who shares only sound there and who
+    /// listens (`voice.company.v1`, see [`crate::company`]).
+    #[serde(rename = "voice.company")]
+    VoiceCompany(crate::company::VoiceCompanyDto),
     /// Someone in your call, maybe you, played one of its workspace's sounds
     /// (`soundboard.v1`, see [`crate::soundboard`]): play your copy now, as your person
     /// wants to hear it. Only to the device in the call, never again later, and never
@@ -603,6 +607,7 @@ const KNOWN_SERVER_FRAMES: &[&str] = &[
     "voice.left",
     "voice.seat",
     "voice.pings",
+    "voice.company",
     "voice.moved",
     "voice.disconnected",
     "voice.rights",

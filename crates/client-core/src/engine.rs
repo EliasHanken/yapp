@@ -1296,6 +1296,8 @@ async fn handle_frame(sh: &Arc<Shared>, frame: ServerFrame, attempt: &mut u32) -
             crate::voice::learn_unknown(sh, watchers.iter().copied());
             crate::call::terminals::listed(sh, id, watchers, fresh);
         }
+        // Not shown yet.
+        ServerFrame::VoiceCompany(_) => {}
         ServerFrame::TerminalUnwatched { id, .. } => crate::call::terminals::unwatched(sh, id),
     }
     None

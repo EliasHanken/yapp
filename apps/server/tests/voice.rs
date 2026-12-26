@@ -495,7 +495,7 @@ async fn of_two_joins_the_one_asked_for_later_counts(pool: PgPool) {
         lands(den, asks()).unwrap();
         let (older, newer) = (asks(), asks());
         if in_order {
-            assert_eq!(lands(lounge, older), Ok(()));
+            assert_eq!(lands(lounge, older.clone()), Ok(()));
         }
         assert_eq!(lands(studio, newer), Ok(()), "in order: {in_order}");
         assert_eq!(lands(lounge, older), Err(JoinRefused::Overtaken));

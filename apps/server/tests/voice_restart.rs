@@ -1427,3 +1427,34 @@ async fn whoever_had_no_connection_as_the_other_came_back_is_offered_it_then(poo
     assert_eq!(hers, Some(DirectOffer::StillOffered));
     assert_eq!(told_of_direct(&mut bob_ws).await, OFFERED);
 }
+
+/// The program's sound someone shares goes on through the restart, as what it was; who
+/// watched and listened says so again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sound_that_went_on_keeps_its_name_and_its_time(pool: PgPool) {
+    let night = Night::new(pool).await;
+    let room = night.room("public").await;
+    let _bob = night.sits(&night.bob, room).await;
+    let began = OffsetDateTime::now_utc() - Duration::from_secs(600);
+    let ahead = OffsetDateTime::now_utc() + Duration::from_secs(600);
+    let mut night = night;
+    let said = |from: &str, since: OffsetDateTime| json!({ "only_sound": { "from": from, "since": since.format(&Rfc3339).unwrap() } });
+    for (meanwhile, sound, name) in [
+        ("SELECT 1", said("Music", began), Some(Some("Music"))),
+        ("SELECT 1", said("Mu\nsic", ahead), Some(None)),
+        (MUTED, said("Music", began), Some(Some("Music"))),
+        (TIMED_OUT, said("Music", began), None),
+    ] {
+        night = night.restarts(LONG, &[meanwhile]).await;
+        let _ws = night.c.gateway_with(&night.bob, APP).await;
+        let back = night.reclaim(&night.bob, room, sound).await;
+        assert_eq!(back.status(), StatusCode::OK);
+        let now = night.c.srv.state().hub.voice_company(room).sounds;
+        let shared = now.first().map(|s| s.from.as_deref());
+        assert_eq!(shared, name, "{meanwhile}");
+        assert!(now.iter().all(|s| s.since <= OffsetDateTime::now_utc()));
+        if name == Some(Some("Music")) {
+            assert_eq!(now[0].since, began);
+        }
+    }
+}

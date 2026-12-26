@@ -226,6 +226,7 @@ async fn ask_back(sh: Arc<Shared>, channel: ChannelId, connection: u64) {
             self_mute: ticket.telling.sent.self_mute,
             self_deaf: ticket.telling.sent.self_deaf,
             sharing: sh.calls.share_going_on(),
+            only_sound: None,
         };
         let offers = sh.calls.direct_offers();
         match sh.api.reclaim_voice(channel, &req).await {

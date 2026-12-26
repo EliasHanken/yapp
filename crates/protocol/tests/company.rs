@@ -1,0 +1,109 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Who watches a shared screen in a call, who shares only sound and who listens
+//! (`voice.company.v1`, `voice.listen.v1`): how it's written, and what older apps and
+//! servers make of it. Regenerate the golden files with
+//! `UPDATE_GOLDEN=1 cargo test -p yapp-protocol`, then review the diff.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use time::macros::datetime;
+use uuid::Uuid;
+use yapp_domain::{ChannelId, UserId};
+use yapp_protocol::company::{
+    ListenRequest, OnlySoundDto, OnlySoundGoingOn, OnlySoundRequest, VoiceCompanyDto,
+    WatchedShareDto,
+};
+use yapp_protocol::gateway::ServerFrame;
+use yapp_protocol::http::ReclaimVoiceRequest;
+use yapp_protocol::version::{FEATURES, VOICE_COMPANY, VOICE_LISTEN, app_features};
+
+fn uid(n: u128) -> Uuid {
+    Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000 | n)
+}
+
+fn user(n: u128) -> UserId {
+    UserId::from_uuid(uid(n))
+}
+
+fn room() -> ChannelId {
+    ChannelId::from_uuid(uid(3))
+}
+
+fn check<T: Serialize>(name: &str, value: &T) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.json"));
+    let actual = serde_json::to_value(value).unwrap();
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing golden {name}"));
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, expected, "golden mismatch for {name}");
+}
+
+fn company() -> VoiceCompanyDto {
+    VoiceCompanyDto {
+        channel_id: room(),
+        shares: vec![WatchedShareDto {
+            user_id: user(1),
+            watchers: vec![user(2), user(6)],
+        }],
+        sounds: vec![OnlySoundDto {
+            user_id: user(6),
+            from: Some("Music".into()),
+            since: datetime!(2026-12-26 20:00:00 UTC),
+            listeners: vec![user(1)],
+        }],
+        silent: vec![user(7)],
+    }
+}
+
+#[test]
+fn company_types() {
+    check("frame_voice_company", &ServerFrame::VoiceCompany(company()));
+    let none = VoiceCompanyDto::none(room());
+    check("frame_voice_company_none", &ServerFrame::VoiceCompany(none));
+    let from = Some("Music".to_owned());
+    check(
+        "only_sound_request",
+        &OnlySoundRequest { from: from.clone() },
+    );
+    check("only_sound_request_unnamed", &OnlySoundRequest::default());
+    check("listen_request", &ListenRequest { user_id: user(6) });
+    let since = datetime!(2026-12-26 20:00:00 UTC);
+    let going_on = ReclaimVoiceRequest {
+        only_sound: Some(OnlySoundGoingOn { from, since }),
+        ..ReclaimVoiceRequest::default()
+    };
+    check("reclaim_voice_request_only_sound", &going_on);
+}
+
+#[test]
+fn an_app_names_only_what_it_does() {
+    assert_eq!(VOICE_COMPANY, "voice.company.v1");
+    assert_eq!(VOICE_LISTEN, "voice.listen.v1");
+    assert!(FEATURES.contains(&VOICE_COMPANY) && FEATURES.contains(&VOICE_LISTEN));
+    let app = app_features();
+    assert!(app.contains(&VOICE_COMPANY));
+    assert!(!app.contains(&VOICE_LISTEN), "it can't listen yet");
+}
+
+#[test]
+fn an_older_app_taking_its_seat_back_shares_no_sound() {
+    let old = json!({ "self_mute": true });
+    let read: ReclaimVoiceRequest = serde_json::from_value(old).unwrap();
+    assert_eq!(read.only_sound, None);
+}
+
+#[test]
+fn what_a_newer_server_adds_is_ignored() {
+    let mut text = serde_json::to_value(ServerFrame::VoiceCompany(company())).unwrap();
+    text["d"]["dancing"] = json!([user(1)]);
+    text["d"]["shares"][0]["since"] = json!("later");
+    let read = ServerFrame::decode(&text.to_string()).unwrap();
+    assert_eq!(read, Some(ServerFrame::VoiceCompany(company())));
+}

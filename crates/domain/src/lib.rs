@@ -113,10 +113,11 @@ pub use template::{Template, TemplateChannel, WorkspaceTemplate};
 pub use text::{
     Bio, BioError, BodyError, ChannelName, ChannelNameError, DisplayName, DisplayNameError,
     MAX_BIO_CHARS, MAX_BIO_LINES, MAX_BODY_BYTES, MAX_BODY_CHARS, MAX_CHANNEL_NAME_CHARS,
-    MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_ROLE_NAME_CHARS, MAX_WORKSPACE_NAME_CHARS,
-    MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError, RoleName, RoleNameError, Username,
-    UsernameError, WorkspaceName, WorkspaceNameError, has_hidden_characters,
-    with_hidden_characters_written_out, without_hidden_characters,
+    MAX_DISPLAY_NAME_CHARS, MAX_PASSWORD_CHARS, MAX_PROGRAM_NAME_CHARS, MAX_ROLE_NAME_CHARS,
+    MAX_WORKSPACE_NAME_CHARS, MIN_PASSWORD_CHARS, MessageBody, NewPassword, PasswordError,
+    ProgramName, ProgramNameError, RoleName, RoleNameError, Username, UsernameError, WorkspaceName,
+    WorkspaceNameError, has_hidden_characters, with_hidden_characters_written_out,
+    without_hidden_characters,
 };
 pub use tone::Tone;
 pub use welcome::{

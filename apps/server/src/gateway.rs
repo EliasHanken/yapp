@@ -194,6 +194,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
     let wants_voice_host = features.iter().any(|f| f == version::VOICE_HOST);
     let wants_soundboard = features.iter().any(|f| f == version::SOUNDBOARD);
     let wants_terminals = features.iter().any(|f| f == version::TERMINAL);
+    let wants_company = features.iter().any(|f| f == version::VOICE_COMPANY);
     let wants_asides = features.iter().any(|f| f == version::VOICE_ASIDE);
     let wants_passkeys = features.iter().any(|f| f == version::PASSKEYS);
     let wants_events = features.iter().any(|f| f == version::EVENTS);
@@ -246,6 +247,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
         wants_voice_host,
         wants_soundboard,
         wants_terminals,
+        wants_company,
         wants_asides,
         wants_passkeys,
         wants_events,
@@ -340,6 +342,9 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 }
                 if wants_terminals {
                     hub.tell_watchers_again(user, session.session_id);
+                }
+                if wants_company {
+                    hub.tell_company_again(user, session.session_id);
                 }
             }
             if wants_games_together && let Some(seats) = hub.games_shown_to(conn) {
