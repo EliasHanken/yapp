@@ -9,8 +9,9 @@ use gpui::{
     Window, div, px,
 };
 use yapp_client_core::call::ChatPlace;
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, MessageId};
 
+use crate::composer::ComposeTarget;
 use crate::icons::Icon;
 use crate::shell::Shell;
 use crate::thread_panel::PANEL_WIDTH;
@@ -170,20 +171,59 @@ impl Shell {
     }
 
     /// Something in the chat of the open channel is asked for, so it's there again, for now,
-    /// if a call has its room. Where you want it otherwise stays as you chose.
+    /// if a call or a thread has its place. Where you want it otherwise stays as you chose,
+    /// and the thread keeps its draft.
     pub(crate) fn bring_chat_back(&mut self, cx: &mut Context<Self>) {
-        if !self.chat_unseen() {
+        if self.chat_in_sight() {
             return;
         }
-        self.end_picture_alone();
+        if self.chat_unseen() {
+            self.end_picture_alone();
+        }
+        if !self.chat_in_sight() {
+            self.leave_thread(cx);
+        }
         self.stage_look.chat_asked_for |= self.chat_unseen();
         self.show_what_came_meanwhile(cx);
     }
 
+    /// Something in the open thread is asked for: only a picture alone can be over it.
+    fn bring_thread_back(&mut self, cx: &mut Context<Self>) {
+        self.end_picture_alone();
+        cx.notify();
+    }
+
+    /// Something is about to happen in the message box you wrote in last: it's in sight, with
+    /// the keys.
+    pub(crate) fn bring_writing_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.writing_in() {
+            ComposeTarget::Channel if !self.chat_in_sight() => self.go_to_chat(window, cx),
+            ComposeTarget::Thread if self.picture_alone() => {
+                self.bring_thread_back(cx);
+                self.focus_composer_of(ComposeTarget::Thread, window, cx);
+            }
+            ComposeTarget::Channel | ComposeTarget::Thread => {}
+        }
+    }
+
     /// Open `channel` to read what's in it. To be in its call, only select it.
     pub(crate) fn go_and_read(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.go_and_read_in(channel, None, cx);
+    }
+
+    /// The same for a reply that's only in the thread under `root`, which stays if it's open.
+    pub(crate) fn go_and_read_in(
+        &mut self,
+        channel: ChannelId,
+        root: Option<MessageId>,
+        cx: &mut Context<Self>,
+    ) {
         self.select_channel(channel, cx);
-        self.bring_chat_back(cx);
+        let reads_it = |root| self.thread.as_ref().is_some_and(|t| t.shows(channel, root));
+        match root.is_some_and(reads_it) {
+            true => self.bring_thread_back(cx),
+            false => self.bring_chat_back(cx),
+        }
     }
 
     /// How many messages wait in the chat you put away, if any do.
@@ -313,6 +353,9 @@ mod shell_tests;
 
 #[cfg(test)]
 mod asked_tests;
+
+#[cfg(test)]
+mod reached_tests;
 
 #[cfg(test)]
 mod tests {

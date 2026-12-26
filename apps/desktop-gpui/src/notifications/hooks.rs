@@ -335,9 +335,11 @@ impl Shell {
             // the channel for a reply only in a thread (opening a thread needs a window).
             Click::Reminder { channel, message } => {
                 if self.notice_place(channel).is_some() {
-                    self.go_and_read(channel, cx);
-                    let at = self.client.reminder_on(message);
-                    if let Some(seq) = at.and_then(|r| r.message.seq) {
+                    let about = self.client.reminder_on(message).map(|r| r.message);
+                    let only_in_thread = about.as_ref().filter(|m| m.seq.is_none());
+                    let root = only_in_thread.and_then(|m| m.thread_root);
+                    self.go_and_read_in(channel, root, cx);
+                    if let Some(seq) = about.and_then(|m| m.seq) {
                         self.reveal_remote(channel, message, seq, cx);
                     }
                 }

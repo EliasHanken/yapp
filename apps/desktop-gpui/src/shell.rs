@@ -506,6 +506,8 @@ pub struct Shell {
     pub(crate) keys_before_enlarged: Option<crate::escape::KeysBefore>,
     /// Something large is alone in the window (`watch_and_talk.rs`).
     pub(crate) only_picture: bool,
+    /// The open thread was in sight at the last draw (`watch_and_talk.rs`).
+    pub(crate) thread_was_seen: bool,
     /// How big the window was at the last draw, in points.
     pub(crate) window_is: Size<f32>,
     pub(crate) chat_place_menu: crate::watch_and_talk::chat_place::ChatPlaceMenu,
@@ -845,6 +847,7 @@ impl Shell {
             terminals,
             keys_before_enlarged: None,
             only_picture: false,
+            thread_was_seen: false,
             window_is: window.viewport_size().map(f32::from),
             chat_place_menu: crate::ui::menu::ContextMenu::new(cx),
             stepped_in: Default::default(),
@@ -2208,10 +2211,7 @@ impl Shell {
                 this.close_modal(window, cx);
                 match *event {
                     NewDirectEvent::Dismiss => {}
-                    NewDirectEvent::Opened(channel) => {
-                        this.reload_workspaces();
-                        this.select_channel(channel, cx);
-                    }
+                    NewDirectEvent::Opened(channel) => this.show_conversation(channel, cx),
                     NewDirectEvent::AddFriend => this.add_friend(window, cx),
                     NewDirectEvent::InvitePeople => {
                         this.open_run(this.ws_ix, RunPage::Invites, window, cx);
@@ -2369,13 +2369,15 @@ impl Shell {
     }
 
     /// Where something chosen on the page that runs a workspace leads.
-    fn run_leads_to(&mut self, event: &RunEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_leads_to(
+        &mut self,
+        event: &RunEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             RunEvent::Left => self.channels_changed(cx),
-            RunEvent::OpenDirect(channel) => {
-                self.reload_workspaces();
-                self.select_channel(*channel, cx);
-            }
+            RunEvent::OpenDirect(channel) => self.show_conversation(*channel, cx),
             // The page would cover the card. A card shows and sets roles in the workspace on
             // screen, so the page's comes there first.
             RunEvent::ViewProfile(workspace, user, at) => {
@@ -2456,7 +2458,7 @@ impl Shell {
                         Some(Target::InThread { root, reply }) => {
                             this.open_thread_at(*channel, *root, *reply, window, cx)
                         }
-                        None => {}
+                        None => this.bring_chat_back(cx),
                     }
                 }
                 SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
@@ -2532,10 +2534,7 @@ impl Shell {
             let opened = job.await;
             let _ = this.update(cx, |this, cx| {
                 match opened {
-                    Ok(Ok(channel)) => {
-                        this.reload_workspaces();
-                        this.select_channel(channel, cx);
-                    }
+                    Ok(Ok(channel)) => this.show_conversation(channel, cx),
                     Ok(Err(e)) => this.show_failure(None, &e, cx),
                     Err(e) => this.show_problem(format!("Couldn't open the conversation: {e}")),
                 }
@@ -2543,6 +2542,12 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// The server opened or started the conversation `channel` for you: read and write there.
+    pub(crate) fn show_conversation(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
+        self.reload_workspaces();
+        self.go_and_read(channel, cx);
     }
 
     /// Run an action picked in the ⌘K or ⌘J palette.
@@ -2607,21 +2612,35 @@ impl Shell {
             Command::RestartToUpdate => self.ask_to_restart(window, cx),
             Command::SignOut => self.ask_to_sign_out(window, cx),
             Command::InComposer(builtin) => {
+                self.bring_writing_back(window, cx);
                 self.run_builtin(self.writing_in(), builtin, window, cx)
             }
         }
     }
 
+    /// The chat is in sight for one message in it, not to be read at its newest.
+    fn bring_chat_for_one(&mut self, cx: &mut Context<Self>) {
+        self.bring_chat_back(cx);
+        // Coming back starts reading anew.
+        self.catching_up.opened_for_one();
+    }
+
     /// Scroll to the cached message `local_id` and highlight it.
     pub(crate) fn reveal_row(&mut self, local_id: i64, cx: &mut Context<Self>) {
-        self.bring_chat_back(cx);
         // In the open thread if it's a reply there, else in the channel.
-        let lists = [self.thread.as_ref().map(|t| &t.list), self.list.as_ref()];
-        if let Some((list, ix)) = lists
-            .into_iter()
-            .flatten()
-            .find_map(|l| Some((l, l.view.position_of(local_id).ok()??)))
-        {
+        let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
+        let in_thread = self.thread.as_ref().and_then(|t| at(&t.list));
+        let found = match in_thread {
+            Some(ix) => {
+                self.end_picture_alone();
+                self.thread.as_ref().map(|t| (&t.list, ix))
+            }
+            None => {
+                self.bring_chat_for_one(cx);
+                self.list.as_ref().and_then(|list| Some((list, at(list)?)))
+            }
+        };
+        if let Some((list, ix)) = found {
             crate::list_scroll::reveal(&list.state, ix);
             self.highlighted = Some(local_id);
         }
@@ -2636,7 +2655,7 @@ impl Shell {
         seq: Seq,
         cx: &mut Context<Self>,
     ) {
-        self.bring_chat_back(cx);
+        self.bring_chat_for_one(cx);
         // Held here: before anything is drawn, as a glimpse of the newest messages would
         // count as having seen them.
         if let Ok(Some(local_id)) = self.client.revealed(channel, message, seq) {
@@ -3512,7 +3531,7 @@ impl Render for Shell {
         self.watch_mute_ends(cx);
         self.settle_menus(window, cx);
         self.defer_crash_offer(window, cx);
-        self.settle_watching(window);
+        self.settle_watching(window, cx);
         self.settle_over_picture(window, cx);
         self.settle_sounds(window, cx);
         self.settle_search(cx);
@@ -3545,6 +3564,7 @@ impl Render for Shell {
                 if this.open_panel().is_some() {
                     this.go_to_chat(window, cx);
                 }
+                this.bring_writing_back(window, cx);
                 this.pick_files(this.writing_in(), cx)
             }))
             .on_action(
