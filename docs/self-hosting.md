@@ -394,9 +394,9 @@ play by themselves.
 From app 0.0.9, with a server newer than 0.0.9, everyone in a call sees who in it watches a
 shared screen. People who can read the channel but aren't in the call don't. The server keeps it
 in memory only, not in the database, its own log or an export, until the person stops
-watching or leaves, or the share ends. Someone whose connection breaks stays named while their
-seat is held, 30 seconds unless you set it otherwise, also for what the same person shares next. After a restart
-the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
+watching or leaves, or the share ends. Someone whose connection breaks stays named for as long as
+their seat is held, up to 30 seconds after the server notices, also for what the same person shares
+next. After a restart the apps say it again. Apps up to 0.0.8 can't say whether they watch: the call reads whose
 app that is, not whether they do. There's no switch to turn this off.
 
 The same goes for who shares only the sound of a program, which program, and who listens. It takes
