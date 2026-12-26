@@ -137,9 +137,13 @@ icons! {
     CameraOn => "video-solid",
     Enlarge => "maximize-2",
     Shrink => "minimize-2",
+    // One thing with the window to itself, and the rest around it again: corners, where
+    // getting larger and smaller in place are arrows.
+    FullScreen => "maximize",
+    LeaveFullScreen => "minimize",
     ZoomIn => "zoom-in",
     ZoomOut => "zoom-out",
-    StopWatching => "eye-off",
+    StopWatching => "x",
     Show => "eye",
     Hide => "eye-off",
     ShowYourShare => "eye",

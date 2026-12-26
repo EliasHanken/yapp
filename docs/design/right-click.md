@@ -115,6 +115,8 @@ A small terminal shows only the last lines, cut off at the right. So on your own
 
 A face and a camera have their person's menu, a camera's with Enlarge and the rest of the first group on top.
 
+**The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen and the terminal together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
+
 A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
 
 ## Person (sidebar, member list, a message's name or avatar)

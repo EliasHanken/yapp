@@ -187,7 +187,7 @@ impl Shell {
             (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
             && !gone
-            && (in_terminal || self.focus.is_focused(window))
+            && (in_terminal || self.over_picture.has_keys() || self.focus.is_focused(window))
         {
             cx.defer_in(window, move |_, window, cx| window.focus(&before.keys, cx));
         }
