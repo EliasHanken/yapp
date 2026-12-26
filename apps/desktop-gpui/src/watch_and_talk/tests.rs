@@ -396,3 +396,24 @@ fn a_double_click_on_a_tile_makes_it_large_and_leaves_it_so(cx: &mut TestAppCont
     press(&mut o, at, 2);
     assert!(o.shell(|s, _, _| s.watching_large()), "it stays");
 }
+
+/// A press on the picture some time before has nothing to do with a double-click on a button
+/// that leaves it alone in the window, where the second lands on the picture.
+#[gpui::test]
+fn a_double_click_on_only_the_picture_leaves_it_alone(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    let picture = o.cx.debug_bounds("large-picture").expect("large").center();
+    press(&mut o, picture, 1);
+    let button = o.cx.debug_bounds("only-picture").expect("its button");
+    press(&mut o, button.center(), 1);
+    assert!(o.shell(|s, _, _| s.picture_alone()));
+    press(&mut o, picture, 2);
+    assert!(o.shell(|s, _, _| s.picture_alone()), "it stays");
+
+    // And the way back, which lies on the picture.
+    let back = o.cx.debug_bounds("everything-back").expect("the way back");
+    press(&mut o, back.center(), 1);
+    assert!(!o.shell(|s, _, _| s.picture_alone()));
+    press(&mut o, picture, 2);
+    assert!(o.shell(|s, _, _| s.watching_large()), "still large");
+}

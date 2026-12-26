@@ -24,7 +24,7 @@ use yapp_protocol::share::ShareKind;
 
 use crate::icons::{Icon, icon};
 use crate::keys;
-use crate::share_sound::sound_switch;
+use crate::share_sound::{SoundSwitch, sound_switch};
 use crate::share_video::Fit;
 use crate::shell::Shell;
 use crate::stage::{Detail, TileSize, tile_label};
@@ -799,8 +799,9 @@ impl Shell {
                 }
                 YourShareDoes::Hide => row(Icon::Hide, "Hide for me"),
                 YourShareDoes::Sound(on) => {
-                    let what = sound.as_ref().map_or("Its sound", |sound| &sound.what);
-                    row(Icon::Voice, what).checked(!on)
+                    let label = sound.as_ref().map(SoundSwitch::in_menu);
+                    let label = label.unwrap_or_else(|| "Its sound".to_owned());
+                    row(Icon::Voice, &label).checked(!on)
                 }
                 YourShareDoes::StopSharing => row(Icon::StopSharing, "Stop sharing").danger(),
             });

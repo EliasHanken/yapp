@@ -220,6 +220,7 @@ impl Shell {
     /// The keys go to the app and back again by themselves (`Shell::keep_the_keys`).
     pub(crate) fn toggle_only_picture(&mut self, cx: &mut Context<Self>) {
         self.only_picture = self.watching_large() && !self.only_picture;
+        self.large_press = Default::default();
         cx.notify();
     }
 
