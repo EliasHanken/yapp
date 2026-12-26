@@ -68,18 +68,29 @@ pub fn limits() -> Limits {
             found.expect("a fault there is").1
         }),
         #[cfg(windows)]
-        without: std::env::var("TRIAL_WITHOUT").ok().map(|wall| {
-            let known = [
-                ("leaving", Wall::Leaving),
-                ("new-window", Wall::NewWindow),
-                ("download", Wall::Download),
-                ("permission", Wall::Permission),
-                ("settings", Wall::Settings),
-            ];
-            let found = known.into_iter().find(|(name, _)| *name == wall);
-            found.expect("a wall there is").1
-        }),
+        without: wall("TRIAL_WITHOUT"),
+        #[cfg(windows)]
+        only: wall("TRIAL_ONLY"),
     }
+}
+
+/// The wall this word of the environment names, if there is one.
+#[cfg(windows)]
+fn wall(word: &str) -> Option<Wall> {
+    let named = std::env::var(word).ok()?;
+    let known = [
+        ("elsewhere", Wall::Elsewhere),
+        ("proxy", Wall::Proxy),
+        ("names", Wall::Names),
+        ("policy", Wall::Policy),
+        ("leaving", Wall::Leaving),
+        ("new-window", Wall::NewWindow),
+        ("download", Wall::Download),
+        ("permission", Wall::Permission),
+        ("settings", Wall::Settings),
+    ];
+    let found = known.into_iter().find(|(name, _)| *name == named);
+    Some(found.expect("a wall there is").1)
 }
 
 /// On which display the trial's windows open, from `TRIAL_DISPLAY`: 1 is the first in the

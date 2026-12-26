@@ -47,7 +47,7 @@ pub use view::View;
 use super::{CLOSING, Opening, Posts, TellWindow, keys, patiently, settings};
 use crate::hands::Give;
 use crate::kept::Folder;
-use crate::window::{Event, Limits};
+use crate::window::{Event, Limits, Wall};
 
 mod bar;
 mod view;
@@ -169,20 +169,25 @@ fn words(opening: &Opening) -> Result<String, String> {
     // The first two would put things of the browser's own over the page.
     let mut words =
         vec!["--disable-features=msWebOOUI,msPdfOOUI,WebBluetooth,WebUSB,Serial,WebHID".to_owned()];
-    if let Some(nowhere) = opening.nowhere {
+    if opening.limits.walls {
         // No use without internet, or to a single page. A voice may be made on a server.
         for feature in ["notifications", "shared-workers", "speech-api"] {
             words.push(format!("--disable-{feature}"));
         }
+    }
+    if let Some(nowhere) = opening.nowhere {
         words.push(format!("--proxy-server=http://{nowhere}"));
         // Chromium leaves this computer's own addresses out of the proxy unless told not to.
         words.push("--proxy-bypass-list=<-loopback>".to_owned());
         words.push("--disable-quic".to_owned());
+        settings::write(&opening.store.folder.path).map_err(|e| format!("no settings: {e}"))?;
+    }
+    if opening.limits.has(Wall::Names) {
         words.push("--dns-prefetch-disable".to_owned());
         // A name alone can carry something out, to whoever runs its domain. None is looked up.
-        let nothing = format!("MAP * ~NOTFOUND , EXCLUDE {}", nowhere.ip());
+        let but = opening.nowhere.map(|at| format!(" , EXCLUDE {}", at.ip()));
+        let nothing = format!("MAP * ~NOTFOUND{}", but.unwrap_or_default());
         words.push(format!("--host-resolver-rules=\"{nothing}\""));
-        settings::write(&opening.store.folder.path).map_err(|e| format!("no settings: {e}"))?;
     }
     if opening.limits.quiet {
         words.push("--mute-audio".to_owned());

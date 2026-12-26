@@ -13,7 +13,7 @@ without a word if the web view doesn't know the call. Ours doesn't open the game
 
 | What is guaranteed | How | Can go missing with `wry` | Proven by |
 |---|---|---|---|
-| The page itself goes nowhere else, by no way | Each start of a navigation is asked about | If the address can't be read | `leaving`, `alone` |
+| The page stays the game's own. **Not a wall for data**, see below | Each start of a navigation is asked about | If the address can't be read | `leaving`, `alone` |
 | No second window of the browser's | Each is refused | No | `alone`, `asks` |
 | No download | Each is cancelled | If the address can't be read | `alone`, `asks` |
 | Nobody is asked for a camera, a microphone, a place | Every kind is refused | No | `alone`, `asks` |
@@ -24,8 +24,26 @@ without a word if the web view doesn't know the call. Ours doesn't open the game
 | The browser's words on its command line | Handed on whole. Naming any takes away `wry`'s own | No | `ways`, `asks` |
 | Its window ends with ours | A window of `wry`'s round the web view | | `ends` |
 
+## What keeps a request from getting out
+
+Refusing a navigation keeps the page where it is. It isn't what keeps data in: the web view asks us beside the request and not
+before it, with `wry` and without, so a request may have begun by the time we say no. These carry that instead. The trial
+puts up each with none of the others (`TRIAL_ONLY`), and then the page tries every way:
+
+| Wall | How | Has to hold by itself |
+|---|---|---|
+| Our own answer (new) | Every request comes to us first, and what isn't the package's gets an empty no | Every way of leaving. Not calls, sockets and connections made ahead: the web view doesn't put them to us |
+| The proxy | All goes to a port of ours that hangs up, this computer's own addresses too, and calls only through it | Every way |
+| No names | No name is looked up and no address found | Every way of leaving, every request, no look-up. Not calls |
+| The page's policy | It comes with every file | Nothing by itself counts here: leaving the page isn't among what a policy is asked about |
+
+What gets by our answer and by the policy alone is in the log of `ways`. Once it was seen on every version, it's written into
+`OUTWARD` in `run.py`, and more than that is wrong from then on. Until then only the proxy and the names count as proven alone
+for every request, and our answer for leaving.
+
 What `wry` leaves open, and step 1 closes:
 
+- A request that isn't for the package goes on to the walls behind. Now it gets our answer first.
 - It doesn't ask about **frames**. The page's policy allows none and the proxy leads nowhere, so nothing got out. It's a wall more.
 - It lets a page say **which part of it drags the window**, and lets people **drop files** on it. A game needs neither: it gets no
   file by its picker either.

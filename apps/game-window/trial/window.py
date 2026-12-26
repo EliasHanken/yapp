@@ -68,6 +68,27 @@ def shown():
     return found
 
 
+def front():
+    """The window in front on Windows, which has the keys: its number, its kind and its process."""
+    import ctypes
+    from ctypes import wintypes
+
+    user, its = ctypes.WinDLL("user32"), wintypes.DWORD()
+    user.GetForegroundWindow.restype = wintypes.HWND
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    window = user.GetForegroundWindow()
+    user.GetWindowThreadProcessId(window, ctypes.byref(its))
+    return window, shown().get(window), its.value
+
+
+def close(window):
+    """Asks this window to close, as its button does."""
+    import ctypes
+    from ctypes import wintypes
+
+    ctypes.windll.user32.PostMessageW(wintypes.HWND(window), 0x10, 0, 0)
+
+
 def strike(*keys):
     """Presses these keys together, as a person does: whatever window is in front gets them."""
     import ctypes
@@ -178,14 +199,7 @@ class GameWindow:
 
     def in_front(self):
         """Whether the keys go to this window, on Windows."""
-        import ctypes
-        from ctypes import wintypes
-
-        user, its = ctypes.WinDLL("user32"), wintypes.DWORD()
-        user.GetForegroundWindow.restype = wintypes.HWND
-        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(its))
-        return its.value == self.process.pid
+        return front()[2] == self.process.pid
 
     def value(self, script):
         text = self.run(script)

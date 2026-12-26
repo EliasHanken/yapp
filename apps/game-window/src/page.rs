@@ -52,7 +52,7 @@ pub fn answer(package: &Package, asked: &Uri, policy: bool) -> Response<Cow<'sta
         .expect("only fixed headers")
 }
 
-/// The answer to what nobody can read.
+/// The answer to whatever isn't the package's.
 #[cfg(windows)]
 pub fn no_answer() -> Response<Cow<'static, [u8]>> {
     let answer = Response::builder()
@@ -69,13 +69,19 @@ pub fn may_go(url: &str, whole: bool) -> Result<(), &'static str> {
     if !whole && (url.starts_with("blob:") || url.starts_with("data:")) {
         return Ok(());
     }
-    let Ok(uri) = url.parse::<Uri>() else {
+    if url.parse::<Uri>().is_err() {
         return Err("unreadable-address");
-    };
+    }
+    ours(url).map(|_| ()).ok_or("leaving")
+}
+
+/// The address, if it's one of the package's files'.
+pub fn ours(url: &str) -> Option<Uri> {
+    let uri: Uri = url.parse().ok()?;
     let at = (uri.scheme_str(), uri.authority().map(|a| a.as_str()));
     let ours = at == (Some(SCHEME), Some("play"))
         || cfg!(windows) && at == (Some("http"), Some("game.play"));
-    ours.then_some(()).ok_or("leaving")
+    ours.then_some(uri)
 }
 
 #[cfg(test)]
@@ -105,6 +111,22 @@ mod tests {
             assert_eq!(answer.status(), status, "{address}");
             assert_eq!(answer.headers()["Content-Security-Policy"], POLICY);
             assert_eq!(answer.headers()["Connection-Allowlist"], CONNECTIONS);
+        }
+    }
+
+    #[test]
+    fn only_the_packages_addresses_are_ours() {
+        assert_eq!(ours(START).unwrap().path(), "/index.html");
+        for url in [
+            "http://127.0.0.1/index.html",
+            "https://game.play/index.html",
+            "http://a@game.play/index.html",
+            "http://game.play.example/index.html",
+            "file:///index.html",
+            "blob:game://play/1",
+            "",
+        ] {
+            assert!(ours(url).is_none(), "{url}");
         }
     }
 

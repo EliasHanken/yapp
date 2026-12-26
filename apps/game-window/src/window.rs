@@ -74,6 +74,9 @@ pub struct Limits {
     /// The one wall that isn't put up, to see that without it something gets through.
     #[cfg(windows)]
     pub without: Option<Wall>,
+    /// The one wall that is put up, to see what it holds with no other to help it.
+    #[cfg(windows)]
+    pub only: Option<Wall>,
 }
 
 /// Walls that can be tried one by one: each is attacked with it and without it, as else another
@@ -81,7 +84,16 @@ pub struct Limits {
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wall {
-    /// The page goes nowhere else.
+    /// Whatever isn't the package's we answer ourselves, so the browser never asks for it.
+    Elsewhere,
+    /// All the browser does ask for goes to a proxy that leads nowhere, calls too.
+    Proxy,
+    /// No name is looked up, and no address found.
+    Names,
+    /// The policy that comes with every file: [`crate::page`].
+    Policy,
+    /// The page stays the game's own. A request may have begun before the web view asks, so it's
+    /// the four above that keep anything from getting out.
     Leaving,
     NewWindow,
     Download,
@@ -109,7 +121,23 @@ impl Limits {
     /// Whether this wall is put up.
     #[cfg(windows)]
     pub fn has(&self, wall: Wall) -> bool {
-        self.without != Some(wall)
+        if let Some(only) = self.only {
+            return only == wall;
+        }
+        let limit = match wall {
+            Wall::Elsewhere | Wall::Proxy | Wall::Names => self.walls,
+            Wall::Policy => self.walls && self.policy,
+            _ => true,
+        };
+        limit && self.without != Some(wall)
+    }
+
+    /// Whether the web view sends everything to a proxy that leads nowhere.
+    fn proxied(&self) -> bool {
+        #[cfg(windows)]
+        return self.has(Wall::Proxy);
+        #[cfg(not(windows))]
+        self.walls
     }
 
     pub fn ours() -> Limits {
@@ -126,6 +154,8 @@ impl Limits {
             fault: None,
             #[cfg(windows)]
             without: None,
+            #[cfg(windows)]
+            only: None,
         }
     }
 }
@@ -445,7 +475,7 @@ impl Shown {
             window.set_outer_position(LogicalPosition::new(x, y));
             locks::windows_trial::stay_on(home.native_id());
         }
-        let nowhere = match self.limits.walls {
+        let nowhere = match self.limits.proxied() {
             true => Some(nowhere::open().map_err(|e| format!("no proxy: {e}"))?),
             false => None,
         };

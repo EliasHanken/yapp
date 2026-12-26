@@ -11,7 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use http::{Response, Uri};
+use http::Response;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
@@ -41,6 +41,8 @@ use crate::window::{Event, Limits, Wall};
 
 /// The package's files, for whoever in the page asks for them.
 const OURS: PCWSTR = w!("http://game.play/*");
+/// Those, and whatever else a page can ask for.
+const ALL: PCWSTR = w!("*");
 
 pub struct View {
     environment: ICoreWebView2Environment,
@@ -227,7 +229,9 @@ impl View {
         }
     }
 
-    /// The page goes nowhere else, and neither does a frame in it.
+    /// The page goes nowhere else, and neither does a frame in it. This is about what is shown:
+    /// the request for it may have begun before we're asked. That one goes nowhere by [`Self::answer`]
+    /// and the walls behind it.
     fn keep_here(&self, opening: &Opening) -> windows_core::Result<()> {
         if !opening.limits.has(Wall::Leaving) {
             return Ok(());
@@ -317,37 +321,45 @@ impl View {
         unsafe { self.web.add_PermissionRequested(&handler, &mut 0) }
     }
 
-    /// The package's files at the page's address, for the page, its frames and its workers.
+    /// The package's files at the page's address, for the page, its frames and its workers. All
+    /// else they ask for gets an empty no from us, and with an answer there the browser doesn't
+    /// ask for it. It isn't asked about sockets, calls and connections made ahead: those are up
+    /// to the walls behind this one.
     fn answer(&self, opening: &Opening) -> windows_core::Result<()> {
         let package = opening.package.clone();
-        let policy = opening.limits.walls && opening.limits.policy;
+        let policy = opening.limits.has(Wall::Policy);
+        let refuse = refuse(opening, "elsewhere");
         let environment = self.environment.clone();
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let args = args.ok_or(E_POINTER)?;
+            let no = in_its_words(&environment, &page::no_answer())?;
             // Safety: COM calls on the thread that made the web view.
             let asked = unsafe {
+                args.SetResponse(&no)?;
                 let request = args.Request()?;
                 text(|to| request.Uri(to))?
             };
-            let answer = match asked.parse::<Uri>() {
-                Ok(asked) => {
-                    let answer = page::answer(&package, &asked, policy);
-                    #[cfg(feature = "trial")]
-                    let answer = crate::trial::sent_on(&asked).unwrap_or(answer);
-                    answer
-                }
-                Err(_) => page::no_answer(),
+            let Some(asked) = page::ours(&asked) else {
+                refuse(asked);
+                return Ok(());
             };
+            let answer = page::answer(&package, &asked, policy);
+            #[cfg(feature = "trial")]
+            let answer = crate::trial::sent_on(&asked).unwrap_or(answer);
             let answer = in_its_words(&environment, &answer)?;
             // Safety: as above.
             unsafe { args.SetResponse(&answer) }
         }));
+        let whose = match opening.limits.has(Wall::Elsewhere) {
+            true => ALL,
+            false => OURS,
+        };
         // Safety: COM calls on the thread that made it.
         unsafe {
             self.web
                 .cast::<ICoreWebView2_22>()?
                 .AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    OURS,
+                    whose,
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
                 )?;
