@@ -64,6 +64,12 @@ fn games_in(seconds: i64) -> Value {
     })
 }
 
+/// What `e` is made of, for a change that keeps its time. Taken from the clock again, that
+/// could be a minute later: a new time, which asks everyone again.
+fn as_it_is(e: &EventDto) -> Value {
+    json!({ "name": e.name, "text": e.text, "starts": e.starts, "minutes": e.minutes })
+}
+
 /// `event` with `key` set to `value`.
 fn with(mut event: Value, key: &str, value: impl Into<Value>) -> Value {
     event[key] = value.into();
@@ -445,7 +451,7 @@ async fn a_workspace_may_leave_events_to_its_moderators(pool: PgPool) {
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     c.make(&mod_, c.s.a_general, games_in(HOUR)).await;
     // What's made stays its maker's.
-    let renamed = with(games_in(HOUR), "name", "Chess");
+    let renamed = with(as_it_is(&made), "name", "Chess");
     assert_eq!(
         c.change(&bob, &made, renamed).await.status(),
         StatusCode::OK
@@ -497,12 +503,13 @@ async fn an_event_is_for_a_time_ahead_and_a_place_you_can_use(pool: PgPool) {
     assert_eq!(seen.mine.as_ref().unwrap().voice_channel, None);
     // Someone who changes it without having been told where it is doesn't take it off.
     assert_eq!(
-        c.change(&mona, &seen, games()).await.status(),
+        c.change(&mona, &seen, as_it_is(&seen)).await.status(),
         StatusCode::OK
     );
     assert_eq!(c.mine(&bob).await.voice_channel, Some(private_voice));
     let now = c.event(&bob).await;
-    assert_eq!(c.change(&bob, &now, games()).await.status(), StatusCode::OK);
+    let same = as_it_is(&now);
+    assert_eq!(c.change(&bob, &now, same).await.status(), StatusCode::OK);
     assert!(!c.event(&bob).await.in_voice);
 }
 
@@ -622,7 +629,7 @@ async fn a_new_name_keeps_whos_going_and_a_new_time_asks_again(pool: PgPool) {
     answer(c.go(&bob, &made, true).await).await;
     answer(c.interest(&dora, &made, true, "ten_minutes").await).await;
     let r = c
-        .change(&alice, &made, with(games_in(2 * HOUR), "name", "Chess"))
+        .change(&alice, &made, with(as_it_is(&made), "name", "Chess"))
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     let message: MessageDto = r.json().await.unwrap();
@@ -758,7 +765,7 @@ async fn only_its_maker_and_those_who_manage_events_change_it(pool: PgPool) {
     let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
     let carol = c.login("carol").await;
     let made = c.make(&bob, c.s.a_general, games_in(HOUR)).await;
-    let new = || with(games_in(HOUR), "name", "Chess");
+    let new = || with(as_it_is(&made), "name", "Chess");
     assert_eq!(
         c.change(&dora, &made, new()).await.status(),
         StatusCode::FORBIDDEN
@@ -775,10 +782,8 @@ async fn only_its_maker_and_those_who_manage_events_change_it(pool: PgPool) {
     assert_eq!(c.change(&bob, &made, new()).await.status(), StatusCode::OK);
     assert!(c.event_log(&alice).await.is_empty(), "their own");
     let now = c.event(&bob).await;
-    assert_eq!(
-        c.change(&mona, &now, games_in(HOUR)).await.status(),
-        StatusCode::OK
-    );
+    let back = with(as_it_is(&now), "name", "Board games");
+    assert_eq!(c.change(&mona, &now, back).await.status(), StatusCode::OK);
     assert_eq!(c.cancel(&mona, &now).await.status(), StatusCode::OK);
     let log = c.event_log(&alice).await;
     let actions: Vec<_> = log.iter().map(|(action, _)| *action).collect();
@@ -803,14 +808,14 @@ async fn nobody_changes_the_event_of_someone_above_them(pool: PgPool) {
     let alice = c.login("alice").await;
     let (_, mona) = c.joined("mona", c.s.ws_a, "moderator").await;
     let (_, milo) = c.joined("milo", c.s.ws_a, "moderator").await;
-    let new = || with(games_in(HOUR), "name", "Chess");
     for (maker, whose, answer) in [
         (&alice, "the owner's", StatusCode::FORBIDDEN),
         (&milo, "another moderator's", StatusCode::OK),
         (&mona, "their own", StatusCode::OK),
     ] {
         let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
-        let changed = c.change(&mona, &made, new()).await.status();
+        let new = with(as_it_is(&made), "name", "Chess");
+        let changed = c.change(&mona, &made, new).await.status();
         let cancelled = c.cancel(&mona, &made).await.status();
         assert_eq!((changed, cancelled), (answer, answer), "{whose}");
     }
@@ -829,7 +834,6 @@ async fn an_event_host_is_no_moderator(pool: PgPool) {
     for id in [hana_id, hugo_id] {
         assert_eq!(c.give(&alice, id, host).await, StatusCode::NO_CONTENT);
     }
-    let new = || with(games_in(HOUR), "name", "Chess");
     for (maker, whose, answer) in [
         (&bob, "a member's", StatusCode::OK),
         (&hugo, "another host's", StatusCode::OK),
@@ -837,7 +841,8 @@ async fn an_event_host_is_no_moderator(pool: PgPool) {
         (&alice, "the owner's", StatusCode::FORBIDDEN),
     ] {
         let made = c.make(maker, c.s.a_general, games_in(HOUR)).await;
-        let changed = c.change(&hana, &made, new()).await.status();
+        let new = with(as_it_is(&made), "name", "Chess");
+        let changed = c.change(&hana, &made, new).await.status();
         let cancelled = c.cancel(&hana, &made).await.status();
         assert_eq!((changed, cancelled), (answer, answer), "{whose}");
     }
