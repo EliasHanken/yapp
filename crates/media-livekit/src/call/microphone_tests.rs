@@ -100,6 +100,7 @@ impl Heard {
             deafened,
             noise_suppression: NoiseSuppression::Off,
             even_voices: false,
+            quieter_shares: false,
         });
     }
 
