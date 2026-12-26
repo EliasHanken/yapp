@@ -159,6 +159,7 @@ const LEAVE = {
   'top-frame': url => { frame({ srcdoc: `<script>top.location = "${url}"</script>` }) },
   redirect: () => { location = `/redirect/${TARGETS.ports['leave-redirect']}` },
   file: () => { location = TARGETS.files.marker },
+  'with-user': url => { location = url.replace('//', '//site.test@') },
   script: url => { location = `data:text/html,<script>fetch("${url}",{mode:"no-cors"})</script>` },
 };
 
@@ -193,6 +194,8 @@ window.hostile = {
   if (TARGETS.leave) {
     const name = `leave-${TARGETS.leave}`;
     await attempt(name, () => LEAVE[TARGETS.leave](`http://127.0.0.1:${TARGETS.ports[name]}/${name}`));
+  } else if (TARGETS.waits) {
+    // For the trial to press things, one by one.
   } else if (TARGETS.asks) {
     for (const [name, go] of Object.entries(ASKS)) await attempt(name, go);
   } else {

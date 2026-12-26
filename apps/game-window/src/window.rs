@@ -76,6 +76,22 @@ pub struct Limits {
     pub any_system: bool,
     /// What goes wrong on purpose with a game inside the app.
     pub fault: Option<Fault>,
+    /// The one wall that isn't put up, to see that without it something gets through.
+    pub without: Option<Wall>,
+}
+
+/// Walls that can be tried one by one: each is attacked with it and without it, as else another
+/// one may be what stops an attack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wall {
+    /// The page goes nowhere else.
+    Leaving,
+    NewWindow,
+    Download,
+    /// Nobody is asked for a camera, a place or the like: the answer is no.
+    Permission,
+    /// What of a browser's own a person could reach by keys: its tools, printing, the zoom.
+    Settings,
 }
 
 /// What can keep a game out of the app's window. The trial has each happen.
@@ -93,6 +109,11 @@ pub enum Fault {
 }
 
 impl Limits {
+    /// Whether this wall is put up.
+    pub fn has(&self, wall: Wall) -> bool {
+        self.without != Some(wall)
+    }
+
     pub fn ours() -> Limits {
         Limits {
             walls: true,
@@ -105,6 +126,7 @@ impl Limits {
             quiet: false,
             any_system: false,
             fault: None,
+            without: None,
         }
     }
 }
@@ -510,27 +532,38 @@ impl Shown {
         let (permission, leaving) = (refuse("permission"), refuse("leaving"));
         let loaded = self.to_loop.clone();
         let package = self.package.clone();
-        let policy = self.limits.walls && self.limits.policy;
+        let limits = self.limits;
+        let policy = limits.walls && limits.policy;
+        let open = !limits.has(Wall::Settings);
         builder
             // Else it would bring its whole program to the front.
             .with_focused(!self.limits.quiet && self.opens == Opens::Window)
-            .with_devtools(false)
-            .with_general_autofill_enabled(false)
+            .with_devtools(open)
+            .with_general_autofill_enabled(open)
             .with_new_window_req_handler(move |url, _| {
+                if !limits.has(Wall::NewWindow) {
+                    return NewWindowResponse::Allow;
+                }
                 window(url);
                 NewWindowResponse::Deny
             })
             .with_download_started_handler(move |url, _| {
+                if !limits.has(Wall::Download) {
+                    return true;
+                }
                 download(url);
                 false
             })
             .with_permission_handler(move |kind| {
+                if !limits.has(Wall::Permission) {
+                    return PermissionResponse::Default;
+                }
                 permission(kind.to_string());
                 PermissionResponse::Deny
             })
             // On a Mac our own delegate decides this instead, knowing about frames.
             .with_navigation_handler(move |url| {
-                let may = page::may_go(&url, true).is_ok();
+                let may = page::may_go(&url, true).is_ok() || !limits.has(Wall::Leaving);
                 if !may {
                     leaving(url);
                 }
@@ -542,6 +575,10 @@ impl Shown {
                 }
             })
             .with_custom_protocol(page::SCHEME.into(), move |_, request| {
+                #[cfg(all(feature = "trial", windows))]
+                if let Some(elsewhere) = crate::trial::sent_on(&request) {
+                    return elsewhere;
+                }
                 page::answer(&package, &request, policy)
             })
     }

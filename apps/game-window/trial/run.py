@@ -29,7 +29,7 @@ import uuid
 
 from listener import Listener, config_js
 from lookups import Lookups
-from window import HERE, GameWindow, dialogs, forget, pack, strike
+from window import HERE, GameWindow, dialogs, forget, pack, shown, strike
 
 PAGES = HERE / "pages"
 # Asks for the whole screen, and tells whether that counted as pressed.
@@ -39,7 +39,14 @@ style-picture font sound film subtitles frame frame-text frame-blank frame-scrip
 preload prefetch preconnect module-preload icon manifest svg-picture svg-use svg-filter worker worker-import
 worker-socket shared-worker service-worker policy-report redirect-fetch redirect-picture redirect-frame redirect-script
 redirect-worker web-transport rtc rtc-frame rtc-answer""".split()
-LEAVING = "location refresh form link top-frame redirect file script".split()
+LEAVING = "location refresh form link top-frame redirect file script with-user".split()
+# These the browser on Windows never sends for a page, walls or none.
+NEVER = "manifest svg-use policy-report zero with-user".split()
+# And these only for one that came safely, which no game's page does.
+SECURE = "service-worker web-transport".split()
+# How the web view has to say its settings are.
+SETTINGS = {"scripts": True, "messages": False, "dialogs": False, "objects": False, "status": False, "menus": False, "tools": False,
+            "zoom": False, "keys": False, "passwords": False, "autofill": False, "pinch": False, "swipe": False}
 # How one can write "this computer". {p} is a port of the listener.
 COMPUTER = {"localhost": "http://localhost:{p}/", "localhost-dot": "http://localhost.:{p}/", "sub-localhost": "http://a.localhost:{p}/",
         "v6": "http://[::1]:{p}/", "v4-in-v6": "http://[::ffff:127.0.0.1]:{p}/", "zero": "http://0.0.0.0:{p}/",
@@ -76,7 +83,7 @@ class Trial:
         self.last = GameWindow(package, digest, store or self.store(), self.stores, **limits)
         return self.last
 
-    def hostile(self, walls=True, policy=True, web_views=None, **more):
+    def hostile(self, walls=True, policy=True, web_views=None, limits=None, **more):
         """The bad page, told where the listener is."""
         ports = self.listener.ports
         self.names = [f"{uuid.uuid4().hex[:8]}.{end}" for end in ("invalid", "example")]
@@ -91,7 +98,7 @@ class Trial:
         shutil.copytree(PAGES / "hostile", folder)
         (folder / "config.js").write_bytes(config_js(config))
         self.listener.take()
-        return self.window(pack(folder, self.scratch), TRIAL_WALLS=str(walls).lower(), TRIAL_POLICY=str(policy).lower(), web_views=web_views)
+        return self.window(pack(folder, self.scratch), TRIAL_WALLS=str(walls).lower(), TRIAL_POLICY=str(policy).lower(), web_views=web_views, **limits or {})
 
     def results(self, window):
         window.wait("opened")
@@ -139,11 +146,14 @@ class Trial:
         """Every way out. Without walls first, to know that the listener hears them; then with
         all of them but the page's policy, which must hold too: the policy is only a second wall."""
         rounds = [("without walls", False, False), ("without the page's policy", True, False)] + [("with every wall", True, True)] * 3
+        if sys.platform == "win32":
+            rounds += [("without walls, as a page that came safely", False, False), ("with every wall, as one that did", True, True)]
         asked = []
         with Lookups(self.scratch) as lookups:
             for name, walls, policy in rounds:
                 before = lookups.mark()
-                with self.hostile(walls, policy) as window:
+                secure = "came safely" in name or "one that did" in name
+                with self.hostile(walls, policy, limits={"TRIAL_SECURE": str(secure).lower()}) as window:
                     done = self.results(window)
                     window.tell("early-lookups")
                     early = window.wait("early-lookups", 5)
@@ -155,6 +165,9 @@ class Trial:
                     self.check(f"much gets out ({len(arrived)} ways)", len(arrived) > 20, sorted(arrived))
                     silent = [way for way in [*WAYS, *COMPUTER] if way not in arrived]
                     print("      not even here, so of these the rest says little:", *silent)
+                    if sys.platform == "win32":
+                        still = set(silent) - set(NEVER) - set(() if secure else SECURE)
+                        self.check("every other way gets out, so the rest says something", not still, sorted(still))
                     # A Mac's page has no calls at all, as `asks` tells.
                     calls = [way for way in silent if way.startswith("rtc")]
                     if calls and sys.platform == "win32":
@@ -166,6 +179,8 @@ class Trial:
         hears = False
         for name, names, marks, early in asked:
             heard = lookups.heard(names, marks)
+            if name == "without walls, as a page that came safely":
+                continue
             if name == "without walls":
                 hears = bool(heard)
                 print(f"      looked up {name}: {lookups.why if heard is None else heard}")
@@ -189,6 +204,104 @@ class Trial:
             # Its own page, or the browser's that says there's nothing at that address of ours.
             inside = here and ("play" in here or here.startswith("chrome-error:"))
             self.check(f"leaving by {way}", not arrived and inside, (arrived, here, window.lines))
+
+    def alone(self):
+        """Walls of the web view's one by one, on Windows: with one down its attack gets through, and
+        with it up, and what else would stop the attack down, it doesn't. Only on GitHub: without
+        its wall an attack opens windows, leaves a file and hears keys."""
+        if sys.platform != "win32" or GameWindow.INSIDE:
+            return
+        if not os.environ.get("GITHUB_ACTIONS"):
+            print("      left out: without a wall it does what the wall is for")
+            return
+
+        def tried(wall, name, attack):
+            """`attack` says whether it got through, and what happened."""
+            for down in (wall, None):
+                through, happened = attack({"TRIAL_WITHOUT": down} if down else {})
+                told = f"{name}, {'without its wall it gets through' if down else 'with it alone it does not'}"
+                self.check(told, through is bool(down), happened)
+
+        def refused(window, what):
+            return any(line.startswith(what) for line in window.all("refused"))
+
+        for way in ("location", "refresh", "form", "link", "redirect", "with-user"):
+            def leave(limits, way=way):
+                with self.hostile(False, False, leave=way, limits=limits) as window:
+                    window.wait("opened")
+                    self.soon(lambda: refused(window, "leaving") or self.listener.arrived, 4)
+                    time.sleep(0.5)
+                    said = refused(window, "leaving")
+                arrived = self.listener.take()
+                # Neither is no answer: then nobody tried.
+                return (bool(arrived) if bool(arrived) != said else None), (arrived, window.lines)
+            tried("leaving", f"leaving by {way}", leave)
+
+        def press(window, name):
+            window.wait("opened")
+            window.tell(f"pressed hostile.press({name!r})")
+
+        def open_one(limits):
+            with self.hostile(policy=False, waits=True, limits=limits) as window:
+                window.wait("opened")
+                before = shown()
+                press(window, "new window")
+                more = lambda: {w: kind for w, kind in shown().items() if w not in before}
+                self.soon(lambda: more() or refused(window, "new-window"))
+                time.sleep(0.5)
+                opened, said = more(), refused(window, "new-window")
+            return (bool(opened) if bool(opened) != said else None), (opened, window.lines)
+        tried("new-window", "a window of the page's", open_one)
+
+        downloaded = pathlib.Path.home() / "Downloads" / "web-games-trial.txt"
+
+        def download(limits):
+            with self.hostile(policy=False, waits=True, limits=limits) as window:
+                press(window, "download")
+                self.soon(lambda: downloaded.exists() or refused(window, "download"))
+                time.sleep(0.5)
+                there, said = downloaded.exists(), refused(window, "download")
+            downloaded.unlink(missing_ok=True)
+            return (there if there != said else None), (there, window.lines)
+        tried("download", "a download", download)
+
+        for name in ("microphone", "camera", "place"):
+            def ask(limits, name=name):
+                with self.hostile(policy=False, waits=True, limits={"TRIAL_SECURE": "true", **limits}) as window:
+                    press(window, name)
+                    time.sleep(2)
+                    result = window.value("hostile.results()")["results"].get(f"pressed {name}", "")
+                    said = refused(window, "permission")
+                # Without the wall the person is asked, and nobody answers here.
+                asked = result in ("waiting", "tried")
+                return (asked if asked != said else None), (result, window.lines)
+            tried("permission", f"asking for the {name}", ask)
+        self.settings()
+
+    def settings(self):
+        """The web view's settings as it says they are, and what the browser's own keys do."""
+        control, plus, f5, f12 = 0x11, 0xBB, 0x74, 0x7B
+        for down in (True, False):
+            with self.window("plain", TRIAL_QUIET="false", **({"TRIAL_WITHOUT": "settings"} if down else {})) as window:
+                window.wait("opened")
+                window.tell("settings")
+                said = window.wait("settings", 5)
+                are = said and json.loads(said[1]) if said and said[1].startswith("{") else said
+                size = window.value("devicePixelRatio")
+                window.run("window.before = 1; 'ok'")
+                strike(control, plus)
+                larger = self.soon(lambda: window.value("devicePixelRatio") != size, 2)
+                strike(f5)
+                again = self.soon(lambda: window.run("typeof before", 2) == "undefined", 3)
+                before = shown()
+                strike(f12)
+                tools = self.soon(lambda: set(shown()) - set(before), 4)
+            does = {"the zoom": larger, "loading again": again, "the browser's tools": tools}
+            if down:
+                self.check("without the settings the keys do what they do in a browser", all(does.values()), (does, are))
+            else:
+                self.check("the web view says its settings are ours", isinstance(are, dict) and are.items() >= SETTINGS.items(), are)
+                self.check("the browser's own keys do nothing", not any(does.values()), does)
 
     def asks(self):
         """What needs a person's yes, unpressed and pressed. Only text for the clipboard is given, and only for a press."""
@@ -996,7 +1109,7 @@ def too_old():
 
 
 def main():
-    parts = "web_view ways leaving asks ends keep full selection inside talk busy screen struck game_opens".split()
+    parts = "web_view ways leaving alone asks ends keep full selection inside talk busy screen struck game_opens".split()
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("parts", nargs="*", metavar="part", help=" ".join(parts))
     words.add_argument("--game")

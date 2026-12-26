@@ -43,7 +43,12 @@ def forget(store, stores):
 def dialogs():
     """Windows' own dialogs on the screen now, a file picker's too. Nothing elsewhere: a Mac's
     window refuses the picker itself and goes on answering."""
-    found = set()
+    return {window for window, kind in shown().items() if kind == "#32770"}
+
+
+def shown():
+    """Every window on Windows' screen now that isn't in another one: its number and its kind."""
+    found = {}
     if sys.platform != "win32":
         return found
     import ctypes
@@ -55,8 +60,8 @@ def dialogs():
     def look(window, _):
         name = ctypes.create_unicode_buffer(32)
         user.GetClassNameW(wintypes.HWND(window), name, 32)
-        if name.value == "#32770" and user.IsWindowVisible(wintypes.HWND(window)):
-            found.add(window)
+        if user.IsWindowVisible(wintypes.HWND(window)):
+            found[window] = name.value
         return True
 
     user.EnumWindows(look, 0)

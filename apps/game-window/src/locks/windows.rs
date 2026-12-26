@@ -49,7 +49,7 @@ use bar::{Bar, Says};
 use super::{CLOSING, Posts, TellWindow, keys, patiently, settings};
 use crate::hands::Give;
 use crate::kept::Folder;
-use crate::window::{Event, Limits};
+use crate::window::{Event, Limits, Wall};
 
 mod bar;
 
@@ -193,11 +193,15 @@ pub fn dress<'a>(
         words.push("--mute-audio".to_owned());
         words.push("--use-fake-device-for-media-stream".to_owned());
     }
+    #[cfg(feature = "trial")]
+    words.extend(crate::trial::secure());
     // No keys of the browser's (print, find, save), and no menu under the right button.
+    let open = !limits.has(Wall::Settings);
     Ok(builder
         .with_additional_browser_args(words.join(" "))
-        .with_browser_accelerator_keys(false)
-        .with_default_context_menus(false))
+        .with_browser_accelerator_keys(open)
+        .with_hotkeys_zoom(open)
+        .with_default_context_menus(open))
 }
 
 pub struct Locks {
@@ -438,6 +442,40 @@ impl Locks {
     pub fn answer(&self, answer: super::Answer) {
         if let Some(bar) = self.bar.borrow().as_ref() {
             bar.press(answer);
+        }
+    }
+
+    /// What the web view itself says of its settings: some can fail to be set without a word.
+    #[cfg(feature = "trial")]
+    pub fn settings(&self) -> windows_core::Result<serde_json::Value> {
+        // Safety: COM calls on the thread that made the web view, each with a place to write to.
+        macro_rules! are {
+            ($($name:literal: $of:expr, $asked:ident;)*) => {{
+                let mut all = serde_json::Map::new();
+                $(let mut on = windows_core::BOOL::default();
+                unsafe { $of.$asked(&mut on)? };
+                all.insert($name.into(), on.as_bool().into());)*
+                Ok(all.into())
+            }};
+        }
+        let settings = unsafe { self.view.webview().Settings()? };
+        let controller = self.view.controller();
+        are! {
+            "scripts": settings, IsScriptEnabled;
+            "messages": settings, IsWebMessageEnabled;
+            "dialogs": settings, AreDefaultScriptDialogsEnabled;
+            "objects": settings, AreHostObjectsAllowed;
+            "status": settings, IsStatusBarEnabled;
+            "menus": settings, AreDefaultContextMenusEnabled;
+            "tools": settings, AreDevToolsEnabled;
+            "zoom": settings, IsZoomControlEnabled;
+            "keys": settings.cast::<ICoreWebView2Settings3>()?, AreBrowserAcceleratorKeysEnabled;
+            "passwords": settings.cast::<ICoreWebView2Settings4>()?, IsPasswordAutosaveEnabled;
+            "autofill": settings.cast::<ICoreWebView2Settings4>()?, IsGeneralAutofillEnabled;
+            "pinch": settings.cast::<ICoreWebView2Settings5>()?, IsPinchZoomEnabled;
+            "swipe": settings.cast::<ICoreWebView2Settings6>()?, IsSwipeNavigationEnabled;
+            "dragged by the page": settings.cast::<ICoreWebView2Settings9>()?, IsNonClientRegionSupportEnabled;
+            "files dropped": controller.cast::<ICoreWebView2Controller4>()?, AllowExternalDrop;
         }
     }
 
