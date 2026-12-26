@@ -1,7 +1,8 @@
 # The call stage: tiles that fill, stay and answer
 
 **Status: approved by the founder** (2026-12-25, with all the picks below, and "a friend over your game" moved up). Slices 1
-and 2 are being built. Code read at 42288f00d; names are from there, and paths are under `apps/desktop-gpui/src/` unless
+and 2 are on `main`. Slice 4 on the Mac is #680. Slices 3, 5, 6 and 7 are for 0.0.9
+([#769](https://github.com/EliasHanken/yapp/issues/769)). Slice 8, and slice 4 on Windows and Linux, have no release yet. Code read at 42288f00d; names are from there, and paths are under `apps/desktop-gpui/src/` unless
 they say otherwise. *Not checked* marks what nobody has tried. Sizes (S, M, L) and unmeasured numbers are guesses, and say
 so.
 
