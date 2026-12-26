@@ -289,6 +289,8 @@ pub struct Shell {
     pub(crate) stage_folded: Option<ChannelId>,
     /// The keys on your call's bar, and its More.
     pub(crate) call_bar: crate::call_controls::CallBar,
+    /// Talking aside in your call (`aside.rs`).
+    pub(crate) aside: crate::aside::Asides,
     /// What the call stage keeps between draws: its height, and where its tiles stand.
     pub(crate) stage_look: crate::stage::Standing,
     /// The menu of your own share's tile while you've hidden it.
@@ -578,6 +580,7 @@ impl Shell {
                 } else {
                     crate::keys::window_left(cx);
                     this.let_go_of_talk_key();
+                    this.let_go_of_aside();
                     this.note_mentions_seen();
                     this.look_when_away(cx);
                 }
@@ -595,6 +598,8 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<crate::lifecycle::PutAway>(|this, cx| {
+                // A key that comes up from here on isn't seen.
+                this.let_go_of_aside();
                 this.camera_put_away(*cx.global(), cx);
                 this.share_put_away(*cx.global(), cx);
                 this.terminal_put_away(*cx.global(), cx);
@@ -713,6 +718,7 @@ impl Shell {
             requests_waiting: 0,
             stage_folded: None,
             call_bar: crate::call_controls::CallBar::new(cx),
+            aside: crate::aside::Asides::new(window, cx),
             stage_look: crate::stage::Standing::new(stage_share),
             hidden_share_menu: crate::ui::menu::ContextMenu::new(cx),
             ring_clock: Default::default(),
@@ -849,8 +855,11 @@ impl Shell {
         };
         crate::quitting::asked_by(cx.weak_entity(), window.window_handle(), cx);
         shell.listen(window, cx);
-        cx.on_release(|shell, cx| shell.look_banners.let_go(cx))
-            .detach();
+        cx.on_release(|shell, cx| {
+            shell.let_go_of_aside();
+            shell.look_banners.let_go(cx)
+        })
+        .detach();
         if !fixture {
             shell.watch_idle(cx);
         }
@@ -1012,6 +1021,9 @@ impl Shell {
             return;
         }
         self.follow_connecting(cx);
+        if matches!(ev, None | Some(ClientEvent::VoiceChanged)) {
+            self.follow_aside_call(cx);
+        }
         match ev {
             // Keeping the peace (beta slice 5b): drawn from the client on each render.
             // An open Events page is given whether you may make one.
@@ -1266,8 +1278,8 @@ impl Shell {
                 self.your_share_changed();
                 self.restart_may_wait(cx);
             }
-            // Nothing shows it yet (side talk slice 3).
-            Some(ClientEvent::AsideChanged) => return,
+            // Your bar and the tiles read it while rendering; who went is said.
+            Some(ClientEvent::AsideChanged) => self.aside_changed(cx),
             // Many a second: redraws only for a share on screen (it notifies itself).
             Some(ClientEvent::ShareFrame { user_id }) => {
                 return self.share_frame_came(user_id, cx);
@@ -2435,6 +2447,7 @@ impl Shell {
                 SearchEvent::OpenPanel(key) => this.go_to_panel(key.clone(), window, cx),
                 SearchEvent::OpenPerson(user) => this.open_conversation_with(*user, cx),
                 SearchEvent::Run(command) => this.run_command(*command, window, cx),
+                SearchEvent::TalkAside(user) => this.begin_aside_to(*user, cx),
                 SearchEvent::OpenSetting(found) => this.open_setting(*found, window, cx),
                 SearchEvent::OpenRunning(found) => this.open_running(*found, window, cx),
                 SearchEvent::Dismiss => {}
@@ -2557,6 +2570,7 @@ impl Shell {
             Command::PopOut => self.pop_out_next(cx),
             Command::PutBack => self.put_tiles_back(cx),
             Command::GoToTile => self.go_to_a_tile(cx),
+            Command::EndAside => self.end_aside(cx),
             Command::StartRoom => self.start_room(false, window, cx),
             Command::StartPrivateRoom => self.start_room(true, window, cx),
             Command::InvitePeople => self.invite_people(self.ws_ix, window, cx),
@@ -3481,6 +3495,7 @@ impl Render for Shell {
         self.follow_joining();
         self.return_keys(window, cx);
         self.settle_call_details(window, cx);
+        self.settle_aside(window, cx);
         self.make_call_figures(cx.background_executor().now());
         self.look_at_panel(cx);
         self.settle_live_lines(window, cx);
@@ -3491,7 +3506,10 @@ impl Render for Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev, _, cx| this.talk_key_down(ev, cx)))
-            .capture_key_up(cx.listener(|this, ev, _, cx| this.talk_key_up(ev, cx)))
+            .capture_key_up(cx.listener(|this, ev, _, cx| {
+                this.aside_key_up(ev, cx);
+                this.talk_key_up(ev, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleSearch, window, cx| this.toggle_search(window, cx)),
             )
@@ -3652,6 +3670,7 @@ impl Render for Shell {
                     (self.opened_terminal_here()).map(|user| self.render_opened_terminal(user, cx))
                 };
                 self.settle_hidden_share_menu(window, cx);
+                self.settle_place_menu(window, cx);
                 // Not drawn behind it either: a camera's one picture is fitted to one place.
                 let stage = match enlarged {
                     Some(_) => None,

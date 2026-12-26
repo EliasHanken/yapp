@@ -477,9 +477,8 @@ impl Shell {
         if self.popped_out(out) {
             let name = div().min_w_0().truncate().child(title.clone());
             let label = (size.detail() != Detail::Sign).then(|| tile_label(size, &t).child(name));
-            return self
-                .render_popped_out(out, &title, size, label, cx)
-                .into_any_element();
+            let place = self.render_popped_out(out, &title, size, label, cx);
+            return self.with_place_menu(place, out, &title, cx);
         }
         let frame = div()
             .id(SharedString::from(format!("share-{user}")))

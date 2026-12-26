@@ -34,7 +34,9 @@ use livekit::participant::ParticipantTrackPermission;
 use livekit::prelude::*;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use yapp_client_core::call::{Aside as Wish, AsideWay, BoxFuture, CallEnd, CallEvent, CallEvents};
+use yapp_client_core::call::{
+    Aside as Wish, AsideWay, BoxFuture, CallEnd, CallEvent, CallEvents, ShutsTheRoom,
+};
 
 use super::microphone::Microphone;
 use crate::asides;
@@ -64,7 +66,7 @@ const NOW_AND_THEN: Duration = Duration::from_secs(1);
 /// What talks aside in a call, until dropped.
 pub(super) struct Aside {
     /// Changed only while holding `turns`, so nobody goes by the one before after that.
-    wish: watch::Sender<Wish>,
+    wish: Arc<watch::Sender<Wish>>,
     turns: SharedTurns,
     task: JoinHandle<()>,
 }
@@ -106,7 +108,11 @@ impl Aside {
             said: AsideWay::Off,
         };
         let task = yapp_client_core::spawning::spawn(talk.go_on(wished));
-        Aside { wish, turns, task }
+        Aside {
+            wish: Arc::new(wish),
+            turns,
+            task,
+        }
     }
 
     /// It's so from now on, for what's said next too: what has to fall silent does before
@@ -126,6 +132,16 @@ impl Aside {
             turns.key_down(now);
         }
         self.wish.send_replace(wish);
+    }
+
+    /// The key goes down, whoever says so: [`Self::set`] with it held, and nothing else new.
+    pub(super) fn shuts_the_room(&self) -> ShutsTheRoom {
+        let (wish, turns) = (self.wish.clone(), self.turns.clone());
+        Arc::new(move || {
+            let mut turns = lock(&turns);
+            turns.key_down(Instant::now());
+            wish.send_modify(|wish| wish.held = true);
+        })
     }
 
     pub(super) fn stop(&self) {

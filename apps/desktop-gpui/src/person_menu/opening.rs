@@ -13,7 +13,7 @@ use yapp_protocol::http::UserDto;
 
 use super::{
     PersonAction, Places, Talk, card_more_actions, everyday_actions, mention_text, person_menu,
-    with_channel,
+    with_aside, with_channel,
 };
 use crate::calls::offers_call;
 use crate::composer::ComposeTarget;
@@ -256,7 +256,9 @@ impl Shell {
             PersonAction::Call => self.call_person(&user, cx),
             PersonAction::PopOut => self.pop_out(Target::Person(user.id), cx),
             PersonAction::PutBack => self.put_tile_back(Target::Person(user.id), cx),
+            PersonAction::GoToTile => self.go_to_tile(Target::Person(user.id), cx),
             PersonAction::Join(room) => self.join_voice(room, cx),
+            PersonAction::Aside(aside) => self.aside_chose(aside, user.id, cx),
             PersonAction::Mention => self.mention(&user, window, cx),
             PersonAction::CopyUsername => {
                 cx.write_to_clipboard(ClipboardItem::new_string(user.username))
@@ -492,8 +494,11 @@ impl Shell {
             // Not beside Join: you don't hear them yet, and the slider goes to nothing.
             actions.extend(talk.join.is_none().then_some(mute));
         }
+        if let Some(aside) = self.aside_action(user.id) {
+            actions = with_aside(actions, aside);
+        }
         actions.extend(self.sounds_action(user.id));
-        actions.extend(self.pop_out_action(user.id));
+        actions.extend(self.pop_out_actions(user.id));
         let guest = self.guest(user.id);
         actions.extend(guest.iter().flat_map(voice_actions));
         let keeps_out = self.keeps_out_of(user.id, target.place);
