@@ -8,7 +8,6 @@
 #![allow(unsafe_code)] // Win32 and COM; each block says why it is sound.
 
 use std::ffi::c_void;
-use std::marker::PhantomData;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::HMODULE;
@@ -18,15 +17,14 @@ use windows::Win32::Media::MediaFoundation::{
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_VERSION, MFSTARTUP_LITE,
 };
-use windows::Win32::System::Com::{
-    COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::core::{Error, GUID, HRESULT, Interface, PCSTR, PCWSTR, PWSTR, Result, s, w};
 
 use crate::capture::CaptureError;
+use crate::capture::win_com::Com;
 
 /// Said where Media Foundation isn't installed.
 const MISSING: &str = "this edition of Windows comes without camera support: install the \
@@ -180,35 +178,6 @@ pub(crate) fn created<T: Interface>(create: impl FnOnce(*mut *mut c_void) -> HRE
     // SAFETY: on success Windows put a `T` there, with a reference for us; every caller
     // names the interface its function documents.
     Ok(unsafe { T::from_raw(out) })
-}
-
-/// COM on this thread until dropped.
-struct Com {
-    entered: bool,
-    /// COM is left on the thread that entered it.
-    _this_thread: PhantomData<*const ()>,
-}
-
-impl Com {
-    fn enter() -> Com {
-        // SAFETY: the documented call; matched by `CoUninitialize` where it succeeded.
-        let entered = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        Com {
-            // It fails where something else on this thread chose the other threading
-            // model: COM is there then, and Media Foundation works under either.
-            entered: entered.is_ok(),
-            _this_thread: PhantomData,
-        }
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.entered {
-            // SAFETY: matches the `CoInitializeEx` that succeeded, on the same thread.
-            unsafe { CoUninitialize() };
-        }
-    }
 }
 
 /// A camera Windows lists, not opened.

@@ -1,13 +1,14 @@
 //! The sound of your share, in the "You're sharing" bar: whose sound it is, whether it goes
-//! along, and one press to start or stop just that. Every share starts without it. Nothing
-//! shows for a share that can't have any, as none can in a release yet
-//! (`docs/plans/2026-12-22-share-sound.md`).
+//! along, and one press to start or stop just that. Every share starts without it, unless
+//! you turned the same switch on in the app's own picker, for that share alone. A window
+//! whose sound can't be shared says so in its place. Nothing shows where no share can have
+//! any: on Linux, and on a Windows too old ([`no_sound_here`]).
 
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use yapp_client_core::call::{OwnShareSound, ShareSoundState, SoundOf};
+use yapp_client_core::call::{OwnShareSound, ScreenShare, ShareSoundState, ShareTarget, SoundOf};
 
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -36,7 +37,10 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
     };
     let (on, state, note) = match &sound.state {
         ShareSoundState::Off => {
-            let would = format!("With it on, everything {}", goes_along(&sound.of));
+            let would = format!(
+                "With it on, everything {}",
+                goes_along(&sound.of, std::env::consts::OS)
+            );
             (false, "off", Some(would))
         }
         ShareSoundState::Starting | ShareSoundState::On => {
@@ -44,7 +48,7 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
                 ShareSoundState::On => "on",
                 _ => "starting…",
             };
-            let does = format!("Everything {}", goes_along(&sound.of));
+            let does = format!("Everything {}", goes_along(&sound.of, std::env::consts::OS));
             (true, state, Some(does))
         }
         ShareSoundState::NotAllowed => (
@@ -69,14 +73,61 @@ pub(crate) fn sound_switch(sound: &OwnShareSound) -> SoundSwitch {
     }
 }
 
+/// In place of the switch: YAPP's own window, one macOS doesn't name (before 15.2), or on
+/// Windows one of a program that would bring the call along. Whole screens always have a
+/// sound.
+const WITHOUT: &str = "This window's sound can't be shared";
+
+/// Why the sound of what you share can't go along on this device, `os`
+/// (`std::env::consts::OS`).
+pub(crate) fn no_sound_here(os: &str) -> &'static str {
+    match os {
+        "windows" => "Its sound can't go along: that needs Windows 10 version 2004 or later.",
+        "linux" => "Its sound can't go along on Linux yet.",
+        _ => "Its sound can't go along here.",
+    }
+}
+
+/// What a whole screen's sound leaves out on `os`. Windows leaves out what YAPP started with
+/// it: a browser that a link here opened, say. macOS leaves out YAPP's own program alone, and
+/// a game's window is another.
+pub(crate) fn but_ours(os: &str) -> &'static str {
+    match os {
+        "windows" => "except YAPP and what you opened from it",
+        _ => "except YAPP (its game windows are heard)",
+    }
+}
+
+/// The switch in the app's own picker, before the share: what it says of `target`, picked
+/// there, on `os`.
+pub(crate) fn sound_before(target: ShareTarget, os: &str) -> String {
+    match target {
+        ShareTarget::Screen(_) => format!("Everything this computer plays, {}", but_ours(os)),
+        ShareTarget::Window(_) | ShareTarget::SystemPicker => {
+            "Everything its app plays, from its other windows too".to_owned()
+        }
+    }
+}
+
+/// What to say in place of the switch: `sound` is that of `share`, and `possible` whether any
+/// can be shared here.
+pub(crate) fn without_sound(
+    possible: bool,
+    share: &ScreenShare,
+    sound: Option<&OwnShareSound>,
+) -> Option<&'static str> {
+    let on = matches!(share, ScreenShare::On(_));
+    (possible && on && sound.is_none()).then_some(WITHOUT)
+}
+
 /// What others hear with it on, which may be more than you think: "Everything …".
-fn goes_along(of: &SoundOf) -> String {
+fn goes_along(of: &SoundOf, os: &str) -> String {
     let all = match of {
         SoundOf::App(name) => {
             let app = name.as_deref().unwrap_or("the app");
             format!("{app} plays is shared, from its other windows too.")
         }
-        SoundOf::Computer => "this computer plays is shared, except YAPP.".to_owned(),
+        SoundOf::Computer => format!("this computer plays is shared, {}.", but_ours(os)),
     };
     format!("{all} Use headphones, or others may hear it twice.")
 }
@@ -135,6 +186,18 @@ impl Shell {
             )
     }
 
+    /// That there is no switch, and why.
+    pub(crate) fn render_without_sound(&self, why: &'static str) -> impl IntoElement + use<> {
+        div()
+            .id("sharing-without-sound")
+            .role(Role::Label)
+            .aria_label(why)
+            .min_w_0()
+            .truncate()
+            .text_color(self.theme.colors.muted)
+            .child(why)
+    }
+
     /// What there is to know about the sound, under the bar's line.
     pub(crate) fn render_sound_note(&self, note: String) -> impl IntoElement + use<> {
         div()
@@ -183,6 +246,20 @@ mod tests {
     }
 
     #[test]
+    fn a_share_that_cant_have_sound_says_so_where_others_can() {
+        let on = ScreenShare::On(ShareTarget::Window(7));
+        let sound = OwnShareSound {
+            of: films(),
+            state: ShareSoundState::Off,
+        };
+        assert_eq!(without_sound(true, &on, None), Some(WITHOUT));
+        assert_eq!(without_sound(true, &on, Some(&sound)), None, "the switch");
+        assert_eq!(without_sound(false, &on, None), None, "no share has any");
+        assert_eq!(without_sound(true, &ScreenShare::Off, None), None);
+        assert_eq!(without_sound(true, &ScreenShare::Stopping, None), None);
+    }
+
+    #[test]
     fn with_it_on_you_read_all_that_others_hear() {
         let on = switch(films(), ShareSoundState::On);
         assert!(on.on);
@@ -199,6 +276,23 @@ mod tests {
         assert!(unnamed.starts_with("Everything the app plays"), "{unnamed}");
         let all = switch(SoundOf::Computer, ShareSoundState::On).note.unwrap();
         assert!(all.contains("except YAPP"), "{all}");
+    }
+
+    #[test]
+    fn a_whole_screens_sound_says_what_it_leaves_out_on_each_system() {
+        for (os, left_out) in [
+            ("windows", "except YAPP and what you opened from it"),
+            ("macos", "except YAPP (its game windows are heard)"),
+        ] {
+            let before = sound_before(ShareTarget::Screen(1), os);
+            assert_eq!(
+                before,
+                format!("Everything this computer plays, {left_out}")
+            );
+            let on = goes_along(&SoundOf::Computer, os);
+            let said = format!("this computer plays is shared, {left_out}. ");
+            assert!(on.starts_with(&said), "{on}");
+        }
     }
 
     #[test]

@@ -111,6 +111,12 @@ libwebrtc (safe Rust API):
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` and `max_bundle` (default
   false, as upstream), and `PeerConnectionFactoryExt::field_trial(key)`.
+- `RtcAudioTrack::send_in_stereo` and `native::stereo`: while its guard lives, the server's
+  answer is read as asking for Opus in stereo in that track's section, and in no other. The
+  SDK (0.13) can't announce a track as stereo (`AddTrackRequest.stereo`), so the server asks
+  for one channel; it passes on what comes as it is, and the SDK's own offers already say
+  they take two. For the sound of a share (`crates/media-livekit/src/share/own_sound.rs`).
+  Drop it once `TrackPublishOptions` has stereo.
 
 Nothing changes for code that doesn't use these: an empty slot, or a track without a
 playout processor, leaves audio as it is unless `OnlyProcessed` is held.

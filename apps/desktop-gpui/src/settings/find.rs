@@ -172,6 +172,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
                 super::direct_calls::NAME,
                 "peer to peer p2p ip address calls voice network location",
             ),
+            (
+                super::aside::NAME,
+                "side talk whisper private call voice reach few",
+            ),
             ("Crash reports", "telemetry diagnostics send errors bugs"),
         ],
         SettingsTab::About => &[
@@ -214,6 +218,7 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         (SettingsTab::Privacy, "Who can message me") => client.server_has_dm_requests(),
         (SettingsTab::Privacy, "Who can send me friend requests") => client.server_has_friends(),
         (SettingsTab::Privacy, super::direct_calls::NAME) => client.server_has_direct_calls(),
+        (SettingsTab::Privacy, super::aside::NAME) => client.server_has_asides(),
         _ => true,
     }
 }

@@ -24,6 +24,7 @@ use yapp_client_core::{ClientConfig, ClientHandle, ConnectionState};
 use yapp_domain::{ChannelKind, ChannelMedium, UserId};
 use yapp_media_livekit::capture::ScreenSource;
 use yapp_media_livekit::{Headless, LiveKitEngine, Pace, SAMPLE_RATE, Say};
+use yapp_protocol::version::VOICE_ASIDE;
 use yapp_server::app::{AppState, Config, RunningServer, spawn};
 use yapp_server::auth::hash_password;
 use yapp_server::media::livekit::{ApiSecret, LiveKit, LiveKitConfig};
@@ -375,6 +376,32 @@ impl Stack {
             client,
             ear,
         }
+    }
+
+    /// Signs `name` in on a device that says `say` and gives `hear` each piece it plays, with
+    /// an app that knows side talk, also while the one we ship leaves it out.
+    pub async fn sign_in_aside(
+        &self,
+        name: &'static str,
+        say: Say,
+        hear: yapp_media_livekit::Hear,
+    ) -> ClientHandle {
+        let engine = LiveKitEngine::headless(Headless {
+            say,
+            hear: Some(hear),
+            pace: Pace::Live,
+        });
+        let mut config = ClientConfig {
+            call_engine: Some(Arc::new(engine)),
+            ..ClientConfig::new(self.origin.clone(), self.device(name))
+        };
+        if !config.features.contains(&VOICE_ASIDE) {
+            config.features.push(VOICE_ASIDE);
+        }
+        let client = ClientHandle::login(config, name, PW, None).await.unwrap();
+        client.set_noise_suppression(NoiseSuppression::Off);
+        assert!(eventually(|| async { client.connection() == ConnectionState::Online }).await);
+        client
     }
 
     /// Where YAPP's server is.

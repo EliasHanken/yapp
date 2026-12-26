@@ -20,15 +20,18 @@ mod opening;
 pub(crate) use opening::{MenuPlace, PersonMenuTarget};
 
 use gpui::SharedString;
-use yapp_client_core::call::PersonVolume;
+use yapp_client_core::call::{PersonVolume, ShareVolume};
 use yapp_client_core::friends::FriendState;
 use yapp_domain::{ChannelId, Role, Standing, UserId};
 use yapp_protocol::http::{MemberDto, UserDto};
 
+use crate::aside::AsideAction;
 use crate::friends::FriendAction;
 use crate::icons::Icon;
 use crate::person_volume;
+use crate::pop_out::place_menu;
 use crate::running::actions_for;
+use crate::share_volume;
 use crate::ui::menu::{Menu, MenuItem};
 use crate::voice_host::{self, RoomFor, VoiceAction};
 
@@ -44,6 +47,8 @@ pub enum PersonAction {
     Call,
     /// Join them in the voice room they're in.
     Join(ChannelId),
+    /// Talk aside to them in your call, or no longer (`aside.rs`).
+    Aside(AsideAction),
     /// Put `@username` in the composer you're writing in.
     Mention,
     /// Put their username on the clipboard.
@@ -77,11 +82,14 @@ pub enum PersonAction {
     Volume(PersonVolume),
     /// Mute them for yourself only, or (`false`) hear them again.
     MuteForMe(bool),
+    /// How loud the sound of their share is for you, likewise on a slider of its own.
+    ShareVolume(ShareVolume),
     /// Move, disconnect or mute them in the voice room they're in.
     Voice(VoiceAction),
     /// Their tile of your call into a small window over other apps, or back.
     PopOut,
     PutBack,
+    GoToTile,
 }
 
 /// How else than by writing you can talk to someone now.
@@ -216,6 +224,14 @@ pub fn card_more_actions(
         .collect()
 }
 
+/// `actions` with talking aside to them, after the other ways to talk to them.
+pub fn with_aside(mut actions: Vec<PersonAction>, aside: AsideAction) -> Vec<PersonAction> {
+    let other = |a: &PersonAction| group(*a) != Group::Talking;
+    let at = actions.iter().position(other).unwrap_or(actions.len());
+    actions.insert(at, PersonAction::Aside(aside));
+    actions
+}
+
 /// `actions` with Roles… before what else you may do about them there.
 pub fn with_roles(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     let first = |a: &PersonAction| group(*a) == Group::Moderation;
@@ -278,6 +294,7 @@ pub fn person_menu(
         last = Some(group);
         menu = match action {
             PersonAction::Volume(volume) => menu.slider(person_volume::slider(volume)),
+            PersonAction::ShareVolume(volume) => menu.slider(share_volume::slider(volume)),
             _ => menu.item(item(action, user, places)),
         };
     }
@@ -302,11 +319,15 @@ fn group(action: PersonAction) -> Group {
     match action {
         PersonAction::Volume(_)
         | PersonAction::MuteForMe(_)
+        | PersonAction::ShareVolume(_)
         | PersonAction::MuteSounds
         | PersonAction::UnmuteSounds => Group::Hearing,
-        PersonAction::Message | PersonAction::Call | PersonAction::Join(_) => Group::Talking,
+        PersonAction::Message
+        | PersonAction::Call
+        | PersonAction::Join(_)
+        | PersonAction::Aside(_) => Group::Talking,
         PersonAction::Voice(_) => Group::Voice,
-        PersonAction::PopOut | PersonAction::PutBack => Group::Tile,
+        PersonAction::PopOut | PersonAction::PutBack | PersonAction::GoToTile => Group::Tile,
         PersonAction::SetRole(_)
         | PersonAction::Roles
         | PersonAction::TimeOut
@@ -325,9 +346,19 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::Message => (Icon::Message, "Message"),
         PersonAction::Call => (Icon::Call, "Call"),
         PersonAction::PopOut => (Icon::OpenExternally, "Pop out"),
-        PersonAction::PutBack => (Icon::PutBack, "Put back in the call"),
+        PersonAction::PutBack => place_menu::PUT_BACK,
+        PersonAction::GoToTile => place_menu::GO_TO,
         PersonAction::Join(_) => {
             return MenuItem::new(action, places.join.clone()).icon(Icon::Voice);
+        }
+        PersonAction::Aside(aside) => {
+            let label = crate::aside::words::action_label(aside, crate::blocking::shown_name(user));
+            let item = MenuItem::new(action, label).icon(Icon::TalkAside);
+            // As many as there can be are chosen already.
+            return match aside {
+                AsideAction::Full => item.enabled(false).hint("Four at most"),
+                _ => item,
+            };
         }
         PersonAction::Mention => (Icon::AtSign, "Mention"),
         PersonAction::CopyUsername => (Icon::Copy, "Copy username"),
@@ -353,8 +384,9 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
         PersonAction::KeepOutFor => (Icon::Limited, "Change how long…"),
         PersonAction::Remove => (Icon::RemovePerson, "Remove from the workspace"),
         PersonAction::Ban => (Icon::Ban, "Ban"),
-        // Volume is a slider, not an item ([`person_menu`]): its row's words, if ever.
+        // These are sliders, not items ([`person_menu`]): their rows' words, if ever.
         PersonAction::Volume(_) => (Icon::Voice, "Volume"),
+        PersonAction::ShareVolume(_) => (Icon::Voice, "Their share's sound"),
         PersonAction::MuteForMe(mute) => return person_volume::mute_item(mute),
         PersonAction::Voice(action) => {
             return voice_host::item(action, crate::blocking::shown_name(user), &places.rooms);
@@ -370,7 +402,7 @@ fn item(action: PersonAction, user: &UserDto, places: &Places<'_>) -> MenuItem<P
 }
 
 #[cfg(test)]
-mod shell_tests;
+pub(crate) mod shell_tests;
 #[cfg(test)]
 mod talking_tests;
 

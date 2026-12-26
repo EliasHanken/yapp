@@ -19,6 +19,7 @@ mod app_nodes;
 mod app_scopes;
 mod app_widgets;
 mod appearance;
+mod aside;
 mod attachments;
 mod avatar;
 mod bench;
@@ -130,6 +131,8 @@ pub mod look;
 mod member_roles;
 mod mention_pills;
 mod mentions;
+#[cfg(test)]
+mod menu_button_tests;
 mod message_actions;
 mod message_body;
 mod message_list;
@@ -199,6 +202,7 @@ mod share;
 mod share_picker;
 mod share_sound;
 mod share_video;
+mod share_volume;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;

@@ -309,7 +309,7 @@ impl Shell {
     ) {
         self.tools_for = target;
         self.writing_in = target;
-        self.add_menu.clicked(crate::popover::pressed_at(click));
+        (self.add_menu).clicked_for(target, crate::popover::pressed_at(click));
         if self.add_menu.is_open() {
             self.add_menu_keys.opened(window, cx);
         }
@@ -332,7 +332,7 @@ impl Shell {
     ) {
         self.tools_for = target;
         self.writing_in = target;
-        self.format_menu.clicked(crate::popover::pressed_at(click));
+        (self.format_menu).clicked_for(target, crate::popover::pressed_at(click));
         if self.format_menu.is_open() {
             self.format_menu_keys.opened(window, cx);
         }
@@ -373,7 +373,7 @@ impl Shell {
                 self.open_emoji_picker(EmojiTarget::Composer(target), window, cx)
             }
             Add::Formatting => {
-                self.format_menu.clicked(None);
+                self.format_menu.clicked_for(target, None);
                 self.format_menu_keys.opened(window, cx);
             }
             Add::AppCommands(app) => {
@@ -565,6 +565,7 @@ fn formatting_button(t: &Theme) -> gpui::Stateful<gpui::Div> {
     let c = t.colors;
     div()
         .id("composer-format")
+        .debug_selector(|| "composer-format".into())
         .role(gpui::Role::Button)
         .aria_label("Formatting")
         .tooltip(crate::ui::tooltip::Tooltip::with_keys(

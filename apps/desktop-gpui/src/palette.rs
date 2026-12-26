@@ -7,7 +7,7 @@ mod here;
 mod in_composer;
 mod running;
 
-pub use here::Here;
+pub use here::{Here, ToAside};
 pub(crate) use in_composer::AppWide;
 
 use yapp_client_core::Appearance;
@@ -73,6 +73,8 @@ pub enum Command {
     PutBack,
     /// The keyboard to a popped-out tile, the next one each time.
     GoToTile,
+    /// You're done talking aside.
+    EndAside,
     StartRoom,
     StartPrivateRoom,
     Status(Presence),
@@ -89,7 +91,7 @@ pub enum Command {
 impl Command {
     /// All but the composer's own, whose list is the composer's
     /// (`composer::sources::builtins`).
-    pub(crate) const ALL: [Command; 57] = [
+    pub(crate) const ALL: [Command; 58] = [
         Command::Settings,
         Command::NewChannel,
         Command::NewConversation,
@@ -133,6 +135,7 @@ impl Command {
         Command::PopOut,
         Command::PutBack,
         Command::GoToTile,
+        Command::EndAside,
         Command::StartRoom,
         Command::StartPrivateRoom,
         Command::Status(Presence::Online),
@@ -195,6 +198,7 @@ impl Command {
             Command::PopOut => "Pop out a tile of the call",
             Command::PutBack => "Put popped-out tiles back",
             Command::GoToTile => "Go to a popped-out tile",
+            Command::EndAside => "Stop talking aside",
             Command::StartRoom => "Start a voice room",
             Command::StartPrivateRoom => "Start a private voice room",
             Command::Status(Presence::Online) => "Status: online",
@@ -264,6 +268,7 @@ impl Command {
             Command::GoToTile => {
                 "keyboard keys focus move corner larger smaller resize pop out float window pip"
             }
+            Command::EndAside => ASIDE_WORDS,
             Command::StartRoom => "call talk temporary",
             Command::StartPrivateRoom => "call talk temporary secret",
             Command::Status(Presence::Online) => "available back here",
@@ -328,6 +333,7 @@ impl Command {
             | Command::PopOut
             | Command::PutBack
             | Command::GoToTile
+            | Command::EndAside
             | Command::StartRoom
             | Command::StartPrivateRoom
             | Command::Status(_)
@@ -382,6 +388,7 @@ impl Command {
             Command::PopOut => Icon::OpenExternally,
             Command::PutBack => Icon::PutBack,
             Command::GoToTile => Icon::OpenExternally,
+            Command::EndAside => Icon::TalkAside,
             Command::StartRoom => Icon::Voice,
             Command::StartPrivateRoom => Icon::PrivateChannel,
             Command::Status(_) => Icon::Profile,
@@ -429,6 +436,7 @@ impl Command {
             Command::FoldCall => here.call_open,
             Command::PopOut => here.can_pop_out,
             Command::PutBack | Command::GoToTile => here.popped_out,
+            Command::EndAside => here.talking_aside,
             Command::CaptureScreen => here.capture,
             Command::InvitePeople => here.invites,
             Command::Friends | Command::AddFriend => here.friends,
@@ -486,6 +494,19 @@ pub fn best(query: &str, here: &Here, most: usize) -> Vec<Command> {
         found.remove(last);
     }
     found
+}
+
+/// The other words people use for talking aside.
+const ASIDE_WORDS: &str = "whisper private secret side call";
+
+/// Those in your call to talk aside to for `query`, which has to say so: a name alone is for
+/// opening a conversation with them.
+pub fn asides<'a>(query: &str, here: &'a Here) -> impl Iterator<Item = &'a ToAside> {
+    let says_so = |one: &&ToAside| {
+        let words = format!("{} {ASIDE_WORDS}", one.label);
+        matches(&words, query) && !matches(&one.name, query)
+    };
+    here.to_aside.iter().filter(says_so).take(MAX_PEOPLE)
 }
 
 /// How many are at hand before anything is typed.

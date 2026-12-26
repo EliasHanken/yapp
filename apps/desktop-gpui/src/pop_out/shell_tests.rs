@@ -2,13 +2,15 @@
 //! place in the call view says meanwhile, and what is asked of the call for it. The
 //! system's part is made up here (`Ports`), so nothing opens on a screen.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Pixels, Point,
-    TestAppContext, VisualTestContext, Window, WindowKind, WindowVisibility, point, px, size,
+    AnyWindowHandle, Bounds, Context, DisplayId, Entity, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, Pixels, Point, TestAppContext, VisualTestContext, Window, WindowKind,
+    WindowVisibility, point, px, size,
 };
 use yapp_client_core::call::{
     Picture, ShareFrame, ShareStarted, ShareTarget, Speaker, TileSize, YourCamera,
@@ -16,6 +18,7 @@ use yapp_client_core::call::{
 use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
 use yapp_domain::{ChannelId, ChannelMedium, UserId};
 use yapp_fixtures::{FixtureSpec, WorkspaceSpec};
+use yapp_protocol::aside::AsideDto;
 use yapp_protocol::http::VoiceStateDto;
 use yapp_protocol::share::{ShareDto, ShareKind};
 
@@ -34,6 +37,8 @@ thread_local! {
     static PLACED: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
     /// Where the tile asked about was dragged to, if it was.
     static DRAGGED_TO: RefCell<Option<Bounds<Pixels>>> = const { RefCell::new(None) };
+    /// How often a tile came along with the pointer.
+    static DRAGS: Cell<usize> = const { Cell::new(0) };
     /// The displays there are.
     static DISPLAYS: RefCell<Vec<Display>> = const { RefCell::new(Vec::new()) };
 }
@@ -68,6 +73,7 @@ fn made_up() -> Ports {
         float,
         displays: || DISPLAYS.with_borrow(Vec::clone),
         pointer: || None,
+        drag: |_| DRAGS.set(DRAGS.get() + 1),
         held: || false,
     }
 }
@@ -450,7 +456,11 @@ fn no_tile_is_out_while_your_share_could_show_it(cx: &mut TestAppContext) {
     call.pop_out(Target::Person(b));
     assert!(call.out().is_empty());
     assert!(call.toast().contains("Not while you share your screen"));
-    assert_eq!(call.shell(|s, _| s.pop_out_action(b)), None, "not offered");
+    assert_eq!(
+        call.shell(|s, _| s.pop_out_actions(b).to_vec()),
+        [],
+        "not offered"
+    );
 }
 
 /// The cost: one camera, once, at the size of its small window, also while the main
@@ -470,13 +480,23 @@ fn a_popped_out_camera_is_asked_for_once_at_its_windows_size(cx: &mut TestAppCon
     expected.sort();
     assert_eq!(call.asked(), expected, "hers once, at her window's size");
 
+    // Her window is covered while the stage is in view: her place there draws no picture.
+    let window = call.tile_window(Target::Person(a));
+    (call.cx).simulate_window_visibility_change(window, WindowVisibility::Hidden);
+    call.cx.run_until_parked();
+    let mut others = vec![(b, on_stage), (c, on_stage)];
+    others.sort();
+    assert_eq!(call.asked(), others, "nothing for hers");
+    (call.cx).simulate_window_visibility_change(window, WindowVisibility::Visible);
+    call.cx.run_until_parked();
+    assert_eq!(call.asked(), expected, "and again once it's seen");
+
     // The main window is minimised, or behind a game: only the tile's is received.
     call.cx.simulate_visibility_change(WindowVisibility::Hidden);
     call.cx.run_until_parked();
     assert_eq!(call.asked(), [(a, (640, 360))]);
 
     // The tile's own window can't be seen either: nothing is.
-    let window = call.tile_window(Target::Person(a));
     (call.cx).simulate_window_visibility_change(window, WindowVisibility::Hidden);
     call.cx.run_until_parked();
     assert!(call.asked().is_empty());
@@ -598,6 +618,35 @@ fn a_tile_without_a_camera_shows_who_it_is_and_whether_they_speak(cx: &mut TestA
     assert!(said(&mut call).contains("speaking"));
 }
 
+/// Behind a game the main window isn't seen: their tile says that they talk aside, and to
+/// whom.
+#[gpui::test]
+fn a_tile_says_whom_they_talk_aside_to(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 2);
+    let (a, b, room) = (call.others[0], call.others[1], call.room);
+    call.pop_out(Target::Person(a));
+    let tile = call.tile(Target::Person(a));
+    let name = call.shell(|s, _| s.person_in_call(b).display_name);
+    for talking in [true, false] {
+        call.shell(|s, _| {
+            s.client.pretend_voice_joined(VoiceStateDto {
+                aside: Some(AsideDto {
+                    to: [b].into_iter().collect(),
+                    talking,
+                }),
+                ..seat(a, room)
+            })
+        });
+        call.news();
+        let said = call.cx.update(|_, cx| tile.read(cx).said());
+        assert_eq!(
+            said.contains(&format!("talking aside to {name}")),
+            talking,
+            "{said}"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_dropped_tile_goes_to_the_nearest_corner_and_the_next_one_opens_there(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 2);
@@ -639,13 +688,98 @@ fn a_dropped_tile_goes_to_the_nearest_corner_and_the_next_one_opens_there(cx: &m
     assert_eq!(call.placed().len(), 3, "the first wasn't moved again");
 }
 
+/// A full-screen game minimizes as soon as its window loses the keyboard. A drag ends as a
+/// click does: the window went along, so the button comes up where it went down.
+#[gpui::test]
+fn whatever_the_mouse_does_to_a_tile_the_keyboard_stays_where_it_was(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let (main, tile) = (call.main, call.tile_window(friend));
+    call.cx.update(|window, _| window.activate_window());
+    let mut on = VisualTestContext::from_window(tile, &call.cx.cx);
+    let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+    let keys = |on: &mut VisualTestContext, after: &str| {
+        on.run_until_parked();
+        let active = on.update(|_, cx| cx.active_window());
+        assert_eq!(active, Some(main), "after {after}");
+    };
+    on.simulate_mouse_move(middle, None, none);
+    keys(&mut on, "pointing at it");
+    on.simulate_click(middle, none);
+    keys(&mut on, "a click");
+    for (what, from, drags) in [
+        ("moving", middle, 1),
+        // The corner toward the middle of the display.
+        ("sizing", point(px(6.0), px(6.0)), 1),
+    ] {
+        on.simulate_mouse_down(from, MouseButton::Left, none);
+        let along = from + point(px(30.0), px(0.0));
+        on.simulate_mouse_move(along, MouseButton::Left, none);
+        on.simulate_mouse_up(from, MouseButton::Left, none);
+        assert_eq!(DRAGS.get(), drags, "{what}");
+        keys(&mut on, what);
+    }
+    on.simulate_mouse_down(middle, MouseButton::Right, none);
+    on.simulate_mouse_up(middle, MouseButton::Right, none);
+    keys(&mut on, "its menu");
+    // Which works by the mouse all the same.
+    let larger = on.debug_bounds("menu: Larger").expect("open").center();
+    on.simulate_click(larger, none);
+    keys(&mut on, "a choice in it");
+    assert_eq!(call.shell(|s, _| s.pop_outs.out[0].width), 368.0);
+}
+
+/// A key it shows is one that works now: without the keyboard they go to the game.
+#[gpui::test]
+fn a_tile_shows_its_keys_only_while_it_has_the_keyboard(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let friend = Target::Person(call.others[0]);
+    call.pop_out(friend);
+    let window = call.tile_window(friend);
+    let shown = |keys: &str| crate::ui::shortcut::label(keys);
+    let back: &'static str = format!("keys: {}", shown(crate::keys::TILE_BACK.shown())).leak();
+    let rows = [
+        crate::keys::TILE_BACK,
+        crate::keys::TILE_LARGER,
+        crate::keys::TILE_SMALLER,
+    ]
+    .map(|key| -> &'static str { format!("hint: {}", shown(key.shown())).leak() });
+    for has_keys in [false, true] {
+        if has_keys {
+            call.shell(|s, cx| s.go_to_tile(friend, cx));
+        }
+        let mut on = VisualTestContext::from_window(window, &call.cx.cx);
+        let (none, middle) = (Modifiers::none(), point(px(160.0), px(90.0)));
+        // Put back is at the top right, away from the sizing corner.
+        for x in [299.0, 300.0] {
+            on.simulate_mouse_move(point(px(x), px(18.0)), None, none);
+            on.run_until_parked();
+        }
+        on.executor().advance_clock(Duration::from_millis(600));
+        on.run_until_parked();
+        assert!(on.debug_bounds("tooltip").is_some(), "on its button");
+        assert_eq!(on.debug_bounds(back).is_some(), has_keys);
+        on.simulate_mouse_move(middle, None, none);
+        on.simulate_mouse_down(middle, MouseButton::Right, none);
+        on.simulate_mouse_up(middle, MouseButton::Right, none);
+        on.run_until_parked();
+        assert!(on.debug_bounds("menu: Larger").is_some());
+        for row in rows {
+            assert_eq!(on.debug_bounds(row).is_some(), has_keys, "{row}");
+        }
+        on.simulate_click(point(px(2.0), px(178.0)), none);
+        on.run_until_parked();
+    }
+}
+
 #[gpui::test]
 fn escape_puts_a_tile_with_the_keyboard_back(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 1);
     let a = Target::Person(call.others[0]);
     call.pop_out(a);
     let (tile, window) = (call.tile(a), call.tile_window(a));
-    // A click on it gives it the keyboard.
+    // As "Go to a popped-out tile" does.
     window
         .update(&mut call.cx.cx, |_, window, cx| {
             tile.update(cx, |tile, cx| tile.take_keys(window, cx))
@@ -661,10 +795,10 @@ fn it_is_offered_from_the_persons_menu_and_the_search(cx: &mut TestAppContext) {
     let mut call = in_call(cx, 2);
     let (a, b) = (call.others[0], call.others[1]);
     let me = call.shell(|s, _| s.client.user_id());
-    assert_eq!(call.shell(|s, _| s.pop_out_action(me)), None);
+    assert_eq!(call.shell(|s, _| s.pop_out_actions(me).to_vec()), []);
     assert_eq!(
-        call.shell(|s, _| s.pop_out_action(a)),
-        Some(PersonAction::PopOut)
+        call.shell(|s, _| s.pop_out_actions(a).to_vec()),
+        [PersonAction::PopOut]
     );
     // What the search (⌘K) goes by.
     let offered = |call: &mut Call<'_>, command: Command| {
@@ -686,8 +820,8 @@ fn it_is_offered_from_the_persons_menu_and_the_search(cx: &mut TestAppContext) {
     both.sort_by_key(|target| target.user());
     assert_eq!(out, both);
     assert_eq!(
-        call.shell(|s, _| s.pop_out_action(a)),
-        Some(PersonAction::PutBack)
+        call.shell(|s, _| s.pop_out_actions(a).to_vec()),
+        [PersonAction::PutBack, PersonAction::GoToTile]
     );
     assert!(
         !offered(&mut call, Command::PopOut),
@@ -729,6 +863,7 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
         call.cx.run_until_parked();
         let menu = tree(call.cx);
         assert!(menu.has("MenuItem", "Put back in the call"), "{window:?}");
+        assert!(menu.has("MenuItem", "Go to its window"), "{window:?}");
         call.cx.simulate_keystrokes("escape");
         call.cx.run_until_parked();
 
@@ -742,11 +877,57 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
     }
 }
 
+/// Where a popped-out share was, a right-click and the Menu key say in words what can be
+/// done, as where a person was.
+#[gpui::test]
+fn the_place_of_a_popped_out_share_has_a_menu_too(cx: &mut TestAppContext) {
+    cx.update(crate::keys::bind_keys);
+    let mut call = in_call(cx, 1);
+    let share = Target::Share(call.others[0]);
+    call.watch_share_of(share.user());
+    call.pop_out(share);
+    let window = call.tile_window(share);
+    let items = |call: &mut Call<'_>| -> Vec<String> {
+        call.cx.run_until_parked();
+        let tree = tree(call.cx);
+        let items = tree.with_role("MenuItem").into_iter();
+        items.filter_map(|item| item.label.clone()).collect()
+    };
+    let right_click = |call: &mut Call<'_>| {
+        let at = call.cx.debug_bounds("popped-out").expect("its place");
+        (call.cx).simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::none());
+    };
+    right_click(&mut call);
+    assert_eq!(
+        items(&mut call),
+        ["Put back in the call", "Go to its window"]
+    );
+    call.cx.simulate_keystrokes("end enter");
+    call.cx.run_until_parked();
+    let active = call.cx.update(|_, cx| cx.active_window());
+    assert_eq!(active, Some(window), "the keyboard is in its window");
+    assert_eq!(call.out(), [share], "and it stays out");
+
+    call.tab_to("Put back");
+    call.cx.dispatch_action(crate::ui::menu::ShowMenu);
+    assert_eq!(items(&mut call).len(), 2, "by the Menu key");
+    call.cx.simulate_keystrokes("home enter");
+    call.cx.run_until_parked();
+    assert!(call.out().is_empty(), "back in the call");
+
+    // One that goes takes its menu along.
+    call.pop_out(share);
+    right_click(&mut call);
+    assert_eq!(items(&mut call).len(), 2);
+    call.does(share, TileEvent::PutBack);
+    assert!(items(&mut call).is_empty());
+}
+
 #[gpui::test]
 fn where_a_window_cant_float_nothing_offers_it(cx: &mut TestAppContext) {
     let mut call = in_call_on(cx, 2, None);
     let a = call.others[0];
-    assert_eq!(call.shell(|s, _| s.pop_out_action(a)), None);
+    assert_eq!(call.shell(|s, _| s.pop_out_actions(a).to_vec()), []);
     assert!(!call.shell(|s, cx| s.here(&[], cx).can_pop_out));
     call.pop_out(Target::Person(a));
     assert!(call.out().is_empty());

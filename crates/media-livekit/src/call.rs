@@ -453,6 +453,10 @@ impl Call for LiveKitCall {
         self.aside.set(aside);
     }
 
+    fn shuts_the_room(&self) -> yapp_client_core::call::ShutsTheRoom {
+        self.aside.shuts_the_room()
+    }
+
     fn hear_asides(&self, of: HashSet<String>) {
         self.for_you.set(&self.room, of);
     }

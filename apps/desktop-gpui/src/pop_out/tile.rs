@@ -1,9 +1,11 @@
 //! A popped-out tile, as its own small window draws it: what its tile in the call shows
 //! (the camera or the picture, the name, the ring while they speak, the mute mark; or
 //! the share), and, while the pointer is on it or it has the keyboard, Put back and the
-//! corner that sizes it. A drag moves it; a plain click, or "Go to a popped-out tile"
-//! in the search, gives it the keyboard, and nothing else does. It decides nothing about where it stands or when it goes: it says
-//! what was done to it ([`TileEvent`]) and the shell does the rest (`mod.rs`).
+//! corner that sizes it. A drag moves it. Nothing the mouse does gives it the keyboard: a
+//! full-screen game minimizes as soon as its window loses that, even if no other app comes
+//! to the front. Only "Go to a popped-out tile" in the search and "Go to its window" in a
+//! menu do. It decides nothing about where it stands or when it goes: it says what was done
+//! to it ([`TileEvent`]) and the shell does the rest (`mod.rs`).
 
 use std::time::Duration;
 
@@ -20,6 +22,8 @@ use yapp_protocol::http::{UserDto, VoiceStateDto};
 use super::placing::{NARROWEST, STEP, WIDEST, dragged_width, parts, tile_size};
 use super::ports::Ports;
 use super::rules::Target;
+use crate::aside::words::within;
+use crate::aside::{OnTile, render_whom};
 use crate::avatar::{ProfileImages, avatar_in, chosen_colour};
 use crate::icons::{Icon, icon};
 use crate::job::Jobs;
@@ -95,6 +99,8 @@ pub(crate) struct Tile {
     video: Option<Entity<Video>>,
     /// How loud they speak now, if they do.
     level: Option<f32>,
+    /// Whom they talk aside to, while they do.
+    aside: Option<OnTile>,
     focus: FocusHandle,
     menu: ContextMenu<()>,
     /// The pointer is on it.
@@ -155,6 +161,7 @@ impl Tile {
             seat: None,
             video: None,
             level: None,
+            aside: None,
             focus: cx.focus_handle(),
             menu: ContextMenu::new(cx),
             pointed_at: false,
@@ -172,7 +179,7 @@ impl Tile {
             ports,
             _watching: watching,
         };
-        tile.refresh(None, None, cx);
+        tile.refresh(None, None, None, cx);
         tile
     }
 
@@ -183,11 +190,12 @@ impl Tile {
 
     /// Something about your call changed: read who this is and how they are again, and
     /// draw `video` (none: their picture, or that the share is on its way). `level`: how
-    /// loud they speak now, if they do.
+    /// loud they speak now, if they do; `aside`: whom to, if that's aside.
     pub(crate) fn refresh(
         &mut self,
         video: Option<Entity<Video>>,
         level: Option<f32>,
+        aside: Option<OnTile>,
         cx: &mut Context<Self>,
     ) {
         let user = self.target.user();
@@ -199,6 +207,7 @@ impl Tile {
         }
         self.video = video;
         self.level = level;
+        self.aside = aside;
         cx.notify();
     }
 
@@ -248,11 +257,15 @@ impl Tile {
             (Target::Person(_), Some(seat)) => describe(name, seat),
             (Target::Person(_), None) => name.clone(),
         };
+        let what = match &self.aside {
+            Some(aside) => format!("{what}, {}", within(aside.all.clone())),
+            None => what,
+        };
         format!("{what}. Popped out of your call. Escape puts it back.")
     }
 
-    /// A plain click, or "Go to a popped-out tile": it takes the keyboard, without bringing
-    /// YAPP to the front.
+    /// You went to it by its name, not with the mouse: it takes the keyboard, without
+    /// bringing YAPP to the front.
     pub(super) fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         window.activate_window();
@@ -298,8 +311,7 @@ impl Tile {
             return;
         }
         self.pressed = None;
-        // The system's own drag: it doesn't make this the window with the keyboard.
-        window.start_window_move();
+        (self.ports.drag)(window);
         self.follow(Drag::Moves, cx);
     }
 
@@ -360,24 +372,25 @@ impl Tile {
         held
     }
 
-    fn rows(&self) -> Menu<Row> {
-        let menu = Menu::new("pop-out-menu", self.person.display_name.clone()).item(
-            MenuItem::new(Row::PutBack, "Put back")
-                .icon(Icon::PutBack)
-                .shortcut(keys::TILE_BACK.shown()),
-        );
+    /// The menu's rows, with their keys while the tile `has_keys`: else they go to another app.
+    fn rows(&self, has_keys: bool) -> Menu<Row> {
+        let keyed = |item: MenuItem<Row>, keys: &'static str| match has_keys {
+            true => item.shortcut(keys),
+            false => item,
+        };
+        let put_back = MenuItem::new(Row::PutBack, "Put back").icon(Icon::PutBack);
+        let menu = Menu::new("pop-out-menu", self.person.display_name.clone())
+            .item(keyed(put_back, keys::TILE_BACK.shown()));
         let menu = match self.target {
             Target::Person(_) => menu,
             Target::Share(_) => menu
                 .item(MenuItem::new(Row::StopWatching, "Stop watching").icon(Icon::StopWatching)),
         };
         // Only what does something: at its limits it has no Larger, or no Smaller.
-        let larger = MenuItem::new(Row::Larger, "Larger")
-            .icon(Icon::Enlarge)
-            .shortcut(keys::TILE_LARGER.shown());
-        let smaller = MenuItem::new(Row::Smaller, "Smaller")
-            .icon(Icon::Shrink)
-            .shortcut(keys::TILE_SMALLER.shown());
+        let larger = MenuItem::new(Row::Larger, "Larger").icon(Icon::Enlarge);
+        let larger = keyed(larger, keys::TILE_LARGER.shown());
+        let smaller = MenuItem::new(Row::Smaller, "Smaller").icon(Icon::Shrink);
+        let smaller = keyed(smaller, keys::TILE_SMALLER.shown());
         let mut menu = menu.separator();
         if self.width < WIDEST {
             menu = menu.item(larger);
@@ -439,16 +452,19 @@ impl Tile {
     }
 
     /// Put back, and for a share Stop watching: at the top, away from the sizing corner.
-    fn render_buttons(&self, on_left: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The way back by key shows while the tile `has_keys`.
+    fn render_buttons(&self, on_left: bool, has_keys: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let put_back = IconButton::new("pop-out-put-back", Icon::PutBack, "Put back")
-            .words("Put back")
-            .shortcut(keys::TILE_BACK.shown())
-            .build(&t)
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.stop_propagation();
-                cx.emit(TileEvent::PutBack)
-            }));
+        let put_back =
+            IconButton::new("pop-out-put-back", Icon::PutBack, "Put back").words("Put back");
+        let put_back = match has_keys {
+            true => put_back.shortcut(keys::TILE_BACK.shown()),
+            false => put_back,
+        };
+        let put_back = put_back.build(&t).on_click(cx.listener(|_, _, _, cx| {
+            cx.stop_propagation();
+            cx.emit(TileEvent::PutBack)
+        }));
         let stop = matches!(self.target, Target::Share(_)).then(|| {
             icon_button(
                 "pop-out-stop-watching",
@@ -513,7 +529,7 @@ impl Tile {
             .into_any_element()
     }
 
-    /// Their name with the mute mark, or whose share it is: at the bottom, away from the
+    /// Their name with the mute mark and whom they talk aside to, or whose share it is: at the bottom, away from the
     /// sizing corner.
     fn render_name(&self, on_right: bool, width: f32) -> AnyElement {
         let t = self.theme;
@@ -548,6 +564,9 @@ impl Tile {
             .text_color(c.text)
             .children(mark.map(|mark| icon(mark, 12.0, c.muted)))
             .child(div().min_w_0().truncate().child(name))
+            .children((self.aside.as_ref()).map(|aside| {
+                render_whom(Some(aside.whom.clone()), 12.0, width * 0.4, &t).flex_none()
+            }))
             .into_any_element()
     }
 }
@@ -599,12 +618,12 @@ impl Render for Tile {
         let parts = parts(self.corner);
         let (grip_left, grip_top) = parts.sizing;
         let handled = self.pointed_at || has_keys || self.menu.target().is_some();
-        let buttons = handled.then(|| self.render_buttons(parts.buttons_left, cx));
+        let buttons = handled.then(|| self.render_buttons(parts.buttons_left, has_keys, cx));
         let grip = handled.then(|| self.render_sizing_corner(grip_left, grip_top, cx));
         let name = self.render_name(parts.name_right, width);
         let picture = self.render_picture(height, cx);
         let menu = self.menu.render(
-            self.rows(),
+            self.rows(has_keys),
             |tile: &mut Self| &mut tile.menu,
             Self::menu_chose,
             &t,
@@ -646,7 +665,6 @@ impl Render for Tile {
                 }),
             )
             .on_mouse_move(cx.listener(Self::pointer_moved))
-            .on_click(cx.listener(|tile, _, window, cx| tile.take_keys(window, cx)))
             .size_full()
             .relative()
             .overflow_hidden()

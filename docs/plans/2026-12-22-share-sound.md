@@ -104,28 +104,59 @@ For Bo there's no problem: the share plays through YAPP, so Bo's echo canceller 
 - **Older apps** would play the sound without opening the share, at full volume. So listening ships
   **one release before** sending.
 
-### As built (slices 1 to 4, macOS)
+### As built
+
+Sending is on in every build from 0.0.8, on macOS and Windows. Listening has been in every release
+since 0.0.6; 0.0.4 and 0.0.5 leave a share's sound alone, and only apps up to 0.0.3 would play it unasked.
 
 - **Off until you turn it on, for every share**, a window's too: question 1 below is still the
-  founder's, and off is the answer that can't share too much meanwhile.
+  founder's, and off is the answer that can't share too much meanwhile. The switch is in the bar that
+  says you're sharing. Where YAPP has a picker of its own (Windows), it's there too, off each time.
+- **In stereo, at 128 kbit/s at most**, without echo cancelling, noise suppression, gain or pauses, and
+  "Everyone equally loud" leaves it alone. LiveKit's SDK (0.13) can't announce a track as stereo, so our
+  copy of it reads the server's answer as asking for two channels, for this track only
+  (`third_party/README.md`). Apps already out offer to receive two, so they should hear it so.
+- **Its volume for you** is a slider in the sharer's menu while you watch: a right-click or the Menu key
+  on the share, and a button where it's enlarged. It begins at 70 %.
+- **It ends when nobody is there:** locking, sleep and switching user end the whole share, the sound with
+  it. When only YAPP's window is closed, both go on.
+- **It ends with the picture,** also when a reconnect can't bring that back.
+- **What goes along is said before it's on,** under the bar's line and with the switch.
+- **Your own mute and deafen leave it alone:** they're about your voice and your ears. A mute for
+  everyone stops it until that ends.
+- **Not built:** `share.sound.v1` and the ♪ for whoever watches, and Linux, which says so.
+
+**macOS**
+
 - **A second `SCStream` for the sound**, with the filter the picture has, instead of switches on the
   picture's: it's started when you turn it on and stopped when you turn it off, so nothing is captured
   before, and no trouble with it touches the picture. The system may count it as another capture
   (**to verify**).
-- **It arrives in one channel**, at 96 kbit/s at most. Both sides are captured and sent in, and mixed:
-  LiveKit's SDK (0.13) can't tell the media server that a track is stereo, and changing that means a
-  third patched crate. Look again at the next SDK, or when somebody misses it.
+- **A game's window is a program of its own**, so its sound goes along with a whole screen, and the words
+  there say so. The call plays in YAPP's own program and stays out.
 - **A window's sound needs macOS 15.2.** Before that macOS doesn't say which window was picked, so nothing
   notices it close, and its app would be heard on. A whole screen has its sound from 14.4.
-- **It ends when nobody is there:** locking, sleep and switching user end the whole share since 0.0.6,
-  the sound with it. When only YAPP's window is closed, both go on.
-- **It ends with the picture,** also when a reconnect can't bring that back.
-- **What goes along is said before it's on,** under the bar's line and with the switch.
-- **No release sends yet, 0.0.6 neither.** Listening is new in 0.0.6 (0.0.5 went out without it), so
-  0.0.7 is the first that may send. Until then only debug builds can, with `YAPP_SHARE_SOUND=1`: what
-  reads that isn't compiled into a release, which offers no switch. Apps up to 0.0.3 play any sound in a
-  call unasked; 0.0.4 and 0.0.5 leave a share's sound alone.
-- **Not built:** `share.sound.v1` and the ♪ for whoever watches, and Windows and Linux.
+
+**Windows**
+
+- **The picture stays LiveKit's capturer**; the sound is our own WASAPI client (`capture/win_sound/`),
+  started when you turn it on.
+- **A program YAPP was started from has no sound to share.** Windows gives a program's sound with that of
+  everything it started. Share the terminal or the launcher you opened YAPP from, and the call would
+  come along. What we came from is looked at as YAPP starts, while one in between (an installer) is
+  still there. The desktop (Explorer) starts nearly everything, so it never has any. The bar says
+  "This window's sound can't be shared" where the switch would be. Weak spot: opened by the browser
+  that downloaded it, YAPP can't share that browser's sound until YAPP is started again.
+- **A whole screen leaves out what YAPP started too.** A browser that wasn't running and was opened by a
+  link in YAPP may be silent in it (**to verify**), and the words there say so. Sharing the browser's window has its sound.
+- **An app from the Store** draws inside a window of Windows' own; the app itself is looked up.
+- **The name in the bar is the file's**, "Chrome" for `chrome.exe`. The proper name is inside the file;
+  look again if a game's file name says nothing.
+- **Before Windows 10 version 2004 there is no such capture**: the picker and Settings say so. From then
+  on it's tried, though Microsoft promises it only from build 20348; where it doesn't start, the bar says
+  that Windows 11 can, and the share goes on without.
+- **Not heard on a real PC yet.** Tests on GitHub's Windows show what it asks Windows for, that it answers
+  and that it ends; they have no sound card.
 
 ## What it costs
 
