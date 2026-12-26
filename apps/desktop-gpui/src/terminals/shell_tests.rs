@@ -442,7 +442,7 @@ fn a_large_terminal_that_ends_leaves_the_keys_at_hand(cx: &mut TestAppContext) {
     works(&mut call, "Mira's");
 
     call.yours_is(YourTerminal::On { watchers: vec![] });
-    call.to_your_tile();
+    call.keys_to_your_tile();
     call.app.press("enter");
     assert!(call.app.shell(|s, _, _| s.watching_large()));
     call.yours_is(YourTerminal::Stopped(TerminalStop::ShellEnded));
@@ -564,7 +564,7 @@ fn a_terminal_can_be_alone_in_the_window(cx: &mut TestAppContext) {
 
 impl InCall<'_> {
     /// The keys go to your terminal's tile.
-    fn to_your_tile(&mut self) {
+    fn keys_to_your_tile(&mut self) {
         let me = self.app.shell(|s, _, _| s.client.user_id());
         self.app.keys_to_tile(TileId::Terminal(me));
     }
@@ -597,7 +597,7 @@ fn your_own_terminal_is_a_tile_that_says_who_watches(cx: &mut TestAppContext) {
     assert_eq!(tile.description.as_deref(), Some("Mira is watching."));
     assert!(call.app.cx.debug_bounds("watched-by").is_some());
 
-    call.to_your_tile();
+    call.keys_to_your_tile();
     call.app.press("enter");
     let tree = call.tree();
     let terminal = tree.one("Terminal");
@@ -637,7 +637,7 @@ fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppC
     assert_eq!(answers.next_answer(), None, "it's shared as before");
 
     // The keys alone: what's in its menu ends it, or shows it again.
-    call.to_your_tile();
+    call.keys_to_your_tile();
     call.app.tab_to("Show");
     call.app.cx.simulate_keystrokes("shift-f10");
     assert_eq!(
@@ -647,7 +647,7 @@ fn your_terminal_put_away_stays_grey_and_says_it_is_still_seen(cx: &mut TestAppC
     call.app.cx.simulate_keystrokes("end enter");
     call.tree();
     assert_eq!(answers.next_answer(), Some(false));
-    call.to_your_tile();
+    call.keys_to_your_tile();
     call.app.tab_to("Show");
     call.app.press("enter");
     assert!(call.tree().has("Button", "Your terminal, open"));

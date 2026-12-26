@@ -246,7 +246,7 @@ impl Arranging {
             return other.map(To::PlaceOf);
         }
         let spot = self.placed.spot(what.id)?;
-        let is_bigger = self.tiles.iter().any(|tile| *tile == (what.id, true));
+        let is_bigger = self.tiles.contains(&(what.id, true));
         let cells = if is_bigger { 2.0 } else { 1.0 };
         let wide = (at.0 - spot.left) / spot.size.width * cells;
         let high = (at.1 - spot.top) / spot.size.height * cells;
