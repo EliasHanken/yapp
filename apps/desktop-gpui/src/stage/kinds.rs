@@ -100,8 +100,11 @@ pub(crate) struct Brings {
     pub alone: bool,
     /// Its sound, if it's yours and has one to share.
     pub sound: Option<SoundSwitch>,
-    /// How loud it is for you, if it's someone else's and has a sound.
+    /// How loud its sound is for you, if it's someone else's share and you watch it. Whether
+    /// it has any isn't known.
     pub volume: Option<ShareVolume>,
+    /// Whether every share's sound gets quieter while people talk: said beside the volume.
+    pub quieter: bool,
 }
 
 /// Something to do with a tile.
@@ -122,6 +125,8 @@ pub(crate) enum TileAction {
     /// Send yours with its sound from now on, or without.
     Sound(bool),
     Volume(ShareVolume),
+    /// Every share's sound gets quieter while people talk from now on, or not.
+    Quieter(bool),
     Message,
     ViewProfile,
     StopWatching,
@@ -187,9 +192,11 @@ impl Brings {
             }),
             (opened && shared && self.yours).then_some(TileAction::Hide),
         ];
+        let volume = self.volume.filter(|_| opened);
         let heard = [
             (self.sound.as_ref()).map(|sound| TileAction::Sound(!sound.on)),
-            self.volume.filter(|_| opened).map(TileAction::Volume),
+            volume.map(TileAction::Volume),
+            volume.map(|_| TileAction::Quieter(!self.quieter)),
         ];
         let theirs = shared && !self.yours;
         let person = [
@@ -232,6 +239,7 @@ mod tests {
             alone: false,
             sound: None,
             volume: None,
+            quieter: true,
         }
     }
 
@@ -255,7 +263,7 @@ mod tests {
             small.rows(),
             [
                 vec![Large, PopOut],
-                vec![Volume(volume)],
+                vec![Volume(volume), Quieter(false)],
                 vec![Message, ViewProfile],
                 vec![StopWatching]
             ]

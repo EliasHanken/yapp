@@ -400,6 +400,51 @@ fn the_keys_scroll_a_long_terminal_and_new_lines_dont_pull_you_back(cx: &mut Tes
     assert!(shows(&mut call, "line 189"));
 }
 
+/// Its tile had the keys and is gone with it: they are free for Tab and ⌘K, not on nothing.
+#[gpui::test]
+fn a_large_terminal_that_ends_leaves_the_keys_at_hand(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    let works = |call: &mut InCall<'_>, whose: &str| {
+        call.app.cx.run_until_parked();
+        assert!(
+            !call.app.shell(|s, _, _| s.watching_large()),
+            "{whose} ended"
+        );
+        call.app.cx.simulate_keystrokes("cmd-k");
+        call.app.cx.run_until_parked();
+        assert!(call.app.shell(|s, _, _| s.has_modal()), "⌘K, {whose}");
+        call.app.cx.simulate_keystrokes("escape");
+        call.app.cx.run_until_parked();
+        call.app.cx.simulate_keystrokes("tab");
+        assert!(has_keys(&call.tree()).is_some(), "Tab, {whose}");
+    };
+
+    call.watch(&["$ cargo test"]);
+    call.app.tab_to("Mira's terminal, open");
+    call.app.press("enter");
+    assert!(call.app.shell(|s, _, _| s.watching_large()));
+    call.app.shell(move |s, _, cx| {
+        let room = s.channel.expect("the lounge");
+        let mut seats = s.client.voice_in(room);
+        for seat in &mut seats {
+            seat.terminal = None;
+        }
+        s.client.unwatch_terminal(mira);
+        s.client.pretend_in_voice(room, seats);
+        s.terminal_screen_came(mira, cx);
+        cx.notify();
+    });
+    works(&mut call, "Mira's");
+
+    call.yours_is(YourTerminal::On { watchers: vec![] });
+    call.app.tab_to("Your terminal, open");
+    call.app.press("enter");
+    assert!(call.app.shell(|s, _, _| s.watching_large()));
+    call.yours_is(YourTerminal::Stopped(TerminalStop::ShellEnded));
+    works(&mut call, "yours");
+}
+
 #[gpui::test]
 fn a_terminal_that_ends_leaves_nothing_on_screen(cx: &mut TestAppContext) {
     let mut call = in_call(cx);

@@ -147,9 +147,10 @@ impl Standing {
         }
     }
 
-    /// Whether what has the `keys`, or had them, is a tile.
-    pub(crate) fn is_a_tile(&self, keys: &FocusHandle) -> bool {
-        self.keys.values().any(|tile| tile == keys)
+    /// The tile that has `keys`.
+    pub(crate) fn tile_with(&self, keys: &FocusHandle) -> Option<TileId> {
+        let mut tiles = self.keys.iter();
+        tiles.find(|(_, tile)| *tile == keys).map(|(id, _)| *id)
     }
 
     /// `drawn`, the tile `id`, has its own; Tab goes to it if it's a `stop`.

@@ -24,6 +24,8 @@ pub(crate) type Found = crate::paged::find::Found<SettingsTab>;
 
 /// Under Voice's Advanced, which opens for it.
 pub(crate) const SENSITIVITY: &str = "Input sensitivity";
+/// As the menu of a share you watch says it too.
+pub(super) const QUIETER: &str = crate::share_volume::QUIETER;
 pub(super) const LEAVE_WHEN_ALONE: &str = "Leave when I'm alone";
 /// On Sharing, where there is quick capture.
 pub(super) const QUICK_CAPTURE: &str = "Send part of your screen";
@@ -97,6 +99,10 @@ pub(crate) fn settings_on(tab: SettingsTab) -> &'static [Setting] {
             (
                 "Make everyone equally loud",
                 "volume quiet even normalise normalize level",
+            ),
+            (
+                QUIETER,
+                "share screen sound duck ducking lower volume film music game voice",
             ),
             (
                 "Noise suppression",
@@ -205,9 +211,10 @@ pub(crate) fn available(client: &ClientHandle, tab: SettingsTab, name: &str) -> 
         }
         (SettingsTab::Account, "Two-step sign-in") => client.server_has_two_factor(),
         (SettingsTab::Account, "Passkeys") => client.server_has_passkeys(),
-        (SettingsTab::Voice, "Microphone" | "Speakers" | "Make everyone equally loud") => {
-            client.has_audio_devices()
-        }
+        (
+            SettingsTab::Voice,
+            "Microphone" | "Speakers" | "Make everyone equally loud" | QUIETER,
+        ) => client.has_audio_devices(),
         // Without a camera of yours, others' still show.
         (SettingsTab::Video, "In calls" | "Show others' cameras") => true,
         (SettingsTab::Video, _) => client.has_camera(),

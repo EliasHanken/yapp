@@ -57,6 +57,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Hide => (Icon::Hide, "Hide for me"),
         TileAction::Sound(_) => (Icon::Voice, "Send its sound too"),
         TileAction::Volume(_) => (Icon::Voice, "Its sound"),
+        TileAction::Quieter(_) => (Icon::Quieter, share_volume::QUIETER),
         TileAction::Message => (Icon::Message, "Message"),
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
@@ -114,6 +115,7 @@ fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
                 TileAction::Volume(volume) => {
                     menu.slider(share_volume::slider(volume, TileAction::Volume))
                 }
+                TileAction::Quieter(on) => menu.item(share_volume::quieter_item(on, action)),
                 _ => menu.item(item_of(tile, action)),
             };
         }
@@ -237,6 +239,10 @@ impl Shell {
             (TileAction::Sound(on), _) => self.turn_share_sound(on, cx),
             (TileAction::Volume(volume), _) => {
                 self.client.set_share_volume(user, volume);
+                cx.notify();
+            }
+            (TileAction::Quieter(on), _) => {
+                self.client.set_quieter_shares(on);
                 cx.notify();
             }
             (TileAction::Message, _) => self.open_conversation_with(user, cx),

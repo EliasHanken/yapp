@@ -92,13 +92,12 @@ impl Shell {
     /// what's written there.
     pub(crate) fn keep_the_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_them = window.focused(cx);
-        let tile = had_them
-            .as_ref()
-            .is_some_and(|keys| self.watching_large() && self.stage_look.is_a_tile(keys));
+        let on_a_tile = |keys| self.stage_look.tile_with(keys).is_some();
+        let tile = self.watching_large() && had_them.as_ref().is_some_and(on_a_tile);
         if tile || self.is_open(Layer::EnlargedShare, cx) {
             // Something enlarged covers it, or was that tile: given back when that closes
             // (`return_keys`).
-            self.keys_before_enlarged = had_them;
+            self.keep_for_later(had_them);
             window.focus(&self.focus, cx);
             return;
         }

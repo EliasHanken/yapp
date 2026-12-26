@@ -107,9 +107,11 @@ From their tile or face on the stage, the menu ends with a line that isn't an ac
 | Group | Someone's | Yours |
 |---|---|---|
 | How you see it | Watch, or Enlarge / Back to the call · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Only the picture / Show everything · Hide for me; while hidden, Show |
-| Its sound | How loud it is for you, while you watch a share | A share's: a tick while it goes along, if it has one |
+| Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
 | The end | Stop watching | Who watches (a terminal), then Stop sharing |
+
+A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
 
 A face and a camera have their person's menu, a camera's with Enlarge and the rest of the first group on top.
 

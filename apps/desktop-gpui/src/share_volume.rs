@@ -11,10 +11,14 @@ use yapp_client_core::call::ShareVolume;
 use yapp_domain::UserId;
 
 use crate::icons::Icon;
+use crate::person_menu::PersonAction;
 use crate::shell::Shell;
 use crate::stage::{MenuOf, TileId};
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{MenuSlider, Scale};
+use crate::ui::menu::{MenuItem, MenuSlider, Scale};
+
+/// Whether it steps back while someone talks: in its menu, and in Settings › Voice.
+pub(crate) const QUIETER: &str = "Quieter while people talk";
 
 /// Its usual is where it begins ([`ShareVolume::default`]).
 const SCALE: Scale = Scale {
@@ -36,6 +40,20 @@ pub(crate) fn slider<A: 'static>(
         percent,
         move |percent| action(ShareVolume::new(percent)),
     )
+}
+
+/// The rows of someone's share you watch, in their own menu: how loud it is for you, and whether every share
+/// gets `quieter` while people talk.
+pub(crate) fn actions(volume: ShareVolume, quieter: bool) -> [PersonAction; 2] {
+    [
+        PersonAction::ShareVolume(volume),
+        PersonAction::QuieterShares(!quieter),
+    ]
+}
+
+/// [`QUIETER`], which chooses `action`; ticked if that would turn it off.
+pub(crate) fn quieter_item<A>(turn_on: bool, action: A) -> MenuItem<A> {
+    MenuItem::new(action, QUIETER).checked(!turn_on)
 }
 
 fn glyph(volume: ShareVolume) -> Icon {

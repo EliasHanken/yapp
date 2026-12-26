@@ -90,6 +90,7 @@ impl Shell {
             alone: self.picture_alone(),
             sound: None,
             volume: None,
+            quieter: self.client.quieter_shares(),
         };
         let shown = |large: bool, open: bool| match (open, large) {
             (true, true) => Shown::Large,

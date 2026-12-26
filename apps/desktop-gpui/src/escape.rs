@@ -7,9 +7,10 @@
 //! Escape and every other shortcut reach the shell through what has the keys. When that
 //! leaves the screen (the composer, under an enlarged camera), the shell takes them.
 
-use gpui::{Context, Window};
+use gpui::{Context, FocusHandle, Window};
 
 use crate::shell::Shell;
+use crate::stage::TileId;
 
 /// What can be open, topmost first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,13 @@ pub(crate) fn topmost_outside_composer(open: impl Fn(Layer) -> bool) -> Option<L
     topmost(|l| !l.in_composer() && open(l))
 }
 
+/// What had the keys before something was enlarged.
+pub(crate) struct KeysBefore {
+    keys: FocusHandle,
+    /// The tile it was, if it was one: it isn't drawn meanwhile, and may never be again.
+    tile: Option<TileId>,
+}
+
 impl Shell {
     /// Whether a dialog, a question, an invite or the image viewer covers the whole window.
     pub(crate) fn window_covered(&self) -> bool {
@@ -168,18 +176,29 @@ impl Shell {
         // back once it's on the stage again.
         let waits = self.is_open(Layer::EnlargedShare, cx)
             || self.opened_terminal_here().is_some()
-            || (self.watching_large() && self.stage_look.is_a_tile(before));
+            || (self.watching_large() && before.tile.is_some());
         if waits {
             return;
         }
+        // A tile that went, with a share that ended, would leave them on nothing.
+        let gone = before.tile.is_some_and(|tile| self.brings(tile).is_none());
         // A terminal has them itself; what was drawn last still has it.
         let in_terminal =
             (self.terminals.keys.take()).is_some_and(|around| around.contains_focused(window, cx));
         if let Some(before) = self.keys_before_enlarged.take()
+            && !gone
             && (in_terminal || self.focus.is_focused(window))
         {
-            cx.defer_in(window, move |_, window, cx| window.focus(&before, cx));
+            cx.defer_in(window, move |_, window, cx| window.focus(&before.keys, cx));
         }
+    }
+
+    /// What has the `keys` now gets them back once nothing is large ([`Self::return_keys`]).
+    pub(crate) fn keep_for_later(&mut self, keys: Option<FocusHandle>) {
+        self.keys_before_enlarged = keys.map(|keys| KeysBefore {
+            tile: self.stage_look.tile_with(&keys),
+            keys,
+        });
     }
 
     /// Escape away from the composer (on a message list): close the topmost open thing
