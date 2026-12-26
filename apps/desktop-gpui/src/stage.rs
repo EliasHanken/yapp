@@ -681,15 +681,16 @@ impl Shell {
         if !self.stage_look.carries_tile() {
             self.stage_look.columns = Some(grid.columns());
         }
+        let sizes: Vec<TileSize> = (0..tiles.len()).map(|nth| grid.size(nth)).collect();
         if live {
             let columns = self.stage_look.columns;
             (self.stage_look).is_laid_out(LaidOut::Stage { room, columns }, &ids);
-            let larger = ids.iter().zip(&bigger).filter(|(_, bigger)| **bigger);
-            let larger = larger.map(|(id, _)| *id).collect();
-            self.tiles_are(grid.cell(), Some((grid.two_by_two(), larger)), window, cx);
+            // As they're drawn: with all of them bigger, none is.
+            let sized = ids.iter().copied().zip(sizes.iter().copied());
+            let larger = sized.filter(|(_, size)| *size != grid.cell()).collect();
+            self.tiles_are(grid.cell(), larger, window, cx);
         }
         let gliding = Gliding::default();
-        let sizes: Vec<TileSize> = (0..tiles.len()).map(|nth| grid.size(nth)).collect();
         let drawn = self.render_tiles(tiles, &sizes, live, cx);
         let crowd = !grid.fits();
         let placed = tiles
@@ -762,13 +763,14 @@ impl Shell {
         drawn.collect()
     }
 
-    /// The tiles of your call's stage are `size` now, and some `larger`. What's sent and
-    /// received for them follows: at once the first time, then once the size has rested, so
-    /// that dragging the window's edge doesn't ask for another picture with every frame.
+    /// The tiles of your call's stage are `size` now, and some `larger`, each its own. What's
+    /// sent and received for them follows: at once the first time, then once the size has
+    /// rested, so that dragging the window's edge doesn't ask for another picture with every
+    /// frame.
     fn tiles_are(
         &mut self,
         size: TileSize,
-        larger: Option<(TileSize, Vec<TileId>)>,
+        larger: Vec<(TileId, TileSize)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {

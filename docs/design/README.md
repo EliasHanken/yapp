@@ -122,7 +122,7 @@ The stage is one Tab stop (`stage/moving.rs`), and these are heard while a tile 
 | ← → ↑ ↓, Home, End | To another tile, by where it stands |
 | ⇧ and an arrow | The tile changes places with the one there |
 | + and - | Bigger, or as the others |
-| H | Hide what it shares, or stop watching it; again, back |
+| H | Hide what it shares, or stop watching it, also when it's popped out; again, back on its tile |
 | 0 | Tidy: all as at the start. ⌘Z brings your arrangement back |
 | Enter | Large, or what a press does |
 
@@ -136,9 +136,10 @@ go further, and the menu doesn't offer that way. It never goes another way inste
 tile moves to make room.
 
 A share you start to watch is bigger by itself until you stop watching, and that isn't kept.
-The rest is kept on this device, for the 50 rooms you arranged last. Temporary rooms and direct
-calls have it for as long as the call. Whoever is away keeps their number in the order and takes
-no room; whoever is new stands last.
+The rest is kept on this device, for the 50 rooms you arranged last and 100 tiles of each, where
+whoever is away longest makes way. Temporary rooms and direct calls have it for as long as the
+call. Whoever is away keeps their number in the order and takes no room; whoever is new stands
+last.
 
 ### Accessibility adjustments from the mockup
 

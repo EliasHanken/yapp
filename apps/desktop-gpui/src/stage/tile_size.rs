@@ -250,11 +250,6 @@ impl Grid {
         self.cell
     }
 
-    /// How large a bigger one is.
-    pub(crate) fn two_by_two(&self) -> TileSize {
-        self.spanning(2)
-    }
-
     fn spanning(&self, cells: usize) -> TileSize {
         let cells = cells as f32;
         TileSize {

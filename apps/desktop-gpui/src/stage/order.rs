@@ -16,6 +16,8 @@ use super::kinds::TileId;
 pub(crate) struct Arrangement {
     pub tiles: Vec<TileId>,
     pub bigger: HashSet<TileId>,
+    /// Those who aren't there, whoever is away longest first.
+    pub away: Vec<TileId>,
 }
 
 /// The order of your call's tiles, kept while you're in it.
@@ -41,6 +43,13 @@ impl Order {
         let tiles = &mut self.now.tiles;
         if !yours {
             tiles.retain(|tile| now.contains(tile));
+        }
+        let away = &mut self.now.away;
+        away.retain(|tile| !now.contains(tile));
+        for tile in tiles.iter() {
+            if !now.contains(tile) && !away.contains(tile) {
+                away.push(*tile);
+            }
         }
         for tile in now {
             if !tiles.contains(tile) {
@@ -225,12 +234,31 @@ mod tests {
     }
 
     #[test]
+    fn it_is_known_who_is_away_longest() {
+        let (call, all) = (ChannelId::new(), people(4));
+        let [a, b, c, d] = all[..] else { panic!() };
+        let mut order = Order::default();
+        order.follow(call, &all);
+        order.follow(call, &[a, b, c]);
+        order.swap(a, b);
+        assert_eq!(order.yours().expect("yours").away, [], "gone before that");
+        order.follow(call, &[a, b]);
+        order.follow(call, &[b]);
+        assert_eq!(order.yours().expect("yours").away, [c, a]);
+        // Back, and away again: not the longest any more.
+        order.follow(call, &[b, c, d]);
+        order.follow(call, &[b, d]);
+        assert_eq!(order.yours().expect("yours").away, [a, c]);
+    }
+
+    #[test]
     fn a_room_arranged_before_begins_so() {
         let (call, all) = (ChannelId::new(), people(3));
         let [a, b, c] = all[..] else { panic!() };
         let kept = Arrangement {
             tiles: vec![c, a],
             bigger: HashSet::from([a]),
+            away: Vec::new(),
         };
         let mut order = Order::default();
         order.begin(call, Some(kept.clone()));

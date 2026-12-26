@@ -7,7 +7,8 @@ use yapp_domain::{ChannelId, UserId};
 
 /// For so many rooms it's kept: those arranged last.
 const ROOMS: usize = 50;
-/// So many tiles of each: whoever is further down stands where newcomers do.
+/// So many tiles of each: whoever is away longest makes way for the others, and stands where
+/// newcomers do when they're back.
 const TILES: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +26,13 @@ pub struct ArrangedTile {
     pub user: UserId,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bigger: bool,
+    /// How long it's away, against the others: the higher, the longer. 0 while it's there.
+    #[serde(default, skip_serializing_if = "is_there")]
+    pub away: u32,
+}
+
+fn is_there(away: &u32) -> bool {
+    *away == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +57,11 @@ impl ArrangedRooms {
     pub fn keep(&mut self, room: ChannelId, tiles: Option<Vec<ArrangedTile>>) {
         self.0.retain(|r| r.id != room);
         if let Some(mut tiles) = tiles {
-            tiles.truncate(TILES);
+            while tiles.len() > TILES {
+                // Of those who are as long away, or are there, the last.
+                let longest = (0..tiles.len()).max_by_key(|at| tiles[*at].away);
+                tiles.remove(longest.expect("there are some"));
+            }
             self.0.insert(0, Room { id: room, tiles });
             self.0.truncate(ROOMS);
         }
@@ -65,7 +77,23 @@ mod tests {
             kind: TileKind::Person,
             user: UserId::new(),
             bigger: false,
+            away: 0,
         }
+    }
+
+    #[test]
+    fn in_a_full_room_whoever_is_away_longest_makes_way_for_who_is_new() {
+        let mut tiles: Vec<ArrangedTile> = (0..TILES + 2).map(|_| tile()).collect();
+        (tiles[3].away, tiles[7].away, tiles[9].away) = (1, 3, 2);
+        let (there, longest, long) = (tiles[3], tiles[7], tiles[9]);
+        let newest = *tiles.last().expect("some");
+        let room = ChannelId::new();
+        let mut rooms = ArrangedRooms::default();
+        rooms.keep(room, Some(tiles));
+        let kept = rooms.of(room).expect("kept");
+        assert_eq!(kept.len(), TILES);
+        assert!(kept.contains(&newest) && kept.contains(&there));
+        assert!(!kept.contains(&longest) && !kept.contains(&long));
     }
 
     #[test]

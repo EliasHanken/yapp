@@ -892,6 +892,62 @@ fn the_place_of_a_popped_out_tile_is_the_way_back_at_every_size(cx: &mut TestApp
     }
 }
 
+/// A hand that isn't quite still presses all the same, where the place is the button too.
+#[gpui::test]
+fn a_press_on_put_back_that_slips_a_little_is_a_press(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 11);
+    let friend = Target::Person(call.others[0]);
+    for window in [[1440.0, 900.0], [560.0, 400.0]] {
+        call.pop_out(friend);
+        call.cx.simulate_resize(size(px(window[0]), px(window[1])));
+        call.cx.run_until_parked();
+        let small = call.cx.debug_bounds("popped-out-back").is_none();
+        let button = if small {
+            "popped-out"
+        } else {
+            "popped-out-back"
+        };
+        let slips = |call: &mut Call<'_>, at: Point<Pixels>| {
+            let to = at + point(px(4.0), px(0.0));
+            (call.cx).simulate_mouse_move(at, None, Modifiers::none());
+            (call.cx).simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            (call.cx).simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            call.cx.run_until_parked();
+            (call.cx).simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            call.cx.run_until_parked();
+        };
+        if !small {
+            let place = call.cx.debug_bounds("popped-out").expect("its place");
+            slips(&mut call, place.origin + point(px(12.0), px(12.0)));
+            assert_eq!(call.out(), [friend], "beside the button");
+            assert!(call.shell(|s, _| s.large_tile()).is_none());
+        }
+        let at = call.cx.debug_bounds(button).expect("a way back").center();
+        slips(&mut call, at);
+        assert!(call.out().is_empty(), "back, {window:?}");
+    }
+}
+
+/// H stops watching it, as on its tile, and its window goes; again, it's back on its tile.
+#[gpui::test]
+fn h_on_the_place_of_a_popped_out_share_stops_watching_it(cx: &mut TestAppContext) {
+    let mut call = in_call(cx, 1);
+    let user = call.others[0];
+    call.watch_share_of(user);
+    call.pop_out(Target::Share(user));
+    assert_eq!(call.out(), [Target::Share(user)]);
+    let watched = |call: &mut Call<'_>| {
+        call.news();
+        call.shell(|s, _| s.client.watched_shares().contains(&user))
+    };
+    call.keys_to_tile(TileId::Share(user));
+    call.cx.simulate_keystrokes("h");
+    assert!(!watched(&mut call));
+    assert!(call.out().is_empty());
+    call.cx.simulate_keystrokes("h");
+    assert!(watched(&mut call));
+}
+
 /// Where a popped-out share was, a right-click and the Menu key say in words what can be
 /// done, as where a person was.
 #[gpui::test]

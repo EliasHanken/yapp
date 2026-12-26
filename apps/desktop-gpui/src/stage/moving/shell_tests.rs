@@ -5,12 +5,14 @@ use std::time::Duration;
 
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
-use yapp_protocol::http::ListWorkspacesResponse;
+use yapp_protocol::http::{ListWorkspacesResponse, VoiceStateDto};
 use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree::tree;
 use crate::shell_fixture::{Opened, workspace};
 use crate::stage::arrange::LaidOut;
+use crate::stage::moving::{arrangement, to_keep};
+use crate::stage::order::Arrangement;
 use crate::stage::shell_tests::{bounds, in_a_call_of, resize, seat, standing};
 use crate::stage::{Standing, TileId};
 use crate::watch_and_talk::tests::{press, seat as sharing, watching};
@@ -376,6 +378,21 @@ fn whoever_comes_stands_last_and_whoever_is_back_where_they_were(cx: &mut TestAp
     assert_eq!(now(&mut o, &[new, a, b, c, d]), [b, a, c, d, new]);
 }
 
+/// You're in the call in `room` now, with `there`.
+fn in_voice(o: &mut Opened<'_>, room: ChannelId, there: &[UserId]) {
+    let seats = there.iter().map(|user| seat(room, *user)).collect();
+    o.shell(|s, _, cx| {
+        s.client.pretend_in_voice(room, seats);
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+}
+
+fn in_another_call(o: &mut Opened<'_>) {
+    let me = o.shell(|s, _, _| s.client.user_id());
+    in_voice(o, ChannelId::new(), &[me]);
+}
+
 #[gpui::test]
 fn the_room_looks_the_same_next_time(cx: &mut TestAppContext) {
     let (mut o, people, lounge) = four(cx);
@@ -383,16 +400,8 @@ fn the_room_looks_the_same_next_time(cx: &mut TestAppContext) {
     tab_to_the_stage(&mut o);
     o.press("shift-right");
     o.press("+");
-    let me = o.shell(|s, _, _| s.client.user_id());
-    let others: Vec<UserId> = people.iter().copied().filter(|user| *user != me).collect();
-    // You leave, and come back.
-    for there in [others, vec![d, c, b, a]] {
-        let seats = there.iter().map(|user| seat(lounge, *user)).collect();
-        o.shell(|s, _, cx| {
-            s.client.pretend_in_voice(lounge, seats);
-            cx.notify();
-        });
-    }
+    in_another_call(&mut o);
+    in_voice(&mut o, lounge, &[d, c, b, a]);
     glided(&mut o);
     let (one, other) = (tile(&mut o, a), tile(&mut o, b));
     assert!(one.size.width > other.size.width * 2.0, "still bigger");
@@ -430,6 +439,111 @@ fn tidy_puts_all_back_and_undo_your_arrangement(cx: &mut TestAppContext) {
     o.press("enter");
     o.cx.run_until_parked();
     assert_eq!(order(&mut o, &people), people);
+}
+
+#[test]
+fn what_is_kept_says_who_is_away_longest() {
+    let tiles: Vec<TileId> = (0..4).map(|_| TileId::Person(UserId::new())).collect();
+    let arranged = Arrangement {
+        bigger: [tiles[1]].into(),
+        away: vec![tiles[3], tiles[0]],
+        tiles,
+    };
+    let kept = to_keep(&arranged);
+    let away: Vec<u32> = kept.iter().map(|tile| tile.away).collect();
+    assert_eq!(away, [1, 0, 0, 2]);
+    assert_eq!(arrangement(&kept), arranged);
+}
+
+/// The toast is still there once you've left, and what it offers isn't lost.
+#[gpui::test]
+fn undo_after_you_left_gives_the_room_its_arrangement_back(cx: &mut TestAppContext) {
+    let (mut o, people, lounge) = four(cx);
+    let [a, b, c, d] = people[..] else { panic!() };
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    o.press("0");
+    in_another_call(&mut o);
+    o.cx.simulate_keystrokes("cmd-z");
+    o.cx.run_until_parked();
+    in_voice(&mut o, lounge, &[d, c, b, a]);
+    assert_eq!(order(&mut o, &people), [b, a, c, d]);
+}
+
+/// A call that isn't kept is over, and its arrangement with it: that's said.
+#[gpui::test]
+fn undo_after_a_call_that_isnt_kept_says_so(cx: &mut TestAppContext) {
+    let (mut o, ..) = four(cx);
+    tab_to_the_stage(&mut o);
+    o.press("shift-right");
+    o.press("0");
+    o.shell(|s, _, _| s.workspaces.clear());
+    in_another_call(&mut o);
+    o.cx.simulate_keystrokes("cmd-z");
+    o.cx.run_until_parked();
+    let toast = o.shell(|s, _, _| s.toasts.showing().map(|(text, _)| text.to_string()));
+    assert_eq!(
+        toast.as_deref(),
+        Some("How the tiles stood went with the call")
+    );
+}
+
+/// You and five others with their cameras on, and how wide each is asked for once the sizes
+/// have rested.
+fn with_cameras(cx: &mut TestAppContext) -> (Opened<'_>, Vec<UserId>) {
+    let (mut o, people, lounge) = in_a_call_of(cx, 6);
+    resize(&mut o, [820.0, 640.0]);
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let others: Vec<UserId> = people.into_iter().filter(|user| *user != me).collect();
+    let theirs = others.clone();
+    o.shell(|s, _, cx| {
+        for user in theirs {
+            let seat = seat(lounge, user);
+            (s.client).pretend_voice_joined(VoiceStateDto {
+                camera: true,
+                ..seat
+            });
+        }
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    (o, others)
+}
+
+fn asked(o: &mut Opened<'_>, user: UserId) -> u32 {
+    for _ in 0..2 {
+        // By the clock on the wall too, which says how long a size has rested.
+        glided(o);
+        o.cx.run_until_parked();
+    }
+    o.shell(|s, _, _| s.client.pretend_cameras_asked()[&user].width)
+}
+
+#[gpui::test]
+fn a_bigger_camera_is_asked_for_bigger(cx: &mut TestAppContext) {
+    let (mut o, others) = with_cameras(cx);
+    let (one, other) = (others[0], others[1]);
+    assert_eq!(asked(&mut o, one), asked(&mut o, other));
+    keys_to(&mut o, TileId::Person(one));
+    o.press("+");
+    let (bigger, usual) = (asked(&mut o, one), asked(&mut o, other));
+    assert!(bigger > usual, "{bigger} and {usual}");
+}
+
+/// Then nobody is bigger than anyone: they're drawn, asked for and named so.
+#[gpui::test]
+fn all_of_them_bigger_are_as_big_as_the_others(cx: &mut TestAppContext) {
+    let (mut o, others) = with_cameras(cx);
+    let me = o.shell(|s, _, _| s.client.user_id());
+    let before = asked(&mut o, others[0]);
+    for user in others.iter().copied().chain([me]) {
+        assert!(!said(&mut o, "as big as"));
+        o.keys_to_tile(TileId::Person(user));
+        o.press("+");
+    }
+    assert!(said(&mut o, ", as big as the others, next to"));
+    assert!(!said(&mut o, ", bigger"));
+    assert_eq!(asked(&mut o, others[0]), before);
 }
 
 #[gpui::test]

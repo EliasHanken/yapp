@@ -160,6 +160,13 @@ impl Placed {
         tiles.find(|(tile, _)| *tile == id).map(|(_, spot)| *spot)
     }
 
+    /// Whether `id` is drawn larger than another: with all of them bigger, none is.
+    pub(crate) fn is_larger(&self, id: TileId) -> bool {
+        let size = self.spot(id).map(|spot| spot.size.width);
+        let mut others = self.0.iter();
+        size.is_some_and(|wide| others.any(|(_, spot)| spot.size.width < wide))
+    }
+
     /// The tile under `at`.
     pub(crate) fn under(&self, at: (f32, f32)) -> Option<TileId> {
         let mut tiles = self.0.iter();

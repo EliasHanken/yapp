@@ -70,17 +70,14 @@ impl ShownSize {
         people.collect()
     }
 
-    /// The tiles are `size` at `now`, and those `larger` the size said with them.
+    /// The tiles are `size` at `now`, and those `larger` each of its own.
     pub(crate) fn see(
         &mut self,
         size: TileSize,
-        larger: Option<(TileSize, Vec<TileId>)>,
+        larger: Vec<(TileId, TileSize)>,
         now: Instant,
     ) -> Next {
-        let larger = larger.into_iter().flat_map(|(size, tiles)| {
-            let size = points(size);
-            tiles.into_iter().map(move |tile| (tile, size))
-        });
+        let larger = larger.into_iter().map(|(tile, size)| (tile, points(size)));
         let size = Sizes {
             usual: points(size),
             larger: larger.collect(),
@@ -124,13 +121,13 @@ mod tests {
         let mut shown = ShownSize::default();
         let (bo, mira) = (TileId::Person(UserId::new()), TileId::Share(UserId::new()));
         let big = tile(630.0, 360.0);
-        shown.see(tile(311.0, 175.0), Some((big, vec![bo, mira])), t);
+        shown.see(tile(311.0, 175.0), vec![(bo, big), (mira, big)], t);
         assert_eq!(shown.told(), Some((311.0, 175.0)));
         assert_eq!(shown.of(bo), Some((630.0, 360.0)));
         assert_eq!(shown.of(TileId::Share(bo.whose())), shown.told());
         assert_eq!(shown.larger(), [(bo.whose(), (630.0, 360.0))], "cameras");
         // As the others again: another picture, though the others' size is as it was.
-        let next = shown.see(tile(311.0, 175.0), None, t);
+        let next = shown.see(tile(311.0, 175.0), vec![], t);
         assert!(matches!(next, Next::Wait(_)));
     }
 
@@ -144,23 +141,23 @@ mod tests {
         let at = |ms| t + Duration::from_millis(ms);
         let mut shown = ShownSize::default();
         assert_eq!(shown.told(), None);
-        assert_eq!(shown.see(tile(311.0, 175.0), None, t), Next::Tell);
+        assert_eq!(shown.see(tile(311.0, 175.0), vec![], t), Next::Tell);
         assert_eq!(shown.told(), Some((311.0, 175.0)));
         assert_eq!(
-            shown.see(tile(311.2, 175.1), None, at(16)),
+            shown.see(tile(311.2, 175.1), vec![], at(16)),
             Next::Same,
             "no other picture"
         );
 
         // The window's edge is dragged: nothing is told while the size keeps changing.
         let wait = |ms| Next::Wait(Duration::from_millis(ms));
-        assert_eq!(shown.see(tile(320.0, 180.0), None, at(100)), wait(300));
-        assert_eq!(shown.see(tile(340.0, 191.0), None, at(200)), wait(300));
-        assert_eq!(shown.see(tile(340.0, 191.0), None, at(400)), wait(100));
+        assert_eq!(shown.see(tile(320.0, 180.0), vec![], at(100)), wait(300));
+        assert_eq!(shown.see(tile(340.0, 191.0), vec![], at(200)), wait(300));
+        assert_eq!(shown.see(tile(340.0, 191.0), vec![], at(400)), wait(100));
         assert_eq!(shown.told(), Some((311.0, 175.0)), "still the old one");
-        assert_eq!(shown.see(tile(340.0, 191.0), None, at(500)), Next::Tell);
+        assert_eq!(shown.see(tile(340.0, 191.0), vec![], at(500)), Next::Tell);
         assert_eq!(shown.told(), Some((340.0, 191.0)));
-        assert_eq!(shown.see(tile(340.0, 191.0), None, at(516)), Next::Same);
+        assert_eq!(shown.see(tile(340.0, 191.0), vec![], at(516)), Next::Same);
     }
 
     #[test]
@@ -168,14 +165,14 @@ mod tests {
         let t = Instant::now();
         let at = |ms| t + Duration::from_millis(ms);
         let mut shown = ShownSize::default();
-        shown.see(tile(311.0, 175.0), None, t);
+        shown.see(tile(311.0, 175.0), vec![], t);
         assert!(matches!(
-            shown.see(tile(400.0, 225.0), None, at(100)),
+            shown.see(tile(400.0, 225.0), vec![], at(100)),
             Next::Wait(_)
         ));
-        assert_eq!(shown.see(tile(311.0, 175.0), None, at(200)), Next::Same);
+        assert_eq!(shown.see(tile(311.0, 175.0), vec![], at(200)), Next::Same);
         // And the other one starts to rest anew.
-        let again = shown.see(tile(400.0, 225.0), None, at(350));
+        let again = shown.see(tile(400.0, 225.0), vec![], at(350));
         assert_eq!(again, Next::Wait(Duration::from_millis(300)));
     }
 }

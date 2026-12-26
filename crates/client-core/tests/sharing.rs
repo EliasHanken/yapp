@@ -1398,7 +1398,12 @@ async fn how_you_arranged_a_room_s_tiles_is_remembered_on_this_device(pool: PgPo
     let mut rooms = alice.arranged_rooms();
     assert_eq!(rooms, ArrangedRooms::default());
     let (lounge, user) = (ChannelId::new(), UserId::new());
-    let tile = |kind, bigger| ArrangedTile { kind, user, bigger };
+    let tile = |kind, bigger| ArrangedTile {
+        kind,
+        user,
+        bigger,
+        away: 0,
+    };
     let tiles = vec![tile(TileKind::Share, true), tile(TileKind::Person, false)];
     rooms.keep(lounge, Some(tiles.clone()));
     alice.keep_arranged_rooms(&rooms);

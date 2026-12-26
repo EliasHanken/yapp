@@ -31,9 +31,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FontWeight,
-    InteractiveElement as _, ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WindowBounds, WindowKind,
-    WindowOptions, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WindowBounds,
+    WindowKind, WindowOptions, div, prelude::FluentBuilder as _, px,
 };
 use yapp_client_core::call::CamerasApart;
 use yapp_client_core::{ClientEvent, Corner, PopOutPrefs};
@@ -802,7 +802,10 @@ impl Shell {
             cx.stop_propagation();
             shell.put_tile_back(target, cx)
         });
-        let button = secondary_button(SharedString::from(format!("{id}-back")), "Put back", &t);
+        let button = secondary_button(SharedString::from(format!("{id}-back")), "Put back", &t)
+            .debug_selector(|| "popped-out-back".into())
+            // Pressed, not dragged.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let place = div()
             .id(SharedString::from(id))
             .debug_selector(|| "popped-out".into())

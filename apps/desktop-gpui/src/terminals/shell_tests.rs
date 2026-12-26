@@ -702,6 +702,31 @@ fn someone_s_terminal_answers_a_right_click_and_the_keys_alike(cx: &mut TestAppC
     assert!(menu_items(&mut call).is_empty());
 }
 
+/// Again, and it's back where it was: on its tile, which has the keys all along.
+#[gpui::test]
+fn h_puts_someone_s_terminal_away_and_back_on_its_tile(cx: &mut TestAppContext) {
+    let mut call = in_call(cx);
+    let mira = call.mira.id;
+    call.app.shell(|s, _, _| {
+        s.client.pretend_online();
+        s.client.pretend_terminals_can_be_watched();
+    });
+    call.watch(&["$ make"]);
+    call.app.keys_to_tile(TileId::Terminal(mira));
+    let watched =
+        |call: &mut InCall<'_>| (call.app).shell(move |s, _, _| s.has_open_terminal(mira));
+    call.app.press("h");
+    assert!(!watched(&mut call));
+    call.app.press("h");
+    assert!(watched(&mut call));
+    assert!(call.app.shell(|s, _, _| s.large_tile()).is_none());
+    let on = call.app.shell(|s, window, cx| {
+        let keys = window.focused(cx)?;
+        s.stage_look.tile_with(&keys)
+    });
+    assert_eq!(on, Some(TileId::Terminal(mira)));
+}
+
 /// As on a picture, and as Escape does.
 #[gpui::test]
 fn a_double_click_on_an_opened_terminal_goes_back(cx: &mut TestAppContext) {

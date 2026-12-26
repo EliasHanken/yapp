@@ -426,7 +426,7 @@ Mac). This starts from there: a face, a camera, a share or a terminal is the sam
 | Looks | Only the picture, with rounded corners and the label. **No title bar.** With the pointer on it: Bring back, Corner, Close, and a grip to resize |
 | Size | 240 wide at first, 160 to 640, the shape of what's in it |
 | By hand | Drag it anywhere. Let go near a corner and it snaps there, 16 from the edges |
-| By keys | From its place on the stage: shift and an arrow sends it to the next corner, + and - change its size. **Not in the window itself, because it never has the keys** |
+| By keys | Its place on the stage is a tile as the others: shift and an arrow moves the place, + and - size it. The window's own corner and size are in its menu, by keys too: **Go to its window**, in the place's menu and the search, gives it the keys; a press never does |
 | The game | A press on the window doesn't take the front or the keys from the game. With the pointer caught by the game nothing changes |
 | Remembered | Corner and size for each screen, on this computer. A screen that's gone: the same corner of the main one |
 | How many | One at first. A second joins it, stacked along the same edge |

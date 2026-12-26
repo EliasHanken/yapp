@@ -17,11 +17,12 @@ use yapp_client_core::call::{ArrangedRooms, ArrangedTile, TileKind};
 use yapp_domain::ChannelId;
 
 use super::arrange::{LaidOut, Placed, Way};
-use super::kinds::{Moves, TileAction, TileId};
-use super::order::Arrangement;
+use super::kinds::{Moves, Shown, TileAction, TileId};
+use super::order::{Arrangement, Order};
 use super::shared_tile::HIDDEN_FOR_YOU;
 use super::{Detail, Standing};
 use crate::keys;
+use crate::pop_out::Target;
 use crate::shell::Shell;
 use crate::voice_host::{Carried, far};
 
@@ -92,7 +93,10 @@ impl From<ArrangedTile> for TileId {
 }
 
 fn arrangement(tiles: &[ArrangedTile]) -> Arrangement {
+    let mut away: Vec<&ArrangedTile> = tiles.iter().filter(|tile| tile.away > 0).collect();
+    away.sort_by_key(|tile| std::cmp::Reverse(tile.away));
     Arrangement {
+        away: away.into_iter().map(|tile| (*tile).into()).collect(),
         tiles: tiles.iter().map(|tile| (*tile).into()).collect(),
         bigger: (tiles.iter().filter(|tile| tile.bigger))
             .map(|tile| (*tile).into())
@@ -101,6 +105,8 @@ fn arrangement(tiles: &[ArrangedTile]) -> Arrangement {
 }
 
 fn to_keep(arranged: &Arrangement) -> Vec<ArrangedTile> {
+    // The last of them went last.
+    let away = |id: &TileId| arranged.away.iter().rev().position(|tile| tile == id);
     let tile = |id: &TileId| ArrangedTile {
         kind: match id {
             TileId::Share(_) => TileKind::Share,
@@ -109,6 +115,7 @@ fn to_keep(arranged: &Arrangement) -> Vec<ArrangedTile> {
         },
         user: id.whose(),
         bigger: arranged.bigger.contains(id),
+        away: away(id).map_or(0, |nth| nth as u32 + 1),
     };
     arranged.tiles.iter().map(tile).collect()
 }
@@ -399,8 +406,19 @@ impl Shell {
                 self.make_tile_bigger(id, !bigger, cx)
             }
             None => {
-                let press = self.brings(id).and_then(|tile| tile.press());
-                if let Some((action, _)) = press {
+                let out = match id {
+                    TileId::Person(user) => Some(Target::Person(user)),
+                    TileId::Share(user) => Some(Target::Share(user)),
+                    TileId::Terminal(_) => None,
+                };
+                if let Some(out) = out.filter(|out| self.popped_out(*out)) {
+                    // The place of one that's popped out is its Put back where it's too small
+                    // for the button, and else nothing to press.
+                    let spot = self.stage_look.arranging.placed.spot(id);
+                    if spot.is_some_and(|spot| spot.size.detail() == Detail::Sign) {
+                        self.put_tile_back(out, cx)
+                    }
+                } else if let Some((action, _)) = self.brings(id).and_then(|tile| tile.press()) {
                     self.tile_does(id, action, window, cx)
                 }
             }
@@ -467,13 +485,23 @@ impl Shell {
     /// What's shared is put away or not watched, or the other way round.
     fn hide_or_show_tile(&mut self, id: TileId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tile) = self.brings(id) else { return };
-        let rows = tile.rows().into_iter().flatten();
-        let action = rows.into_iter().find(|action| {
-            use TileAction::{Hide, Show, StopWatching, Watch};
-            matches!(action, Hide | Show | StopWatching | Watch)
-        });
+        let mut rows = tile.rows().into_iter().flatten();
+        let action = match (tile.shown, id) {
+            // Its place has a menu of its own.
+            (Shown::Out, TileId::Share(_)) => Some(TileAction::StopWatching),
+            _ => rows.find(|action| {
+                use TileAction::{Hide, Show, StopWatching, Watch};
+                matches!(action, Hide | Show | StopWatching | Watch)
+            }),
+        };
         if let Some(action) = action {
-            self.tile_does(id, action, window, cx);
+            match (action, id) {
+                // Back where it was: on its tile, and the keys stay here.
+                (TileAction::Watch, TileId::Terminal(user)) => {
+                    self.watch_terminal(user, cx);
+                }
+                _ => self.tile_does(id, action, window, cx),
+            }
             self.stage_look.arranging.said = match action {
                 TileAction::Hide => format!("{}. {HIDDEN_FOR_YOU}", tile.name).into(),
                 _ => SharedString::default(),
@@ -516,10 +544,26 @@ impl Shell {
         };
         self.tiles_rearranged(None, cx);
         let undo = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            this.stage_look.order.put_back(had.clone());
-            this.tiles_rearranged(None, cx);
+            this.untidy_tiles(had.clone(), cx)
         };
         self.show_toast("The tiles stand as at the start", Some(Rc::new(undo)), cx);
+    }
+
+    /// The tiles as you `had` them: now, or the next time you're in that room.
+    fn untidy_tiles(&mut self, had: Order, cx: &mut Context<Self>) {
+        if self.stage_look.order.call() == had.call() {
+            self.stage_look.order.put_back(had);
+            return self.tiles_rearranged(None, cx);
+        }
+        let room = had.call().filter(|call| self.keeps_tiles_of(*call));
+        match room.zip(had.yours()) {
+            Some((room, yours)) => {
+                let rooms = &mut self.stage_look.arranging.rooms;
+                rooms.keep(room, Some(to_keep(yours)));
+                self.client.keep_arranged_rooms(rooms);
+            }
+            None => self.show_toast("How the tiles stood went with the call", None, cx),
+        }
     }
 
     /// The order or the sizes changed: they're kept, and it's said where `about` is now.
@@ -559,9 +603,10 @@ impl Shell {
         let Some((nth, count)) = on.placed.number(id) else {
             return;
         };
-        let bigger = match self.stage_look.order.is_bigger(id) {
-            true => ", bigger",
-            false => "",
+        let bigger = match self.stage_look.size_to_change(id) {
+            Some(true) if on.placed.is_larger(id) => ", bigger",
+            Some(true) => ", as big as the others",
+            _ => "",
         };
         let sides = [Way::Left, Way::Right].map(|way| on.placed.next(id, way));
         let beside: Vec<String> = (sides.into_iter().flatten())

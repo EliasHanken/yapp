@@ -218,7 +218,7 @@ impl Shell {
             gap: GAP,
         };
         self.stage_look.is_laid_out(along, &ids);
-        self.tiles_are(tile, None, window, cx);
+        self.tiles_are(tile, vec![], window, cx);
         let drawn = self.render_tiles(others, &vec![tile; others.len()], true, cx);
         let drawn = others.iter().zip(drawn).map(|(other, tile)| {
             let part = in_view(other.id().part("along"), tile);
