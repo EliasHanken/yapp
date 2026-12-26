@@ -28,8 +28,9 @@
 	# out of an address as the access logs below, which say what and why.
 	log default {
 		format filter {
-			request>uri regexp `(?i)^(/i/|/passkeys/|/v1/hooks/|/v1/bot/storage/)[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
+			request>uri regexp `(?i)(/i/|/passkeys/|/v1/hooks/|/v1/bot/storage/)[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
 			request>headers>Referer delete
+			resp_headers delete
 		}
 	}
 }
@@ -62,12 +63,14 @@
 		# - every id (a UUID, with or without hyphens, percent-encoded too): beside the IP
 		#   address, /v1/account/blocks/<id> or /v1/friends/<id>/wave says who has to do with
 		#   whom (T54, T91).
-		# A Referer is an address too, and the answer to a download has the file's name. One
-		# expression, as only newer versions of Caddy take several for one field.
+		# One expression, as the documentation doesn't say that a field takes several. A
+		# Referer is an address too. None of an answer's headers are kept: Location, in Caddy's
+		# own redirect to https too, is the whole address again, Content-Disposition a file's
+		# name, and the status and size have fields of their own.
 		format filter {
-			request>uri regexp `(?i)^(/i/|/passkeys/|/v1/hooks/|/v1/bot/storage/)[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
+			request>uri regexp `(?i)(/i/|/passkeys/|/v1/hooks/|/v1/bot/storage/)[^?]*|([?]).*|(?:(?:[0-9a-f]|%3[0-9]|%[46][1-6])(?:-|%2d)?){32,}` $1$2…
 			request>headers>Referer delete
-			resp_headers>Content-Disposition delete
+			resp_headers delete
 		}
 	}
 }

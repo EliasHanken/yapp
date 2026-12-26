@@ -238,6 +238,9 @@ for address, kept in (
     # Secrets in the path: invites, webhooks, passkey pages (T52, T72, T97), and the names
     # bots give what they keep.
     ("/i/SECRET", "/i/…"),
+    ("//i/SECRET", "//i/…"),
+    ("https://chat.example.org/i/SECRET", "https://chat.example.org/i/…"),
+    ("https://chat.example.org//passkeys/SECRET?q=x", "https://chat.example.org//passkeys/…?…"),
     (f"/v1/hooks/{ID}/yapp_wh_SECRET/github?q=x", "/v1/hooks/…?…"),
     ("/passkeys/SECRET/answer?q=x", "/passkeys/…?…"),
     ("/v1/bot/storage/SECRET%2Fname", "/v1/bot/storage/…"),
@@ -249,7 +252,9 @@ for address, kept in (
     assert logged(address) == kept, f"{address} is logged as {logged(address)}, not {kept}"
 for part in (glob_opts, snippet):
     assert "request>headers>Referer delete" in part, "a Referer is an address too (T54)"
-assert "resp_headers>Content-Disposition delete" in snippet, "a download's answer has the file's name (T54)"
+    # Location is the whole address again (Caddy's own redirect to https has an invite's code
+    # in it), and Content-Disposition a file's name; the next such header has no name yet.
+    assert re.search(r"^\s*resp_headers delete$", part, re.M), "no header of an answer is logged (T54)"
 for site in ("YAPP_DOMAIN", "MEDIA_DOMAIN", "UPDATES_DOMAIN:updates.invalid"):
     block = re.search(r"^\{\$" + site + r"\} \{\n(.*?)\n\}$", caddy, re.S | re.M).group(1)
     assert "import access_log" in block and not re.search(r"^\s*log\b", block, re.M), \
@@ -294,8 +299,7 @@ for name, log in logs.items():
     assert fields.get("request>uri") == {"filter": "regexp", "regexp": expression, "value": value}, \
         f"logger {name} keeps what it should not: {fields}"
     assert fields.get("request>headers>Referer") == {"filter": "delete"}, f"logger {name} keeps the Referer"
-    assert name == "default" or fields.get("resp_headers>Content-Disposition") == {"filter": "delete"}, \
-        f"logger {name} keeps names of files"
+    assert fields.get("resp_headers") == {"filter": "delete"}, f"logger {name} keeps the headers of answers"
 # Each name leads to its own server, the old one to the same as the new one.
 servers = config["apps"]["http"]["servers"].values()
 routes = {tuple(r["match"][0]["host"]): json.dumps(r["handle"]) for s in servers for r in s["routes"]}

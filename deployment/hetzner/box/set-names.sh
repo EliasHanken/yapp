@@ -10,6 +10,7 @@
 #
 #   --drop NAME     stop answering on an old name
 #   --back-to NAME  make an old name the main one again (site.conf must name it)
+#   --restart       restart Caddy where a reload would do
 #   --check         only check site.conf against what is served, and that the passkey domain
 #                   in yapp.env fits the public address; change nothing
 #
@@ -25,6 +26,10 @@
 # Safe to run again, also after stopping half-way: Caddy has every name before any link
 # uses the new one, and each file is replaced whole. The names being served are kept in
 # /etc/caddy/site.env, the main one first.
+#
+# Caddy itself checks the new files before they're used. If it then doesn't go on with them,
+# the old ones are put back. They stay beside the new ones, as Caddyfile.before and
+# site.env.before.
 set -euo pipefail
 set -f      # names are split on spaces below, never expanded to file names
 
@@ -32,17 +37,19 @@ caddy_dir=${YAPP_CADDY_DIR:-/etc/caddy}
 env_file=${YAPP_ENV_FILE:-/etc/yapp/yapp.env}
 updates_dir=${YAPP_UPDATES_DIR:-/srv/yapp-updates-domain}
 tries=${YAPP_NAME_TRIES:-12}
+caddy_tries=${YAPP_CADDY_TRIES:-20}
 
-usage() { echo "usage: box/set-names.sh SITE_CONF [--check] [--drop NAME]... [--back-to NAME]..." >&2; exit 2; }
+usage() { echo "usage: box/set-names.sh SITE_CONF [--check] [--restart] [--drop NAME]... [--back-to NAME]..." >&2; exit 2; }
 refuse() { echo "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 
 [ $# -ge 1 ] || usage
 site=$1; shift
-drop='' back_to='' check=no
+drop='' back_to='' check=no how=reload
 while [ $# -gt 0 ]; do
     case $1 in
         --check) check=yes; shift ;;
+        --restart) how=restart; shift ;;
         --drop) [ $# -ge 2 ] || usage; drop="$drop $2"; shift 2 ;;
         --back-to) [ $# -ge 2 ] || usage; back_to="$back_to $2"; shift 2 ;;
         *) usage ;;
@@ -150,17 +157,51 @@ if [ "$check" = yes ]; then
 fi
 
 umask 077
-new=''
-trap 'rm -f ${new:+"$new"}' EXIT
-# FILE SOURCE...: puts the sources, joined, in Caddy's directory, whole or not at all.
-write_for_caddy() {
-    local file=$1; shift
-    new=$(mktemp "$caddy_dir/.new.XXXXXX")
-    cat "$@" > "$new"
-    chgrp caddy "$new"
-    chmod 0640 "$new"
-    mv "$new" "$caddy_dir/$file"
-    new=''
+new='' work='' swapped=no
+tidy() {
+    if [ "$swapped" = yes ]; then go_back || true; fi      # stopped before Caddy was seen to answer
+    rm -rf ${new:+"$new"} ${work:+"$work"}
+}
+trap tidy EXIT
+trap 'exit 1' HUP INT TERM
+
+# Whether Caddy on this server answers for each name in $answered (over https), or on a new
+# machine, which has no certificate yet, at all (it sends http on to https).
+caddy_answers() {
+    local try name good
+    for ((try = 1; try <= caddy_tries; try++)); do
+        good=yes
+        systemctl is-active --quiet caddy || good=no
+        for name in $answered; do answers_here https 443 "$name" || good=no; done
+        [ -n "$answered" ] || answers_here http 80 "${chat%% *}" || good=no
+        [ "$good" = no ] || return 0
+        [ "$try" = "$caddy_tries" ] || sleep 1
+    done
+    return 1
+}
+answers_here() { # SCHEME PORT NAME
+    curl -s -o /dev/null --max-time 5 --resolve "$3:$2:127.0.0.1" "$1://$3/"
+}
+# Puts the old files back, and Caddy on them unless it never left them.
+go_back() {
+    local file
+    swapped=no
+    if [ "$old" = no ]; then
+        echo "Caddy doesn't answer with the new files, and there is nothing to go back to: journalctl -u caddy says why." >&2
+        return 1
+    fi
+    if [ "$changed" = yes ]; then
+        for file in Caddyfile site.env; do
+            cp -p "$caddy_dir/$file.before" "$work/$file"
+            mv "$work/$file" "$caddy_dir/$file"
+        done
+    fi
+    [ "$untouched" = yes ] || systemctl restart caddy || true
+    if caddy_answers; then
+        echo "The new file doesn't work here. The old file is back, and Caddy answers with it. journalctl -u caddy says why." >&2
+    else
+        echo "The new file doesn't work here. The old file is back, but Caddy doesn't answer with it either: NOBODY CAN CONNECT. See journalctl -u caddy, then: sudo systemctl restart caddy" >&2
+    fi
 }
 
 if [ -n "$updates" ]; then
@@ -175,15 +216,61 @@ if [ -n "$updates" ]; then
         chown yapp-games:yapp-games "$updates_dir/games"
     fi
 fi
-write_for_caddy site.env - <<ENV
-YAPP_DOMAIN=${chat// /, }
-MEDIA_DOMAIN=${media// /, }
-ACME_EMAIL=$ACME_EMAIL${updates:+
-UPDATES_DOMAIN=$updates}
-ENV
-write_for_caddy Caddyfile "$here/Caddyfile" ${updates:+"$here/Caddyfile.updates"}
-# Not a reload: only a restart reads site.env again.
-systemctl restart caddy
+
+# Both files are written beside the old ones, for root and Caddy to read.
+work=$(mktemp -d "$caddy_dir/.new.XXXXXX")
+names=("YAPP_DOMAIN=${chat// /, }" "MEDIA_DOMAIN=${media// /, }" "ACME_EMAIL=$ACME_EMAIL")
+[ -z "$updates" ] || names+=("UPDATES_DOMAIN=$updates")
+printf '%s\n' "${names[@]}" > "$work/site.env"
+cat "$here/Caddyfile" ${updates:+"$here/Caddyfile.updates"} > "$work/Caddyfile"
+chgrp caddy "$work" "$work/site.env" "$work/Caddyfile"
+chmod 0750 "$work"
+chmod 0640 "$work/site.env" "$work/Caddyfile"
+
+# This server's own Caddy reads the new file first. As its own user: the check opens the log
+# files, and one that root made is one that Caddy can't write.
+if ! said=$(cd / && runuser -u caddy -- env -i PATH="$PATH" HOME=/var/lib/caddy "${names[@]}" \
+    caddy validate --adapter caddyfile --config "$work/Caddyfile" 2>&1); then
+    printf '%s\n' "$said" >&2
+    refuse "Caddy doesn't take the new file. Nothing was changed, and Caddy goes on as before."
+fi
+
+# Which names it answers for now: those must go on.
+answered=''
+for name in $(served YAPP_DOMAIN) $(served MEDIA_DOMAIN) $(served UPDATES_DOMAIN); do
+    if ! has "$drop" "$name" && answers_here https 443 "$name"; then answered="$answered $name"; fi
+done
+
+old=yes changed=no untouched=no
+[ -f "$caddy_dir/Caddyfile" ] && [ -f "$caddy_dir/site.env" ] || old=no
+# A reload keeps the old file going if it can't take the new one. Other names take a restart,
+# which reads site.env for certain.
+cmp -s "$work/site.env" "$caddy_dir/site.env" && systemctl is-active --quiet caddy || how=restart
+if [ "$old" = yes ]; then
+    for file in Caddyfile site.env; do
+        cmp -s "$work/$file" "$caddy_dir/$file" || changed=yes
+    done
+fi
+if [ "$changed" = yes ]; then
+    for file in Caddyfile site.env; do
+        cp -p "$caddy_dir/$file" "$work/$file.before"
+        mv "$work/$file.before" "$caddy_dir/$file.before"
+    done
+fi
+swapped=yes
+mv "$work/site.env" "$caddy_dir/site.env"
+mv "$work/Caddyfile" "$caddy_dir/Caddyfile"
+if ! systemctl "$how" caddy; then
+    [ "$how" = restart ] || untouched=yes
+    exit 1
+fi
+caddy_answers || exit 1
+swapped=no
+if [ "$changed" = yes ]; then
+    say "Caddy answers with the new files ($how). The old ones are kept as Caddyfile.before and site.env.before in $caddy_dir."
+else
+    say "Caddy answers ($how)."
+fi
 
 # Whether people can reach NAME: this server holds a certificate for it, and it answers
 # from outside too, not through Cloudflare's proxy (which carries no calls).

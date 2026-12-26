@@ -419,7 +419,17 @@ database. The team's data must go in **before** that, while the database is stil
   /opt/yapp/current/deployment/hetzner/box/setup-games.sh`, and the Caddyfile (next point).
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo
   /opt/yapp/current/deployment/hetzner/box/set-names.sh site.conf`, with the `site.conf`
-  from step 5. It keeps every name being served and restarts Caddy, so apps reconnect.
+  from step 5. It keeps every name being served. The server's own Caddy checks the new file
+  first; if it finds a mistake, nothing changes. Then the script puts the file in place,
+  reloads Caddy and looks whether every name that answered before still does. If not, it
+  puts the old file back, restarts Caddy with it, says so and exits with 1. Its last words
+  are either "Caddy answers with the new files" and "Served: …", or what went wrong. The
+  old files stay as `Caddyfile.before` and `site.env.before` in `/etc/caddy`. Apps
+  reconnect by themselves within moments: a reload ends their open connections too, but
+  leaves no time in which nobody can connect. If the reload itself fails, Caddy goes on
+  with the old file; `--restart` at the end of the command restarts it instead.
+  `site.conf` is gone? `sudo sed 's/,.*//' /etc/caddy/site.env > site.conf` makes it anew
+  from the main names; the old ones are remembered.
   Don't copy the file by hand: that loses the updates name (section 11).
 - **LiveKit:** pinned to 1.14.0, the version the project tests against. Upgrading means
   changing `LIVEKIT_VERSION` and both digests in `box/setup.sh`, from the GitHub release
@@ -440,7 +450,8 @@ the server moves from `chat.example.org` to `chat.example.com`.
    `updates`, pointing at the server's two addresses. At Cloudflare, each one **DNS
    only** (grey cloud): its proxy doesn't carry calls. Leave the old name's records alone.
 2. **[Lead]** Put the new names in `site.conf` and run `set-names.sh`. It takes a
-   minute, restarts only Caddy (apps reconnect), and never touches the database:
+   minute, restarts only Caddy (apps reconnect), puts the old names back if Caddy doesn't
+   answer with the new ones, and never touches the database:
 
    ```sh
    printf 'YAPP_DOMAIN=%s\nMEDIA_DOMAIN=%s\nUPDATES_DOMAIN=%s\nACME_EMAIL=%s\n' \
@@ -534,7 +545,7 @@ Each of these is an assumption in the files above, not a checked fact:
    tokens at `info`; whether it also offers the Tailscale address as a candidate
    (harmless, but tidy to exclude).
 7. Caddy: the admin socket (`admin unix//run/caddy/admin.sock`) with `caddy reload` from
-   the packaged unit; the `{args[0]}` snippet syntax; that the `regexp` log filter also
+   the packaged unit (if it fails, `set-names.sh` leaves the old file in use and says so); the `{args[0]}` snippet syntax; that the `regexp` log filter also
    covers request URIs in Caddy's error logs (the default logger);
    `caddy validate` on the Caddyfile (`check.sh` runs it where Caddy is installed);
    certificates for two names at once, and systemd passing on a `site.env` line with two
