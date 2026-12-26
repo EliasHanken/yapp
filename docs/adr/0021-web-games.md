@@ -15,7 +15,8 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 
 ## Decision
 
-1. **A web page runs only in the game's own program,** `yapp-game`, with the system's web view through `wry`. YAPP's
+1. **A web page runs only in the game's own program,** `yapp-game`, with the system's web view: through `wry` on
+   a Mac, and called by us on Windows (docs/plans/2026-12-26-games-windows-view.md). YAPP's
    own process never loads, parses or runs a page, and never links `wry`. **It may show the picture that program
    makes**, in a place YAPP chooses and frames, and hand it the keys and the pointer meant for that place. Of the page,
    only its picture comes back: no text, no address and no command. Where that isn't tried and safe, the game has a
@@ -30,6 +31,12 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 4. **Four walls stand together:** content policy, block list, engine switches, and a proxy that leads nowhere. If one
    can't be put up, the game doesn't open. Permissions, file pickers, downloads and new windows are always refused,
    and so are the system's own ways to hand a page's words on: its menu, Services, Look Up, dragging out.
+   On Windows the block list is our own answer: whatever the page fetches that isn't the package's gets an empty no from
+   us, and the browser doesn't ask for it. **For leaving the page two walls count there: the proxy, and that no name or
+   address is found.** Refusing to leave keeps the page the game's own, but a request may have begun before we're asked.
+   Our answer has that request, but a connection for it begins. So if both those walls failed at once, leaving could open
+   a bare connection, and its address and port alone can carry something out. Calls and sockets aren't put to us at all. The trial puts
+   up each of these walls alone: `docs/plans/2026-12-26-games-windows-view.md` says what each holds by itself.
    A system gets games once the window has attacked itself there (`apps/game-window/trial`, which CI runs on
    Windows, macOS 15 and macOS 26). So far that's the Mac, from macOS 15 on.
 5. **The window knows nothing of the person by itself.** It gets no token, no name and no folder but the game's own,

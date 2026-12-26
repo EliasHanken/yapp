@@ -14,7 +14,7 @@ use crate::link::End;
 /// Which walls these are. What held for one number says nothing of the next, so it goes up by
 /// one with every change to a wall. A test in apps/game-window sees when their files change,
 /// and .github/workflows/game-window-views.yml reads it from this line.
-pub const WALLS: u32 = 1;
+pub const WALLS: u32 = 2;
 
 /// The oldest WebView2 a game opens in, whatever a word says: the first one the walls were tried
 /// on. An older one may not know them all. It brings itself up to date, as a browser does.

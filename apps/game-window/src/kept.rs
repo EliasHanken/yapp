@@ -26,9 +26,19 @@ pub struct Folder {
     pub path: PathBuf,
     /// Folders in it, by name, with what the web view can make again.
     pub besides: &'static [&'static str],
+    /// Folders in it, from its top, with what the web view leaves of a page that crashed.
+    pub remains: &'static [&'static str],
 }
 
 impl Folder {
+    /// Take away what crashes left the last times, or a few of them would fill it for good.
+    /// What can't go yet, as the last browser still ends, counts like all else.
+    pub fn tidy(&self) {
+        for name in self.remains {
+            let _ = fs::remove_dir_all(self.path.join(name));
+        }
+    }
+
     /// Whether it takes more than `most` bytes, or too many files: which, in words for the
     /// log. A file that goes while this looks counts for nothing.
     pub fn full(&self, most: u64) -> Option<String> {
@@ -84,6 +94,7 @@ mod tests {
         Folder {
             path: std::env::temp_dir().join(name),
             besides: &["Cache"],
+            remains: &["Web/Crashes"],
         }
     }
 
@@ -102,6 +113,23 @@ mod tests {
         folder.watch(22, move |why| tell.send(why).unwrap());
         assert_eq!(told.recv_timeout(EVERY * 10).unwrap(), "over 0 MB");
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn what_a_crash_left_counts_until_the_next_time() {
+        let folder = folder("crashed");
+        for name in ["Web/Crashes/a", "Web/Saves/Crashes/b"] {
+            let file = folder.path.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, [0; 10]).unwrap();
+        }
+        assert_eq!(folder.full(19).unwrap(), "over 0 MB");
+        folder.tidy();
+        assert_eq!(folder.full(10), None);
+        assert_eq!(folder.full(9).unwrap(), "over 0 MB");
+        // Nothing there is nothing to do.
+        folder.tidy();
+        fs::remove_dir_all(&folder.path).unwrap();
     }
 
     #[test]

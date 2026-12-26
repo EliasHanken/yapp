@@ -1,10 +1,15 @@
-//! The locks each system's web view needs on top of what wry can set. One file for each system,
-//! with the same functions.
+//! Each system's web view and its locks. One file for each system, with the same functions.
 
+use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::window::Event;
+use winit::event_loop::EventLoopProxy;
+use winit::window::Window;
+use yapp_web_game::package::Package;
+
+use crate::window::{Event, Limits};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -22,6 +27,19 @@ pub use windows::*;
 mod keys;
 
 pub type TellWindow = Rc<dyn Fn(Event)>;
+
+/// What a game's web view is made with.
+pub struct Opening<'a> {
+    pub window: &'a Window,
+    pub store: &'a Store,
+    pub package: &'a Arc<Package>,
+    /// The proxy that leads nowhere, unless the walls are down.
+    pub nowhere: Option<SocketAddr>,
+    pub limits: Limits,
+    /// It takes the keys as it opens.
+    pub focused: bool,
+    pub to_loop: &'a EventLoopProxy<Event>,
+}
 
 /// What somebody can answer about a page that doesn't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

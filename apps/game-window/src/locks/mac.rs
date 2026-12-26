@@ -10,7 +10,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::{c_char, c_void};
 use std::hash::{Hash, Hasher};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -37,10 +36,7 @@ use objc2_web_kit::{
 };
 use winit::event_loop::EventLoop;
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-use wry::{
-    WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewBuilderExtMacos, WebViewExtDarwin,
-    WebViewExtMacOS,
-};
+use wry::{WebView, WebViewExtDarwin};
 use yapp_web_game::link::talk::{LONGEST_SAID, Refused};
 use yapp_web_game::link::{End, OLDEST_MACOS, StoreId};
 
@@ -161,31 +157,6 @@ pub fn in_dock(shown: bool) {
     });
 }
 
-pub fn dress<'a>(
-    builder: WebViewBuilder<'a>,
-    store: &Store,
-    _nowhere: Option<SocketAddr>,
-    limits: Limits,
-) -> Result<WebViewBuilder<'a>, String> {
-    let mtm = MainThreadMarker::new().ok_or("not the main thread")?;
-    // Safety: plain calls on the main thread; the newer one is checked for first.
-    let settings = unsafe {
-        let settings = WKWebViewConfiguration::new(mtm);
-        settings.setWebsiteDataStore(&store.kept);
-        // Writing Tools send text to other computers. macOS 14 has none.
-        if limits.walls && settings.respondsToSelector(sel!(setWritingToolsBehavior:)) {
-            let _: () = msg_send![&settings, setWritingToolsBehavior: NO_WRITING_TOOLS];
-        }
-        settings
-    };
-    Ok(builder
-        .with_allow_link_preview(false)
-        .with_webview_configuration(settings))
-}
-
-/// `NSWritingToolsBehaviorNone`.
-const NO_WRITING_TOOLS: isize = -1;
-
 pub struct Locks {
     view: Retained<WKWebView>,
     tell: TellWindow,
@@ -206,14 +177,14 @@ impl Locks {
     /// Puts the locks on, then says [`Event::Locked`]. Nothing may be loaded before that.
     /// What the page says through `yapp` goes to `posted`.
     pub fn new(
-        view: &Rc<WebView>,
+        view: &View,
         limits: Limits,
         _held: &[u32],
         tell: TellWindow,
         posted: Posts,
     ) -> Result<Self, String> {
         let mtm = MainThreadMarker::new().ok_or("not the main thread")?;
-        let wk: Retained<WKWebView> = Retained::into_super(view.webview());
+        let wk = view.webview();
         let warden = Warden::new(mtm, tell.clone(), limits.walls, posted);
         // Safety: plain calls on the main thread; private ones are checked for first.
         unsafe {
@@ -948,11 +919,13 @@ mod selection_trial;
 #[cfg(feature = "trial")]
 pub use selection_trial::quit;
 mod store;
+mod view;
 #[cfg(feature = "trial")]
 pub mod windows_trial;
 
 pub use inside::{Inside, fits_inside};
 pub use store::Store;
+pub use view::View;
 
 /// Deletes everything the game with this store kept.
 pub fn forget(store: StoreId, _stores: &Path, then: impl Fn(Result<(), String>) + Send + 'static) {
