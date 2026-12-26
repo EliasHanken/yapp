@@ -159,8 +159,9 @@ pub fn secure() -> Option<String> {
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
-/// of the question about a page that doesn't answer), `pressed <script>` (as if somebody had just
-/// pressed something), `fill` (what F11 does), `settings` (as the web view has them), `screen` (whether the window has all of it), `button` (the window's own, to close it)
+/// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody
+/// had just pressed something), `fill` (what F11 does), `settings` (as the web view has them),
+/// `screen` (whether the window has all of it), `button` (the window's own, to close it)
 /// or `quit` (as the system's menu does). `talked` is answered by the window itself.
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
@@ -192,13 +193,22 @@ pub fn asked(text: &str, locks: &Locks) {
         #[cfg(windows)]
         "screen" => line(&format!("trial screen {}", locks.has_the_screen())),
         #[cfg(windows)]
-        "pressed" => locks.pressed(rest),
+        "pressed" => {
+            let (number, script) = rest.split_once(' ').unwrap_or((rest, ""));
+            let number = number.to_owned();
+            locks.pressed(script, move |ran| {
+                line(&format!("trial pressed {number} {ran}"))
+            });
+        }
         #[cfg(windows)]
         "fill" => locks.fill_or_not(),
         #[cfg(windows)]
         "settings" => match locks.settings() {
             Ok(settings) => line(&format!("trial settings {settings}")),
-            Err(e) => line(&format!("trial settings null {e}")),
+            Err(e) => {
+                eprintln!("yapp-game: no settings: {e}");
+                line("trial settings null");
+            }
         },
         "answer" => match rest {
             "wait" => locks.answer(locks::Answer::Wait),

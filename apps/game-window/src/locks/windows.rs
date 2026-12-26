@@ -392,7 +392,8 @@ impl Locks {
 
     /// Whether the question is there and nothing lies over it, for the trial; one of its
     /// buttons, pressed; what F11 does; whether the window has the whole screen; and a script run as if
-    /// somebody had just pressed something, without which no page may fill the screen.
+    /// somebody had just pressed something, without which no page may fill the screen: `then` hears
+    /// whether it ran.
     #[cfg(feature = "trial")]
     pub fn asks_busy(&self) -> bool {
         let bar = self.bar.borrow();
@@ -471,10 +472,10 @@ impl Locks {
     }
 
     #[cfg(feature = "trial")]
-    pub fn pressed(&self, script: &str) {
+    pub fn pressed(&self, script: &str, then: impl Fn(bool) + 'static) {
         self.evaluate(
             serde_json::json!({ "expression": script, "userGesture": true }),
-            || {},
+            then,
         );
     }
 
@@ -487,15 +488,17 @@ impl Locks {
         let expression = format!("(async () => {{{}}})()", super::SAVED);
         self.evaluate(
             serde_json::json!({ "expression": expression, "awaitPromise": true }),
-            then,
+            move |_| then(),
         );
     }
 
-    fn evaluate(&self, asked: serde_json::Value, then: impl Fn() + 'static) {
-        let arrived = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
-            then();
-            Ok(())
-        }));
+    /// Has the browser run a script, and says whether it did.
+    fn evaluate(&self, asked: serde_json::Value, then: impl Fn(bool) + 'static) {
+        let arrived =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |error, _| {
+                then(error.is_ok());
+                Ok(())
+            }));
         // An error here means the page is gone; then the wait ends by itself.
         // Safety: COM calls on the thread that made the web view, with text that outlives them.
         let _ = unsafe {

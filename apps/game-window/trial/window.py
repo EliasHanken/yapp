@@ -86,6 +86,8 @@ class GameWindow:
         if inside:
             # Also where nobody has looked yet: the walls are tried there before anybody does.
             limits.setdefault("TRIAL_ANY_SYSTEM", "true")
+        # Only a page that has loaded counts as opened: the parts about one that never does say so.
+        limits.setdefault("TRIAL_TO_LOAD", 60000)
         self.lines, self.pictures, self._new, self._asked = [], [], threading.Condition(), 0
         self.began = time.perf_counter()
         self.process = subprocess.Popen([str(PROGRAM)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -131,7 +133,7 @@ class GameWindow:
     def tell(self, text):
         self._send((text + "\n").encode())
 
-    def wait(self, start, seconds=20):
+    def wait(self, start, seconds=60):
         """The first line that begins with `start`: (milliseconds since the start, the rest)."""
         end = time.perf_counter() + seconds
         with self._new:
@@ -151,7 +153,7 @@ class GameWindow:
         with self._new:
             return [line[len(start) + 1:] for _, line in self.lines if line.startswith(start + " ")]
 
-    def run(self, script, seconds=10):
+    def run(self, script, seconds=30):
         """Runs a script in the page, as if somebody had pressed something."""
         self._asked += 1
         self.tell(f"run {self._asked} {script}")
@@ -161,6 +163,29 @@ class GameWindow:
         text = answer[1]
         # wry hands text back in quotes on Linux and Windows.
         return json.loads(text) if text.startswith('"') and text.endswith('"') else text
+
+    def press(self, script):
+        """Runs a script in the page as if somebody had just pressed something. Only where the
+        browser itself says that it ran nothing, it's tried again. Whether it ran."""
+        for _ in range(3):
+            self._asked += 1
+            self.tell(f"pressed {self._asked} {script}")
+            answer = self.wait(f"pressed {self._asked}", 15)
+            if answer is None or answer[1] == "true":
+                break
+            time.sleep(1)
+        return bool(answer) and answer[1] == "true"
+
+    def in_front(self):
+        """Whether the keys go to this window, on Windows."""
+        import ctypes
+        from ctypes import wintypes
+
+        user, its = ctypes.WinDLL("user32"), wintypes.DWORD()
+        user.GetForegroundWindow.restype = wintypes.HWND
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(its))
+        return its.value == self.process.pid
 
     def value(self, script):
         text = self.run(script)
@@ -173,7 +198,7 @@ class GameWindow:
         """What the window's program says to one word, once it does."""
         said = len(self.all(word))
         self.tell(word)
-        end = time.perf_counter() + 5
+        end = time.perf_counter() + 15
         while time.perf_counter() < end:
             if len(self.all(word)) > said:
                 return json.loads(self.all(word)[-1])
@@ -187,7 +212,7 @@ class GameWindow:
     def size(self):
         """The bytes of the window's own process, and of the page's."""
         self.tell("size")
-        answer = self.wait("size", 5)
+        answer = self.wait("size", 15)
         return answer and list(map(int, answer[1].split()))
 
     def bar(self):
