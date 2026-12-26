@@ -61,6 +61,8 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         people: 4,
         cameras: false,
         share: false,
+        sound: false,
+        terminal: false,
         weak: false,
         aside: true,
         out: true,
