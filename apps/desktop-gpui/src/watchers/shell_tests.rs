@@ -11,6 +11,7 @@ use yapp_protocol::share::{ShareDto, ShareKind};
 use crate::a11y_tree::tree;
 use crate::share::shell_tests::{can_share, share_is};
 use crate::shell_fixture::{Opened, person};
+use crate::watchers::Watchers;
 
 const SCREEN: ShareTarget = ShareTarget::Screen(1);
 
@@ -121,12 +122,12 @@ fn your_own_share_says_who_watches(cx: &mut TestAppContext) {
     let [ada, bo] = call.names.clone();
     let described = |call: &mut Call<'_>| call.described("Your screen, enlarge").expect("said");
     assert_eq!(described(&mut call), "Nobody's watching yet.");
-    assert!(call.o.cx.debug_bounds("watchers").is_none(), "no zero");
+    assert!(call.o.cx.debug_bounds("watched-by").is_some(), "said too");
 
     let [a, b] = call.others;
     call.watched(&[a], &[]);
     assert_eq!(described(&mut call), format!("{ada} is watching."));
-    assert!(call.hovered("watchers"), "and by name under the pointer");
+    assert!(call.hovered("watched-by"), "and by name under the pointer");
     call.watched(&[a, b], &[]);
     assert_eq!(
         described(&mut call),
@@ -166,7 +167,7 @@ fn you_read_that_your_name_shows_before_you_watch(cx: &mut TestAppContext) {
     );
     assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
     let names = call.o.shell(|s, _, _| s.share_watched_by(a));
-    assert_eq!(names, Some(vec!["You".to_owned(), bo]));
+    assert_eq!(names, Some(Watchers::named(vec!["You".to_owned(), bo])));
     call.watched(&[me], &[]);
     let described = call.described(&enlarge).expect("said");
     assert_eq!(described, "You are watching.");
@@ -177,7 +178,7 @@ fn the_names_are_written_while_the_keys_are_on_the_tile(cx: &mut TestAppContext)
     let mut call = call(cx, true);
     let a = call.others[0];
     call.watched(&[a], &[]);
-    let written = |call: &mut Call<'_>| call.o.cx.debug_bounds("watchers-by-keys").is_some();
+    let written = |call: &mut Call<'_>| call.o.cx.debug_bounds("words-by-keys").is_some();
     assert!(!written(&mut call));
     call.o.tab_to("Your screen, enlarge");
     call.o.cx.run_until_parked();
@@ -197,4 +198,41 @@ fn on_a_server_from_before_nothing_is_said(cx: &mut TestAppContext) {
     assert_eq!(call.described(&watch), None);
     assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
     assert_eq!(call.o.shell(|s, _, _| s.share_watched_by(a)), None);
+}
+
+#[gpui::test]
+fn the_line_that_you_share_says_who_watches_and_so_does_its_menu(cx: &mut TestAppContext) {
+    let mut call = call(cx, true);
+    let [ada, bo] = call.names.clone();
+    let [a, b] = call.others;
+    call.watched(&[a, b], &[]);
+    let says = format!("{ada} and {bo} are watching.");
+    let described = |call: &mut Call<'_>| {
+        let tree = tree(call.o.cx);
+        let mut lines = tree.with_role("Region").into_iter();
+        let line = lines.find(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Sharing")));
+        line.expect("the line").description.clone()
+    };
+    assert_eq!(described(&mut call).as_deref(), Some(&*says));
+
+    call.o.tab_to("About what you share");
+    call.o.press("enter");
+    let tree = tree(call.o.cx);
+    let mut labels = tree.nodes.iter().filter_map(|n| n.label.as_deref());
+    assert!(labels.any(|label| label.contains(&says)));
+}
+
+#[gpui::test]
+fn nothing_is_said_of_a_share_of_someone_you_blocked(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let [a, b] = call.others;
+    call.watched(&[b], &[]);
+    assert!(call.o.cx.debug_bounds("watched-by").is_some());
+    call.o.shell(|s, _, cx| {
+        s.client.pretend_blocked(a);
+        cx.notify();
+    });
+    call.o.run_jobs();
+    assert!(call.o.cx.debug_bounds("watched-by").is_none());
+    assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
 }

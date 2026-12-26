@@ -96,6 +96,8 @@ pub(crate) struct OnLarge {
     pub name: String,
     /// The size it arrives at, so a blurry picture can be told from a small one.
     pub size: Option<(u32, u32)>,
+    /// Who watches it, where that's known.
+    pub watched_by: Option<AnyElement>,
     /// They come with the pointer and the keys, in this order.
     pub buttons: Vec<AnyElement>,
     /// It stands there all the while.
@@ -295,6 +297,7 @@ impl Shell {
                     .truncate()
                     .child(SharedString::from(on.name)),
             )
+            .children(on.watched_by)
             .children(size);
         // A menu opened from one of them keeps them in sight.
         let shows = self.over_picture.has_keys || self.tile_menu.target().is_some();

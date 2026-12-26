@@ -204,7 +204,6 @@ mod share_picker;
 mod share_sound;
 mod share_video;
 mod share_volume;
-mod share_watchers;
 mod shell;
 #[cfg(test)]
 mod shell_fixture;
@@ -251,6 +250,7 @@ mod voice;
 mod voice_host;
 mod voice_message;
 mod watch_and_talk;
+mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;

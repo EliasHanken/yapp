@@ -648,3 +648,35 @@ async fn a_late_watch_or_listen_changes_nothing(pool: PgPool) {
     assert_eq!(call.now().shares[0].watchers, [kim]);
     assert_eq!(listeners(&call.now(), bob), Some(vec![kim]));
 }
+
+/// Coming back after a break ends a share, for what was asked before it too.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_asked_for_before_a_break_doesnt_begin_after_it(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let state = call.c.srv.state().clone();
+    let hub = &state.hub;
+    let (alice, session, room) = (
+        call.alice.id,
+        session_of(&call, &call.alice).await,
+        call.room,
+    );
+    let before = hub.request_turn();
+    let connected = hub.connection_count();
+    call.alice.ws.close(None).await.unwrap();
+    for _ in 0..200 {
+        if hub.connection_count() < connected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    call.alice.ws = call.c.gateway_with(&call.alice.token, APP).await;
+    let starts = |turn| {
+        let now = time::OffsetDateTime::now_utc();
+        hub.start_sharing(alice, session, room, turn, None, now)
+    };
+    assert_eq!(starts(before), Err(CompanyRefused::Overtaken));
+    let seats = hub.voice_states(&[room]);
+    let hers = seats.iter().find(|s| s.user_id == alice).unwrap();
+    assert!(hers.sharing.is_none());
+    assert_eq!(starts(hub.request_turn()), Ok(()), "asked again");
+}

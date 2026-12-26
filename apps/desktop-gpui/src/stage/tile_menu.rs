@@ -16,7 +16,6 @@ use crate::pop_out::Target;
 use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
-use crate::terminals::watched_by;
 use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// Whose menu is open, and what of the tile it went by: once that changes, what the menu
@@ -108,8 +107,9 @@ fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
         }
         for action in group {
             // Everyone by name, which a tile has no room for.
-            if let (TileAction::StopSharing, Some(names)) = (action, &tile.watched_by) {
-                menu = menu.note(watched_by(names), muted);
+            let ends = matches!(action, TileAction::StopSharing | TileAction::StopWatching);
+            if let (true, Some(by)) = (ends, &tile.watched_by) {
+                menu = menu.note(by.words(None), muted);
             }
             menu = match action {
                 TileAction::Volume(volume) => {

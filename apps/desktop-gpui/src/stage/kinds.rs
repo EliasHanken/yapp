@@ -13,6 +13,7 @@ use yapp_domain::UserId;
 use super::tile_size::{Detail, TileSize};
 use crate::icons::Icon;
 use crate::share_sound::SoundSwitch;
+use crate::watchers::{Watchers, YOUR_NAME_SHOWS};
 
 /// Which tile, wherever it stands: its place, its menu and what is asked of it go by this,
 /// and not by whose it is alone, as one person can have several.
@@ -92,8 +93,10 @@ pub(crate) struct Brings {
     pub name: String,
     pub shown: Shown,
     pub yours: bool,
-    /// Who sees yours, by name, where that's known.
-    pub watched_by: Option<Vec<String>>,
+    /// Who watches it, where that's known: a screen, or your own terminal.
+    pub watched_by: Option<Watchers>,
+    /// Everyone in the call reads who watches it: said before you open it.
+    pub name_shows: bool,
     /// It can go into a small window of its own now.
     pub pops_out: bool,
     /// Large, with nothing else in the window.
@@ -135,6 +138,23 @@ pub(crate) enum TileAction {
 }
 
 impl Brings {
+    /// What is said of it besides its name: that yours will show, before you open it, and who
+    /// watches.
+    pub(crate) fn described(&self) -> Option<String> {
+        let shows = self
+            .asks_for_your_name()
+            .then(|| YOUR_NAME_SHOWS.to_owned());
+        let all: Vec<_> = (shows.into_iter())
+            .chain(self.watched_by.as_ref().map(|by| by.words(None)))
+            .collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
+
+    /// Not opened yet, and your name will show once it is.
+    pub(crate) fn asks_for_your_name(&self) -> bool {
+        self.name_shows && self.shown == Shown::Closed
+    }
+
     /// What a press on the tile does, and that in a word for a screen reader.
     pub(crate) fn press(&self) -> Option<(TileAction, &'static str)> {
         match (self.shown, self.kind) {
@@ -235,6 +255,7 @@ mod tests {
             shown,
             yours,
             watched_by: None,
+            name_shows: false,
             pops_out: false,
             alone: false,
             sound: None,

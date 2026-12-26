@@ -57,6 +57,8 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
             out: false,
             folded: false,
             chip: false,
+            watched: false,
+            theirs: false,
         }))
     };
     let both = MadeUpCall {
@@ -70,6 +72,8 @@ fn a_call_is_made_up_of_so_many_people_with_cameras_or_a_share() {
         out: true,
         folded: false,
         chip: false,
+        watched: false,
+        theirs: false,
     };
     assert_eq!(one("call 4 out aside"), Ok(Step::Call(both)));
     let shares = MadeUpCall {

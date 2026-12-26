@@ -2,6 +2,7 @@
 //! picture is received, everyone in the call hears it, and it goes with the watching.
 
 use super::*;
+use yapp_domain::SessionId;
 use yapp_protocol::version::VOICE_COMPANY;
 
 /// Alice shares in a call with bob, who comes to the server by `via` and names
@@ -178,4 +179,39 @@ async fn where_it_cant_be_said_a_share_opens_as_before(pool: PgPool) {
         "alice reads that bob's can't say"
     );
     assert_eq!(call.alice.share_watchers(a).as_deref(), Some(&[][..]));
+}
+
+/// Requests go over connections of their own and could pass each other: the next is sent only
+/// once the last was answered.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_server_is_told_one_thing_at_a_time(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let a = call.a();
+    let asked = || call.proxy.asked_for("/watch");
+    call.proxy.set_holding_downstream(true);
+    call.bob.watch_share(a);
+    assert!(eventually(T, || async { asked() == 1 }).await);
+    call.bob.unwatch_share(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(asked(), 1, "the first isn't answered yet");
+    call.proxy.set_holding_downstream(false);
+    assert!(eventually(T, || async { asked() == 2 }).await);
+    assert!(call.seen_by(&[]).await && !call.receives());
+}
+
+/// However it came there: your name isn't left on what you don't watch.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn a_name_you_didnt_leave_there_is_taken_back(pool: PgPool) {
+    let call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+        .bind(b.as_uuid())
+        .fetch_one(&call.env.pool)
+        .await
+        .unwrap();
+    let hub = &call.env.hub;
+    hub.watch_share(b, SessionId::from_uuid(session), hub.request_turn(), a)
+        .unwrap();
+    assert!(eventually(T, || async { call.proxy.asked_for("/watch") == 1 }).await);
+    assert!(call.seen_by(&[]).await && !call.receives());
 }
