@@ -67,7 +67,7 @@ class GameWindow:
     # The place in the app its games open in, for run.py --inside; else each has its own window.
     INSIDE = None
 
-    def __init__(self, package, digest, store, stores, name="Trial", size=None, inside=None, **limits):
+    def __init__(self, package, digest, store, stores, name="Trial", size=None, inside=None, web_views=None, **limits):
         inside = inside or self.INSIDE
         if inside:
             # Also where nobody has looked yet: the walls are tried there before anybody does.
@@ -81,6 +81,8 @@ class GameWindow:
         self._logged = threading.Thread(target=lambda: self.errors.extend(self.process.stderr), daemon=True)
         self._logged.start()
         play = {"size": size or len(package), "digest": digest, "name": name, "store": store, "stores": str(stores)}
+        # The one that is here is let in, whichever it is: whether it holds is what's asked.
+        play["web_views"] = list(range(1, 1000)) if web_views is None else web_views
         start = {"play": {**play, "inside": inside} if inside else play}
         self._send(json.dumps(start).encode() + b"\n" + package)
 
