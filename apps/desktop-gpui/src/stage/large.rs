@@ -39,7 +39,8 @@ enum Strip {
 
 impl Strip {
     /// The strip along what's large in `room`, for `count` others; `None` where there's none.
-    /// Its tiles get smaller so that all are seen, as long as they have their names.
+    /// Its tiles get smaller so that all are seen, as long as they have their names; else it
+    /// scrolls.
     fn in_room(room: Size<Pixels>, count: usize) -> Option<Strip> {
         let (wide, high) = (f32::from(room.width), f32::from(room.height));
         if wide < LEAST.0 || high < LEAST.1 {
@@ -52,12 +53,23 @@ impl Strip {
                 height: (width * 9.0 / 16.0).round(),
             }
         };
-        // How long each can be with all of them in a row this long.
-        let each = |long: f32| (long - 2.0 * AROUND + GAP) / count.max(1) as f32 - GAP;
+        // How long each is in a row this long, at least `least`: so that all of them are in
+        // it, or that it ends in half a tile, which says there are more.
+        let each = |long: f32, least: f32| {
+            let all = (long - 2.0 * AROUND + GAP) / count.max(1) as f32 - GAP;
+            let whole = ((long - AROUND - least / 2.0) / (least + GAP)).floor();
+            match all >= least {
+                true => all,
+                false => (long - AROUND - whole * GAP) / (whole + 0.5),
+            }
+        };
         const SHAPE: f32 = 16.0 / 9.0;
         Some(match wide / high > WIDE {
-            true => Strip::Beside(tile(wide * BESIDE_PART, each(high) * SHAPE)),
-            false => Strip::Under(tile(high * UNDER_PART * SHAPE, each(wide))),
+            true => Strip::Beside(tile(
+                wide * BESIDE_PART,
+                each(high, NARROWEST / SHAPE) * SHAPE,
+            )),
+            false => Strip::Under(tile(high * UNDER_PART * SHAPE, each(wide, NARROWEST))),
         })
     }
 
@@ -242,7 +254,19 @@ mod tests {
         assert!(some.width < few.width);
         assert!(4.0 * some.width + 3.0 * GAP + 2.0 * AROUND <= 581.0);
         let many = Strip::in_room(room, 20).expect("a strip").tile();
-        assert_eq!(many.width, NARROWEST, "the rest scroll");
+        assert!(many.width >= NARROWEST, "the rest scroll");
+    }
+
+    /// The end of the row cuts through a tile, so it's seen that there are more.
+    #[test]
+    fn a_strip_that_scrolls_ends_in_half_a_tile() {
+        for wide in (360..900).step_by(4) {
+            let wide = wide as f32;
+            let strip = Strip::in_room(size(px(wide), px(900.0)), 30);
+            let tile = strip.expect("a strip").tile();
+            let on = (wide - AROUND) % (tile.width + GAP) / tile.width;
+            assert!((0.3..0.7).contains(&on), "{wide}: {on} of a tile {tile:?}");
+        }
     }
 
     #[test]
