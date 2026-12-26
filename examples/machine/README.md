@@ -27,8 +27,11 @@ match machine.act(&Action::Restart(shop)).await? {
 Most of a bot that keeps a machine on a panel is the same for every machine, so it's here
 ([`keeper.rs`](src/keeper.rs)): it looks every few seconds, reads the log when something goes wrong,
 says so in the chat once and once more when it's well again, remembers what happened, and has done
-what an admin presses. If the page shows logs, it reads the end of each every few seconds
-(`log_lines`, and `View::logs` for the page). A bot adds its page and how to read its logs:
+what an admin presses. The first of the two says what else it looked at, and has an "I'm on it" for
+anyone who reads it: that only says so, and changes nothing on the machine. The logs named in its settings can be
+followed on the panel as they're written: the machine is asked for one only while somebody looks,
+and nothing of it is kept ([`live.rs`](src/live.rs)). A bot adds its page, how to read its logs, and
+how a line of them looks:
 
 ```rust
 const SIGNS: &[Sign] = &[Sign {
@@ -36,7 +39,7 @@ const SIGNS: &[Sign] = &[Sign {
     means: Some("It used up its memory and stopped."),
     helps: Some(What::Memory),
 }];
-let about = About { panel: "server", signs: SIGNS, log_lines: 14, page };
+let about = About { panel: "server", signs: SIGNS, line, past, page };
 keeper::bot(client, Settings::read(path)?, about).await?.run().await
 ```
 
@@ -65,7 +68,7 @@ Write a small program that answers these words, in any language, and give it to 
 |---|---|
 | `state` | How everything is, as JSON ([`state.rs`](src/state.rs)) |
 | `numbers <id> <minutes> <points>` | What it used over time, as JSON (`Numbers` in the same file). `machine` is all of it together |
-| `log <id> <lines>` | The end of its log. Each line is a time like `2026-12-25T20:41:07Z`, a space, and what was written |
+| `log <id> <lines>` | The end of its log. Each line is a time like `2026-12-25T20:41:07Z`, a space, and what was written. The page shows the clock as it stands there, so `T21:41:07+01:00` for the machine's own |
 | `follow <id> <lines>` | An empty line once it listens, so that nothing written after that is missed. Then the same, and each new line. It should end when its input closes |
 | `do restart <id>`, and `backup`, `deploy`, `back`, `memory <id> <GB>` | `{"began":…}`, `{"busy":…}` or `{"no":"Why not."}` |
 

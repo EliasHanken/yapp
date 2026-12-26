@@ -6,8 +6,9 @@ point a copy at a real server, read [What to watch](#what-to-watch).
 A game server on a tab: who plays, how full its memory is, when it was last backed up, and the end
 of its log, which follows what the game writes every few seconds. When it goes down, the bot says
 why in one sentence, and the line that shows it is marked in the log. An admin
-presses, it's back, and the page tells what happened. In the chat it says two things: that it's down
-and why, and that it's back.
+presses, it's back, and the page tells what happened. In the chat it says two things: that it's down,
+why, and what else it looked at, with a button to say "I'm on it"; and that it's back, with what
+happened when.
 
 It isn't Minecraft and it isn't from its makers: it's a small bot that works for any game server.
 
@@ -44,9 +45,10 @@ Then, in a channel only the right people can read: Details, Panels, Add a panel,
   machine's list.
 - **The machine has the last word.** Its own program does only what's on its list
   ([how to write one](../machine/README.md#ask-your-own-machine)).
-- **A log has things in it that aren't for everybody**, and its last lines are on the page for all
-  who see the channel. The bot hides the passwords and addresses it recognises and will miss some,
-  so use a private channel. For a page without the log, set `LOG_LINES` in `src/page.rs` to 0.
+- **A log has things in it that aren't for everybody.** `logs` in `minecraft.toml` names what can be followed
+  on the panel. At first only people who may manage channels see it; one of them can right-click it
+  and let everyone there watch. The bot hides the passwords and addresses it recognises and will miss
+  some, so use a private channel. For a page without a log, leave `logs` out.
 
 ## Make it yours
 

@@ -20,6 +20,9 @@
 //! - **Silence.** A connection can die without a word: the computer slept, or a router
 //!   forgot it. So the bot pings every [`Options::ping_every`], which the server answers,
 //!   and reconnects once nothing came for [`Options::silent_for`].
+//! - **Live lines.** `panel.watching` says that somebody looks at a live sheet of the bot's, or
+//!   nobody any more ([`crate::panel::live`]). It's no event and isn't acked: a new connection
+//!   hears of every sheet somebody looks at.
 //! - **Out.** A refused or revoked token, or another connection taking over, ends
 //!   [`run`] with an error: reconnecting wouldn't help, and two copies of a bot would
 //!   take turns throwing each other out.
@@ -86,6 +89,7 @@ pub async fn run(bot: Arc<Bot>, options: Options) -> Result<()> {
     tokio::select! {
         ended = stay_connected(&bot, &options) => ended,
         never = bot.keep_panels() => match never {},
+        never = bot.keep_live_lines() => match never {},
     }
 }
 
@@ -180,8 +184,13 @@ fn took(
                 // dropped, and the event comes again on the next one.
                 tokio::spawn(handle(Arc::clone(bot), *event, acks.clone()));
             }
-            // No bot of ours has live lines yet: nobody is told that a server takes them.
-            Ok(BotServerFrame::Ready { .. } | BotServerFrame::Watching { .. }) => {}
+            Ok(BotServerFrame::Watching {
+                channel_id,
+                panel_id,
+                sheet,
+                on,
+            }) => bot.looked_at(channel_id, &panel_id, &sheet, on),
+            Ok(BotServerFrame::Ready { .. }) => {}
             // A frame a newer server sends: skip it.
             Ok(BotServerFrame::Unknown) => {
                 tracing::debug!("gateway: skipped a frame it doesn't know");

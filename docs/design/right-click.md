@@ -95,6 +95,7 @@ Right-click on someone's tile or face in a call, or on their row under the voice
 | Only for you | Volume (0–200 %) ✅ | you | |
 | | Mute for me ✅ | you | |
 | | Mute their sounds ✅ | you, in a call with them | What they play from the soundboard |
+| | Pop out ✅, Put back in the call ✅ | you, in your call with them, on macOS | Their tile in a small window that floats over other apps (`pop_out`). Its place in the call has the same menu, with Go to its window ✅ in it, and Put back at every size. The place of a popped-out share has a menu with those two; a share's tile has a Pop out button until tiles get menus of their own. The small window's own menu: Put back ✅, Stop watching ✅ (a share), Larger ✅, Smaller ✅, Next corner ✅ (after the last, the next display), Go to YAPP ✅ (the keyboard back, the tile stays); "Go to a popped-out tile" in the search gives it the keyboard |
 | | Focus on their screen share | everyone, while they share | A press on the share's tile does it |
 | Danger | Move to ✅ (a voice room) | who may move people | |
 | | Mute for everyone ✅ (15 minutes, 1 hour, 1 day) | who may mute people | |
@@ -112,7 +113,7 @@ Talking to them comes first, the same wherever the menu opens: Message, ✅ Call
 |---|---|---|
 | Message · Call | ✅ | ✅ |
 | Join, or Switch to, the voice room they're in | ✅ | left out |
-| View profile | ✅ | to build |
+| View profile | ✅ | ✅ The page closes for the card, in the page's workspace |
 | Mention (puts @name in the composer) | ✅ where there's a composer | left out: there's none |
 | Copy username | ✅ | ✅ |
 | Add friend, and the rest of being friends | ✅ | ✅ |
@@ -243,7 +244,7 @@ Right-click anywhere in the viewer, or the Menu key or ⇧F10. The press that cl
 | Group | Row | Shows when |
 |---|---|---|
 | Look | Actual size (1) ✅ / Fit to window (0) ✅ | It's here, and there's something to switch to |
-| | Zoom in (+) · Zoom out (−) | To build, with the buttons for them |
+| | Zoom in (+) ✅ · Zoom out (−) ✅ | It's here and says its size. Dimmed at the largest and the smallest |
 | The file | Copy image (⌘C) ✅ · Save… ✅ · Show in folder ✅ · Open in default app ✅ | As in a message, Try again too |
 | Its message | Reply ✅ · Go to the message ✅ · Copy link to the message ✅ | It's in one, which is still there. Reply where you may, and it goes where the picture was seen: the channel, or the thread |
 | Close | Close (Esc) ✅ | Always |

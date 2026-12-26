@@ -183,7 +183,7 @@ def page(notes, now):
     if notes["printed"]:
         who, most = max(notes["printed"].items(), key=lambda one: one[1])
         text = "Printed most this month: " + who + ", " + str(most)
-        content.append({"type": "text", "text": text})
+        content.append({"type": "text", "text": text, "small": True})
     return content
 
 

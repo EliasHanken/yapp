@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use tokio::sync::Notify;
+use yapp_domain::ChannelId;
 use yapp_protocol::events::{Event, EventEnvelope};
 use yapp_protocol::interactions::InteractionAction;
 
@@ -42,7 +44,7 @@ use crate::error::{Error, Result};
 use crate::interaction::Interaction;
 use crate::message::split_custom_id;
 use crate::panel::keeper::{Keeper, NOT_KEPT};
-use crate::panel::{Bell, Panel};
+use crate::panel::{Bell, LiveLines, Panel};
 use crate::webhook::{WebhookRequest, WebhookVerifier};
 
 pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -62,6 +64,9 @@ pub struct Bot {
     events: Option<EventHandler>,
     panels: Vec<Panel>,
     bell: Arc<Bell>,
+    live_lines: Vec<LiveLines>,
+    /// Rings when the server said where somebody looks at them.
+    looked_at: Arc<Notify>,
     /// Something keeps the panels, or the log said that nothing does.
     kept: AtomicBool,
     seen: Mutex<Seen>,
@@ -90,6 +95,8 @@ impl Bot {
             events: None,
             panels: Vec::new(),
             bell: Arc::default(),
+            live_lines: Vec::new(),
+            looked_at: Arc::default(),
             kept: AtomicBool::new(false),
             seen: Mutex::new(Seen::default()),
         }
@@ -145,6 +152,15 @@ impl Bot {
         self
     }
 
+    /// Send `lines` to whoever looks at their [live sheet](crate::Sheet::live), wherever its
+    /// panel is ([`crate::panel::live`]). Only while the bot [runs](Self::run): behind webhooks
+    /// it can't hear that somebody looks.
+    pub fn live_lines(mut self, lines: &LiveLines) -> Bot {
+        lines.belongs_to(&self.looked_at);
+        self.live_lines.push(lines.clone());
+        self
+    }
+
     /// Handle every other event: messages, reactions, members joining, the app being
     /// installed, and interactions no route above takes (answer those through
     /// [`Client::answer`]).
@@ -170,6 +186,14 @@ impl Bot {
             .await
     }
 
+    /// Send the bot's live lines wherever somebody looks, for as long as this runs.
+    pub(crate) async fn keep_live_lines(&self) -> Infallible {
+        if self.live_lines.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        crate::panel::live::keep(&self.live_lines, &self.client, &self.looked_at).await
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -183,6 +207,19 @@ impl Bot {
     /// The gateway is ready, for the first time or again.
     pub(crate) fn connected(&self) {
         self.bell.connected();
+        // The server says anew where somebody looks, and only where.
+        for lines in &self.live_lines {
+            lines.heard_nothing();
+        }
+    }
+
+    /// The server said that somebody looks at a live sheet of the bot's, or nobody any more.
+    pub(crate) fn looked_at(&self, channel: ChannelId, panel: &str, sheet: &str, on: bool) {
+        let its = |lines: &&LiveLines| lines.panel() == panel && lines.sheet() == sheet;
+        match self.live_lines.iter().find(its) {
+            Some(lines) => lines.heard(channel, on),
+            None => tracing::debug!(panel, sheet, "somebody looks at a sheet nothing writes"),
+        }
     }
 
     /// Give `event` to its handler, once per `delivery_id`.
@@ -298,6 +335,7 @@ impl std::fmt::Debug for Bot {
             .field("buttons", &self.buttons.keys().collect::<Vec<_>>())
             .field("selects", &self.selects.keys().collect::<Vec<_>>())
             .field("panels", &self.panels)
+            .field("live_lines", &self.live_lines)
             .finish_non_exhaustive()
     }
 }

@@ -48,10 +48,25 @@ pub struct PanelPage {
     pub rev: u64,
     pub content: Vec<WidgetNode>,
     pub changed_at: OffsetDateTime,
+    /// When its bot last sent it, also if nothing on it was new.
+    pub sent_at: OffsetDateTime,
     /// Since when nothing was heard of its bot, if that's too long.
     pub quiet_since: Option<OffsetDateTime>,
     /// How far the server's clock was ahead of this one's when the page came.
     pub ahead: time::Duration,
+}
+
+impl PanelPage {
+    /// How old it is: since when, and of what. Of something measured it matters when that was,
+    /// so a page with a chart goes by when its bot was heard, also if nothing changed. Of the
+    /// rest, by when it became so.
+    pub fn age(&self) -> (&'static str, OffsetDateTime) {
+        let measured = |node: &WidgetNode| matches!(node, WidgetNode::Chart(_));
+        match self.content.iter().any(measured) {
+            true => ("heard", self.sent_at),
+            false => ("changed", self.changed_at),
+        }
+    }
 }
 
 /// What a panel has to show.
@@ -77,21 +92,25 @@ impl PanelShows {
                 rev,
                 content,
                 changed_at,
-                sent_at: _,
+                sent_at,
                 quiet_since,
                 now,
             } => Some(PanelShows::Page(PanelPage {
                 rev,
                 content,
                 changed_at,
+                sent_at,
                 quiet_since,
                 ahead: now.map_or(time::Duration::ZERO, |now| now - here),
             })),
             PanelAnswer::Unchanged {
-                rev, quiet_since, ..
+                rev,
+                sent_at,
+                quiet_since,
             } => match before {
                 Some(PanelShows::Page(page)) if page.rev == rev => {
                     Some(PanelShows::Page(PanelPage {
+                        sent_at,
                         quiet_since,
                         ..page
                     }))
@@ -180,9 +199,7 @@ mod tests {
     fn sent(rev: u64) -> PanelAnswer {
         PanelAnswer::Page {
             rev,
-            content: vec![WidgetNode::Text {
-                text: format!("page {rev}"),
-            }],
+            content: vec![WidgetNode::text(format!("page {rev}"))],
             changed_at: THEN,
             sent_at: THEN,
             quiet_since: None,
@@ -213,6 +230,25 @@ mod tests {
         assert_eq!(quiet.ahead, time::Duration::minutes(2), "as when it came");
         let heard = after(unchanged(7, None), Some(PanelShows::Page(quiet.clone())));
         assert_eq!(heard.unwrap().page().unwrap().quiet_since, None);
+    }
+
+    #[test]
+    fn a_page_with_a_chart_is_as_old_as_its_bots_last_word() {
+        let mut page = after(sent(7), None).unwrap().page().unwrap().clone();
+        page.sent_at = THEN + time::Duration::minutes(4);
+        assert_eq!(page.age(), ("changed", THEN));
+        let chart = serde_json::json!({"type": "chart", "label": "Wind", "every_seconds": 60,
+            "from": "2026-12-24T17:00:00Z", "series": [{"name": "Wind", "values": [1, 2]}]});
+        page.content.push(serde_json::from_value(chart).unwrap());
+        assert_eq!(page.age(), ("heard", page.sent_at));
+        // Heard again, with nothing new.
+        let mut again = unchanged(7, None);
+        if let PanelAnswer::Unchanged { sent_at, .. } = &mut again {
+            *sent_at = THEN + time::Duration::minutes(9);
+        }
+        let page = after(again, Some(PanelShows::Page(page))).unwrap();
+        let heard = THEN + time::Duration::minutes(9);
+        assert_eq!(page.page().unwrap().age(), ("heard", heard));
     }
 
     /// The answer was to a page we no longer hold.

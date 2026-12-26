@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
+use yapp_bot::types::{ChannelId, MessageId};
 
+use crate::chat::listed;
 use crate::log::Line;
 use crate::state::{Condition, Doing, Id, Program, State, What};
 
@@ -44,9 +46,27 @@ pub struct Trouble<Who> {
     pub helps: Option<What>,
     /// Who was playing.
     pub playing: Vec<String>,
+    /// What was looked at right away, and how it was, in sentences.
+    #[serde(default)]
+    pub tried: Vec<String>,
+    /// Who said that they're on it.
+    pub on_it: Option<Who>,
+    /// Where the chat was told of it.
+    #[serde(default)]
+    pub said: Vec<(ChannelId, MessageId)>,
     /// What happened, the oldest first.
     pub steps: Vec<Step<Who>>,
     pub over: bool,
+}
+
+/// What came of saying "I'm on it".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes<Who> {
+    Yours,
+    /// Somebody was quicker.
+    Theirs(Who),
+    /// There's nothing to be on any more.
+    Over,
 }
 
 impl<Who> Trouble<Who> {
@@ -68,6 +88,8 @@ pub struct Step<Who> {
 pub enum Happened<Who> {
     /// It went wrong, and this is why.
     Wrong(String),
+    /// Somebody said that they're on it.
+    OnIt(Who),
     /// Somebody had something done, with the version or the memory it's about.
     Did(Who, What, Option<String>),
     /// It's well again.
@@ -91,6 +113,13 @@ pub struct Sign {
     pub means: Option<&'static str>,
     /// What helps, if anything on the machine's list does.
     pub helps: Option<What>,
+}
+
+impl Sign {
+    /// Whether `text` has all of its words in it.
+    pub fn is_in(&self, text: &str) -> bool {
+        self.words.iter().all(|words| text.contains(words))
+    }
 }
 
 impl<Who> Default for Watch<Who> {
@@ -126,7 +155,7 @@ impl<Who> Watch<Who> {
             match (program.state, open) {
                 _ if program.doing.is_some() => {}
                 (Stopped | Restarting | Trouble, None) => {
-                    self.goes_wrong(program, state.at);
+                    self.goes_wrong(program, state);
                     news.push(News::Wrong(id.clone()));
                 }
                 (Running | Waiting, Some(trouble)) => {
@@ -144,7 +173,8 @@ impl<Who> Watch<Who> {
         news
     }
 
-    fn goes_wrong(&mut self, program: &Program, now: OffsetDateTime) {
+    fn goes_wrong(&mut self, program: &Program, state: &State) {
+        let now = state.at;
         let id = &program.id;
         let why = program.why.clone();
         let why = why.unwrap_or_else(|| "I don't know why.".to_owned());
@@ -161,6 +191,9 @@ impl<Who> Watch<Who> {
             line: None,
             helps: Some(What::Restart),
             playing: self.playing.remove(id).unwrap_or_default(),
+            tried: tried(program, state),
+            on_it: None,
+            said: Vec::new(),
             steps: before.unwrap_or_default(),
             over: false,
         };
@@ -196,10 +229,7 @@ impl<Who> Watch<Who> {
         let Some(began) = wrong else {
             return false;
         };
-        let sign = |text: &str| {
-            let says = |sign: &&Sign| sign.words.iter().all(|words| text.contains(words));
-            signs.iter().find(says)
-        };
+        let sign = |text: &str| signs.iter().find(|sign| sign.is_in(text));
         let new = |line: &&Line| line.at.is_none_or(|at| began.at - at < TOGETHER);
         let mut lines = log.iter().rev().filter(new);
         let in_log =
@@ -228,6 +258,51 @@ impl<Who> Watch<Who> {
     }
 }
 
+impl<Who: Copy + PartialEq> Watch<Who> {
+    /// `who` says that they're on it. It's the first one's, until it's well again.
+    pub fn takes(&mut self, program: &Id, who: Who, at: OffsetDateTime) -> Takes<Who> {
+        let Some(trouble) = self.troubles.get_mut(program).filter(|t| !t.over) else {
+            return Takes::Over;
+        };
+        match trouble.on_it {
+            Some(first) if first != who => Takes::Theirs(first),
+            Some(_) => Takes::Yours,
+            None => {
+                trouble.on_it = Some(who);
+                trouble.happened(at, Happened::OnIt(who));
+                Takes::Yours
+            }
+        }
+    }
+}
+
+impl<Who> Watch<Who> {
+    /// The chat was told of `program`'s trouble in these messages.
+    pub fn told(&mut self, program: &Id, said: Vec<(ChannelId, MessageId)>) {
+        if let Some(trouble) = self.troubles.get_mut(program) {
+            trouble.said = said;
+        }
+    }
+}
+
+/// What an answer from the machine tells beside that `program` isn't well: that it answers at
+/// all, and how the rest of it is.
+fn tried(program: &Program, state: &State) -> Vec<String> {
+    let mut tried = vec!["The machine answers".to_owned()];
+    let others = || state.programs.iter().filter(|other| other.id != program.id);
+    let ill = |other: &&Program| {
+        use Condition::{Restarting, Stopped, Trouble};
+        matches!(other.state, Restarting | Stopped | Trouble)
+    };
+    let ill: Vec<String> = others().filter(ill).map(|it| it.name.clone()).collect();
+    if !ill.is_empty() {
+        tried.push(format!("Not well either: {}", listed(&ill)));
+    } else if others().next().is_some() {
+        tried.push("Everything else on it is fine".to_owned());
+    }
+    tried
+}
+
 impl<Who> Step<Who> {
     fn is_wrong(&self) -> bool {
         matches!(self.what, Happened::Wrong(_))
@@ -242,13 +317,20 @@ impl<Who> Trouble<Who> {
         }
     }
 
-    /// Who did something about it last.
+    /// Who did something about it last, or else was on it.
     pub fn helper(&self) -> Option<&Who> {
         let mut newest = self.steps.iter().rev();
-        newest.find_map(|step| match &step.what {
+        let did = newest.find_map(|step| match &step.what {
             Happened::Did(who, ..) => Some(who),
             _ => None,
-        })
+        });
+        did.or(self.on_it.as_ref())
+    }
+
+    /// Since when it's been like this.
+    pub fn since(&self) -> Option<OffsetDateTime> {
+        let began = self.steps.iter().rev().find(|step| step.is_wrong());
+        began.map(|step| step.at)
     }
 
     /// How long it lasted, once it's over.
@@ -347,6 +429,65 @@ mod tests {
         let trouble = watch.trouble(&game()).unwrap();
         assert_eq!(trouble.helper(), Some(&'a'));
         assert_eq!(trouble.lasted(), Some(Duration::seconds(67)));
+    }
+
+    #[test]
+    fn the_first_who_is_on_it_has_it_until_its_well() {
+        let mut watch = Watch::default();
+        let minute = |n| NOON + Duration::minutes(n);
+        assert_eq!(watch.takes(&game(), 'm', minute(0)), Takes::Over);
+        looks(&mut watch, at(0, json!({"state": "stopped"})));
+        assert_eq!(watch.takes(&game(), 'm', minute(1)), Takes::Yours);
+        assert_eq!(watch.takes(&game(), 'm', minute(2)), Takes::Yours);
+        assert_eq!(watch.takes(&game(), 'a', minute(3)), Takes::Theirs('m'));
+        let on_it = |told: &(i64, _)| told.1 == Happened::OnIt('m');
+        assert_eq!(told(&watch).into_iter().filter(on_it).count(), 1);
+        // Mended elsewhere: the one who was on it is thanked, unless somebody did something.
+        assert_eq!(watch.trouble(&game()).unwrap().helper(), Some(&'m'));
+        watch.did(&game(), 'a', &doing(What::Restart, None, 240));
+        assert_eq!(watch.trouble(&game()).unwrap().helper(), Some(&'a'));
+        looks(&mut watch, at(300, json!({"state": "running"})));
+        assert_eq!(watch.takes(&game(), 'a', minute(6)), Takes::Over);
+        // The next one is anybody's again.
+        looks(&mut watch, at(360, json!({"state": "stopped"})));
+        assert_eq!(watch.trouble(&game()).unwrap().on_it, None);
+    }
+
+    #[test]
+    fn it_tells_what_else_it_looked_at() {
+        let tried = |others: serde_json::Value| {
+            let mut state = at(0, json!({"state": "stopped"}));
+            for (id, how) in others.as_object().unwrap() {
+                let other = json!({"id": id, "name": id, "kind": "container", "cpu": 1,
+                    "state": how, "memory_mb": 1, "memory_most_mb": 2});
+                state.programs.push(serde_json::from_value(other).unwrap());
+            }
+            let mut watch = Watch::default();
+            looks(&mut watch, state);
+            watch.trouble(&game()).unwrap().tried.join(". ")
+        };
+        assert_eq!(tried(json!({})), "The machine answers");
+        assert_eq!(
+            tried(json!({"shop": "running", "backup": "waiting"})),
+            "The machine answers. Everything else on it is fine"
+        );
+        assert_eq!(
+            tried(json!({"letters": "restarting", "shop": "running"})),
+            "The machine answers. Not well either: letters"
+        );
+    }
+
+    #[test]
+    fn what_was_kept_before_somebody_could_be_on_it_is_still_read() {
+        let mut watch = Watch::default();
+        looks(&mut watch, at(0, json!({"state": "stopped"})));
+        let mut kept = serde_json::to_value(&watch).unwrap();
+        let trouble = kept["troubles"]["game"].as_object_mut().unwrap();
+        for new in ["tried", "on_it", "said"] {
+            assert!(trouble.remove(new).is_some(), "{new}");
+        }
+        let read: Watch<char> = serde_json::from_value(kept).unwrap();
+        assert!(!read.trouble(&game()).unwrap().over);
     }
 
     #[test]

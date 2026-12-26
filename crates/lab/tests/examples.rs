@@ -42,7 +42,7 @@ struct Place {
 async fn place(pool: &PgPool, story: &str) -> Place {
     // Shown only when a test fails.
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("yapp_bot=debug,yapp_server=warn")
+        .with_env_filter("yapp_bot=debug,yapp_server=warn,yapp_machine=debug")
         .with_test_writer()
         .try_init();
     let story = Story::called(story).unwrap();
@@ -341,12 +341,163 @@ impl Shown<'_> {
     }
 
     /// What the bot said in the chat so far, the oldest first.
-    async fn said(&self, me: &Session) -> Vec<String> {
+    async fn said(&self, me: &Session) -> Vec<MessageDto> {
         let path = ["v1", "channels", &self.channel, "messages"];
         let page: yapp_protocol::http::HistoryResponse = me.get(&path).await.unwrap();
         let of_bot = page.messages.into_iter().filter(|m| m.author.bot);
-        of_bot.map(|m| m.body).collect()
+        of_bot.collect()
     }
+
+    /// Wait until the first of them is as `it` says.
+    async fn first_is(&self, me: &Session, what: &str, it: impl Fn(&str) -> bool) {
+        let mut parts = String::new();
+        let wait = async {
+            loop {
+                if let Some(first) = self.said(me).await.first() {
+                    parts = serde_json::to_string(&first.components).unwrap();
+                    if it(&parts) {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let came = tokio::time::timeout(SOON, wait).await;
+        assert!(came.is_ok(), "never {what}: {parts}");
+    }
+}
+
+/// Somebody's app looking at a live sheet of a panel.
+#[cfg(unix)]
+struct Looking<'a> {
+    me: &'a Session,
+    path: Vec<String>,
+    lines: Vec<yapp_protocol::lines::Line>,
+}
+
+#[cfg(unix)]
+impl Shown<'_> {
+    /// `me` turns to the live sheet `sheet`.
+    fn looks<'a>(&self, me: &'a Session, sheet: &str) -> Looking<'a> {
+        let app = self.app.to_string();
+        let path = [
+            "v1",
+            "channels",
+            &self.channel,
+            "panels",
+            &app,
+            self.panel,
+            "lines",
+            sheet,
+        ];
+        Looking {
+            me,
+            path: path.map(str::to_owned).to_vec(),
+            lines: Vec::new(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Looking<'_> {
+    /// Ask for what's there, as an app does that has nothing.
+    async fn asks(&mut self) -> yapp_protocol::live_lines::LinesAnswer {
+        use yapp_protocol::live_lines::LinesAnswer;
+        let path: Vec<&str> = self.path.iter().map(String::as_str).collect();
+        let answer: LinesAnswer = self.me.get(&path).await.unwrap();
+        if let LinesAnswer::Live { parts, .. } = &answer {
+            let lines = parts.iter().flat_map(|part| part.lines.iter().cloned());
+            self.lines = lines.collect();
+        }
+        answer
+    }
+
+    /// Wait for a line with `words` in it.
+    async fn reads(&mut self, words: &str) -> yapp_protocol::lines::Line {
+        let wait = async {
+            loop {
+                self.asks().await;
+                let found = self.lines.iter().find(|line| line.words().contains(words));
+                if let Some(line) = found {
+                    return line.clone();
+                }
+                // Somebody may ask twice a second.
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+        };
+        let came = tokio::time::timeout(SOON, wait).await;
+        let read: Vec<String> = self.lines.iter().map(|line| line.words()).collect();
+        came.unwrap_or_else(|_| panic!("never {words:?}: {read:#?}"))
+    }
+}
+
+#[cfg(unix)]
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn the_games_log_comes_live_while_somebody_looks(pool: PgPool) {
+    use yapp_protocol::lines::LineMark;
+    use yapp_protocol::live_lines::LinesAnswer;
+    let place = place(&pool, "northside").await;
+    let northside = Northside::start().await;
+    let manifest = include_str!("../../../examples/minecraft/yapp-app.toml");
+    let (id, client) = place.install(manifest).await;
+    let settings = northside.settings(include_str!("../../../examples/minecraft/minecraft.toml"));
+    let bot = yapp_minecraft::bot(client, settings).await.unwrap();
+    let app = "dev.yapp.minecraft";
+    let game = place.run(id, app, bot, "server-room", "server").await;
+    let (mira, bo) = (place.person("mira").await, place.person("bo").await);
+    game.has(&mira, r#""live":true"#).await;
+
+    // Mira manages channels: the log is hers to read, and the bot begins when she looks.
+    let mut log = game.looks(&mira, "minecraft");
+    let first = log.asks().await;
+    let LinesAnswer::Live { watching, .. } = first else {
+        panic!("{first:?}")
+    };
+    assert_eq!(watching, [mira.user]);
+    log.reads(" INFO ").await;
+    // Nobody opened it to the channel: Bo reads the room, and not the log.
+    assert_eq!(
+        game.looks(&bo, "minecraft").asks().await,
+        LinesAnswer::NotForYou
+    );
+
+    // What's written from now on comes too, and what went wrong is marked.
+    northside.does(&["break", "memory"]).await;
+    let fell = log.reads("Out of memory").await;
+    assert_eq!(fell.mark, Some(LineMark::Bad));
+    // None of it is on the page, which is kept, but the line the bot quotes there: why it fell.
+    let page = [
+        "v1",
+        "channels",
+        &game.channel,
+        "panels",
+        &id.to_string(),
+        "server",
+    ];
+    let page: serde_json::Value = mira.get(&page).await.unwrap();
+    assert!(!page.to_string().contains("INFO"), "{page:#}");
+
+    // As the showcase does once, for everyone who reads the room.
+    let address = &game.place.address;
+    for _ in 0..2 {
+        let opened =
+            yapp_lab::bots::open_logs(address, &game.place.story, app, "server-room").await;
+        assert_eq!(opened.unwrap(), ["Game log"]);
+    }
+    let mut bos = game.looks(&bo, "minecraft");
+    let answer = bos.asks().await;
+    let LinesAnswer::Live { watching, .. } = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(watching.contains(&bo.user) && watching.contains(&mira.user));
+    // What came before that isn't for Bo, and what's written from now on is.
+    northside.does(&["mend"]).await;
+    bos.reads(" INFO ").await;
+    assert!(
+        !bos.lines
+            .iter()
+            .any(|line| line.words().contains("Out of memory"))
+    );
 }
 
 #[cfg(unix)]
@@ -367,6 +518,23 @@ async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPo
     game.says(&ada, "game", "Down").await;
     game.has(&ada, "It used up its memory and stopped.").await;
     game.has(&ada, "Out of memory: it has 4096 MB").await;
+
+    // The chat has why, what else the bot looked at, and a button to say who's on it. That one
+    // is for anyone.
+    let asks = |parts: &str| parts.contains("Out of memory") && parts.contains("I'm on it");
+    game.first_is(&bo, "why, and who's on it?", asks).await;
+    let fine = |parts: &str| parts.contains("Everything else on it is fine");
+    game.first_is(&bo, "the rest", fine).await;
+    let ask = InteractRequest::Button {
+        message_id: game.said(&bo).await[0].id,
+        custom_id: "on-it:minecraft".to_owned(),
+    };
+    let path = ["v1", "channels", &game.channel, "interactions"];
+    bo.send(Method::POST, &path, Some(&ask)).await.unwrap();
+    let bos = bo.user.to_string();
+    let taken = |parts: &str| parts.contains(&bos) && !parts.contains("I'm on it");
+    game.first_is(&ada, "Bo is on it", taken).await;
+    game.has(&ada, "On it").await;
 
     // Bo sees the button too, and nothing happens when Bo presses it.
     let more = "do:memory:minecraft:6";
@@ -392,11 +560,9 @@ async fn the_game_runs_out_of_memory_and_only_an_admin_brings_it_back(pool: PgPo
     tokio::time::timeout(SOON, said).await.unwrap();
     let said = game.said(&ada).await;
     assert_eq!(said.len(), 2, "{said:?}");
-    assert_eq!(said[0], "**Minecraft** is down. @ada @mira");
-    assert!(
-        said[1].starts_with("**Minecraft** is back after "),
-        "{said:?}"
-    );
+    assert_eq!(said[0].body, "**Minecraft** is down. @ada @mira");
+    let back = &said[1].body;
+    assert!(back.starts_with("**Minecraft** is back after "), "{back}");
 }
 
 #[cfg(unix)]
@@ -413,7 +579,13 @@ async fn a_bad_version_goes_live_and_an_admin_goes_back(pool: PgPool) {
     let (ada, tove) = (place.person("ada").await, place.person("tove").await);
 
     harbor.says(&ada, "shop", "Running").await;
+    let opened =
+        yapp_lab::bots::open_logs(&harbor.place.address, &harbor.place.story, app, "harbor").await;
+    let logs = ["shop", "database", "letters", "nightly-backup", "Deploy"];
+    assert_eq!(opened.unwrap(), logs);
+    let mut deploys = harbor.looks(&tove, "deploy");
     northside.does(&["break", "deploy"]).await;
+    deploys.reads("1.8.2").await;
     harbor.says(&ada, "shop", "Not well").await;
     harbor.has(&ada, "4 of 10 orders fail since version").await;
     harbor.has(&ada, "Go back to 1.8.1").await;
@@ -834,6 +1006,11 @@ fn the_soil_dried_for_a_day_since_tove_watered() {
         (Some(30.0), "Too dry below 30 %")
     );
     let rows = rows_of(&page);
+    let warmth = rows.iter().find(|row| row.id == "warmth").unwrap();
+    assert_eq!(
+        (warmth.value.as_deref(), warmth.tone),
+        (Some("21 °C"), Some(yapp_protocol::panels::RowTone::Good))
+    );
     let watered = rows.iter().find(|row| row.id == "watered").unwrap();
     assert_eq!(watered.note.as_deref(), Some("for 8 minutes, by Tove"));
     assert!(watered.at.is_some(), "and when, in each reader's own zone");
@@ -956,10 +1133,21 @@ fn the_roof_tells_the_wind_the_next_pass_and_what_the_radio_hears() {
         .collect();
     assert_eq!(marked.len(), 1);
     assert!(marked[0].1.contains("balloon R21 heard"), "{}", marked[0].1);
+    // The wind stands out in each line, the warmth has its colour, and the balloon another.
+    let inks = |line: &yapp_protocol::lines::Line| -> Vec<_> {
+        line.text.iter().filter_map(|run| run.ink).collect()
+    };
+    use yapp_protocol::lines::Ink;
+    for line in &radio.lines {
+        let expected = match line.mark {
+            Some(_) => vec![Ink::Soft, Ink::Purple],
+            None => vec![Ink::Soft, Ink::Strong, Ink::Teal],
+        };
+        assert_eq!(inks(line), expected, "{}", written(line));
+    }
 }
 
-/// As in the drawing, Tove and Sam looked up: each who saw it is counted, and sees the button
-/// pressed in.
+/// As in the drawing, Tove and Sam looked up, and the button is the last thing on the page.
 #[cfg(unix)]
 #[test]
 fn those_who_saw_the_station_are_counted() {
@@ -968,8 +1156,83 @@ fn those_who_saw_the_station_are_counted() {
     let rows = rows_of(&page);
     let last = rows.iter().find(|row| row.id == "last").unwrap();
     assert_eq!(last.value.as_deref(), Some("2 saw it"));
-    let on = &last.button.as_ref().unwrap().on;
-    assert!(ids.values().all(|id| on.contains(id)), "{on:?}");
+    let buttons: Vec<_> = (page.iter())
+        .filter_map(|block| match block {
+            WidgetNode::Button { custom_id, .. } => Some(custom_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buttons, ["saw"]);
+    assert!(rows.iter().all(|row| row.button.is_none()));
+}
+
+/// As in the drawing: what's left of each thing, how it's doing, and what sold today.
+#[cfg(unix)]
+#[test]
+fn the_shelf_says_whats_left_and_what_sold() {
+    use yapp_protocol::panels::RowTone;
+    let page = Program::of("shop").page(&asked("time"));
+    let rows = rows_of(&page);
+    let told: Vec<_> = (rows.iter())
+        .map(|row| {
+            let title = row.title.as_deref().unwrap();
+            (title, row.value.as_deref().unwrap(), row.tone, row.bar)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("Blue mugs", "6 left", Some(RowTone::Bad), Some(8)),
+            ("Tea towels", "41 left", Some(RowTone::Good), Some(62)),
+            (
+                "Lantern posters",
+                "18 left",
+                Some(RowTone::Warning),
+                Some(30)
+            ),
+            ("Sold today", "14", None, None),
+        ]
+    );
+    let notes: Vec<_> = rows.iter().map(|row| row.note.as_deref()).collect();
+    assert_eq!(notes[..3], [Some("About 3 days, at this pace"), None, None]);
+    let more = notes[3].unwrap();
+    assert!(more.starts_with("412 kr more than last "), "{more}");
+    // Sending an order is a promise to somebody outside: it needs a person's yes, which no
+    // plain button is.
+    let presses = |block: &WidgetNode| matches!(block, WidgetNode::Button { .. });
+    assert!(!page.iter().any(presses) && rows.iter().all(|row| row.button.is_none()));
+}
+
+/// Things sell while nobody looks, and a shelf that's empty is filled again: also after a week
+/// in which the program didn't run.
+#[cfg(unix)]
+#[test]
+fn the_shelf_empties_and_is_filled_again() {
+    let shop = Program::of("shop");
+    let left = |page: &[WidgetNode]| -> Vec<String> {
+        let rows = rows_of(page).into_iter().take(3);
+        rows.map(|row| row.value.unwrap()).collect()
+    };
+    let notes = |ago: f64, mugs: i32| {
+        serde_json::json!({
+            "sold_until": seconds_now() - ago, "next": 0, "day": "2020-01-01",
+            "left": { "mugs": mugs, "towels": 41, "posters": 18 },
+            "sold": 0, "money": 0, "days": {},
+        })
+    };
+    // A towel, a poster, a towel and a mug went.
+    let step = 24.0 * 3600.0 / 14.0;
+    shop.remembers(&notes(4.5 * step, 1));
+    let page = shop.page(&asked("time"));
+    assert_eq!(left(&page), ["Sold out", "39 left", "17 left"]);
+    // Asked again a moment later nothing sold twice.
+    assert_eq!(left(&shop.page(&asked("time"))), left(&page));
+
+    shop.remembers(&notes(7.0 * 24.0 * 3600.0, 6));
+    let page = shop.page(&asked("time"));
+    let sold: u32 = rows_of(&page)[3].value.as_ref().unwrap().parse().unwrap();
+    assert!(sold <= 14, "{sold} today");
+    assert!(left(&page).iter().all(|left| left != "0 left"));
 }
 
 /// Making one can stop halfway, and the next try makes a second of the name. Whichever is
@@ -982,7 +1245,7 @@ async fn of_two_panels_with_a_name_the_one_that_runs_is_shown(pool: PgPool) {
     let mira = place.person("mira").await;
     let mut linked = Vec::new();
     for computer in ["gave up", "in the shed"] {
-        let code = make_panel(server, story, "football", "Saturday")
+        let code = make_panel(server, story, "football", "Saturday", None)
             .await
             .unwrap();
         let computer = computer.to_owned();
@@ -1023,9 +1286,15 @@ async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {
     };
     place.story.presses[0].who = vec![press("ada"), press("bo")];
     let (server, story) = (&place.address, &place.story);
-    let code = make_panel(server, story, "football", "Saturday")
-        .await
-        .unwrap();
+    let code = make_panel(
+        server,
+        story,
+        "football",
+        "Saturday",
+        Some("Team sheet".to_owned()),
+    )
+    .await
+    .unwrap();
     let mira = place.person("mira").await;
     let trade = TradeCodeRequest {
         code,
@@ -1055,6 +1324,7 @@ async fn a_panel_is_made_as_people_make_their_own(pool: PgPool) {
     assert_eq!(done.unwrap(), 2);
     let there: PanelsResponse = ada.get(&path).await.unwrap();
     assert_eq!(there.panels[0].title, "Saturday");
+    assert_eq!(there.panels[0].bot.display_name, "Team sheet");
     assert_eq!(there.panels[0].state, PanelState::Shown);
     let all = async {
         while pressed.lock().unwrap().len() < 2 {

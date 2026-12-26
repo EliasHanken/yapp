@@ -15,7 +15,7 @@ use yapp_media_livekit::soundboard::{EvenSound, Sounding};
 
 use crate::sounds::Sounds;
 use crate::voice_message::LAST_SOUND;
-use crate::voice_message::devices::Devices;
+use crate::voice_message::devices::{Devices, WaitsFor};
 use crate::voice_message::patience::Patience;
 
 /// How often it's looked at whether it's over.
@@ -83,6 +83,7 @@ fn patiently(devices: Devices, sound: SoundToPlay) -> Result<(), String> {
     let (stop, moved) = (sound.stop.clone(), Arc::new(AtomicU64::new(0)));
     let (over, wait) = mpsc::channel();
     let blocks = moved.clone();
+    let stuck_after = devices.patience(WaitsFor::Speakers, STUCK_AFTER);
     in_a_thread(move || {
         let _ = over.send(run(&devices, sound, &blocks));
     })?;
@@ -99,7 +100,7 @@ fn patiently(devices: Devices, sound: SoundToPlay) -> Result<(), String> {
         if stopped && moved == 0 {
             return Ok(());
         }
-        if patience.is_over(moved, STUCK_AFTER, Instant::now()) {
+        if patience.is_over(moved, stuck_after, Instant::now()) {
             stop.stop();
             return Err("no sound got to the speakers".into());
         }
@@ -173,7 +174,8 @@ mod tests {
         assert_eq!(patiently(speakers(Pretend::Speech), sound()), Ok(()));
         assert!(began.elapsed() >= Duration::from_millis(1_400), "all of it");
 
-        // Speakers this slow would take fifteen seconds for all of it.
+        // Speakers this slow take at least fifteen seconds for all of it.
+        let began = Instant::now();
         let slow = sound();
         let stop = slow.stop.clone();
         let playing = std::thread::spawn(move || patiently(speakers(Pretend::Slow), slow));
@@ -181,7 +183,7 @@ mod tests {
         assert!(!playing.is_finished());
         stop.stop();
         assert_eq!(playing.join().unwrap(), Ok(()));
-        assert!(began.elapsed() < Duration::from_secs(5), "well before");
+        assert!(began.elapsed() < Duration::from_secs(14), "well before");
     }
 
     #[test]

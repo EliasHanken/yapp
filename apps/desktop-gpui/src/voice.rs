@@ -484,6 +484,7 @@ impl Shell {
                     .truncate()
                     .child(person.display_name),
             )
+            .children(self.aside_sign("list", state, 13.0))
             .when(state.sharing.is_some(), |d| {
                 d.child(icon(Icon::Share, 13.0, c.accent_text))
             })
@@ -696,6 +697,7 @@ impl Shell {
                 .flex_col()
                 .child(place)
                 .child(more)
+                .children(self.render_aside(cx))
                 .child(
                     div()
                         .debug_selector(|| "voice-bar-buttons".to_owned())

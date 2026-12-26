@@ -140,7 +140,7 @@ def moment(seconds):
 def change_row(room, now):
     row = {
         "id": "change",
-        "icon": "tool",
+        "icon": "code",
         "title": "Save the world before stopping",
         "note": "Change 218, by Bo. 3 files",
     }
@@ -166,15 +166,17 @@ def looks_row(room):
 def page(room, now):
     tests = running(room, now)
     broke = {"id": "broke", "title": "What broke", "lines": BEGAN + ([] if tests else ENDED)}
+    colours = "Green lines are new, red lines go. The bot chose the colours."
     content = [
         {"type": "rows", "rows": [change_row(room, now), looks_row(room)]},
         {"type": "lines", "sheets": [SERVER, COMPOSE, broke]},
-        {"type": "text", "text": "Green lines are new, red lines go. This program chose the colours."},
+        # Right after the lines, a small text is at the foot of their box.
+        {"type": "text", "text": colours, "small": True},
     ]
     if not tests:
         content.append({"type": "button", "custom_id": "again", "label": "Run the tests again"})
     pretend = "A pretend change. Its tests take " + str(TESTS) + " seconds, and the same one fails each time."
-    return content + [{"type": "text", "text": pretend}]
+    return content + [{"type": "text", "text": pretend, "small": True}]
 
 
 asked = json.loads(sys.stdin.readline())
