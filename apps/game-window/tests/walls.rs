@@ -6,7 +6,7 @@ use yapp_web_game::held::WALLS;
 use yapp_web_game::package::digest;
 
 /// The files the walls round a game are in.
-const FILES: [(&str, &[u8]); 10] = [
+const FILES: [(&str, &[u8]); 11] = [
     (
         "apps/game-window/src/locks/mod.rs",
         include_bytes!("../src/locks/mod.rs"),
@@ -18,6 +18,10 @@ const FILES: [(&str, &[u8]); 10] = [
     (
         "apps/game-window/src/locks/windows/bar.rs",
         include_bytes!("../src/locks/windows/bar.rs"),
+    ),
+    (
+        "apps/game-window/src/locks/windows/view.rs",
+        include_bytes!("../src/locks/windows/view.rs"),
     ),
     (
         "apps/game-window/src/locks/keys.rs",
@@ -50,12 +54,7 @@ const FILES: [(&str, &[u8]); 10] = [
 ];
 
 /// What puts walls up for us on Windows. Another version is another wall.
-const LIBRARIES: [&str; 4] = [
-    "wry",
-    "webview2-com",
-    "webview2-com-macros",
-    "webview2-com-sys",
-];
+const LIBRARIES: [&str; 3] = ["webview2-com", "webview2-com-macros", "webview2-com-sys"];
 
 /// A library's version and the digest of its source, as the lock file has them.
 fn library(lock: &str, name: &str) -> String {
@@ -76,8 +75,8 @@ fn library(lock: &str, name: &str) -> String {
 
 /// Their number and what they were then.
 const KNOWN: (u32, &str) = (
-    1,
-    "d1c107e804590bd4697050b44648c2688b376b4e97b975da02f9f65ad06352ef",
+    2,
+    "a9342094670d08f30a928046b97c220ac6c9ac875111033e8012c7bccd0cee7b",
 );
 
 #[test]

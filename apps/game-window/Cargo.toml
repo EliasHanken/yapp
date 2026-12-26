@@ -20,21 +20,24 @@ yapp-web-game = { path = "../../crates/web-game" }
 serde_json = "1"
 
 # Not on Linux: no game opens there yet, so nothing of GTK is built. Every crate below besides
-# wry and winit is one they already bring in, named to reach the locks wry has no setting for.
+# wry and winit is one they already bring in, named to reach the locks they have no setting for.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-wry = { version = "0.58.2", default-features = false, features = ["os-webview", "mac-proxy"] }
+http = "1"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.58.2", default-features = false, features = ["os-webview", "mac-proxy"] }
 block2 = "0.6"
 objc2 = "0.6.4"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSDictionary", "NSGeometry", "NSNotification", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSColor", "NSControl", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSScreen", "NSTextField", "NSView", "NSVisualEffectView", "NSWindow"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript"] }
 
+# On Windows we call WebView2 ourselves: wry only makes web views that are windows, and goes on
+# without a word where a lock can't be put on.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 
 [lints]

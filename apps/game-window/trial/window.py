@@ -43,7 +43,12 @@ def forget(store, stores):
 def dialogs():
     """Windows' own dialogs on the screen now, a file picker's too. Nothing elsewhere: a Mac's
     window refuses the picker itself and goes on answering."""
-    found = set()
+    return {window for window, kind in shown().items() if kind == "#32770"}
+
+
+def shown():
+    """Every window on Windows' screen now that isn't in another one: its number and its kind."""
+    found = {}
     if sys.platform != "win32":
         return found
     import ctypes
@@ -55,12 +60,33 @@ def dialogs():
     def look(window, _):
         name = ctypes.create_unicode_buffer(32)
         user.GetClassNameW(wintypes.HWND(window), name, 32)
-        if name.value == "#32770" and user.IsWindowVisible(wintypes.HWND(window)):
-            found.add(window)
+        if user.IsWindowVisible(wintypes.HWND(window)):
+            found[window] = name.value
         return True
 
     user.EnumWindows(look, 0)
     return found
+
+
+def front():
+    """The window in front on Windows, which has the keys: its number, its kind and its process."""
+    import ctypes
+    from ctypes import wintypes
+
+    user, its = ctypes.WinDLL("user32"), wintypes.DWORD()
+    user.GetForegroundWindow.restype = wintypes.HWND
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    window = user.GetForegroundWindow()
+    user.GetWindowThreadProcessId(window, ctypes.byref(its))
+    return window, shown().get(window), its.value
+
+
+def close(window):
+    """Asks this window to close, as its button does."""
+    import ctypes
+    from ctypes import wintypes
+
+    ctypes.windll.user32.PostMessageW(wintypes.HWND(window), 0x10, 0, 0)
 
 
 def strike(*keys):
@@ -173,14 +199,7 @@ class GameWindow:
 
     def in_front(self):
         """Whether the keys go to this window, on Windows."""
-        import ctypes
-        from ctypes import wintypes
-
-        user, its = ctypes.WinDLL("user32"), wintypes.DWORD()
-        user.GetForegroundWindow.restype = wintypes.HWND
-        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(its))
-        return its.value == self.process.pid
+        return front()[2] == self.process.pid
 
     def value(self, script):
         text = self.run(script)

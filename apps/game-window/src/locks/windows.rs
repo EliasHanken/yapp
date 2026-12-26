@@ -1,11 +1,11 @@
-//! Windows: WebView2. Most locks are words on the browser's command line, two are in
-//! [`settings`], and calls are the page's policy's too (`crate::page`). Written on a Mac:
-//! only GitHub's Windows has run it. The app offers no game here until the trial has passed.
+//! Windows: WebView2, which we call ourselves ([`view`]). Most locks are words on the browser's
+//! command line, two are in [`settings`], and calls are the page's policy's too (`crate::page`).
+//! Written on a Mac: only GitHub's Windows has run it. The app offers no game here until the trial
+//! has passed.
 
 #![allow(unsafe_code)] // Calls into Windows; each block says why it is sound.
 
 use std::cell::{Cell, RefCell};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ use webview2_com::{
     LaunchingExternalUriSchemeEventHandler, ProcessFailedEventHandler,
     ScreenCaptureStartingEventHandler,
 };
-use windows::Win32::Foundation::{CloseHandle, E_FAIL, HWND};
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX,
@@ -26,10 +26,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GA_ROOT, GWL_STYLE, GetAncestor, GetWindowLongPtrW, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-    TranslateMessage, WS_CLIPSIBLINGS,
+    DispatchMessageW, GA_ROOT, GetAncestor, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, QS_ALLINPUT, TranslateMessage,
 };
 #[cfg(feature = "trial")]
 use windows::Win32::{
@@ -39,24 +37,25 @@ use windows::Win32::{
 use windows_core::Interface;
 use winit::event_loop::EventLoop;
 use winit::window::Window;
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 use yapp_web_game::held::fits;
 use yapp_web_game::link::inside::{PictureId, Place};
 use yapp_web_game::link::{End, StoreId};
 
 use bar::{Bar, Says};
+pub use view::View;
 
-use super::{CLOSING, Posts, TellWindow, keys, patiently, settings};
+use super::{CLOSING, Opening, Posts, TellWindow, keys, patiently, settings};
 use crate::hands::Give;
 use crate::kept::Folder;
-use crate::window::{Event, Limits};
+use crate::window::{Event, Limits, Wall};
 
 mod bar;
+mod view;
 
 /// Whether the WebView2 Runtime is here, part of Windows 11 and of most Windows 10, and the
 /// walls have `held` in it.
 pub fn fits_here(held: &[u32]) -> Result<(), (End, String)> {
-    let version = wry::webview_version().map_err(|e| (End::NoWebView, e.to_string()))?;
+    let version = view::installed().map_err(|e| (End::NoWebView, e.to_string()))?;
     held_in(&version, held)
 }
 
@@ -165,43 +164,42 @@ const CACHES: &[&str] = &[
     "BrowserMetrics",
 ];
 
-pub fn dress<'a>(
-    builder: WebViewBuilder<'a>,
-    store: &Store,
-    nowhere: Option<SocketAddr>,
-    limits: Limits,
-) -> Result<WebViewBuilder<'a>, String> {
-    // The first two are wry's own, which naming any takes away.
+/// The words on the command line of the web view's browser. The folder is made ready with them.
+fn words(opening: &Opening) -> Result<String, String> {
+    // The first two would put things of the browser's own over the page.
     let mut words =
         vec!["--disable-features=msWebOOUI,msPdfOOUI,WebBluetooth,WebUSB,Serial,WebHID".to_owned()];
-    if let Some(nowhere) = nowhere {
+    if opening.limits.walls {
         // No use without internet, or to a single page. A voice may be made on a server.
         for feature in ["notifications", "shared-workers", "speech-api"] {
             words.push(format!("--disable-{feature}"));
         }
+    }
+    if let Some(nowhere) = opening.nowhere {
         words.push(format!("--proxy-server=http://{nowhere}"));
         // Chromium leaves this computer's own addresses out of the proxy unless told not to.
         words.push("--proxy-bypass-list=<-loopback>".to_owned());
         words.push("--disable-quic".to_owned());
+        settings::write(&opening.store.folder.path).map_err(|e| format!("no settings: {e}"))?;
+    }
+    if opening.limits.has(Wall::Names) {
         words.push("--dns-prefetch-disable".to_owned());
         // A name alone can carry something out, to whoever runs its domain. None is looked up.
-        let nothing = format!("MAP * ~NOTFOUND , EXCLUDE {}", nowhere.ip());
+        let but = opening.nowhere.map(|at| format!(" , EXCLUDE {}", at.ip()));
+        let nothing = format!("MAP * ~NOTFOUND{}", but.unwrap_or_default());
         words.push(format!("--host-resolver-rules=\"{nothing}\""));
-        settings::write(&store.folder.path).map_err(|e| format!("no settings: {e}"))?;
     }
-    if limits.quiet {
+    if opening.limits.quiet {
         words.push("--mute-audio".to_owned());
         words.push("--use-fake-device-for-media-stream".to_owned());
     }
-    // No keys of the browser's (print, find, save), and no menu under the right button.
-    Ok(builder
-        .with_additional_browser_args(words.join(" "))
-        .with_browser_accelerator_keys(false)
-        .with_default_context_menus(false))
+    #[cfg(feature = "trial")]
+    words.extend(crate::trial::secure());
+    Ok(words.join(" "))
 }
 
 pub struct Locks {
-    view: Rc<WebView>,
+    view: Rc<View>,
     tell: TellWindow,
     quiet: bool,
     /// The bar over the page, while there is one.
@@ -214,7 +212,7 @@ impl Locks {
     /// Puts the locks on, then says [`Event::Locked`]. Nothing may be loaded before that.
     /// No page talks here yet: it has no `yapp`, and web messages stay off.
     pub fn new(
-        view: &Rc<WebView>,
+        view: &Rc<View>,
         limits: Limits,
         held: &[u32],
         tell: TellWindow,
@@ -240,15 +238,10 @@ impl Locks {
     fn lock(&self, window: &TellWindow) -> windows_core::Result<()> {
         // Without this list nothing would count the game's memory.
         self.list(|_| true)?;
-        self.keep_under_the_bar()?;
         let web = self.view.webview();
         let mut token = 0;
         // Safety: COM calls on the thread that made the web view.
         unsafe {
-            let settings = web.Settings()?;
-            settings.SetAreHostObjectsAllowed(false)?;
-            settings.SetAreDefaultScriptDialogsEnabled(false)?;
-            settings.SetIsWebMessageEnabled(false)?;
             let tell = window.clone();
             web.cast::<ICoreWebView2_18>()?
                 .add_LaunchingExternalUriScheme(
@@ -302,27 +295,6 @@ impl Locks {
         Ok(())
     }
 
-    /// The page draws nothing where our bar lies. Windows lets a window draw over one that lies
-    /// above it in the same frame, unless it's told not to, and wry's isn't told.
-    fn keep_under_the_bar(&self) -> windows_core::Result<()> {
-        let mut around = HWND::default();
-        let clips = WS_CLIPSIBLINGS.0 as isize;
-        // Safety: a COM call and a window of ours, on the thread that made both.
-        unsafe {
-            self.view.controller().ParentWindow(&mut around)?;
-            let style = GetWindowLongPtrW(around, GWL_STYLE);
-            SetWindowLongPtrW(around, GWL_STYLE, style | clips);
-            // The new style counts from here on.
-            let nothing_else =
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-            SetWindowPos(around, None, 0, 0, 0, 0, nothing_else)?;
-            match GetWindowLongPtrW(around, GWL_STYLE) & clips {
-                0 => Err(E_FAIL.into()),
-                _ => Ok(()),
-            }
-        }
-    }
-
     /// The web view that runs, and not only the one that is installed.
     fn version(&self) -> windows_core::Result<String> {
         let mut version = windows_core::PWSTR::null();
@@ -344,8 +316,7 @@ impl Locks {
     }
 
     pub fn run(&self, script: &str, then: impl Fn(String) + Send + 'static) {
-        // An error here means the view is gone, and then nobody waits for the answer.
-        let _ = self.view.evaluate_script_with_callback(script, then);
+        self.view.run(script, then);
     }
 
     /// Whether it makes a sound from here on.
@@ -439,6 +410,40 @@ impl Locks {
     pub fn answer(&self, answer: super::Answer) {
         if let Some(bar) = self.bar.borrow().as_ref() {
             bar.press(answer);
+        }
+    }
+
+    /// What the web view itself says of its settings: some can fail to be set without a word.
+    #[cfg(feature = "trial")]
+    pub fn settings(&self) -> windows_core::Result<serde_json::Value> {
+        // Safety: COM calls on the thread that made the web view, each with a place to write to.
+        macro_rules! are {
+            ($($name:literal: $of:expr, $asked:ident;)*) => {{
+                let mut all = serde_json::Map::new();
+                $(let mut on = windows_core::BOOL::default();
+                unsafe { $of.$asked(&mut on)? };
+                all.insert($name.into(), on.as_bool().into());)*
+                Ok(all.into())
+            }};
+        }
+        let settings = unsafe { self.view.webview().Settings()? };
+        let controller = self.view.controller();
+        are! {
+            "scripts": settings, IsScriptEnabled;
+            "messages": settings, IsWebMessageEnabled;
+            "dialogs": settings, AreDefaultScriptDialogsEnabled;
+            "objects": settings, AreHostObjectsAllowed;
+            "status": settings, IsStatusBarEnabled;
+            "menus": settings, AreDefaultContextMenusEnabled;
+            "tools": settings, AreDevToolsEnabled;
+            "zoom": settings, IsZoomControlEnabled;
+            "keys": settings.cast::<ICoreWebView2Settings3>()?, AreBrowserAcceleratorKeysEnabled;
+            "passwords": settings.cast::<ICoreWebView2Settings4>()?, IsPasswordAutosaveEnabled;
+            "autofill": settings.cast::<ICoreWebView2Settings4>()?, IsGeneralAutofillEnabled;
+            "pinch": settings.cast::<ICoreWebView2Settings5>()?, IsPinchZoomEnabled;
+            "swipe": settings.cast::<ICoreWebView2Settings6>()?, IsSwipeNavigationEnabled;
+            "dragged by the page": settings.cast::<ICoreWebView2Settings9>()?, IsNonClientRegionSupportEnabled;
+            "files dropped": controller.cast::<ICoreWebView2Controller4>()?, AllowExternalDrop;
         }
     }
 

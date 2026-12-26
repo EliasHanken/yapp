@@ -10,6 +10,8 @@ use yapp_web_game::package;
 use yapp_web_game::page::RULES;
 
 use crate::locks::{self, Locks};
+#[cfg(windows)]
+use crate::window::Wall;
 use crate::window::{Event, Fault, Limits};
 
 /// Tell the script.
@@ -65,7 +67,30 @@ pub fn limits() -> Limits {
             let found = known.into_iter().find(|(name, _)| *name == fault);
             found.expect("a fault there is").1
         }),
+        #[cfg(windows)]
+        without: wall("TRIAL_WITHOUT"),
+        #[cfg(windows)]
+        only: wall("TRIAL_ONLY"),
     }
+}
+
+/// The wall this word of the environment names, if there is one.
+#[cfg(windows)]
+fn wall(word: &str) -> Option<Wall> {
+    let named = std::env::var(word).ok()?;
+    let known = [
+        ("elsewhere", Wall::Elsewhere),
+        ("proxy", Wall::Proxy),
+        ("names", Wall::Names),
+        ("policy", Wall::Policy),
+        ("leaving", Wall::Leaving),
+        ("new-window", Wall::NewWindow),
+        ("download", Wall::Download),
+        ("permission", Wall::Permission),
+        ("settings", Wall::Settings),
+    ];
+    let found = known.into_iter().find(|(name, _)| *name == named);
+    Some(found.expect("a wall there is").1)
 }
 
 /// On which display the trial's windows open, from `TRIAL_DISPLAY`: 1 is the first in the
@@ -122,10 +147,32 @@ pub fn talked(door: Counts, (waiting, on_the_way, let_go): (usize, usize, u64)) 
     ));
 }
 
+/// A package has no server that could send its page on to somewhere else. In the trial it does:
+/// `/redirect/<port>` leads to that port of this computer.
+#[cfg(windows)]
+pub fn sent_on(asked: &http::Uri) -> Option<http::Response<std::borrow::Cow<'static, [u8]>>> {
+    let port: u16 = asked.path().strip_prefix("/redirect/")?.parse().ok()?;
+    let to = format!("http://127.0.0.1:{port}/redirect");
+    let answer = http::Response::builder()
+        .status(302)
+        .header("Location", to)
+        .body(Vec::new().into());
+    Some(answer.expect("a redirect"))
+}
+
+/// `TRIAL_SECURE`: the page counts as one that came safely, so that the browser offers it what
+/// it keeps from others. No game's page does.
+#[cfg(windows)]
+pub fn secure() -> Option<String> {
+    let secure = std::env::var("TRIAL_SECURE").is_ok_and(|said| said == "true");
+    secure.then(|| "--unsafely-treat-insecure-origin-as-secure=http://game.play".to_owned())
+}
+
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
-/// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody had just
-/// pressed something), `fill` (what F11 does), `screen` (whether the window has all of it), `button` (the window's own, to close it)
+/// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody
+/// had just pressed something), `fill` (what F11 does), `settings` (as the web view has them),
+/// `screen` (whether the window has all of it), `button` (the window's own, to close it)
 /// or `quit` (as the system's menu does). `talked` is answered by the window itself.
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
@@ -166,6 +213,14 @@ pub fn asked(text: &str, locks: &Locks) {
         }
         #[cfg(windows)]
         "fill" => locks.fill_or_not(),
+        #[cfg(windows)]
+        "settings" => match locks.settings() {
+            Ok(settings) => line(&format!("trial settings {settings}")),
+            Err(e) => {
+                eprintln!("yapp-game: no settings: {e}");
+                line("trial settings null");
+            }
+        },
         "answer" => match rest {
             "wait" => locks.answer(locks::Answer::Wait),
             "close" => locks.answer(locks::Answer::Close),
