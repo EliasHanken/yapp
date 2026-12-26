@@ -2,9 +2,9 @@
 //! the others in a strip along it (`stage/large.rs`) and the chat beside it, in the place
 //! threads and details use, or where you want it (`chat_place.rs`). Where the window is too
 //! narrow for that, the chat is its last message on one line, which brings the whole chat
-//! back: the picture is always the larger. ⇧⌘F (Ctrl+Shift+F) leaves the picture alone in the window, and gives the rest
-//! back; what says you're sharing or on camera, and whether your microphone is on, stays
-//! all the while (`over_picture.rs`).
+//! back: the picture is always the larger. ⇧⌘F (Ctrl+Shift+F) leaves the picture alone in
+//! the window, and gives the rest back; what says you're sharing or on camera, and whether
+//! your microphone is on, stays all the while (`over_picture.rs`).
 
 use gpui::{
     AnyElement, Context, Div, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
@@ -154,8 +154,8 @@ impl Shell {
                 || self.opened_terminal_here().is_some())
     }
 
-    /// Before drawing: where the chat is, whether it has room beside a thread, and no picture alone once there is none, so the next one opens
-    /// with everything around it. While it isn't known who shares, the picture may be back
+    /// Before drawing: where the chat is, whether it has room beside a thread, and no picture
+    /// alone once there is none, so the next one opens with everything around it. While it isn't known who shares, the picture may be back
     /// in a moment, alone again.
     pub(crate) fn settle_watching(&mut self, window: &Window) {
         self.room_for_both = self.thread_beside_the_chat(window).is_some();

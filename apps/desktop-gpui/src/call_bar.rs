@@ -235,6 +235,10 @@ mod tests {
                 assert_eq!(bar.middle.contains(&Button::Camera), has.camera);
                 assert_eq!(bar.middle.contains(&Button::Screen), has.screen);
                 assert_eq!(bar.fold != bar.more.contains(&Waiting::Fold), has.folds);
+                assert_eq!(
+                    bar.chat != bar.more.contains(&Waiting::ChatPlaces),
+                    has.chat
+                );
                 // In one place, whatever it is.
                 let twice = bar.more.contains(&Waiting::Headphones)
                     == bar.middle.contains(&Button::Headphones);

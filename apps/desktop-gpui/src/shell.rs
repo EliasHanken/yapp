@@ -3715,9 +3715,9 @@ impl Render for Shell {
                 self.follow_your_preview(window);
                 self.catch_up_camera_videos(cx);
                 self.follow_cameras(window);
-                // An enlarged share, camera or terminal takes the place of the stage, and the
-                // messages and composer go beside it where there's room
-                // (`watch_and_talk.rs`).
+                // An enlarged share, camera or terminal takes the place of the stage with the
+                // others along it (`stage/large.rs`), and the messages and composer go where
+                // you want them (`chat_place.rs`).
                 self.settle_tile_menu(window, cx);
                 self.settle_place_menu(window, cx);
                 self.settle_chat_place(window, cx);
@@ -3866,7 +3866,9 @@ impl Render for Shell {
                                         true => {
                                             d.child(self.render_picture_alone(large, under_picture))
                                         }
+                                        // The panels are where the chat is, if it's here.
                                         false => d
+                                            .children(panel_tabs.filter(|_| chat.is_some()))
                                             .child(large)
                                             .children(under_picture)
                                             .children(chat.map(under_stage)),

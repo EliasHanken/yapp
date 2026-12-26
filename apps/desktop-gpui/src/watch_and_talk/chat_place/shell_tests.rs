@@ -91,6 +91,7 @@ fn only_the_call_reads_nothing_and_says_so_to_notifications(cx: &mut TestAppCont
 #[gpui::test]
 fn what_comes_while_its_away_waits_unread(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
+    o.bring_to_front();
     let lounge = o.shell(|s, _, _| s.channel.expect("open"));
     let unread = |o: &mut Opened<'_>| o.shell(|s, _, _| s.unread_of(lounge));
     let button = |o: &mut Opened<'_>, says: &str| tree(o.cx).has("Button", says);
@@ -104,21 +105,24 @@ fn what_comes_while_its_away_waits_unread(cx: &mut TestAppContext) {
         });
         o.run_jobs();
     };
-    // What was there is read first.
-    o.run_jobs();
-    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
+    let is_read = |o: &mut Opened<'_>| {
+        o.until(|s| {
+            s.refresh_unread(lounge);
+            s.unread_of(lounge) == 0
+        })
+    };
+    assert!(is_read(&mut o), "what was there");
     put(&mut o, ChatPlace::Away);
     assert!(button(&mut o, "The chat is away"));
     arrives(&mut o, 2);
-    assert!(unread(&mut o) > 0);
-    let says = format!("The chat is away, {} unread", unread(&mut o));
-    assert!(button(&mut o, &says), "{says}");
+    assert_eq!(unread(&mut o), 1);
+    assert!(button(&mut o, "The chat is away, 1 unread"));
     assert!(shows(&mut o, "chat-unread"));
 
     put(&mut o, ChatPlace::Beside);
     o.run_jobs();
-    o.shell(|s, _, cx| s.on_event(Some(ClientEvent::ChannelsChanged), cx));
-    assert_eq!(unread(&mut o), 0, "read once they're on screen");
+    assert!(is_read(&mut o), "once they're on screen");
+    o.shell(|_, _, cx| cx.notify());
     assert!(button(&mut o, "Where the chat is") && !shows(&mut o, "chat-unread"));
 }
 

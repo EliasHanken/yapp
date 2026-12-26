@@ -417,6 +417,25 @@ fn unmuting_while_you_join_still_counts(cx: &mut TestAppContext) {
     assert_eq!(asked, Some(VoiceChoice::default()));
 }
 
+/// At every width the first and the last button are in the bar.
+#[gpui::test]
+fn the_bar_ends_in_its_row_at_every_width(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::On);
+    terminal_is(&mut o, YourTerminal::On { watchers: vec![] });
+    for width in (560..1000).step_by(8) {
+        o.cx.simulate_resize(size(px(width as f32), px(800.0)));
+        o.cx.run_until_parked();
+        let bar = o.cx.debug_bounds("call-controls").expect("the bar");
+        let leave = o.cx.debug_bounds("stage-leave").expect("Leave");
+        let fold = o.cx.debug_bounds("stage-fold").expect("fold");
+        assert!(fold.right() <= bar.right(), "{width}: {fold:?} in {bar:?}");
+        let first = o.cx.debug_bounds("stage-terminal").expect("the terminal");
+        assert!(first.left() >= bar.left(), "{width}: {first:?} in {bar:?}");
+        let before = o.cx.debug_bounds("chat-place").unwrap_or(fold);
+        assert!(leave.right() < before.left(), "{width}");
+    }
+}
+
 #[gpui::test]
 fn everything_at_once_fits_the_narrowest_window_and_folding_waits_in_more(cx: &mut TestAppContext) {
     let mut o = in_call(cx, YourCamera::On);
