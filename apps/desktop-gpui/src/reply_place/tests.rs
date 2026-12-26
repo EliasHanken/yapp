@@ -62,6 +62,34 @@ fn typed(o: &mut Opened<'_>) -> String {
     o.shell(|s, _, cx| s.composer.input.read(cx).text().to_owned())
 }
 
+/// The channel follows its newest message, and the thread's is in sight: closing the thread
+/// goes back to where it was opened, as it does further up.
+#[gpui::test]
+fn a_closed_thread_gives_the_keys_back_to_its_summary(cx: &mut TestAppContext) {
+    for width in [1400.0, 760.0] {
+        let mut o = channel(cx, true, true);
+        o.bring_to_front();
+        o.cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.0)));
+        o.shell(|s, window, cx| {
+            s.focus_composer(window, cx);
+            let row = s.list.as_mut().expect("open").row(0).expect("a message");
+            s.open_thread(&row, window, cx);
+        });
+        o.cx.run_until_parked();
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+        let (closed, on_it, follows) = o.shell(|s, window, _| {
+            let list = &s.list.as_ref().expect("open").state;
+            let on_it = s.thread_return.focus.is_focused(window);
+            (s.thread.is_none(), on_it, list.is_following_tail())
+        });
+        assert!(
+            closed && on_it && follows,
+            "{closed} {on_it} {follows} at {width}"
+        );
+    }
+}
+
 /// How many messages the open thread shows, if one is open.
 fn in_thread(s: &crate::shell::Shell) -> Option<usize> {
     s.thread.as_ref().map(|t| t.list.len())
