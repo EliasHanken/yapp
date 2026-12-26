@@ -88,7 +88,7 @@ fn an_app_names_only_what_it_does() {
     assert_eq!(VOICE_LISTEN, "voice.listen.v1");
     assert!(FEATURES.contains(&VOICE_COMPANY) && FEATURES.contains(&VOICE_LISTEN));
     let app = app_features();
-    assert!(app.contains(&VOICE_COMPANY));
+    assert!(!app.contains(&VOICE_COMPANY), "it doesn't say yet");
     assert!(!app.contains(&VOICE_LISTEN), "it can't listen yet");
 }
 

@@ -4056,7 +4056,11 @@ fn the_app_doesnt_name_a_feature_before_it_speaks_it() {
     };
     assert_eq!(
         SERVER_ONLY_FEATURES,
-        [CALLS_DIRECT, yapp_protocol::version::VOICE_LISTEN]
+        [
+            CALLS_DIRECT,
+            yapp_protocol::version::VOICE_COMPANY,
+            yapp_protocol::version::VOICE_LISTEN
+        ]
     );
     let named = app_features();
     assert!(named.contains(&LINES), "the app draws them");

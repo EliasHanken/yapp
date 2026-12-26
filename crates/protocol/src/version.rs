@@ -438,8 +438,9 @@ pub const FEATURES: &[&str] = &[
 /// asks for no direct connection, answers none and ignores whatever is said of one, and its
 /// Settings don't mention it. Taken out, all of that is on.
 ///
-/// `voice.listen.v1` is here until the app can share only sound, and listen.
-pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_LISTEN];
+/// `voice.company.v1` is here until the app says what it watches, and `voice.listen.v1` until
+/// it can share only sound, and listen.
+pub const SERVER_ONLY_FEATURES: &[&str] = &[CALLS_DIRECT, VOICE_COMPANY, VOICE_LISTEN];
 
 /// What an app built from this tree tells a server it speaks, in `hello` and in
 /// `Yapp-Features`: [`FEATURES`] less [`SERVER_ONLY_FEATURES`], in the same order.
