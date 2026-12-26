@@ -1,9 +1,10 @@
 //! The shell's side of a channel's menu: a right-click on a channel's sidebar row or on
 //! the open channel's name in the header opens it at the pointer, and the Menu key or
 //! ⇧F10 on a sidebar row opens it under the row. It does what's chosen; Leave asks
-//! first. The rows are `channel_menu`'s.
+//! first. The rows are `channel_menu`'s, or `group`'s for a group conversation.
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseDownEvent, Window};
+use time::OffsetDateTime;
 use yapp_client_core::cache::ChannelSummary;
 use yapp_domain::{ChannelId, ChannelMedium};
 
@@ -32,6 +33,12 @@ impl ChannelMenuTarget {
     fn new(channel: ChannelId, place: Place) -> Self {
         ChannelMenuTarget { channel, place }
     }
+}
+
+/// When a mute ends, as you'd read it now: "today 17:00".
+pub(super) fn shown_end(until: OffsetDateTime) -> String {
+    let now = crate::local_time::now();
+    yapp_domain::when::describe(crate::local_time::wall_clock(until), now)
 }
 
 impl Shell {
@@ -83,10 +90,6 @@ impl Shell {
             (_, Some(_)) => Seat::OtherCall,
             (_, None) => Seat::None,
         };
-        let now = crate::local_time::now();
-        let muted_until = ch
-            .muted_until
-            .map(|until| yapp_domain::when::describe(crate::local_time::wall_clock(until), now));
         Some(ChannelFacts {
             name: crate::voice::prose_name(ch),
             kind: ch.kind,
@@ -94,7 +97,7 @@ impl Shell {
             standing,
             unread: ch.unread,
             muted: ch.muted,
-            muted_until,
+            muted_until: ch.muted_until.map(shown_end),
             timed_mute: self.client.server_has_timed_mute(),
             seat,
             may_join: self.client.may_use(ch.id, yapp_domain::ChannelUse::Join),
@@ -108,7 +111,7 @@ impl Shell {
         })
     }
 
-    fn channel_menu_chose(
+    pub(super) fn channel_menu_chose(
         &mut self,
         event: MenuEvent<ChannelAction>,
         window: &mut Window,
@@ -121,6 +124,12 @@ impl Shell {
         let Some(channel) = self.channel_menu.close(window, cx).map(|t| t.channel) else {
             return;
         };
+        if self.group(channel).is_some() {
+            if let MenuEvent::Chose(action) = event {
+                self.do_with_group(channel, action, cx);
+            }
+            return;
+        }
         let facts = self
             .channel_summary(channel)
             .and_then(|ch| self.channel_facts(ch));
@@ -237,14 +246,15 @@ impl Shell {
         self.ask(confirmation, window, cx);
     }
 
-    /// Before each draw: a channel's menu whose channel has gone (left, or removed from
-    /// the lists) closes, as does a person's whose row has, or has scrolled out of sight,
-    /// and a closed menu still holding the keys gives them back.
+    /// Before each draw: a channel's or a group's menu closes when that has gone (left, or
+    /// removed from the lists), as does a person's whose row has, or has scrolled out of
+    /// sight, and a closed menu still holding the keys gives them back.
     pub(crate) fn settle_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gone = self
             .channel_menu
             .target()
-            .is_some_and(|t| self.channel_summary(t.channel).is_none());
+            .map(|t| t.channel)
+            .is_some_and(|id| self.channel_summary(id).is_none() && self.group(id).is_none());
         if gone {
             self.channel_menu.dismiss();
         }

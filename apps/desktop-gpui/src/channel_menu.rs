@@ -9,9 +9,14 @@
 //! do is listed. Mute, Notify about and Move have a submenu. A server without `mute.timed.v1`
 //! offers Mute as plain on and off.
 //!
+//! A group conversation has a menu too, with fewer rows ([`group`]).
+//!
 //! Deleting a channel isn't offered: the server has no way to delete one yet. A temporary
 //! room ends instead, for its maker and moderators.
 
+pub(crate) mod group;
+#[cfg(test)]
+mod group_tests;
 pub(crate) mod opening;
 #[cfg(test)]
 mod shell_tests;
@@ -26,6 +31,8 @@ use crate::icons::Icon;
 use crate::keys;
 use crate::rooms::RoomPowers;
 use crate::ui::menu::{Menu, MenuItem};
+
+const WIDTH: f32 = 240.0;
 
 /// How long a mute lasts, from the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,13 +346,39 @@ fn choice_menu(choice: Choice, f: &ChannelFacts, now: PrimitiveDateTime) -> Menu
     with_rows(Menu::new(id, name), choice_actions(choice, f), f, now)
 }
 
+/// Mute for `how_long`, with when that would end.
+fn mute_for_row(how_long: MuteFor, now: PrimitiveDateTime) -> MenuItem<ChannelAction> {
+    let row = MenuItem::new(ChannelAction::MuteFor(how_long), how_long.label());
+    let row = row.icon(Icon::Pending);
+    match how_long.duration() {
+        Some(d) => {
+            let ends = now + time::Duration::seconds(d.as_secs() as i64);
+            row.detail(format!("Until {}", yapp_domain::when::describe(ends, now)))
+        }
+        None => row,
+    }
+}
+
+fn mark_read_row() -> MenuItem<ChannelAction> {
+    MenuItem::new(ChannelAction::MarkRead, "Mark as read").icon(Icon::Check)
+}
+
+/// Unmute what's muted `until` then, if that ends by itself.
+fn unmute_row(until: Option<&str>) -> MenuItem<ChannelAction> {
+    let row = MenuItem::new(ChannelAction::Unmute, "Unmute").icon(Icon::Bell);
+    match until {
+        Some(until) => row.detail(format!("Muted until {until}")),
+        None => row,
+    }
+}
+
 fn with_rows(
     menu: Menu<ChannelAction>,
     rows: Vec<ChannelAction>,
     f: &ChannelFacts,
     now: PrimitiveDateTime,
 ) -> Menu<ChannelAction> {
-    let mut menu = menu.width(240.0);
+    let mut menu = menu.width(WIDTH);
     let mut last: Option<Group> = None;
     for action in rows {
         let g = group(action);
@@ -366,15 +399,15 @@ fn item(
     use ChannelAction::*;
     let voice = f.voice();
     let (glyph, label): (Icon, String) = match action {
-        MarkRead => (Icon::Check, "Mark as read".into()),
+        MarkRead => return mark_read_row(),
         JoinVoice => (Icon::Call, join_label(f.seat).into()),
         JoinMuted => (Icon::Muted, "Join muted".into()),
         LeaveVoice => (Icon::LeaveVoice, "Leave voice".into()),
         RoomBell => (Icon::Bell, "Tell me when someone's here".into()),
         Mute if f.timed_mute => (Icon::BellOff, "Mute…".into()),
         Mute => (Icon::BellOff, "Mute".into()),
-        Unmute => (Icon::Bell, "Unmute".into()),
-        MuteFor(m) => (Icon::Pending, m.label().into()),
+        Unmute => return unmute_row(f.muted_until.as_deref()),
+        MuteFor(m) => return mute_for_row(m, now),
         NotifyAbout => (Icon::Bell, "Notify about…".into()),
         Notify(n @ self::Notify::WithCount) => (Icon::Bell, n.label().into()),
         Notify(n @ self::Notify::Mentions) => (Icon::AtSign, n.label().into()),
@@ -403,17 +436,6 @@ fn item(
     match action {
         RoomBell => item.checked(f.bell).detail("Only you can see this"),
         NotifyAbout => item.detail(self::Notify::of(f.muted).label()),
-        Unmute => match &f.muted_until {
-            Some(until) => item.detail(format!("Muted until {until}")),
-            None => item,
-        },
-        MuteFor(m) => match m.duration() {
-            Some(d) => {
-                let ends = now + time::Duration::seconds(d.as_secs() as i64);
-                item.detail(format!("Until {}", yapp_domain::when::describe(ends, now)))
-            }
-            None => item,
-        },
         Notify(n) => item.checked(n == self::Notify::of(f.muted)),
         Leave | EndRoom => item.danger(),
         MoveUp => item.shortcut(keys::MOVE_UP.shown()),
@@ -456,7 +478,7 @@ mod tests {
     use ChannelAction::*;
     use yapp_domain::Role;
 
-    const NOW: PrimitiveDateTime = datetime!(2026-12-18 14:10);
+    pub(super) const NOW: PrimitiveDateTime = datetime!(2026-12-18 14:10);
 
     fn text(role: Role, kind: ChannelKind) -> ChannelFacts {
         ChannelFacts {
@@ -715,11 +737,11 @@ mod tests {
         assert!(!channel_actions(&f).contains(&CopyLink));
     }
 
-    type Heard = Rc<RefCell<Vec<MenuEvent<ChannelAction>>>>;
+    pub(super) type Heard = Rc<RefCell<Vec<MenuEvent<ChannelAction>>>>;
 
     struct Shown {
         keys: MenuState,
-        facts: ChannelFacts,
+        menu: Box<dyn Fn() -> Menu<ChannelAction>>,
         heard: Heard,
     }
 
@@ -727,7 +749,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let t = Theme::load(false);
             let heard = self.heard.clone();
-            channel_menu(&self.facts, NOW).build(
+            (self.menu)().build(
                 &self.keys,
                 |this: &mut Self| &mut this.keys,
                 move |_, event, _, _| heard.borrow_mut().push(event),
@@ -738,12 +760,20 @@ mod tests {
     }
 
     fn shown(cx: &mut TestAppContext, facts: ChannelFacts) -> (&mut VisualTestContext, Heard) {
+        shown_menu(cx, move || channel_menu(&facts, NOW))
+    }
+
+    /// `menu`, open, and what it hears.
+    pub(super) fn shown_menu(
+        cx: &mut TestAppContext,
+        menu: impl Fn() -> Menu<ChannelAction> + 'static,
+    ) -> (&mut VisualTestContext, Heard) {
         cx.update(crate::keys::bind_keys);
         let heard = Heard::default();
         let log = heard.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| Shown {
             keys: MenuState::new(cx),
-            facts,
+            menu: Box::new(menu),
             heard: log,
         });
         cx.update(|window, cx| view.update(cx, |v, cx| v.keys.opened(window, cx)));
@@ -751,7 +781,7 @@ mod tests {
         (cx, heard)
     }
 
-    fn items(cx: &mut VisualTestContext) -> Vec<String> {
+    pub(super) fn items(cx: &mut VisualTestContext) -> Vec<String> {
         a11y_tree::tree(cx)
             .nodes
             .iter()
@@ -760,7 +790,7 @@ mod tests {
             .collect()
     }
 
-    fn items_in(menu: &str, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(super) fn items_in(menu: &str, cx: &mut VisualTestContext) -> Vec<String> {
         let tree = a11y_tree::tree(cx);
         let items = tree.children_of(tree.labelled(menu)).into_iter();
         items.filter_map(|item| item.label.clone()).collect()
