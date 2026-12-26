@@ -470,3 +470,27 @@ fn a_line_is_sent_as_the_server_keeps_it() {
     assert_eq!(sent.lines[0].words(), "a   b");
     assert_eq!(sent.lines[1].chars(), 400);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_late_no_doesnt_end_it_for_whoever_came_back_meanwhile() {
+    let (fake, lines, channel) = (Fake::default(), log(), ChannelId::new());
+    let _kept = kept(&lines, &fake);
+    lines.write(channel, "a");
+    lines.heard(channel, true);
+    sleep(SECOND).await;
+    assert_eq!(fake.said(), ["!a"]);
+
+    // They turn away while a post is on its way, and are back before its answer is.
+    fake.state().slow = SECOND / 5;
+    fake.fails_with(refused(409, None));
+    lines.write(channel, "b");
+    sleep(SECOND / 2 + SECOND / 10).await;
+    lines.heard(channel, false);
+    lines.heard(channel, true);
+    sleep(2 * SECOND).await;
+    assert!(lines.watched(channel), "the server said so last");
+    assert_eq!(fake.said()[1..], ["!a,b"]);
+    lines.write(channel, "c");
+    sleep(2 * SECOND).await;
+    assert_eq!(fake.said()[2..], ["c"]);
+}
