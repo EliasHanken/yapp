@@ -45,6 +45,7 @@ pub(crate) mod person_volume;
 #[cfg(feature = "testing")]
 mod pretend;
 mod quiet;
+mod quieter_shares;
 pub(crate) mod ready;
 mod report;
 pub(crate) mod share;
@@ -460,6 +461,8 @@ pub struct CallControls {
     /// Make each person equally loud as they're played. Voices only: never the sound of
     /// a shared screen.
     pub even_voices: bool,
+    /// Turn the sound of others' shares down while someone you hear talks.
+    pub quieter_shares: bool,
 }
 
 /// Why a call ended without us hanging up.
@@ -712,6 +715,8 @@ struct CallsInner {
     noise: Option<NoiseSuppressionState>,
     /// Whether everyone is made equally loud, once read or set; `None` until then.
     even_voices: Option<bool>,
+    /// Whether shares get quieter while people talk, likewise.
+    quieter_shares: Option<bool>,
     /// How loud you chose people to be, once read; `None` until then.
     person_volumes: Option<Arc<Choices>>,
     /// Your own share.
@@ -865,6 +870,19 @@ impl Calls {
     /// Keeps the choice as read from the preferences, unless one was set meanwhile.
     pub(crate) fn remember_even_voices(&self, on: bool) {
         self.lock().even_voices.get_or_insert(on);
+    }
+
+    pub(crate) fn quieter_shares(&self) -> Option<bool> {
+        self.lock().quieter_shares
+    }
+
+    pub(crate) fn set_quieter_shares(&self, on: bool) {
+        self.lock().quieter_shares = Some(on);
+    }
+
+    /// Keeps the choice as read from the preferences, unless one was set meanwhile.
+    pub(crate) fn remember_quieter_shares(&self, on: bool) {
+        self.lock().quieter_shares.get_or_insert(on);
     }
 
     pub(crate) fn person_volumes(&self) -> Option<Arc<Choices>> {

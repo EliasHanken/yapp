@@ -253,6 +253,15 @@ fn the_bar_has_its_buttons_in_one_order(cx: &mut TestAppContext) {
     ];
     let at = buttons.map(|name| o.cx.debug_bounds(name).expect(name));
     assert!(at.is_sorted_by(|a, b| a.right() < b.left()), "{at:?}");
+
+    // What the one at the bottom opens is over the bar, not on it.
+    o.cx.simulate_click(at[1].center(), Modifiers::none());
+    o.cx.run_until_parked();
+    let menu = o.cx.debug_bounds("tile-menu").expect("the volume");
+    assert!(
+        menu.bottom() <= at[1].top() && menu.top() >= px(0.0),
+        "{menu:?}"
+    );
 }
 
 /// A large picture has no line of its own above it: its name and its buttons lie on it.

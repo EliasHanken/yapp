@@ -1,8 +1,8 @@
 # Listen together
 
-**Status: approved by the founder** (2026-12-26), with all the picks below. Nothing is built. For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
+**Status: approved by the founder** (2026-12-26), with all the picks below. Slice 1 is built (section 3). For 0.0.9 ([#765](https://github.com/EliasHanken/yapp/issues/765)).
 Code read on `feat/share-sound-on` at 7aee767c, which this builds on. **To verify** marks what nobody has tried;
-sizes and numbers for the quieting are guesses.
+sizes are guesses.
 
 **The short answer:** in a call you share the sound of one program, without a picture. Whoever wants to presses
 **Listen**. Each has a volume of their own, and it gets quieter while somebody talks. Most of it exists since
@@ -117,7 +117,7 @@ the sound of Spotify, you're listening", and one sentence when it ends.
 | Not counted | People you muted, YAPP's own sounds, yourself | Your own voice doesn't need room in your ears |
 | How much | 12 dB down: a quarter of your volume | Still there, and out of the way |
 | Down | Begins after 0.1 s of voice, takes 0.15 s | A cough doesn't pull it down. The very first syllable is over the music |
-| Back | Waits 1 s after the last word, then takes 1.5 s | It doesn't pump between words |
+| Back | Waits 1.5 s after the last word, then takes 1.5 s | It doesn't pump between words or sentences. 1 s was too short: it came up 3 dB in a pause of 1.4 s |
 | Switch | "Quieter while people talk", in the menu and in Settings › Voice; one for sound only, one for screen shares, on this device | Both on at first (question 2) |
 
 **One part for everything that steps back** (`crates/media-livekit/src/quieter.rs`), so [side talk](2026-12-22-side-talk.md)'s
@@ -126,12 +126,22 @@ to the room; the room's voices step back 6 dB, as side talk decided, when someon
 
 - It works in the playout, just after your own volume (`share::sound::Playing`, `even::Own`): before the mix, so the
   echo canceller knows what is played, and it's the same in a direct one-to-one call.
-- The voice detector runs only with "Everyone equally loud" on today; now for this too. It changes no voice.
+- The voice detector runs only with "Everyone equally loud" on today; now for this too, while a share is heard. It changes
+  no voice.
 - **The sharer's own music doesn't get quieter for them:** their player plays it, not YAPP. The hint about headphones
   stays, and we don't touch the player's volume, as that could change what everyone hears.
 - **The trap:** Ada plays through loudspeakers, her microphone hears the singer, and the music turns itself down for
-  everyone. Tested in slice 1 with a voice track carrying faint music. If it happens, the sharer's voice counts only when
-  it's clearly louder than what leaks.
+  everyone. It does happen (slice 1, a voice track with music 20 dB fainter than the share), so the sharer's voice counts
+  only while it's at most 14 dB fainter than what they share. Nobody else's is held to that.
+- **Measured in slice 1**, on recorded talk and made-up sounds, without a sound card (`quieter/tests.rs`): it begins to go
+  down 0.13 s after the first sound and is all the way down after 0.28 s; it begins to come back 1.4 s after the last sound
+  and is back after 2.9 s, by at most 2 of 10,000 from one sample to the next. A voice at -40 dBFS counts as one at -22 does.
+  The sharer's voice at -24 dBFS counts over music at -14, and one at -28 doesn't: then the music stays as loud. **Still to
+  do:** real music and real talk, with loudspeakers beside a microphone.
+- **Weak spots:** a bot that plays music as its voice counts as somebody talking. With two sharers, singing from one's
+  loudspeakers can hold the other's share down, if you hear only that one (86 to 89 % of the time in a made-up test). And a
+  share's sound that comes 100 ms after the microphone's, with pauses in the music, dips it. Both belong in the try with
+  real loudspeakers.
 - The share-sound plan decided "nothing turned down automatically". This replaces that.
 
 ## 4. What can be picked, and what the systems ask

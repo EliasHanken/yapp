@@ -18,6 +18,9 @@
 //! ([`is_voice`]): a shared screen's sound has a volume of its own
 //! ([`crate::share::sound`]), and the app's own sounds play as they are.
 //!
+//! What it hears of a voice also turns shares down while someone talks
+//! ([`crate::quieter`]), evened out or not.
+//!
 //! Your own volume for one person ([`own`]) comes right after, on or off: before it,
 //! this would even it out again. Whom you hear at all is [`crate::own_volumes`]'s.
 
@@ -26,7 +29,7 @@ mod limiter;
 mod own;
 mod speech;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod turn;
 
 use std::collections::HashMap;
@@ -38,6 +41,8 @@ use livekit::webrtc::native::playout_processing::PlayoutProcessor;
 
 #[cfg(test)]
 use crate::arriving::witness::Witness;
+
+use crate::quieter::{Quieter, Talk};
 
 use leveller::Leveller;
 use own::Own;
@@ -54,6 +59,8 @@ pub(crate) fn is_voice(source: TrackSource) -> bool {
 pub(crate) struct EvenVoices {
     on: Arc<AtomicBool>,
     heard: Mutex<Heard>,
+    /// Hears from each voice that they talk.
+    quieter: Arc<Quieter>,
     #[cfg(test)]
     witness: Mutex<Option<Witness>>,
 }
@@ -69,6 +76,11 @@ impl EvenVoices {
     /// Even voices out, or play them as they come; at once, in a call too.
     pub(crate) fn set_on(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
+    }
+
+    /// What steps back while one of these voices talks.
+    pub(crate) fn quieter(&self) -> &Arc<Quieter> {
+        &self.quieter
     }
 
     /// The call is in `room` now. Another room than the last one starts afresh; the same
@@ -111,6 +123,7 @@ impl EvenVoices {
         Voice {
             on: self.on.clone(),
             leveller,
+            talk: self.quieter.talk(identity),
             own: Own::new(own),
         }
     }
@@ -126,6 +139,7 @@ pub(crate) struct Voice {
     /// Shared with the same person's next track, not with another thread at work: only
     /// the playout thread ever locks it, so it never waits.
     leveller: Arc<Mutex<Leveller>>,
+    talk: Talk,
     own: Own,
 }
 
@@ -135,10 +149,16 @@ impl PlayoutProcessor for Voice {
             return;
         };
         let on = self.on.load(Ordering::Relaxed);
-        self.leveller
+        // Whoever is silent for you doesn't talk, as far as you're concerned.
+        let listen = self.talk.is_wanted() && !self.own.is_silent();
+        let voice = self
+            .leveller
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .process(on, rate, num_channels, samples);
+            .process(on, listen, rate, num_channels, samples);
+        if listen {
+            self.talk.hear(voice);
+        }
         self.own.process(num_channels, samples);
     }
 }

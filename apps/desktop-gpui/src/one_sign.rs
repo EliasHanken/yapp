@@ -335,7 +335,7 @@ impl Shell {
             .children(sign.watching.clone().map(|watching| {
                 div()
                     .min_w_0()
-                    .flex_shrink(8.0)
+                    .flex_shrink(1000.0)
                     .truncate()
                     .text_color(c.soft)
                     .child(watching)
@@ -428,14 +428,18 @@ impl Shell {
         let shared = matches!(self.client.your_terminal(), YourTerminal::On { .. });
         let unnoticed = (shared && !TellsOfLocks::now(cx)).then_some(UNNOTICED);
         let mut menu = Menu::new("sharing-menu", sign.line.clone()).width(MENU_WIDE);
-        for note in notes(sign, sound, [without, unnoticed]) {
-            menu = menu.note(note, muted);
+        let notes = notes(sign, sound, [without, unnoticed]);
+        for note in &notes {
+            menu = menu.note(note.clone(), muted);
+        }
+        if !notes.is_empty() {
+            menu = menu.separator();
         }
         if let Some(sound) = sound {
             let row = MenuItem::new(SignAction::Sound(!sound.on), sound.in_menu())
                 .icon(Icon::Voice)
                 .checked(sound.on);
-            menu = menu.item(row);
+            menu = menu.item(row).separator();
         }
         for End { of, words } in &sign.ends {
             let row = MenuItem::new(SignAction::Stop(*of), words.clone());

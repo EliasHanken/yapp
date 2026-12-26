@@ -11,10 +11,14 @@ use yapp_client_core::call::ShareVolume;
 use yapp_domain::UserId;
 
 use crate::icons::Icon;
+use crate::person_menu::PersonAction;
 use crate::shell::Shell;
 use crate::stage::{MenuOf, TileId};
 use crate::ui::icon_button::IconButton;
-use crate::ui::menu::{MenuSlider, Opener, Scale};
+use crate::ui::menu::{Edge, MenuItem, MenuSlider, Opener, Scale};
+
+/// Whether it steps back while someone talks: in its menu, and in Settings › Voice.
+pub(crate) const QUIETER: &str = "Quieter while people talk";
 
 /// Its usual is where it begins ([`ShareVolume::default`]).
 const SCALE: Scale = Scale {
@@ -38,6 +42,20 @@ pub(crate) fn slider<A: 'static>(
     )
 }
 
+/// The rows of someone's share you watch, in their own menu: how loud it is for you, and whether every share
+/// gets `quieter` while people talk.
+pub(crate) fn actions(volume: ShareVolume, quieter: bool) -> [PersonAction; 2] {
+    [
+        PersonAction::ShareVolume(volume),
+        PersonAction::QuieterShares(!quieter),
+    ]
+}
+
+/// [`QUIETER`], which chooses `action`; ticked if that would turn it off.
+pub(crate) fn quieter_item<A>(turn_on: bool, action: A) -> MenuItem<A> {
+    MenuItem::new(action, QUIETER).checked(!turn_on)
+}
+
 fn glyph(volume: ShareVolume) -> Icon {
     match volume.percent() {
         0 => Icon::Silent,
@@ -58,7 +76,15 @@ impl Shell {
         let says = format!("{} % for you", volume.percent());
         let by_it = self.tile_menu.opener() == Some(Opener::Button);
         let menu = by_it.then(|| self.brings(TileId::Share(user))).flatten();
-        let menu = menu.and_then(|tile| self.render_tile_menu(&tile, cx));
+        let menu = menu.and_then(|tile| {
+            // Alone in the window, the button is at its bottom.
+            let edge = if tile.alone {
+                Edge::RightAbove
+            } else {
+                Edge::Right
+            };
+            self.render_tile_menu_along(edge, &tile, cx)
+        });
         let button = IconButton::new("share-volume", glyph(volume), "Sound of this share");
         div()
             .relative()

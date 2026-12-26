@@ -21,6 +21,7 @@ use crate::person_volume::volume_actions;
 use crate::pop_out::Target;
 use crate::profile_card::Opener;
 use crate::sections::Part;
+use crate::share_volume;
 use crate::shell::Shell;
 use crate::stage::TileId;
 use crate::ui::menu::{Edge, MenuEvent};
@@ -296,6 +297,7 @@ impl Shell {
                 let volume = self.client.person_volume(user.id).muted(mute);
                 self.client.set_person_volume(user.id, volume);
             }
+            PersonAction::QuieterShares(on) => self.client.set_quieter_shares(on),
             // Handled above.
             PersonAction::Volume(_) | PersonAction::ShareVolume(_) => {}
             PersonAction::SetRole(_)
@@ -507,7 +509,8 @@ impl Shell {
         }
         if self.client.watched_shares().contains(&user.id) {
             let volume = self.client.share_volume(user.id);
-            actions.push(PersonAction::ShareVolume(volume));
+            let quieter = self.client.quieter_shares();
+            actions.extend(share_volume::actions(volume, quieter));
         }
         actions.extend(self.sounds_action(user.id));
         let pop_out = self.pop_out_actions(user.id).iter().copied();

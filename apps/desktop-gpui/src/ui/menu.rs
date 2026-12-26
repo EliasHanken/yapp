@@ -440,6 +440,10 @@ impl Menu<Action> {
         let drawn: Vec<_> = drawn.collect();
         let pressed = hands.clone();
         div()
+            .debug_selector({
+                let id = self.id.clone();
+                move || id.to_string()
+            })
             .id(self.id)
             .track_scroll(&level.scroll)
             .role(Role::Menu)

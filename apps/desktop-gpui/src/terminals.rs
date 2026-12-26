@@ -373,7 +373,7 @@ impl Shell {
         // One thing fills the main area at a time.
         self.enlarged_share = None;
         self.enlarged_camera = None;
-        self.keys_before_enlarged = window.focused(cx);
+        self.keep_for_later(window.focused(cx));
         let screen = self.terminal_screen(user, cx).read(cx);
         let (focus, around) = (screen.focus.clone(), screen.around.clone());
         self.terminals.keys = Some(around);

@@ -17,7 +17,7 @@ use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
 use crate::terminals::watched_by;
-use crate::ui::menu::{ContextMenu, Menu, MenuEvent, MenuItem, ShowMenu};
+use crate::ui::menu::{ContextMenu, Edge, Menu, MenuEvent, MenuItem, ShowMenu};
 
 /// Whose menu is open, and what of the tile it went by: once that changes, what the menu
 /// said is no longer so, and it closes.
@@ -57,6 +57,7 @@ pub(crate) fn named(action: TileAction) -> (Icon, &'static str) {
         TileAction::Hide => (Icon::Hide, "Hide for me"),
         TileAction::Sound(_) => (Icon::Voice, "Send its sound too"),
         TileAction::Volume(_) => (Icon::Voice, "Its sound"),
+        TileAction::Quieter(_) => (Icon::Quieter, share_volume::QUIETER),
         TileAction::Message => (Icon::Message, "Message"),
         TileAction::ViewProfile => (Icon::Profile, "View profile"),
         TileAction::StopWatching => (Icon::StopWatching, "Stop watching"),
@@ -114,6 +115,7 @@ fn menu(tile: &Brings, muted: gpui::Hsla) -> Menu<TileAction> {
                 TileAction::Volume(volume) => {
                     menu.slider(share_volume::slider(volume, TileAction::Volume))
                 }
+                TileAction::Quieter(on) => menu.item(share_volume::quieter_item(on, action)),
                 _ => menu.item(item_of(tile, action)),
             };
         }
@@ -180,14 +182,25 @@ impl Shell {
     }
 
     /// The menu of `tile`, while it's open.
-    pub(crate) fn render_tile_menu(
+    pub(super) fn render_tile_menu(
         &self,
+        tile: &Brings,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.render_tile_menu_along(Edge::Right, tile, cx)
+    }
+
+    /// [`Self::render_tile_menu`], hanging from `edge` of the button that opened it.
+    pub(crate) fn render_tile_menu_along(
+        &self,
+        edge: Edge,
         tile: &Brings,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let id = tile.id;
         self.tile_menu.target().filter(|open| open.id == id)?;
-        self.tile_menu.render(
+        self.tile_menu.render_along(
+            edge,
             menu(tile, self.theme.colors.muted),
             |this: &mut Self| &mut this.tile_menu,
             move |this, event, window, cx| {
@@ -241,6 +254,10 @@ impl Shell {
             (TileAction::Sound(on), _) => self.turn_share_sound(on, cx),
             (TileAction::Volume(volume), _) => {
                 self.client.set_share_volume(user, volume);
+                cx.notify();
+            }
+            (TileAction::Quieter(on), _) => {
+                self.client.set_quieter_shares(on);
                 cx.notify();
             }
             (TileAction::Message, _) => self.open_conversation_with(user, cx),

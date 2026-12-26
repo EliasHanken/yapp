@@ -107,11 +107,15 @@ From their tile or face on the stage, the menu ends with a line that isn't an ac
 | Group | Someone's | Yours |
 |---|---|---|
 | How you see it | Watch, or Enlarge / Back to the call · Pop out (a share, on macOS) · Only the picture / Show everything | Enlarge / Back to the call · Only the picture / Show everything · Hide for me; while hidden, Show |
-| Its sound | How loud it is for you, while you watch a share | A share's: a tick while it goes along, if it has one |
+| Its sound | How loud it is for you, while you watch a share · Quieter while people talk, for all of them | A share's: a tick while it goes along, if it has one |
 | Whose it is | Message · View profile | |
 | The end | Stop watching | Who watches (a terminal), then Stop sharing |
 
+A small terminal shows only the last lines, cut off at the right. So on your own tile, something you send may be higher up or further right and not in sight; enlarged, all of it can be reached.
+
 A face and a camera have their person's menu, a camera's with Enlarge and the rest of the first group on top.
+
+**The line that says you share** ✅ is there at the top wherever you are in the app, one for the screen and the terminal together. A right-click on it, the Menu key and its info button open the same menu: who watches, what goes along with the sound (or why there is none), then the sound's tick and a Stop for each thing. Its red button stops all of it at once. While only a picture is in the window, the line is a small sign in the picture's corner that never goes; the red button is in the bar that comes with the mouse or Tab.
 
 A double-click on whatever is large (a share, a camera, a terminal) goes back as Escape does ✅: first the rest of the window, then the picture to its tile.
 

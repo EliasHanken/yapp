@@ -11,11 +11,13 @@
 //! voices go through the leveller ([`crate::even`]): so the echo canceller knows what
 //! really comes out of the speakers. It's silent there from the moment you close the share
 //! or deafen, without waiting for the media server to stop sending. "Everyone equally
-//! loud" never touches it, and its volume touches nobody's voice.
+//! loud" never touches it, and its volume touches nobody's voice. While people talk it steps
+//! back from that volume ([`crate::quieter`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use livekit::prelude::*;
 use livekit::webrtc::native::playout_processing::PlayoutProcessor;
@@ -26,6 +28,7 @@ use crate::arriving::open_again;
 #[cfg(test)]
 use crate::arriving::witness::Witness;
 use crate::headless::Hear;
+use crate::quieter::{Quieter, StepBack};
 use crate::receiving::{self, FADED, SETTLED};
 
 /// Whether audio from `source` is the sound of a share.
@@ -38,6 +41,8 @@ pub(crate) struct ShareSounds {
     /// Held while a track is brought in line with it too, so that of two changes at once
     /// the later one stands.
     state: Mutex<State>,
+    /// Says while people talk.
+    quieter: Arc<Quieter>,
     /// Headless only: gets what is played.
     ear: Option<Hear>,
     #[cfg(test)]
@@ -83,12 +88,13 @@ impl State {
 }
 
 impl ShareSounds {
-    pub(crate) fn new(deafened: bool, ear: Option<Hear>) -> Self {
+    pub(crate) fn new(deafened: bool, quieter: Arc<Quieter>, ear: Option<Hear>) -> Self {
         ShareSounds {
             state: Mutex::new(State {
                 deafened,
                 sharers: HashMap::new(),
             }),
+            quieter,
             ear,
             #[cfg(test)]
             witness: None,
@@ -229,7 +235,10 @@ impl ShareSounds {
         let deafened = state.deafened;
         let identity = by.identity().to_string();
         let sharer = state.sharers.entry(identity.clone()).or_default();
-        let playing: Box<dyn PlayoutProcessor> = Box::new(Playing::new(sharer.plays_at.clone()));
+        let playing: Box<dyn PlayoutProcessor> = Box::new(Playing::new(
+            sharer.plays_at.clone(),
+            self.quieter.step_back(&identity),
+        ));
         #[cfg(test)]
         let playing = match &self.witness {
             Some(witness) => witness.over(playing),
@@ -289,24 +298,36 @@ fn receive(room: &Room, identity: &str, on: bool) {
 }
 
 /// The sound of one share, on the playout thread.
-struct Playing {
+pub(crate) struct Playing {
     at: Arc<AtomicU8>,
+    /// How much of that there is while people talk.
+    quieter: StepBack,
     /// How much of the last frame was let through, from 0 to 1: a change goes over one
     /// frame (10 ms), as a jump would click.
     was: f32,
 }
 
 impl Playing {
-    fn new(at: Arc<AtomicU8>) -> Self {
-        Playing { at, was: 0.0 }
+    pub(crate) fn new(at: Arc<AtomicU8>, quieter: StepBack) -> Self {
+        Playing {
+            at,
+            quieter,
+            was: 0.0,
+        }
+    }
+
+    /// The frame played `now`.
+    pub(crate) fn play(&mut self, now: Instant, num_channels: usize, samples: &mut [i16]) {
+        let volume = f32::from(self.at.load(Ordering::Relaxed)) / 100.0;
+        let to = volume * self.quieter.next(now, samples);
+        let from = std::mem::replace(&mut self.was, to);
+        scale(samples, num_channels.max(1), from, to);
     }
 }
 
 impl PlayoutProcessor for Playing {
     fn process(&mut self, _sample_rate_hz: i32, num_channels: usize, samples: &mut [i16]) {
-        let to = f32::from(self.at.load(Ordering::Relaxed)) / 100.0;
-        let from = std::mem::replace(&mut self.was, to);
-        scale(samples, num_channels.max(1), from, to);
+        self.play(Instant::now(), num_channels, samples);
     }
 }
 
@@ -348,6 +369,11 @@ mod tests {
 
     const FRAME: usize = 480;
 
+    /// A share while nobody talks.
+    fn playing(at: &Arc<AtomicU8>) -> Playing {
+        Playing::new(at.clone(), Arc::new(Quieter::default()).step_back("bo"))
+    }
+
     /// What comes out of frames full of 10 000 and -10 000 (left and right).
     fn played(playing: &mut dyn PlayoutProcessor) -> Vec<i16> {
         let mut samples = [10_000, -10_000].repeat(FRAME);
@@ -358,7 +384,7 @@ mod tests {
     #[test]
     fn it_plays_at_its_volume_in_every_channel() {
         let at = Arc::new(AtomicU8::new(50));
-        let mut playing = Playing::new(at.clone());
+        let mut playing = playing(&at);
         played(&mut playing);
         assert_eq!(played(&mut playing), [5_000, -5_000].repeat(FRAME));
         at.store(100, Ordering::Relaxed);
@@ -371,7 +397,7 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let hears = heard.clone();
         let mut to_an_ear = ToAnEar {
-            playing: Box::new(Playing::new(Arc::new(AtomicU8::new(50)))),
+            playing: Box::new(playing(&Arc::new(AtomicU8::new(50)))),
             who: "bo".into(),
             hear: Arc::new(move |who, samples| {
                 hears
@@ -389,7 +415,7 @@ mod tests {
     #[test]
     fn a_change_of_volume_doesnt_click() {
         let at = Arc::new(AtomicU8::new(100));
-        let mut playing = Playing::new(at.clone());
+        let mut playing = playing(&at);
         let mut left: Vec<i16> = played(&mut playing).into_iter().step_by(2).collect();
         at.store(0, Ordering::Relaxed);
         left.extend(played(&mut playing).into_iter().step_by(2));

@@ -6,14 +6,14 @@ use super::limiter::CEILING;
 use super::*;
 use crate::noise::tests::fixture;
 
-const RATE: usize = 48_000;
-const FRAME: usize = RATE / 100;
+pub(crate) const RATE: usize = 48_000;
+pub(crate) const FRAME: usize = RATE / 100;
 
-fn db(ratio: f64) -> f64 {
+pub(crate) fn db(ratio: f64) -> f64 {
     20.0 * ratio.log10()
 }
 
-fn rms(samples: &[i16]) -> f64 {
+pub(crate) fn rms(samples: &[i16]) -> f64 {
     let power: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
     (power / samples.len() as f64).sqrt() / 32_768.0
 }
@@ -28,7 +28,7 @@ fn loudness(samples: &[i16]) -> f64 {
 }
 
 /// Someone speaking for `seconds`, that loud. `pitch` over 1 is a higher, faster voice.
-fn speech(seconds: usize, dbfs: f64, pitch: f64) -> Vec<i16> {
+pub(crate) fn speech(seconds: usize, dbfs: f64, pitch: f64) -> Vec<i16> {
     // The recording's first second is silence.
     let said = fixture("keyboard-clean.wav").split_off(RATE);
     let said: Vec<i16> = (0..(said.len() as f64 / pitch) as usize)
@@ -48,7 +48,7 @@ fn speech(seconds: usize, dbfs: f64, pitch: f64) -> Vec<i16> {
 }
 
 /// White noise from a small generator (xorshift), that loud.
-fn noise(seconds: usize, dbfs: f64) -> Vec<i16> {
+pub(crate) fn noise(seconds: usize, dbfs: f64) -> Vec<i16> {
     let mut state = 0x9E37_79B9_u32;
     // A uniform spread's RMS is its peak over √3.
     let peak = 10f64.powf(dbfs / 20.0) * 3f64.sqrt() * 32_768.0;
@@ -63,7 +63,7 @@ fn noise(seconds: usize, dbfs: f64) -> Vec<i16> {
 }
 
 /// A steady hum, that loud.
-fn hum(seconds: usize, hz: f64, dbfs: f64) -> Vec<i16> {
+pub(crate) fn hum(seconds: usize, hz: f64, dbfs: f64) -> Vec<i16> {
     let peak = 10f64.powf(dbfs / 20.0) * 2f64.sqrt() * 32_768.0;
     (0..seconds * RATE)
         .map(|i| ((std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin() * peak) as i16)
@@ -71,7 +71,7 @@ fn hum(seconds: usize, hz: f64, dbfs: f64) -> Vec<i16> {
 }
 
 /// Someone typing: the fixture's keyboard without the speech.
-fn typing(seconds: usize) -> Vec<i16> {
+pub(crate) fn typing(seconds: usize) -> Vec<i16> {
     let (noisy, clean) = (fixture("keyboard-noisy.wav"), fixture("keyboard-clean.wav"));
     let typed: Vec<i16> = noisy
         .iter()
@@ -84,7 +84,7 @@ fn typing(seconds: usize) -> Vec<i16> {
 fn play(leveller: &mut Leveller, on: bool, samples: &[i16]) -> Vec<i16> {
     let mut out = samples.to_vec();
     for frame in out.chunks_mut(FRAME) {
-        leveller.process(on, RATE as u32, 1, frame);
+        leveller.process(on, false, RATE as u32, 1, frame);
     }
     out
 }
@@ -228,7 +228,7 @@ fn both_channels_and_every_rate_get_the_same_volume() {
             .collect();
         let before = heard.clone();
         for frame in heard.chunks_mut(rate / 100 * channels) {
-            leveller.process(true, rate as u32, channels, frame);
+            leveller.process(true, false, rate as u32, channels, frame);
         }
         for pair in heard.chunks(channels) {
             assert!(pair.iter().all(|s| *s == pair[0]), "the channels agree");
@@ -376,7 +376,7 @@ fn cost_for_ten_people() {
         let mut frames: Vec<_> = voices.iter().map(|v| v[at..at + FRAME].to_vec()).collect();
         let started = std::time::Instant::now();
         for (leveller, frame) in levellers.iter_mut().zip(&mut frames) {
-            leveller.process(true, RATE as u32, 1, frame);
+            leveller.process(true, false, RATE as u32, 1, frame);
         }
         times.push(started.elapsed());
         std::hint::black_box(&frames);
