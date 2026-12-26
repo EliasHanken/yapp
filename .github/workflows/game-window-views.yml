@@ -56,12 +56,15 @@ jobs:
           walls() { git show "$1:crates/web-game/src/held.rs" 2>/dev/null | sed -n 's/^pub const WALLS: u32 = \([0-9]*\);$/\1/p'; }
           code='[{"name":"","ref":""}]'
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            released=$(git tag --list 'desktop-v[0-9]*' --sort=-version:refname | grep -vm1 -- '-v.*-' || true)
-            # Only what is on main too: a tag alone could be put on anything.
-            if [ -n "$released" ] && git merge-base --is-ancestor "$released" HEAD; then
-              theirs=$(walls "$released")
+            released=$(git tag --list 'desktop-v[0-9]*' --sort=-version:refname | grep -xEm1 'desktop-v[0-9]+(\.[0-9]+){2}' || true)
+            # The commit it names now. From here on only that: what is looked at is what runs.
+            commit=
+            if [ -n "$released" ]; then commit=$(git rev-parse --verify "refs/tags/$released^{commit}"); fi
+            # And only one that is on main too.
+            if [ -n "$commit" ] && git merge-base --is-ancestor "$commit" HEAD; then
+              theirs=$(walls "$commit")
               if [ -n "$theirs" ] && [ "$theirs" != "$(walls HEAD)" ]; then
-                code="[{\"name\":\"\",\"ref\":\"\"},{\"name\":\" ($released)\",\"ref\":\"refs/tags/$released\"}]"
+                code="[{\"name\":\"\",\"ref\":\"\"},{\"name\":\" ($released)\",\"ref\":\"$commit\"}]"
               fi
             fi
           fi
@@ -92,7 +95,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.code.ref }}
+          # A commit, or nothing for the one this run is about.
+          ref: ${{ matrix.code.ref || github.sha }}
       - run: cargo build --locked -p yapp-game --features trial
       - name: Put the web view there
         shell: pwsh
