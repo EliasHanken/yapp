@@ -1,6 +1,6 @@
 # "This needs your yes": the card
 
-**Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. Nothing is built. For 0.0.9 ([#767](https://github.com/EliasHanken/yapp/issues/767)).
+**Status: approved by the founder** (2026-12-26), with the look and the four picks at the end. Nothing is built. For 0.0.10 ([#767](https://github.com/EliasHanken/yapp/issues/767)).
 Code read on main at 9cff7e22a. Sizes (S, M, L) are guesses.
 
 **In short.** A bot shows one exact thing it wants to do. Someone allowed to says Yes or No. A Yes counts once, for exactly
