@@ -261,16 +261,17 @@ fn a_thread_nobody_sees_isnt_read(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_reply_waits_until_the_thread_is_seen(cx: &mut TestAppContext) {
     let mut o = watching(cx, 1200.0);
-    o.bring_to_front();
     let [lounge, _] = rooms(&mut o);
     let root = o.shell(|s, window, cx| {
+        // Behind other windows, so that opening it reads nothing: that could run late and
+        // read the reply too.
+        assert!(!s.window_active);
         let root = anns(s);
         s.open_thread(&root, window, cx);
         s.toggle_only_picture(cx);
         root.id.expect("sent")
     });
-    // Opening it read what there was.
-    o.run_jobs();
+    o.bring_to_front();
     let drawn = |o: &mut Opened<'_>| {
         let nodes = tree(o.cx).nodes;
         let says = |label: &str| label.starts_with("Reply");
