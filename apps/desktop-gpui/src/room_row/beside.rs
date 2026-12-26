@@ -11,9 +11,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, IntoElement as _, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Styled as _, Task, WeakEntity, anchored, canvas, deferred,
-    div, point, px,
+    AnyElement, AppContext as _, Bounds, Context, Entity, IntoElement as _, MouseExitEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Styled as _, Task, WeakEntity, anchored,
+    canvas, deferred, div, point, px,
 };
 use yapp_domain::ChannelId;
 
@@ -36,6 +36,9 @@ const MARGIN: Pixels = px(8.0);
 pub(crate) struct CardBeside {
     /// The room the pointer rests on, and until when, for its card to open.
     opens: Option<(ChannelId, Task<()>)>,
+    /// The room that was pressed: whoever did has done what they came for, so it opens no
+    /// card until the pointer has been away.
+    pressed: Option<ChannelId>,
     /// Where the pointer was last on that room.
     at: Point<Pixels>,
     open: Option<Open>,
@@ -58,6 +61,7 @@ impl CardBeside {
     /// The pointer left `room`, whose card may have been about to open.
     pub(super) fn left(&mut self, room: ChannelId) {
         self.opens.take_if(|(at, _)| *at == room);
+        self.pressed.take_if(|at| *at == room);
     }
 
     fn open_at(&self, room: ChannelId) -> Option<&Open> {
@@ -76,7 +80,8 @@ impl Shell {
         let on_join = (self.pointed_at(room)).is_some_and(|join| join.is_at(moved.position));
         let beside = &mut self.card_beside;
         beside.at = moved.position;
-        if on_join || moved.dragging() || beside.open_at(room).is_some() {
+        let done = beside.pressed == Some(room) || beside.open_at(room).is_some();
+        if on_join || done || moved.dragging() {
             beside.opens = None;
         } else if beside.opens.as_ref().is_none_or(|(at, _)| *at != room) {
             let rests = cx.spawn(async move |shell, cx| {
@@ -84,6 +89,19 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| shell.open_room_card(room, cx));
             });
             beside.opens = Some((room, rests));
+        }
+    }
+
+    /// `room` was pressed, its row or its people.
+    pub(crate) fn pressed_room(&mut self, room: ChannelId, cx: &mut Context<Self>) {
+        self.card_beside.opens = None;
+        self.card_beside.pressed = Some(room);
+        self.close_room_card(cx);
+    }
+
+    fn close_room_card(&mut self, cx: &mut Context<Self>) {
+        if self.card_beside.open.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -126,10 +144,7 @@ impl Shell {
         };
         open.closes = Some(cx.spawn(async move |shell, cx| {
             cx.background_executor().timer(stays).await;
-            let _ = shell.update(cx, |shell, cx| {
-                shell.card_beside.open = None;
-                cx.notify();
-            });
+            let _ = shell.update(cx, |shell, cx| shell.close_room_card(cx));
         }));
     }
 
@@ -181,12 +196,19 @@ fn follow_pointer(
     canvas(
         move |at, _, _| row_at.set(at),
         move |_, _, window, cx| {
+            let left = shell.clone();
             let tell = move |now: Point<Pixels>, cx: &mut gpui::App| {
                 let _ = shell.update(cx, |shell, cx| shell.pointer_by_card(room, now, cx));
             };
             // The list may have moved under a pointer that didn't.
             let (now, told) = (window.mouse_position(), tell.clone());
             cx.defer(move |cx| told(now, cx));
+            // Out of the window at once: GPUI keeps its last place inside.
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase.capture() {
+                    let _ = left.update(cx, |shell, cx| shell.close_room_card(cx));
+                }
+            });
             window.on_mouse_event(move |moved: &MouseMoveEvent, phase, _, cx| {
                 if phase.capture() {
                     tell(moved.position, cx);

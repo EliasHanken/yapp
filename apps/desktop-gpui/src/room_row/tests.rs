@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Bounds, Global, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size,
+    Bounds, Global, Modifiers, MouseButton, MouseExitEvent, Pixels, Point, TestAppContext, point,
+    px, size,
 };
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelMedium, ChannelUse, Role as WorkspaceRole};
@@ -345,6 +346,47 @@ fn the_card_goes_as_the_pointer_goes_down_the_list(cx: &mut TestAppContext) {
     assert!(!has_card(&mut o));
     wait(&mut o, 400);
     assert_eq!(drawn(&mut o, "room-card").top(), row(&mut o, "focus").top());
+}
+
+/// GPUI says only that it left: the pointer's last place stays on the room.
+#[gpui::test]
+fn the_card_goes_as_the_pointer_flicks_out_of_the_window(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge(cx, vec![None]);
+    let at = on_row(&mut o, "lounge");
+    rest(&mut o, at);
+    assert!(has_card(&mut o));
+    o.cx.simulate_event(MouseExitEvent {
+        position: at,
+        ..Default::default()
+    });
+    wait(&mut o, 200);
+    assert!(!has_card(&mut o));
+    // Nor does the next draw bring it back, before the pointer does.
+    o.shell(|_, _, cx| cx.notify());
+    wait(&mut o, 600);
+    assert!(!has_card(&mut o));
+    rest(&mut o, at + point(px(1.0), px(0.0)));
+    assert!(has_card(&mut o));
+}
+
+/// Whoever pressed the room has done what they came for.
+#[gpui::test]
+fn a_press_on_the_room_is_the_end_of_its_card(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge(cx, vec![None]);
+    let at = on_row(&mut o, "lounge");
+    let near = at + point(px(3.0), px(0.0));
+    for waits in [100, 600] {
+        point_at(&mut o, at);
+        wait(&mut o, waits);
+        assert_eq!(has_card(&mut o), waits == 600, "due after 500 ms");
+        o.cx.simulate_click(at, Modifiers::none());
+        assert!(!has_card(&mut o), "pressed after {waits} ms");
+        rest(&mut o, near);
+        assert!(!has_card(&mut o), "still there, after {waits} ms");
+        rest(&mut o, point(px(600.0), px(5.0)));
+    }
+    rest(&mut o, at);
+    assert!(has_card(&mut o), "back again, it opens as before");
 }
 
 /// The list moved on under a pointer that didn't.

@@ -2808,6 +2808,9 @@ impl Shell {
                         d.on_mouse_move(cx.listener(move |this, moved, _, cx| {
                             this.rests_on_room(channel, moved, cx)
                         }))
+                        .capture_any_mouse_down(
+                            cx.listener(move |this, _, _, cx| this.pressed_room(channel, cx)),
+                        )
                     })
                     .flex()
                     .flex_col()
