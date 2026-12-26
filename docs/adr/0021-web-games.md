@@ -1,6 +1,7 @@
 # ADR-0021: Web games run in a program of their own
 
-- Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture
+- Status: accepted (founder, 2026-12-24); point 1 changed 2026-12-25: the app may show the game's picture;
+  "When a system gets games" proposed 2026-12-26, not yet decided
 - Date: 2026-12-24
 - Deciders: founder, founding engineer
 - Plan: [docs/plans/2026-12-24-web-games.md](../plans/2026-12-24-web-games.md)
@@ -44,6 +45,86 @@ built a window and attacked it. On a Mac nothing got out while all its walls sto
 7. **A page's score is never believed.** Judged scores belong to the Play box.
 
 ADR-0019 stands for the Play box. Both share one list of games and its approval, nothing else.
+
+## When a system gets games (proposed 2026-12-26)
+
+This would replace "a second clean run a month later". The wait was there because a web view changes without us. It gave
+two runs, a month apart, and said nothing of the version after. Edge brings a new version every two weeks, so waiting
+never catches up. Evidence can.
+
+A web view's version (its first number, as 159) **has held** once all of this is true:
+
+1. **Twenty full attack runs of it on GitHub, over two days or more, all clean:** nothing wrong and nothing unknown.
+   For the first release on Windows that goes for what people have, what comes next, and the oldest we allow, on two
+   Windows versions where GitHub has them.
+2. **A run that isn't clean starts the twenty anew.** Unless its cause is found, was in the trial and not in the
+   window, and is mended: then it's written down with the run's number. "It passed the next time" is no cause.
+3. **The walls are those that ship.** A change to them starts the twenty anew, for every version. A game inside the
+   app on Windows is such a change.
+
+And for as long as a system has games:
+
+4. **Twice a day** the run repeats with the web views people have and with Edge's Beta, Dev and Canary. Beta is about two
+   weeks ahead of people, Canary about six. Beta counts, so a version has usually held before people get it. Dev and
+   Canary only warn. When `main` has other walls than the newest release, the release's are attacked as well.
+5. **Our server says in which versions the walls have held.** Nobody raises a number for that: it follows the runs by
+   itself (below). The app offers games on Windows only if its own web view is one of them, for the walls this app has, and
+   only if it heard that within the last seven days. No word, a word it can't read, or a web view it can't ask: no games.
+   The window asks once more, for the web view that really runs, before it shows a page. So a new version is off until it
+   has held, and one that fails is off in the apps people already have.
+   The word can only take away: which systems can have games at all, and the oldest web view, are built into the app.
+   So it needs no signature, only the host's own certificate.
+   The oldest is WebView2 158, the first one attacked. Below it no game opens, and YAPP says how to get a newer one.
+   Windows Server 2022 on GitHub has 131, so the run tries the refusal there.
+6. **Only approved games,** as everywhere. A run that isn't clean on a version people have takes games away there first,
+   and is looked into after.
+
+**How the word follows the runs.** Each job leaves an artifact whose name says how it went: the walls' number, the web
+view's version, how many of its runs were clean, and where. Anybody can list those. Our server asks GitHub for them every hour,
+counts, and publishes `games/word.json` beside the updates (`deployment/hetzner/box/games-word.py`). Apps ask for it as
+they start and every three hours. GitHub knows nothing of our server and holds no secret of it.
+
+| Where the result could lie | Who could forge it | |
+|---|---|---|
+| **The name of the run's own artifact** | Whoever gets code into `main`, takes over an action the run uses, or GitHub. Only runs by the clock count, always with a commit that is on `main`. Whoever may push can start one again: that adds a result and takes none away. The job may write nothing in the repository | **Taken** |
+| A file on a branch | The same, and everybody who may push to the repository, and every other workflow that may write. The job itself would need that right | |
+| A file at a release | The same as a branch, and it can be exchanged without a trace | |
+
+Whoever forged it could let games run in a web view that nobody attacked. The walls would still stand there, and nothing would be
+on that the app hasn't built in.
+
+**Every run is accounted for.** GitHub numbers the runs of a workflow one by one, and our server goes through them without a gap:
+each number is another kind of run, or it has been read with a result for every web view that counts. Whatever isn't, because it's
+gone, was broken off, can't be read or doesn't end within twelve hours, counts as not clean, for every version. While more
+is waiting than can be read, no walls hold. A newest run that is gone shows with the next one; whoever also turns the
+workflow off leaves no next one, and then the seven days above are the limit. If GitHub itself broke a run off, or the trial made a mistake, we leave that run
+out by hand with its number, after reading its log: that leaves out its bad results too.
+
+If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
+of its own for the last word it heard, so in the worst case it takes two weeks.
+
+**Off by hand wins.** One command on our server turns games off for a system, whatever the runs say
+(`deployment/hetzner/README.md`, "Routine"). The list it writes belongs to root, and the program that counts can't change it. If
+it can't be read, everything is off. A Mac's web view comes with the system and isn't counted, so there games are on until
+a word says "off", and stay off until another word says otherwise. The app keeps the word in a file and reads it before it offers
+a game. If that file is lost or can't be written, a Mac that starts again without reaching us has games until it does.
+
+**A change to a wall** raises `WALLS` in `crates/web-game/src/held.rs`. A test knows the walls' files and fails when they
+change without anybody having thought of it.
+
+**Where this is weaker than waiting:**
+
+- GitHub's Windows is a server without a graphics card, and the same few images each time. Twenty runs there are twenty
+  looks at one kind of computer, not at twenty. Four weeks there wouldn't have shown more.
+- The runs try the ways out we know. In a month somebody might have published another. The daily run and the switch
+  make up for it only once somebody has written that attack.
+- Small updates within a version (159.0.1 to 159.0.2) reach people before we have run them, by a day or so. They mostly
+  mend holes, so stopping games for each would keep people on older ones for nothing.
+- An app that has just heard the word keeps games for up to a week if it can't reach us after. A game that is open when the word
+  changes stays open.
+- "Off" reaches an app that runs within three hours, not at once.
+- Whoever holds our update host can say of any WebView2 from the oldest on that the walls held, and leave on what we had
+  turned off. The walls stand there all the same, and no system gets games that the app hasn't built in.
 
 ## Alternatives considered
 

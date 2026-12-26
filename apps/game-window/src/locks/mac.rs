@@ -91,8 +91,9 @@ const ALWAYS: isize = 14;
 /// Where YAPP's part of the page posts what the page says: `webkit.messageHandlers.yapp`.
 const DOOR: &str = "yapp";
 
-/// Whether this Mac is new enough: [`OLDEST_MACOS`].
-pub fn fits_here() -> Result<(), (End, String)> {
+/// Whether this Mac is new enough: [`OLDEST_MACOS`]. Its web view comes with the system, so
+/// nobody names one.
+pub fn fits_here(_held: &[u32]) -> Result<(), (End, String)> {
     let info = NSProcessInfo::processInfo();
     let oldest = NSOperatingSystemVersion {
         majorVersion: OLDEST_MACOS,
@@ -207,6 +208,7 @@ impl Locks {
     pub fn new(
         view: &Rc<WebView>,
         limits: Limits,
+        _held: &[u32],
         tell: TellWindow,
         posted: Posts,
     ) -> Result<Self, String> {
@@ -343,6 +345,12 @@ impl Locks {
             .is_some_and(|asking| self.quiet || asking.take_keys())
     }
 
+    /// The page fills the screen by itself here, and Escape ends it.
+    pub fn filled(&self, _fills: bool) {}
+
+    /// The question keeps to the window's size by itself.
+    pub fn resized(&self) {}
+
     /// Whether the question is there, for the trial; and one of its buttons, pressed.
     #[cfg(feature = "trial")]
     pub fn asks_busy(&self) -> bool {
@@ -350,7 +358,7 @@ impl Locks {
     }
 
     #[cfg(feature = "trial")]
-    pub fn answer(&self, answer: Answer) {
+    pub fn answer(&self, answer: super::Answer) {
         if let Some(asking) = self.asking.borrow().as_ref() {
             asking.press(answer);
         }
@@ -930,8 +938,6 @@ impl Warden {
 
 mod alone;
 mod asking;
-#[cfg(feature = "trial")]
-pub use asking::Answer;
 use asking::Asking;
 #[cfg(feature = "trial")]
 pub mod clipboard;

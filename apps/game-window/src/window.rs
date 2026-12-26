@@ -12,7 +12,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use winit::window::{Window, WindowId, WindowLevel};
+use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 use wry::{
     NewWindowResponse, PermissionResponse, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView,
     WebViewBuilder,
@@ -132,11 +132,13 @@ pub enum Event {
     /// page that doesn't answer.
     Leave,
     /// Wait, where somebody was asked about a page that doesn't answer.
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "nobody is asked in the window there yet")
-    )]
     Wait,
+    /// The window is to fill the screen, or not any more.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "the system does it on a Mac")
+    )]
+    FullScreen(bool),
     /// The page said something through `yapp`, and it passed the door.
     Posted(Posted),
     /// The page took so many bytes of what it was handed to hear.
@@ -153,7 +155,7 @@ pub fn play(play: Play, from: impl BufRead) {
     let limits = crate::trial::limits();
     #[cfg(not(feature = "trial"))]
     let limits = Limits::ours();
-    if let Err((end, why)) = locks::fits_here() {
+    if let Err((end, why)) = locks::fits_here(&play.web_views) {
         return ended(end, &why);
     }
     let package = match Package::receive(from, play.size, &play.digest, &RULES) {
@@ -187,6 +189,7 @@ pub fn play(play: Play, from: impl BufRead) {
     let mut shown = Shown {
         limits,
         name: play.name,
+        web_views: play.web_views,
         store,
         package: Arc::new(package),
         to_loop,
@@ -359,6 +362,7 @@ impl Page {
             position: LogicalPosition::new(0, 0).into(),
             size: LogicalSize::new(size.width, size.height).into(),
         });
+        self.locks.resized();
     }
 }
 
@@ -377,6 +381,8 @@ enum Opens {
 struct Shown {
     limits: Limits,
     name: String,
+    /// The web views the walls have held in, where that's asked.
+    web_views: Vec<u32>,
     store: Store,
     package: Arc<Package>,
     to_loop: EventLoopProxy<Event>,
@@ -435,7 +441,7 @@ impl Shown {
         let tell: locks::TellWindow = Rc::new(move |event| drop(to_loop.send_event(event)));
         let door = Rc::new(RefCell::new(Door::of_the_window()));
         let posted = posted_through(door.clone(), tell.clone());
-        let locks = Locks::new(&view, self.limits, tell, posted)?;
+        let locks = Locks::new(&view, self.limits, &self.web_views, tell, posted)?;
         let page = Page {
             window,
             view,
@@ -936,6 +942,13 @@ impl ApplicationHandler<Event> for Shown {
             Event::PageEnded => self.close(events, End::Crashed, "the page's process is gone"),
             Event::Leave => self.close(events, End::Closed, "keys"),
             Event::Wait => self.wait(),
+            Event::FullScreen(fills) => {
+                if let Some(page) = &self.page {
+                    let screen = fills.then_some(Fullscreen::Borderless(None));
+                    page.window.set_fullscreen(screen);
+                    page.locks.filled(fills);
+                }
+            }
             Event::Posted(posted) => self.posted(posted),
             Event::Taken(bytes) => {
                 if let Some(page) = &mut self.page {

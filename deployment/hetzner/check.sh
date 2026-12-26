@@ -78,7 +78,8 @@ assert "policy drop" in nft and "dport 22" not in nft
 assert 'iifname "tailscale0" accept' in nft
 print("  host firewall: ok")
 
-units = {"yapp-server": "yapp", "yapp-bots": "yapp-bots", "livekit": "livekit", "yapp-backup": "yapp-backup"}
+units = {"yapp-server": "yapp", "yapp-bots": "yapp-bots", "livekit": "livekit", "yapp-backup": "yapp-backup",
+         "yapp-games-word": "yapp-games"}
 for name, user in units.items():
     u = open(f"systemd/{name}.service").read()
     assert f"User={user}\n" in u and "NoNewPrivileges=true" in u and "ProtectSystem=strict" in u, name
@@ -107,6 +108,12 @@ for script in ("box/deploy.sh", "box/rollback.sh"):
         f"{script} brings the bots' unit before the restart that starts them"
     assert 0 < s.index("\ninstall_server_unit ") < s.index("\nsystemctl restart yapp-server"), \
         f"{script} installs the release's unit before restarting"
+# The word about games: it asks anybody's GitHub, so it sees nothing of the server's.
+word = open("systemd/yapp-games-word.service").read()
+assert "EnvironmentFile" not in word and "LoadCredential" not in word, "the word about games needs no secret"
+hidden = re.search(r"^InaccessiblePaths=(.*)$", word, re.M).group(1)
+assert all(f"-{path}" in hidden.split() for path in ("/var/lib/yapp", "/etc/yapp/yapp.env", "/etc/yapp/backup")), hidden
+assert re.search(r"^ReadWritePaths=(-/srv/[a-z-]+/games ?)+$", word, re.M), "it writes its own folder and no other"
 print("  units: ok")
 
 # Nothing on the server prunes, deletes or compacts backups: only the founder's Mac does
@@ -279,4 +286,6 @@ if command -v systemd-analyze >/dev/null; then
     say "systemd-analyze: ran"
 fi
 
+python3 -B tests/games_word_test.py 2>"$tmp/games" || { cat "$tmp/games" >&2; exit 1; }
+say "the word about games: ok"
 for t in tests/*-test.sh; do bash "$t" | sed 's/^/  /'; done

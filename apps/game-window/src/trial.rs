@@ -36,7 +36,8 @@ pub fn packed() -> bool {
 /// scripts/release-macos.sh looks for these words: walls that can be switched off never ship.
 const MARK: &str = "yapp-game: a trial, never for a release";
 
-/// The limits the trial sets, in the environment. It never takes the keys or makes a sound.
+/// The limits the trial sets, in the environment. It never takes the keys or makes
+/// a sound, but where run.py itself presses keys.
 pub fn limits() -> Limits {
     eprintln!("{MARK}");
     fn set<T: FromStr>(name: &str, ours: T) -> T {
@@ -52,7 +53,7 @@ pub fn limits() -> Limits {
         to_load: Duration::from_millis(set("TRIAL_TO_LOAD", ours.to_load.as_millis() as u64)),
         max_memory: set("TRIAL_MAX_MEMORY", ours.max_memory),
         max_kept: set("TRIAL_MAX_KEPT", ours.max_kept),
-        quiet: true,
+        quiet: set("TRIAL_QUIET", true),
         any_system: set("TRIAL_ANY_SYSTEM", ours.any_system),
         fault: std::env::var("TRIAL_FAULT").ok().map(|fault| {
             let known = [
@@ -123,7 +124,8 @@ pub fn talked(door: Counts, (waiting, on_the_way, let_go): (usize, usize, u64)) 
 
 /// `run <number> <script>`, `early-lookups`, `right-click`, `selection`, `clipboard`, `size`,
 /// `windows`, `room`, `watch`, `silent`, `question`, `answer wait` or `answer close` (the buttons
-/// of the question about a page that doesn't answer), `button` (the window's own, to close it)
+/// of the question about a page that doesn't answer), `pressed <number> <script>` (as if somebody had just
+/// pressed something), `fill` (what F11 does), `screen` (whether the window has all of it), `button` (the window's own, to close it)
 /// or `quit` (as the system's menu does). `talked` is answered by the window itself.
 pub fn asked(text: &str, locks: &Locks) {
     let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
@@ -151,9 +153,19 @@ pub fn asked(text: &str, locks: &Locks) {
             "trial windows {}",
             locks::windows_trial::on_screen()
         )),
-        #[cfg(target_os = "macos")]
         "question" => line(&format!("trial question {}", locks.asks_busy())),
-        #[cfg(target_os = "macos")]
+        #[cfg(windows)]
+        "screen" => line(&format!("trial screen {}", locks.has_the_screen())),
+        #[cfg(windows)]
+        "pressed" => {
+            let (number, script) = rest.split_once(' ').unwrap_or((rest, ""));
+            let number = number.to_owned();
+            locks.pressed(script, move |ran| {
+                line(&format!("trial pressed {number} {ran}"))
+            });
+        }
+        #[cfg(windows)]
+        "fill" => locks.fill_or_not(),
         "answer" => match rest {
             "wait" => locks.answer(locks::Answer::Wait),
             "close" => locks.answer(locks::Answer::Close),

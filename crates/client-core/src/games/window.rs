@@ -52,6 +52,8 @@ pub struct GameWindow {
     pub program: PathBuf,
     /// This app's data folder: its clients'.
     pub data_dir: PathBuf,
+    /// On Windows, the web views the walls round a game have held in ([`super::word`]).
+    pub web_views: Vec<u32>,
 }
 
 impl GameWindow {

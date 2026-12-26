@@ -367,7 +367,7 @@ pub fn run() {
         terminal_start::install(cx);
         play::install(cx);
         if let bridge::Source::Live { servers } = &source {
-            games::install(servers.data_dir().to_owned(), cx);
+            games::install(&handle, servers.data_dir().to_owned(), cx);
             panel_helper::install(servers.data_dir().to_owned(), cx);
         }
         let (display_id, bounds) = lifecycle::placement(size(px(1200.0), px(800.0)), cx);
