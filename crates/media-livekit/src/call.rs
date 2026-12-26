@@ -351,7 +351,7 @@ impl LiveKitCall {
         ];
         let follower = yapp_client_core::spawning::spawn(follow(
             room.clone(),
-            silent_once_gone(room_events),
+            silent_once_gone(Arc::downgrade(&room), room_events),
             events,
             Hearing {
                 ears: hear.map(|hear| Ears {

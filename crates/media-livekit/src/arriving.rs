@@ -10,14 +10,14 @@
 //! nobody. That means giving it back first, which must never be the end of it: whatever
 //! happens meanwhile, nobody stays silent whom you didn't mute (`room_tests`).
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{OnceLock, Weak};
 use std::time::Duration;
 
 use livekit::prelude::*;
 use livekit::webrtc::native::playout_processing::OnlyProcessed;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::receiving;
 
@@ -46,52 +46,146 @@ pub(crate) fn silent_until_ours() {
     HELD.get_or_init(OnlyProcessed::new);
 }
 
-/// Passes on what happens in a room, and takes our processor off a sound the moment it's
+/// Passes on what happens in `room`, and takes our processor off a sound the moment it's
 /// gone. Another may get its place in the connection before anyone has read of either, and
 /// would play as loud as the one before it: someone you muted too.
 ///
-/// The media server says by one way who left, and by another who comes. So when the word
-/// comes that one is gone, their place may be another's already, with a processor of its
-/// own: that one stays. What else the end of the one before did, [`open_again`] undoes.
+/// What's said of a place may come late, and then ends what another has there by now
+/// ([`Places`]). So whoever has a place is said to have come once more, if that wasn't the
+/// last word on it.
 pub(crate) fn silent_once_gone(
+    room: Weak<Room>,
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
 ) -> mpsc::UnboundedReceiver<RoomEvent> {
     let (pass_on, passed_on) = mpsc::unbounded_channel();
     yapp_client_core::spawning::spawn(async move {
-        // Whose each place is, by the id of libwebrtc's track, which stays the place's own.
-        let mut places = HashMap::new();
-        while let Some(event) = events.recv().await {
-            match &event {
-                RoomEvent::TrackSubscribed {
-                    track: RemoteTrack::Audio(track),
-                    publication,
-                    ..
-                } => {
-                    let track = track.rtc_track();
-                    let before = places.insert(track.id(), publication.sid());
-                    if before.is_some_and(|before| before != publication.sid()) {
-                        track.clear_playout_processor();
+        let mut places = Places::default();
+        let mut look = tokio::time::interval(LOOK);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => event,
+                _ = look.tick() => {
+                    // Not kept: the room ends when nobody else has it.
+                    let sounds = room.upgrade().map(|room| sounds_here(&room));
+                    for sound in places.wrong(sounds.unwrap_or_default()) {
+                        if pass_on.send(sound.has_come()).is_err() {
+                            return;
+                        }
                     }
+                    continue;
                 }
-                RoomEvent::TrackUnsubscribed {
-                    track: RemoteTrack::Audio(track),
-                    publication,
-                    ..
-                } => {
-                    let (track, sid) = (track.rtc_track(), publication.sid());
-                    if places.get(&track.id()).is_none_or(|now| *now == sid) {
-                        places.remove(&track.id());
-                        track.clear_playout_processor();
-                    }
-                }
-                _ => {}
-            }
+            };
+            let Some(event) = event else { return };
+            places.hear(&event);
             if pass_on.send(event).is_err() {
                 return;
             }
         }
     });
     passed_on
+}
+
+/// A sound that's here, and all that's said when one comes.
+struct Here {
+    track: RemoteAudioTrack,
+    publication: RemoteTrackPublication,
+    participant: RemoteParticipant,
+}
+
+impl Here {
+    fn has_come(self) -> RoomEvent {
+        RoomEvent::TrackSubscribed {
+            track: RemoteTrack::Audio(self.track),
+            publication: self.publication,
+            participant: self.participant,
+        }
+    }
+}
+
+fn sounds_here(room: &Room) -> Vec<Here> {
+    let mut sounds = Vec::new();
+    for participant in room.remote_participants().into_values() {
+        for publication in participant.track_publications().into_values() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track() {
+                sounds.push(Here {
+                    track,
+                    publication,
+                    participant: participant.clone(),
+                });
+            }
+        }
+    }
+    sounds
+}
+
+/// Whose each place in the connection is, as far as was said: by the id of libwebrtc's
+/// track, which stays the place's own.
+///
+/// That someone left and that another comes are said by different ways, and the SDK (0.13)
+/// sees to each track that comes in a task of its own. So on a busy computer either may be
+/// said last, also of one who came and went long before the one who's there.
+#[derive(Default)]
+struct Places {
+    said: HashMap<String, TrackSid>,
+    /// Those that were wrong the last time too: the word may just be on its way.
+    wrong: HashSet<TrackSid>,
+}
+
+impl Places {
+    fn hear(&mut self, event: &RoomEvent) {
+        match event {
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                ..
+            } => {
+                let track = track.rtc_track();
+                let before = self.said.insert(track.id(), publication.sid());
+                if before.is_some_and(|before| before != publication.sid()) {
+                    track.clear_playout_processor();
+                }
+            }
+            RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                ..
+            } => {
+                let (track, sid) = (track.rtc_track(), publication.sid());
+                if self.said.get(&track.id()).is_none_or(|now| *now == sid) {
+                    self.said.remove(&track.id());
+                    track.clear_playout_processor();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Those of `here` whose place was last said to be another's, or nobody's, now and the
+    /// last time this was asked.
+    fn wrong(&mut self, here: Vec<Here>) -> Vec<Here> {
+        // Of two in one place, one is on its way out.
+        let is_right = |sound: &Here| {
+            let place = sound.track.rtc_track().id();
+            self.said.get(&place) == Some(&sound.publication.sid())
+        };
+        let right: HashSet<_> = (here.iter().filter(|sound| is_right(sound)))
+            .map(|sound| sound.track.rtc_track().id())
+            .collect();
+        let mut wrong = here;
+        wrong.retain(|sound| !right.contains(&sound.track.rtc_track().id()));
+        let before = std::mem::replace(
+            &mut self.wrong,
+            wrong.iter().map(|sound| sound.publication.sid()).collect(),
+        );
+        wrong.retain(|sound| before.contains(&sound.publication.sid()));
+        for sound in &wrong {
+            self.said
+                .insert(sound.track.rtc_track().id(), sound.publication.sid());
+        }
+        wrong
+    }
 }
 
 /// Opens those of `sounds` you're to hear that are closed. The switch is the place's, not

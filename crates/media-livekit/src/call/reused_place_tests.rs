@@ -259,6 +259,15 @@ impl PlayoutProcessor for Untouched {
     fn process(&mut self, _: i32, _: usize, _: &mut [i16]) {}
 }
 
+/// The voice that came, or is gone.
+fn whose(event: &RoomEvent) -> Option<TrackSid> {
+    match event {
+        RoomEvent::TrackSubscribed { publication, .. }
+        | RoomEvent::TrackUnsubscribed { publication, .. } => Some(publication.sid()),
+        _ => None,
+    }
+}
+
 /// The media server says by one way who left, and by another who comes, so a voice can be in
 /// the place of one that nobody has said is gone yet. The word of that comes after, and ends
 /// what's in the place by then: that must not leave the one who came silent for good.
@@ -307,10 +316,11 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
 
     // The same again, in the other order.
     let (say, said) = mpsc::unbounded_channel();
-    let mut heard_of = silent_once_gone(said);
+    let mut heard_of = silent_once_gone(Arc::downgrade(&three.you.room), said);
     let mut happens = async |event: &RoomEvent| {
         say.send(event.clone()).unwrap();
-        heard_of.recv().await.unwrap();
+        // On a busy computer she may be said to have come once more in between.
+        while whose(&heard_of.recv().await.unwrap()) != whose(event) {}
     };
     happens(&bo_came).await;
     happens(&ada_came).await;
@@ -320,6 +330,13 @@ async fn who_comes_before_the_word_that_another_left_is_heard() {
     bo.disable();
     happens(&bo_went).await;
     three.ada_is_heard().await;
+
+    // Even that he came may be said only now. In the end it's hers again.
+    happens(&bo_came).await;
+    happens(&bo_went).await;
+    let again = tokio::time::timeout(T, heard_of.recv()).await;
+    let again = again.expect("she's said to have come").unwrap();
+    assert_eq!(whose(&again), Some(adas.sid()));
 
     // Someone you mute meanwhile isn't received by that.
     let who = three.ada.local_participant().identity();
