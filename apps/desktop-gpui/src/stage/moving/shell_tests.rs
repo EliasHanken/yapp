@@ -3,15 +3,16 @@
 
 use std::time::Duration;
 
-use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use yapp_domain::{ChannelId, ChannelMedium, Role, UserId};
 use yapp_protocol::http::ListWorkspacesResponse;
 use yapp_protocol::rooms::RoomDto;
 
 use crate::a11y_tree::tree;
 use crate::shell_fixture::{Opened, workspace};
-use crate::stage::TileId;
+use crate::stage::arrange::LaidOut;
 use crate::stage::shell_tests::{bounds, in_a_call_of, resize, seat, standing};
+use crate::stage::{Standing, TileId};
 use crate::watch_and_talk::tests::{press, seat as sharing, watching};
 
 /// You and three others in a call, two over two.
@@ -334,6 +335,25 @@ fn every_tile_s_menu_moves_it_and_makes_it_bigger(cx: &mut TestAppContext) {
     o.cx.run_until_parked();
     assert_eq!(order(&mut o, &people), [b, a, c, d]);
     assert_eq!(on(&mut o), Some(TileId::Person(a)), "the keys are back");
+}
+
+/// Small, with four bigger ones close round it: there's one under it, but no change of two
+/// takes it down.
+#[test]
+fn the_menu_has_the_ways_that_work() {
+    let call = ChannelId::new();
+    let tiles: Vec<TileId> = (0..5).map(|_| TileId::Person(UserId::new())).collect();
+    let mut stage = Standing::new(None, None, Default::default());
+    stage.order.follow(call, &tiles);
+    for tile in &tiles[1..] {
+        stage.order.make_bigger(*tile, true);
+    }
+    let room = size(px(876.0), px(360.0));
+    let columns = None;
+    stage.is_laid_out(LaidOut::Stage { room, columns }, &tiles);
+    let ways = |open| stage.moves(tiles[0], open).map(|moves| moves.ways);
+    assert_eq!(ways(false), Some([false, true, false, true]), "who's there");
+    assert_eq!(ways(true), Some([false, true, false, false]));
 }
 
 #[gpui::test]
