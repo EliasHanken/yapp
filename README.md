@@ -76,9 +76,9 @@ This is what's on `main`. Some of it is newer than the latest download:
 | Sharing your screen | Yes | Yes | Built, not tried on a real desktop |
 | The sound of what you share | Built, not heard on a real Mac yet; a window's needs macOS 15.2 | Built, not heard on a real PC yet; needs Windows 10 version 2004 or later | Not yet |
 | Sending your camera | Built, not tried with a real camera yet | Built, not tried with a real camera yet | Not yet; you can watch others |
-| A tile of your call over other apps | Built, not tried over a real game yet | Not yet | Not yet |
+| A tile of your call over other apps | Yes; not tried yet while you share the whole screen | Not yet | Not yet |
 | Sharing a terminal | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
-| Talking aside in a call | Built, not tried with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
+| Talking aside in a call | Tried with made-up sound, not with real microphones yet | Built, not tried with real microphones yet | Built, not tried with real microphones yet |
 | Videos that play in the chat | Yes | Not yet; you save them and open them in another app | Not yet; you save them and open them in another app |
 | Making your own panel | Yes | Yes, tried on one Windows 11 PC | Built, not tried on a real desktop |
 | Games in a window of their own | Yes, on macOS 15 or newer, if your server has games | Not yet; you see who plays | Not yet; you see who plays |
