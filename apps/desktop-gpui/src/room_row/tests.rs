@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use gpui::{Bounds, Global, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
+use gpui::{
+    Bounds, Global, Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size,
+};
 use yapp_client_core::ClientEvent;
 use yapp_domain::{ChannelMedium, ChannelUse, Role as WorkspaceRole};
 use yapp_protocol::share::ShareDto;
@@ -269,33 +271,94 @@ fn an_empty_room_has_no_card(cx: &mut TestAppContext) {
     assert!(!has_card(&mut o));
 }
 
-/// The card's buttons, each lying over the Join of the room under its own: a click is
-/// for the card's only.
+/// Level with its row, and over no room or Join: not its own, nor those below. In the
+/// narrowest window too, and for a room at the bottom of a low one.
 #[gpui::test]
-fn a_click_on_the_card_presses_nothing_under_it(cx: &mut TestAppContext) {
-    let (mut o, [room, other]) = lounge_and_focus(cx, vec![None; 7], 1);
-    let below = drawn(&mut o, "join-focus").center();
-    for (button, muted) in [("card-join", false), ("card-join-muted", true)] {
-        // Where the button comes to lie from where the pointer rests.
-        let at = on_row(&mut o, "lounge");
-        rest(&mut o, at);
-        let offset = drawn(&mut o, button).center() - at;
-        rest(&mut o, point(px(600.0), px(5.0)));
-        wait(&mut o, 600);
-        assert!(!has_card(&mut o), "gone with the pointer");
-
-        let from = below - offset;
-        assert!(row(&mut o, "lounge").contains(&from));
-        rest(&mut o, from);
-        assert!(drawn(&mut o, button).contains(&below), "over the other's");
-        rest(&mut o, below);
-        o.cx.simulate_click(below, Modifiers::none());
-        o.cx.run_until_parked();
-        assert_eq!(asked(&mut o), [(room, muted)], "{button}, never {other}");
-        assert_ne!(o.shell(|s, _, _| s.channel), Some(other));
-        rest(&mut o, point(px(600.0), px(5.0)));
-        wait(&mut o, 600);
+fn the_card_opens_beside_the_sidebar(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge_and_focus(cx, vec![None; 3], 1);
+    for (wide, high) in [(1200.0, 800.0), (crate::NARROWEST_WINDOW, 440.0)] {
+        o.cx.simulate_resize(size(px(wide), px(high)));
+        for room in ["lounge", "focus"] {
+            let at = format!("{room} in {wide} × {high}");
+            let on_it = on_row(&mut o, room);
+            rest(&mut o, on_it);
+            assert!(has_card(&mut o), "{at}");
+            let (card, its) = (drawn(&mut o, "room-card"), row(&mut o, room));
+            let list = drawn(&mut o, "channels");
+            assert!(card.left() >= list.right(), "{at}: {card:?} {list:?}");
+            assert!(card.left() < list.right() + px(12.0), "{at}: right beside");
+            assert!(
+                card.right() <= px(wide) && card.bottom() <= px(high),
+                "{at}"
+            );
+            let ends = px(high - 8.0) - card.size.height;
+            assert_eq!(card.top(), its.top().min(ends), "{at}: level with it");
+            rest(&mut o, point(px(5.0), px(5.0)));
+            assert!(!has_card(&mut o), "{at}: gone with the pointer");
+        }
     }
+}
+
+/// Whoever is on Join has found it: the card is for those who want to know more.
+#[gpui::test]
+fn no_card_opens_from_join_and_an_open_one_goes(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge(cx, vec![None]);
+    let (join, on_it) = (
+        drawn(&mut o, "join-lounge").center(),
+        on_row(&mut o, "lounge"),
+    );
+    rest(&mut o, join);
+    wait(&mut o, 2000);
+    assert!(!has_card(&mut o), "none opens");
+    rest(&mut o, on_it);
+    assert!(has_card(&mut o), "off it, one does");
+    rest(&mut o, join);
+    assert!(!has_card(&mut o), "and goes again");
+}
+
+/// Its way there leads over Join and out of the list.
+#[gpui::test]
+fn the_card_stays_while_the_pointer_goes_to_it(cx: &mut TestAppContext) {
+    let (mut o, room) = lounge(cx, vec![None; 3]);
+    let from = on_row(&mut o, "lounge");
+    rest(&mut o, from);
+    let to = drawn(&mut o, "card-join-muted").center();
+    for step in 1..=20 {
+        point_at(&mut o, from + (to - from) * (step as f32 / 20.0));
+        wait(&mut o, 60);
+        assert!(has_card(&mut o), "step {step}");
+    }
+    wait(&mut o, 900);
+    o.cx.simulate_click(to, Modifiers::none());
+    assert_eq!(asked(&mut o), [(room, true)]);
+}
+
+/// Running down the list isn't the way to it: it's gone before the next one could open.
+#[gpui::test]
+fn the_card_goes_as_the_pointer_goes_down_the_list(cx: &mut TestAppContext) {
+    let (mut o, _) = lounge_and_focus(cx, vec![None], 1);
+    let (from, next) = (on_row(&mut o, "lounge"), on_row(&mut o, "focus"));
+    rest(&mut o, from);
+    assert!(has_card(&mut o));
+    point_at(&mut o, next);
+    wait(&mut o, 200);
+    assert!(!has_card(&mut o));
+    wait(&mut o, 400);
+    assert_eq!(drawn(&mut o, "room-card").top(), row(&mut o, "focus").top());
+}
+
+/// The list moved on under a pointer that didn't.
+#[gpui::test]
+fn the_card_goes_when_its_room_isnt_under_the_pointer_any_more(cx: &mut TestAppContext) {
+    let (mut o, [room, other]) = lounge_and_focus(cx, vec![None], 1);
+    let at = on_row(&mut o, "focus");
+    rest(&mut o, at);
+    assert!(has_card(&mut o));
+    let mut seats: Vec<_> = (0..6).map(|_| seat(room, None)).collect();
+    seats.push(seat(other, None));
+    seated(&mut o, seats);
+    wait(&mut o, 200);
+    assert!(!has_card(&mut o));
 }
 
 /// What can be opened with the pointer on a room, and closed again.

@@ -217,6 +217,8 @@ pub struct Shell {
     pub(crate) saying_hello: HashSet<ChannelId>,
     /// The voice room the pointer is on, and how long its Join has shown there.
     pub(crate) pointed_room: Option<(ChannelId, crate::ui::steady::Steady)>,
+    /// The card of the voice room the pointer rests on.
+    pub(crate) card_beside: crate::room_row::CardBeside,
     /// Whose + or Aa menu is open: the channel's composer's, or the thread's.
     pub(crate) tools_for: ComposeTarget,
     /// A person's profile card, when one is open (#145).
@@ -687,6 +689,7 @@ impl Shell {
             person_menu: crate::ui::menu::ContextMenu::new(cx),
             saying_hello: HashSet::new(),
             pointed_room: None,
+            card_beside: Default::default(),
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
             poll_menu: None,
@@ -2802,7 +2805,9 @@ impl Shell {
                         }))
                     })
                     .when(self.has_room_card(channel), |d| {
-                        d.hoverable_tooltip(self.room_card(channel, cx))
+                        d.on_mouse_move(cx.listener(move |this, moved, _, cx| {
+                            this.rests_on_room(channel, moved, cx)
+                        }))
                     })
                     .flex()
                     .flex_col()
@@ -2836,6 +2841,7 @@ impl Shell {
                             .children(self.render_channel_menu(channel, Place::Sidebar, cx));
                         self.row_to_pick_up(row, ch, cx)
                     })
+                    .children(self.render_card_beside(channel, cx))
                     .children(rosters.remove(&ch.id))
                     .children(self.landing_note(landings.get(&channel).copied()));
                 let row = self.arranged_row(row, ch, &blocks, cx);
