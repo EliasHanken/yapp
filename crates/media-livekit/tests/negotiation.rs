@@ -77,8 +77,10 @@ async fn an_offer_wanted_as_the_last_is_done_is_made() {
         expires_at: now + time::Duration::minutes(5),
         sources: vec![MediaSource::Microphone],
     });
-    let mut options = EngineOptions::default();
-    options.single_peer_connection = true;
+    let mut options = EngineOptions {
+        single_peer_connection: true,
+        ..EngineOptions::default()
+    };
     options.signal_options.single_peer_connection = true;
     let (engine, _joined, _events, _) =
         RtcEngine::connect(&pass.url, &pass.token, options, None, &[])
