@@ -131,11 +131,18 @@ pub(crate) fn goes_anyway(method: &Method, path: &str) -> bool {
         Some(rest) => *method == Method::DELETE && rest.ends_with("/watch"),
         None => false,
     };
+    // Watching a screen is looking, and the others are told that you do.
+    let of_a_share = || {
+        path.starts_with("/v1/voice/share/")
+            && path.ends_with("/watch")
+            && (*method == Method::PUT || *method == Method::DELETE)
+    };
     listed.any(|(m, p)| m == method && *p == path)
         || direct && *method == Method::POST
         || path.starts_with("/v1/channels/")
             && of_a_channel.any(|(m, end)| m == method && path.ends_with(end))
         || of_a_terminal()
+        || of_a_share()
 }
 
 impl ClientHandle {
@@ -184,6 +191,8 @@ mod tests {
             (Method::DELETE, "/v1/games/seat"),
             (Method::PATCH, "/v1/voice"),
             (Method::DELETE, "/v1/voice/share"),
+            (Method::PUT, "/v1/voice/share/01900000/watch"),
+            (Method::DELETE, "/v1/voice/share/01900000/watch"),
             (Method::DELETE, "/v1/voice/terminal"),
             (Method::PUT, "/v1/voice/terminal/shares/01900000"),
             (Method::PUT, "/v1/voice/terminal/01900000/watch"),
@@ -201,6 +210,8 @@ mod tests {
             (Method::PUT, "/v1/channels/01900000/voice"),
             (Method::PUT, "/v1/workspaces/01900000/games"),
             (Method::PUT, "/v1/voice/share"),
+            (Method::PUT, "/v1/voice/only-sound"),
+            (Method::PUT, "/v1/voice/listening"),
             (Method::PUT, "/v1/voice/camera"),
             (Method::POST, "/v1/voice/sound"),
             (Method::POST, "/v1/workspaces/01900000/sounds"),

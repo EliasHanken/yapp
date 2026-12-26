@@ -14,13 +14,15 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use time::OffsetDateTime;
 use yapp_client_core::call::{ArrangedRooms, ArrangedTile, TileKind};
-use yapp_domain::ChannelId;
+use yapp_domain::{ChannelId, UserId};
 
 use super::arrange::{LaidOut, Placed, Way};
-use super::kinds::{Moves, Shown, TileAction, TileId};
+use super::kinds::{Brings, Moves, Shown, TileAction, TileId};
 use super::order::{Arrangement, Order};
 use super::shared_tile::HIDDEN_FOR_YOU;
+use super::tile_menu::MenuOf;
 use super::{Detail, Standing};
 use crate::keys;
 use crate::pop_out::Target;
@@ -46,6 +48,8 @@ pub(super) struct Arranging {
     /// Where a tile or its corner was pressed last.
     pressed: Point<Pixels>,
     drag: Option<Dragging>,
+    /// Whose share you stopped watching last, and since when that one is on.
+    left: Option<(UserId, OffsetDateTime)>,
     /// What a screen reader says of the last change.
     said: SharedString,
     /// How you arranged each room.
@@ -431,8 +435,13 @@ impl Shell {
                     if spot.is_some_and(|spot| spot.size.detail() == Detail::Sign) {
                         self.put_tile_back(out, cx)
                     }
-                } else if let Some((action, _)) = self.brings(id).and_then(|tile| tile.press()) {
-                    self.tile_does(id, action, window, cx)
+                } else if let Some(tile) = self.brings(id) {
+                    if self.asks_first(&tile) {
+                        let (of, at) = (MenuOf::tile(&tile), window.mouse_position());
+                        (self.tile_menu).button_clicked_at(of, at, Some(drag.start), window, cx)
+                    } else if let Some((action, _)) = tile.press() {
+                        self.tile_does(id, action, window, cx)
+                    }
                 }
             }
         }
@@ -509,6 +518,13 @@ impl Shell {
         };
         if let Some(action) = action {
             match (action, id) {
+                // Never opened: nothing on the tile may have said that others will see it.
+                (TileAction::Watch, TileId::Share(user))
+                    if self.asks_first(&tile) && !self.watched_just_now(user) =>
+                {
+                    self.tile_menu.keyed(MenuOf::tile(&tile), window, cx);
+                    cx.notify();
+                }
                 // Back where it was: on its tile, and the keys stay here.
                 (TileAction::Watch, TileId::Terminal(user)) => {
                     self.watch_terminal(user, cx);
@@ -520,6 +536,34 @@ impl Shell {
                 _ => SharedString::default(),
             };
         }
+    }
+
+    /// Whether `tile`, as it's drawn, has no room to say that your name will show.
+    fn asks_first(&self, tile: &Brings) -> bool {
+        let spot = self.stage_look.arranging.placed.spot(tile.id);
+        match spot {
+            Some(spot) => tile.asks_in_its_menu(spot.size),
+            None => tile.asks_for_your_name(),
+        }
+    }
+
+    /// Since when `user` shares the screen in your call, if they do.
+    fn shares_since(&self, user: UserId) -> Option<OffsetDateTime> {
+        let seats = self.client.voice_in(self.client.voice_here()?);
+        let seat = seats.into_iter().find(|seat| seat.user_id == user)?;
+        Some(seat.sharing?.since)
+    }
+
+    /// You stop watching `user`'s share.
+    pub(crate) fn leaves_share(&mut self, user: UserId) {
+        let since = self.shares_since(user);
+        self.stage_look.arranging.left = since.map(|since| (user, since));
+    }
+
+    /// The share `user` has on now is the one you stopped watching last.
+    fn watched_just_now(&self, user: UserId) -> bool {
+        let left = self.stage_look.arranging.left;
+        left.is_some_and(|(whose, since)| whose == user && self.shares_since(user) == Some(since))
     }
 
     /// The tile `id` changes places with the one that `way`.

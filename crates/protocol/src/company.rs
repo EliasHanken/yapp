@@ -22,9 +22,12 @@
 //!
 //! All of it ends with the seat: by leaving, moving, joining again, on another device, or when
 //! the connection is lost for good. Watching ends with that share, listening with that sound. A
-//! short break ends nothing here but a screen share, which its app says again. After a
+//! short break ends nothing here but a screen share, which its app says again. Whoever is
+//! away as a share they watch ends is listed for that person's next one too, which their app
+//! goes on to receive, until they're back. After a
 //! restart of the server a sound goes on ([`crate::http::ReclaimVoiceRequest::only_sound`]),
-//! and whoever still watches or listens says so again. A mute for everyone silences a sound at
+//! and whoever still watches or listens says so again: for as long as they may take to come
+//! back, that someone isn't listed says nothing. A mute for everyone silences a sound at
 //! the media server, and doesn't end it.
 //!
 //! An app without these can watch a share and not say so. Those in the call that have one are
@@ -47,7 +50,8 @@ pub struct VoiceCompanyDto {
     /// Those who share only sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<OnlySoundDto>,
-    /// Those whose app doesn't say what it watches: they may, unlisted.
+    /// Those whose app doesn't say what it watches: they may, unlisted. Also while its
+    /// connection is lost, for as long as their seat is held.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent: Vec<UserId>,
 }

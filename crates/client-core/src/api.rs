@@ -1143,6 +1143,17 @@ impl Api {
         self.send(Method::DELETE, &path).await
     }
 
+    /// You watch the screen `user` shares (`voice.company.v1`).
+    pub(crate) async fn watch_share(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/share/{user}/watch");
+        self.send(Method::PUT, &path).await
+    }
+
+    pub(crate) async fn unwatch_share(&self, user: UserId) -> Result<(), ApiError> {
+        let path = format!("/v1/voice/share/{user}/watch");
+        self.send(Method::DELETE, &path).await
+    }
+
     /// Your camera is on, in the call this device holds (`camera.v1`).
     pub(crate) async fn start_camera(&self) -> Result<(), ApiError> {
         self.send(Method::PUT, "/v1/voice/camera").await

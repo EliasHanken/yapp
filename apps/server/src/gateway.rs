@@ -325,6 +325,7 @@ async fn run(socket: &mut WebSocket, state: &AppState, seat: &mut Seat) -> Resul
                 )
                 .await
                 .map_err(|_| close::BAD_FRAME)?;
+                hub.knows_voice(conn);
                 let channel_id = hub.voice_seat_here(user, session.session_id);
                 send_frame(
                     socket,

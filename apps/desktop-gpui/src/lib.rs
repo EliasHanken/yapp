@@ -251,6 +251,7 @@ mod voice;
 mod voice_host;
 mod voice_message;
 mod watch_and_talk;
+mod watchers;
 mod watching;
 mod welcome;
 mod welcome_page;

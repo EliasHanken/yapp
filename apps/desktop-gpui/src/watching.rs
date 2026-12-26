@@ -25,9 +25,10 @@ use yapp_protocol::share::ShareKind;
 
 use crate::share_video::Fit;
 use crate::shell::Shell;
-use crate::stage::{TileAction, TileId};
+use crate::stage::{Detail, TileAction, TileId};
 use crate::theme::Theme;
 use crate::watch_and_talk::over_picture::{LARGE, OnLarge};
+use crate::watchers::render_beside;
 
 /// The most pixels your own share is drawn with on its tile, each way: a tile is for
 /// seeing that it goes out, and what. Enlarged, it's drawn at the size it has there.
@@ -279,6 +280,9 @@ impl Shell {
 
     /// Stop receiving `user`'s share, and let go of its last picture.
     pub(crate) fn close_share(&mut self, user: UserId, cx: &mut Context<Self>) {
+        if self.client.watched_shares().contains(&user) {
+            self.leaves_share(user);
+        }
         self.client.unwatch_share(user);
         if self.enlarged_share == Some(user) {
             self.enlarged_share = None;
@@ -403,10 +407,13 @@ impl Shell {
         let view = div()
             .id("enlarged-share")
             .debug_selector(|| "enlarged-share".into());
-        let view = match self.brings(TileId::Share(user)) {
-            Some(tile) => self.large_with_menu(view, &tile, cx),
+        let brings = self.brings(TileId::Share(user));
+        let view = match &brings {
+            Some(tile) => self.large_with_menu(view, tile, cx),
             None => view,
         };
+        let described = brings.as_ref().and_then(|tile| tile.described());
+        let watched_by = brings.and_then(|tile| tile.watched_by);
         let id = TileId::Share(user);
         let alone = self.picture_alone();
         let on_it = (!alone).then(|| {
@@ -426,12 +433,15 @@ impl Shell {
                 name: title.clone(),
                 // Not of your own: it is drawn at the size shown here.
                 size: (self.share_videos.size(user, cx)).filter(|_| !tile.yours),
+                watched_by: (watched_by.as_ref())
+                    .and_then(|by| render_beside(by, tile.yours, Detail::All, &t)),
                 buttons: sound.into_iter().chain(buttons).collect(),
                 ends,
             })
         });
         view.role(Role::Region)
             .aria_label(SharedString::from(title.clone()))
+            .when_some(described, |d, words| d.aria_description(words))
             .flex_1()
             .min_h_0()
             .flex()
