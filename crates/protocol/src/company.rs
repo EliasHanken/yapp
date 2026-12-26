@@ -30,6 +30,8 @@
 //! An app without these can watch a share and not say so. Those in the call that have one are
 //! listed too ([`VoiceCompanyDto::silent`]).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, UserId};
@@ -70,7 +72,7 @@ pub struct WatchedShareDto {
 }
 
 /// `user_id` shares the sound of a program, without a picture.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnlySoundDto {
     pub user_id: UserId,
     /// The program's name, as the sharer's app says it: untrusted, 1 to 60 characters on one
@@ -84,7 +86,7 @@ pub struct OnlySoundDto {
 }
 
 /// `PUT /v1/voice/only-sound`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OnlySoundRequest {
     /// As [`OnlySoundDto::from`]; one that isn't such a name is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,7 +95,7 @@ pub struct OnlySoundRequest {
 
 /// The sound you share, which went on while the server restarted
 /// ([`crate::http::ReclaimVoiceRequest::only_sound`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnlySoundGoingOn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -106,4 +108,45 @@ pub struct OnlySoundGoingOn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenRequest {
     pub user_id: UserId,
+}
+
+/// What someone listens to is theirs, so a program's name isn't written out for a log: only
+/// whether there is one.
+struct LeftOut<'a>(&'a Option<String>);
+
+impl fmt::Debug for LeftOut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.0 {
+            Some(_) => "<left out>",
+            None => "None",
+        })
+    }
+}
+
+impl fmt::Debug for OnlySoundDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnlySoundDto")
+            .field("user_id", &self.user_id)
+            .field("from", &LeftOut(&self.from))
+            .field("since", &self.since)
+            .field("listeners", &self.listeners)
+            .finish()
+    }
+}
+
+impl fmt::Debug for OnlySoundRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnlySoundRequest")
+            .field("from", &LeftOut(&self.from))
+            .finish()
+    }
+}
+
+impl fmt::Debug for OnlySoundGoingOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnlySoundGoingOn")
+            .field("from", &LeftOut(&self.from))
+            .field("since", &self.since)
+            .finish()
+    }
 }

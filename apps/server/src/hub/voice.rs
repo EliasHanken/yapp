@@ -40,7 +40,7 @@ use crate::authz::MediaRights;
 
 use super::asides::AsideTurns;
 use super::calls::CallEnded;
-use super::company::{Company, OnlySound};
+use super::company::{Company, CompanyRefused, OnlySound};
 use super::terminals::{Shared, Terminals};
 use super::{Conn, ConnId, Hub, Inner, PublishStats, deliver, encode};
 
@@ -55,6 +55,8 @@ pub(super) struct Seat {
     pub(super) self_deaf: bool,
     /// What the owning device shares, as it told us.
     sharing: Option<ShareDto>,
+    /// The turn ([`Hub::request_turn`]) in which it last did: one from before changes nothing.
+    share_turn: u64,
     /// The owning device's camera is on, as it told us.
     camera: bool,
     /// The terminal the owning device shares.
@@ -293,11 +295,6 @@ impl Seats {
         }
     }
 
-    /// The rooms somebody is in.
-    pub(super) fn channels(&self) -> HashSet<ChannelId> {
-        self.by_user.values().map(|s| s.channel).collect()
-    }
-
     /// Whether anyone is in `channel`.
     pub(super) fn anyone_in(&self, channel: ChannelId) -> bool {
         self.by_user.values().any(|s| s.channel == channel)
@@ -457,8 +454,8 @@ impl Inner {
     }
 
     /// Hold who watches a terminal or a screen, who is talked to aside, and who listens to
-    /// whom, to what is so now. To be
-    /// called after each change of a seat, a connection or a block, under the same lock.
+    /// whom, to what is so now. To be called after each change of a seat, a connection or a
+    /// block, under the same lock.
     pub(super) fn hold_company(&mut self, out: &mut Outbox) {
         self.hold_terminals(out);
         self.hold_asides(out);
@@ -572,7 +569,7 @@ impl Inner {
     /// A connection of `session` registered: if its seat was waiting out a drop, keep it.
     /// What it shared, its camera and whom it talked aside to went with the connection, as
     /// for a rejoin: an app that goes on with any of it says so again.
-    /// `aside_turn` is [`Hub::aside_turn`]'s now.
+    /// `aside_turn` is [`Hub::request_turn`]'s now.
     pub(super) fn voice_reconnected(
         &mut self,
         user: UserId,
@@ -642,16 +639,18 @@ impl Hub {
             allow(&inner)?;
             // Joining, even again from the same device, starts not sharing and with the
             // camera off: an app still sharing, or still showing it, says so again.
+            let since = self.request_turn();
             let seat = Seat {
                 channel,
                 session,
                 self_mute: arrival.self_mute,
                 self_deaf: arrival.self_deaf,
                 sharing: arrival.sharing,
+                share_turn: since,
                 camera: false,
                 terminal: None,
                 aside: None,
-                aside_turns: AsideTurns::since(self.aside_turn()),
+                aside_turns: AsideTurns::since(since),
                 // Joining again where they are: what they may send is as it was.
                 rights: held.filter(|s| s.channel == channel).and_then(|s| s.rights),
                 taken_back: (held.filter(|s| s.channel == channel)).is_some_and(|s| s.taken_back),
@@ -661,7 +660,7 @@ impl Hub {
             };
             inner.seats.by_user.insert(user, seat);
             inner.watch_nothing(user, &mut out);
-            (inner.seats.company).sits_down(user, channel, arrival.only_sound);
+            (inner.seats.company).sits_down(user, channel, since, arrival.only_sound);
             inner.hold_company(&mut out);
             if let Some(old) = previous.filter(|old| *old != channel) {
                 out.left(&mut inner, user, old);
@@ -821,13 +820,15 @@ impl Hub {
             if inner.seats.states_in(to).len() >= MAX_VOICE_PARTICIPANTS {
                 return Err(MoveRefused::Full);
             }
+            let since = self.request_turn();
             let mut seat = Seat {
                 channel: to,
                 sharing: None,
+                share_turn: since,
                 camera: false,
                 terminal: None,
                 aside: None,
-                aside_turns: AsideTurns::since(self.aside_turn()),
+                aside_turns: AsideTurns::since(since),
                 rights: Some((to_do.turn, to_do.rights)),
                 taken_back: false,
                 rtt_ms: None,
@@ -836,7 +837,7 @@ impl Hub {
             };
             seat.silence();
             inner.seats.by_user.insert(user, seat);
-            inner.seats.company.sits_down(user, to, None);
+            inner.seats.company.sits_down(user, to, since, None);
             if let Some(by) = to_do.by {
                 let moved = ServerFrame::VoiceMoved { by, from, to };
                 out.host(&inner, user, seat.session, &moved);
@@ -884,30 +885,42 @@ impl Hub {
     }
 
     /// `user`'s device `session` started sharing in `channel` at `now` (or switched to
-    /// another `kind`, keeping the time it started). False unless that device holds
-    /// their seat there and they may share.
+    /// another `kind`, keeping the time it started), as it asked in `turn`. Not there unless
+    /// that device holds their seat there and they may share.
     pub fn start_sharing(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         kind: Option<ShareKind>,
         now: OffsetDateTime,
-    ) -> bool {
-        self.change_seat(user, session, |_, seat| {
+    ) -> Result<(), CompanyRefused> {
+        let mut refused = CompanyRefused::NotThere;
+        let done = self.change_seat(user, session, |_, seat| {
             if seat.channel != channel || !seat.may(|r| r.share_screen) {
                 return false;
             }
+            if turn < seat.share_turn {
+                refused = CompanyRefused::Overtaken;
+                return false;
+            }
+            seat.share_turn = turn;
             let since = seat.sharing.map_or(now, |s| s.since);
             seat.sharing = Some(ShareDto { kind, since });
             true
-        })
+        });
+        done.then_some(()).ok_or(refused)
     }
 
-    /// `user`'s device `session` stopped sharing. Nothing happens unless it holds their
-    /// seat and shares.
-    pub fn stop_sharing(&self, user: UserId, session: SessionId) {
+    /// `user`'s device `session` stopped sharing, as it said in `turn`. Nothing happens unless
+    /// it holds their seat, nor to a share asked for later.
+    pub fn stop_sharing(&self, user: UserId, session: SessionId, turn: u64) {
         self.change_seat(user, session, |_, seat| {
+            if turn < seat.share_turn {
+                return false;
+            }
+            seat.share_turn = turn;
             seat.sharing = None;
             true
         });
