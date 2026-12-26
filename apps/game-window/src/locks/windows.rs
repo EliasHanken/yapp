@@ -356,10 +356,12 @@ impl Locks {
     }
 
     /// Asks in this window whether to wait for a page that doesn't answer or to close it, or
-    /// takes the question away.
+    /// takes the question away. Then it says how to leave the full screen, as somebody may have
+    /// filled it meanwhile.
     pub fn ask_busy(&self, asks: bool) {
         if asks != self.asks() {
-            self.put_up(asks.then_some(Says::Busy));
+            let fills = self.fills.get().then_some(Says::FullScreen);
+            self.put_up(if asks { Some(Says::Busy) } else { fills });
         }
     }
 

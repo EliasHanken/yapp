@@ -91,15 +91,22 @@ they start and every three hours. GitHub knows nothing of our server and holds n
 | A file at a release | The same as a branch, and it can be exchanged without a trace | |
 
 Whoever forged it could let games run in a web view that nobody attacked. The walls would still stand there, and nothing would be
-on that the app hasn't built in. Every run has to leave a result for each web view that counts. One that is missing, or a whole run
-that is, counts as not clean, for every version. If GitHub itself broke it off, we say so by hand with its number.
+on that the app hasn't built in.
+
+**Every run is accounted for.** GitHub numbers the runs of a workflow one by one, and our server goes through them without a gap:
+each number is another kind of run, or it has been read with a result for every web view that counts. Whatever isn't, because it's
+gone, was broken off, can't be read or doesn't end within twelve hours, counts as not clean, for every version. While more
+is waiting than can be read, no walls hold. If GitHub itself broke a run off, or the trial made a mistake, we leave that run
+out by hand with its number, after reading its log: that leaves out its bad results too.
+
 If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
 of its own for the last word it heard, so in the worst case it takes two weeks.
 
 **Off by hand wins.** One command on our server turns games off for a system, whatever the runs say
 (`deployment/hetzner/README.md`, "Routine"). The list it writes belongs to root, and the program that counts can't change it. If
 it can't be read, everything is off. A Mac's web view comes with the system and isn't counted, so there games are on until
-a word says "off", and stay off until another word says otherwise.
+a word says "off", and stay off until another word says otherwise. The app keeps the word in a file and reads it before it offers
+a game. If that file is lost or can't be written, a Mac that starts again without reaching us has games until it does.
 
 **A change to a wall** raises `WALLS` in `crates/web-game/src/held.rs`. A test knows the walls' files and fails when they
 change without anybody having thought of it.

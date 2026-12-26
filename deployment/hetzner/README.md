@@ -411,9 +411,11 @@ database. The team's data must go in **before** that, while the database is stil
   Without it, Windows follows the runs by itself: every hour
   `yapp-games-word.timer` asks GitHub how they went. `… games-word.py show` prints the
   word, and `journalctl -u yapp-games-word` says why something didn't come. A run that lacks a result counts as not
-  clean too, and the journal names it. If one failed through a mistake of its own, now mended, or GitHub broke it off,
-  `… games-word.py explained <number>` leaves it out, with the number from the journal or from the run's address;
-  write in ADR-0021's plan why. A server set up before this gets its place once: `sudo
+  clean too, and the journal names it. **Read the run's log on GitHub first.** Only if it failed through a mistake of the
+  trial's own, now mended, or GitHub broke it off: `… games-word.py explained <number>`, with the number from the journal
+  or from the run's address. That leaves out all of the run, what went wrong in it too, so write in ADR-0021's plan why.
+  "More runs than can be read" in the journal, time after time: find out who starts them; removing
+  `/var/lib/yapp-games/results.json` then counts anew from nothing. A server set up before this gets its place once: `sudo
   /opt/yapp/current/deployment/hetzner/box/setup-games.sh`, and the Caddyfile (next point).
 - **The Caddyfile** isn't part of a deploy. When a release changes it: `sudo
   /opt/yapp/current/deployment/hetzner/box/set-names.sh site.conf`, with the `site.conf`

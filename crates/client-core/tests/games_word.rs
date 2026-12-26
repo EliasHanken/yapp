@@ -101,6 +101,16 @@ async fn an_answer_that_is_no_word_leaves_only_what_is_off() {
 }
 
 #[tokio::test]
+async fn off_is_known_before_anything_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("games-word.json");
+    assert_eq!(GamesWord::kept(&file), None);
+    let off = says(&word(r#""macos""#));
+    assert!(open(&off, &dir).await.unwrap().ask().await);
+    assert!(GamesWord::kept(&file).unwrap().is_off(System::Macos));
+}
+
+#[tokio::test]
 async fn a_word_is_kept_whole_or_not_at_all() {
     let dir = tempfile::tempdir().unwrap();
     let on = says(&word(""));

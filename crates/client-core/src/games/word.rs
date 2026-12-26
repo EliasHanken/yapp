@@ -2,7 +2,7 @@
 //! last word is kept for when it can't be reached. As with updates, asking says nothing about
 //! who asks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -27,9 +27,13 @@ pub struct GamesWord {
 impl GamesWord {
     pub async fn open(host: UpdateCheckConfig, file: PathBuf) -> Result<GamesWord, ClientError> {
         let host = UpdateCheck::new(host)?;
-        let kept = tokio::fs::read(&file).await.ok();
-        let word = kept.and_then(|kept| Word::read(&kept));
+        let word = GamesWord::kept(&file);
         Ok(GamesWord { host, file, word })
+    }
+
+    /// The word in `file`, for before anybody is asked. It's one small file, so it's read at once.
+    pub fn kept(file: &Path) -> Option<Word> {
+        Word::read(&std::fs::read(file).ok()?)
     }
 
     /// What was heard last.

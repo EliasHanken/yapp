@@ -136,14 +136,16 @@ pub(crate) fn install(rt: &crate::job::Jobs, data_dir: PathBuf, cx: &mut App) {
         data_dir: data_dir.clone(),
         web_views: Vec::new(),
     };
-    heard(system, &window, None, cx);
+    let file = data_dir.join("games-word.json");
+    // What's off is off from the first moment, not only once somebody has answered.
+    heard(system, &window, GamesWord::kept(&file).as_ref(), cx);
     let Some(Ok((source, keys))) = this_build_source() else {
         return;
     };
     let host = crate::updates::asking(source, keys);
     let (say, mut words) = watch::channel(None);
     rt.spawn(async move {
-        match GamesWord::open(host, data_dir.join("games-word.json")).await {
+        match GamesWord::open(host, file).await {
             Ok(word) => word.follow(say).await,
             Err(e) => log::warn!("can't ask where games may be played: {e}"),
         }
