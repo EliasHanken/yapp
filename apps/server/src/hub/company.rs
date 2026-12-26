@@ -5,7 +5,7 @@
 //! listed for what is over, and the devices in the call hear of it in the order it was
 //! decided. Those outside the call hear nothing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use time::OffsetDateTime;
 use yapp_domain::{ChannelId, ProgramName, SessionId, UserId};
@@ -32,6 +32,9 @@ pub(super) struct Company {
     sounds: BTreeMap<UserId, (ChannelId, OnlySound)>,
     /// Whose sound each one listens to, and since when that has been on.
     listening: BTreeMap<UserId, (UserId, OffsetDateTime)>,
+    /// Those in a call whose app doesn't say what it watches, as of its last connection:
+    /// while that is lost it may receive a picture all the same.
+    silent: BTreeSet<UserId>,
     /// The order of what each one asked for since they sat down.
     turns: HashMap<UserId, Turns>,
     /// What each call was last told, where that was anything.
@@ -127,6 +130,7 @@ impl Inner {
         let mut company = std::mem::take(&mut self.seats.company);
         let seats = &self.seats.by_user;
         company.turns.retain(|user, _| seats.contains_key(user));
+        self.note_who_is_silent(&mut company);
         if !company.is_empty() {
             self.keep_what_is_so(&mut company);
         }
@@ -145,6 +149,22 @@ impl Inner {
             }
         }
         self.seats.company = company;
+    }
+
+    /// Whose app doesn't say what it watches. One without a connection stays as it was.
+    fn note_who_is_silent(&self, company: &mut Company) {
+        let seats = &self.seats.by_user;
+        company.silent.retain(|user| seats.contains_key(user));
+        for (user, seat) in seats {
+            let mut conns = self.conns_of(*user, seat.session, |_| true).peekable();
+            if conns.peek().is_none() {
+                continue;
+            }
+            match conns.any(|(_, conn)| conn.company) {
+                true => company.silent.remove(user),
+                false => company.silent.insert(*user),
+            };
+        }
     }
 
     fn keep_what_is_so(&self, company: &mut Company) {
@@ -179,16 +199,13 @@ impl Inner {
             }
             let call = calls.entry(channel).or_insert_with(|| Call::none(channel));
             call.devices.push((*user, seat.session));
-            // Someone whose connection breaks for a moment isn't it.
-            let mut conns = self.conns_of(*user, seat.session, |_| true).peekable();
-            if conns.peek().is_some() && !conns.any(|(_, c)| c.company) {
+        }
+        let of = |user: &UserId| self.seats.channel_of(*user);
+        for user in &company.silent {
+            if let Some(call) = of(user).and_then(|channel| calls.get_mut(&channel)) {
                 call.now.silent.push(*user);
             }
         }
-        for call in calls.values_mut() {
-            call.now.silent.sort();
-        }
-        let of = |user: &UserId| self.seats.channel_of(*user);
         for (sharer, watcher) in company.watching.keys() {
             let Some(call) = of(sharer).and_then(|channel| calls.get_mut(&channel)) else {
                 continue;

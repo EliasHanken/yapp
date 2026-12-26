@@ -400,6 +400,42 @@ async fn an_app_that_doesnt_say_what_it_watches_is_named(pool: PgPool) {
     call.alice.hears(room, "nobody is silent", nobody).await;
 }
 
+/// Without its connection such an app may receive a picture all the same, for as long as its
+/// person's seat is held: so it stays named, also to whoever comes in meanwhile.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_app_that_cant_say_stays_named_while_its_connection_is_lost(pool: PgPool) {
+    let mut call = Call::start(pool).await;
+    let (mira, room) = (call.mira.id, call.room);
+    call.mira.ws = call.c.gateway_with(&call.mira.token, OLD_APP).await;
+    call.c.sit(&call.mira.token, room).await;
+    let named = |c: &VoiceCompanyDto| c.silent == [mira];
+    call.alice.hears(room, "hers can't say", named).await;
+
+    let hub = call.c.srv.state().hub.clone();
+    let connected = hub.connection_count();
+    call.mira.ws.close(None).await.unwrap();
+    let gone = async {
+        while hub.connection_count() == connected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gone)
+        .await
+        .expect("her connection ended");
+    assert!(call.c.seat(room, mira).is_some(), "her seat is held");
+    assert_eq!(call.now().silent, [mira]);
+    hears_nothing(&mut call.alice.ws, "nothing changed").await;
+    call.kim.ws = call.c.gateway_with(&call.kim.token, APP).await;
+    call.kim.hears(room, "that hers can't say", named).await;
+
+    // Out of the call, she's off the list; back in with a newer app, she stays off it.
+    call.leaves(&call.mira).await;
+    assert!(call.now().silent.is_empty());
+    call.mira.ws = call.c.gateway_with(&call.mira.token, APP).await;
+    call.c.sit(&call.mira.token, room).await;
+    assert!(call.now().silent.is_empty());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_sound_is_shared_and_listened_to_one_at_a_time(pool: PgPool) {
     let mut call = Call::start(pool).await;
