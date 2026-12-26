@@ -56,6 +56,7 @@ This is what's on `main`. Some of it is newer than the latest download:
   On a Mac, a tile of it can float over your other apps.
   Put the tiles where you want them, or make one large with the others in a strip beside it.
   What someone shares gets quieter while people talk.
+  Everyone in the call sees who watches a screen.
 - **Panels:** live pages beside a channel's chat, kept by a bot: lists, scores, charts, and logs
   you can watch as they're written. You can make your own with the AI you use, and run it from
   your computer.
