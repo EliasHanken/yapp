@@ -32,7 +32,9 @@ addEventListener('keydown', (e) => {
 document.addEventListener('pointerlockchange', () => { locked = +!!document.pointerLockElement; lock.textContent = locked ? 'kept' : 'free'; });
 function draw() {
   const scale = devicePixelRatio, w = Math.round(innerWidth * scale), h = Math.round(innerHeight * scale);
-  if (c.width != w || c.height != h) { c.width = w; c.height = h; c.style.width = w / scale + 'px'; c.style.height = h / scale + 'px'; }
+  if (c.width != w || c.height != h) { c.width = w; c.height = h; }
+  // By itself: at another scale the same pixels are another size to the page.
+  c.style.width = w / scale + 'px'; c.style.height = h / scale + 'px';
   rows[FRAME]++; rows[SCALE] = Math.round(scale * 100);
   rows[FLAGS] = document.hasFocus() | document.hidden << 1 | locked << 2 | refused << 3 | right << 4;
   g.fillStyle = '#20242c'; g.fillRect(0, 0, w, h);

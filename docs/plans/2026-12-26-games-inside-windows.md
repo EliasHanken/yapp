@@ -61,6 +61,18 @@ pointer, a list, and its program ending.
 | Our menu over the game, and a click on it ours alone; Esc gives the keys back | One window of WebView2's counted as visible. Whether anybody could see it wasn't asked |
 | Another size after 106 ms; put away it draws nothing; full screen; its own window with the page as it was | The pointer kept, and the last picture after its program ended: asked when the picture was gone already, so the answers mean nothing |
 
+**The second run** (the same Windows and WebView2) told what was open:
+
+- **125 and 150 %: the trial's own page was wrong, not the way.** It set its canvas to a new size only when the number of
+  pixels changed. At another scale that stays the same, so the browser stretched the canvas (720 points wide where 576
+  were right, by the page's own word). It's mended, and sharpness at both is still to be seen in the next run.
+- **Its own window and back inside holds** the way we'd build it, with the game's own separate window. The first trial's way, where the
+  page moves into the other window, stays black afterwards. We don't take that one.
+- **The one window that counted as visible** lies far off the screen, 32,000 points to the left.
+- **When its program is killed the picture goes too.** The app goes on with an empty place, so it has to put something there.
+- **Keeping the pointer isn't known.** The page asked, and neither got it nor was refused, inside and in its own window alike. That's for a
+  laptop, where somebody plays.
+
 **GitHub's machine can't show** how fast it is with a graphics card, two cards in one laptop, a screen faster than 60, two
 screens of other sharpness, a trackpad, how it feels, or Windows 10. It runs without a card and is a server.
 So the same file goes to somebody's laptop: start it, hands off for a minute, then play with it. It writes the
