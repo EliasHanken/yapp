@@ -15,8 +15,7 @@ use webview2_com::{
     LaunchingExternalUriSchemeEventHandler, ProcessFailedEventHandler,
     ScreenCaptureStartingEventHandler,
 };
-use windows::Win32::Foundation::CloseHandle;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, HWND};
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX,
@@ -27,8 +26,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GA_ROOT, GetAncestor, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
-    PeekMessageW, QS_ALLINPUT, TranslateMessage,
+    DispatchMessageW, GA_ROOT, GWL_STYLE, GetAncestor, GetWindowLongPtrW, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+    TranslateMessage, WS_CLIPSIBLINGS,
 };
 #[cfg(feature = "trial")]
 use windows::Win32::{
@@ -239,6 +240,7 @@ impl Locks {
     fn lock(&self, window: &TellWindow) -> windows_core::Result<()> {
         // Without this list nothing would count the game's memory.
         self.list(|_| true)?;
+        self.keep_under_the_bar()?;
         let web = self.view.webview();
         let mut token = 0;
         // Safety: COM calls on the thread that made the web view.
@@ -298,6 +300,27 @@ impl Locks {
             )?;
         }
         Ok(())
+    }
+
+    /// The page draws nothing where our bar lies. Windows lets a window draw over one that lies
+    /// above it in the same frame, unless it's told not to, and wry's isn't told.
+    fn keep_under_the_bar(&self) -> windows_core::Result<()> {
+        let mut around = HWND::default();
+        let clips = WS_CLIPSIBLINGS.0 as isize;
+        // Safety: a COM call and a window of ours, on the thread that made both.
+        unsafe {
+            self.view.controller().ParentWindow(&mut around)?;
+            let style = GetWindowLongPtrW(around, GWL_STYLE);
+            SetWindowLongPtrW(around, GWL_STYLE, style | clips);
+            // The new style counts from here on.
+            let nothing_else =
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(around, None, 0, 0, 0, 0, nothing_else)?;
+            match GetWindowLongPtrW(around, GWL_STYLE) & clips {
+                0 => Err(E_FAIL.into()),
+                _ => Ok(()),
+            }
+        }
     }
 
     /// The web view that runs, and not only the one that is installed.

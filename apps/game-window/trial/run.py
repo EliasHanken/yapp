@@ -246,8 +246,12 @@ class Trial:
                     # itself can be silent before the window has said so.
                     window.wait("opened")
                     window.run("silent(600000)")
+                elif isinstance(page, str):
+                    # The time a slow computer takes to open a page isn't the page's to fill it.
+                    self.soon(lambda: window.wait("opened", 0) or window.wait("ended", 0), 20)
                 end_, opened = ended(window), window.wait("opened", 0)
-            self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, window.lines))
+                title = None if end_ or page == "silent" else window.run("document.title", 3)
+            self.check(f"{what}: {end}", end_ in end.split(" or ") and bool(opened) == isinstance(page, str), (end_, opened, title, window.lines))
         for what, go in [("leave", lambda w: w.tell("leave")), ("the app goes away", lambda w: w.process.stdin.close())]:
             with self.window((package, digest)) as window:
                 window.wait("opened")
@@ -824,19 +828,31 @@ class Trial:
         def has(window, wanted):
             return self.soon(lambda: window.ask("screen") is wanted)
 
+        looks = []
+
+        # `question` and `is_seen` ask Windows whose window is there. What's drawn, only this sees.
         def seen(window):
+            looks.clear()
+
             def look():
-                bar = window.bar()
-                # Its own colour at both ends, and letters on it.
-                return bar and all(at == bar[0] for at in bar[2]) and bar[0] in bar[1] and len(set(bar[1])) > 1
+                looks.append(window.bar())
+                if not looks[-1]:
+                    return False
+                own, letters, ends = looks[-1]
+                # Its own colour at both ends, and letters on it. Else the page lies over it.
+                return ends and all(at == own for at in ends) and own in letters and len(set(letters)) > 1
             return self.soon(look)
+
+        def different():
+            """What was seen instead: a bar that goes by itself is gone by the time it's told."""
+            return [look for n, look in enumerate(looks) if look not in looks[:n]][:4]
 
         with self.window("plain", TRIAL_QUIET="false") as window:
             window.wait("opened")
             self.check("no bar over a page that answers", not window.bar(), window.bar())
             strike(f11)
             self.check("F11 fills the screen", has(window, True), window.lines)
-            self.check("and the bar says how to leave", seen(window), window.bar())
+            self.check("and the bar says how to leave", seen(window), different())
             self.check("the bar goes by itself", self.soon(lambda: not window.bar(), 8), window.bar())
             strike(escape)
             self.check("Esc leaves it", has(window, False), window.lines)
@@ -851,7 +867,7 @@ class Trial:
             time.sleep(1)
             strike(escape)
             self.check("Esc leaves the full screen of a page that hangs", has(window, False), window.lines)
-            self.check("then the question is there, to be read", window.wait("busy", 12) and seen(window), (window.bar(), window.lines))
+            self.check("then the question is there, to be read", window.wait("busy", 12) and seen(window), (different(), window.lines))
             strike(f11)
             self.check("F11 works while it has the keys", has(window, True), window.lines)
             strike(escape)
@@ -906,6 +922,12 @@ class Trial:
             window.page(keys=True)
             names = window.value("JSON.stringify(Object.keys(rows))")
             came = {}
+            # Not the tooltip: it waits for the real pointer.
+            opens = ("select", "date", "colour", "datalist", "bubble")
+
+            def windows(since):
+                return [what for what in window.all("refused")[since:] if what.startswith("window")]
+
             for row, name in enumerate(names):
                 before = len(window.all("refused"))
                 at = {"x": 186, "y": row * 24 + 10}
@@ -918,14 +940,16 @@ class Trial:
                     time.sleep(0.3)
                 if name == "tooltip":
                     time.sleep(2.5)
+                if name in opens:
+                    # A slow one would be noted under the next name.
+                    self.soon(lambda: windows(before))
                 came[name] = sorted(set(window.all("refused")[before:]))
             print("      what was refused:", {name: what for name, what in came.items() if what})
             opened = window.all("window-opened")
             self.check("nothing of the system's opened outside the place", not opened and window.run("'here'") == "here", opened or window.lines[-5:])
             pressed = window.value("JSON.stringify([...pressed])")
             self.check("and all of them were pressed", pressed == list(range(len(names))), pressed)
-            silent = [name for name in ("select", "date", "colour", "datalist", "bubble") if not any(w.startswith("window") for w in came[name])]
-            # Not the tooltip: it waits for the real pointer.
+            silent = [name for name in opens if not any(w.startswith("window") for w in came[name])]
             self.check("each of them wanted to open one", not silent, silent)
         # What was refused must not come with the window either, as it's shown again or goes out.
         with self.window("popups", inside={"width": 480, "height": 480, "scale": 2}) as window:

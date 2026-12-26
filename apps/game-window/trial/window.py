@@ -187,7 +187,7 @@ class GameWindow:
 
     def bar(self):
         """Our bar over the page as it is on the screen: its own colour, those along the first
-        letters and those at both ends. None if there is no bar to be seen."""
+        letters and those at both ends, as far as they're on the screen. None if there is no bar to be seen."""
         import ctypes
         from ctypes import wintypes
 
@@ -219,6 +219,7 @@ class GameWindow:
         try:
             letters = [gdi.GetPixel(screen, at.left + x, middle) for x in range(16, 136, 2)]
             ends = [gdi.GetPixel(screen, x, middle) for x in (at.left + 4, at.right - 4)]
+            ends = [end for end in ends if end != 0xFFFFFFFF]
         finally:
             user.ReleaseDC(None, screen)
         return user.GetSysColor(15), letters, ends

@@ -5,7 +5,8 @@
 //! opens and once a second after: past [`MOST_ON_DISK`] or [`MOST_FILES`] the game is ended. A
 //! page can write for up to a second more than that.
 
-use std::fs;
+use std::fs::{self, DirEntry, Metadata};
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -36,7 +37,7 @@ impl Folder {
             for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
                 files += 1;
                 // Of the entry itself: a link isn't followed.
-                match entry.metadata() {
+                match size_now(&entry) {
                     Ok(it) if !it.is_dir() => size += it.len(),
                     Ok(_) if !self.besides.iter().any(|name| entry.file_name() == *name) => {
                         left.push(entry.path());
@@ -67,6 +68,12 @@ impl Folder {
     }
 }
 
+/// Of the file itself where that's possible: for one that somebody still writes, a folder on
+/// Windows goes on saying what it was before.
+fn size_now(entry: &DirEntry) -> io::Result<Metadata> {
+    fs::symlink_metadata(entry.path()).or_else(|_| entry.metadata())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -95,6 +102,19 @@ mod tests {
         folder.watch(22, move |why| tell.send(why).unwrap());
         assert_eq!(told.recv_timeout(EVERY * 10).unwrap(), "over 0 MB");
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_file_somebody_still_writes_counts_as_it_is_now() {
+        use std::io::Write as _;
+
+        let folder = folder("open");
+        fs::create_dir_all(&folder.path).unwrap();
+        let mut file = fs::File::create(folder.path.join("a")).unwrap();
+        file.write_all(&[0; 100]).unwrap();
+        assert_eq!(folder.full(99).unwrap(), "over 0 MB");
+        drop(file);
+        fs::remove_dir_all(&folder.path).unwrap();
     }
 
     #[test]

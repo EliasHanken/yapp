@@ -96,7 +96,8 @@ on that the app hasn't built in.
 **Every run is accounted for.** GitHub numbers the runs of a workflow one by one, and our server goes through them without a gap:
 each number is another kind of run, or it has been read with a result for every web view that counts. Whatever isn't, because it's
 gone, was broken off, can't be read or doesn't end within twelve hours, counts as not clean, for every version. While more
-is waiting than can be read, no walls hold. If GitHub itself broke a run off, or the trial made a mistake, we leave that run
+is waiting than can be read, no walls hold. A newest run that is gone shows with the next one; whoever also turns the
+workflow off leaves no next one, and then the seven days above are the limit. If GitHub itself broke a run off, or the trial made a mistake, we leave that run
 out by hand with its number, after reading its log: that leaves out its bad results too.
 
 If GitHub stops the clock or our server can't reach it, no walls hold after seven days without a run. The app adds seven days
