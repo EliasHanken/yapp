@@ -13,7 +13,9 @@ use gpui::{
     deferred, div, prelude::FluentBuilder as _, px,
 };
 use yapp_domain::UserId;
+use yapp_protocol::http::UserDto;
 
+use crate::calls::person_name;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
 use crate::stage::{Detail, TileSize};
@@ -27,6 +29,8 @@ pub(crate) const SHOWS_SHORT: &str = "Others see that you watch";
 
 /// How you're named among those who watch.
 const YOU: &str = "You";
+/// Said where nobody watches. Nobody else goes by this or by [`YOU`] here ([`name_of`]).
+const NOBODY: &str = "Nobody";
 
 /// How far above the tile's lower edge the names are: over its label.
 const OVER_THE_LABEL: f32 = 32.0;
@@ -87,7 +91,7 @@ impl Watchers {
         };
         let all: Vec<String> = [known, not_yet, too_old].into_iter().flatten().collect();
         match all.is_empty() {
-            true => format!("Nobody's watching{what} yet."),
+            true => format!("{NOBODY}'s watching{what} yet."),
             false => all.join(" "),
         }
     }
@@ -121,7 +125,7 @@ impl Watchers {
             (Detail::Label, names) => names.len().to_string(),
             (Detail::All, []) if self.coming_back => "Not known yet".to_owned(),
             (Detail::All, []) if self.may_be_more() => "Not known for all".to_owned(),
-            (Detail::All, []) => "Nobody's watching".to_owned(),
+            (Detail::All, []) => format!("{NOBODY}'s watching"),
             (Detail::All, [one, two, more @ ..]) if !more.is_empty() => {
                 self.at_least(format!("{one}, {two} and {} more", more.len()))
             }
@@ -139,7 +143,27 @@ fn listed(names: &[String]) -> String {
     }
 }
 
+/// What `user` is called among those who watch: by their username if their name is one of
+/// the words said here of nobody and of you, which would make a false sentence of it.
+fn name_of(user: Option<&UserDto>) -> String {
+    let name = person_name(user);
+    let lower = name.to_lowercase();
+    let taken = [NOBODY, YOU]
+        .iter()
+        .any(|word| word.to_lowercase() == lower);
+    match user.filter(|_| taken) {
+        // With its sign, as it may be the same word.
+        Some(user) => format!("@{}", user.username),
+        None => name,
+    }
+}
+
 impl Shell {
+    /// What `user` is called where it says who watches.
+    pub(crate) fn name_of_watcher(&self, user: UserId) -> String {
+        name_of(self.client.known_user(user).as_ref())
+    }
+
     /// Who watches `user`'s screen; `None` where that isn't known.
     pub(crate) fn share_watched_by(&self, user: UserId) -> Option<Watchers> {
         let me = self.client.user_id();
@@ -147,7 +171,7 @@ impl Shell {
         watchers.sort_by_key(|watcher| *watcher != me);
         let name = |watcher: &UserId| match *watcher == me {
             true => YOU.to_owned(),
-            false => self.name_in_call(*watcher),
+            false => self.name_of_watcher(*watcher),
         };
         let cant_say = self.client.cant_say_they_watch().into_iter();
         Some(Watchers {
@@ -155,7 +179,7 @@ impl Shell {
             // They don't watch their own.
             cant_say: cant_say
                 .filter(|other| *other != user)
-                .map(|other| self.name_in_call(other))
+                .map(|other| self.name_of_watcher(other))
                 .collect(),
             coming_back: self.client.watchers_coming_back(),
         })

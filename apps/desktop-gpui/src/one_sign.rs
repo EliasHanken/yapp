@@ -285,7 +285,7 @@ impl Shell {
             picker_closes: support.picker_closes,
             watched_by: self.share_watched_by(self.client.user_id()),
         };
-        let watched_by = watchers.iter().map(|u| self.name_in_call(*u)).collect();
+        let watched_by = watchers.iter().map(|u| self.name_of_watcher(*u)).collect();
         sign(
             &screen,
             &terminal,

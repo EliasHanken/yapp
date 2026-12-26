@@ -5,7 +5,7 @@ use gpui::{Modifiers, Pixels, Size, TestAppContext, point, px};
 use yapp_client_core::call::{PretendCall, ScreenShare, ShareTarget, YourCamera};
 use yapp_domain::{ChannelId, UserId};
 use yapp_protocol::company::{VoiceCompanyDto, WatchedShareDto};
-use yapp_protocol::http::VoiceStateDto;
+use yapp_protocol::http::{UserDto, VoiceStateDto};
 use yapp_protocol::share::{ShareDto, ShareKind};
 
 use crate::a11y_tree::tree;
@@ -148,7 +148,8 @@ impl Call<'_> {
         tree(self.o.cx).labelled(label).description.clone()
     }
 
-    fn hovered(&mut self, what: &'static str) -> bool {
+    /// Whether `words`, and nothing else, come up while the pointer rests on `what`.
+    fn hovered(&mut self, what: &'static str, words: &str) -> bool {
         let at = self.o.cx.debug_bounds(what).expect("drawn").center();
         for x in [1.0, 0.0] {
             let to = at + point(px(x), px(0.0));
@@ -158,7 +159,33 @@ impl Call<'_> {
         let rests = std::time::Duration::from_millis(600);
         self.o.cx.executor().advance_clock(rests);
         self.o.cx.run_until_parked();
-        self.o.cx.debug_bounds("tooltip").is_some()
+        let hint: &'static str = format!("tooltip: {words}").leak();
+        self.o.cx.debug_bounds(hint).is_some()
+    }
+
+    /// Whether you have the first of the others' share open.
+    fn watching(&mut self) -> bool {
+        let a = self.others[0];
+        self.o
+            .shell(|s, _, _| s.client.watched_shares().contains(&a))
+    }
+
+    /// The names in the call, of people with these (username, display name).
+    fn called(&mut self, names: [(&str, &str); 2]) {
+        let mut people = Vec::new();
+        for (id, (username, display_name)) in self.others.into_iter().zip(names) {
+            people.push(UserDto {
+                id,
+                username: username.to_owned(),
+                display_name: display_name.to_owned(),
+                ..person("")
+            });
+        }
+        let known = self.o.shell(|s, _, _| s.client.clone());
+        self.o
+            .rt
+            .block_on(known.pretend_people(people))
+            .expect("kept");
     }
 }
 
@@ -173,7 +200,11 @@ fn your_own_share_says_who_watches(cx: &mut TestAppContext) {
     let [a, b] = call.others;
     call.watched(&[a], &[]);
     assert_eq!(described(&mut call), format!("{ada} is watching."));
-    assert!(call.hovered("watched-by"), "and by name under the pointer");
+    let by_name = format!("{ada} is watching.");
+    assert!(
+        call.hovered("watched-by", &by_name),
+        "and by name under the pointer"
+    );
     call.watched(&[a, b], &[]);
     assert_eq!(
         described(&mut call),
@@ -195,12 +226,10 @@ fn you_read_that_your_name_shows_before_you_watch(cx: &mut TestAppContext) {
     let [a, b] = call.others;
     call.watched(&[b], &[]);
     let watch = format!("{ada}'s screen, watch");
-    assert_eq!(
-        call.described(&watch).expect("said"),
-        format!("Everyone in the call sees that you watch. {bo} is watching.")
-    );
+    let says = format!("Everyone in the call sees that you watch. {bo} is watching.");
+    assert_eq!(call.described(&watch).expect("said"), says);
     assert!(call.o.cx.debug_bounds("your-name-shows").is_some(), "seen");
-    assert!(call.hovered("share-tile"), "and under the pointer");
+    assert!(call.hovered("share-tile", &says), "and under the pointer");
     // Too small for its buttons, as with a few more in the call.
     let small = call.shrunk(|tile| tile.width < px(205.0));
     assert!(small.width > px(165.0), "{small:?}");
@@ -396,6 +425,87 @@ fn a_tiles_menu_says_who_watches(cx: &mut TestAppContext) {
     call.o.cx.simulate_keystrokes("shift-f10");
     call.o.cx.run_until_parked();
     assert!(call.says(&format!("You and {bo} are watching.")));
+}
+
+/// A tile with no room to say that your name will show doesn't open the share unread: a press
+/// opens its menu, which says so and has Watch.
+#[gpui::test]
+fn a_press_on_a_tile_too_small_to_say_it_opens_the_menu_that_does(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let ada = call.names[0].clone();
+    let note = "Everyone in the call sees that you watch. Nobody's watching yet.";
+    call.shrunk(|tile| tile.width < px(160.0) || tile.height < px(84.0));
+    assert!(call.o.cx.debug_bounds("your-name-shows").is_none());
+    let pressed = |call: &mut Call<'_>| {
+        let at = call.o.cx.debug_bounds("share-tile").expect("a tile");
+        call.o.cx.simulate_click(at.center(), Modifiers::none());
+        call.o.cx.run_until_parked();
+    };
+    pressed(&mut call);
+    assert!(!call.watching() && call.says(note));
+    // Pressed again it goes, as any menu.
+    pressed(&mut call);
+    assert!(!call.watching() && !call.says(note));
+
+    // By keyboard too, and a screen reader says what a press does.
+    call.o.tab_to(&format!("{ada}'s screen, open its menu"));
+    call.o.press("enter");
+    assert!(!call.watching() && call.says(note));
+    call.o.press("down");
+    call.o.press("enter");
+    assert!(call.watching(), "Watch comes first in it");
+}
+
+/// Where it's written on the tile, or nobody will see it, one press is enough.
+#[gpui::test]
+fn a_press_opens_a_share_where_theres_nothing_more_to_say(cx: &mut TestAppContext) {
+    let mut call = call(cx, false);
+    let a = call.others[0];
+    let press = |call: &mut Call<'_>| {
+        let at = call.o.cx.debug_bounds("share-tile").expect("a tile");
+        call.o.cx.simulate_click(at.center(), Modifiers::none());
+        call.o.cx.run_until_parked();
+    };
+    assert!(call.o.cx.debug_bounds("your-name-shows").is_some());
+    press(&mut call);
+    assert!(call.watching());
+
+    call.o.shell(|s, _, cx| {
+        s.client.unwatch_share(a);
+        s.client.pretend_server_says_who_watches(false);
+        cx.notify();
+    });
+    call.shrunk(|tile| tile.width < px(90.0));
+    press(&mut call);
+    assert!(call.watching(), "a server from before this");
+}
+
+/// A name that is one of the words said here would make a false sentence of it.
+#[gpui::test]
+fn someone_called_nobody_or_you_goes_by_their_username(cx: &mut TestAppContext) {
+    let mut call = call(cx, true);
+    let [a, b] = call.others;
+    call.called([("ada", "Nobody"), ("bo", " YOU ")]);
+    call.watched(&[a], &[]);
+    assert_eq!(call.line().as_deref(), Some("@ada is watching."));
+    call.watched(&[b], &[a]);
+    assert_eq!(
+        call.line().as_deref(),
+        Some("At least @bo is watching. @ada's app is too old to say if they watch.")
+    );
+    // Theirs may be one of the words as well.
+    call.called([("nobody", "nobody"), ("you", "")]);
+    call.watched(&[a, b], &[]);
+    assert_eq!(
+        call.line().as_deref(),
+        Some("@nobody and @you are watching.")
+    );
+    call.called([("ada", "Nobody Special"), ("bo", "Youna")]);
+    call.watched(&[a, b], &[]);
+    assert_eq!(
+        call.line().as_deref(),
+        Some("Nobody Special and Youna are watching.")
+    );
 }
 
 /// Whole, and however small the tile is: before you open it that's where it says that your

@@ -4,7 +4,7 @@
 //! `kinds.rs`. A face and a camera have their person's menu, with their tile's rows first.
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
+    AnyElement, ClickEvent, Context, Div, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Stateful, Styled as _, Window, div, px,
 };
 
@@ -13,6 +13,7 @@ use crate::icons::Icon;
 use crate::keys;
 use crate::person_menu::MenuPlace;
 use crate::pop_out::Target;
+use crate::popover::pressed_at;
 use crate::profile_card::Opener;
 use crate::share_volume;
 use crate::shell::Shell;
@@ -231,6 +232,24 @@ impl Shell {
             &self.theme,
             cx,
         )
+    }
+
+    /// A press on a tile that opens its menu: at the pointer, or under the tile by the keys.
+    pub(super) fn tile_menu_pressed(
+        &mut self,
+        of: MenuOf,
+        click: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pressed_at(click) {
+            None => self.tile_menu.keyed(of, window, cx),
+            pressed => {
+                let at = click.position();
+                (self.tile_menu).button_clicked_at(of, at, pressed, window, cx)
+            }
+        }
+        cx.notify();
     }
 
     /// Does `action` with the tile `id`: a press on it, one of its buttons, or a row of its

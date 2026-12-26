@@ -130,7 +130,7 @@ impl Shell {
                     },
                     shown: shown(large, self.has_open_terminal(user)),
                     watched_by: watchers.map(|users| {
-                        Watchers::named(users.iter().map(|u| self.name_in_call(*u)).collect())
+                        Watchers::named(users.iter().map(|u| self.name_of_watcher(*u)).collect())
                     }),
                     ..bare
                 }
@@ -203,11 +203,13 @@ impl Shell {
             .border_color(self.theme.colors.line)
     }
 
-    /// `frame`, which does what a press on `tile` does, if anything.
+    /// `frame`, which does what a press on `tile` does, if anything. Too small to say that
+    /// your name will show, it opens its menu, which says so before Watch.
     fn pressed(
         &self,
         frame: Stateful<Div>,
         tile: &Brings,
+        size: TileSize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = self.theme.colors;
@@ -216,6 +218,11 @@ impl Shell {
             return frame
                 .role(Role::Group)
                 .aria_label(SharedString::from(format!("{}, blocked", tile.name)));
+        };
+        let menu = (tile.asks_for_your_name() && !size.has_a_line()).then(|| MenuOf::tile(tile));
+        let does = match menu {
+            Some(_) => "open its menu",
+            None => does,
         };
         self.stage_look
             .with_keys(frame, id, true)
@@ -226,9 +233,10 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.border_color(c.accent))
             .focus_visible(|s| s.border_color(c.focus_ring))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.tile_does(id, action, window, cx)),
-            )
+            .on_click(cx.listener(move |this, click, window, cx| match &menu {
+                Some(of) => this.tile_menu_pressed(of.clone(), click, window, cx),
+                None => this.tile_does(id, action, window, cx),
+            }))
     }
 
     /// Someone's, or yours while you see it: its picture, or its sign and why there's none.
@@ -259,7 +267,7 @@ impl Shell {
         let by_keys = (tile.described()).map(|words| render_while_it_has_keys(words, size, &t));
         // Opened, its buttons have hints of their own, and its label says who watches.
         let hint = tile.described().filter(|_| tile.shown == Shown::Closed);
-        self.pressed(frame, tile, cx)
+        self.pressed(frame, tile, size, cx)
             .when_some(hint, |d, words| d.tooltip(Tooltip::builder(words, t)))
             .child(inside)
             .children(self.render_tile_buttons(tile, detail, cx))
@@ -433,7 +441,7 @@ impl Shell {
         let name = &tile.name;
         let frame = match has.buttons {
             // Too small for a button: the tile is Show.
-            0 => self.pressed(frame, tile, cx),
+            0 => self.pressed(frame, tile, size, cx),
             // It keeps the keys if it had them, though Tab goes to its buttons.
             _ => keeps_focus(self.stage_look.with_keys(frame, id, false))
                 .focus_visible(|s| s.border_color(c.focus_ring))
