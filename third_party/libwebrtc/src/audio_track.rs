@@ -55,6 +55,14 @@ impl RtcAudioTrack {
     pub fn clear_playout_processor(&self) {
         self.handle.clear_playout_processor()
     }
+
+    /// YAPP patch: sends this local track in stereo while what is returned lives, whether or
+    /// not the other side asks for that. For a source with two channels. Ask before the
+    /// track is published: it counts from the next negotiation on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn send_in_stereo(&self) -> crate::native::stereo::InStereo {
+        crate::native::stereo::InStereo::new(self.id())
+    }
 }
 
 impl Debug for RtcAudioTrack {

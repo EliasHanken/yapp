@@ -192,7 +192,7 @@ impl OnStage {
 /// How far a tile's label is from its edges.
 const LABEL_INSET: f32 = 6.0;
 /// The room a label takes at the bottom of a tile, which a face stands clear of.
-const LABEL_ROOM: f32 = 22.0;
+pub(crate) const LABEL_ROOM: f32 = 22.0;
 
 /// Around the one sign of a tile too small for a label, in its corner: small, and smaller
 /// still on the smallest tiles, so the face or the picture under it still shows.
@@ -653,6 +653,12 @@ impl Shell {
             label.push_str(&format!(", {}", connection_words(quality)));
         }
         let signs = self.signs_of(state, connection);
+        let out = crate::pop_out::Target::Person(state.user_id);
+        if self.popped_out(out) {
+            let on_it = self.render_person_label("tile", &person, signs, connection, None, size);
+            let place = self.render_popped_out(out, &label, size, on_it, cx);
+            return self.with_person_menu(place, &person, cx).into_any_element();
+        }
         if cameras.contains(&state.user_id) {
             let on_it = self.render_person_label("camera", &person, signs, connection, None, size);
             return self.render_camera_tile(person, level, label, on_it, size, cx);
@@ -673,6 +679,24 @@ impl Shell {
         }
     }
 
+    /// `place`, where `person`'s tile was: a right-click or the Menu key opens their menu.
+    fn with_person_menu(
+        &self,
+        place: gpui::Stateful<Div>,
+        person: &UserDto,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let menu_for = person.clone();
+        let place = place.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, press, window, cx| {
+                cx.stop_propagation();
+                this.open_person_menu(menu_for.clone(), press, window, cx)
+            }),
+        );
+        self.face_with_menu_key(place, person, cx)
+    }
+
     /// What the label of `state`'s tile says after the name, in the order it does.
     fn signs_of(&self, state: &VoiceStateDto, connection: Option<Connection>) -> Vec<Sign> {
         let sharing = match (state.sharing, state.terminal) {
@@ -684,6 +708,7 @@ impl Shell {
         let connection = connection.and_then(|connection| connection.sign);
         (self.mark_in_call(state).map(Sign::Cut).into_iter())
             .chain(volume)
+            .chain(self.aside_mark(state).map(|_| Sign::Aside))
             .chain(sharing.map(Sign::Sharing))
             .chain(connection.map(Sign::Connection))
             .collect()
@@ -716,6 +741,7 @@ impl Shell {
             Sign::NoAnswer => Some(came_to_nothing("no-answer", Icon::Pending, high, &t)),
             Sign::Cut(mark) => Some(icon(mark, high, cut_off).into_any_element()),
             Sign::Volume => self.volume_sign(place, who, high),
+            Sign::Aside => self.render_aside_sign(place, who, size, high),
             Sign::Sharing(what) => Some(icon(what, high, c.muted).into_any_element()),
             Sign::Connection(_) => {
                 call_delay::render_sign("connection", who, connection?, high, &t)
@@ -895,6 +921,7 @@ impl Shell {
                     .items_center()
                     .gap(Theme::space(1))
                     .child(speaking_ring(picture, 28.0, level, ring))
+                    .children(self.aside_sign("strip", state, 14.0))
                     .children(sign)
                     .children(self.played_sign("strip", state.user_id));
                 self.face_with_menu(element, &person, cx).into_any_element()

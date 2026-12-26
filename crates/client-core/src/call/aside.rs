@@ -12,7 +12,9 @@
 //! [`Call::talk_aside`]: super::Call::talk_aside
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::oneshot;
 use yapp_domain::UserId;
@@ -25,6 +27,9 @@ use crate::api::ApiError;
 use crate::client::{ClientEvent, ClientHandle};
 use crate::engine::Shared;
 use crate::error::{ClientError, sentence};
+
+/// Where this device keeps the key that's held to talk aside.
+const KEY_PREF: &str = "voice.aside_key";
 
 /// Whom an engine lets hear what ([`super::Call::talk_aside`]), by the media server's names
 /// for them.
@@ -72,7 +77,8 @@ pub struct TalkingAside {
     pub refused: Option<String>,
 }
 
-/// Why you can't talk aside to those you chose. Whom you had chosen before stands.
+/// Why you can't talk aside to those you chose. Whom you had chosen before stands, but for
+/// those you left out.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AsideError {
     /// One of them can't be reached aside, as a sentence. Why isn't said. `who` if they're
@@ -157,6 +163,42 @@ impl Key {
     }
 }
 
+/// See [`super::Call::shuts_the_room`].
+pub type ShutsTheRoom = Arc<dyn Fn() + Send + Sync>;
+
+/// Shuts the room out as the key goes down, on the spot: the driver may be busy, and your
+/// first word would go to everyone.
+#[derive(Default)]
+pub(crate) struct AtOnce(Mutex<Shutting>);
+
+#[derive(Default)]
+pub(crate) struct Shutting {
+    /// How, while there's a call and someone is chosen or asked for.
+    pub(crate) how: Option<ShutsTheRoom>,
+    /// It was, and the call hasn't been told since how it stands.
+    pub(crate) done: bool,
+}
+
+impl fmt::Debug for AtOnce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AtOnce").field(&self.lock().done).finish()
+    }
+}
+
+impl AtOnce {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Shutting> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shut(&self) {
+        let mut shutting = self.lock();
+        if let Some(how) = shutting.how.clone() {
+            how();
+            shutting.done = true;
+        }
+    }
+}
+
 /// What the app is shown of it.
 #[derive(Debug, Default)]
 pub(crate) struct AsideShown {
@@ -209,12 +251,16 @@ impl ClientHandle {
 
     /// You hold the key, or let go of it. While you do, those you chose hear you if they can
     /// ([`talking_aside`](Self::talking_aside)), and the room doesn't; it hears you again a
-    /// moment after you let go, unless you're muted. Nothing happens if you chose nobody.
+    /// moment after you let go, unless you're muted. Nothing happens if you chose nobody; while
+    /// you're choosing the first of them, nobody hears you until they can.
     ///
     /// Only letting go ends it, not another call nor a lost connection. So say that too when
     /// the key can't be seen any more, as when the window loses the keyboard.
     pub fn hold_aside(&self, held: bool) {
         if self.shared.calls.aside_key.is_held(held) {
+            if held {
+                self.shared.calls.at_once.shut();
+            }
             self.aside_word(AsideWord::Key);
         }
     }
@@ -241,6 +287,22 @@ impl ClientHandle {
     pub async fn set_reachable_aside(&self, reachable: bool) -> Result<(), ClientError> {
         self.ensure_not_trying_out()?;
         Ok(self.shared.api.set_aside_settings(reachable).await?)
+    }
+
+    /// The key that's held to talk aside, in the app's own notation (the client only keeps
+    /// it), on this device. None until one is set.
+    pub fn aside_key(&self) -> Option<String> {
+        let stored = self.shared.cache.pref(KEY_PREF).ok().flatten();
+        stored.filter(|key| !key.is_empty())
+    }
+
+    /// Set that key, or clear it with `None`. What's held stays held: that's by the key that
+    /// went down, whichever is set since.
+    pub async fn set_aside_key(&self, key: Option<&str>) -> Result<(), ClientError> {
+        let key = key.unwrap_or_default();
+        self.shared.cache.set_pref(KEY_PREF, key).await?;
+        let _ = self.shared.events.send(ClientEvent::AsideChanged);
+        Ok(())
     }
 
     fn aside_word(&self, word: AsideWord) {

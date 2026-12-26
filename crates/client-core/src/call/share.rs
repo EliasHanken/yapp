@@ -92,8 +92,7 @@ pub enum SharePicking {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSupport {
     pub picking: SharePicking,
-    /// Whether the sound of what is shared can go with it, when the person turns it on. Not
-    /// yet in any release (M2b decision 4).
+    /// Whether the sound of what is shared can go with it, when the person turns it on.
     pub system_audio: bool,
     /// Whether the app can close the system's picker ([`SharePicking::System`]) when a
     /// share is called off while it is open. macOS's can't be: the person picks or

@@ -15,6 +15,7 @@ use livekit::options::{AudioEncoding, TrackPublishOptions};
 use livekit::prelude::*;
 use livekit::webrtc::audio_source::RtcAudioSource;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
+use livekit::webrtc::native::stereo::InStereo;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use yapp_client_core::call::{CallEvent, CallEvents, CaptureEnd, ShareSoundState};
@@ -26,10 +27,9 @@ use crate::rights::allowed;
 use crate::sent::Sent;
 use crate::taking_out::UNTIL_GONE;
 
-/// Opus's ceiling for it, in bits per second: music in one channel. Both sides go in, and
-/// arrive as one: the SDK (0.13) has no way to tell the media server that a track has two,
-/// which then agrees on one with every app.
-const BITRATE: u64 = 96_000;
+/// Opus's ceiling for it, in bits per second: music in stereo, as LiveKit's own
+/// `MUSIC_HIGH_QUALITY_STEREO` has it.
+const BITRATE: u64 = 128_000;
 
 /// The sound of your share in one call. Cheap to clone.
 #[derive(Clone)]
@@ -50,6 +50,8 @@ struct Now {
     /// counts only for the time it was started for.
     turn: u64,
     playing: Option<Playing>,
+    /// Keeps the track that was put in last in stereo.
+    in_stereo: Option<InStereo>,
     /// Our server says you may not speak in the call.
     held_back: bool,
 }
@@ -59,6 +61,7 @@ impl Now {
     fn fall_silent(&mut self) {
         self.turn += 1;
         self.playing = None;
+        self.in_stereo = None;
     }
 }
 
@@ -259,7 +262,7 @@ impl OwnSound {
     /// Put what's captured into `room`, if anything is and it isn't in it or on its way.
     fn put_in(&self, room: &Arc<Room>) {
         let (track, turn) = {
-            let now = self.lock();
+            let mut now = self.lock();
             let free = !now.held_back && !self.sent.is_wanted();
             let Some(playing) = now.playing.as_ref().filter(|_| free) else {
                 return;
@@ -267,6 +270,7 @@ impl OwnSound {
             // A new one each time: the server takes one it dropped no more.
             let source = RtcAudioSource::Native(playing.source.clone());
             let track = LocalAudioTrack::create_audio_track("screen_audio", source);
+            now.in_stereo = Some(track.rtc_track().send_in_stereo());
             let track = LocalTrack::Audio(track);
             self.sent.expect(&track);
             (track, now.turn)

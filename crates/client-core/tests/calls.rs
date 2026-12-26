@@ -42,8 +42,8 @@ use yapp_client_core::call::{
     CallEngine, CallError, CallEvent, CallEvents, CallPath, CallQuality, CallQuiet, CallState,
     CallStats, ChosenDevice, Connected, DeviceConnection, DeviceKind, DeviceSelection, DirectWay,
     HeardSpeaker, MeasuredPerson, MeasuredStats, MediaPass, MicrophoneState, NoiseFrames,
-    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, SoundRoute, SoundToPlay,
-    Speaker, VoiceDelays,
+    PersonDelay, PersonStats, PersonVolume, PersonVolumes, Reception, ShutsTheRoom, SoundRoute,
+    SoundToPlay, Speaker, VoiceDelays,
 };
 use yapp_client_core::{
     ClientConfig, ClientError, ClientEvent, ClientHandle, ConnectionState, NoiseFallback,
@@ -420,6 +420,18 @@ impl Call for FakeCall {
 
     fn talk_aside(&self, aside: Aside) {
         self.calls.lock().unwrap()[self.index].asides.push(aside);
+    }
+
+    fn shuts_the_room(&self) -> ShutsTheRoom {
+        let (calls, index) = (self.calls.clone(), self.index);
+        Arc::new(move || {
+            let asides = &mut calls.lock().unwrap()[index].asides;
+            let before = asides.last().cloned().unwrap_or_default();
+            asides.push(Aside {
+                held: true,
+                ..before
+            });
+        })
     }
 
     fn hear_asides(&self, of: HashSet<String>) {

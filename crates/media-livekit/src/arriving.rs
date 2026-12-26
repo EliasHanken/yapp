@@ -10,14 +10,16 @@
 //! nobody. That means giving it back first, which must never be the end of it: whatever
 //! happens meanwhile, nobody stays silent whom you didn't mute (`room_tests`).
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{OnceLock, Weak};
 use std::time::Duration;
 
 use livekit::prelude::*;
 use livekit::webrtc::native::playout_processing::OnlyProcessed;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::receiving;
 
 /// How often to look for sound that comes to nobody.
 const LOOK: Duration = Duration::from_millis(500);
@@ -44,28 +46,174 @@ pub(crate) fn silent_until_ours() {
     HELD.get_or_init(OnlyProcessed::new);
 }
 
-/// Passes on what happens in a room, and takes our processor off a sound the moment it's
+/// Passes on what happens in `room`, and takes our processor off a sound the moment it's
 /// gone. Another may get its place in the connection before anyone has read of either, and
 /// would play as loud as the one before it: someone you muted too.
+///
+/// What's said of a place may come late, and then ends what another has there by now
+/// ([`Places`]). So whoever has a place is said to have come once more, if that wasn't the
+/// last word on it.
 pub(crate) fn silent_once_gone(
+    room: Weak<Room>,
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
 ) -> mpsc::UnboundedReceiver<RoomEvent> {
     let (pass_on, passed_on) = mpsc::unbounded_channel();
     yapp_client_core::spawning::spawn(async move {
-        while let Some(event) = events.recv().await {
-            if let RoomEvent::TrackUnsubscribed {
-                track: RemoteTrack::Audio(track),
-                ..
-            } = &event
-            {
-                track.rtc_track().clear_playout_processor();
-            }
-            if pass_on.send(event).is_err() {
+        let mut places = Places::default();
+        let mut look = tokio::time::interval(LOOK);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => event,
+                _ = look.tick() => {
+                    // Not kept: the room ends when nobody else has it.
+                    let sounds = room.upgrade().map(|room| sounds_here(&room));
+                    for sound in places.wrong(sounds.unwrap_or_default()) {
+                        if pass_on.send(sound.has_come()).is_err() {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+            };
+            let Some(event) = event else { return };
+            let is_news = places.hear(&event);
+            if is_news && pass_on.send(event).is_err() {
                 return;
             }
         }
     });
     passed_on
+}
+
+/// A sound that's here, and all that's said when one comes.
+struct Here {
+    track: RemoteAudioTrack,
+    publication: RemoteTrackPublication,
+    participant: RemoteParticipant,
+}
+
+impl Here {
+    fn has_come(self) -> RoomEvent {
+        RoomEvent::TrackSubscribed {
+            track: RemoteTrack::Audio(self.track),
+            publication: self.publication,
+            participant: self.participant,
+        }
+    }
+}
+
+/// The sounds in `room` that are here, and wanted.
+fn sounds_here(room: &Room) -> Vec<Here> {
+    let mut sounds = Vec::new();
+    for participant in room.remote_participants().into_values() {
+        for publication in participant.track_publications().into_values() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track()
+                && publication.is_desired()
+            {
+                sounds.push(Here {
+                    track,
+                    publication,
+                    participant: participant.clone(),
+                });
+            }
+        }
+    }
+    sounds
+}
+
+/// Whose each place in the connection is, as far as was said: by the id of libwebrtc's
+/// track, which stays the place's own.
+///
+/// That someone left and that another comes are said by different ways, and the SDK (0.13)
+/// sees to each track that comes in a task of its own. So on a busy computer either may be
+/// said last, also of one who came and went long before the one who's there.
+#[derive(Default)]
+struct Places {
+    said: HashMap<String, TrackSid>,
+    /// Those that were wrong the last time too: the word may just be on its way.
+    wrong: HashSet<TrackSid>,
+}
+
+impl Places {
+    /// Whether it's to be passed on: not that a sound came which isn't wanted any more, such
+    /// as a talking aside no longer for you. The SDK attaches one that comes late even if it
+    /// was given back meanwhile. Once it's wanted again it's [`Self::wrong`], and so said
+    /// after all.
+    fn hear(&mut self, event: &RoomEvent) -> bool {
+        match event {
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                ..
+            } => {
+                let track = track.rtc_track();
+                if !publication.is_desired() {
+                    self.said.remove(&track.id());
+                    track.clear_playout_processor();
+                    return false;
+                }
+                let before = self.said.insert(track.id(), publication.sid());
+                if before.is_none_or(|before| before != publication.sid()) {
+                    track.clear_playout_processor();
+                }
+            }
+            RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                ..
+            } => {
+                let (track, sid) = (track.rtc_track(), publication.sid());
+                if self.said.get(&track.id()).is_none_or(|now| *now == sid) {
+                    self.said.remove(&track.id());
+                    track.clear_playout_processor();
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Those of `here` whose place was last said to be another's, or nobody's, now and the
+    /// last time this was asked.
+    fn wrong(&mut self, here: Vec<Here>) -> Vec<Here> {
+        // Of two in one place, one is on its way out.
+        let is_right = |sound: &Here| {
+            let place = sound.track.rtc_track().id();
+            self.said.get(&place) == Some(&sound.publication.sid())
+        };
+        let right: HashSet<_> = (here.iter().filter(|sound| is_right(sound)))
+            .map(|sound| sound.track.rtc_track().id())
+            .collect();
+        let mut wrong = here;
+        wrong.retain(|sound| !right.contains(&sound.track.rtc_track().id()));
+        let before = std::mem::replace(
+            &mut self.wrong,
+            wrong.iter().map(|sound| sound.publication.sid()).collect(),
+        );
+        wrong.retain(|sound| before.contains(&sound.publication.sid()));
+        for sound in &wrong {
+            let track = sound.track.rtc_track();
+            self.said.insert(track.id(), sound.publication.sid());
+            // What's on it is for whoever was last said to be there.
+            track.clear_playout_processor();
+        }
+        wrong
+    }
+}
+
+/// Opens those of `sounds` you're to hear that are closed. The switch is the place's, not
+/// the sound's: the SDK (0.13) turns it off as a sound ends, and we do for someone you
+/// muted. If another has the place by then, they'd be here, and wanted, and silent for good.
+/// The caller holds what decides whom you hear, so that nobody is opened just as you mute
+/// them.
+pub(crate) fn open_again(sounds: impl IntoIterator<Item = RemoteTrackPublication>) {
+    for sound in sounds {
+        if sound.is_desired() {
+            receiving::set(&sound, true);
+        }
+    }
 }
 
 /// How many frames were kept silent so far, in this process.
@@ -222,10 +370,12 @@ pub(crate) mod witness {
 
     use super::*;
 
-    /// One frame of the first channel, as it came and as it was played.
+    /// One frame of the first channel, as it came and as it was played, and the last one
+    /// (the right of two) as it came.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct Frame {
         pub(crate) came: Vec<i16>,
+        pub(crate) right: Vec<i16>,
         pub(crate) played: Vec<i16>,
     }
 
@@ -270,10 +420,16 @@ pub(crate) mod witness {
                 samples.iter().step_by(channels.max(1)).copied().collect()
             };
             let came = first(samples);
+            let right = samples.iter().skip(channels.max(1) - 1);
+            let right = right.step_by(channels.max(1)).copied().collect();
             self.processor.process(rate, channels, samples);
             if loudest(&came) > 100 {
                 let played = first(samples);
-                self.by.0.lock().unwrap().push(Frame { came, played });
+                self.by.0.lock().unwrap().push(Frame {
+                    came,
+                    right,
+                    played,
+                });
             }
         }
     }

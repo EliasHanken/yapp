@@ -66,6 +66,10 @@ webrtc-sys (C++ glue and its cxx bridges):
   for something else it sends, a share's sound or side talk's track on trial, and then
   from no microphone and without the system's recording light. Off unless set, in a
   new factory too. `adm_recording_silent` says whether it's on.
+- `webrtc.cpp`: `get_or_create_media_stream_track` lets go of the tracks it looked at only
+  after its lock. Upstream does so under it, and if it's then the last to hold one, it
+  waits for the signaling thread, which may be waiting for that lock: the call stood still
+  for good (`letting_go_of_tracks_while_others_are_looked_up_stops_nothing`).
 - `audio_track.{h,cpp}`: `AudioTrack::set_playout_sink`, which that matching needs.
 - `audio_track.{h,cpp,rs}`: `AudioTrack::set_audio_processing_options`, calling
   libwebrtc's `SetAudioProcessingOptions` with the existing `AudioSourceOptions`.
@@ -107,6 +111,12 @@ libwebrtc (safe Rust API):
 - `native::opus`: `OpusEncoder` and `OpusDecoder`, safe to use with anyone's bytes.
 - `RtcConfiguration::audio_jitter_buffer_fast_accelerate` and `max_bundle` (default
   false, as upstream), and `PeerConnectionFactoryExt::field_trial(key)`.
+- `RtcAudioTrack::send_in_stereo` and `native::stereo`: while its guard lives, the server's
+  answer is read as asking for Opus in stereo in that track's section, and in no other. The
+  SDK (0.13) can't announce a track as stereo (`AddTrackRequest.stereo`), so the server asks
+  for one channel; it passes on what comes as it is, and the SDK's own offers already say
+  they take two. For the sound of a share (`crates/media-livekit/src/share/own_sound.rs`).
+  Drop it once `TrackPublishOptions` has stereo.
 
 Nothing changes for code that doesn't use these: an empty slot, or a track without a
 playout processor, leaves audio as it is unless `OnlyProcessed` is held.
@@ -183,6 +193,22 @@ it out or hides it. All systems build the same target, which holds libopus's own
 libwebrtc calls the same functions from another file, so they can't be private to one;
 Linux renames only BoringSSL's and FFmpeg's functions, and Windows none. The proof is
 CI: the check in `crates/media-livekit/build.rs` and `tests/opus_codec.rs` there.
+
+## livekit 0.13.0 (LiveKit's Rust SDK, the crate itself)
+
+- **Upstream**: as webrtc-sys and libwebrtc above: the same repository and commit
+  (`livekit/`), Apache-2.0. The licence's text is the repository's; the crate has none.
+- **Used through** `[patch.crates-io]` in the root `Cargo.toml`.
+- **Why a copy**: a fix that nothing outside the crate can make.
+- **What we changed** in `src/rtc_engine/rtc_session.rs`: a negotiation that ends says "at
+  rest" and "not running" in one step (`NegotiationQueue::rest`), and one that's asked for
+  is always marked under the same lock. Upstream does each in two steps. A negotiation asked
+  for in between was marked for a retry that nobody made, and every later one was taken to
+  be covered by it: whoever came after that wasn't heard or seen, and what you began to send
+  didn't get out, until a new connection. `crates/media-livekit/tests/negotiation.rs`. Not
+  offered yet.
+- `Cargo.toml`: upstream's own warnings allowed.
+- **Updating**: with the two above, step by step. Drop the copy once a release has the fix.
 
 ## deep_filter (libDF, DeepFilterNet's Rust library)
 
