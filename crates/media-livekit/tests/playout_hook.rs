@@ -186,6 +186,8 @@ async fn a_tracks_processor_stays_on_it_when_playout_starts_again() {
 fn letting_go_of_tracks_while_others_are_looked_up_stops_nothing() {
     /// It takes a coincidence: about every other round has it.
     const ROUNDS: usize = 30;
+    // What it plays has no processor, and the other tests count that.
+    let _turn = TURN.blocking_lock();
     let (done, is_done) = mpsc::channel();
     let rounds = move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
