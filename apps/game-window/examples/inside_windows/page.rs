@@ -36,6 +36,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::Direct3D11::{
@@ -567,6 +568,8 @@ fn hidden_window() -> windows_core::Result<HWND> {
     let class = WNDCLASSW {
         lpfnWndProc: Some(hears),
         lpszClassName: w!("YappInsideTrialPage"),
+        // Safety: this program itself.
+        hInstance: unsafe { GetModuleHandleW(None)? }.into(),
         ..Default::default()
     };
     // Safety: the class lives as long as the program.
@@ -583,7 +586,7 @@ fn hidden_window() -> windows_core::Result<HWND> {
             100,
             None,
             None,
-            None,
+            Some(class.hInstance),
             None,
         )
     }

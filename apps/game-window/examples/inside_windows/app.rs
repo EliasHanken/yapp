@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     PtInRect, ScreenToClient, ValidateRect,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -304,6 +305,8 @@ fn open_window() -> windows_core::Result<HWND> {
     let class = WNDCLASSW {
         lpfnWndProc: Some(hears),
         lpszClassName: w!("YappInsideTrialApp"),
+        // Safety: this program itself.
+        hInstance: unsafe { GetModuleHandleW(None)? }.into(),
         // Safety: an arrow that is part of Windows.
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
         style: CS_DBLCLKS,
@@ -330,7 +333,7 @@ fn open_window() -> windows_core::Result<HWND> {
             frame.bottom - frame.top,
             None,
             None,
-            None,
+            Some(class.hInstance),
             None,
         )
     }
