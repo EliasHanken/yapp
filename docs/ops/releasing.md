@@ -113,6 +113,17 @@ Each vendor fact is either cited or marked *to verify*.
 
 ## Each release
 
+**Does the server go too?** Look at what changed in it since its last release: `git diff --stat
+server-v<last> -- apps/server crates/protocol deployment`. If the app needs any of it, **the server goes first**:
+released, deployed and seen working before the app is published. An older app works on a newer server, but a
+newer app on an older one leaves out what that server doesn't know, right after What's new told people about it.
+- Raise `apps/server/Cargo.toml` in the same PR as the app. The two versions are counted apart.
+- Actions → **server-release** → Run workflow, with that same version. It publishes `server-v<version>` by itself.
+- Deploy it with the line from the run's summary (`deployment/hetzner/README.md`). A changed Caddyfile and new
+  one-time scripts aren't part of a deploy: do them by hand, as that guide says.
+
+If the app needs nothing of it, the app can go alone.
+
 1. **[Lead]** Raise the version in `apps/desktop-gpui/Cargo.toml` in a PR, and merge it.
 2. **[Lead]** GitHub → Actions → **desktop-release** → Run workflow. It:
    - makes a **draft** release `desktop-v<version>`;
@@ -222,8 +233,7 @@ release assets:
 Both artifacts are kept 90 days. Download them with
 `gh run download <run id> --name symbols-<version>-<platform>`. Slice 8 must move them
 somewhere permanent before they expire. The file names are what cargo writes with
-`split-debuginfo = "packed"` (*to verify on the first run; the upload fails if a file
-is missing*).
+`split-debuginfo = "packed"`; the upload fails if a file is missing.
 
 ## Windows signing (not chosen: a hook is waiting)
 
@@ -329,7 +339,11 @@ repository. Neither release workflow builds it. What a download would need:
   repository's newest commit. A released CLI should name the tag it was built from, or a
   bot made today may not build tomorrow.
 
-## To verify on the first real release
+## Still to verify
+
+Seen in the public release 0.0.8 (its workflow run and its files), so no longer here: the Windows build links and
+`7z` packs it, Inno Setup is on the runner and accepts `x64compatible`, appimagetool runs there without FUSE and
+takes the icon, the AppImage opens its window, and both symbol files are written.
 
 1. The size with precompiled shaders (the Metal library is added; expected to be small).
 2. That notarytool's JSON has `status` and `id` as `release-macos.sh` reads them, and
@@ -338,18 +352,12 @@ repository. Neither release workflow builds it. What a download would need:
    oldest Mac available.
 4. That screen sharing needs no Info.plist key or entitlement under the hardened runtime.
    It uses ScreenCaptureKit's system picker, and macOS asks the person.
-5. Windows: that `7z` is on the `windows-2025` runner, and that the build with
-   `--profile dist` links (fat LTO with libwebrtc's static C runtime).
-6. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora,
+5. That the Linux tar.gz and AppImage run on a stock Ubuntu 24.04 desktop and on Fedora,
    with a real GPU. (CI opens their window with a software renderer.)
-7. That `APPIMAGE_EXTRACT_AND_RUN=1` lets appimagetool run on the runner without FUSE,
-   and that the Lucide SVG is accepted as the AppImage's icon.
-8. `yapp://` links (beta slice 4):
+6. `yapp://` links (beta slice 4):
    - macOS: that clicking "Open in YAPP" opens the installed app (`CFBundleURLTypes`)
      and GPUI's open-URL callback delivers it, both when YAPP is closed and when it runs;
-   - Windows: that ISCC is found on the `windows-2025` image (on `PATH` or under
-     `Program Files (x86)\Inno Setup 6`), that `ArchitecturesAllowed=x64compatible` is
-     accepted by its version, that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
+   - Windows: that `{autopf}` lands in `%LocalAppData%\Programs\YAPP`,
      and that a link reaches the app as its argument, both when YAPP is closed and,
      handed over through the pipe, when it runs (no second window; the running one
      comes forward, restored if minimized, with the invite card);
