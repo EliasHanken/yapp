@@ -1,0 +1,26 @@
+# The word about web games that every app reads (box/games-word.py, ADR-0021): where the walls
+# round a game have held, and what is turned off by hand. A user of its own that writes one
+# small file for Caddy, and asks GitHub for what anybody can read there. It has no secret.
+[Unit]
+Description=YAPP's word about web games
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=yapp-games
+Group=yapp-games
+ExecStart=/opt/yapp/current/deployment/hetzner/box/games-word.py turn
+TimeoutStartSec=15min
+StateDirectory=yapp-games
+ReadWritePaths=-/srv/yapp-updates/games -/srv/yapp-updates-domain/games
+InaccessiblePaths=-/var/lib/yapp -/var/lib/yapp-backup -/var/lib/yapp-predeploy -/etc/yapp/yapp.env -/etc/yapp/backup
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=128M
+UMask=0022

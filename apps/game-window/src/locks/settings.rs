@@ -2,7 +2,10 @@
 //! reads them from two files of its own in the game's folder as it starts, so they're put
 //! there before that. The rest of the files is the browser's and stays as it is.
 //!
-//! trial/run.py tells whether a browser heeds them.
+//! trial/run.py tells whether a browser heeds them: one that doesn't know them any more says
+//! nothing.
+//!
+//! And [`other`]: whether those that can be set in the ordinary way are as we want them.
 
 use std::path::Path;
 use std::{fs, io};
@@ -19,6 +22,19 @@ pub fn write(folder: &Path) -> io::Result<()> {
     let calls = ["webrtc", "ip_handling_policy"];
     let proxied = json!("disable_non_proxied_udp");
     set(&browser.join("Default").join("Preferences"), calls, proxied)
+}
+
+/// The first setting that isn't as it should be, of those the web view `says` it has. `open` is
+/// for the trial without the wall that these are: the browser's own round the page is there then.
+pub fn other(says: &[(&'static str, bool)], open: bool) -> Option<&'static str> {
+    let differs = says.iter().find(|&&(name, on)| {
+        on != match name {
+            "scripts" => true,
+            "status" | "menus" | "tools" | "zoom" | "keys" => open,
+            _ => false,
+        }
+    });
+    differs.map(|(name, _)| *name)
 }
 
 fn set(file: &Path, [group, name]: [&str; 2], value: Value) -> io::Result<()> {
@@ -43,6 +59,19 @@ fn set(file: &Path, [group, name]: [&str; 2], value: Value) -> io::Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_that_is_another_way_is_found() {
+        let ours = [("scripts", true), ("tools", false), ("autofill", false)];
+        assert_eq!(other(&ours, false), None);
+        assert_eq!(other(&ours, true), Some("tools"));
+        for at in 0..ours.len() {
+            let mut says = ours;
+            says[at].1 = !says[at].1;
+            assert_eq!(other(&says, false), Some(ours[at].0));
+        }
+        assert_eq!(other(&[("a new one", true)], true), Some("a new one"));
+    }
 
     #[test]
     fn they_are_set_and_the_rest_stays() {

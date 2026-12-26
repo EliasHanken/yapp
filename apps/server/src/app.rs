@@ -1378,6 +1378,21 @@ pub fn router(state: AppState) -> Router {
             axum::routing::put(http::start_share).delete(http::stop_share),
         )
         .route(
+            "/v1/voice/share/{user_id}/watch",
+            axum::routing::put(crate::voice::company::http::watch)
+                .delete(crate::voice::company::http::unwatch),
+        )
+        .route(
+            "/v1/voice/only-sound",
+            axum::routing::put(crate::voice::company::http::share_sound)
+                .delete(crate::voice::company::http::stop_sound),
+        )
+        .route(
+            "/v1/voice/listening",
+            axum::routing::put(crate::voice::company::http::listen)
+                .delete(crate::voice::company::http::stop_listening),
+        )
+        .route(
             "/v1/voice/camera",
             axum::routing::put(http::start_camera).delete(http::stop_camera),
         )

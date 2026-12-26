@@ -123,7 +123,8 @@ pub use custom_emoji::CustomEmojiList;
 pub use error::{ClientError, UploadKind, size_text};
 pub use games::seats::{GameHere, GamePlace, NotShown};
 pub use games::{
-    GameList, GameNow, GameStop, GameWindow, OLDEST_MACOS, inside as game_inside, talk as game_talk,
+    GameList, GameNow, GameStop, GameWindow, GamesWord, OLDEST_MACOS, held as games_held,
+    inside as game_inside, talk as game_talk,
 };
 pub use hidden_notes::{StuckFile, name_of, names_of};
 pub use images::{MoreImages, Toward};

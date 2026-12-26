@@ -127,7 +127,7 @@ fn catching_up_and_the_next_unread_bring_it_back(cx: &mut TestAppContext) {
             s.select_channel(lounge, cx);
             s.select_channel(general, cx);
         });
-        o.shell(|s, window, cx| go(s, window, cx));
+        o.shell(go);
         assert_eq!(o.shell(|s, _, _| s.channel), Some(lounge), "{way}");
         assert!(o.shell(|s, _, _| s.chat_in_sight()), "{way}");
         assert!(
@@ -208,7 +208,7 @@ fn the_line_is_over_what_came_meanwhile(cx: &mut TestAppContext) {
         o.shell(|s, _, _| s.new_after = None);
         arrives(&mut o, n);
         assert_eq!(o.shell(|s, _, _| s.new_after), None);
-        o.shell(|s, window, cx| back(s, window, cx));
+        o.shell(back);
         assert_eq!(o.shell(|s, _, _| s.new_after), Some(seq(n - 1)));
         read_all(&mut o);
     }

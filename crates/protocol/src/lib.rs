@@ -22,6 +22,7 @@ pub mod channel_access;
 pub mod channel_bans;
 pub mod channel_events;
 pub mod chart;
+pub mod company;
 pub mod crash;
 pub mod direct_calls;
 pub mod dm_requests;

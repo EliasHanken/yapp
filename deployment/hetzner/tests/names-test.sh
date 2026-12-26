@@ -198,7 +198,7 @@ expect "updates: Caddy's file is the usual one and the updates one" \
 conf "${new[@]}"; run
 expect "updates: kept when site.conf doesn't name it" "updates.example.com" "$(site UPDATES_DOMAIN)"
 expect_has "updates: still served" "UPDATES_DOMAIN" "$(cat "$scratch/caddy/Caddyfile")"
-expect "updates: its folders" "beta downloads stable" "$(ls "$scratch/updates" | tr '\n' ' ' | sed 's/ $//')"
+expect "updates: its folders" "beta downloads games stable" "$(ls "$scratch/updates" | tr '\n' ' ' | sed 's/ $//')"
 conf "${new[@]}" UPDATES_DOMAIN=dl.example.com; run
 expect "updates: another name is refused" 1 "$status"
 conf "${new[@]}"; run --drop updates.example.com
