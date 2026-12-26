@@ -13265,7 +13265,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-gpui"
-version = "0.0.8"
+version = "0.0.7"
 dependencies = [
  "cpal",
  "dirs 7.0.0",
@@ -13639,7 +13639,7 @@ dependencies = [
 
 [[package]]
 name = "yapp-server"
-version = "0.0.9"
+version = "0.0.8"
 dependencies = [
  "anyhow",
  "argon2",
