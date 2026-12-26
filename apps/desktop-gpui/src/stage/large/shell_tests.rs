@@ -6,6 +6,7 @@ use yapp_domain::UserId;
 use crate::a11y_tree::tree;
 use crate::shell_fixture::Opened;
 use crate::stage::TileId;
+use crate::ui::in_view::place_with_keys;
 use crate::watch_and_talk::tests::{press, seat, shows, watching};
 
 /// Ada's screen large, with Bo's beside it: Ada and Bo.
@@ -44,9 +45,67 @@ fn the_others_stand_along_it_and_a_press_makes_that_one_large(cx: &mut TestAppCo
     assert!(along.contains(&theirs.center()));
     press(&mut o, theirs.center(), 1);
     assert_eq!(large(&mut o), Some(TileId::Share(bo)));
-    // A double-click began there: what has come under the pointer isn't pressed.
-    press(&mut o, theirs.center(), 2);
-    assert_eq!(large(&mut o), Some(TileId::Share(bo)), "it stays");
+}
+
+#[gpui::test]
+fn a_double_click_in_the_strip_is_for_one_of_them(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.shell(|s, _, cx| {
+        let lounge = s.channel.expect("open");
+        for user in [UserId::new(), UserId::new()] {
+            s.client.pretend_voice_joined(seat(lounge, user, true));
+            s.client.watch_share(user);
+        }
+        cx.notify();
+    });
+    o.cx.run_until_parked();
+    // The last of the shares drawn.
+    let theirs = o.cx.debug_bounds("share-tile").expect("a share").center();
+    press(&mut o, theirs, 1);
+    let one = large(&mut o);
+    let next = o.cx.debug_bounds("share-tile").expect("another's");
+    assert!(next.contains(&theirs), "has come under the pointer");
+    press(&mut o, theirs, 2);
+    assert_eq!(large(&mut o), one, "it stays");
+}
+
+/// More of them than there's room for: Tab brings each into sight, sideways and down.
+#[gpui::test]
+fn the_keys_are_never_on_a_tile_out_of_sight(cx: &mut TestAppContext) {
+    let mut o = watching(cx, 1200.0);
+    o.shell(|s, _, cx| {
+        let lounge = s.channel.expect("open");
+        for _ in 0..14 {
+            let user = UserId::new();
+            s.client.pretend_voice_joined(seat(lounge, user, true));
+            s.client.watch_share(user);
+        }
+        cx.notify();
+    });
+    for (wide, sideways) in [(1200.0, true), (1900.0, false)] {
+        o.cx.simulate_resize(size(px(wide), px(800.0)));
+        o.cx.run_until_parked();
+        let along = strip(&mut o).expect("a strip");
+        assert_eq!(along.size.width > along.size.height, sideways);
+        let mut on_shares = 0;
+        for _ in 0..80 {
+            o.press("tab");
+            o.cx.run_until_parked();
+            let on = o.shell(|s, window, cx| {
+                let keys = window.focused(cx)?;
+                s.stage_look.tile_with(&keys)
+            });
+            if on.is_none() {
+                continue;
+            }
+            on_shares += 1;
+            let at = o.cx.update(|_, cx| place_with_keys(cx)).expect("its place");
+            let whole = at.left() >= along.left() && at.right() <= along.right();
+            let whole = whole && at.top() >= along.top() && at.bottom() <= along.bottom();
+            assert!(whole, "{wide}: {at:?} in {along:?}");
+        }
+        assert!(on_shares >= 14, "{on_shares}");
+    }
 }
 
 #[gpui::test]

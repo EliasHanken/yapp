@@ -13,8 +13,8 @@
 use gpui::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Render, Role, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, container_query, div, prelude::FluentBuilder as _, px,
+    Render, Role, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, container_query, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::HashMap;
 use std::time::Instant;
@@ -119,6 +119,8 @@ pub(crate) struct Standing {
     pub(crate) chat: Option<ChatPlace>,
     /// The others' tiles are drawn along something large (`stage/large.rs`).
     strip: bool,
+    /// How far that strip is scrolled.
+    strip_scroll: ScrollHandle,
     /// How many columns the tiles stood in last, which stay at a border.
     columns: Option<usize>,
     /// The order of your call's tiles.
@@ -139,6 +141,7 @@ impl Standing {
             share,
             chat,
             strip: false,
+            strip_scroll: ScrollHandle::new(),
             columns: None,
             order: Order::default(),
             keys: HashMap::new(),

@@ -11,7 +11,7 @@ use gpui::{
 
 use super::{OnStage, TileId, TileSize};
 use crate::shell::Shell;
-use crate::theme::Theme;
+use crate::ui::in_view::{follow, follow_sideways, in_view};
 
 /// Wider for its height than this, the strip stands beside the picture.
 const WIDE: f32 = 1.45;
@@ -24,8 +24,9 @@ const NARROWEST: f32 = 112.0;
 const WIDEST: f32 = 220.0;
 /// The least room, for the picture and the strip, that has one: less is the picture's.
 const LEAST: (f32, f32) = (360.0, 260.0);
-/// Between the strip's tiles.
+/// Between the strip's tiles, and round them.
 const GAP: f32 = 8.0;
+const AROUND: f32 = 12.0;
 /// The call's buttons under the picture, with the line over them.
 const BUTTONS: f32 = 55.0;
 
@@ -37,22 +38,26 @@ enum Strip {
 }
 
 impl Strip {
-    /// The strip along what's large in `room`; `None` where there's none.
-    fn in_room(room: Size<Pixels>) -> Option<Strip> {
+    /// The strip along what's large in `room`, for `count` others; `None` where there's none.
+    /// Its tiles get smaller so that all are seen, as long as they have their names.
+    fn in_room(room: Size<Pixels>, count: usize) -> Option<Strip> {
         let (wide, high) = (f32::from(room.width), f32::from(room.height));
         if wide < LEAST.0 || high < LEAST.1 {
             return None;
         }
-        let tile = |width: f32| {
-            let width = width.clamp(NARROWEST, WIDEST).round();
+        let tile = |width: f32, all_of_them: f32| {
+            let width = width.min(all_of_them).clamp(NARROWEST, WIDEST).floor();
             TileSize {
                 width,
                 height: (width * 9.0 / 16.0).round(),
             }
         };
+        // How long each can be with all of them in a row this long.
+        let each = |long: f32| (long - 2.0 * AROUND + GAP) / count.max(1) as f32 - GAP;
+        const SHAPE: f32 = 16.0 / 9.0;
         Some(match wide / high > WIDE {
-            true => Strip::Beside(tile(wide * BESIDE_PART)),
-            false => Strip::Under(tile(high * UNDER_PART * 16.0 / 9.0)),
+            true => Strip::Beside(tile(wide * BESIDE_PART, each(high) * SHAPE)),
+            false => Strip::Under(tile(high * UNDER_PART * SHAPE, each(wide))),
         })
     }
 
@@ -121,7 +126,8 @@ impl Shell {
     ) -> AnyElement {
         let for_tiles = size(room.width, room.height - px(BUTTONS));
         let others = others.filter(|others| !others.is_empty());
-        let strip = others.and_then(|others| Some((Strip::in_room(for_tiles)?, others)));
+        let strip =
+            others.and_then(|others| Some((Strip::in_room(for_tiles, others.len())?, others)));
         let shown = strip.is_some();
         if std::mem::replace(&mut self.stage_look.strip, shown) != shown {
             self.follow_cameras(window);
@@ -166,29 +172,38 @@ impl Shell {
         let tile = strip.tile();
         self.tiles_are(tile, window, cx);
         let drawn = self.render_tiles(others, tile, cx);
-        let drawn = drawn.into_iter().map(|tile| div().flex_none().child(tile));
+        let drawn = others.iter().zip(drawn).map(|(other, tile)| {
+            let part = in_view(other.id().part("along"), tile);
+            div().flex_none().child(part)
+        });
+        let scroll = self.stage_look.strip_scroll.clone();
         // In the middle while they fit, and from the first on when they don't.
         let tiles = div().flex_none().m_auto().flex().gap(px(GAP));
-        let list = div()
+        let list = match strip {
+            Strip::Beside(_) => div().on_children_prepainted(follow(&scroll)),
+            Strip::Under(_) => div().on_children_prepainted(follow_sideways(&scroll)),
+        };
+        let list = list
             .id("large-strip")
             .debug_selector(|| "large-strip".into())
             .role(Role::List)
             .aria_label("In the call")
             .flex_none()
             .flex()
+            .track_scroll(&scroll)
             .bg(self.theme.colors.sidebar);
         match strip {
             Strip::Beside(_) => list
                 .h_full()
-                .py(Theme::space(3))
-                .pr(Theme::space(3))
+                .py(px(AROUND))
+                .pr(px(AROUND))
                 .flex_col()
                 .overflow_y_scroll()
                 .child(tiles.flex_col().children(drawn)),
             Strip::Under(_) => list
                 .w_full()
-                .px(Theme::space(3))
-                .pb(Theme::space(3))
+                .px(px(AROUND))
+                .pb(px(AROUND))
                 .overflow_x_scroll()
                 .child(tiles.children(drawn)),
         }
@@ -204,7 +219,7 @@ mod tests {
     use super::*;
 
     fn strip(wide: f32, high: f32) -> Option<Strip> {
-        Strip::in_room(size(px(wide), px(high)))
+        Strip::in_room(size(px(wide), px(high)), 3)
     }
 
     #[test]
@@ -213,6 +228,21 @@ mod tests {
         assert!(matches!(strip(700.0, 700.0), Some(Strip::Under(_))));
         assert_eq!(strip(300.0, 700.0), None, "the picture needs it all");
         assert_eq!(strip(900.0, 200.0), None);
+    }
+
+    #[test]
+    fn all_of_them_are_seen_while_they_have_their_names() {
+        let room = size(px(581.0), px(700.0));
+        let Some(Strip::Under(few)) = Strip::in_room(room, 2) else {
+            panic!("under");
+        };
+        let Some(Strip::Under(some)) = Strip::in_room(room, 4) else {
+            panic!("under");
+        };
+        assert!(some.width < few.width);
+        assert!(4.0 * some.width + 3.0 * GAP + 2.0 * AROUND <= 581.0);
+        let many = Strip::in_room(room, 20).expect("a strip").tile();
+        assert_eq!(many.width, NARROWEST, "the rest scroll");
     }
 
     #[test]
