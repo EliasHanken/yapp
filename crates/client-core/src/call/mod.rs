@@ -124,6 +124,8 @@ use crate::client::ClientHandle;
 
 /// The preference that keeps your own share hidden from your call's stage.
 const HIDE_YOUR_SHARE: &str = "share.hide_your_own";
+/// The same for your own terminal.
+const HIDE_YOUR_TERMINAL: &str = "terminal.hide_your_own";
 /// The preference for how much of the window your call's stage takes.
 const STAGE_SHARE: &str = "stage.share_of_window";
 
@@ -728,8 +730,8 @@ struct CallsInner {
     preview: Option<PreviewSize>,
     /// What your share captures of this app, while it's on.
     share_started: ShareStarted,
-    /// You hid your own share from the stage; `None` until read or set.
-    hide_yours: Option<bool>,
+    /// What of yours you hid from the stage, by its preference, once read or set.
+    hidden: HashMap<&'static str, bool>,
     /// Your own camera.
     camera: YourCamera,
     /// Counts asking for it and taking that back ([`camera_ask`]).
@@ -1248,22 +1250,42 @@ impl ClientHandle {
 
     /// Whether you hid your own share from your call's stage on this device.
     pub fn your_share_hidden(&self) -> bool {
-        let calls = &self.shared.calls;
-        if let Some(hidden) = calls.lock().hide_yours {
-            return hidden;
-        }
-        let stored = self.shared.cache.pref(HIDE_YOUR_SHARE).ok().flatten();
-        let hidden = stored.as_deref() == Some("true");
-        *calls.lock().hide_yours.get_or_insert(hidden)
+        self.is_hidden(HIDE_YOUR_SHARE)
     }
 
     /// Hide your own share from your call's stage, or show it again; kept on this
     /// device.
     pub fn hide_your_share(&self, hidden: bool) {
-        self.shared.calls.lock().hide_yours = Some(hidden);
+        self.keep_hidden(HIDE_YOUR_SHARE, hidden);
+    }
+
+    /// Whether you hid your own terminal from your call's stage on this device.
+    pub fn your_terminal_hidden(&self) -> bool {
+        self.is_hidden(HIDE_YOUR_TERMINAL)
+    }
+
+    /// Hide your own terminal from your call's stage, or show it again; kept on this
+    /// device. Others see it all the same.
+    pub fn hide_your_terminal(&self, hidden: bool) {
+        self.keep_hidden(HIDE_YOUR_TERMINAL, hidden);
+    }
+
+    /// Whether what the preference `what` is about is hidden from you.
+    fn is_hidden(&self, what: &'static str) -> bool {
+        let calls = &self.shared.calls;
+        if let Some(hidden) = calls.lock().hidden.get(what) {
+            return *hidden;
+        }
+        let stored = self.shared.cache.pref(what).ok().flatten();
+        let hidden = stored.as_deref() == Some("true");
+        *calls.lock().hidden.entry(what).or_insert(hidden)
+    }
+
+    fn keep_hidden(&self, what: &'static str, hidden: bool) {
+        self.shared.calls.lock().hidden.insert(what, hidden);
         let value = if hidden { "true" } else { "false" };
-        if let Err(e) = self.shared.cache.queue_pref(HIDE_YOUR_SHARE, value) {
-            tracing::warn!(error = %e, "couldn't keep hiding your share");
+        if let Err(e) = self.shared.cache.queue_pref(what, value) {
+            tracing::warn!(error = %e, what, "couldn't keep what you hide");
         }
     }
 
