@@ -206,7 +206,7 @@ fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
 /// Only a left press goes on to click the button, so only that one is kept.
 #[gpui::test]
 fn a_right_press_on_the_button_does_not_cost_the_next_left_one(cx: &mut TestAppContext) {
-    let (mut o, _) = general(cx);
+    let (o, _) = general(cx);
     let mut wrong = Vec::new();
     for button in [
         "composer-actions-button",
