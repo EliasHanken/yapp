@@ -43,10 +43,16 @@ impl Global for Games {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoGames {
     /// The walls don't hold on this system yet, or there are none.
-    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "a Mac has walls"))]
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "a Mac has walls")
+    )]
     System,
     /// This macOS is older than those they held on.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "only a Mac"))]
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only a Mac")
+    )]
     OldMacos,
     /// Our server hasn't said that they hold in any web view of this system's, or not for a while.
     Waits,
