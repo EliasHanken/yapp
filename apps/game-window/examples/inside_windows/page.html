@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>page</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#20242c;color:#fff;font:14px system-ui}
+  canvas{position:absolute;left:0;top:0}
+  select,p{position:absolute;margin:0}
+  select{left:20px;top:200px;width:120px;height:24px}
+</style>
+<canvas id="c"></canvas>
+<select><option>a list</option><option>two</option><option>three</option></select>
+<p style="left:170px;top:8px;right:8px">The quick brown fox jumps over the lazy dog 0123456789<br>
+<span style="font-size:11px">Small letters show best whether a picture is sharp: illness, rnm, wvw.</span><br>
+Drag the circle. Type here: <b id="typed"></b><br>
+Press L for a game that keeps the pointer (Esc gives it back): <b id="lock">free</b></p>
+<script>
+// What the page knows, painted as rows of 16 cells: a program that looks at the screen can read
+// it. The one that must never change says that what is read is this page.
+const known = 0xA53C, rows = new Uint16Array(12);
+const [FRAME, CLICKS, KEYS, WHEEL, SCALE, X, Y, FLAGS, MOVED, LETTER, KNOWN] = rows.keys();
+const c = document.getElementById('c'), g = c.getContext('2d', {alpha: false});
+let locked = 0, refused = 0, right = 0;
+rows[KNOWN] = known;
+const here = (e) => { rows[X] = Math.round(e.clientX * devicePixelRatio); rows[Y] = Math.round(e.clientY * devicePixelRatio); };
+addEventListener('mousedown', (e) => { rows[CLICKS]++; here(e); });
+addEventListener('mousemove', (e) => { locked ? rows[MOVED] += e.movementX : here(e); });
+addEventListener('wheel', (e) => { rows[WHEEL] += Math.sign(e.deltaY); }, {passive: true});
+addEventListener('contextmenu', () => right = 1);
+addEventListener('keydown', (e) => {
+  rows[KEYS]++; rows[LETTER] = e.key.length == 1 ? e.key.charCodeAt(0) : 0;
+  if (e.key.length == 1) typed.textContent = (typed.textContent + e.key).slice(-24);
+  if (e.code == 'KeyL') c.requestPointerLock({unadjustedMovement: true}).catch(() => c.requestPointerLock()).catch(() => refused = 1);
+});
+document.addEventListener('pointerlockchange', () => { locked = +!!document.pointerLockElement; lock.textContent = locked ? 'kept' : 'free'; });
+function draw() {
+  const scale = devicePixelRatio, w = Math.round(innerWidth * scale), h = Math.round(innerHeight * scale);
+  if (c.width != w || c.height != h) { c.width = w; c.height = h; c.style.width = w / scale + 'px'; c.style.height = h / scale + 'px'; }
+  rows[FRAME]++; rows[SCALE] = Math.round(scale * 100);
+  rows[FLAGS] = document.hasFocus() | document.hidden << 1 | locked << 2 | refused << 3 | right << 4;
+  g.fillStyle = '#20242c'; g.fillRect(0, 0, w, h);
+  for (let row = 0; row < rows.length; row++) for (let bit = 0; bit < 16; bit++) {
+    g.fillStyle = rows[row] >> bit & 1 ? '#fff' : '#000'; g.fillRect(bit * 8, row * 8, 8, 8);
+  }
+  // One pixel white, one black: any stretching turns them grey.
+  for (let x = 0; x < 128; x++) { g.fillStyle = x & 1 ? '#000' : '#fff'; g.fillRect(x, 96, 1, 8); }
+  // A bar that goes round shows a stutter; a circle under the pointer shows a delay.
+  g.fillStyle = '#4c8dff'; g.fillRect(rows[FRAME] * 4 % w, h - 40, 24, 40);
+  g.beginPath(); g.arc(rows[X], rows[Y], 14, 0, 7); g.fillStyle = '#ffb020'; g.fill();
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
