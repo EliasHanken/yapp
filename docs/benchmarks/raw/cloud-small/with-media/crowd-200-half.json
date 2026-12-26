@@ -1,0 +1,166 @@
+{
+  "all_back": true,
+  "all_back_ms": 10541.060134000001,
+  "coming": {
+    "gateway_connects": 200,
+    "send_to_everyone": null,
+    "times": {
+      "gateway_ready": {
+        "max_ms": 3348.027,
+        "n": 200,
+        "p50_ms": 2107.071,
+        "p95_ms": 2895.959,
+        "p99_ms": 3174.029
+      },
+      "join_ack": {
+        "max_ms": 401.845,
+        "n": 25,
+        "p50_ms": 390.698,
+        "p95_ms": 401.647,
+        "p99_ms": 401.845
+      },
+      "open": {
+        "max_ms": 5040.596,
+        "n": 200,
+        "p50_ms": 3343.906,
+        "p95_ms": 4365.321,
+        "p99_ms": 4672.988
+      },
+      "sit_ack": {
+        "max_ms": 401.388,
+        "n": 10,
+        "p50_ms": 285.603,
+        "p95_ms": 401.388,
+        "p99_ms": 401.388
+      }
+    },
+    "wrong": {}
+  },
+  "coming_back": {
+    "gateway_connects": 200,
+    "send_to_everyone": null,
+    "times": {
+      "gateway_ready": {
+        "max_ms": 8481.432,
+        "n": 200,
+        "p50_ms": 2688.56,
+        "p95_ms": 5411.614,
+        "p99_ms": 7056.511
+      },
+      "open": {
+        "max_ms": 10184.98,
+        "n": 200,
+        "p50_ms": 9290.377,
+        "p95_ms": 10052.251,
+        "p99_ms": 10100.945
+      }
+    },
+    "wrong": {}
+  },
+  "coming_back_cpu_pct": {
+    "caddy": 9.676445448146417,
+    "livekit-server": 21.629701589974346,
+    "postgres": 65.64804166781687,
+    "yapp-load": 4.2690200506528315,
+    "yapp-server": 12.617325927485034
+  },
+  "duration_s": 25.754317641,
+  "evening": {
+    "gateway_connects": 9,
+    "send_to_everyone": {
+      "max_ms": 531.581,
+      "n": 32800,
+      "p50_ms": 34.445,
+      "p95_ms": 129.359,
+      "p99_ms": 173.599
+    },
+    "times": {
+      "gateway_ready": {
+        "max_ms": 81.458,
+        "n": 9,
+        "p50_ms": 30.419,
+        "p95_ms": 81.458,
+        "p99_ms": 81.458
+      },
+      "join_ack": {
+        "max_ms": 18.433,
+        "n": 1,
+        "p50_ms": 18.433,
+        "p95_ms": 18.433,
+        "p99_ms": 18.433
+      },
+      "leave_ack": {
+        "max_ms": 2.448,
+        "n": 2,
+        "p50_ms": 1.702,
+        "p95_ms": 2.448,
+        "p99_ms": 2.448
+      },
+      "mark_read": {
+        "max_ms": 89.239,
+        "n": 2190,
+        "p50_ms": 5.488,
+        "p95_ms": 54.187,
+        "p99_ms": 69.642
+      },
+      "open": {
+        "max_ms": 227.277,
+        "n": 9,
+        "p50_ms": 124.261,
+        "p95_ms": 227.277,
+        "p99_ms": 227.277
+      },
+      "ping": {
+        "max_ms": 57.462,
+        "n": 100,
+        "p50_ms": 2.091,
+        "p95_ms": 25.343,
+        "p99_ms": 51.922
+      },
+      "send_ack": {
+        "max_ms": 185.114,
+        "n": 164,
+        "p50_ms": 28.819,
+        "p95_ms": 122.978,
+        "p99_ms": 173.799
+      },
+      "sit_ack": {
+        "max_ms": 116.761,
+        "n": 1,
+        "p50_ms": 116.761,
+        "p95_ms": 116.761,
+        "p99_ms": 116.761
+      },
+      "typing": {
+        "max_ms": 93.757,
+        "n": 164,
+        "p50_ms": 6.742,
+        "p95_ms": 45.96,
+        "p99_ms": 69.813
+      }
+    },
+    "wrong": {}
+  },
+  "evening_cpu_pct": {
+    "caddy": 11.493218182225377,
+    "livekit-server": 41.19697463290921,
+    "postgres": 20.54024465674738,
+    "yapp-load": 10.211879668666468,
+    "yapp-server": 14.13355208895283
+  },
+  "host": {
+    "arch": "x86_64",
+    "cpus": 2,
+    "os": "linux"
+  },
+  "messages": 164,
+  "messages_per_s": 6.367864304776515,
+  "missing": 0,
+  "pace": 1.0,
+  "people": 200,
+  "scenario": "crowd",
+  "schema": 1,
+  "server": "https://localhost:7392",
+  "settled_after_evening": true,
+  "machine_memory": "1.025GiB / 4GiB"
+}
