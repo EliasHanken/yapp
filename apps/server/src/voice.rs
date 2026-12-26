@@ -11,6 +11,7 @@ pub mod mutes;
 pub mod restart;
 pub mod rights;
 pub mod terminals;
+pub mod turn;
 
 use std::time::Duration;
 
@@ -162,14 +163,15 @@ async fn passes_from(state: &AppState, user: UserId, channel: ChannelId) -> Offs
     }
 }
 
-/// `session`'s device started sharing (M2b), or switched what it shares: others in its
-/// room see it. Not found without a seat on this device; forbidden where `user` may not
+/// `session`'s device started sharing (M2b), or switched what it shares, as it asked in
+/// `turn`: others in its room see it. Not found without a seat on this device; forbidden where `user` may not
 /// share. The media server carries a share only if the pass allows it: this is what
 /// others are told, as with muting.
 pub async fn start_share(
     state: &AppState,
     user: UserId,
     session: SessionId,
+    turn: u64,
     req: StartShareRequest,
 ) -> Result<(), AppError> {
     state.limit(RateLimitKind::Voice, user)?;
@@ -182,14 +184,8 @@ pub async fn start_share(
     }
     let now = OffsetDateTime::now_utc();
     // The seat may have moved or ended while the rights were looked up.
-    if state
-        .hub
-        .start_sharing(user, session, channel, req.kind, now)
-    {
-        Ok(())
-    } else {
-        Err(AppError::NotFound)
-    }
+    let hub = &state.hub;
+    Ok(hub.start_sharing(user, session, channel, turn, req.kind, now)?)
 }
 
 /// `session`'s device turned its camera on (`camera.v1`): others in its room see it.
@@ -256,8 +252,8 @@ pub fn report_ping(
 }
 
 /// `session`'s device stopped sharing. Fine if it wasn't.
-pub fn stop_share(state: &AppState, user: UserId, session: SessionId) {
-    state.hub.stop_sharing(user, session);
+pub fn stop_share(state: &AppState, user: UserId, session: SessionId, turn: u64) {
+    state.hub.stop_sharing(user, session, turn);
 }
 
 /// Change mute or deafen. Not found if `user` isn't in voice; unmuting is refused, with

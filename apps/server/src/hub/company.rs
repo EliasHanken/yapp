@@ -32,14 +32,69 @@ pub(super) struct Company {
     sounds: BTreeMap<UserId, (ChannelId, OnlySound)>,
     /// Whose sound each one listens to, and since when that has been on.
     listening: BTreeMap<UserId, (UserId, OffsetDateTime)>,
+    /// The order of what each one asked for since they sat down.
+    turns: HashMap<UserId, Turns>,
     /// What each call was last told, where that was anything.
     told: HashMap<ChannelId, VoiceCompanyDto>,
 }
 
+/// One call: the devices in it, and what they are to be told.
+struct Call {
+    devices: Vec<(UserId, SessionId)>,
+    now: VoiceCompanyDto,
+}
+
+impl Call {
+    fn none(channel: ChannelId) -> Call {
+        Call {
+            devices: Vec::new(),
+            now: VoiceCompanyDto::none(channel),
+        }
+    }
+}
+
+/// What one person asks for, each in an order of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Asked {
+    /// To watch this one's screen, or to stop.
+    Watching(UserId),
+    Sound,
+    Listening,
+}
+
+/// The turns ([`Hub::request_turn`]) of the last requests that had their way. One from before changes
+/// nothing any more: it was overtaken.
+#[derive(Debug)]
+struct Turns {
+    /// Nothing from before they sat down counts.
+    seated: u64,
+    last: HashMap<Asked, u64>,
+}
+
 impl Company {
-    /// `user` sits down, or moves: they watch nothing, listen to nothing, and share the sound
+    /// `user` asks for `what` in `turn`, and has their way unless something they asked for
+    /// later stands.
+    fn takes_turn(&mut self, user: UserId, what: Asked, turn: u64) -> bool {
+        let Some(turns) = self.turns.get_mut(&user) else {
+            return false;
+        };
+        let last = turns.last.entry(what).or_insert(turns.seated);
+        let on_time = turn >= *last;
+        *last = turn.max(*last);
+        on_time
+    }
+
+    /// `user` sits down in `turn`, or moves: they watch nothing, listen to nothing, and share the sound
     /// they come with, if any.
-    pub(super) fn sits_down(&mut self, user: UserId, channel: ChannelId, with: Option<OnlySound>) {
+    pub(super) fn sits_down(
+        &mut self,
+        user: UserId,
+        channel: ChannelId,
+        turn: u64,
+        with: Option<OnlySound>,
+    ) {
+        let last = HashMap::new();
+        self.turns.insert(user, Turns { seated: turn, last });
         self.watching.retain(|(_, watcher), _| *watcher != user);
         self.listening.remove(&user);
         self.sounds.remove(&user);
@@ -49,17 +104,19 @@ impl Company {
     }
 
     fn is_empty(&self) -> bool {
-        self.watching.is_empty() && self.sounds.is_empty()
+        self.watching.is_empty() && self.sounds.is_empty() && self.listening.is_empty()
     }
 }
 
-/// Why someone isn't listed as watching or listening.
+/// Why someone isn't listed as sharing, watching or listening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanyRefused {
     /// The device holds no seat, or there's no such share or sound in its room.
     NotThere,
     /// There's a block between the two.
     Blocked,
+    /// Something asked for later stands.
+    Overtaken,
 }
 
 impl Inner {
@@ -68,21 +125,23 @@ impl Inner {
     /// each change of a seat, a share, a connection or a block, under the same lock.
     pub(super) fn hold_audiences(&mut self, out: &mut Outbox) {
         let mut company = std::mem::take(&mut self.seats.company);
+        let seats = &self.seats.by_user;
+        company.turns.retain(|user, _| seats.contains_key(user));
         if !company.is_empty() {
             self.keep_what_is_so(&mut company);
         }
+        let calls = self.company_of(&company, None);
         let told = std::mem::take(&mut company.told);
-        for channel in self.seats.channels() {
-            let now = self.company_in(&company, channel);
+        for (channel, call) in calls {
             let none = VoiceCompanyDto::none(channel);
-            if now != *told.get(&channel).unwrap_or(&none) {
-                let frame = ServerFrame::VoiceCompany(now.clone());
-                for device in self.seats.devices_in(channel) {
+            if call.now != *told.get(&channel).unwrap_or(&none) {
+                let frame = ServerFrame::VoiceCompany(call.now.clone());
+                for device in call.devices {
                     out.for_device(self, device, |c| c.company, &frame);
                 }
             }
-            if now != none {
-                company.told.insert(channel, now);
+            if call.now != none {
+                company.told.insert(channel, call.now);
             }
         }
         self.seats.company = company;
@@ -98,8 +157,7 @@ impl Inner {
             share == Some(*since) && together(*sharer, *watcher)
         });
         company.sounds.retain(|user, (channel, _)| {
-            // Someone muted for everyone may still share: it's silent until that's over.
-            seat(*user).is_some_and(|s| s.channel == *channel && s.may(|r| r.share_screen))
+            seat(*user).is_some_and(|s| s.channel == *channel && s.may(|r| r.keeps_only_sound()))
         });
         let sounds = &company.sounds;
         company.listening.retain(|listener, (whose, since)| {
@@ -110,37 +168,64 @@ impl Inner {
         });
     }
 
-    /// All there is to say about the call in `channel`.
-    fn company_in(&self, company: &Company, channel: ChannelId) -> VoiceCompanyDto {
-        let here = |user: &UserId| self.seats.channel_of(*user) == Some(channel);
-        let mut now = VoiceCompanyDto::none(channel);
-        for (sharer, watcher) in company.watching.keys().filter(|(sharer, _)| here(sharer)) {
-            match now.shares.last_mut().filter(|s| s.user_id == *sharer) {
+    /// Every call, or `only` the one in that room: who is in it and all there is to say about
+    /// it. In one go over the seats, however many calls there are: it's asked at every change.
+    fn company_of(&self, company: &Company, only: Option<ChannelId>) -> HashMap<ChannelId, Call> {
+        let mut calls: HashMap<ChannelId, Call> = HashMap::new();
+        for (user, seat) in &self.seats.by_user {
+            let channel = seat.channel;
+            if only.is_some_and(|only| only != channel) {
+                continue;
+            }
+            let call = calls.entry(channel).or_insert_with(|| Call::none(channel));
+            call.devices.push((*user, seat.session));
+            // Someone whose connection breaks for a moment isn't it.
+            let mut conns = self.conns_of(*user, seat.session, |_| true).peekable();
+            if conns.peek().is_some() && !conns.any(|(_, c)| c.company) {
+                call.now.silent.push(*user);
+            }
+        }
+        for call in calls.values_mut() {
+            call.now.silent.sort();
+        }
+        let of = |user: &UserId| self.seats.channel_of(*user);
+        for (sharer, watcher) in company.watching.keys() {
+            let Some(call) = of(sharer).and_then(|channel| calls.get_mut(&channel)) else {
+                continue;
+            };
+            let shares = &mut call.now.shares;
+            match shares.last_mut().filter(|s| s.user_id == *sharer) {
                 Some(share) => share.watchers.push(*watcher),
-                None => now.shares.push(WatchedShareDto {
+                None => shares.push(WatchedShareDto {
                     user_id: *sharer,
                     watchers: vec![*watcher],
                 }),
             }
         }
-        for (user, (_, sound)) in company.sounds.iter().filter(|(user, _)| here(user)) {
-            let to_them = company.listening.iter().filter(|(_, (of, _))| of == user);
-            now.sounds.push(OnlySoundDto {
+        let mut listeners: HashMap<UserId, Vec<UserId>> = HashMap::new();
+        for (listener, (whose, _)) in &company.listening {
+            listeners.entry(*whose).or_default().push(*listener);
+        }
+        for (user, (_, sound)) in &company.sounds {
+            let Some(call) = of(user).and_then(|channel| calls.get_mut(&channel)) else {
+                continue;
+            };
+            call.now.sounds.push(OnlySoundDto {
                 user_id: *user,
                 from: sound.from.as_ref().map(|name| name.as_str().to_owned()),
                 since: sound.since,
-                listeners: to_them.map(|(listener, _)| *listener).collect(),
+                listeners: listeners.remove(user).unwrap_or_default(),
             });
         }
-        let devices = self.seats.devices_in(channel);
-        let silent = devices.into_iter().filter(|(user, session)| {
-            // Someone whose connection breaks for a moment isn't it.
-            let mut conns = self.conns_of(*user, *session, |_| true).peekable();
-            conns.peek().is_some() && !conns.any(|(_, c)| c.company)
-        });
-        now.silent = silent.map(|(user, _)| user).collect();
-        now.silent.sort();
-        now
+        calls
+    }
+
+    /// All there is to say about the call in `channel`.
+    fn company_in(&self, channel: ChannelId) -> VoiceCompanyDto {
+        let call = self
+            .company_of(&self.seats.company, Some(channel))
+            .remove(&channel);
+        call.map_or_else(|| VoiceCompanyDto::none(channel), |call| call.now)
     }
 
     /// Queue who is with whom in the call `user`'s device `session` is in, for that device:
@@ -149,97 +234,115 @@ impl Inner {
         let Some((channel, _)) = self.seats.holder(user).filter(|(_, s)| *s == session) else {
             return;
         };
-        let frame = ServerFrame::VoiceCompany(self.company_in(&self.seats.company, channel));
+        let frame = ServerFrame::VoiceCompany(self.company_in(channel));
         out.for_device(self, (user, session), |c| c.company, &frame);
     }
 }
 
 impl Hub {
     /// Do `change` to who is with whom, for the seat that `user`'s device `session` holds and
-    /// under the hub's lock, and tell the call. `None` if it holds none.
-    fn with_company<R>(
+    /// under the hub's lock, and tell the call if it says that it did something: one that
+    /// didn't costs no look at the others. Not there if it holds none.
+    fn with_company(
         &self,
         user: UserId,
         session: SessionId,
-        change: impl FnOnce(&mut Inner, Seat) -> R,
-    ) -> Option<R> {
+        change: impl FnOnce(&mut Inner, Seat) -> Result<bool, CompanyRefused>,
+    ) -> Result<(), CompanyRefused> {
         let mut out = Outbox::default();
-        let done = {
+        {
             let mut inner = self.write();
             let seat = inner.seats.by_user.get(&user).copied();
-            let seat = seat.filter(|s| s.session == session)?;
-            let done = change(&mut inner, seat);
-            inner.hold_audiences(&mut out);
-            done
-        };
+            let seat = seat.filter(|s| s.session == session);
+            if change(&mut inner, seat.ok_or(CompanyRefused::NotThere)?)? {
+                inner.hold_audiences(&mut out);
+            }
+        }
         self.finish_voice(out);
-        Some(done)
+        Ok(())
     }
 
-    /// `user`'s device `session` watches the screen `sharer` shares in its call.
+    /// `user`'s device `session` watches the screen `sharer` shares in its call, as it asked
+    /// in `turn`.
     pub fn watch_share(
         &self,
         user: UserId,
         session: SessionId,
+        turn: u64,
         sharer: UserId,
     ) -> Result<(), CompanyRefused> {
-        let watched = self.with_company(user, session, |inner, seat| {
+        self.with_company(user, session, |inner, seat| {
             let theirs = inner.seats.by_user.get(&sharer);
             let theirs = theirs.filter(|s| s.channel == seat.channel && user != sharer);
             let since = theirs.and_then(Seat::shares_screen_since);
             let since = since.ok_or(CompanyRefused::NotThere)?;
-            inner.seats.company.watching.insert((sharer, user), since);
-            Ok(())
-        });
-        watched.unwrap_or(Err(CompanyRefused::NotThere))
+            let company = &mut inner.seats.company;
+            if !company.takes_turn(user, Asked::Watching(sharer), turn) {
+                return Err(CompanyRefused::Overtaken);
+            }
+            Ok(company.watching.insert((sharer, user), since) != Some(since))
+        })
     }
 
-    /// It no longer does. Fine if it didn't.
-    pub fn unwatch_share(&self, user: UserId, session: SessionId, sharer: UserId) {
-        self.with_company(user, session, |inner, _| {
-            inner.seats.company.watching.remove(&(sharer, user));
+    /// It no longer does, as it said in `turn`. Fine if it didn't.
+    pub fn unwatch_share(&self, user: UserId, session: SessionId, turn: u64, sharer: UserId) {
+        // Refused, there's no seat and so nothing to stop.
+        let _ = self.with_company(user, session, |inner, seat| {
+            // Kept in mind only for those there, so it can't grow by made-up ids.
+            let there = inner.seats.channel_of(sharer) == Some(seat.channel);
+            let company = &mut inner.seats.company;
+            Ok(there
+                && company.takes_turn(user, Asked::Watching(sharer), turn)
+                && company.watching.remove(&(sharer, user)).is_some())
         });
     }
 
     /// `user`'s device `session` shares the sound of the program `from` in `channel`, from
-    /// `now`; or of another one than before, and the time it began stays. False unless it
-    /// holds their seat there and they may share and speak.
+    /// `now`, as it asked in `turn`; or of another one than before, and the time it began
+    /// stays. Not there unless it holds their seat there and they may share and speak.
     pub fn start_sound(
         &self,
         user: UserId,
         session: SessionId,
         channel: ChannelId,
+        turn: u64,
         from: Option<ProgramName>,
         now: OffsetDateTime,
-    ) -> bool {
-        let started = self.with_company(user, session, |inner, seat| {
+    ) -> Result<(), CompanyRefused> {
+        self.with_company(user, session, |inner, seat| {
             if seat.channel != channel || !seat.may(|r| r.share_screen && r.speak) {
-                return false;
+                return Err(CompanyRefused::NotThere);
             }
-            let sounds = &mut inner.seats.company.sounds;
+            let company = &mut inner.seats.company;
+            if !company.takes_turn(user, Asked::Sound, turn) {
+                return Err(CompanyRefused::Overtaken);
+            }
+            let sounds = &mut company.sounds;
             let since = sounds.get(&user).map_or(now, |(_, sound)| sound.since);
             sounds.insert(user, (channel, OnlySound { from, since }));
-            true
-        });
-        started.unwrap_or(false)
+            Ok(true)
+        })
     }
 
-    /// It no longer does. Fine if it didn't.
-    pub fn stop_sound(&self, user: UserId, session: SessionId) {
-        self.with_company(user, session, |inner, _| {
-            inner.seats.company.sounds.remove(&user);
+    /// It no longer does, as it said in `turn`. Fine if it didn't.
+    pub fn stop_sound(&self, user: UserId, session: SessionId, turn: u64) {
+        let _ = self.with_company(user, session, |inner, _| {
+            let company = &mut inner.seats.company;
+            Ok(company.takes_turn(user, Asked::Sound, turn)
+                && company.sounds.remove(&user).is_some())
         });
     }
 
     /// `user`'s device `session` listens to the sound `sharer` shares in its call, and to
-    /// nobody else's.
+    /// nobody else's, as it asked in `turn`.
     pub fn listen(
         &self,
         user: UserId,
         session: SessionId,
+        turn: u64,
         sharer: UserId,
     ) -> Result<(), CompanyRefused> {
-        let listens = self.with_company(user, session, |inner, seat| {
+        self.with_company(user, session, |inner, seat| {
             let sound = inner.seats.company.sounds.get(&sharer);
             let sound = sound.filter(|(channel, _)| *channel == seat.channel && user != sharer);
             let since = sound.map(|(_, sound)| sound.since);
@@ -247,17 +350,21 @@ impl Hub {
             if inner.blocks.hidden(user, sharer) {
                 return Err(CompanyRefused::Blocked);
             }
-            let listening = &mut inner.seats.company.listening;
-            listening.insert(user, (sharer, since));
-            Ok(())
-        });
-        listens.unwrap_or(Err(CompanyRefused::NotThere))
+            let company = &mut inner.seats.company;
+            if !company.takes_turn(user, Asked::Listening, turn) {
+                return Err(CompanyRefused::Overtaken);
+            }
+            let to = (sharer, since);
+            Ok(company.listening.insert(user, to) != Some(to))
+        })
     }
 
-    /// It listens to nobody any more. Fine if it didn't.
-    pub fn stop_listening(&self, user: UserId, session: SessionId) {
-        self.with_company(user, session, |inner, _| {
-            inner.seats.company.listening.remove(&user);
+    /// It listens to nobody any more, as it said in `turn`. Fine if it didn't.
+    pub fn stop_listening(&self, user: UserId, session: SessionId, turn: u64) {
+        let _ = self.with_company(user, session, |inner, _| {
+            let company = &mut inner.seats.company;
+            Ok(company.takes_turn(user, Asked::Listening, turn)
+                && company.listening.remove(&user).is_some())
         });
     }
 
@@ -270,7 +377,6 @@ impl Hub {
 
     /// Who is with whom in the call in `channel`.
     pub fn voice_company(&self, channel: ChannelId) -> VoiceCompanyDto {
-        let inner = self.read();
-        inner.company_in(&inner.seats.company, channel)
+        self.read().company_in(channel)
     }
 }
