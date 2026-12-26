@@ -10,9 +10,9 @@ use std::time::Instant;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
-    actions, div, list, prelude::FluentBuilder, px,
+    MouseButton, NavigationDirection, ParentElement, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, actions, div,
+    list, prelude::FluentBuilder, px,
 };
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast::error::RecvError;
@@ -200,15 +200,14 @@ pub struct Shell {
     pub(crate) friends_sentences_end: crate::status_sentence::EndTimer,
     /// How you asked to be shown, until the server has it.
     pub(crate) presence_choice: crate::presence_choice::PresenceChoice,
-    /// The Send ▾ menu (#165), its keys, and the page it shows.
-    pub(crate) send_menu: crate::popover::PopoverToggle,
+    /// The Send ▾ menu (#165), open on one of its pages, and its keys.
+    pub(crate) send_menu: crate::popover::PopoverToggle<crate::send_menu::SendPage>,
     pub(crate) send_menu_keys: crate::ui::menu::MenuState,
-    pub(crate) send_page: crate::send_menu::SendPage,
-    /// The composer's + menu (M3 slice 11) and its keys.
-    pub(crate) add_menu: crate::popover::PopoverToggle,
+    /// The + menu (M3 slice 11) of the composer it's open for, and its keys.
+    pub(crate) add_menu: crate::popover::PopoverToggle<ComposeTarget>,
     pub(crate) add_menu_keys: crate::ui::menu::MenuState,
-    /// The composer's Aa (formatting) menu and its keys.
-    pub(crate) format_menu: crate::popover::PopoverToggle,
+    /// The same for the Aa (formatting) menu.
+    pub(crate) format_menu: crate::popover::PopoverToggle<ComposeTarget>,
     pub(crate) format_menu_keys: crate::ui::menu::MenuState,
     /// The menu for a person right-clicked outside the People page (#144) and its
     /// keys.
@@ -222,9 +221,7 @@ pub struct Shell {
     /// A person's profile card, when one is open (#145).
     pub(crate) profile_card: crate::profile_card::ProfileCards,
     /// The poll whose author menu is open (#161).
-    pub(crate) poll_menu: Option<MessageId>,
-    /// The poll menu's highlight and keys.
-    pub(crate) poll_menu_keys: crate::ui::menu::MenuState,
+    pub(crate) poll_menu: crate::ui::menu::ContextMenu<MessageId>,
     /// The message whose More menu is open (#166).
     pub(crate) row_menu: crate::ui::menu::ContextMenu<crate::message_row::RowMenu>,
     /// The row the keyboard is on (#238), in the channel's list or the thread's.
@@ -363,9 +360,8 @@ pub struct Shell {
     /// Files picked or dropped to go with the next message.
     /// The ⌘J palette, while it's open (#165).
     pub(crate) actions: Option<crate::composer_palette::ActionsPalette>,
-    /// Where a press outside closed the palette, so the ⌘J button under it doesn't
-    /// open it again on the same press.
-    pub(crate) actions_closed_at: Option<gpui::Point<Pixels>>,
+    /// The press that closed the palette, and whose it was.
+    pub(crate) actions_closed_by: crate::popover::ClosingPress<ComposeTarget>,
     /// Pasted images' temporary copies, by path, while a draft holds them.
     pub(crate) pasted: HashMap<PathBuf, tempfile::TempDir>,
     /// Which of the drafts' files are pictures that can be shown.
@@ -672,7 +668,6 @@ impl Shell {
             presence_choice: Default::default(),
             send_menu: Default::default(),
             send_menu_keys: crate::ui::menu::MenuState::new(cx),
-            send_page: Default::default(),
             add_menu: Default::default(),
             add_menu_keys: crate::ui::menu::MenuState::new(cx),
             format_menu: Default::default(),
@@ -682,8 +677,7 @@ impl Shell {
             pointed_room: None,
             tools_for: ComposeTarget::Channel,
             profile_card: Default::default(),
-            poll_menu: None,
-            poll_menu_keys: crate::ui::menu::MenuState::new(cx),
+            poll_menu: crate::ui::menu::ContextMenu::new(cx),
             row_menu: crate::ui::menu::ContextMenu::new(cx),
             row_cursor: None,
             rows_focused: None,
@@ -773,7 +767,7 @@ impl Shell {
             window_active: window.is_window_active(),
             motion_checked: None,
             actions: None,
-            actions_closed_at: None,
+            actions_closed_by: Default::default(),
             pasted: HashMap::new(),
             draft_pictures: Default::default(),
             parked_drafts: Default::default(),
@@ -1541,13 +1535,11 @@ impl Shell {
         self.row_menu.dismiss();
         self.person_menu.dismiss();
         self.channel_menu.dismiss();
-        for menu in [
-            &mut self.send_menu,
-            &mut self.add_menu,
-            &mut self.format_menu,
-        ] {
-            menu.close();
-        }
+        self.poll_menu.dismiss();
+        self.dismiss_event_menu();
+        self.send_menu.close();
+        self.add_menu.close();
+        self.format_menu.close();
     }
 
     /// Put away what belongs to the channel being left.

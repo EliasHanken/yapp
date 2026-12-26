@@ -29,6 +29,7 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::message_actions::last_editable;
 use crate::palette::{AppWide, Command, Here};
+use crate::popover::pressed_at;
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
@@ -440,7 +441,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.actions_closed_at = Some(press.position);
+        if let Some(palette) = &self.actions {
+            (self.actions_closed_by).closed(press.position, palette.target);
+        }
         self.close_actions(window, cx);
     }
 
@@ -451,10 +454,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closed_by_this = (self.actions_closed_at.take()).is_some_and(|at| match click {
-            ClickEvent::Mouse(click) => click.down.position == at,
-            _ => false,
-        });
+        let target = self.writing_in();
+        let closed_by_this = (self.actions_closed_by).closed_it(pressed_at(click), &target);
         if !closed_by_this {
             self.toggle_actions(window, cx);
         }

@@ -185,7 +185,7 @@ impl SoundForm {
             .on_click(cx.listener(|this, click, window, cx| {
                 this.toggle_picker(pressed_at(click), window, cx)
             }));
-        // Over the page: it's wider than the page is in a narrow window.
+        // Under its button, which closes it too, and over the page: it's wider than the page is in a narrow window.
         let picker = self.picker.as_ref().map(|(picker, _)| {
             let picker = div()
                 .debug_selector(|| "sound-emoji-picker".into())
@@ -195,7 +195,8 @@ impl SoundForm {
                 }))
                 .child(picker.clone());
             let anchored = anchored().snap_to_window_with_margin(px(8.0));
-            deferred(anchored.child(picker)).with_priority(1)
+            let over = deferred(anchored.child(picker)).with_priority(1);
+            div().absolute().left_0().top_full().child(over)
         });
         let none = self.emoji.is_some().then(|| {
             ghost_button("sound-no-emoji", "No emoji", &t)
@@ -214,10 +215,9 @@ impl SoundForm {
                     .items_center()
                     .gap(Theme::space(2))
                     .child(div().text_size(px(t.size.title)).child(face))
-                    .child(pick)
+                    .child(div().relative().child(pick).children(picker))
                     .children(none),
             ))
-            .children(picker)
     }
 
     fn render_buttons(&self, cx: &mut Context<Self>) -> Div {

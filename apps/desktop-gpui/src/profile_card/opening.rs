@@ -16,15 +16,16 @@ use yapp_client_core::{ClientError, ConnectionState};
 use yapp_domain::{ChannelId, ChannelMedium};
 use yapp_protocol::http::{ProfileDto, UserDto};
 
-use super::model::{self, CardAction, Opener, Reopen};
+use super::model::{self, CardAction, Opener};
 use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
 use crate::avatar::BannerFile;
 use crate::calls::offers_call;
+use crate::popover::{ClosingPress, pressed_at};
 use crate::room_row::join_word;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
 use crate::theme::Theme;
-use crate::ui::menu;
+use crate::ui::menu::{self, UnderButton};
 use crate::ui::steady::Steady;
 
 mod app;
@@ -32,11 +33,13 @@ mod roles;
 #[cfg(test)]
 mod tests;
 
-/// The card that's open, if one is, and the rule for the button that opened it.
+/// The card that's open, if one is, and the press that closed the last one.
 #[derive(Default)]
 pub(crate) struct ProfileCards {
     open: Option<OpenCard>,
-    reopen: Reopen<yapp_domain::UserId>,
+    closed_by: ClosingPress<yapp_domain::UserId>,
+    /// Where the open card's More is.
+    more: UnderButton,
     /// Redraws the card when the sentence on it ends.
     sentence_ends: EndTimer,
     /// Redraws the card when the minute turns on the time where they are.
@@ -115,22 +118,12 @@ impl OpenCard {
 }
 
 /// Where a click happened: the press for the mouse, the pressed element's corner for
-/// the keyboard. `None` from the keyboard as the press, for [`Reopen`].
-fn click_point(click: &ClickEvent) -> (Point<Pixels>, Option<Point<Pixels>>) {
-    match click {
-        ClickEvent::Mouse(e) => (e.down.position, Some(e.down.position)),
-        ClickEvent::Touch(e) => (e.position, Some(e.position)),
-        ClickEvent::Keyboard(e) => (e.bounds.origin, None),
-    }
-}
-
-/// Where a menu a click asks for opens: at the press, or under the pressed button from
 /// the keyboard.
-pub(crate) fn menu_point(click: &ClickEvent) -> Point<Pixels> {
+fn click_point(click: &ClickEvent) -> Point<Pixels> {
     match click {
+        ClickEvent::Keyboard(e) => e.bounds.origin,
         ClickEvent::Mouse(e) => e.down.position,
         ClickEvent::Touch(e) => e.position,
-        ClickEvent::Keyboard(e) => e.bounds.bottom_left(),
     }
 }
 
@@ -159,8 +152,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Point<Pixels>> {
-        let (at, pressed) = click_point(click);
-        if !self.profile_card.reopen.should_open(pressed, user) {
+        if (self.profile_card.closed_by).closed_it(pressed_at(click), &user) {
             return None;
         }
         // From the keyboard, pressing it again closes the card it opened.
@@ -169,11 +161,11 @@ impl Shell {
             self.close_profile_card(window, cx);
             return None;
         }
-        Some(at)
+        Some(click_point(click))
     }
 
-    /// The card of whoever a mention (`@alice`) names, below the point it was pressed
-    /// at. Someone this device doesn't know gets no card.
+    /// The card of whoever a mention (`@alice`) names, at `at`, below it, unless this press
+    /// on it just closed that card. Someone this device doesn't know gets no card.
     pub(crate) fn open_mention_card(
         &mut self,
         mention: &str,
@@ -185,7 +177,11 @@ impl Shell {
             log::info!("no card for {mention}: not known on this device");
             return;
         };
-        self.open_profile_card(user, Opener::Mention, at, window, cx);
+        // A mention acts as the mouse goes down on it, so that's where the pointer is.
+        let pressed = Some(window.mouse_position());
+        if !(self.profile_card.closed_by).closed_it(pressed, &user.id) {
+            self.open_profile_card(user, Opener::Mention, at, window, cx);
+        }
     }
 
     /// For [`SelectableText::on_mention`](crate::selectable_text::SelectableText::on_mention): a pressed mention opens that person's card.
@@ -304,7 +300,7 @@ impl Shell {
 
     /// Close the card and give the keys back to what had them.
     pub(crate) fn close_profile_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.profile_card.reopen.closed();
+        self.profile_card.closed_by.forget();
         let Some(card) = self.profile_card.take() else {
             return;
         };
@@ -361,7 +357,7 @@ impl Shell {
         let Some(card) = self.profile_card.take() else {
             return;
         };
-        self.profile_card.reopen.closed();
+        self.profile_card.closed_by.forget();
         if card.focus.contains_focused(window, cx) {
             self.focus_where_you_were(window, cx);
         }
@@ -446,7 +442,7 @@ impl Shell {
                 let Some(card) = this.profile_card.take() else {
                     return;
                 };
-                (this.profile_card.reopen).closed_by_press(press.position, card.user.id);
+                (this.profile_card.closed_by).closed(press.position, card.user.id);
                 // The keys go to the composer now, before the press reaches what it's on
                 // (this runs first, as the press is captured): that takes them if it can.
                 // Pressed on nothing, the window itself has taken them: back once more.
@@ -541,6 +537,7 @@ impl Shell {
             room,
             join,
             own,
+            more: self.profile_card.more.clone(),
             call_label: model::call_label(
                 self.client.my_voice_channel().is_some(),
                 &super::shown_name(&latest),
@@ -618,7 +615,10 @@ impl Shell {
                 }
             }
             CardAction::Call => self.call_person(&user, cx),
-            CardAction::More => self.open_card_more(user, menu_point(click), window, cx),
+            CardAction::More => {
+                let at = self.profile_card.more.at();
+                self.open_card_more(user, at, pressed_at(click), window, cx)
+            }
             CardAction::Friend(friend) => self.friend_action(friend, user, window, cx),
             CardAction::SetRoles => self.toggle_roles_on_card(user.id, window, cx),
             CardAction::ShowInCommon | CardAction::ExplainRole(_) => {}

@@ -1,10 +1,10 @@
-//! A popover opened by a button, such as the Send ▾ menu.
+//! A menu, a list or a card opened by a button, such as the Send ▾ menu.
 //!
-//! The popover closes on a press anywhere outside it, and that includes its own button:
-//! one press on the button while the popover is open arrives first as "outside" (closing
-//! it) and then as a click on the button (which would open it again). The toggle
-//! remembers where the press that closed it went down, so the button's click from that
-//! same press leaves it closed.
+//! It closes on a press anywhere outside it, and that includes its own button: one press on
+//! the button while it's open arrives first as "outside" (closing it) and then as the
+//! button's click (which would open it again). So whoever closes something on a press outside
+//! keeps that press ([`ClosingPress`]), and asks it at the button's click. [`PopoverToggle`]
+//! does both, and a [`ContextMenu`](crate::ui::menu::ContextMenu) has one.
 
 use gpui::{ClickEvent, Pixels, Point};
 
@@ -18,45 +18,93 @@ pub(crate) fn pressed_at(click: &ClickEvent) -> Option<Point<Pixels>> {
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct PopoverToggle {
-    open: bool,
-    /// Where the press that last closed it from outside went down.
-    closed_by: Option<Point<Pixels>>,
+/// The press that last closed something from outside, and what that was (`K`: which card,
+/// which page of a menu).
+#[derive(Debug)]
+pub(crate) struct ClosingPress<K = ()>(Option<(Point<Pixels>, K)>);
+
+impl<K> Default for ClosingPress<K> {
+    fn default() -> Self {
+        ClosingPress(None)
+    }
 }
 
-impl PopoverToggle {
+impl<K: PartialEq> ClosingPress<K> {
+    /// A press outside `what`, going down at `at`, closed it.
+    pub(crate) fn closed(&mut self, at: Point<Pixels>, what: K) {
+        self.0 = Some((at, what));
+    }
+
+    /// Something else closed it since: Escape, a choice in it.
+    pub(crate) fn forget(&mut self) {
+        self.0 = None;
+    }
+
+    /// What opens `what` was clicked, the mouse going down at `pressed_at` (`None` from the
+    /// keyboard): whether that very press just closed it, so that it's to stay closed.
+    pub(crate) fn closed_it(&mut self, pressed_at: Option<Point<Pixels>>, what: &K) -> bool {
+        let last = self.0.take();
+        last.is_some_and(|(at, closed)| Some(at) == pressed_at && closed == *what)
+    }
+}
+
+/// Whether it's open, and for what (`K`) where more than one button opens it.
+#[derive(Debug)]
+pub(crate) struct PopoverToggle<K = ()> {
+    open: Option<K>,
+    closed_by: ClosingPress<K>,
+}
+
+impl<K> Default for PopoverToggle<K> {
+    fn default() -> Self {
+        PopoverToggle {
+            open: None,
+            closed_by: ClosingPress::default(),
+        }
+    }
+}
+
+impl<K: PartialEq> PopoverToggle<K> {
     pub(crate) fn is_open(&self) -> bool {
-        self.open
+        self.open.is_some()
+    }
+
+    pub(crate) fn open_for(&self) -> Option<&K> {
+        self.open.as_ref()
     }
 
     /// Closed by something else: Escape, a choice in it, another view.
     pub(crate) fn close(&mut self) {
-        self.open = false;
-        self.closed_by = None;
+        self.open = None;
+        self.closed_by.forget();
     }
 
     /// A press outside the popover, going down at `at`.
     pub(crate) fn pressed_outside(&mut self, at: Point<Pixels>) {
-        if self.open {
-            self.open = false;
-            self.closed_by = Some(at);
+        if let Some(what) = self.open.take() {
+            self.closed_by.closed(at, what);
         }
     }
 
-    /// Its button was clicked; `pressed_at` is where the mouse went down (`None` from the
-    /// keyboard).
+    /// The button that opens it for `what` was clicked; `pressed_at` is where the mouse went
+    /// down (`None` from the keyboard). Open for something else, it's for `what` now.
+    pub(crate) fn clicked_for(&mut self, what: K, pressed_at: Option<Point<Pixels>>) {
+        let stays_closed = self.closed_by.closed_it(pressed_at, &what);
+        let closes = stays_closed || self.open.as_ref() == Some(&what);
+        self.open = (!closes).then_some(what);
+    }
+}
+
+impl PopoverToggle {
+    /// Its one button was clicked.
     pub(crate) fn clicked(&mut self, pressed_at: Option<Point<Pixels>>) {
-        let closed_by_this_press = pressed_at.is_some() && self.closed_by.take() == pressed_at;
-        if !closed_by_this_press {
-            self.open = !self.open;
-        }
+        self.clicked_for((), pressed_at);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::PopoverToggle;
+    use super::{ClosingPress, PopoverToggle};
     use gpui::{point, px};
 
     #[test]
@@ -97,5 +145,38 @@ mod tests {
         assert!(menu.is_open());
         menu.clicked(None);
         assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn the_press_that_closed_it_for_one_opens_it_for_another() {
+        let at = point(px(10.), px(10.));
+        let mut menu = PopoverToggle::default();
+        menu.clicked_for("a", Some(at));
+        menu.pressed_outside(at);
+        menu.clicked_for("b", Some(at));
+        assert_eq!(menu.open_for(), Some(&"b"));
+        // By keyboard there's no press outside: it's for the other at once.
+        menu.clicked_for("a", None);
+        assert_eq!(menu.open_for(), Some(&"a"));
+        menu.clicked_for("a", None);
+        assert!(!menu.is_open());
+    }
+
+    #[test]
+    fn only_the_press_that_closed_it_keeps_it_closed_and_only_once() {
+        let (here, there) = (point(px(10.), px(20.)), point(px(400.), px(300.)));
+        let mut press = ClosingPress::default();
+        press.closed(here, "alice");
+        assert!(press.closed_it(Some(here), &"alice"), "the same press");
+        assert!(!press.closed_it(Some(here), &"alice"), "the next one");
+        press.closed(here, "alice");
+        assert!(!press.closed_it(Some(here), &"bob"), "someone else's");
+        press.closed(there, "alice");
+        assert!(!press.closed_it(Some(here), &"alice"), "a press elsewhere");
+        press.closed(here, "alice");
+        assert!(!press.closed_it(None, &"alice"), "the keyboard");
+        press.closed(here, "alice");
+        press.forget();
+        assert!(!press.closed_it(Some(here), &"alice"), "Escape since");
     }
 }

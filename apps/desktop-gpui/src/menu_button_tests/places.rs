@@ -1,0 +1,188 @@
+//! The places in the shell.
+
+use gpui::{TestAppContext, point, px, size};
+use time::{Duration, OffsetDateTime};
+use yapp_client_core::call::YourCamera;
+use yapp_domain::{
+    ChannelMedium, ClientMessageId, PollChoice, PollOptionId, Role, ScheduledMessageId, SectionId,
+};
+use yapp_protocol::http::MessageDto;
+use yapp_protocol::polls::{PollDto, PollOptionDto};
+use yapp_protocol::scheduled::ScheduledMessageDto;
+use yapp_protocol::sections::SectionDto;
+
+use super::{click, middle_of, open_now, problem_with, toggles};
+use crate::call_controls::shell_tests::in_call;
+use crate::call_menu::shell_tests::with_devices;
+use crate::channel_events::testing::an_event;
+use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
+
+/// #general with a message of Kim's that names Kim, a poll and an event of yours, one message
+/// of yours waiting to be sent, and a section you may arrange. The Details are open.
+fn general(cx: &mut TestAppContext) -> (Opened<'_>, SectionId) {
+    let mut home = workspace("Home", Role::Owner, &["general", "design"]);
+    let section = SectionId::new();
+    home.sections = vec![SectionDto {
+        id: section,
+        name: "Work".into(),
+        channels: vec![home.channels[1].id],
+    }];
+    let (ws, channel) = (home.id, home.channels[0].id);
+    let kim = person("Kim");
+    let said = message(channel, 1, &kim, "@kim hello");
+    let mut o = open(cx, vec![home], vec![said]);
+    o.cx.simulate_resize(size(px(1400.0), px(1000.0)));
+    let me = o.shell(|s, _, _| s.client.user());
+    let option = |text: &str| PollOptionDto {
+        id: PollOptionId::new(),
+        text: text.into(),
+        votes: 0,
+    };
+    let poll = MessageDto {
+        poll: Some(PollDto {
+            options: vec![option("Pizza"), option("Sushi")],
+            choice: PollChoice::One,
+            ends_at: None,
+            closed: false,
+            voters: 0,
+            mine: None,
+        }),
+        ..message(channel, 2, &me, "Dinner?")
+    };
+    let mut event = an_event("Games", OffsetDateTime::now_utc() + Duration::hours(3));
+    (event.made_by, event.channel_id) = (me.clone(), channel);
+    event.message_seq = seq(3);
+    let gathering = MessageDto {
+        id: event.message_id,
+        event: Some(Box::new(event.clone())),
+        ..message(channel, 3, &me, "Event: Games")
+    };
+    let cache = o.cache.clone();
+    (o.rt.block_on(cache.apply_messages(vec![poll, gathering]))).expect("kept");
+    let waiting = ScheduledMessageDto {
+        id: ScheduledMessageId::new(),
+        channel_id: channel,
+        client_message_id: ClientMessageId::new(),
+        body: "standup".into(),
+        reply_to: None,
+        thread_root: None,
+        silent: false,
+        send_at: OffsetDateTime::now_utc() + Duration::days(1),
+        failed: None,
+    };
+    o.shell(|s, window, cx| {
+        s.client.pretend_online();
+        s.client.pretend_server_has_sections_for_tests();
+        s.client.pretend_scheduled(vec![waiting]);
+        s.client.pretend_events(Some(vec![event]), &[ws]);
+        s.refresh_list();
+        s.events_changed(cx);
+        s.focus_composer(window, cx);
+    });
+    o.cx.simulate_input("half a thought");
+    (o, section)
+}
+
+/// The id of the `nth` message on screen, as its buttons are named by.
+fn message_of(o: &mut Opened<'_>, nth: usize) -> String {
+    o.shell(|s, _, _| {
+        let row = s.list.as_mut().and_then(|l| l.row(nth)).expect("a message");
+        row.id.expect("sent").to_string()
+    })
+}
+
+#[gpui::test]
+fn in_a_channel(cx: &mut TestAppContext) {
+    let (mut o, section) = general(cx);
+    let (poll, event) = (message_of(&mut o, 1), message_of(&mut o, 2));
+    let mut wrong = Vec::new();
+    for button in [
+        "workspace-name".to_owned(),
+        format!("section-menu-{section}"),
+        "user-bar".into(),
+        "composer-actions-button".into(),
+        "composer-add".into(),
+        "composer-format".into(),
+        "composer-emoji".into(),
+        "composer-scheduled".into(),
+        "send-options".into(),
+        format!("poll-more-{poll}"),
+        format!("event-more-{event}"),
+    ] {
+        let at = middle_of(o.cx, &button);
+        wrong.extend(problem_with(o.cx, at).map(|why| format!("{button}: {why}")));
+    }
+    // The first message's: its text begins with a mention, and pointing at it shows its
+    // buttons.
+    let text = o.cx.debug_bounds("text-0").expect("drawn");
+    let mention = point(text.left() + px(12.0), text.center().y);
+    wrong.extend(problem_with(o.cx, mention).map(|why| format!("a mention: {why}")));
+    o.cx.simulate_mouse_move(text.center(), None, Default::default());
+    let more = middle_of(o.cx, "More");
+    wrong.extend(problem_with(o.cx, more).map(|why| format!("a message's More: {why}")));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+fn one_press_on_another_button_closes_the_first_and_opens_the_second(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let (poll, event) = (message_of(&mut o, 1), message_of(&mut o, 2));
+    let (poll, event) = (format!("poll-more-{poll}"), format!("event-more-{event}"));
+    let mut wrong = Vec::new();
+    for (first, second) in [
+        ("composer-add", "send-options"),
+        // Two pages of the same menu.
+        ("composer-scheduled", "send-options"),
+        ("send-options", "composer-scheduled"),
+        (poll.as_str(), event.as_str()),
+        ("workspace-name", "user-bar"),
+    ] {
+        let (a, b) = (middle_of(o.cx, first), middle_of(o.cx, second));
+        click(o.cx, b);
+        let wanted = open_now(o.cx);
+        click(o.cx, b);
+        click(o.cx, a);
+        click(o.cx, b);
+        let got = open_now(o.cx);
+        if got != wanted {
+            wrong.push(format!("{first}, then {second}: {got:?}, not {wanted:?}"));
+        }
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+fn in_a_call(cx: &mut TestAppContext) {
+    let mut o = in_call(cx, YourCamera::Off);
+    with_devices(&mut o);
+    toggles(o.cx, "stage-more");
+}
+
+#[gpui::test]
+fn someone_in_a_voice_room(cx: &mut TestAppContext) {
+    let mut home = workspace("Home", Role::Owner, &["general", "lounge"]);
+    home.channels[1].medium = ChannelMedium::Voice;
+    let (general, lounge) = (home.channels[0].id, home.channels[1].id);
+    let kim = person("Kim");
+    let said = message(general, 1, &kim, "hello");
+    let mut o = open(cx, vec![home], vec![said]);
+    let seat = serde_json::json!({ "user_id": kim.id, "channel_id": lounge });
+    let seat = serde_json::from_value(seat).expect("a seat");
+    o.shell(|s, _, cx| {
+        s.client.pretend_online();
+        s.client.pretend_voice(vec![seat]);
+        cx.notify();
+    });
+    let row = format!("in-voice-{}", kim.id);
+    toggles(o.cx, &row);
+    // From a right-click too, a press on the row only closes it.
+    let (at, before) = (middle_of(o.cx, &row), open_now(o.cx));
+    let right = gpui::MouseButton::Right;
+    o.cx.simulate_mouse_down(at, right, Default::default());
+    o.cx.simulate_mouse_up(at, right, Default::default());
+    assert_ne!(open_now(o.cx), before);
+    click(o.cx, at);
+    assert_eq!(open_now(o.cx), before);
+}

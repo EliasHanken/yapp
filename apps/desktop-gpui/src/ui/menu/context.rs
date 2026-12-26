@@ -115,13 +115,28 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         window.prevent_default();
     }
 
-    /// Open `target`'s menu at `at` in the window, as a right-click there would: for a
-    /// button elsewhere that offers it (a profile card's More).
+    /// Open `target`'s menu at `at` in the window, as a right-click there would. For a button
+    /// it's [`Self::button_clicked_at`].
     pub fn open_at(&mut self, target: T, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let restore = self.keys_to_give_back(window, cx);
         self.toggle.close();
         self.toggle.clicked(None);
         self.open_for(target, Opener::Pointer(at), restore, window, cx);
+    }
+
+    /// Something was clicked that opens `target`'s menu at a point, `at`, and not under
+    /// itself (a profile card's More, a row): open it there, or close it if it's open.
+    /// `pressed_at`: where the mouse went down (`None` from the keyboard).
+    pub fn button_clicked_at(
+        &mut self,
+        target: T,
+        at: Point<Pixels>,
+        pressed_at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let same = self.open.as_ref().is_some_and(|open| open.target == target);
+        self.toggled(target, Opener::Pointer(at), same, pressed_at, window, cx);
     }
 
     /// `target`'s ⋯ button was pressed: open its menu under the button, or close it if
@@ -133,21 +148,32 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // The last menu opened, even if the press on this button just closed it (a
-        // press outside keeps what it was for).
-        let same = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.target == target && open.from == Opener::Button);
+        // The keys open it in the same place; at the pointer it's somewhere else.
+        let here = |open: &Open<T>| !matches!(open.from, Opener::Pointer(_));
+        let same = (self.open.as_ref()).is_some_and(|open| open.target == target && here(open));
+        let pressed = pressed_at(click);
+        self.toggled(target, Opener::Button, same, pressed, window, cx);
+    }
+
+    /// What opens `target`'s menu was clicked. `same`: the last menu opened is that one, even
+    /// if this press just closed it (a press outside keeps what it was for).
+    fn toggled(
+        &mut self,
+        target: T,
+        from: Opener,
+        same: bool,
+        pressed_at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let restore = self.keys_to_give_back(window, cx);
         if !same {
-            // Another row's button: the press that closed the open menu shouldn't keep
-            // this one shut.
+            // The press that closed another row's menu shouldn't keep this one shut.
             self.toggle.close();
         }
-        let restore = self.keys_to_give_back(window, cx);
-        self.toggle.clicked(pressed_at(click));
+        self.toggle.clicked(pressed_at);
         if self.toggle.is_open() {
-            self.open_for(target, Opener::Button, restore, window, cx);
+            self.open_for(target, from, restore, window, cx);
         } else {
             self.close(window, cx);
         }
@@ -537,6 +563,40 @@ mod tests {
             Some(row),
             "settling gives the keys back to the row"
         );
+    }
+
+    #[gpui::test]
+    fn however_it_was_opened_a_press_on_what_opens_it_closes_it(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let button = cx.debug_bounds("more-1").expect("drawn").center();
+        focus_row(&view, 1, cx);
+        cx.simulate_keystrokes("shift-f10");
+        assert_eq!(menu_name(cx).as_deref(), Some("Row 1"));
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(menu_name(cx), None, "opened by the keys");
+
+        // One that opens it somewhere else than under itself.
+        let away = point(px(300.0), px(200.0));
+        let press = |cx: &mut VisualTestContext, outside: bool| {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    if outside {
+                        v.menu.pressed_outside(button, window, cx);
+                    }
+                    let pressed = Some(button);
+                    v.menu.button_clicked_at(1, away, pressed, window, cx);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            menu_name(cx)
+        };
+        assert_eq!(press(cx, false).as_deref(), Some("Row 1"));
+        assert_eq!(press(cx, true), None, "the press that closed it");
+        assert_eq!(press(cx, false).as_deref(), Some("Row 1"), "the next");
+        right_click(cx, "row-0");
+        assert_eq!(press(cx, true).as_deref(), Some("Row 1"), "another's");
     }
 
     #[gpui::test]

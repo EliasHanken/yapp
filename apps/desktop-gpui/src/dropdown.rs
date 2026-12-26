@@ -430,4 +430,12 @@ mod tests {
         cx.simulate_keystrokes("m enter");
         assert_eq!(*picked.borrow(), [2]);
     }
+
+    #[gpui::test]
+    fn a_press_on_it_closes_the_list_for_good(cx: &mut TestAppContext) {
+        let (_, cx, picked) = mics(cx);
+        let at = gpui::point(px(40.0), px(16.0));
+        assert_eq!(crate::menu_button_tests::problem_with(cx, at), None);
+        assert!(picked.borrow().is_empty());
+    }
 }
