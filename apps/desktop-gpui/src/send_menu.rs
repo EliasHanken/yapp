@@ -35,6 +35,13 @@ pub(crate) enum SendPage {
     One(ScheduledMessageId),
 }
 
+impl SendPage {
+    /// The Scheduled button's; the others are of the ▾ beside Send.
+    fn is_scheduled(self) -> bool {
+        matches!(self, SendPage::Scheduled | SendPage::One(_))
+    }
+}
+
 /// What an item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendAction {
@@ -240,7 +247,8 @@ fn snippet(body: &str) -> String {
 }
 
 impl Shell {
-    /// Open the menu on `page`, or close it if it shows that page already.
+    /// Open the menu on `page`, or close it: a button (`click`) on any page of its own, a
+    /// command only on that one.
     pub(crate) fn toggle_send_menu(
         &mut self,
         page: SendPage,
@@ -249,7 +257,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let pressed = click.and_then(crate::popover::pressed_at);
-        self.send_menu.clicked_for(page, pressed);
+        self.send_menu
+            .clicked_by_owner(page, pressed, |shown| match click {
+                Some(_) => shown.is_scheduled() == page.is_scheduled(),
+                None => *shown == page,
+            });
         if self.send_menu.is_open() {
             self.send_menu_keys.opened(window, cx);
         }

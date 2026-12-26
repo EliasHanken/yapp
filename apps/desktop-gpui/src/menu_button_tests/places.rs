@@ -1,6 +1,6 @@
 //! The places in the shell.
 
-use gpui::{TestAppContext, point, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 use time::{Duration, OffsetDateTime};
 use yapp_client_core::call::YourCamera;
 use yapp_domain::{
@@ -15,6 +15,7 @@ use super::{click, middle_of, open_now, problem_with, toggles};
 use crate::call_controls::shell_tests::in_call;
 use crate::call_menu::shell_tests::with_devices;
 use crate::channel_events::testing::an_event;
+use crate::send_menu::SendPage;
 use crate::shell_fixture::{Opened, message, open, person, seq, workspace};
 
 /// #general with a message of Kim's that names Kim, a poll and an event of yours, one message
@@ -185,4 +186,50 @@ fn someone_in_a_voice_room(cx: &mut TestAppContext) {
     assert_ne!(open_now(o.cx), before);
     click(o.cx, at);
     assert_eq!(open_now(o.cx), before);
+}
+
+/// ⌘J's "Send later" opens the menu of Send's options on another page than their button does.
+#[gpui::test]
+fn the_send_options_close_whichever_page_they_are_on(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let button = middle_of(o.cx, "send-options");
+    let before = open_now(o.cx);
+    o.shell(|s, window, cx| s.toggle_send_menu(SendPage::Later, None, window, cx));
+    o.cx.run_until_parked();
+    assert_ne!(open_now(o.cx), before);
+    click(o.cx, button);
+    assert_eq!(open_now(o.cx), before);
+    click(o.cx, button);
+    assert_ne!(open_now(o.cx), before, "the next press opens them");
+}
+
+/// Only a left press goes on to click the button, so only that one is kept.
+#[gpui::test]
+fn a_right_press_on_the_button_does_not_cost_the_next_left_one(cx: &mut TestAppContext) {
+    let (mut o, _) = general(cx);
+    let mut wrong = Vec::new();
+    for button in [
+        "composer-actions-button",
+        "composer-add",
+        "send-options",
+        "user-bar",
+    ] {
+        let at = middle_of(o.cx, button);
+        click(o.cx, at);
+        let wanted = open_now(o.cx);
+        o.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        o.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        o.cx.run_until_parked();
+        if open_now(o.cx) == wanted {
+            wrong.push(format!("{button}: a right press doesn't close it"));
+        }
+        click(o.cx, at);
+        let got = open_now(o.cx);
+        if got != wanted {
+            wrong.push(format!("{button}: {got:?}, not {wanted:?}"));
+        }
+        o.cx.simulate_keystrokes("escape");
+        o.cx.run_until_parked();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

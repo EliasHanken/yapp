@@ -221,7 +221,7 @@ impl Dropdown {
                         .block_mouse_except_scroll()
                         .on_mouse_down_out(cx.listener(
                             |this, press: &MouseDownEvent, window, cx| {
-                                this.model.pressed_outside(press.position);
+                                this.model.pressed_outside(popover::may_click(press));
                                 this.after(None, window, cx);
                             },
                         ))

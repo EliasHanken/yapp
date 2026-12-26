@@ -20,7 +20,7 @@ use super::model::{self, CardAction, Opener};
 use super::{BANNER_ROOM, CardContent, Fetched, Own, PICTURE, Room, StatusFailed, StatusLine};
 use crate::avatar::BannerFile;
 use crate::calls::offers_call;
-use crate::popover::{ClosingPress, pressed_at};
+use crate::popover::{ClosingPress, may_click, pressed_at};
 use crate::room_row::join_word;
 use crate::shell::Shell;
 use crate::status_sentence::{EndTimer, next_minute};
@@ -442,7 +442,7 @@ impl Shell {
                 let Some(card) = this.profile_card.take() else {
                     return;
                 };
-                (this.profile_card.closed_by).closed(press.position, card.user.id);
+                (this.profile_card.closed_by).closed(may_click(press), card.user.id);
                 // The keys go to the composer now, before the press reaches what it's on
                 // (this runs first, as the press is captured): that takes them if it can.
                 // Pressed on nothing, the window itself has taken them: back once more.

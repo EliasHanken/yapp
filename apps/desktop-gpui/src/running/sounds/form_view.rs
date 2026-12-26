@@ -14,7 +14,7 @@ use super::view::CALL_CANT_HEAR;
 use crate::flags;
 use crate::form;
 use crate::icons::{Icon, icon};
-use crate::popover::pressed_at;
+use crate::popover::{may_click, pressed_at};
 use crate::settings::helper_text;
 use crate::theme::Theme;
 use crate::ui::button::{ghost_button, primary_button, secondary_button};
@@ -185,13 +185,14 @@ impl SoundForm {
             .on_click(cx.listener(|this, click, window, cx| {
                 this.toggle_picker(pressed_at(click), window, cx)
             }));
-        // Under its button, which closes it too, and over the page: it's wider than the page is in a narrow window.
+        // Under its button, which closes it too, and over the page: it's wider than the page
+        // is in a narrow window.
         let picker = self.picker.as_ref().map(|(picker, _)| {
             let picker = div()
                 .debug_selector(|| "sound-emoji-picker".into())
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
-                    this.pressed_outside(press.position, cx)
+                    this.pressed_outside(may_click(press), cx)
                 }))
                 .child(picker.clone());
             let anchored = anchored().snap_to_window_with_margin(px(8.0));

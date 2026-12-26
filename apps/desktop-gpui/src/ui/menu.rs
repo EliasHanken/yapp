@@ -79,8 +79,9 @@ pub enum MenuEvent<A> {
     Opened(A),
     /// Escape, with no submenu open: close without choosing.
     Dismissed,
-    /// The mouse went down here, outside the menu and its submenus: close.
-    PressedOutside(Point<Pixels>),
+    /// The mouse went down outside the menu and its submenus: close. Where, if that can go on
+    /// to click something ([`may_click`](crate::popover::may_click)).
+    PressedOutside(Option<Point<Pixels>>),
 }
 
 /// One action in a menu; `action` is what the owner hears when it's chosen.

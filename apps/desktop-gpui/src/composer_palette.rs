@@ -29,7 +29,7 @@ use crate::icons::{Icon, icon};
 use crate::keys;
 use crate::message_actions::last_editable;
 use crate::palette::{AppWide, Command, Here};
-use crate::popover::pressed_at;
+use crate::popover::{may_click, pressed_at};
 use crate::shell::{Shell, input_colors};
 use crate::text_input::{Cancel, Changed, Navigate, TextInput};
 use crate::theme::Theme;
@@ -442,7 +442,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(palette) = &self.actions {
-            (self.actions_closed_by).closed(press.position, palette.target);
+            (self.actions_closed_by).closed(may_click(press), palette.target);
         }
         self.close_actions(window, cx);
     }

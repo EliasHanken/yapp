@@ -105,7 +105,7 @@ fn what_closes_on_a_press_outside_keeps_that_press() {
             let closes = code.contains(".on_mouse_down_out(") || code.contains("MenuState::new(");
             let keeps = [
                 "pressed_outside(",
-                ".closed(press.position",
+                ".closed(may_click(press)",
                 "PopoverToggle",
             ];
             if closes && !keeps.iter().any(|k| code.contains(k)) {

@@ -264,7 +264,7 @@ impl<T: PartialEq + 'static> ContextMenu<T> {
     /// The mouse went down at `at`, outside the menu: it closes.
     fn pressed_outside<V: 'static>(
         &mut self,
-        at: Point<Pixels>,
+        at: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
@@ -582,7 +582,7 @@ mod tests {
             cx.update(|window, cx| {
                 view.update(cx, |v, cx| {
                     if outside {
-                        v.menu.pressed_outside(button, window, cx);
+                        v.menu.pressed_outside(Some(button), window, cx);
                     }
                     let pressed = Some(button);
                     v.menu.button_clicked_at(1, away, pressed, window, cx);
