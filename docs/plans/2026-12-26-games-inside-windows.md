@@ -5,9 +5,11 @@
 
 ## What there is on Windows today
 
-A window of its own, in `yapp-game`, with WebView2 behind the four walls. The attack run is clean there: from 24 December
-2026, 18:17 on, every full run so far, all with WebView2 158.0.4370.61. The first run, that day, let calls past the proxy, and two walls
-more closed that. It covers every way out, leaving the page, what needs a yes, memory, saves and hanging pages.
+A window of its own, in `yapp-game`, with WebView2 behind the four walls. The first attack run there, on 24 December 2026,
+let calls past the proxy; two walls more closed that. From 17:25 that day on it ran 18 times in full, all with WebView2
+158.0.4370.61, and nothing got out. 17 were clean. In one, on 25 December, a page that hangs was ended before the run had
+heard that it was open: about time, not a wall. It covers every way out, leaving the page, what needs a yes, memory,
+saves and hanging pages.
 
 **Missing on Windows:** the inside, `yapp` (a page can't talk to its table), full screen, the question about a page that
 hangs, and a run with a newer WebView2. Twelve ways out get nowhere there even without walls, so about those the run says little.
@@ -25,7 +27,7 @@ hangs, and a run with a newer WebView2. Twelve ways out get nowhere there even w
 | Keys back | They never leave YAPP | Needs the window in front | They're the child's: Esc is the page's to give |
 | Out, and full screen | The same visual in its own window; ours over the whole screen | A window that must show, and must not | Taken out and put in again |
 
-**The first.** The second costs the same and needs a window somewhere on the screen. The third fails on the hanging alone.
+**We'd take the first.** The second costs the same and needs a window somewhere on the screen. The third fails on the hanging alone.
 Drawing the page straight into our window from the other program isn't possible: Windows refuses a visual tree on a window
 of another program.
 
