@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::Context;
+use gpui::{App, Context};
 use yapp_client_core::cache::{Timeline, Unsent, WorkspaceView};
 use yapp_domain::ChannelId;
 
@@ -108,6 +108,7 @@ impl Shell {
         before: &[WorkspaceView],
         mut edit: Option<(ChannelId, String)>,
         known: impl Fn(ChannelId) -> bool,
+        cx: &App,
     ) -> Vec<LeftBehind> {
         let cached = self.client.take_unsent(&known);
         let listed = (before.iter().flat_map(|w| &w.channels)).map(|c| (c.id, c.name.clone()));
@@ -124,7 +125,7 @@ impl Shell {
             cached.into_iter().map(|u| (u.channel, u)).collect();
         gone.into_iter()
             .map(|(channel, name)| {
-                let pieces = self.unsent_in(channel, cached.remove(&channel));
+                let pieces = self.unsent_in(channel, cached.remove(&channel), cx);
                 let words = (pieces.into_iter())
                     .filter(|p| !p.is_empty())
                     .map(Piece::words)
@@ -140,8 +141,8 @@ impl Shell {
     }
 
     /// Everything unsent in `channel`: `cached`'s messages, then its drafts, the channel's
-    /// own first, as this session has them where it does.
-    fn unsent_in(&mut self, channel: ChannelId, cached: Option<Unsent>) -> Vec<Piece> {
+    /// own first, as this session has them where it does, then the edits left there.
+    fn unsent_in(&mut self, channel: ChannelId, cached: Option<Unsent>, cx: &App) -> Vec<Piece> {
         let (messages, drafts) = cached.map_or_default(|u| (u.messages, u.drafts));
         let mut texts: HashMap<Timeline, String> = drafts.into_iter().collect();
         texts.extend(self.drafts.take_in(channel));
@@ -163,8 +164,14 @@ impl Shell {
             text: m.text,
             files: m.files,
         });
+        let edits = self.edits_left.extract_if(.., |e| e.channel == channel);
+        let edits = edits.map(|e| Piece {
+            text: e.input.read(cx).text().to_owned(),
+            files: Vec::new(),
+        });
         messages
             .chain(drafts.into_iter().map(|(_, piece)| piece))
+            .chain(edits)
             .collect()
     }
 }

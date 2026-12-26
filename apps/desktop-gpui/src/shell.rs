@@ -354,6 +354,8 @@ pub struct Shell {
     pub(crate) pinned: Option<crate::pins::PinnedHere>,
     /// The message being edited in place.
     pub(crate) editing: Option<Editing>,
+    /// Edits with changes, left with the chat or thread they're in.
+    pub(crate) edits_left: Vec<Editing>,
     /// The selection bar was drawn: text was selected in a message input.
     pub(crate) selection_bar: bool,
     /// Hosts whose links you've said yes to opening, this session (`links.rs`).
@@ -764,6 +766,7 @@ impl Shell {
             followed,
             pinned: None,
             editing: None,
+            edits_left: Vec::new(),
             selection_bar: false,
             trusted_hosts: Default::default(),
             confirming: None,
@@ -1562,6 +1565,7 @@ impl Shell {
                 self.list_error = Some(format!("Could not open this channel: {e}"));
             }
         }
+        self.return_to_edit(Timeline::Channel(channel));
         self.open_forum(channel, cx);
         self.typing_changed(channel, cx);
         self.load_pinned(channel, cx);
@@ -1583,8 +1587,8 @@ impl Shell {
 
     /// Put away what belongs to the channel being left.
     pub(crate) fn leave_place(&mut self, cx: &mut Context<Self>) {
-        // An edit belongs to the channel being left.
-        self.editing = None;
+        // An edit waits in the channel being left.
+        self.leave_edit(cx);
         self.panels.leave();
         // A thread is under one channel (a reply and files stay with the draft).
         self.leave_thread(cx);
@@ -2630,16 +2634,18 @@ impl Shell {
         // In the open thread if it's a reply there, else in the channel.
         let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
         let in_thread = self.thread.as_ref().and_then(|t| at(&t.list));
-        let found = match in_thread {
-            Some(ix) => {
-                self.end_picture_alone();
-                self.thread.as_ref().map(|t| (&t.list, ix))
-            }
-            None => {
-                self.bring_chat_for_one(cx);
-                self.list.as_ref().and_then(|list| Some((list, at(list)?)))
-            }
-        };
+        match in_thread {
+            Some(_) => self.end_picture_alone(),
+            None => self.bring_chat_for_one(cx),
+        }
+        self.scroll_to_row(local_id);
+    }
+
+    /// Scroll to the cached message `local_id` where it's shown, and highlight it.
+    fn scroll_to_row(&mut self, local_id: i64) {
+        let at = |list: &MessageList| list.view.position_of(local_id).ok().flatten();
+        let mut lists = (self.thread.iter().map(|t| &t.list)).chain(&self.list);
+        let found = lists.find_map(|list| Some((list, at(list)?)));
         if let Some((list, ix)) = found {
             crate::list_scroll::reveal(&list.state, ix);
             self.highlighted = Some(local_id);
@@ -2676,7 +2682,13 @@ impl Shell {
                 match result {
                     Ok(Ok(Revealed::Here(local_id))) => {
                         s.refresh_list();
-                        s.reveal_row(local_id, cx);
+                        // The chat came back when you asked. A thread you opened over it
+                        // since stays: you may be writing there.
+                        if s.thread.is_some() && !s.chat_in_sight() {
+                            s.scroll_to_row(local_id);
+                        } else {
+                            s.reveal_row(local_id, cx);
+                        }
                     }
                     Ok(Ok(Revealed::TooFarBack)) => {
                         s.show_problem("That message is too far back to show here yet.")
