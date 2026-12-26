@@ -86,6 +86,14 @@ impl ClientHandle {
         watchers(&self.shared, user)
     }
 
+    /// The server may have restarted so recently that someone who watched all through it isn't
+    /// back to say so: whoever isn't in [`share_watchers`](Self::share_watchers) may watch
+    /// all the same. [`ClientEvent::VoiceChanged`] says when that's over.
+    pub fn watchers_coming_back(&self) -> bool {
+        let voice = &self.shared.voice;
+        self.says_who_watches() && voice.watchers_back_in(std::time::Instant::now()).is_some()
+    }
+
     /// Those in your call whose app is too old to say what it watches: one of them may watch
     /// without being named.
     pub fn cant_say_they_watch(&self) -> Vec<UserId> {

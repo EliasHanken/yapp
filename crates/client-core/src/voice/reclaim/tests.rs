@@ -290,6 +290,48 @@ fn the_others_are_waited_for_only_where_they_were() {
     assert!(!coming(&night), "joined another");
 }
 
+/// Whoever watches through a restart says so once they're back. Until they had the time, that
+/// nobody is named says nothing, in whatever call and however you came there.
+#[test]
+fn who_watches_isnt_known_until_everyone_had_time_to_come_back() {
+    let start = Instant::now();
+    let after = |secs| start + Duration::from_secs(secs);
+    let back_in = |n: &Night, secs| n.voices.watchers_back_in(after(secs));
+    let ready = |n: &Night, run, secs| {
+        n.voices.forget();
+        n.voices.connected();
+        n.voices.server_run(Some(run), None, after(secs));
+    };
+    let new = || Night {
+        voices: Voices::default(),
+        me: UserId::new(),
+        room: ChannelId::new(),
+    };
+
+    // An app started just now can't tell how long the server has been up.
+    let night = new();
+    assert_eq!(back_in(&night, 0), None, "nothing was heard yet");
+    ready(&night, "one", 0);
+    assert!(back_in(&night, 0).is_some());
+    let moment = OTHERS_BACK_WITHIN.as_secs();
+    assert!(back_in(&night, moment + 1).is_some(), "time to say it");
+    assert_eq!(back_in(&night, 30), None);
+
+    // A break changes nothing; a restart does, and joining a call then doesn't end it.
+    ready(&night, "one", 40);
+    assert_eq!(back_in(&night, 40), None);
+    ready(&night, "two", 60);
+    night.snapshot(true, true);
+    night.voices.set_here(Some(ChannelId::new()));
+    assert!(back_in(&night, 61).is_some());
+    ready(&night, "two", 70);
+    assert!(
+        back_in(&night, 71).is_some(),
+        "from when it was first heard of"
+    );
+    assert_eq!(back_in(&night, 86), None);
+}
+
 /// A seat that comes after you left (you pressed twice, even) opens nothing.
 #[test]
 fn a_seat_that_comes_after_leaving_twice_opens_nothing() {

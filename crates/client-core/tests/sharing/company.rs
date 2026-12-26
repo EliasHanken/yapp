@@ -145,6 +145,38 @@ async fn a_restarted_server_hears_again_who_watches(pool: PgPool) {
     assert!(call.receives());
 }
 
+/// Bob is held up on the way back and receives the picture all the while: nobody is named, and
+/// neither alice nor whoever comes in then may take that for nobody.
+#[sqlx::test(migrations = "../../apps/server/migrations")]
+async fn after_a_restart_nobody_named_isnt_nobody_watching(pool: PgPool) {
+    let mut call = shown(pool, yapp_protocol::version::app_features()).await;
+    let (a, b) = (call.a(), call.b());
+    call.bob.watch_share(a);
+    assert!(call.seen_by(&[b]).await && call.comes_to_receive(true).await);
+
+    call.proxy.set_accepting(false);
+    call.env.stop_server().await;
+    gone_offline(&[&call.alice, &call.bob]).await;
+    call.env.start_server_with(config(&call.media)).await;
+    let unnamed = |c: &ClientHandle| c.share_watchers(a).as_deref() == Some(&[]);
+    assert!(eventually(BACK, || async { unnamed(&call.alice) }).await);
+    assert!(call.receives(), "he does watch");
+    assert!(call.alice.watchers_coming_back());
+
+    let s = &call.env.s;
+    yapp_server::testing::add_member(&call.env.pool, s.ws_a, s.carol, "member").await;
+    let origin = call.env.origin();
+    let carol = device(&call.env, origin, "carol", "carol", &Arc::default()).await;
+    join(&carol, call.lounge).await;
+    assert!(eventually(T, || async { unnamed(&carol) }).await);
+    assert!(carol.watchers_coming_back());
+
+    call.proxy.set_accepting(true);
+    let named = |c: &ClientHandle| c.share_watchers(a).as_deref() == Some(&[b]);
+    let back = || async { named(&call.alice) && named(&carol) };
+    assert!(eventually(BACK, back).await, "{}", call.bob.voice_debug());
+}
+
 /// What was closed while the server couldn't be told is told once it can.
 #[sqlx::test(migrations = "../../apps/server/migrations")]
 async fn a_share_closed_while_offline_loses_your_name_once_youre_back(pool: PgPool) {
