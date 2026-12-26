@@ -126,7 +126,8 @@ to the room; the room's voices step back 6 dB, as side talk decided, when someon
 
 - It works in the playout, just after your own volume (`share::sound::Playing`, `even::Own`): before the mix, so the
   echo canceller knows what is played, and it's the same in a direct one-to-one call.
-- The voice detector runs only with "Everyone equally loud" on today; now for this too. It changes no voice.
+- The voice detector runs only with "Everyone equally loud" on today; now for this too, while a share is heard. It changes
+  no voice.
 - **The sharer's own music doesn't get quieter for them:** their player plays it, not YAPP. The hint about headphones
   stays, and we don't touch the player's volume, as that could change what everyone hears.
 - **The trap:** Ada plays through loudspeakers, her microphone hears the singer, and the music turns itself down for
@@ -137,7 +138,10 @@ to the room; the room's voices step back 6 dB, as side talk decided, when someon
   and is back after 2.9 s, by at most 2 of 10,000 from one sample to the next. A voice at -40 dBFS counts as one at -22 does.
   The sharer's voice at -24 dBFS counts over music at -14, and one at -28 doesn't: then the music stays as loud. **Still to
   do:** real music and real talk, with loudspeakers beside a microphone.
-- **Weak spot:** a bot that plays music as its voice counts as somebody talking.
+- **Weak spots:** a bot that plays music as its voice counts as somebody talking. With two sharers, singing from one's
+  loudspeakers can hold the other's share down, if you hear only that one (86 to 89 % of the time in a made-up test). And a
+  share's sound that comes 100 ms after the microphone's, with pauses in the music, dips it. Both belong in the try with
+  real loudspeakers.
 - The share-sound plan decided "nothing turned down automatically". This replaces that.
 
 ## 4. What can be picked, and what the systems ask

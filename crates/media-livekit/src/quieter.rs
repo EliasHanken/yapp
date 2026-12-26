@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// How far a share steps back, in dB: to a quarter of your volume for it. Still there, and
 /// out of the way.
@@ -31,12 +32,18 @@ const UP: f32 = 0.08;
 /// people take between two sentences, so it doesn't pump. It's all back 3 s after.
 const WAITS: u32 = 150;
 
+/// Without a frame for this long, a share was closed, or paused: what was said meanwhile, or
+/// before, is nothing to step back for once it's there again.
+const AWAY: Duration = Duration::from_millis(500);
+
 /// How many frames of a voice make talking. The first is heard after 40 ms of voice
 /// ([`crate::even`]), so this is 0.1 s.
 const ENOUGH: u8 = 7;
 /// So many frames without a voice take back one of those with: what's said in short words
 /// adds up, and what's heard now and then doesn't.
 const FORGETS: u8 = 5;
+/// After so many frames of theirs without one of a share, nobody listens for a voice.
+const UNHEARD: u8 = 50;
 
 /// The voice of who shares counts down to so far below their share, in dB. What a
 /// microphone hears of loudspeakers in the room is fainter.
@@ -53,6 +60,8 @@ pub(crate) struct Quieter {
     on: AtomicBool,
     /// Goes up with each frame in which someone you hear talks.
     talked: AtomicU32,
+    /// Goes up with each frame of a share you hear.
+    shared: AtomicU32,
     /// By the sharer's identity.
     shares: Mutex<HashMap<String, Arc<Sent>>>,
 }
@@ -77,6 +86,8 @@ impl Quieter {
         Talk {
             quieter: self.clone(),
             theirs: Theirs::new(self.sent_by(identity)),
+            shared: self.shared.load(Ordering::Relaxed),
+            unheard: UNHEARD,
             voiced: 0,
             without: 0,
         }
@@ -90,6 +101,7 @@ impl Quieter {
             quieter: self.clone(),
             waits: 0,
             at: 0.0,
+            played: None,
         }
     }
 
@@ -107,6 +119,9 @@ impl Quieter {
 pub(crate) struct Talk {
     quieter: Arc<Quieter>,
     theirs: Theirs,
+    /// [`Quieter::shared`] as of the last frame, and how many there were since it went up.
+    shared: u32,
+    unheard: u8,
     /// Frames of voice lately, up to [`ENOUGH`].
     voiced: u8,
     /// Frames without since.
@@ -114,9 +129,18 @@ pub(crate) struct Talk {
 }
 
 impl Talk {
-    /// Whether anyone needs to know: if not, nothing has to listen for a voice.
-    pub(crate) fn is_wanted(&self) -> bool {
-        self.quieter.is_on()
+    /// Whether anyone needs to know of the next frame, as you hear a share: if not, nothing has
+    /// to listen for a voice. To be asked once for each frame.
+    pub(crate) fn is_wanted(&mut self) -> bool {
+        let shared = self.quieter.shared.load(Ordering::Relaxed);
+        self.unheard = match std::mem::replace(&mut self.shared, shared) == shared {
+            true => self.unheard.saturating_add(1),
+            false => 0,
+        };
+        if self.unheard == UNHEARD {
+            self.voiced = 0;
+        }
+        self.quieter.is_on() && self.unheard < UNHEARD
     }
 
     /// One frame of them that you hear, with a voice this loud in it (in dBFS), if any.
@@ -149,16 +173,24 @@ pub(crate) struct StepBack {
     waits: u32,
     /// How far it's down now, in dB.
     at: f32,
+    /// When its last frame was.
+    played: Option<Instant>,
 }
 
 impl StepBack {
-    /// How much of your volume the frame that came as `samples` ends at, from 0 to 1.
-    pub(crate) fn next(&mut self, samples: &[i16]) -> f32 {
+    /// How much of your volume the frame played `now`, that came as `samples`, ends at, from 0
+    /// to 1.
+    pub(crate) fn next(&mut self, now: Instant, samples: &[i16]) -> f32 {
         let on = self.quieter.is_on();
         if on {
             self.sent.frame(loudness(samples));
+            self.quieter.shared.fetch_add(1, Ordering::Relaxed);
         }
         let talked = self.quieter.talked.load(Ordering::Relaxed);
+        let last = self.played.replace(now);
+        if last.is_none_or(|last| now.saturating_duration_since(last) > AWAY) {
+            (self.talked, self.waits, self.at) = (talked, 0, 0.0);
+        }
         let talks = std::mem::replace(&mut self.talked, talked) != talked;
         self.waits = match (on, talks) {
             (false, _) => 0,
